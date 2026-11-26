@@ -1462,8 +1462,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         .collect();
     assert_eq!(
         names.len(),
-        13,
-        "generic/image/capability plus ten typed/domain tools"
+        18,
+        "generic/image/capability plus fifteen typed/domain tools"
     );
     for name in [
         "mneme_command",
@@ -1479,6 +1479,11 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         "mneme_forget",
         "mneme_direction_context",
         "mneme_datalog_repl",
+        "mneme_workspace_query",
+        "mneme_propose_consolidation",
+        "mneme_review_consolidation",
+        "mneme_entity_find",
+        "mneme_document_list",
     ] {
         assert!(names.contains(&name), "missing advertised tool {name}");
     }
@@ -1495,6 +1500,11 @@ fn assert_typed_schema_contracts(tools: &[serde_json::Value]) {
         "mneme_accept",
         "mneme_revise",
         "mneme_forget",
+        "mneme_workspace_query",
+        "mneme_propose_consolidation",
+        "mneme_review_consolidation",
+        "mneme_entity_find",
+        "mneme_document_list",
     ] {
         let tool = typed_tool_schema(tools, name);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -3197,4 +3207,439 @@ fn datalog_repl_mcp_advance_steps_across_commits_incrementally() {
         }),
     );
     assert_eq!(close_resp["result"]["isError"], false, "{close_resp}");
+}
+
+#[test]
+fn mcp_datalog_repl_emits_epistemic_and_supports_explain_missing() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let mut workspace = mneme_store::Workspace::create(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("create workspace");
+    let base = workspace.current_revision().expect("base");
+
+    let e1 = mneme_core::RecordId::from_bytes([0x61; 16]);
+    let rev = workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "mcp-epistemic-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "mcp-epistemic-seed".to_owned(),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Entity,
+                record_id: e1,
+                revision_id: mneme_core::RevisionId::from_bytes([0x65; 16]),
+                predecessor: None,
+                scope: scope(),
+                payload: mneme_core::Payload::new([
+                    (
+                        mneme_core::Symbol::from("entity-type"),
+                        mneme_core::Value::symbol("paper"),
+                    ),
+                    (
+                        mneme_core::Symbol::from("label"),
+                        mneme_core::Value::string("Epistemic Paper"),
+                    ),
+                    (
+                        mneme_core::Symbol::from("properties"),
+                        mneme_core::Value::symbol_dictionary([(
+                            mneme_core::Symbol::from("status"),
+                            mneme_core::Value::symbol("proposed"),
+                        )]),
+                    ),
+                ]),
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("commit")
+        .revision;
+
+    let session_file = temp.path().join("session.json");
+    std::fs::write(
+        &session_file,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "mcp-epistemic-agent",
+            "workspace_root": root,
+            "scopes": ["project:cedar"]
+        }))
+        .expect("serialize session"),
+    )
+    .expect("write session");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["agent", "mcp", "--session"])
+        .arg(&session_file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut mcp = Session::from_child(child);
+
+    let open_resp = mcp.call(
+        901,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "ep-open",
+            "scope": "project:cedar",
+            "action": "open"
+        }),
+    );
+    assert_eq!(open_resp["result"]["isError"], false, "{open_resp}");
+    let open_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&open_resp)).expect("open json");
+    let session_id = open_json["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let proposed_rule = serde_json::json!({
+        "id": "r-proposed-paper",
+        "head": {
+            "predicate": "proposed_paper",
+            "terms": [
+                { "kind": { "$symbol": "variable" }, "name": "E" },
+                { "kind": { "$symbol": "variable" }, "name": "Label" }
+            ]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "entity",
+                "terms": [
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "paper" } },
+                    { "kind": { "$symbol": "variable" }, "name": "Label" }
+                ]
+            }
+        }]
+    });
+    let add_resp = mcp.call(
+        902,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "ep-add",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": proposed_rule
+        }),
+    );
+    assert_eq!(add_resp["result"]["isError"], false, "{add_resp}");
+
+    let query_resp = mcp.call(
+        903,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "ep-query",
+            "scope": "project:cedar",
+            "action": "query_relation",
+            "session_id": session_id,
+            "relation": "proposed_paper"
+        }),
+    );
+    assert_eq!(query_resp["result"]["isError"], false, "{query_resp}");
+    let query_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&query_resp)).expect("query json");
+    assert_eq!(query_json["result"]["servedRevision"], rev.to_hex());
+    let rows = query_json["result"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{query_json}");
+    assert_eq!(rows[0]["epistemic"], "proposed");
+    assert_eq!(rows[0]["supports"][0]["epistemic"], "proposed");
+
+    let missing_resp = mcp.call(
+        904,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "ep-why-not",
+            "scope": "project:cedar",
+            "action": "explain_missing",
+            "session_id": session_id,
+            "relation": "proposed_paper",
+            "terms": [
+                { "$record-id": e1.to_hex() },
+                "Missing Paper"
+            ]
+        }),
+    );
+    assert_eq!(missing_resp["result"]["isError"], false, "{missing_resp}");
+    let missing_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&missing_resp)).expect("missing json");
+    assert_eq!(missing_json["action"], "explain_missing");
+    assert_eq!(
+        missing_json["explanation"]["status"], "missing",
+        "{missing_json}"
+    );
+    assert_eq!(missing_json["explanation"]["servedRevision"], rev.to_hex());
+    assert!(
+        !missing_json["explanation"]["reasons"]
+            .as_array()
+            .expect("reasons")
+            .is_empty()
+    );
+
+    let present_resp = mcp.call(
+        905,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "ep-present",
+            "scope": "project:cedar",
+            "action": "explain_missing",
+            "session_id": session_id,
+            "relation": "proposed_paper",
+            "terms": [
+                { "$record-id": e1.to_hex() },
+                "Epistemic Paper"
+            ]
+        }),
+    );
+    assert_eq!(present_resp["result"]["isError"], false, "{present_resp}");
+    let present_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&present_resp)).expect("present json");
+    assert_eq!(
+        present_json["explanation"]["status"], "present",
+        "{present_json}"
+    );
+    assert_eq!(present_json["explanation"]["presentEpistemic"], "proposed");
+}
+
+#[test]
+fn mcp_domain_tools_workspace_consolidation_and_sqlite_metadata() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let _workspace = mneme_store::Workspace::create(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("create workspace");
+
+    // Seed an imported document so `mneme_document_list` returns a real indexed document.
+    std::fs::create_dir_all(root.join("working")).expect("working dir");
+    std::fs::write(
+        root.join("working/architecture.adoc"),
+        "= Architecture\n\nService alpha requires TLS 1.3.\n",
+    )
+    .expect("write doc");
+    let import = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "document",
+            "import",
+            "--scope",
+            "project:cedar",
+            "--actor",
+            "mcp-domain-seed",
+            "--idempotency-key",
+            "mcp-domain-doc-1",
+            root.to_str().expect("root"),
+            "architecture.adoc",
+        ])
+        .output()
+        .expect("import doc");
+    assert!(
+        import.status.success(),
+        "import failed: {}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+
+    let session_file = temp.path().join("session.json");
+    std::fs::write(
+        &session_file,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "mcp-domain-agent",
+            "workspace_root": root,
+            "scopes": ["project:cedar"]
+        }))
+        .expect("serialize session"),
+    )
+    .expect("write session");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["agent", "mcp", "--session"])
+        .arg(&session_file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut mcp = Session::from_child(child);
+
+    // 1. Propose provisional consolidation via MCP.
+    let propose_resp = mcp.call(
+        920,
+        "mneme_propose_consolidation",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "gw-propose-1",
+            "scope": "project:cedar",
+            "at": "2026-11-26T18:00:00Z",
+            "proposal": {
+                "source_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                "session_id": "mcp-fast-loop-1",
+                "surprise_score": 0.92,
+                "claim_text": "Service alpha requires TLS 1.3 on port 8443",
+                "scope": "project:cedar",
+                "evidence_refs": ["episode-1/step-1"],
+                "subject": "service-alpha",
+                "predicate": "tls-policy"
+            }
+        }),
+    );
+    assert_eq!(propose_resp["result"]["isError"], false, "{propose_resp}");
+    let propose_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&propose_resp)).expect("propose json");
+    assert_eq!(
+        propose_json["receipt"]["status"], "provisional",
+        "{propose_json}"
+    );
+    assert_eq!(propose_json["receipt"]["promoted"], false);
+    let proposal_id = propose_json["receipt"]["proposal_id"]
+        .as_str()
+        .expect("proposal_id")
+        .to_owned();
+
+    // 2. Validate then promote via MCP `mneme_review_consolidation`.
+    let validate_resp = mcp.call(
+        921,
+        "mneme_review_consolidation",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "gw-validate-1",
+            "scope": "project:cedar",
+            "proposal_id": proposal_id,
+            "action": "validate",
+            "at": "2026-11-26T18:01:00Z"
+        }),
+    );
+    assert_eq!(validate_resp["result"]["isError"], false, "{validate_resp}");
+    let validate_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&validate_resp)).expect("validate json");
+    assert_eq!(
+        validate_json["receipt"]["action"], "validate",
+        "{validate_json}"
+    );
+    assert_eq!(validate_json["receipt"]["promotable"], true);
+
+    let promote_resp = mcp.call(
+        922,
+        "mneme_review_consolidation",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "gw-promote-1",
+            "scope": "project:cedar",
+            "proposal_id": proposal_id,
+            "action": "promote",
+            "at": "2026-11-26T18:02:00Z"
+        }),
+    );
+    assert_eq!(promote_resp["result"]["isError"], false, "{promote_resp}");
+    let promote_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&promote_resp)).expect("promote json");
+    assert_eq!(
+        promote_json["receipt"]["action"], "promote",
+        "{promote_json}"
+    );
+    assert_eq!(promote_json["receipt"]["lifecycle"], "accepted");
+
+    // 3. Query Global-Workspace bundle via MCP `mneme_workspace_query`.
+    let gw_query_resp = mcp.call(
+        923,
+        "mneme_workspace_query",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "gw-query-1",
+            "scope": "project:cedar",
+            "query": "TLS 1.3",
+            "at": "2026-11-26T18:05:00Z",
+            "max_items": 8,
+            "max_bytes": 16384
+        }),
+    );
+    assert_eq!(gw_query_resp["result"]["isError"], false, "{gw_query_resp}");
+    let gw_query_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&gw_query_resp)).expect("gw query json");
+    assert_eq!(
+        gw_query_json["result"]["schema"], "mneme.global-workspace-bundle.v1",
+        "{gw_query_json}"
+    );
+    assert!(
+        gw_query_json["result"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|claim| claim["claim_text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("TLS 1.3")),
+        "{gw_query_json}"
+    );
+
+    // 4. Query SQLite metadata projection via MCP `mneme_entity_find` & `mneme_document_list`.
+    let entity_resp = mcp.call(
+        924,
+        "mneme_entity_find",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "meta-ent-1",
+            "scope": "project:cedar",
+            "limit": 20
+        }),
+    );
+    assert_eq!(entity_resp["result"]["isError"], false, "{entity_resp}");
+    let entity_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&entity_resp)).expect("entity json");
+    assert!(
+        !entity_json["entities"]
+            .as_array()
+            .expect("entities")
+            .is_empty(),
+        "{entity_json}"
+    );
+
+    let doc_resp = mcp.call(
+        925,
+        "mneme_document_list",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "meta-doc-1",
+            "scope": "project:cedar",
+            "path": "architecture.adoc",
+            "limit": 10
+        }),
+    );
+    assert_eq!(doc_resp["result"]["isError"], false, "{doc_resp}");
+    let doc_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&doc_resp)).expect("doc json");
+    assert_eq!(
+        doc_json["documents"].as_array().expect("documents").len(),
+        1,
+        "{doc_json}"
+    );
+    assert_eq!(doc_json["documents"][0]["path"], "architecture.adoc");
+
+    // 5. Unauthorized scope is refused fail-closed.
+    let denied_resp = mcp.call(
+        926,
+        "mneme_entity_find",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "meta-ent-denied",
+            "scope": "project:other"
+        }),
+    );
+    assert_eq!(denied_resp["result"]["isError"], true, "{denied_resp}");
 }

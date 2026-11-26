@@ -70,6 +70,10 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Backup { root, out, scope } => run_backup(root, out, scope),
         crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
         crate::WorkspaceCmd::Verify { root, quick } => run_verify(root, quick),
+        crate::WorkspaceCmd::Record { root, record_id } => {
+            let document = crate::workspace_record_document(&root, &record_id)?;
+            print_json(&document)
+        }
     }
 }
 

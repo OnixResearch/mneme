@@ -3438,6 +3438,56 @@ fn memory_serve_and_iroh_attach_federate_datalog_and_prolog_offline() {
     let solutions = prolog_res[0].as_sequence().expect("solutions");
     assert_eq!(solutions.len(), 2);
 
+    // 5. Federated `memory explain-missing` over iroh://<node-id> using normalized
+    // `--identity`, `--no-relay`, and `--actor` flags.
+    let explain_out = run(&[
+        "memory",
+        "explain-missing",
+        primary.to_str().expect("primary"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules"),
+        "--relation",
+        "bridge",
+        "--term",
+        "string:missing-paper",
+        "--term",
+        "string:missing-principle",
+        "--term",
+        "string:missing-label",
+        "--attach",
+        &attach_pinned,
+        "--peer-addr",
+        &peer_hint,
+        "--identity",
+        allowed_key_path.to_str().expect("allowed key"),
+        "--no-relay",
+        "--actor",
+        "federated-auditor",
+    ]);
+    assert!(explain_out.status.success(), "{}", stderr(&explain_out));
+    let explain_json: serde_json::Value =
+        serde_json::from_str(&stdout(&explain_out)).expect("explain JSON");
+    assert_eq!(explain_json["status"], "missing");
+    assert_eq!(explain_json["vaults"][0]["alias"], "primary");
+    assert_eq!(
+        explain_json["vaults"][0]["servedRevision"],
+        primary_head.to_hex()
+    );
+    assert_eq!(explain_json["vaults"][1]["alias"], "bookmarks");
+    assert_eq!(explain_json["vaults"][1]["peer"], node_id);
+    assert_eq!(
+        explain_json["vaults"][1]["servedRevision"],
+        remote_rev1.to_hex()
+    );
+    assert!(
+        !explain_json["reasons"]
+            .as_array()
+            .expect("reasons")
+            .is_empty()
+    );
+
     // Neither vault was mutated.
     assert_eq!(
         workspace_revision(primary.to_str().expect("utf8")),
@@ -3447,6 +3497,47 @@ fn memory_serve_and_iroh_attach_federate_datalog_and_prolog_offline() {
         workspace_revision(remote.to_str().expect("utf8")),
         remote_rev2.to_hex()
     );
+}
+
+#[test]
+fn workspace_record_and_verify_help_normalization() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("ws");
+    let root_str = root.to_str().expect("utf8 root");
+
+    let init = run(&["workspace", "init", root_str]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let init_json: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init json");
+    let base = init_json["revision"].as_str().expect("rev");
+
+    let batch = mneme_core::fixtures::fixture_batch();
+    let record_id = batch[0].record_id.to_hex();
+    let cmd_file = temp.path().join("commit.json");
+    std::fs::write(
+        &cmd_file,
+        serde_json::to_string(&workspace_command(base, "ws-record-norm-1")).expect("json"),
+    )
+    .expect("write cmd");
+    let commit = run(&[
+        "workspace",
+        "commit",
+        root_str,
+        cmd_file.to_str().expect("cmd"),
+    ]);
+    assert!(commit.status.success(), "{}", stderr(&commit));
+
+    let ws_rec = run(&["workspace", "record", root_str, &record_id]);
+    assert!(ws_rec.status.success(), "{}", stderr(&ws_rec));
+    let legacy_rec = run(&["record", "show", root_str, &record_id]);
+    assert!(legacy_rec.status.success(), "{}", stderr(&legacy_rec));
+    assert_eq!(stdout(&ws_rec), stdout(&legacy_rec));
+
+    let help = run(&["workspace", "verify", "--help"]);
+    assert!(help.status.success(), "{}", stderr(&help));
+    let help_text = stdout(&help);
+    assert!(help_text.contains("BLAKE3"), "{help_text}");
+    assert!(help_text.contains("bao-tree"), "{help_text}");
+    assert!(help_text.contains("SHA-256"), "{help_text}");
 }
 
 /// Seed a workspace from the oracle-verdict fixture and run the standing rule

@@ -760,3 +760,135 @@ fn cli_sync_cap_grant_delegate_pull_and_offline_revocation() {
     let _ = serve_2.kill();
     let _ = serve_2.wait();
 }
+
+#[test]
+fn cli_sync_normalized_flags_node_id_peer_addr_and_sigterm_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    let dest = dir.path().join("dest");
+    let ready_file = dir.path().join("serve-ready.json");
+    let source_str = source.to_str().unwrap();
+    let dest_str = dest.to_str().unwrap();
+
+    init_populated_workspace(&source);
+
+    let id_a = run(&["sync", "identity", source_str]);
+    assert!(id_a.status.success(), "id_a stderr: {}", stderr(&id_a));
+    let node_a = serde_json::from_str::<serde_json::Value>(&stdout(&id_a)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let id_b = run(&["sync", "identity", dest_str]);
+    assert!(id_b.status.success(), "id_b stderr: {}", stderr(&id_b));
+    let node_b = serde_json::from_str::<serde_json::Value>(&stdout(&id_b)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert!(
+        run(&[
+            "sync",
+            "peer",
+            "allow",
+            source_str,
+            "--peer",
+            &node_b,
+            "--label",
+            "dest",
+            "--scope",
+            "project:cedar",
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        run(&[
+            "sync",
+            "peer",
+            "allow",
+            dest_str,
+            "--peer",
+            &node_a,
+            "--label",
+            "source",
+            "--scope",
+            "project:cedar",
+        ])
+        .status
+        .success()
+    );
+
+    let source_identity = source.join("sync/identity.key");
+    let dest_identity = dest.join("sync/identity.key");
+
+    let serve = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "sync",
+            "serve",
+            source_str,
+            "--scope",
+            "project:cedar",
+            "--identity",
+            source_identity.to_str().unwrap(),
+            "--no-relay",
+            "--ready-file",
+            ready_file.to_str().unwrap(),
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sync serve");
+
+    let mut ready_json: Option<serde_json::Value> = None;
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(&ready_file)
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            ready_json = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ready = ready_json.expect("serve ready file written");
+    let peer_addr = ready["addrs"]
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("at least one bound addr")
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let qualified_peer_addr = format!("{node_a}={peer_addr}");
+
+    let pull = run(&[
+        "sync",
+        "pull",
+        dest_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--peer-addr",
+        &qualified_peer_addr,
+        "--identity",
+        dest_identity.to_str().unwrap(),
+        "--no-relay",
+    ]);
+    assert!(pull.status.success(), "pull stderr: {}", stderr(&pull));
+
+    // Send SIGTERM to `sync serve` and assert graceful exit (status 0).
+    let pid = rustix::process::Pid::from_raw(serve.id() as i32).expect("valid pid");
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("send SIGTERM");
+    let output = serve.wait_with_output().expect("wait for sync serve");
+    assert!(
+        output.status.success(),
+        "sync serve did not exit cleanly on SIGTERM: status={:?} stderr={}",
+        output.status,
+        stderr(&output)
+    );
+    let serve_stdout: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("ready json on stdout");
+    assert_eq!(serve_stdout["nodeId"], node_a);
+}

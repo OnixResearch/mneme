@@ -15,6 +15,7 @@ pub(crate) fn run(
         rules,
         relation,
         at,
+        actor,
         attach,
         remote_attach,
         limit,
@@ -35,11 +36,14 @@ pub(crate) fn run(
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let build = build_projection_with_sources(
         &mut service,
-        scope,
-        revision,
-        bundle,
-        datalog_limits,
-        sources,
+        BuildProjectionSpec {
+            actor,
+            scope,
+            revision,
+            bundle,
+            limits: datalog_limits,
+            sources,
+        },
     )?;
     let mut query = mneme_datalog::Query::all(relation, limit);
     query.allow_stale = pinned_revision.is_some();
@@ -56,21 +60,53 @@ pub(crate) fn run_explain_missing(
     options: crate::ExplainMissingOptions,
     limits: &crate::DatalogLimits,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let (predicate, terms) = parse_target_atom(options.relation, &options.terms, options.atom)?;
-    let bundle = read_bundle(&options.rules)?;
-    let scope = crate::parse_scope_id(&options.scope)?;
+    let crate::ExplainMissingOptions {
+        scope,
+        rules,
+        relation,
+        terms,
+        atom,
+        at,
+        actor,
+        attach,
+        remote_attach,
+        explain_max_work,
+        explain_max_depth,
+        explain_max_reasons,
+    } = options;
+    let (predicate, terms) = parse_target_atom(relation, &terms, atom)?;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
+    let bundle = read_bundle(&rules)?;
+    let scope = crate::parse_scope_id(&scope)?;
     let mut workspace = crate::open_workspace(&root)?;
-    let pinned_revision = parse_optional_revision(options.at.as_deref())?;
+    let pinned_revision = parse_optional_revision(at.as_deref())?;
     let revision = resolve_revision(&workspace, pinned_revision)?;
+    let datalog_limits = limits.limits();
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+    )?;
     let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection(&mut service, scope, revision, bundle, limits)?;
+    let build = build_projection_with_sources(
+        &mut service,
+        BuildProjectionSpec {
+            actor,
+            scope,
+            revision,
+            bundle,
+            limits: datalog_limits,
+            sources,
+        },
+    )?;
     let request = mneme_datalog::ExplainMissingRequest {
         predicate,
         terms,
         limits: mneme_datalog::ExplainLimits {
-            max_work: options.explain_max_work,
-            max_depth: options.explain_max_depth,
-            max_reasons: options.explain_max_reasons,
+            max_work: explain_max_work,
+            max_depth: explain_max_depth,
+            max_reasons: explain_max_reasons,
         },
         allow_stale: pinned_revision.is_some(),
         cancellation: None,
@@ -105,37 +141,25 @@ fn resolve_revision(
     }
 }
 
-fn build_projection(
-    service: &mut mneme_datalog::Service<'_>,
-    scope: mneme_core::ScopeId,
-    revision: mneme_core::WorkspaceRevisionId,
-    bundle: mneme_datalog::RuleBundle,
-    limits: &crate::DatalogLimits,
-) -> Result<mneme_datalog::Build, crate::CliError> {
-    build_projection_with_sources(
-        service,
-        scope,
-        revision,
-        bundle,
-        limits.limits(),
-        Vec::new(),
-    )
-}
-
-fn build_projection_with_sources(
-    service: &mut mneme_datalog::Service<'_>,
+struct BuildProjectionSpec {
+    actor: String,
     scope: mneme_core::ScopeId,
     revision: mneme_core::WorkspaceRevisionId,
     bundle: mneme_datalog::RuleBundle,
     limits: mneme_datalog::Limits,
     sources: Vec<mneme_datalog::FederatedVaultSource>,
+}
+
+fn build_projection_with_sources(
+    service: &mut mneme_datalog::Service<'_>,
+    spec: BuildProjectionSpec,
 ) -> Result<mneme_datalog::Build, crate::CliError> {
     let request = mneme_datalog::BuildRequest {
-        actor: "local-operator".to_owned(),
-        scope,
-        revision,
-        bundle,
-        limits,
+        actor: spec.actor,
+        scope: spec.scope,
+        revision: spec.revision,
+        bundle: spec.bundle,
+        limits: spec.limits,
         // A one-shot query/explanation registers no projection:
         // publication is a separate, explicit decision.
         publish: false,
@@ -144,11 +168,11 @@ fn build_projection_with_sources(
         access: mneme_memory::Access::Operator,
         at: None,
     };
-    if sources.is_empty() {
+    if spec.sources.is_empty() {
         service.build(request).map_err(structured_error)
     } else {
         service
-            .build_federated_sources(request, sources)
+            .build_federated_sources(request, spec.sources)
             .map_err(structured_error)
     }
 }
@@ -382,14 +406,10 @@ pub(crate) fn parse_bundle_text(text: &str) -> Result<mneme_datalog::RuleBundle,
         .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))
 }
 
-/// The reported result: rows, coverage, completeness, epistemic provenance, and the absence flag.
-fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
-    serde_json::json!({
-        "relation": result.relation,
-        "status": result.status.name(),
-        "requestedRevision": result.requested_revision.to_hex(),
-        "servedRevision": result.served_revision.to_hex(),
-        "vaults": result.vaults.iter().map(|vault| {
+fn vaults_json(vaults: &[mneme_datalog::VaultRevision]) -> Vec<serde_json::Value> {
+    vaults
+        .iter()
+        .map(|vault| {
             let mut obj = serde_json::json!({
                 "alias": vault.alias,
                 "root": vault.root.display().to_string(),
@@ -399,10 +419,24 @@ fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
             if let Some(peer) = vault.peer()
                 && let Some(map) = obj.as_object_mut()
             {
-                map.insert("peer".to_owned(), serde_json::Value::String(peer.to_owned()));
+                map.insert(
+                    "peer".to_owned(),
+                    serde_json::Value::String(peer.to_owned()),
+                );
             }
             obj
-        }).collect::<Vec<_>>(),
+        })
+        .collect()
+}
+
+/// The reported result: rows, coverage, completeness, epistemic provenance, and the absence flag.
+fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
+    serde_json::json!({
+        "relation": result.relation,
+        "status": result.status.name(),
+        "requestedRevision": result.requested_revision.to_hex(),
+        "servedRevision": result.served_revision.to_hex(),
+        "vaults": vaults_json(&result.vaults),
         "stale": result.stale,
         "generation": result.context.eligibility_generation,
         "ruleBundle": {
@@ -424,7 +458,9 @@ fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
     })
 }
 
-fn explain_missing_json(explanation: &mneme_datalog::MissingExplanation) -> serde_json::Value {
+pub(crate) fn explain_missing_json(
+    explanation: &mneme_datalog::MissingExplanation,
+) -> serde_json::Value {
     serde_json::json!({
         "predicate": explanation.predicate,
         "terms": explanation.terms.iter().map(mneme_core::encode_value).collect::<Vec<_>>(),
@@ -432,6 +468,7 @@ fn explain_missing_json(explanation: &mneme_datalog::MissingExplanation) -> serd
         "buildStatus": explanation.build_status.name(),
         "requestedRevision": explanation.requested_revision.to_hex(),
         "servedRevision": explanation.served_revision.to_hex(),
+        "vaults": vaults_json(&explanation.context.vaults),
         "stale": explanation.stale,
         "generation": explanation.context.eligibility_generation,
         "ruleBundle": {

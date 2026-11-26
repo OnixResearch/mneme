@@ -1,7 +1,5 @@
 //! Peer-to-peer Iroh sync commands (`mneme sync`).
 
-use std::io::Write;
-
 use clap::{Subcommand, ValueEnum};
 
 /// Address lookup / discovery mode for `mneme sync`.
@@ -93,6 +91,16 @@ pub(crate) enum Command {
         /// Optional override for the sync state directory (`<root>/sync` by default).
         #[arg(long)]
         state_dir: Option<std::path::PathBuf>,
+        /// Optional 64-hex Ed25519 secret key file overriding `<state-dir>/identity.key`.
+        #[arg(
+            long = "identity",
+            visible_alias = "iroh-identity",
+            value_name = "KEY_PATH"
+        )]
+        identity: Option<std::path::PathBuf>,
+        /// Disable Iroh relays even when using `--discovery mdns-dht`.
+        #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+        no_relay: bool,
         /// Discovery mode (`mdns` offline-first by default).
         #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
         discovery: DiscoveryArg,
@@ -102,7 +110,7 @@ pub(crate) enum Command {
         /// Optional additional trusted root capability issuer NodeId(s).
         #[arg(long = "trusted-root")]
         trusted_roots: Vec<String>,
-        /// Optional bounded serve duration in seconds (omitted = wait for Ctrl-C).
+        /// Optional bounded serve duration in seconds (omitted = wait for Ctrl-C / SIGTERM).
         #[arg(long)]
         max_seconds: Option<u64>,
         /// Optional path where readiness JSON is written atomically once bound.
@@ -122,12 +130,22 @@ pub(crate) enum Command {
         /// Optional path to a signed capability token JSON file (`concap`).
         #[arg(long)]
         cap: Option<std::path::PathBuf>,
-        /// Explicit peer socket address(es) (`ip:port`), supplementing discovery.
-        #[arg(long = "peer-addr")]
-        peer_addrs: Vec<std::net::SocketAddr>,
+        /// Explicit peer socket address(es) as `<IP:PORT>` or `<NODE_ID>=<IP:PORT>`, supplementing discovery.
+        #[arg(long = "peer-addr", value_name = "[NODE_ID=]ADDR")]
+        peer_addrs: Vec<String>,
         /// Optional sync state directory (`<destination>/sync` by default).
         #[arg(long)]
         state_dir: Option<std::path::PathBuf>,
+        /// Optional 64-hex Ed25519 secret key file overriding `<state-dir>/identity.key`.
+        #[arg(
+            long = "identity",
+            visible_alias = "iroh-identity",
+            value_name = "KEY_PATH"
+        )]
+        identity: Option<std::path::PathBuf>,
+        /// Disable Iroh relays even when using `--discovery mdns-dht`.
+        #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+        no_relay: bool,
         /// Discovery mode (`mdns` offline-first by default).
         #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
         discovery: DiscoveryArg,
@@ -288,6 +306,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             root,
             scope,
             state_dir,
+            identity,
+            no_relay,
             discovery,
             bootstrap,
             trusted_roots,
@@ -297,6 +317,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             root,
             scope,
             state_dir,
+            identity,
+            no_relay,
             discovery,
             bootstrap,
             trusted_roots,
@@ -310,6 +332,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             cap,
             peer_addrs,
             state_dir,
+            identity,
+            no_relay,
             discovery,
         } => run_pull(PullArgs {
             destination,
@@ -318,6 +342,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             cap,
             peer_addrs,
             state_dir,
+            identity,
+            no_relay,
             discovery,
         }),
     }
@@ -327,6 +353,8 @@ struct ServeArgs {
     root: std::path::PathBuf,
     scope: String,
     state_dir: Option<std::path::PathBuf>,
+    identity: Option<std::path::PathBuf>,
+    no_relay: bool,
     discovery: DiscoveryArg,
     bootstrap: Vec<String>,
     trusted_roots: Vec<String>,
@@ -339,8 +367,10 @@ struct PullArgs {
     peer: String,
     scope: String,
     cap: Option<std::path::PathBuf>,
-    peer_addrs: Vec<std::net::SocketAddr>,
+    peer_addrs: Vec<String>,
     state_dir: Option<std::path::PathBuf>,
+    identity: Option<std::path::PathBuf>,
+    no_relay: bool,
     discovery: DiscoveryArg,
 }
 
@@ -811,8 +841,8 @@ fn run_status(
 fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
     let scope = crate::parse_scope_id(&args.scope)?;
-    let secret_key =
-        mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
+    let identity_path = args.identity.unwrap_or_else(|| paths.identity_path());
+    let secret_key = mneme_sync::load_or_create_secret_key(&identity_path).map_err(sync_error)?;
     let allowlist = mneme_sync::SharedAllowlist::new(
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?,
     );
@@ -834,7 +864,10 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
         .map(|text| mneme_sync::parse_endpoint_id(text))
         .collect::<Result<Vec<_>, _>>()
         .map_err(sync_error)?;
-    let (discovery, relay) = args.discovery.into_modes();
+    let (discovery, mut relay) = args.discovery.into_modes();
+    if args.no_relay {
+        relay = mneme_sync::RelayPreference::Disabled;
+    }
     let rt = runtime()?;
     rt.block_on(async move {
         let node = mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
@@ -874,17 +907,14 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
         if let Some(ready_path) = &args.ready_file {
             write_ready_file(ready_path, &ready)?;
         }
-        println!("{ready}");
-        let _ = std::io::stdout().flush();
+        crate::write_stdout(&format!("{ready}\n"))?;
 
         match args.max_seconds {
             Some(secs) => {
                 tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
             }
             None => {
-                tokio::signal::ctrl_c().await.map_err(|error| {
-                    crate::CliError::Message(format!("wait for ctrl-c: {error}"))
-                })?;
+                wait_for_shutdown_signal().await?;
             }
         }
         node.shutdown().await.map_err(sync_error)?;
@@ -892,13 +922,60 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
     })
 }
 
+async fn wait_for_shutdown_signal() -> Result<(), crate::CliError> {
+    #[cfg(unix)]
+    {
+        if let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            tokio::select! {
+                res = tokio::signal::ctrl_c() => {
+                    res.map_err(|error| crate::CliError::Message(format!("wait for ctrl-c: {error}")))?;
+                }
+                _ = sigterm.recv() => {}
+            }
+            return Ok(());
+        }
+    }
+    tokio::signal::ctrl_c()
+        .await
+        .map_err(|error| crate::CliError::Message(format!("wait for ctrl-c: {error}")))
+}
+
+fn parse_sync_peer_addrs(
+    expected_peer: iroh::EndpointId,
+    raw_addrs: &[String],
+) -> Result<Vec<std::net::SocketAddr>, crate::CliError> {
+    let mut parsed = Vec::with_capacity(raw_addrs.len());
+    for raw in raw_addrs {
+        let addr_part = match raw.split_once('=') {
+            Some((peer_text, addr_text)) => {
+                let parsed_peer = mneme_sync::parse_endpoint_id(peer_text).map_err(sync_error)?;
+                if parsed_peer != expected_peer {
+                    return Err(crate::CliError::Message(format!(
+                        "--peer-addr peer {parsed_peer} does not match --peer {expected_peer}"
+                    )));
+                }
+                addr_text
+            }
+            None => raw.as_str(),
+        };
+        let sock = addr_part.parse::<std::net::SocketAddr>().map_err(|error| {
+            crate::CliError::Message(format!("invalid --peer-addr {raw:?}: {error}"))
+        })?;
+        parsed.push(sock);
+    }
+    Ok(parsed)
+}
+
 fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let custom_state_dir = args.state_dir.is_some();
     let paths = sync_paths(&args.destination, args.state_dir);
     let peer = mneme_sync::parse_endpoint_id(&args.peer).map_err(sync_error)?;
+    let peer_addrs = parse_sync_peer_addrs(peer, &args.peer_addrs)?;
     let scope = crate::parse_scope_id(&args.scope)?;
-    let secret_key =
-        mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
+    let identity_path = args.identity.unwrap_or_else(|| paths.identity_path());
+    let secret_key = mneme_sync::load_or_create_secret_key(&identity_path).map_err(sync_error)?;
     let allowlist = mneme_sync::SharedAllowlist::new(
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?,
     );
@@ -911,7 +988,10 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
         .map(mneme_sync::CapabilityToken::load)
         .transpose()
         .map_err(sync_error)?;
-    let (discovery, relay) = args.discovery.into_modes();
+    let (discovery, mut relay) = args.discovery.into_modes();
+    if args.no_relay {
+        relay = mneme_sync::RelayPreference::Disabled;
+    }
 
     // If `destination` was pre-initialized only with `<destination>/sync` before
     // the initial restore, move `sync/` aside so `portability::restore` can
@@ -941,9 +1021,9 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
         })
         .await
         .map_err(sync_error)?;
-        if !args.peer_addrs.is_empty() {
+        if !peer_addrs.is_empty() {
             let mut addr = iroh::EndpointAddr::new(peer);
-            for sock in args.peer_addrs {
+            for sock in peer_addrs {
                 addr = addr.with_ip_addr(sock);
             }
             node.add_peer_addr(addr);

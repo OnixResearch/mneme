@@ -229,3 +229,100 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
     assert!(html2.contains("Beta Note"), "{html2}");
     assert_eq!(prev2_json["workspaceRevision"].as_str(), Some(rev2));
 }
+
+#[test]
+fn document_preview_renders_code_analysis_standing_bundle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let root_str = root.to_str().expect("utf8 root");
+
+    let init = run_mneme(&["workspace", "init", root_str]);
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let init_json: serde_json::Value = serde_json::from_slice(&init.stdout).expect("init json");
+    let base_rev = init_json["revision"].as_str().expect("base rev");
+
+    let id_api = "61111111111111111111111111111111";
+    let id_mod_a = "62222222222222222222222222222222";
+    let id_mod_b = "63333333333333333333333333333333";
+    let id_dep_ab = "64444444444444444444444444444444";
+    let id_dep_ba = "65555555555555555555555555555555";
+    let id_export = "66666666666666666666666666666666";
+
+    let records_path = root.join("code_records.json");
+    std::fs::write(
+        &records_path,
+        serde_json::to_vec(&serde_json::json!({
+            "format": "mneme.workspace-command",
+            "version": 1,
+            "baseRevision": base_rev,
+            "actor": "local-operator",
+            "scope": { "class": "user", "local": "default" },
+            "idempotencyKey": "code-bundle-seed",
+            "records": [
+                entity_record_json(id_api, "a1111111111111111111111111111111", "fn", "public_handler", 100),
+                entity_record_json(id_mod_a, "a2222222222222222222222222222222", "module", "crate::alpha", 101),
+                entity_record_json(id_mod_b, "a3333333333333333333333333333333", "module", "crate::beta", 102),
+                relation_record_json(id_export, "a6666666666666666666666666666666", "exports", id_mod_a, id_api, 102),
+                relation_record_json(id_dep_ab, "a4444444444444444444444444444444", "imports", id_mod_a, id_mod_b, 103),
+                relation_record_json(id_dep_ba, "a5555555555555555555555555555555", "imports", id_mod_b, id_mod_a, 104),
+            ]
+        }))
+        .expect("serialize"),
+    )
+    .expect("write records");
+    let commit = run_mneme(&[
+        "workspace",
+        "commit",
+        root_str,
+        records_path.to_str().expect("path"),
+    ]);
+    assert!(
+        commit.status.success(),
+        "commit failed: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    std::fs::create_dir_all(root.join("working")).expect("working dir");
+    std::fs::write(
+        root.join("working/code_report.adoc"),
+        "= Code Report\n\n[mneme-query, bundle=code-analysis, relation=untested_public_api, limit=25]\n\n[mneme-query, bundle=code-analysis, relation=dependency_cycle, limit=25]\n",
+    )
+    .expect("write code_report.adoc");
+    let import = run_mneme(&[
+        "document",
+        "import",
+        "--scope",
+        "user:default",
+        "--actor",
+        "local-operator",
+        "--idempotency-key",
+        "import-code-report",
+        root_str,
+        "code_report.adoc",
+    ]);
+    assert!(
+        import.status.success(),
+        "import failed: {}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    let import_json: serde_json::Value =
+        serde_json::from_slice(&import.stdout).expect("import json");
+    let doc_id = import_json["documentId"].as_str().expect("doc id");
+
+    let preview = run_mneme(&["document", "preview", root_str, doc_id]);
+    assert!(
+        preview.status.success(),
+        "preview failed: {}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview_json: serde_json::Value =
+        serde_json::from_slice(&preview.stdout).expect("preview json");
+    let html = preview_json["html"].as_str().expect("html");
+    assert!(html.contains("public_handler"), "{html}");
+    assert!(html.contains("crate::alpha"), "{html}");
+    assert!(html.contains("crate::beta"), "{html}");
+}
