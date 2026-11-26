@@ -3655,3 +3655,144 @@ fn oracle_verdict_bundle_surfaces_unblocked_retests_except_those_already_run() {
         ]
     );
 }
+
+/// Seed a workspace from the oracle-verdict fixture and run the v2
+/// `mneme.causal-skeleton` rule bundle for one derived relation.
+fn causal_skeleton_rows(relation: &str) -> Vec<Vec<String>> {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8 root");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let mut command: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            repository().join("fixtures/oracle-verdicts/workspace-command.json"),
+        )
+        .expect("fixture command"),
+    )
+    .expect("fixture JSON");
+    command["baseRevision"] = initialized["revision"].clone();
+    let command_path = temp.path().join("command.json");
+    std::fs::write(&command_path, command.to_string()).expect("command file");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    let rules = repository().join("examples/causal-skeleton-rules.json");
+    let output = run(&[
+        "memory",
+        "query",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules.to_str().expect("rules path"),
+        "--relation",
+        relation,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["exhaustive"], true, "{result}");
+    assert_eq!(result["truncated"], false, "{result}");
+    assert_eq!(result["ruleBundle"]["id"], "mneme.causal-skeleton");
+    assert_eq!(result["ruleBundle"]["version"], "2");
+    let mut rows: Vec<Vec<String>> = result["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            row["values"]
+                .as_array()
+                .expect("values")
+                .iter()
+                .map(|value| {
+                    value["v"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value["fields"][0]["v"].as_str().expect("id").to_owned())
+                })
+                .collect()
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn oracle_verdict_causal_v2_blocks_conjunctive_and_conflicting_retests() {
+    const HYPOTHESIS_H1: u128 = 0x01;
+    const HYPOTHESIS_H5: u128 = 0x05;
+    const BLOCKER_B3: u128 = 0x0c;
+    const INTERVENTION_X1: u128 = 0x14;
+    const INTERVENTION_X2: u128 = 0x15;
+    const INTERVENTION_X3: u128 = 0x16;
+    const CONDITION_C2: u128 = 0x1f;
+
+    // Neither H1 (unmitigated conjunctive blocker B3) nor H5 (X3 invalidates
+    // M2's precondition C2) is a ready retest candidate.
+    assert!(causal_skeleton_rows("ready_retest_candidate").is_empty());
+    assert_eq!(
+        causal_skeleton_rows("remaining_blocker"),
+        vec![
+            vec![
+                fixture_id(HYPOTHESIS_H1),
+                fixture_id(INTERVENTION_X1),
+                fixture_id(BLOCKER_B3),
+            ],
+            vec![
+                fixture_id(HYPOTHESIS_H1),
+                fixture_id(INTERVENTION_X2),
+                fixture_id(BLOCKER_B3),
+            ],
+        ]
+    );
+    assert_eq!(
+        causal_skeleton_rows("intervention_conflict"),
+        vec![vec![
+            fixture_id(HYPOTHESIS_H5),
+            fixture_id(INTERVENTION_X3),
+            fixture_id(CONDITION_C2),
+        ]]
+    );
+}
+
+#[test]
+fn oracle_verdict_causal_v2_separates_valid_refutation_and_transportability() {
+    const HYPOTHESIS_H1: u128 = 0x01;
+    const HYPOTHESIS_H5: u128 = 0x05;
+    const CONDITION_C1: u128 = 0x1e;
+    const VERDICT_V1: u128 = 0x28;
+    const VERDICT_V5: u128 = 0x2d;
+    const MECHANISM_M2: u128 = 0x34;
+    const TARGET_T1: u128 = 0x40;
+
+    // V1 falsified H1 under violated precondition C1; V5 falsified H5 under
+    // satisfied precondition C2.
+    assert_eq!(
+        causal_skeleton_rows("untested_precondition"),
+        vec![vec![
+            fixture_id(VERDICT_V1),
+            fixture_id(HYPOTHESIS_H1),
+            fixture_id(CONDITION_C1),
+        ]]
+    );
+    assert_eq!(
+        causal_skeleton_rows("valid_refutation"),
+        vec![vec![fixture_id(VERDICT_V5), fixture_id(HYPOTHESIS_H5)]]
+    );
+    // V5 on M2 transports to T1 (only irrelevant C3 shifts), not to T2 (where
+    // precondition C2 shifts).
+    assert_eq!(
+        causal_skeleton_rows("verdict_transports"),
+        vec![vec![
+            fixture_id(VERDICT_V5),
+            fixture_id(MECHANISM_M2),
+            fixture_id(TARGET_T1),
+        ]]
+    );
+}
