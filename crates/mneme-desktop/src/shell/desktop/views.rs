@@ -4125,19 +4125,95 @@ pub(super) fn block_element<'a>(
     }
 }
 
+/// Honest empty-row message for an inline `[mneme-query]` outcome.
+///
+/// Never claims `"No matching rows."` when execution was non-exhaustive,
+/// truncated, or did not establish absence.
+pub(super) fn datalog_empty_rows_message(
+    outcome: &mneme_doc::datalog::QueryOutcome,
+) -> &'static str {
+    if outcome.exhaustive && outcome.absence_established && !outcome.truncated {
+        "No matching rows."
+    } else {
+        "No matching rows found within budget (incomplete/non-exhaustive — absence not established)"
+    }
+}
+
+/// Coverage and honesty status pills shown for an inline `[mneme-query]` outcome.
+pub(super) fn datalog_status_pills(
+    outcome: &mneme_doc::datalog::QueryOutcome,
+) -> Vec<(&'static str, mneme_desktop::design::Role)> {
+    let mut pills = Vec::with_capacity(3);
+    if outcome.status == mneme_datalog::ExecutionStatus::Failed {
+        pills.push(("Failed", mneme_desktop::design::Role::Danger));
+    } else if !outcome.exhaustive {
+        pills.push((
+            "Partial / Non-exhaustive",
+            mneme_desktop::design::Role::Warning,
+        ));
+    } else if outcome.truncated {
+        pills.push(("Truncated", mneme_desktop::design::Role::Warning));
+    } else {
+        pills.push(("Complete", mneme_desktop::design::Role::Success));
+    }
+    if outcome.truncated
+        && (!outcome.exhaustive || outcome.status == mneme_datalog::ExecutionStatus::Failed)
+    {
+        pills.push(("Truncated", mneme_desktop::design::Role::Warning));
+    }
+    if outcome.absence_established {
+        pills.push(("Absence established", mneme_desktop::design::Role::Neutral));
+    } else {
+        pills.push((
+            "Absence not established",
+            mneme_desktop::design::Role::Warning,
+        ));
+    }
+    pills
+}
+
+/// Explicit revision, work, and coverage diagnostics line for an inline query.
+pub(super) fn datalog_metadata_line(outcome: &mneme_doc::datalog::QueryOutcome) -> String {
+    format!(
+        "rev {} · work {} · exhaustive: {} · truncated: {} · absence established: {}",
+        outcome.revision,
+        outcome.work,
+        if outcome.exhaustive { "yes" } else { "no" },
+        if outcome.truncated { "yes" } else { "no" },
+        if outcome.absence_established {
+            "yes"
+        } else {
+            "no"
+        },
+    )
+}
+
 /// A bounded, read-only inline Datalog query block (`[mneme-query, ...]`).
 fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, Message> {
     let content: iced::Element<'a, Message> = match state.datalog_queries.get(key) {
         Some(outcome) => {
+            let mut pills_row = iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
+            for (label, role) in datalog_status_pills(outcome) {
+                pills_row = pills_row.push(mneme_desktop::design::badge(label, role));
+            }
             let mut column = iced::widget::column![
-                iced::widget::text(format!(
-                    "Datalog: {} ({})",
-                    outcome.relation,
-                    outcome.status.name()
-                ))
-                .size(mneme_desktop::design::TEXT_SM)
-                .font(bold_font())
-                .style(mneme_desktop::design::muted_text),
+                iced::widget::row![
+                    iced::widget::text(format!(
+                        "Datalog: {} ({})",
+                        outcome.relation,
+                        outcome.status.name()
+                    ))
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .font(bold_font())
+                    .style(mneme_desktop::design::muted_text),
+                    pills_row.wrap(),
+                ]
+                .spacing(mneme_desktop::design::SPACE_SM)
+                .align_y(iced::Alignment::Center)
+                .wrap(),
+                iced::widget::text(datalog_metadata_line(outcome))
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
             ]
             .spacing(mneme_desktop::design::SPACE_XS);
             if let Some(diag) = &outcome.diagnostic {
@@ -4148,10 +4224,16 @@ fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, 
                 );
             }
             if outcome.rows.is_empty() {
+                let is_honest_empty =
+                    outcome.exhaustive && outcome.absence_established && !outcome.truncated;
                 column = column.push(
-                    iced::widget::text("No matching rows.")
+                    iced::widget::text(datalog_empty_rows_message(outcome))
                         .size(mneme_desktop::design::TEXT_SM)
-                        .style(mneme_desktop::design::muted_text),
+                        .style(if is_honest_empty {
+                            mneme_desktop::design::muted_text
+                        } else {
+                            mneme_desktop::design::danger_text
+                        }),
                 );
             } else {
                 match outcome.layout {
@@ -4204,10 +4286,14 @@ fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, 
             }
             column.into()
         }
-        None => iced::widget::text("The Datalog query runs once the workspace is loaded.")
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text)
-            .into(),
+        None => iced::widget::text(if state.datalog_preview.is_busy() {
+            "Evaluating Datalog query …"
+        } else {
+            "The Datalog query runs once the workspace is loaded."
+        })
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text)
+        .into(),
     };
     iced::widget::container(content)
         .padding(mneme_desktop::design::SPACE_SM)

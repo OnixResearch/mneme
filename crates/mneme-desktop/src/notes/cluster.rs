@@ -219,12 +219,32 @@ fn radius(degree: u32) -> f32 {
     3.5 + links.sqrt() * 1.4
 }
 
+/// Visual emphasis for a canvas text label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelEmphasis {
+    Primary,
+    Secondary,
+}
+
+/// Theme-aware primary and muted label colors derived from `theme.palette().text`.
+pub fn label_color(theme: &iced::Theme, emphasis: LabelEmphasis) -> iced::Color {
+    let ink = theme.palette().text;
+    match emphasis {
+        LabelEmphasis::Primary => ink,
+        LabelEmphasis::Secondary => iced::Color {
+            a: ink.a * 0.72,
+            ..ink
+        },
+    }
+}
+
 fn label_text(
     text: &str,
     is_marked: bool,
     at: iced::Point,
     size: f32,
     area: iced::Rectangle,
+    color: iced::Color,
 ) -> iced::widget::canvas::Text {
     let content: String = if is_marked || text.chars().count() <= LABEL_CHARS {
         text.to_owned()
@@ -245,7 +265,7 @@ fn label_text(
         content,
         position: iced::Point::new(x, y),
         max_width: f32::INFINITY,
-        color: iced::Color::BLACK,
+        color,
         size: iced::Pixels(if is_marked { 12.5 } else { 10.5 }),
         line_height: iced::widget::text::LineHeight::Relative(1.2),
         font: iced::Font::DEFAULT,
@@ -305,14 +325,21 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         };
         match mouse {
             iced::mouse::Event::CursorMoved { .. } => {
-                if let Some(grab) = camera.grab {
+                let is_dragging = if let Some(grab) = camera.grab {
                     camera.offset += point - grab;
                     camera.grab = Some(point);
                     camera.has_dragged = true;
-                }
+                    true
+                } else {
+                    false
+                };
                 let hovered = self.target_at(camera, bounds, point);
-                self.hover(camera, hovered)
-                    .or_else(|| Some(iced::widget::Action::request_redraw()))
+                let hover_action = self.hover(camera, hovered);
+                if is_dragging {
+                    hover_action.or_else(|| Some(iced::widget::Action::request_redraw()))
+                } else {
+                    hover_action
+                }
             }
             iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left) => {
                 camera.grab = Some(point);
@@ -451,8 +478,16 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
             if is_edge_marked {
                 let mid = iced::Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
                 let tag = format!("{} [{}]", edge.relation_type, edge.status.label());
-                label_text(&tag, true, mid, 2.0, area).draw_with(|path, _| {
-                    frame.fill(&path, ink);
+                label_text(
+                    &tag,
+                    true,
+                    mid,
+                    2.0,
+                    area,
+                    label_color(theme, LabelEmphasis::Primary),
+                )
+                .draw_with(|path, color| {
+                    frame.fill(&path, color);
                 });
             }
         }
@@ -497,19 +532,17 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
             frame.fill(&iced::widget::canvas::Path::circle(at, size), fill);
 
             if is_marked || position < LABELLED {
-                label_text(&node.label, is_marked, at, size, area).draw_with(|path, color| {
-                    frame.fill(
-                        &path,
-                        if is_marked {
-                            ink
-                        } else {
-                            iced::Color {
-                                a: color.a * 0.72,
-                                ..ink
-                            }
-                        },
-                    );
-                });
+                let emphasis = if is_marked {
+                    LabelEmphasis::Primary
+                } else {
+                    LabelEmphasis::Secondary
+                };
+                let color = label_color(theme, emphasis);
+                label_text(&node.label, is_marked, at, size, area, color).draw_with(
+                    |path, color| {
+                        frame.fill(&path, color);
+                    },
+                );
             }
         }
 
@@ -529,5 +562,217 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         } else {
             iced::mouse::Interaction::Idle
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::canvas::Program as _;
+
+    fn sample_graph() -> (
+        crate::model::cluster::ClusterGraph,
+        mneme_core::RecordId,
+        mneme_core::RecordId,
+        mneme_core::RecordId,
+    ) {
+        let node_a = mneme_core::RecordId::from_bytes([0x11; 16]);
+        let node_b = mneme_core::RecordId::from_bytes([0x22; 16]);
+        let edge_ab = mneme_core::RecordId::from_bytes([0x33; 16]);
+        let graph = crate::model::cluster::ClusterGraph {
+            metadata: crate::model::ViewMetadata {
+                revision: mneme_core::WorkspaceRevisionId::from_bytes([0x01; 16]),
+                generation: 1,
+                scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar")
+                    .expect("scope"),
+                schema_version: 1,
+                rule_version: "none".to_owned(),
+                index_version: "sqlite-projection".to_owned(),
+            },
+            mode: crate::model::cluster::ClusterMode::Clusters,
+            center: None,
+            nodes: vec![
+                crate::model::cluster::ClusterNode {
+                    projection: crate::model::ProjectionId("n0".to_owned()),
+                    canonical: node_a,
+                    revision: mneme_core::RevisionId::from_bytes([0x12; 16]),
+                    label: "Alpha".to_owned(),
+                    entity_type: "paper".to_owned(),
+                    external_id: None,
+                    cluster: "c0".to_owned(),
+                    depth: 0,
+                    x: 0.25,
+                    y: 0.5,
+                    degree: 1,
+                    proposed_degree: 1,
+                },
+                crate::model::cluster::ClusterNode {
+                    projection: crate::model::ProjectionId("n1".to_owned()),
+                    canonical: node_b,
+                    revision: mneme_core::RevisionId::from_bytes([0x23; 16]),
+                    label: "Beta".to_owned(),
+                    entity_type: "paper".to_owned(),
+                    external_id: None,
+                    cluster: "c0".to_owned(),
+                    depth: 1,
+                    x: 0.75,
+                    y: 0.5,
+                    degree: 1,
+                    proposed_degree: 1,
+                },
+            ],
+            edges: vec![crate::model::cluster::ClusterEdge {
+                projection: crate::model::ProjectionId("e0".to_owned()),
+                canonical: edge_ab,
+                revision: mneme_core::RevisionId::from_bytes([0x44; 16]),
+                from: node_a,
+                to: node_b,
+                from_index: 0,
+                to_index: 1,
+                relation_type: "lexically_similar".to_owned(),
+                status: crate::model::cluster::EdgeEpistemicStatus::Proposed,
+                summary: "proposed".to_owned(),
+            }],
+            clusters: vec![crate::model::cluster::ClusterGroupSummary {
+                name: "c0".to_owned(),
+                node_count: 2,
+                accepted_edges: 0,
+                proposed_edges: 1,
+            }],
+            available_relation_types: vec!["lexically_similar".to_owned()],
+            max_nodes: 256,
+            max_edges: 512,
+            max_depth: 2,
+            coverage: crate::model::cluster::ClusterCoverage {
+                node_limit_reached: false,
+                edge_limit_reached: false,
+                depth_limit_reached: false,
+                candidate_entities_seen: 2,
+                candidate_relations_seen: 1,
+                omitted_non_entity_relations: 0,
+                rejected_relations_hidden: 0,
+            },
+        };
+        (graph, node_a, node_b, edge_ab)
+    }
+
+    #[test]
+    fn dark_mode_label_color_uses_theme_text_never_black() {
+        let dark = iced::Theme::Dark;
+        let primary = label_color(&dark, LabelEmphasis::Primary);
+        let secondary = label_color(&dark, LabelEmphasis::Secondary);
+        let expected_text = dark.palette().text;
+        assert_eq!(primary, expected_text);
+        assert_ne!(primary, iced::Color::BLACK);
+        assert_ne!(secondary, iced::Color::BLACK);
+        assert!(secondary.a < primary.a);
+        assert_eq!(
+            (secondary.r, secondary.g, secondary.b),
+            (expected_text.r, expected_text.g, expected_text.b)
+        );
+        let text = label_text(
+            "Sparse Attention Routing",
+            true,
+            iced::Point::new(100.0, 100.0),
+            6.0,
+            iced::Rectangle::with_size(iced::Size::new(400.0, 400.0)),
+            primary,
+        );
+        assert_eq!(text.color, expected_text);
+        assert_ne!(text.color, iced::Color::BLACK);
+    }
+
+    #[test]
+    fn cursor_moved_stops_idle_redraw_storm_and_redraws_on_hover_change_or_pan() {
+        let (graph, node_a, _node_b, _edge_ab) = sample_graph();
+        let canvas = Canvas::new(&graph, None, |id| id, |id| id);
+        let mut camera = Camera::default();
+        let bounds = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(400.0, 400.0));
+
+        // Moving inside empty space must NOT request redraws.
+        let empty_1 = iced::Point::new(20.0, 20.0);
+        let empty_2 = iced::Point::new(25.0, 22.0);
+        assert!(
+            canvas
+                .update(
+                    &mut camera,
+                    &iced::widget::canvas::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: empty_1,
+                    }),
+                    bounds,
+                    iced::mouse::Cursor::Available(empty_1),
+                )
+                .is_none(),
+            "first idle CursorMoved in empty region must not trigger redraw"
+        );
+        assert!(
+            canvas
+                .update(
+                    &mut camera,
+                    &iced::widget::canvas::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: empty_2,
+                    }),
+                    bounds,
+                    iced::mouse::Cursor::Available(empty_2),
+                )
+                .is_none(),
+            "repeated idle CursorMoved in empty region must not trigger redraw"
+        );
+
+        // Moving onto node_a changes hovered target -> must produce an action.
+        let node_pos = camera.place(bounds, graph.nodes[0].x, graph.nodes[0].y);
+        assert!(
+            canvas
+                .update(
+                    &mut camera,
+                    &iced::widget::canvas::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: node_pos,
+                    }),
+                    bounds,
+                    iced::mouse::Cursor::Available(node_pos),
+                )
+                .is_some(),
+            "entering a node must request redraw / emit hover"
+        );
+        assert_eq!(camera.hovered, Some(CanvasTarget::Node(node_a)));
+
+        // Moving 1 px while remaining over the same node must NOT redraw.
+        let same_node_pos = iced::Point::new(node_pos.x + 1.0, node_pos.y);
+        assert!(
+            canvas
+                .update(
+                    &mut camera,
+                    &iced::widget::canvas::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: same_node_pos,
+                    }),
+                    bounds,
+                    iced::mouse::Cursor::Available(same_node_pos),
+                )
+                .is_none(),
+            "moving within the same hovered node must not trigger redraw"
+        );
+
+        // Grabbing and panning MUST request a redraw even in empty space.
+        let _ = canvas.update(
+            &mut camera,
+            &iced::widget::canvas::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left,
+            )),
+            bounds,
+            iced::mouse::Cursor::Available(empty_1),
+        );
+        assert!(
+            canvas
+                .update(
+                    &mut camera,
+                    &iced::widget::canvas::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: empty_2,
+                    }),
+                    bounds,
+                    iced::mouse::Cursor::Available(empty_2),
+                )
+                .is_some(),
+            "panning while grabbed must request a redraw"
+        );
     }
 }

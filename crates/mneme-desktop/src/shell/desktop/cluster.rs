@@ -6,6 +6,11 @@
 
 use super::*;
 
+/// Delay after typing in the cluster filter before reloading the SQLite graph.
+pub(super) const FILTER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(180);
+/// Timer cadence while a debounced cluster filter reload is waiting.
+pub(super) const FILTER_TICK: std::time::Duration = std::time::Duration::from_millis(45);
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) query: mneme_desktop::model::cluster::ClusterQuery,
@@ -17,8 +22,19 @@ pub(super) struct Panel {
     pub(super) rationale: String,
     pub(super) blocker_id: String,
     pub(super) message: String,
-    pub(super) busy: bool,
-    pub(super) serial: u64,
+    pub(super) graph_loading: bool,
+    pub(super) commit_in_flight: bool,
+    pub(super) graph_serial: u64,
+    pub(super) inspect_serial: u64,
+    pub(super) commit_serial: u64,
+    pub(super) filter_serial: u64,
+    pub(super) filter_pending: Option<(u64, Option<std::time::Instant>)>,
+}
+
+impl Panel {
+    pub(super) fn is_filter_waiting(&self) -> bool {
+        self.filter_pending.is_some()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +46,7 @@ pub(in crate::shell::desktop) enum Action {
     SetEpistemic(mneme_desktop::model::cluster::EpistemicFilter),
     SetDepth(u32),
     FilterText(String),
+    FilterTick(std::time::Instant),
     RelationType(Option<String>),
     ToggleClusterFilter(String),
     ClearFilters,
@@ -90,6 +107,27 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         }
         Action::FilterText(text) => {
             state.cluster.query.filter_text = text;
+            state.cluster.filter_serial = state.cluster.filter_serial.saturating_add(1);
+            let serial = state.cluster.filter_serial;
+            state.cluster.filter_pending = Some((serial, None));
+            iced::Task::none()
+        }
+        Action::FilterTick(now) => {
+            let Some((serial, since)) = state.cluster.filter_pending.as_mut() else {
+                return iced::Task::none();
+            };
+            let serial = *serial;
+            let Some(started) = *since else {
+                *since = Some(now);
+                return iced::Task::none();
+            };
+            if now.saturating_duration_since(started) < FILTER_DEBOUNCE {
+                return iced::Task::none();
+            }
+            state.cluster.filter_pending = None;
+            if serial != state.cluster.filter_serial {
+                return iced::Task::none();
+            }
             load_graph(state)
         }
         Action::RelationType(rel) => {
@@ -117,6 +155,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         Action::SelectNode(node_id) => select_node(state, node_id),
         Action::SelectEdge(edge_id) => select_edge(state, edge_id),
         Action::ClearSelection => {
+            let _ = next_inspect_serial(&mut state.cluster);
             state.cluster.selection = None;
             state.cluster.node_inspector = None;
             state.cluster.edge_inspector = None;
@@ -153,10 +192,10 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         ),
         Action::StepSelection(forward) => step_selection(state, forward),
         Action::Loaded(serial, result) => {
-            if serial != state.cluster.serial {
+            if serial != state.cluster.graph_serial {
                 return iced::Task::none();
             }
-            state.cluster.busy = false;
+            state.cluster.graph_loading = false;
             let Some(outcome) = result.take() else {
                 return iced::Task::none();
             };
@@ -172,6 +211,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
                     });
                     state.cluster.selection = selection;
                     if selection.is_none() {
+                        let _ = next_inspect_serial(&mut state.cluster);
                         state.cluster.node_inspector = None;
                         state.cluster.edge_inspector = None;
                     }
@@ -188,6 +228,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
                     }
                 }
                 Err(error) => {
+                    let _ = next_inspect_serial(&mut state.cluster);
                     state.cluster.graph = None;
                     state.cluster.selection = None;
                     state.cluster.node_inspector = None;
@@ -198,7 +239,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
             iced::Task::none()
         }
         Action::NodeInspected(serial, result) => {
-            if serial != state.cluster.serial {
+            if serial != state.cluster.inspect_serial {
                 return iced::Task::none();
             }
             let Some(outcome) = result.take() else {
@@ -216,7 +257,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
             iced::Task::none()
         }
         Action::EdgeInspected(serial, result) => {
-            if serial != state.cluster.serial {
+            if serial != state.cluster.inspect_serial {
                 return iced::Task::none();
             }
             let Some(outcome) = result.take() else {
@@ -234,10 +275,10 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
             iced::Task::none()
         }
         Action::DecisionCommitted(serial, result) => {
-            if serial != state.cluster.serial {
+            if serial != state.cluster.commit_serial {
                 return iced::Task::none();
             }
-            state.cluster.busy = false;
+            state.cluster.commit_in_flight = false;
             let Some(outcome) = result.take() else {
                 return iced::Task::none();
             };
@@ -258,19 +299,30 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
     }
 }
 
-fn next_serial(panel: &mut Panel) -> u64 {
-    panel.serial = panel.serial.saturating_add(1);
-    panel.serial
+fn next_graph_serial(panel: &mut Panel) -> u64 {
+    panel.graph_serial = panel.graph_serial.saturating_add(1);
+    panel.graph_serial
+}
+
+fn next_inspect_serial(panel: &mut Panel) -> u64 {
+    panel.inspect_serial = panel.inspect_serial.saturating_add(1);
+    panel.inspect_serial
+}
+
+fn next_commit_serial(panel: &mut Panel) -> u64 {
+    panel.commit_serial = panel.commit_serial.saturating_add(1);
+    panel.commit_serial
 }
 
 fn load_graph(state: &mut State) -> iced::Task<Message> {
+    state.cluster.filter_pending = None;
     let Some(vault) = state.vault.clone() else {
         state.cluster.message = "open a workspace to explore the cluster graph".to_owned();
         return iced::Task::none();
     };
-    let serial = next_serial(&mut state.cluster);
+    let serial = next_graph_serial(&mut state.cluster);
     let query = state.cluster.query.clone();
-    state.cluster.busy = true;
+    state.cluster.graph_loading = true;
     match state.work.dispatch {
         LoadDispatch::Inline => {
             let outcome = vault.cluster_graph(&query).map_err(|err| err.to_string());
@@ -288,7 +340,7 @@ fn select_node(state: &mut State, node_id: mneme_core::RecordId) -> iced::Task<M
         return iced::Task::none();
     };
     state.cluster.selection = Some(mneme_desktop::notes::cluster::CanvasTarget::Node(node_id));
-    let serial = next_serial(&mut state.cluster);
+    let serial = next_inspect_serial(&mut state.cluster);
     match state.work.dispatch {
         LoadDispatch::Inline => {
             let outcome = vault
@@ -312,7 +364,7 @@ fn select_edge(state: &mut State, edge_id: mneme_core::RecordId) -> iced::Task<M
         return iced::Task::none();
     };
     state.cluster.selection = Some(mneme_desktop::notes::cluster::CanvasTarget::Edge(edge_id));
-    let serial = next_serial(&mut state.cluster);
+    let serial = next_inspect_serial(&mut state.cluster);
     match state.work.dispatch {
         LoadDispatch::Inline => {
             let outcome = vault
@@ -335,6 +387,10 @@ fn commit_edge_decision(
     state: &mut State,
     decision: mneme_desktop::model::cluster::EdgeDecisionKind,
 ) -> iced::Task<Message> {
+    if state.cluster.commit_in_flight {
+        state.cluster.message = "wait for the current edge decision to finish".to_owned();
+        return iced::Task::none();
+    }
     let Some(vault) = state.vault.clone() else {
         state.cluster.message = "no workspace is open".to_owned();
         return iced::Task::none();
@@ -355,8 +411,8 @@ fn commit_edge_decision(
         rationale: state.cluster.rationale.clone(),
         blocker_id: Some(state.cluster.blocker_id.clone()),
     };
-    let serial = next_serial(&mut state.cluster);
-    state.cluster.busy = true;
+    let serial = next_commit_serial(&mut state.cluster);
+    state.cluster.commit_in_flight = true;
     match state.work.dispatch {
         LoadDispatch::Inline => {
             let outcome = vault
@@ -385,6 +441,32 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
         state.cluster.message = "no cluster graph loaded".to_owned();
         return iced::Task::none();
     };
+    if state.cluster.query.mode == mneme_desktop::model::cluster::ClusterMode::Proposals {
+        let proposed_edges: Vec<mneme_core::RecordId> = graph
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.status == mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed
+            })
+            .map(|edge| edge.canonical)
+            .collect();
+        if !proposed_edges.is_empty() {
+            let current_idx = match state.cluster.selection {
+                Some(mneme_desktop::notes::cluster::CanvasTarget::Edge(id)) => {
+                    proposed_edges.iter().position(|candidate| *candidate == id)
+                }
+                _ => None,
+            };
+            let next_idx = match (current_idx, forward) {
+                (Some(idx), true) => (idx + 1) % proposed_edges.len(),
+                (Some(idx), false) => (idx + proposed_edges.len() - 1) % proposed_edges.len(),
+                (None, true) => 0,
+                (None, false) => proposed_edges.len() - 1,
+            };
+            let edge_id = proposed_edges[next_idx];
+            return select_edge(state, edge_id);
+        }
+    }
     if graph.nodes.is_empty() {
         return iced::Task::none();
     }
@@ -397,7 +479,8 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
     let next_idx = match (current_idx, forward) {
         (Some(idx), true) => (idx + 1) % graph.nodes.len(),
         (Some(idx), false) => (idx + graph.nodes.len() - 1) % graph.nodes.len(),
-        (None, _) => 0,
+        (None, true) => 0,
+        (None, false) => graph.nodes.len() - 1,
     };
     let node_id = graph.nodes[next_idx].canonical;
     select_node(state, node_id)
@@ -429,8 +512,14 @@ pub(super) fn view(state: &State) -> iced::Element<'_, Message> {
 
 pub(super) fn summary_text(state: &State) -> String {
     match state.cluster.graph.as_ref() {
+        Some(graph) if state.cluster.commit_in_flight => {
+            format!("{} · committing decision …", graph.coverage_label())
+        }
+        Some(graph) if state.cluster.graph_loading => {
+            format!("{} · reloading …", graph.coverage_label())
+        }
         Some(graph) => graph.coverage_label(),
-        None if state.cluster.busy => "Querying SQLite metadata projection …".to_owned(),
+        None if state.cluster.graph_loading => "Querying SQLite metadata projection …".to_owned(),
         None => "Bounded SQLite metadata projection".to_owned(),
     }
 }
@@ -453,8 +542,9 @@ fn cluster_controls(state: &State) -> iced::Element<'_, Message> {
             "Search: label, type:paper, rel:lexically_similar, status:proposed",
             &query.filter_text,
         )
-        .id(FOCUS_GRAPH_FILTER)
+        .id(FOCUS_CLUSTER_FILTER)
         .on_input(|val| Message::Cluster(Action::FilterText(val)))
+        .on_submit(Message::Cluster(Action::Reload))
         .size(mneme_desktop::design::TEXT_SM)
         .style(mneme_desktop::design::text_input_style)
         .width(iced::Length::Fixed(270.0)),
@@ -1026,20 +1116,29 @@ fn edge_inspector_view<'a>(
                 .size(mneme_desktop::design::TEXT_XS)
                 .style(mneme_desktop::design::text_input_style),
         );
+        let accept_action =
+            (!state.cluster.commit_in_flight).then_some(Message::Cluster(Action::AcceptEdge));
+        let reject_action =
+            (!state.cluster.commit_in_flight).then_some(Message::Cluster(Action::RejectEdge));
         col = col.push(
             iced::widget::row![
                 iced::widget::button(
-                    iced::widget::text("Accept edge").size(mneme_desktop::design::TEXT_SM),
+                    iced::widget::text(if state.cluster.commit_in_flight {
+                        "Committing …"
+                    } else {
+                        "Accept edge"
+                    })
+                    .size(mneme_desktop::design::TEXT_SM),
                 )
                 .padding([5, 10])
                 .style(mneme_desktop::design::primary_button)
-                .on_press(Message::Cluster(Action::AcceptEdge)),
+                .on_press_maybe(accept_action),
                 iced::widget::button(
                     iced::widget::text("Reject edge").size(mneme_desktop::design::TEXT_SM),
                 )
                 .padding([5, 10])
                 .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::Cluster(Action::RejectEdge)),
+                .on_press_maybe(reject_action),
             ]
             .spacing(mneme_desktop::design::SPACE_SM),
         );

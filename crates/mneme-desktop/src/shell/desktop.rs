@@ -27,6 +27,7 @@ const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
 const FOCUS_PROPERTY_VALUE: &str = "mneme.focus.property-value";
 const FOCUS_TABLE_FILTER: &str = "mneme.focus.table-filter";
 const FOCUS_GRAPH_FILTER: &str = "mneme.focus.graph-filter";
+const FOCUS_CLUSTER_FILTER: &str = "mneme.focus.cluster-filter";
 const FOCUS_RECALL_QUERY: &str = "mneme.focus.recall-query";
 const FOCUS_ASSISTANT_QUERY: &str = "mneme.focus.assistant-query";
 
@@ -54,6 +55,7 @@ enum FocusTarget {
     PropertyValue,
     TableFilter,
     GraphFilter,
+    ClusterFilter,
     RecallQuery,
     AssistantQuery,
 }
@@ -68,6 +70,7 @@ impl FocusTarget {
             FocusTarget::PropertyValue => FOCUS_PROPERTY_VALUE,
             FocusTarget::TableFilter => FOCUS_TABLE_FILTER,
             FocusTarget::GraphFilter => FOCUS_GRAPH_FILTER,
+            FocusTarget::ClusterFilter => FOCUS_CLUSTER_FILTER,
             FocusTarget::RecallQuery => FOCUS_RECALL_QUERY,
             FocusTarget::AssistantQuery => FOCUS_ASSISTANT_QUERY,
         }
@@ -82,6 +85,7 @@ impl FocusTarget {
             FocusTarget::PropertyValue => "property value",
             FocusTarget::TableFilter => "table filter",
             FocusTarget::GraphFilter => "graph filter",
+            FocusTarget::ClusterFilter => "cluster filter",
             FocusTarget::RecallQuery => "recall query",
             FocusTarget::AssistantQuery => "assistant question",
         }
@@ -293,6 +297,10 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
 /// that carries text. The shell's key layer claims them instead (see [`view`]).
 /// How often a resting pointer's hover card checks its delay.
 const GLANCE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+/// Debounce delay before inline `[mneme-query]` preview blocks run off the UI thread.
+const DATALOG_QUERY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
+/// Timer cadence while a debounced inline `[mneme-query]` preview evaluation is waiting.
+const DATALOG_QUERY_TICK: std::time::Duration = std::time::Duration::from_millis(50);
 /// Search results are shown in small pages even when the vault index is large.
 const SEARCH_NOTE_PAGE_SIZE: usize = 20;
 /// The reviewed changes are paged so the UI stays responsive for large reviews.
@@ -357,6 +365,18 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
     // A hover card waits on a short timer only while the pointer rests.
     if state.navigation.glancing.is_waiting() {
         subscriptions.push(iced::time::every(GLANCE_TICK).map(Message::GlanceTick));
+    }
+    // Inline `[mneme-query]` preview blocks wait on a short debounce timer
+    // before dispatching strictly read-only evaluation off the UI thread.
+    if state.datalog_preview.is_waiting() {
+        subscriptions.push(iced::time::every(DATALOG_QUERY_TICK).map(Message::DatalogQueryTick));
+    }
+    // Cluster Explorer text filter debounces before reloading SQLite layout.
+    if state.cluster.is_filter_waiting() {
+        subscriptions.push(
+            iced::time::every(cluster::FILTER_TICK)
+                .map(|now| Message::Cluster(cluster::Action::FilterTick(now))),
+        );
     }
     // Playback reports its position, and stops at its interval's end, on a
     // short timer only while an interval plays.
@@ -464,6 +484,25 @@ struct Work {
     reads: reads::ReadGens,
     /// The command in flight and what applying its result needs.
     command: commands::InFlight,
+}
+
+/// Debounce and serial tracking for read-only inline `[mneme-query]` previews.
+#[derive(Default)]
+struct DatalogPreviewState {
+    serial: u64,
+    note_id: Option<mneme_core::RecordId>,
+    pending: Option<(mneme_core::RecordId, u64, Option<std::time::Instant>)>,
+    in_flight: bool,
+}
+
+impl DatalogPreviewState {
+    fn is_waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.pending.is_some() || self.in_flight
+    }
 }
 
 #[derive(Default)]
@@ -756,6 +795,10 @@ struct State {
     /// What each view block of the preview shows, by its definition.
     views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
     datalog_queries: std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome>,
+    /// Shared verified-record cache for strictly read-only `[mneme-query]` previews.
+    datalog_query_cache: mneme_store::SharedRecordCache,
+    /// Debounce and in-flight state keyed by `(note_id, preview_serial)`.
+    datalog_preview: DatalogPreviewState,
     /// Counts the times `views` was recomputed, so plugin layouts rerun only then.
     views_revision: u64,
     /// Installed plugins, this vault's grants, layouts, imports and waiting edits.
@@ -909,6 +952,14 @@ impl State {
         }
     }
 
+    fn clear_datalog_queries(&mut self) {
+        self.datalog_preview.serial = self.datalog_preview.serial.saturating_add(1);
+        self.datalog_preview.note_id = None;
+        self.datalog_preview.pending = None;
+        self.datalog_preview.in_flight = false;
+        self.datalog_queries.clear();
+    }
+
     fn refresh_preview(&mut self) {
         let Some(controller) = self.controller.as_ref() else {
             self.preview.clear();
@@ -919,7 +970,7 @@ impl State {
             self.headings.clear();
             self.note_properties.clear();
             self.views.clear();
-            self.datalog_queries.clear();
+            self.clear_datalog_queries();
             return;
         };
         let source = controller.draft_source();
@@ -933,7 +984,7 @@ impl State {
             self.headings.clear();
             self.note_properties.clear();
             self.views.clear();
-            self.datalog_queries.clear();
+            self.clear_datalog_queries();
             return;
         }
         if !self.preview_limited
@@ -960,23 +1011,54 @@ impl State {
 
     /// Resolve every embed of the preview through the note index.
     fn refresh_embeds(&mut self) {
-        match self.index.as_ref() {
+        match self.index.clone() {
             Some(index) => {
-                self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
-                self.views = mneme_desktop::preview::queries::of_blocks(index, &self.preview);
-                self.datalog_queries = mneme_desktop::preview::queries::of_datalog_blocks(
-                    self.vault.as_ref(),
-                    &self.preview,
-                );
-                self.views_revision = self.views_revision.wrapping_add(1);
-                if let Some(document) = self
+                self.embeds =
+                    mneme_desktop::preview::transclusion::of_blocks(&index, &self.preview);
+                self.views = mneme_desktop::preview::queries::of_blocks(&index, &self.preview);
+                let note_id = self
                     .controller
                     .as_ref()
-                    .map(|controller| controller.state().document)
+                    .map(|controller| controller.state().document);
+                let has_datalog_blocks = self
+                    .preview
+                    .iter()
+                    .any(|block| matches!(block, mneme_desktop::preview::Block::Query { .. }));
+                if let (Some(vault), Some(doc_id)) = (self.vault.as_ref(), note_id)
+                    && has_datalog_blocks
                 {
+                    if self.datalog_preview.note_id != Some(doc_id) {
+                        self.datalog_queries.clear();
+                    }
+                    self.datalog_preview.serial = self.datalog_preview.serial.saturating_add(1);
+                    let serial = self.datalog_preview.serial;
+                    self.datalog_preview.note_id = Some(doc_id);
+                    match self.work.dispatch {
+                        LoadDispatch::Inline => {
+                            self.datalog_preview.pending = None;
+                            self.datalog_preview.in_flight = false;
+                            self.datalog_queries =
+                                mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
+                                    Some(vault),
+                                    self.datalog_query_cache.clone(),
+                                    &self.preview,
+                                );
+                        }
+                        LoadDispatch::Background => {
+                            // Never execute Datalog queries synchronously on the UI thread:
+                            // arm the ~200 ms debounce timer keyed by `(note_id, serial)`.
+                            self.datalog_preview.pending = Some((doc_id, serial, None));
+                            self.datalog_preview.in_flight = false;
+                        }
+                    }
+                } else {
+                    self.clear_datalog_queries();
+                }
+                self.views_revision = self.views_revision.wrapping_add(1);
+                if let Some(document) = note_id {
                     self.preview = mneme_desktop::preview::transclusion::labelled(
                         std::mem::take(&mut self.preview),
-                        index,
+                        &index,
                         document,
                     );
                 }
@@ -984,7 +1066,7 @@ impl State {
             None => {
                 self.embeds.clear();
                 self.views.clear();
-                self.datalog_queries.clear();
+                self.clear_datalog_queries();
                 self.views_revision = self.views_revision.wrapping_add(1);
             }
         }
@@ -1159,6 +1241,14 @@ enum Message {
     },
     /// The hover card's delay timer.
     GlanceTick(std::time::Instant),
+    /// Debounce timer for background inline `[mneme-query]` preview evaluation.
+    DatalogQueryTick(std::time::Instant),
+    /// Completed background evaluation of inline `[mneme-query]` preview blocks.
+    DatalogQueriesLoaded {
+        note_id: mneme_core::RecordId,
+        serial: u64,
+        result: Delivery<std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome>>,
+    },
     /// Use a theme file by name, or Mneme's own theme.
     UseTheme(Option<String>),
     LinkMention {
@@ -1683,6 +1773,7 @@ fn adopt_vault(
     let spell_problem = navigation::remembered::recall_spelling(state);
     editing::outliner::recall(state);
     state.vault = Some(vault);
+    state.datalog_query_cache = mneme_store::SharedRecordCache::new();
     editing::voice::load(state);
     editing::pages::load(state);
     let inbox = reads::apply_notes(state, index);
@@ -2477,6 +2568,8 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     // The index holds committed source text of the superseded view, as do
     // the conflict comparisons, and the inbox holds its claims.
     state.index = None;
+    state.clear_datalog_queries();
+    state.datalog_query_cache = mneme_store::SharedRecordCache::new();
     state.unmerged.clear();
     state.conflicts.clear();
     state.missing_files.clear();
@@ -3279,9 +3372,105 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
         }
         Message::Glance { left, entered } => navigation::glance(state, left, entered),
         Message::GlanceTick(now) => navigation::glance_tick(state, now),
+        Message::DatalogQueryTick(now) => handle_datalog_query_tick(state, now),
+        Message::DatalogQueriesLoaded {
+            note_id,
+            serial,
+            result,
+        } => {
+            if let Some(outcomes) = result.take() {
+                apply_datalog_queries(state, note_id, serial, outcomes);
+            }
+            iced::Task::none()
+        }
         Message::UseTheme(name) => navigation::remembered::use_theme(state, name),
         _ => update_navigation(state, message),
     }
+}
+
+fn handle_datalog_query_tick(state: &mut State, now: std::time::Instant) -> iced::Task<Message> {
+    let Some((note_id, serial, since)) = state.datalog_preview.pending.as_mut() else {
+        return iced::Task::none();
+    };
+    let note_id = *note_id;
+    let serial = *serial;
+    let Some(started) = *since else {
+        *since = Some(now);
+        return iced::Task::none();
+    };
+    if now.saturating_duration_since(started) < DATALOG_QUERY_DEBOUNCE {
+        return iced::Task::none();
+    }
+    state.datalog_preview.pending = None;
+    let is_current_note = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == note_id);
+    if !is_current_note
+        || state.datalog_preview.note_id != Some(note_id)
+        || state.datalog_preview.serial != serial
+    {
+        return iced::Task::none();
+    }
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    let blocks: Vec<mneme_desktop::preview::Block> = state
+        .preview
+        .iter()
+        .filter(|block| matches!(block, mneme_desktop::preview::Block::Query { .. }))
+        .cloned()
+        .collect();
+    if blocks.is_empty() {
+        return iced::Task::none();
+    }
+    let cache = state.datalog_query_cache.clone();
+    state.datalog_preview.in_flight = true;
+    match state.work.dispatch {
+        LoadDispatch::Inline => {
+            let outcomes = mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
+                Some(&vault),
+                cache,
+                &blocks,
+            );
+            apply_datalog_queries(state, note_id, serial, outcomes);
+            iced::Task::none()
+        }
+        LoadDispatch::Background => iced::Task::perform(
+            async move {
+                mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
+                    Some(&vault),
+                    cache,
+                    &blocks,
+                )
+            },
+            move |outcomes| Message::DatalogQueriesLoaded {
+                note_id,
+                serial,
+                result: Delivery::new(outcomes),
+            },
+        ),
+    }
+}
+
+fn apply_datalog_queries(
+    state: &mut State,
+    note_id: mneme_core::RecordId,
+    serial: u64,
+    outcomes: std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome>,
+) {
+    let is_current_note = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == note_id);
+    if !is_current_note
+        || state.datalog_preview.note_id != Some(note_id)
+        || state.datalog_preview.serial != serial
+    {
+        return;
+    }
+    state.datalog_preview.in_flight = false;
+    state.datalog_queries = outcomes;
 }
 
 /// Graph and table navigation, selection and bounded paging messages.
@@ -3672,9 +3861,14 @@ fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<ic
     if let Some(shortcut) =
         navigation::chords::shortcut_for_keymap(&event, &state.keymap, is_vim_normal)
     {
-        // A proposal decision is only legal while the inspector is visible.
+        // A proposal decision is only legal while a proposal or cluster edge
+        // inspector is visible.
+        let is_cluster_edge_review = state.navigation.link_graph
+            == Some(navigation::GraphScope::Cluster)
+            && state.cluster.edge_inspector.is_some();
         if matches!(shortcut, Message::AcceptProposal | Message::RejectProposal)
             && state.claim_inspector.is_none()
+            && !is_cluster_edge_review
         {
             state.proposal_message = "open a proposal before deciding".to_owned();
             return Some(iced::Task::none());
@@ -3721,12 +3915,19 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         ContextTab::Assistant => targets.push(FocusTarget::AssistantQuery),
     }
     if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
-        targets.push(FocusTarget::GraphFilter);
+        targets.push(FocusTarget::ClusterFilter);
     }
     targets
 }
 
 fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<iced::Task<Message>> {
+    let target = if target == FocusTarget::GraphFilter
+        && state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+    {
+        FocusTarget::ClusterFilter
+    } else {
+        target
+    };
     if !available_focus_targets(state).contains(&target) {
         // Naming a control that this tab does not render would leave the user
         // with a focus claim and no focused widget (DesktopAudit-7).
