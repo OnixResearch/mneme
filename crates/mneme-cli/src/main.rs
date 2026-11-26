@@ -31,6 +31,7 @@ mod implementationcmd;
 mod inetcmd;
 mod ingestcmd;
 mod inkcmd;
+mod labcmd;
 mod memorycmd;
 mod minercmd;
 mod modelconfig;
@@ -156,6 +157,11 @@ enum Command {
     Code {
         #[command(subcommand)]
         command: codecmd::Command,
+    },
+    /// Universal Onix lab-run receipt ingestion and read-only Datalog frontier queries.
+    Lab {
+        #[command(subcommand)]
+        command: labcmd::Command,
     },
 }
 
@@ -1042,6 +1048,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Miner { command } => minercmd::run(command),
         Command::Implementation { command } => implementationcmd::run(command),
         Command::Code { command } => codecmd::run(command),
+        Command::Lab { command } => labcmd::run(command),
     }
 }
 
