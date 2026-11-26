@@ -1081,6 +1081,12 @@ impl State {
                         .style(crate::design::muted_text)
                         .into()
                 }
+                Err(crate::preview::view::ShellBlock::Query(_)) => {
+                    iced::widget::text("Datalog queries show on the desktop.")
+                        .size(crate::design::TEXT_SM)
+                        .style(crate::design::muted_text)
+                        .into()
+                }
             });
         }
         column.into()

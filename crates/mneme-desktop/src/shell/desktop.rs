@@ -755,6 +755,7 @@ struct State {
     canvas: CanvasPane,
     /// What each view block of the preview shows, by its definition.
     views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
+    datalog_queries: std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome>,
     /// Counts the times `views` was recomputed, so plugin layouts rerun only then.
     views_revision: u64,
     /// Installed plugins, this vault's grants, layouts, imports and waiting edits.
@@ -918,6 +919,7 @@ impl State {
             self.headings.clear();
             self.note_properties.clear();
             self.views.clear();
+            self.datalog_queries.clear();
             return;
         };
         let source = controller.draft_source();
@@ -931,6 +933,7 @@ impl State {
             self.headings.clear();
             self.note_properties.clear();
             self.views.clear();
+            self.datalog_queries.clear();
             return;
         }
         if !self.preview_limited
@@ -961,6 +964,10 @@ impl State {
             Some(index) => {
                 self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
                 self.views = mneme_desktop::preview::queries::of_blocks(index, &self.preview);
+                self.datalog_queries = mneme_desktop::preview::queries::of_datalog_blocks(
+                    self.vault.as_ref(),
+                    &self.preview,
+                );
                 self.views_revision = self.views_revision.wrapping_add(1);
                 if let Some(document) = self
                     .controller
@@ -977,6 +984,7 @@ impl State {
             None => {
                 self.embeds.clear();
                 self.views.clear();
+                self.datalog_queries.clear();
                 self.views_revision = self.views_revision.wrapping_add(1);
             }
         }

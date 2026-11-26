@@ -31,6 +31,7 @@ pub fn of_blocks(
             | super::Block::Image { .. }
             | super::Block::Rule
             | super::Block::Embed { .. }
+            | super::Block::Query { .. }
             | super::Block::Table { .. } => None,
         })
         .take(PER_NOTE_LIMIT)
@@ -40,4 +41,90 @@ pub fn of_blocks(
             (definition.clone(), shown)
         })
         .collect()
+}
+
+/// Evaluate every `[mneme-query]` block of `blocks` read-only against the
+/// current workspace revision.
+pub fn of_datalog_blocks(
+    vault: Option<&crate::notes::Vault>,
+    blocks: &[super::Block],
+) -> std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome> {
+    let query_blocks: Vec<(
+        &str,
+        &Result<mneme_doc::datalog::QuerySpec, String>,
+        Option<&str>,
+    )> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            super::Block::Query { key, spec, body } => Some((key.as_str(), spec, body.as_deref())),
+            _ => None,
+        })
+        .take(PER_NOTE_LIMIT)
+        .collect();
+    if query_blocks.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    let Some(vault) = vault else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(mut workspace) = vault.open_workspace_handle() else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(revision) = workspace.current_revision() else {
+        return std::collections::BTreeMap::new();
+    };
+    let ctx = mneme_doc::datalog::EvaluationContext {
+        revision,
+        scope: vault.scope().clone(),
+        allow_stale: false,
+    };
+    let mut outcomes = std::collections::BTreeMap::new();
+    for (key, spec_res, body) in query_blocks {
+        let outcome = match spec_res {
+            Ok(spec) => match mneme_doc::datalog::prepare(spec, body) {
+                Ok(prepared) => mneme_doc::datalog::evaluate(&mut workspace, &ctx, &prepared),
+                Err(msg) => failed_outcome(
+                    spec.relation.as_deref().unwrap_or("unknown"),
+                    spec.layout,
+                    revision,
+                    msg,
+                ),
+            },
+            Err(msg) => failed_outcome(
+                "unknown",
+                mneme_doc::datalog::QueryLayout::Table,
+                revision,
+                msg.clone(),
+            ),
+        };
+        outcomes.insert(key.to_owned(), outcome);
+    }
+    outcomes
+}
+
+fn failed_outcome(
+    relation: &str,
+    layout: mneme_doc::datalog::QueryLayout,
+    revision: mneme_core::WorkspaceRevisionId,
+    message: String,
+) -> mneme_doc::datalog::QueryOutcome {
+    mneme_doc::datalog::QueryOutcome {
+        relation: relation.to_owned(),
+        layout,
+        status: mneme_datalog::ExecutionStatus::Failed,
+        columns: Vec::new(),
+        rows: Vec::new(),
+        truncated: false,
+        exhaustive: false,
+        absence_established: false,
+        work: 0,
+        diagnostic: Some(mneme_doc::Diagnostic::warning(
+            "datalog-query-invalid",
+            message,
+            1,
+            1,
+            None,
+        )),
+        revision,
+    }
 }
