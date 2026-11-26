@@ -266,6 +266,7 @@ pub(crate) fn ingest_with_transport(
                 },
                 mneme_memory::SourceProvenance {
                     acquisition: mneme_core::Acquisition::Imported,
+                    derivation: None,
                     derived_from: None,
                     media_extent: None,
                     media_transform: None,
@@ -293,6 +294,7 @@ pub(crate) fn ingest_with_transport(
                 },
                 mneme_memory::SourceProvenance {
                     acquisition: mneme_core::Acquisition::Imported,
+                    derivation: None,
                     derived_from: None,
                     media_extent: None,
                     media_transform: None,

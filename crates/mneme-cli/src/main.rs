@@ -1123,7 +1123,10 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
                         .current_record(record_id)
                         .map_err(|error| CliError::Message(error.to_string()))?
                         .ok_or_else(|| {
-                            CliError::Message(format!("record {} was not found", record_id.to_hex()))
+                            CliError::Message(format!(
+                                "record {} was not found",
+                                record_id.to_hex()
+                            ))
                         })?;
                     mneme_core::encode_document(&envelope.to_value())
                 }

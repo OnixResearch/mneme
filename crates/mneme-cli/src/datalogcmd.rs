@@ -112,7 +112,14 @@ fn build_projection(
     bundle: mneme_datalog::RuleBundle,
     limits: &crate::DatalogLimits,
 ) -> Result<mneme_datalog::Build, crate::CliError> {
-    build_projection_with_sources(service, scope, revision, bundle, limits.limits(), Vec::new())
+    build_projection_with_sources(
+        service,
+        scope,
+        revision,
+        bundle,
+        limits.limits(),
+        Vec::new(),
+    )
 }
 
 fn build_projection_with_sources(

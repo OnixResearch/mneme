@@ -453,10 +453,10 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
                 payload: src_payload,
             });
             if staged_digests.insert(digest) {
-                source_blobs.push(mneme_store::SourceBlobDraft {
-                    bytes: bytes.clone(),
-                    media_type: media_sym,
-                });
+                source_blobs.push(mneme_store::SourceBlobDraft::inline(
+                    bytes.clone(),
+                    media_sym,
+                ));
             }
             (mneme_core::SourcePin::new(src_id, src_rev), src_rev)
         };
