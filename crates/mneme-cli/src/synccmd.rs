@@ -499,6 +499,25 @@ fn current_epoch_secs() -> Result<u64, crate::CliError> {
     mneme_sync::timestamp_to_epoch_secs(now).map_err(sync_error)
 }
 
+fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
+fn load_existing_secret_key(
+    path: &std::path::Path,
+) -> Result<Option<iroh::SecretKey>, crate::CliError> {
+    let exists = path.try_exists().map_err(|error| {
+        crate::CliError::Message(format!("inspect identity {}: {error}", path.display()))
+    })?;
+    if !exists {
+        return Ok(None);
+    }
+    mneme_sync::load_or_create_secret_key(path)
+        .map(Some)
+        .map_err(sync_error)
+}
+
 fn resolve_cli_vault_id(
     root: &std::path::Path,
     paths: &mneme_sync::SyncPaths,
@@ -507,7 +526,7 @@ fn resolve_cli_vault_id(
     if let Some(vault_id) = state.vault_id {
         return Ok(vault_id);
     }
-    let workspace = crate::open_workspace(root)?;
+    let workspace = open_read_only(root)?;
     mneme_sync::resolve_vault_id(&workspace, &mneme_sync::SyncState::default()).map_err(sync_error)
 }
 
@@ -526,10 +545,12 @@ fn load_parent_token(
 fn is_token_revoked_locally(
     token: &mneme_sync::CapabilityToken,
     revocations: &mneme_sync::RevocationSet,
-    local_node_id: iroh::EndpointId,
+    local_node_id: Option<iroh::EndpointId>,
 ) -> bool {
     let mut authorized_revokers = std::collections::BTreeSet::new();
-    authorized_revokers.insert(local_node_id);
+    if let Some(node_id) = local_node_id {
+        authorized_revokers.insert(node_id);
+    }
     for link in &token.links {
         authorized_revokers.insert(link.issuer);
         if revocations
@@ -729,14 +750,13 @@ fn run_cap(command: CapCommand) -> Result<std::process::ExitCode, crate::CliErro
         }
         CapCommand::List { root, state_dir } => {
             let paths = sync_paths(&root, state_dir);
-            let key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
-                .map_err(sync_error)?;
+            let key = load_existing_secret_key(&paths.identity_path())?;
             let store = mneme_sync::CapabilityStore::load(&paths.capabilities_path())
                 .map_err(sync_error)?;
             let revocations =
                 mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
             let now_secs = current_epoch_secs()?;
-            let local_id = key.public();
+            let local_id = key.as_ref().map(iroh::SecretKey::public);
             let capabilities: Vec<_> = store
                 .entries
                 .iter()
@@ -774,9 +794,11 @@ fn run_cap(command: CapCommand) -> Result<std::process::ExitCode, crate::CliErro
                     })
                 })
                 .collect();
+            let node_id = local_id.map(|id| id.to_string());
             crate::print_json(&serde_json::json!({
                 "stateDir": paths.state_dir.display().to_string(),
-                "nodeId": local_id.to_string(),
+                "identity": node_id,
+                "nodeId": node_id,
                 "capabilities": capabilities,
                 "revocationCount": revocations.len_u64(),
                 "revocations": tombstones,
@@ -809,14 +831,15 @@ fn run_status(
     state_dir: Option<std::path::PathBuf>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(root, state_dir);
-    let key = mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
+    let node_id =
+        load_existing_secret_key(&paths.identity_path())?.map(|key| key.public().to_string());
     let allowlist = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
     let cap_store =
         mneme_sync::CapabilityStore::load(&paths.capabilities_path()).map_err(sync_error)?;
     let revocations =
         mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
-    let workspace = crate::open_workspace(root)?;
+    let workspace = open_read_only(root)?;
     let ws_status = workspace
         .status()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
@@ -825,7 +848,8 @@ fn run_status(
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let vault_id = mneme_sync::resolve_vault_id(&workspace, &state).map_err(sync_error)?;
     crate::print_json(&serde_json::json!({
-        "nodeId": key.public().to_string(),
+        "identity": node_id,
+        "nodeId": node_id,
         "vaultId": vault_id,
         "revision": ws_status.revision.to_hex(),
         "headRevisionDigest": head_digest.to_hex(),
@@ -856,6 +880,7 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
         .collect::<Result<std::collections::BTreeSet<_>, _>>()
         .map_err(sync_error)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
+    // `publish_workspace` exports a portable bundle pinned by the workspace's shared commit lock.
     let workspace = crate::open_workspace(&args.root)?;
     let vault_id = mneme_sync::resolve_vault_id(&workspace, &state).map_err(sync_error)?;
     let bootstrap = args

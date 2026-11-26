@@ -685,3 +685,313 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
         "bounded cluster query took {cluster_ms:?} over 5200 records"
     );
 }
+
+fn rev(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
+}
+
+fn ws_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+fn proposal_draft(
+    id: mneme_core::RecordId,
+    rev: mneme_core::RevisionId,
+    proposal_kind: &str,
+    candidate_rel: mneme_core::RecordId,
+    rationale: &str,
+) -> mneme_store::RecordDraft {
+    let candidate = mneme_core::Value::record(
+        mneme_core::Value::symbol("local-ref"),
+        vec![
+            candidate_rel.to_value(),
+            mneme_core::Value::symbol("relation"),
+        ],
+    );
+    mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Proposal,
+        record_id: id,
+        revision_id: rev,
+        predecessor: None,
+        scope: scope(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("proposal-kind"),
+                mneme_core::Value::symbol(proposal_kind),
+            ),
+            (mneme_core::Symbol::from("candidate"), candidate),
+            (
+                mneme_core::Symbol::from("rationale"),
+                mneme_core::Value::string(rationale.to_owned()),
+            ),
+            (
+                mneme_core::Symbol::from("status"),
+                mneme_core::Value::symbol("proposed"),
+            ),
+        ]),
+    }
+}
+
+#[test]
+fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let mut ws = create_ws(root);
+
+    let unit_a = id(0x61);
+    let unit_b = id(0x62);
+    let unit_c = id(0x63);
+    let rel_accept = id(0x64);
+    let rel_reject = id(0x65);
+    let prop_accept = id(0x66);
+    let prop_reject = id(0x67);
+
+    let base = ws.current_revision().expect("base");
+    ws.commit(mneme_store::CommitCommand {
+        base,
+        actor: "vein-importer".to_owned(),
+        scope: scope(),
+        idempotency_key: "seed-ast-clones".to_owned(),
+        records: vec![
+            entity_draft(unit_a, rev(0x61), "code_unit", "repo/a.rs::foo", None),
+            entity_draft(unit_b, rev(0x62), "code_unit", "repo/b.rs::bar", None),
+            entity_draft(unit_c, rev(0x63), "code_unit", "repo/c.rs::baz", None),
+            relation_draft(
+                rel_accept,
+                rev(0x64),
+                "ast_clone_of",
+                unit_a,
+                unit_b,
+                vec![("status", mneme_core::Value::symbol("proposed"))],
+            ),
+            relation_draft(
+                rel_reject,
+                rev(0x65),
+                "ast_clone_of",
+                unit_a,
+                unit_c,
+                vec![("status", mneme_core::Value::symbol("proposed"))],
+            ),
+            proposal_draft(
+                prop_accept,
+                rev(0x66),
+                "ast_clone_of",
+                rel_accept,
+                "clone candidate A<->B",
+            ),
+            proposal_draft(
+                prop_reject,
+                rev(0x67),
+                "ast_clone_of",
+                rel_reject,
+                "clone candidate A<->C",
+            ),
+        ],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })
+    .expect("commit clones");
+    drop(ws);
+
+    let vault = open_vault(root);
+    let query = mneme_desktop::model::cluster::ClusterQuery::default();
+
+    // Accept the first ast_clone_of edge -> both relation and companion Proposal become `accepted`.
+    let graph = vault.cluster_graph(&query).expect("graph");
+    let insp_accept = vault
+        .inspect_cluster_edge(&graph, rel_accept)
+        .expect("inspect accept edge");
+    vault
+        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
+            edge: rel_accept,
+            expected_revision: insp_accept.edge.revision,
+            base: insp_accept.metadata.clone(),
+            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Accept,
+            rationale: "verified structural duplicate".to_owned(),
+            blocker_id: None,
+        })
+        .expect("accept clone");
+
+    let ws_check = mneme_store::Workspace::open_read_only(root, ws_config()).expect("ro open");
+    let accepted_prop = ws_check
+        .current_record(prop_accept)
+        .expect("read prop_accept")
+        .expect("prop_accept present");
+    assert_eq!(
+        accepted_prop
+            .payload
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("accepted")
+    );
+    assert_eq!(
+        accepted_prop
+            .payload
+            .get("decided-by")
+            .and_then(mneme_core::Value::as_string),
+        Some("reviewer")
+    );
+    let untouched_prop = ws_check
+        .current_record(prop_reject)
+        .expect("read prop_reject")
+        .expect("prop_reject present");
+    assert_eq!(
+        untouched_prop
+            .payload
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("proposed")
+    );
+    drop(ws_check);
+
+    // Reject the second ast_clone_of edge -> both relation and companion Proposal become `rejected`.
+    let graph2 = vault.cluster_graph(&query).expect("graph2");
+    let insp_reject = vault
+        .inspect_cluster_edge(&graph2, rel_reject)
+        .expect("inspect reject edge");
+    vault
+        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
+            edge: rel_reject,
+            expected_revision: insp_reject.edge.revision,
+            base: insp_reject.metadata.clone(),
+            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Reject,
+            rationale: "incidental boilerplate".to_owned(),
+            blocker_id: Some("blk-false-positive".to_owned()),
+        })
+        .expect("reject clone");
+
+    let ws_check2 = mneme_store::Workspace::open_read_only(root, ws_config()).expect("ro open 2");
+    let rejected_prop = ws_check2
+        .current_record(prop_reject)
+        .expect("read prop_reject 2")
+        .expect("prop_reject 2 present");
+    assert_eq!(
+        rejected_prop
+            .payload
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("rejected")
+    );
+    assert_eq!(
+        rejected_prop
+            .payload
+            .get("blocker-id")
+            .and_then(mneme_core::Value::as_string),
+        Some("blk-false-positive")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn set_tree_mode(path: &std::path::Path, dir_mode: u32, file_mode: u32) {
+        if path.is_dir() {
+            if dir_mode & 0o200 != 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
+            }
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    set_tree_mode(&entry.path(), dir_mode, file_mode);
+                }
+            }
+            if dir_mode & 0o200 == 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
+            }
+        } else {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(file_mode));
+        }
+    }
+
+    struct RestorePerms<'a>(&'a std::path::Path);
+    impl Drop for RestorePerms<'_> {
+        fn drop(&mut self) {
+            set_tree_mode(self.0, 0o755, 0o644);
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let mut ws = create_ws(root);
+
+    // Build a >8 KiB compressible source blob so the store writes a framed blob on disk.
+    let prefix = "Header padding repeated for deterministic Zstd framing.\n".repeat(160);
+    let needle = "EXACT_VERBATIM_FRAMED_SPAN_EXCERPT";
+    let suffix = "\nFooter padding repeated for deterministic Zstd framing.".repeat(40);
+    let full_text = format!("{prefix}{needle}{suffix}");
+    let start = u64::try_from(prefix.len()).expect("start");
+    let end = start + u64::try_from(needle.len()).expect("len");
+
+    let e_a = id(0x71);
+    let e_b = id(0x72);
+    let src_id = id(0x73);
+    let rel_id = id(0x74);
+    let (src_draft, src_blob) = mneme_memory::build_source(
+        src_id,
+        rev(0x73),
+        &scope(),
+        mneme_memory::SourceOptions {
+            bytes: full_text.as_bytes(),
+            media_type: "text/plain",
+            entity: Some(e_a),
+            path_hint: Some("framed.txt"),
+        },
+    )
+    .expect("build framed source");
+    let base = ws.current_revision().expect("base");
+    ws.commit(mneme_store::CommitCommand {
+        base,
+        actor: "test".to_owned(),
+        scope: scope(),
+        idempotency_key: "seed-framed-span".to_owned(),
+        records: vec![
+            entity_draft(e_a, rev(0x71), "paper", "Framed Paper A", None),
+            entity_draft(e_b, rev(0x72), "paper", "Framed Paper B", None),
+            src_draft,
+            relation_draft(
+                rel_id,
+                rev(0x74),
+                "lexically_similar",
+                e_a,
+                e_b,
+                vec![
+                    ("status", mneme_core::Value::symbol("proposed")),
+                    (
+                        "source-revision",
+                        mneme_core::Value::string(src_id.to_hex()),
+                    ),
+                    ("span-start", mneme_core::Value::string(start.to_string())),
+                    ("span-end", mneme_core::Value::string(end.to_string())),
+                ],
+            ),
+        ],
+        source_blobs: vec![src_blob],
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })
+    .expect("commit framed span");
+    drop(ws);
+
+    let _guard = RestorePerms(root);
+    set_tree_mode(root, 0o555, 0o444);
+
+    let vault = mneme_desktop::notes::Vault::open(root, "reviewer", scope());
+    let graph = vault
+        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery::default())
+        .expect("cluster graph on read-only vault");
+    let insp = vault
+        .inspect_cluster_edge(&graph, rel_id)
+        .expect("inspect edge on read-only vault");
+    assert_eq!(insp.quote.as_deref(), Some(needle));
+}

@@ -214,7 +214,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
     assert_eq!(doi_commit_json["committed"], true);
     assert_eq!(doi_commit_json["citekey"], "doe2025mneme");
 
-    // 5. Fail-closed checks: malformed ID, HTTP 500, unsupported --convert epub
+    // 5. Fail-closed checks: malformed ID, HTTP 500, --convert without retained PDF
     let bad_id = run_mneme(&[
         "ingest",
         root_str,
@@ -237,17 +237,19 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
     ]);
     assert!(!http_err.status.success());
 
-    let unsupported_epub = run_mneme(&[
+    let convert_without_pdf = run_mneme(&[
         "ingest",
         root_str,
-        "--arxiv",
-        "2611.18859",
+        "--doi",
+        "10.1145/358916.361990",
         "--scope",
         "user:papers",
+        "--doi-api-base",
+        &doi_api,
         "--convert",
         "epub",
     ]);
-    assert!(!unsupported_epub.status.success());
+    assert!(!convert_without_pdf.status.success());
 
     shutdown_mock_server(&base_url, server_handle);
 }

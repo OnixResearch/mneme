@@ -37,6 +37,10 @@ pub(crate) enum Command {
         /// Optional SCIP JSON index file for additional cross-file references.
         #[arg(long)]
         scip: Option<PathBuf>,
+        /// Optional additional document scopes to scan for backticked symbol
+        /// references (accepts exact `class:local` or wildcard `class:*`, e.g. `user:*`).
+        #[arg(long = "doc-scopes", value_delimiter = ',')]
+        doc_scopes: Vec<String>,
         /// Force a full re-index instead of incremental git diff.
         #[arg(long)]
         full: bool,
@@ -115,6 +119,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             actor,
             idempotency_key,
             scip,
+            doc_scopes,
             full,
             dry_run,
         } => {
@@ -137,6 +142,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
                 actor,
                 idempotency_key,
                 scip,
+                doc_scopes,
                 mode,
                 commit_mode,
             })
@@ -181,6 +187,7 @@ struct IndexRequest {
     actor: String,
     idempotency_key: Option<String>,
     scip: Option<PathBuf>,
+    doc_scopes: Vec<String>,
     mode: IndexMode,
     commit_mode: CommitMode,
 }
@@ -206,12 +213,100 @@ struct ExistingRepoState {
     bound_digests: BTreeSet<mneme_core::ContentDigest>,
 }
 
-fn collect_existing_state(
-    records: &[mneme_core::RecordEnvelope],
+fn lookup_current_record(
+    workspace: &mneme_store::Workspace,
+    record_id: mneme_core::RecordId,
+) -> Result<Option<mneme_core::RecordEnvelope>, crate::CliError> {
+    match workspace.current_record(record_id) {
+        Ok(record) => Ok(record),
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => Ok(None),
+        Err(error) => Err(crate::CliError::Message(error.to_string())),
+    }
+}
+
+fn query_entities_paged(
+    workspace: &mneme_store::Workspace,
+    scope: Option<&mneme_core::ScopeId>,
+    entity_type: Option<&str>,
+) -> Result<Vec<mneme_store::EntityMetadata>, crate::CliError> {
+    let mut rows = Vec::new();
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_entities(&mneme_store::EntityQuery {
+                scope: scope.cloned(),
+                entity_type: entity_type.map(str::to_owned),
+                external_id: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        rows.extend(page.items);
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    Ok(rows)
+}
+
+fn query_relations_paged(
+    workspace: &mneme_store::Workspace,
+    scope: Option<&mneme_core::ScopeId>,
+    relation_type: Option<&str>,
+) -> Result<Vec<mneme_store::RelationMetadata>, crate::CliError> {
+    let mut rows = Vec::new();
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_relations(&mneme_store::RelationQuery {
+                scope: scope.cloned(),
+                relation_type: relation_type.map(str::to_owned),
+                from_id: None,
+                to_id: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        rows.extend(page.items);
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    Ok(rows)
+}
+
+fn query_documents_paged(
+    workspace: &mneme_store::Workspace,
+    scope: Option<&mneme_core::ScopeId>,
+) -> Result<Vec<mneme_store::DocumentMetadata>, crate::CliError> {
+    let mut rows = Vec::new();
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_documents(&mneme_store::DocumentQuery {
+                scope: scope.cloned(),
+                path: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        rows.extend(page.items);
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    Ok(rows)
+}
+
+fn collect_existing_state_indexed(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     repo_name: &str,
     repo_entity_id: mneme_core::RecordId,
-) -> ExistingRepoState {
+) -> Result<ExistingRepoState, crate::CliError> {
     let mut state = ExistingRepoState {
         repo_record: None,
         files_by_path: BTreeMap::new(),
@@ -222,65 +317,72 @@ fn collect_existing_state(
     };
     let prefix = format!("{repo_name}/");
 
-    for rec in records {
-        if rec.scope != *scope {
+    if let Some(repo_rec) = lookup_current_record(workspace, repo_entity_id)?
+        && repo_rec.scope == *scope
+        && repo_rec.kind == mneme_core::RecordKind::Entity
+    {
+        let prev_rev = prop_string(&repo_rec, "git-rev").map(str::to_owned);
+        state.repo_record = Some((repo_rec.record_id, repo_rec.revision_id, prev_rev));
+    }
+
+    for meta in query_entities_paged(workspace, Some(scope), None)? {
+        if meta.record_id == repo_entity_id
+            || matches!(
+                meta.entity_type.as_str(),
+                "repo" | "paper" | "symbol_ref" | "oracle_verdict"
+            )
+        {
             continue;
         }
-        match rec.kind {
-            mneme_core::RecordKind::Entity => {
-                if rec.record_id == repo_entity_id {
-                    let prev_rev = prop_string(rec, "git-rev").map(str::to_owned);
-                    state.repo_record = Some((rec.record_id, rec.revision_id, prev_rev));
-                    continue;
-                }
-                if prop_string(rec, "repo") != Some(repo_name) {
-                    continue;
-                }
-                let etype = rec
-                    .payload
-                    .get("entity-type")
-                    .and_then(mneme_core::Value::as_symbol)
-                    .map(mneme_core::Symbol::as_str);
-                if etype == Some("file") {
-                    if let Some(path) = prop_string(rec, "path") {
-                        state.files_by_path.insert(path.to_owned(), rec.clone());
+        let Some(rec) = lookup_current_record(workspace, meta.record_id)? else {
+            continue;
+        };
+        if prop_string(&rec, "repo") != Some(repo_name) {
+            continue;
+        }
+        if meta.entity_type == "file" {
+            if let Some(path) = prop_string(&rec, "path").map(str::to_owned) {
+                let src_id = oracle::det_record_id(&format!("code:source:{repo_name}:{path}"));
+                if let Some(src_rec) = lookup_current_record(workspace, src_id)?
+                    && src_rec.scope == *scope
+                    && src_rec.kind == mneme_core::RecordKind::SourceRevision
+                {
+                    if let Some(digest) = retained_digest_of(&src_rec) {
+                        state.bound_digests.insert(digest);
                     }
-                } else if let Some(file_path) = prop_string(rec, "file") {
-                    state
-                        .symbols_by_file
-                        .entry(file_path.to_owned())
-                        .or_default()
-                        .push(rec.clone());
+                    let rel = src_rec
+                        .payload
+                        .get("path-hint")
+                        .and_then(mneme_core::Value::as_string)
+                        .and_then(|hint| hint.strip_prefix(&prefix))
+                        .unwrap_or(&path)
+                        .to_owned();
+                    state.sources_by_path.insert(rel, src_rec);
                 }
+                state.files_by_path.insert(path, rec);
             }
-            mneme_core::RecordKind::SourceRevision => {
-                if let Some(content) = rec.payload.get("content").and_then(|val| {
-                    mneme_core::SourceContent::from_value(val, &mneme_core::Path::root()).ok()
-                }) && let mneme_core::SourceContent::Retained(retained) = content
-                {
-                    state.bound_digests.insert(retained.digest());
-                }
-                if let Some(hint) = rec
-                    .payload
-                    .get("path-hint")
-                    .and_then(mneme_core::Value::as_string)
-                    && let Some(rel) = hint.strip_prefix(&prefix)
-                {
-                    state.sources_by_path.insert(rel.to_owned(), rec.clone());
-                }
-            }
-            mneme_core::RecordKind::Relation => {
-                state.relations_by_id.insert(rec.record_id, rec.clone());
-            }
-            _ => {}
+        } else if let Some(file_path) = prop_string(&rec, "file") {
+            state
+                .symbols_by_file
+                .entry(file_path.to_owned())
+                .or_default()
+                .push(rec);
         }
     }
-    state
+
+    for meta in query_relations_paged(workspace, Some(scope), None)? {
+        if let Some(rec) = lookup_current_record(workspace, meta.record_id)? {
+            state.relations_by_id.insert(rec.record_id, rec);
+        }
+    }
+
+    Ok(state)
 }
 
 #[allow(unknown_lints)] // Octet structural exception: orchestrates git diff + AST index + atomic commit
 fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliError> {
     let scope = crate::parse_scope_id(&req.scope)?;
+    let doc_scope_filters = parse_doc_scope_filters(&scope, &req.doc_scopes)?;
     let canonical_repo = std::fs::canonicalize(&req.repo_root).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot resolve repo root {}: {error}",
@@ -297,13 +399,18 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
     });
     let new_rev = git::rev_parse(&canonical_repo, &req.rev).map_err(crate::CliError::Message)?;
 
-    let mut workspace = crate::open_workspace(&req.vault_root)?;
-    let snapshot = workspace
-        .snapshot()
+    let mut workspace = if req.commit_mode == CommitMode::DryRun {
+        mneme_store::Workspace::open_read_only(&req.vault_root, crate::workspace_config())
+            .map_err(|error| crate::CliError::Message(error.to_string()))?
+    } else {
+        crate::open_workspace(&req.vault_root)?
+    };
+    let ws_status = workspace
+        .status()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let next_sequence = snapshot.sequence.saturating_add(1);
+    let next_sequence = ws_status.sequence.saturating_add(1);
     let repo_entity_id = oracle::det_record_id(&format!("code:repo:{repo_name}"));
-    let state = collect_existing_state(&snapshot.records, &scope, &repo_name, repo_entity_id);
+    let state = collect_existing_state_indexed(&workspace, &scope, &repo_name, repo_entity_id)?;
     let prev_rev = state
         .repo_record
         .as_ref()
@@ -644,9 +751,15 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
         }
     }
 
-    // Link backticked symbol references from Documents in this scope (`stale_doc_ref`).
-    let doc_refs =
-        link_document_symbol_refs(&mut workspace, &snapshot.records, &scope, next_sequence)?;
+    // Link backticked symbol references from Documents in scanned scopes (`stale_doc_ref`),
+    // tombstoning any removed doc-symbol references.
+    let doc_refs = link_document_symbol_refs(
+        &workspace,
+        &scope,
+        &doc_scope_filters,
+        next_sequence,
+        &mut tombstones,
+    )?;
     records_to_commit.extend(doc_refs);
 
     // Update repo entity if new_rev changed or repo entity doesn't exist yet or changes were made.
@@ -680,25 +793,29 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
 
     let retention = build_tombstone_retention(
         &repo_name,
-        snapshot.eligibility_generation,
+        ws_status.eligibility_generation,
         next_sequence,
         &tombstones,
     );
 
     let has_changes = !records_to_commit.is_empty() || retention.is_some();
     let mut committed = false;
-    let mut final_revision = snapshot.revision;
+    let mut final_revision = ws_status.revision;
 
     if req.commit_mode == CommitMode::Apply && has_changes {
         let key = req.idempotency_key.unwrap_or_else(|| {
-            format!(
-                "code-index:{repo_name}:{}:{new_rev}",
-                prev_rev.as_deref().unwrap_or("initial")
-            )
+            if prev_rev.as_deref() == Some(new_rev.as_str()) {
+                format!("code-index:{repo_name}:{new_rev}:{new_rev}:seq:{next_sequence}")
+            } else {
+                format!(
+                    "code-index:{repo_name}:{}:{new_rev}",
+                    prev_rev.as_deref().unwrap_or("initial")
+                )
+            }
         });
         let outcome = workspace
             .commit(mneme_store::CommitCommand {
-                base: snapshot.revision,
+                base: ws_status.revision,
                 actor: req.actor,
                 scope: scope.clone(),
                 idempotency_key: key,
@@ -721,7 +838,7 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
         "incremental": use_incremental,
         "dryRun": req.commit_mode == CommitMode::DryRun,
         "committed": committed,
-        "baseRevision": snapshot.revision.to_hex(),
+        "baseRevision": ws_status.revision.to_hex(),
         "revision": final_revision.to_hex(),
         "filesIndexed": parsed_files.len(),
         "filesDeleted": deleted_files.len(),
@@ -790,22 +907,20 @@ fn build_tombstone_retention(
     }
     let next_generation = current_generation.saturating_add(1);
     let operation_id = format!("code-tombstone-{repo_name}-seq{next_sequence}");
-    let mut selectors = Vec::new();
+    let mut selectors = Vec::with_capacity(tombstones.len());
     let mut suppressions = Vec::with_capacity(tombstones.len());
 
     for (idx, (&target, &(revision, kind))) in tombstones.iter().enumerate() {
-        if selectors.is_empty() {
-            let Ok(ordinal) = u32::try_from(idx) else {
-                continue;
-            };
-            selectors.push(mneme_store::RetentionSelector {
-                ordinal,
-                kind: kind.symbol().to_owned(),
-                target: Some(target),
-                revision: Some(revision),
-                digest: None,
-            });
-        }
+        let Ok(ordinal) = u32::try_from(idx) else {
+            break;
+        };
+        selectors.push(mneme_store::RetentionSelector {
+            ordinal,
+            kind: kind.symbol().to_owned(),
+            target: Some(target),
+            revision: Some(revision),
+            digest: None,
+        });
         suppressions.push(mneme_store::RetentionSuppression {
             operation_id: operation_id.clone(),
             target,
@@ -836,18 +951,28 @@ fn run_import_clones(
     idempotency_key: Option<String>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let raw = crate::read_input(Some(input))?;
-    let report = oracle::parse_vein_report(&raw).map_err(crate::CliError::Message)?;
+    import_clones_from_str(vault_root, &raw, scope_str, actor, idempotency_key)
+}
+
+fn import_clones_from_str(
+    vault_root: PathBuf,
+    raw: &str,
+    scope_str: &str,
+    actor: String,
+    idempotency_key: Option<String>,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let report = oracle::parse_vein_report(raw).map_err(crate::CliError::Message)?;
     let scope = crate::parse_scope_id(scope_str)?;
     let mut workspace = crate::open_workspace(&vault_root)?;
-    let snapshot = workspace
-        .snapshot()
+    let ws_status = workspace
+        .status()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let next_sequence = snapshot.sequence.saturating_add(1);
-    let (drafts, stats) =
-        oracle::build_vein_drafts(&report, &snapshot.records, &scope, next_sequence);
+    let next_sequence = ws_status.sequence.saturating_add(1);
+    let existing = load_vein_existing_records(&workspace, &scope)?;
+    let (drafts, stats) = oracle::build_vein_drafts(&report, &existing, &scope, next_sequence);
 
     let mut committed = false;
-    let mut revision = snapshot.revision;
+    let mut revision = ws_status.revision;
     if !drafts.is_empty() {
         let key = idempotency_key.unwrap_or_else(|| {
             let digest = mneme_core::ContentDigest::of_source_bytes(raw.as_bytes());
@@ -855,7 +980,7 @@ fn run_import_clones(
         });
         let outcome = workspace
             .commit(mneme_store::CommitCommand {
-                base: snapshot.revision,
+                base: ws_status.revision,
                 actor,
                 scope: scope.clone(),
                 idempotency_key: key,
@@ -882,6 +1007,35 @@ fn run_import_clones(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+fn load_vein_existing_records(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<Vec<mneme_core::RecordEnvelope>, crate::CliError> {
+    let mut records = Vec::new();
+    for meta in query_entities_paged(workspace, Some(scope), None)? {
+        if let Some(rec) = lookup_current_record(workspace, meta.record_id)? {
+            records.push(rec);
+        }
+    }
+    for rel_type in ["ast_clone_of", "in_repo"] {
+        for meta in query_relations_paged(workspace, Some(scope), Some(rel_type))? {
+            if let Some(rec) = lookup_current_record(workspace, meta.record_id)? {
+                if rel_type == "ast_clone_of" {
+                    let prop_id = oracle::det_record_id(&format!(
+                        "code:proposal:ast_clone_of:{}",
+                        rec.record_id
+                    ));
+                    if let Some(prop) = lookup_current_record(workspace, prop_id)? {
+                        records.push(prop);
+                    }
+                }
+                records.push(rec);
+            }
+        }
+    }
+    Ok(records)
+}
+
 fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate::CliError> {
     let raw = crate::read_input(Some(&req.input))?;
     let detected = match req.kind {
@@ -891,9 +1045,9 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
         explicit => explicit,
     };
     if detected == oracle::OracleFormat::Vein {
-        return run_import_clones(
+        return import_clones_from_str(
             req.vault_root,
-            &req.input,
+            &raw,
             &req.scope,
             req.actor,
             req.idempotency_key,
@@ -920,14 +1074,21 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
     };
     let scope = crate::parse_scope_id(&req.scope)?;
     let mut workspace = crate::open_workspace(&req.vault_root)?;
-    let snapshot = workspace
-        .snapshot()
+    let ws_status = workspace
+        .status()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let next_sequence = snapshot.sequence.saturating_add(1);
+    let next_sequence = ws_status.sequence.saturating_add(1);
+    let existing = load_oracle_existing_records(
+        &workspace,
+        &scope,
+        &verdicts,
+        req.repo.as_deref(),
+        req.git_rev.as_deref(),
+    )?;
 
     let (drafts, verdict_count) = oracle::build_oracle_verdict_drafts(
         &verdicts,
-        &snapshot.records,
+        &existing,
         &scope,
         req.repo.as_deref(),
         req.git_rev.as_deref(),
@@ -936,7 +1097,7 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
     );
 
     let mut committed = false;
-    let mut revision = snapshot.revision;
+    let mut revision = ws_status.revision;
     if !drafts.is_empty() {
         let key = req.idempotency_key.unwrap_or_else(|| {
             let digest = mneme_core::ContentDigest::of_source_bytes(raw.as_bytes());
@@ -944,7 +1105,7 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
         });
         let outcome = workspace
             .commit(mneme_store::CommitCommand {
-                base: snapshot.revision,
+                base: ws_status.revision,
                 actor: req.actor,
                 scope: scope.clone(),
                 idempotency_key: key,
@@ -969,123 +1130,356 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn link_document_symbol_refs(
-    workspace: &mut mneme_store::Workspace,
-    records: &[mneme_core::RecordEnvelope],
+fn load_oracle_existing_records(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    next_sequence: u64,
-) -> Result<Vec<mneme_store::RecordDraft>, crate::CliError> {
-    let docs_present = records
-        .iter()
-        .any(|r| r.scope == *scope && r.kind == mneme_core::RecordKind::Document);
-    if !docs_present {
-        return Ok(Vec::new());
+    verdicts: &[oracle::ParsedVerdict],
+    repo_name: Option<&str>,
+    git_rev: Option<&str>,
+) -> Result<Vec<mneme_core::RecordEnvelope>, crate::CliError> {
+    let mut records = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut file_entities: BTreeMap<String, mneme_core::RecordId> = BTreeMap::new();
+
+    for meta in query_entities_paged(workspace, Some(scope), Some("file"))? {
+        let Some(rec) = lookup_current_record(workspace, meta.record_id)? else {
+            continue;
+        };
+        let matches_repo = repo_name.is_none_or(|wanted| prop_string(&rec, "repo") == Some(wanted));
+        if matches_repo
+            && let Some(path) = prop_string(&rec, "path").map(str::to_owned)
+            && let Some(repo) = prop_string(&rec, "repo").map(str::to_owned)
+        {
+            file_entities.insert(path.clone(), rec.record_id);
+            let src_id = oracle::det_record_id(&format!("code:source:{repo}:{path}"));
+            if seen_ids.insert(src_id)
+                && let Some(src_rec) = lookup_current_record(workspace, src_id)?
+            {
+                records.push(src_rec);
+            }
+        }
+        if seen_ids.insert(rec.record_id) {
+            records.push(rec);
+        }
     }
-    let existing_ids: BTreeSet<mneme_core::RecordId> = records
+
+    let rev_tag = git_rev.unwrap_or("unpinned");
+    for (idx, v) in verdicts.iter().enumerate() {
+        let file_tag = v.file.as_deref().unwrap_or("");
+        let line_tag = v.line.map_or_else(String::new, |n| n.to_string());
+        let code_tag = v.code.as_deref().unwrap_or("");
+        let seed = format!(
+            "oracle:{}:{}:{rev_tag}:{file_tag}:{line_tag}:{code_tag}:{}:{idx}",
+            v.tool, v.verdict, v.summary
+        );
+        let ep_id = oracle::det_record_id(&format!("ep:{seed}"));
+        let ent_id = oracle::det_record_id(&format!("ent:{seed}"));
+        for candidate in [ep_id, ent_id] {
+            if seen_ids.insert(candidate)
+                && let Some(rec) = lookup_current_record(workspace, candidate)?
+            {
+                records.push(rec);
+            }
+        }
+        if let Some(file) = v.file.as_deref()
+            && let Some(&target_id) = file_entities.get(file)
+        {
+            let rel_id =
+                oracle::det_record_id(&format!("code:rel:oracle_verdict:{ent_id}:{target_id}"));
+            if seen_ids.insert(rel_id)
+                && let Some(rec) = lookup_current_record(workspace, rel_id)?
+            {
+                records.push(rec);
+            }
+        }
+    }
+
+    Ok(records)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DocScopeFilter {
+    Exact(mneme_core::ScopeId),
+    Class(mneme_core::ScopeClass),
+}
+
+impl DocScopeFilter {
+    fn matches(&self, scope: &mneme_core::ScopeId) -> bool {
+        match self {
+            DocScopeFilter::Exact(expected) => scope == expected,
+            DocScopeFilter::Class(class) => scope.class() == *class,
+        }
+    }
+}
+
+fn parse_doc_scope_filters(
+    primary: &mneme_core::ScopeId,
+    extra: &[String],
+) -> Result<Vec<DocScopeFilter>, crate::CliError> {
+    let mut filters = vec![DocScopeFilter::Exact(primary.clone())];
+    for raw in extra {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let filter = if let Some(class_str) = trimmed.strip_suffix(":*") {
+            let class = mneme_core::ScopeClass::parse(class_str).ok_or_else(|| {
+                crate::CliError::Message(format!("unknown doc scope class {class_str:?}"))
+            })?;
+            DocScopeFilter::Class(class)
+        } else {
+            DocScopeFilter::Exact(crate::parse_scope_id(trimmed)?)
+        };
+        if !filters.contains(&filter) {
+            filters.push(filter);
+        }
+    }
+    Ok(filters)
+}
+
+fn query_scanned_documents(
+    workspace: &mneme_store::Workspace,
+    filters: &[DocScopeFilter],
+) -> Result<Vec<mneme_store::DocumentMetadata>, crate::CliError> {
+    if filters
         .iter()
-        .filter(|r| r.scope == *scope)
-        .map(|r| r.record_id)
-        .collect();
-    let reads = mneme_doc::Documents::new(workspace)
-        .current_reads()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        .any(|filter| matches!(filter, DocScopeFilter::Class(_)))
+    {
+        let all = query_documents_paged(workspace, None)?;
+        return Ok(all
+            .into_iter()
+            .filter(|doc| filters.iter().any(|filter| filter.matches(&doc.scope)))
+            .collect());
+    }
+    let mut docs = Vec::new();
+    let mut seen = BTreeSet::new();
+    for filter in filters {
+        if let DocScopeFilter::Exact(scope) = filter {
+            for doc in query_documents_paged(workspace, Some(scope))? {
+                if seen.insert(doc.record_id) {
+                    docs.push(doc);
+                }
+            }
+        }
+    }
+    Ok(docs)
+}
+
+fn read_document_text(
+    workspace: &mneme_store::Workspace,
+    doc: &mneme_store::DocumentMetadata,
+) -> Option<String> {
+    let src_id = doc.source_revision_id?;
+    let src_rec = lookup_current_record(workspace, src_id).ok()??;
+    let content_val = src_rec.payload.get("content")?;
+    let mneme_core::SourceContent::Retained(retained) =
+        mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root()).ok()?
+    else {
+        return None;
+    };
+    let bytes = mneme_store::payload::read(workspace.root(), retained.digest()).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn pick_fresh_record_id(
+    workspace: &mneme_store::Workspace,
+    base_seed: &str,
+    next_sequence: u64,
+) -> mneme_core::RecordId {
+    let candidate = oracle::det_record_id(base_seed);
+    if matches!(
+        workspace.current_record(candidate),
+        Err(mneme_store::Failure::RetentionSuppressed { .. })
+    ) {
+        oracle::det_record_id(&format!("{base_seed}:seq:{next_sequence}"))
+    } else {
+        candidate
+    }
+}
+
+fn link_document_symbol_refs(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    doc_filters: &[DocScopeFilter],
+    next_sequence: u64,
+    tombstones: &mut BTreeMap<
+        mneme_core::RecordId,
+        (mneme_core::RevisionId, mneme_core::RecordKind),
+    >,
+) -> Result<Vec<mneme_store::RecordDraft>, crate::CliError> {
+    let scanned_docs = query_scanned_documents(workspace, doc_filters)?;
+
+    let mut existing_refs: BTreeMap<(mneme_core::RecordId, String), mneme_core::RecordEnvelope> =
+        BTreeMap::new();
+    for meta in query_entities_paged(workspace, Some(scope), Some("symbol_ref"))? {
+        let Some(rec) = lookup_current_record(workspace, meta.record_id)? else {
+            continue;
+        };
+        if let Some(doc_hex) = prop_string(&rec, "document")
+            && let Ok(doc_id) = mneme_core::RecordId::from_hex(doc_hex)
+            && let Some(sym) = prop_string(&rec, "symbol")
+        {
+            existing_refs.insert((doc_id, sym.to_owned()), rec);
+        }
+    }
+
+    let mut existing_rels: BTreeMap<
+        (mneme_core::RecordId, mneme_core::RecordId),
+        mneme_core::RecordEnvelope,
+    > = BTreeMap::new();
+    for meta in query_relations_paged(workspace, Some(scope), Some("references_symbol"))? {
+        let Some(rec) = lookup_current_record(workspace, meta.record_id)? else {
+            continue;
+        };
+        if let (Some(doc_id), Some(ref_id)) = (
+            extract_ref_target(&rec, "from"),
+            extract_ref_target(&rec, "to"),
+        ) {
+            existing_rels.insert((doc_id, ref_id), rec);
+        }
+    }
 
     let mut drafts = Vec::new();
     let mut emitted = BTreeSet::new();
+    let mut scanned_doc_ids = BTreeSet::new();
+    let mut desired_ref_ids = BTreeSet::new();
+    let mut desired_rel_ids = BTreeSet::new();
 
-    for rec in records {
-        if rec.scope != *scope || rec.kind != mneme_core::RecordKind::Document {
-            continue;
-        }
-        let Ok(bytes) = reads.source_bytes(rec.record_id) else {
+    for doc in &scanned_docs {
+        let Some(text) = read_document_text(workspace, doc) else {
             continue;
         };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            continue;
-        };
-        for token in extract_doc_symbol_tokens(text) {
-            let ref_id = oracle::det_record_id(&format!("code:docref:{}:{token}", rec.record_id));
-            if !existing_ids.contains(&ref_id) && emitted.insert(ref_id) {
-                let payload = mneme_core::Payload::new([
-                    (
-                        mneme_core::Symbol::from("entity-type"),
-                        mneme_core::Value::symbol("symbol_ref"),
-                    ),
-                    (
-                        mneme_core::Symbol::from("label"),
-                        mneme_core::Value::string(token.clone()),
-                    ),
-                    (
-                        mneme_core::Symbol::from("properties"),
-                        mneme_core::Value::symbol_dictionary([
+        scanned_doc_ids.insert(doc.record_id);
+        for token in extract_doc_symbol_tokens(&text) {
+            let ref_id =
+                if let Some(existing_ref) = existing_refs.get(&(doc.record_id, token.clone())) {
+                    existing_ref.record_id
+                } else {
+                    let fresh_id = pick_fresh_record_id(
+                        workspace,
+                        &format!("code:docref:{}:{token}", doc.record_id),
+                        next_sequence,
+                    );
+                    if emitted.insert(fresh_id) {
+                        let payload = mneme_core::Payload::new([
                             (
-                                mneme_core::Symbol::from("document"),
-                                mneme_core::Value::string(rec.record_id.to_hex()),
+                                mneme_core::Symbol::from("entity-type"),
+                                mneme_core::Value::symbol("symbol_ref"),
                             ),
                             (
-                                mneme_core::Symbol::from("symbol"),
+                                mneme_core::Symbol::from("label"),
                                 mneme_core::Value::string(token.clone()),
                             ),
-                        ]),
-                    ),
-                ]);
-                drafts.push(mneme_store::RecordDraft {
-                    schema_version: 1,
-                    kind: mneme_core::RecordKind::Entity,
-                    record_id: ref_id,
-                    revision_id: oracle::det_revision_id(&format!(
-                        "code:docref-rev:{ref_id}:seq:{next_sequence}"
-                    )),
-                    predecessor: None,
-                    scope: scope.clone(),
-                    payload,
-                });
-            }
+                            (
+                                mneme_core::Symbol::from("properties"),
+                                mneme_core::Value::symbol_dictionary([
+                                    (
+                                        mneme_core::Symbol::from("document"),
+                                        mneme_core::Value::string(doc.record_id.to_hex()),
+                                    ),
+                                    (
+                                        mneme_core::Symbol::from("document-scope"),
+                                        mneme_core::Value::string(doc.scope.to_string()),
+                                    ),
+                                    (
+                                        mneme_core::Symbol::from("symbol"),
+                                        mneme_core::Value::string(token.clone()),
+                                    ),
+                                ]),
+                            ),
+                        ]);
+                        drafts.push(mneme_store::RecordDraft {
+                            schema_version: 1,
+                            kind: mneme_core::RecordKind::Entity,
+                            record_id: fresh_id,
+                            revision_id: oracle::det_revision_id(&format!(
+                                "code:docref-rev:{fresh_id}:seq:{next_sequence}"
+                            )),
+                            predecessor: None,
+                            scope: scope.clone(),
+                            payload,
+                        });
+                    }
+                    fresh_id
+                };
+            desired_ref_ids.insert(ref_id);
 
-            let rel_id = oracle::det_record_id(&format!(
-                "code:rel:references_symbol:{}:{ref_id}",
-                rec.record_id
-            ));
-            if !existing_ids.contains(&rel_id) && emitted.insert(rel_id) {
-                let doc_ref = mneme_core::Value::record(
-                    mneme_core::Value::symbol("local-ref"),
-                    vec![
-                        rec.record_id.to_value(),
-                        mneme_core::Value::symbol("document"),
-                    ],
+            let rel_id = if let Some(existing_rel) = existing_rels.get(&(doc.record_id, ref_id)) {
+                existing_rel.record_id
+            } else {
+                let fresh_rel = pick_fresh_record_id(
+                    workspace,
+                    &format!("code:rel:references_symbol:{}:{ref_id}", doc.record_id),
+                    next_sequence,
                 );
-                let payload = mneme_core::Payload::new([
-                    (
-                        mneme_core::Symbol::from("relation-type"),
-                        mneme_core::Value::symbol("references_symbol"),
-                    ),
-                    (mneme_core::Symbol::from("from"), doc_ref),
-                    (
-                        mneme_core::Symbol::from("to"),
-                        oracle::local_entity_ref(ref_id),
-                    ),
-                    (
-                        mneme_core::Symbol::from("properties"),
-                        mneme_core::Value::symbol_dictionary([(
-                            mneme_core::Symbol::from("status"),
-                            mneme_core::Value::symbol("observed"),
-                        )]),
-                    ),
-                ]);
-                drafts.push(mneme_store::RecordDraft {
-                    schema_version: 1,
-                    kind: mneme_core::RecordKind::Relation,
-                    record_id: rel_id,
-                    revision_id: oracle::det_revision_id(&format!(
-                        "code:rel-rev:{rel_id}:seq:{next_sequence}"
-                    )),
-                    predecessor: None,
-                    scope: scope.clone(),
-                    payload,
-                });
-            }
+                if emitted.insert(fresh_rel) {
+                    let doc_ref = mneme_core::Value::record(
+                        mneme_core::Value::symbol("local-ref"),
+                        vec![
+                            doc.record_id.to_value(),
+                            mneme_core::Value::symbol("document"),
+                        ],
+                    );
+                    let payload = mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("relation-type"),
+                            mneme_core::Value::symbol("references_symbol"),
+                        ),
+                        (mneme_core::Symbol::from("from"), doc_ref),
+                        (
+                            mneme_core::Symbol::from("to"),
+                            oracle::local_entity_ref(ref_id),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::symbol_dictionary([(
+                                mneme_core::Symbol::from("status"),
+                                mneme_core::Value::symbol("observed"),
+                            )]),
+                        ),
+                    ]);
+                    drafts.push(mneme_store::RecordDraft {
+                        schema_version: 1,
+                        kind: mneme_core::RecordKind::Relation,
+                        record_id: fresh_rel,
+                        revision_id: oracle::det_revision_id(&format!(
+                            "code:rel-rev:{fresh_rel}:seq:{next_sequence}"
+                        )),
+                        predecessor: None,
+                        scope: scope.clone(),
+                        payload,
+                    });
+                }
+                fresh_rel
+            };
+            desired_rel_ids.insert(rel_id);
         }
     }
+
+    // Tombstone removed backticked doc-symbol refs (and refs from deleted documents).
+    let mut tombstoned_refs = BTreeSet::new();
+    for ((doc_id, _), ref_env) in &existing_refs {
+        if desired_ref_ids.contains(&ref_env.record_id) {
+            continue;
+        }
+        let doc_removed = !scanned_doc_ids.contains(doc_id)
+            && lookup_current_record(workspace, *doc_id)?.is_none();
+        if scanned_doc_ids.contains(doc_id) || doc_removed {
+            tombstoned_refs.insert(ref_env.record_id);
+            tombstones.insert(ref_env.record_id, (ref_env.revision_id, ref_env.kind));
+        }
+    }
+    for ((doc_id, ref_id), rel_env) in &existing_rels {
+        if desired_rel_ids.contains(&rel_env.record_id) {
+            continue;
+        }
+        let doc_removed = !scanned_doc_ids.contains(doc_id)
+            && lookup_current_record(workspace, *doc_id)?.is_none();
+        if tombstoned_refs.contains(ref_id) || scanned_doc_ids.contains(doc_id) || doc_removed {
+            tombstones.insert(rel_env.record_id, (rel_env.revision_id, rel_env.kind));
+        }
+    }
+
     Ok(drafts)
 }
 

@@ -634,13 +634,13 @@ fn verify_verbatim_spans(
             .payload
             .get("quote")
             .and_then(mneme_core::Value::as_string);
-        verify_span_against_digest(workspace.root(), *digest, span, quote, &staged_blobs)?;
+        verify_span_against_digest(workspace, *digest, span, quote, &staged_blobs)?;
     }
     Ok(())
 }
 
 fn verify_span_against_digest(
-    root: &std::path::Path,
+    workspace: &mneme_store::Workspace,
     digest: mneme_core::ContentDigest,
     span: mneme_core::SourceSpan,
     quote: Option<&str>,
@@ -669,23 +669,25 @@ fn verify_span_against_digest(
         return Ok(());
     }
 
-    let path = mneme_store::payload::blob_path(root, digest);
-    let metadata = std::fs::metadata(&path).map_err(|error| {
-        crate::CliError::Message(format!(
-            "cannot read source blob {} for verbatim span: {error}",
-            path.display()
-        ))
-    })?;
-    if span.end() >= metadata.len() {
-        return Err(crate::CliError::Message(format!(
-            "verbatim span {}..={} out of bounds for source length {}",
-            span.start(),
-            span.end(),
-            metadata.len()
-        )));
-    }
-    if let Some(expected_quote) = quote {
-        verify_quote_from_file(&path, span, expected_quote)?;
+    let end_exclusive = span
+        .end()
+        .checked_add(1)
+        .ok_or_else(|| crate::CliError::Message("verbatim span end overflow".to_owned()))?;
+    let bytes = workspace
+        .verify_span_range(digest, span.start()..end_exclusive)
+        .map_err(|error| {
+            crate::CliError::Message(format!(
+                "verbatim span {}..={} verification failed: {error}",
+                span.start(),
+                span.end()
+            ))
+        })?;
+    if let Some(expected_quote) = quote
+        && bytes != expected_quote.as_bytes()
+    {
+        return Err(crate::CliError::Message(
+            "verbatim quote does not match source bytes at span".to_owned(),
+        ));
     }
     Ok(())
 }

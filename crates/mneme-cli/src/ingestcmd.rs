@@ -37,6 +37,16 @@ pub(crate) enum ConvertTarget {
     Both,
 }
 
+impl ConvertTarget {
+    fn into_convert_format(self) -> crate::pagescmd::convert::ConvertFormat {
+        match self {
+            ConvertTarget::Adoc => crate::pagescmd::convert::ConvertFormat::Adoc,
+            ConvertTarget::Epub => crate::pagescmd::convert::ConvertFormat::Epub,
+            ConvertTarget::Both => crate::pagescmd::convert::ConvertFormat::Both,
+        }
+    }
+}
+
 /// CLI arguments for `mneme ingest`.
 #[derive(clap::Args)]
 pub(crate) struct IngestArgs {
@@ -56,7 +66,7 @@ pub(crate) struct IngestArgs {
     /// Download and retain the open-access PDF as an immutable `SourceRevision` blob.
     #[arg(long)]
     pub(crate) retain_pdf: bool,
-    /// Optional conversion target (`adoc` is always created; `epub`/`both` require #88).
+    /// Optional conversion target for the retained PDF (`adoc`, `epub`, or `both`).
     #[arg(long, value_enum)]
     pub(crate) convert: Option<ConvertTarget>,
     /// Fetch and normalize metadata without mutating the workspace.
@@ -75,15 +85,6 @@ pub(crate) struct IngestArgs {
 
 /// Execute `mneme ingest`.
 pub(crate) fn run(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    if matches!(
-        args.convert,
-        Some(ConvertTarget::Epub | ConvertTarget::Both)
-    ) {
-        return Err(crate::CliError::Message(
-            "--convert epub/both is not yet supported (pending #88)".to_owned(),
-        ));
-    }
-
     let id = parse_selector(&args.selector).map_err(crate::CliError::Message)?;
     let scope = crate::parse_scope_id(&args.scope)?;
     if args.actor.trim().is_empty() {
@@ -100,9 +101,14 @@ pub(crate) fn run(args: IngestArgs) -> Result<std::process::ExitCode, crate::Cli
 
     let transport = CurlTransport;
     let meta = fetch_metadata(&transport, &id, &overrides).map_err(crate::CliError::Message)?;
-    let mut workspace = crate::open_workspace(&args.root)?;
+    let mut workspace = if args.dry_run {
+        mneme_store::Workspace::open_read_only(&args.root, crate::workspace_config())
+            .map_err(|error| crate::CliError::Message(error.to_string()))?
+    } else {
+        crate::open_workspace(&args.root)?
+    };
 
-    let receipt = ingest_with_transport(
+    let mut receipt = ingest_with_transport(
         &mut workspace,
         &args.root,
         &scope,
@@ -120,6 +126,56 @@ pub(crate) fn run(args: IngestArgs) -> Result<std::process::ExitCode, crate::Cli
             ExecutionMode::Commit
         },
     )?;
+
+    drop(workspace);
+
+    if let Some(target) = args.convert {
+        let Some(pdf_id_hex) = receipt["pdf_source_id"].as_str() else {
+            return Err(crate::CliError::Message(
+                "--convert requires a retained PDF (pass --retain-pdf)".to_owned(),
+            ));
+        };
+        let Some(pdf_rev_hex) = receipt["pdf_source_revision"].as_str() else {
+            return Err(crate::CliError::Message(
+                "--convert requires a retained PDF revision (pass --retain-pdf)".to_owned(),
+            ));
+        };
+        if !args.dry_run {
+            let pdf_id = mneme_core::RecordId::from_hex(pdf_id_hex)
+                .map_err(|msg| crate::CliError::Message(msg.to_owned()))?;
+            let pdf_rev = mneme_core::RevisionId::from_hex(pdf_rev_hex)
+                .map_err(|msg| crate::CliError::Message(msg.to_owned()))?;
+            let citekey = receipt["citekey"].as_str().unwrap_or(&meta.citekey);
+            let derived_path = format!("derived/{citekey}.adoc");
+            let converted = crate::pagescmd::convert::convert_source(
+                &args.root,
+                args.actor.trim(),
+                &scope,
+                mneme_core::SourcePin::new(pdf_id, pdf_rev),
+                crate::pagescmd::convert::ConvertOptions {
+                    format: target.into_convert_format(),
+                    backend: crate::pagescmd::convert::ConvertBackend::Auto,
+                    out: None,
+                    allow_network: false,
+                    source_url: Some(meta.source_url.as_str()),
+                    title: Some(meta.title.as_str()),
+                    path: Some(&derived_path),
+                    retain_epub: matches!(target, ConvertTarget::Epub | ConvertTarget::Both),
+                },
+            )?;
+            let updated_rev =
+                mneme_store::Workspace::open_read_only(&args.root, crate::workspace_config())
+                    .and_then(|ws| ws.current_revision())
+                    .map_err(|error| crate::CliError::Message(error.to_string()))?;
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.insert(
+                    "workspace_revision".to_owned(),
+                    serde_json::Value::String(updated_rev.to_hex()),
+                );
+                obj.insert("converted".to_owned(), converted);
+            }
+        }
+    }
 
     crate::print_json(&receipt)?;
     Ok(std::process::ExitCode::SUCCESS)
@@ -156,17 +212,11 @@ pub(crate) fn ingest_with_transport(
     pdf_mode: PdfMode<'_>,
     execution_mode: ExecutionMode,
 ) -> Result<serde_json::Value, crate::CliError> {
-    let snapshot = workspace
-        .snapshot()
+    let base_revision = workspace
+        .current_revision()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
 
-    let existing_ids: BTreeSet<mneme_core::RecordId> = snapshot
-        .records
-        .iter()
-        .map(|record| record.record_id)
-        .collect();
-
-    let (existing_entity, used_citekeys) = scan_paper_entities(&snapshot.records, scope);
+    let (existing_entity, used_citekeys) = query_paper_entities(workspace, scope)?;
     let candidate_ext_ids = collect_external_ids(meta);
 
     let (entity_id, citekey, paper_key) = if let Some((matched_id, matched_citekey, matched_key)) =
@@ -186,14 +236,17 @@ pub(crate) fn ingest_with_transport(
         deterministic_revision_id(&format!("{paper_key}:metadata-source-rev-1"));
     let pdf_source_id = deterministic_record_id(&format!("{paper_key}:pdf-source"));
     let pdf_source_rev = deterministic_revision_id(&format!("{paper_key}:pdf-source-rev-1"));
-    let existing_doc_id = find_document_for_entity(&snapshot.records, scope, entity_id);
+
+    let existing_entity_rec = lookup_record(workspace, entity_id)?;
+    let existing_meta_rec = lookup_record(workspace, metadata_source_id)?;
+    let existing_pdf_rec = lookup_record(workspace, pdf_source_id)?;
+    let existing_doc = find_document_for_entity_indexed(workspace, scope, entity_id)?;
     let predicted_doc_id = deterministic_record_id(&format!("{paper_key}:document"));
 
-    let needs_entity = !existing_ids.contains(&entity_id);
-    let needs_metadata_source = !existing_ids.contains(&metadata_source_id);
-    let needs_pdf_source =
-        matches!(pdf_mode, PdfMode::Retain(_)) && !existing_ids.contains(&pdf_source_id);
-    let needs_document = existing_doc_id.is_none();
+    let needs_entity = existing_entity_rec.is_none();
+    let needs_metadata_source = existing_meta_rec.is_none();
+    let needs_pdf_source = matches!(pdf_mode, PdfMode::Retain(_)) && existing_pdf_rec.is_none();
+    let needs_document = existing_doc.is_none();
 
     let pdf_bytes = match (pdf_mode, needs_pdf_source) {
         (PdfMode::Retain(transport), true) => {
@@ -216,7 +269,18 @@ pub(crate) fn ingest_with_transport(
         _ => None,
     };
 
-    let doc_rel_path = format!("papers/{citekey}.adoc");
+    let doc_rel_path = existing_doc
+        .as_ref()
+        .and_then(|doc| doc.path.clone())
+        .unwrap_or_else(|| format!("papers/{citekey}.adoc"));
+
+    let pdf_pin = if let Some(rec) = &existing_pdf_rec {
+        Some((rec.record_id, rec.revision_id))
+    } else if pdf_bytes.is_some() || matches!(pdf_mode, PdfMode::Retain(_)) {
+        Some((pdf_source_id, pdf_source_rev))
+    } else {
+        None
+    };
 
     if execution_mode == ExecutionMode::DryRun {
         return Ok(build_receipt(
@@ -224,19 +288,17 @@ pub(crate) fn ingest_with_transport(
             &citekey,
             entity_id,
             metadata_source_id,
-            if matches!(pdf_mode, PdfMode::Retain(_)) {
-                Some(pdf_source_id)
-            } else {
-                None
-            },
-            existing_doc_id.unwrap_or(predicted_doc_id),
+            pdf_pin,
+            existing_doc
+                .as_ref()
+                .map_or(predicted_doc_id, |doc| doc.document_id),
             &doc_rel_path,
-            snapshot.revision,
+            base_revision,
             IngestDisposition::DryRun,
         ));
     }
 
-    let mut committed_revision = snapshot.revision;
+    let mut committed_revision = base_revision;
     let mut mutated = false;
 
     if needs_entity || needs_metadata_source || pdf_bytes.is_some() {
@@ -279,6 +341,8 @@ pub(crate) fn ingest_with_transport(
         }
 
         if let Some(bytes) = pdf_bytes.as_deref() {
+            let page_count = crate::pagescmd::convert::pdf_page_count(bytes)
+                .map_err(crate::CliError::Message)?;
             let path_hint = format!("papers/{citekey}/paper.pdf");
             let (draft, blob) = mneme_memory::build_source_with_provenance(
                 pdf_source_id,
@@ -294,7 +358,7 @@ pub(crate) fn ingest_with_transport(
                     acquisition: mneme_core::Acquisition::Imported,
                     derivation: None,
                     derived_from: None,
-                    media_extent: None,
+                    media_extent: Some(mneme_core::MediaExtent::Pages { page_count }),
                     media_transform: None,
                     media_frame: None,
                     ink_inventory: None,
@@ -333,55 +397,59 @@ pub(crate) fn ingest_with_transport(
         mutated = true;
     }
 
-    let mut document_id = existing_doc_id.unwrap_or(predicted_doc_id);
+    let mut document_id = existing_doc
+        .as_ref()
+        .map_or(predicted_doc_id, |doc| doc.document_id);
     if needs_document {
-        let working_file = root.join("working").join(&doc_rel_path);
-        if let Some(parent) = working_file.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                crate::CliError::Message(format!("create working dir: {error}"))
-            })?;
-        }
-        let adoc_content = render_paper_asciidoc(
-            meta,
-            &citekey,
-            entity_id,
-            if existing_ids.contains(&pdf_source_id) || pdf_bytes.is_some() {
-                Some((pdf_source_id, pdf_source_rev))
-            } else {
-                None
-            },
-        );
-        std::fs::write(&working_file, adoc_content.as_bytes()).map_err(|error| {
-            crate::CliError::Message(format!("write {}: {error}", working_file.display()))
-        })?;
-
+        let adoc_content = render_paper_asciidoc(meta, &citekey, entity_id, pdf_pin);
         let doc_key = idempotency_key.map_or_else(
             || format!("ingest-doc-{scope}-{}", meta.canonical_id),
             |k| format!("{k}-doc"),
         );
-        let base_revision = workspace
-            .current_revision()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        let request = mneme_doc::ImportRequest {
-            actor: actor.to_owned(),
-            scope: scope.clone(),
-            base_revision,
-            idempotency_key: doc_key,
-            document_id: None,
-            path: doc_rel_path.clone(),
-            title: Some(meta.title.clone()),
-            policy: crate::documentcmd::import_policy(),
-            render_config: crate::documentcmd::render_config(),
-        };
-        let doc_rev = mneme_doc::Documents::new(workspace)
-            .import_working_file(request)
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        let doc_rev = write_and_import_paper_doc(
+            workspace,
+            root,
+            scope,
+            actor,
+            &doc_rel_path,
+            None,
+            Some(meta.title.clone()),
+            &adoc_content,
+            doc_key,
+        )?;
+        document_id = doc_rev.document_id;
+        committed_revision = doc_rev.workspace_revision;
+        mutated = true;
+    } else if let (Some(existing), Some((pid, prev))) = (&existing_doc, pdf_pin)
+        && let Some(updated_adoc) =
+            update_existing_doc_pdf_source(workspace, root, existing, &doc_rel_path, pid, prev)?
+    {
+        let doc_key = idempotency_key.map_or_else(
+            || {
+                format!(
+                    "ingest-doc-pdf-{scope}-{}-{}",
+                    meta.canonical_id,
+                    pid.to_hex()
+                )
+            },
+            |k| format!("{k}-doc-pdf"),
+        );
+        let doc_rev = write_and_import_paper_doc(
+            workspace,
+            root,
+            scope,
+            actor,
+            &doc_rel_path,
+            Some(existing.document_id),
+            None,
+            &updated_adoc,
+            doc_key,
+        )?;
         document_id = doc_rev.document_id;
         committed_revision = doc_rev.workspace_revision;
         mutated = true;
     }
 
-    let has_pdf = existing_ids.contains(&pdf_source_id) || pdf_bytes.is_some();
     let disposition = if mutated {
         IngestDisposition::Committed
     } else {
@@ -392,7 +460,7 @@ pub(crate) fn ingest_with_transport(
         &citekey,
         entity_id,
         metadata_source_id,
-        if has_pdf { Some(pdf_source_id) } else { None },
+        pdf_pin,
         document_id,
         &doc_rel_path,
         committed_revision,
@@ -400,46 +468,178 @@ pub(crate) fn ingest_with_transport(
     ))
 }
 
-fn find_document_for_entity(
-    records: &[mneme_core::RecordEnvelope],
+#[allow(clippy::too_many_arguments)]
+fn write_and_import_paper_doc(
+    workspace: &mut mneme_store::Workspace,
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    actor: &str,
+    doc_rel_path: &str,
+    document_id: Option<mneme_core::RecordId>,
+    title: Option<String>,
+    adoc_content: &str,
+    idempotency_key: String,
+) -> Result<mneme_doc::DocumentRevision, crate::CliError> {
+    let working_file = root.join("working").join(doc_rel_path);
+    if let Some(parent) = working_file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| crate::CliError::Message(format!("create working dir: {error}")))?;
+    }
+    std::fs::write(&working_file, adoc_content.as_bytes()).map_err(|error| {
+        crate::CliError::Message(format!("write {}: {error}", working_file.display()))
+    })?;
+    let base_revision = workspace
+        .current_revision()
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let request = mneme_doc::ImportRequest {
+        actor: actor.to_owned(),
+        scope: scope.clone(),
+        base_revision,
+        idempotency_key,
+        document_id,
+        path: doc_rel_path.to_owned(),
+        title,
+        policy: crate::documentcmd::import_policy(),
+        render_config: crate::documentcmd::render_config(),
+    };
+    mneme_doc::Documents::new(workspace)
+        .import_working_file(request)
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
+fn update_existing_doc_pdf_source(
+    workspace: &mneme_store::Workspace,
+    root: &std::path::Path,
+    existing: &ExistingPaperDocument,
+    doc_rel_path: &str,
+    pdf_id: mneme_core::RecordId,
+    pdf_rev: mneme_core::RevisionId,
+) -> Result<Option<String>, crate::CliError> {
+    let current_text = read_existing_doc_text(workspace, root, existing, doc_rel_path)?;
+    Ok(upsert_pdf_source_attribute(&current_text, pdf_id, pdf_rev))
+}
+
+fn read_existing_doc_text(
+    workspace: &mneme_store::Workspace,
+    root: &std::path::Path,
+    existing: &ExistingPaperDocument,
+    doc_rel_path: &str,
+) -> Result<String, crate::CliError> {
+    if let Some(src_id) = existing.source_revision_id
+        && let Some(src_rec) = lookup_record(workspace, src_id)?
+        && let Some(content_val) = src_rec.payload.get("content")
+        && let Ok(mneme_core::SourceContent::Retained(retained)) =
+            mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root())
+    {
+        let bytes = mneme_store::payload::read(workspace.root(), retained.digest())
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        return String::from_utf8(bytes)
+            .map_err(|error| crate::CliError::Message(error.to_string()));
+    }
+    let working_file = root.join("working").join(doc_rel_path);
+    std::fs::read_to_string(&working_file).map_err(|error| {
+        crate::CliError::Message(format!("read {}: {error}", working_file.display()))
+    })
+}
+
+fn upsert_pdf_source_attribute(
+    adoc: &str,
+    pdf_id: mneme_core::RecordId,
+    pdf_rev: mneme_core::RevisionId,
+) -> Option<String> {
+    let target_line = format!(
+        ":pdf-source: mneme-pages:{}/{}",
+        pdf_id.to_hex(),
+        pdf_rev.to_hex()
+    );
+    let mut lines: Vec<String> = adoc.lines().map(str::to_owned).collect();
+    if lines.iter().any(|line| line.trim() == target_line) {
+        return None;
+    }
+    if let Some(existing_line) = lines
+        .iter_mut()
+        .find(|line| line.trim_start().starts_with(":pdf-source:"))
+    {
+        *existing_line = target_line;
+    } else if let Some(source_url_idx) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with(":source-url:"))
+    {
+        lines.insert(source_url_idx + 1, target_line);
+    } else if let Some(blank_idx) = lines.iter().position(|line| line.trim().is_empty()) {
+        lines.insert(blank_idx, target_line);
+    } else {
+        lines.push(target_line);
+    }
+    let mut updated = lines.join("\n");
+    updated.push('\n');
+    Some(updated)
+}
+
+fn lookup_record(
+    workspace: &mneme_store::Workspace,
+    record_id: mneme_core::RecordId,
+) -> Result<Option<mneme_core::RecordEnvelope>, crate::CliError> {
+    match workspace.current_record(record_id) {
+        Ok(record) => Ok(record),
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => Ok(None),
+        Err(error) => Err(crate::CliError::Message(error.to_string())),
+    }
+}
+
+struct ExistingPaperDocument {
+    document_id: mneme_core::RecordId,
+    path: Option<String>,
+    source_revision_id: Option<mneme_core::RecordId>,
+}
+
+fn find_document_for_entity_indexed(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     entity_id: mneme_core::RecordId,
-) -> Option<mneme_core::RecordId> {
-    for record in records {
-        if record.scope != *scope || record.kind != mneme_core::RecordKind::Document {
-            continue;
+) -> Result<Option<ExistingPaperDocument>, crate::CliError> {
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_documents(&mneme_store::DocumentQuery {
+                scope: Some(scope.clone()),
+                path: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        for doc in &page.items {
+            let Some(record) = lookup_record(workspace, doc.record_id)? else {
+                continue;
+            };
+            if document_entity_ref(&record) == Some(entity_id) {
+                return Ok(Some(ExistingPaperDocument {
+                    document_id: doc.record_id,
+                    path: doc.path.clone(),
+                    source_revision_id: doc.source_revision_id,
+                }));
+            }
         }
-        let Some(value) = record.payload.get("entity") else {
-            continue;
-        };
-        let Some(outer) = value.as_record() else {
-            continue;
-        };
-        if outer.label().as_symbol().map(mneme_core::Symbol::as_str) != Some("local-ref") {
-            continue;
+        if !page.has_more {
+            break;
         }
-        let Some(id_rec) = outer
-            .fields()
-            .first()
-            .and_then(mneme_core::Value::as_record)
-        else {
-            continue;
-        };
-        if id_rec.label().as_symbol().map(mneme_core::Symbol::as_str) != Some("record-id") {
-            continue;
-        }
-        let Some(hex) = id_rec
-            .fields()
-            .first()
-            .and_then(mneme_core::Value::as_string)
-        else {
-            continue;
-        };
-        if mneme_core::RecordId::from_hex(hex).ok() == Some(entity_id) {
-            return Some(record.record_id);
-        }
+        after = page.next_after;
     }
-    None
+    Ok(None)
+}
+
+fn document_entity_ref(record: &mneme_core::RecordEnvelope) -> Option<mneme_core::RecordId> {
+    let value = record.payload.get("entity")?;
+    let outer = value.as_record()?;
+    if outer.label().as_symbol().map(mneme_core::Symbol::as_str) != Some("local-ref") {
+        return None;
+    }
+    let id_rec = outer.fields().first()?.as_record()?;
+    if id_rec.label().as_symbol().map(mneme_core::Symbol::as_str) != Some("record-id") {
+        return None;
+    }
+    let hex = id_rec.fields().first()?.as_string()?;
+    mneme_core::RecordId::from_hex(hex).ok()
 }
 
 struct ExistingPaperEntity {
@@ -449,75 +649,85 @@ struct ExistingPaperEntity {
     external_ids: Vec<String>,
 }
 
-fn scan_paper_entities(
-    records: &[mneme_core::RecordEnvelope],
+fn query_paper_entities(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-) -> (Vec<ExistingPaperEntity>, BTreeSet<String>) {
+) -> Result<(Vec<ExistingPaperEntity>, BTreeSet<String>), crate::CliError> {
     let mut papers = Vec::new();
     let mut citekeys = BTreeSet::new();
-
-    for record in records {
-        if record.scope != *scope || record.kind != mneme_core::RecordKind::Entity {
-            continue;
-        }
-        let Some(props) = record
-            .payload
-            .get("properties")
-            .and_then(mneme_core::Value::as_dictionary)
-        else {
-            continue;
-        };
-
-        let props_key = |name: &str| mneme_core::Value::symbol(name);
-        let mut ext_ids = Vec::new();
-        if let Some(ext) = props
-            .get(&props_key("external-id"))
-            .and_then(mneme_core::Value::as_string)
-        {
-            ext_ids.push(ext.to_owned());
-        }
-        if let Some(seq) = props
-            .get(&props_key("external-ids"))
-            .and_then(mneme_core::Value::as_sequence)
-        {
-            for item in seq {
-                if let Some(s) = item.as_string()
-                    && !ext_ids.iter().any(|existing| existing == s)
-                {
-                    ext_ids.push(s.to_owned());
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_entities(&mneme_store::EntityQuery {
+                scope: Some(scope.clone()),
+                entity_type: Some("paper".to_owned()),
+                external_id: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        for row in &page.items {
+            let Some(record) = lookup_record(workspace, row.record_id)? else {
+                continue;
+            };
+            let Some(props) = record
+                .payload
+                .get("properties")
+                .and_then(mneme_core::Value::as_dictionary)
+            else {
+                continue;
+            };
+            let props_key = |name: &str| mneme_core::Value::symbol(name);
+            let mut ext_ids = Vec::new();
+            if let Some(ext) = props
+                .get(&props_key("external-id"))
+                .and_then(mneme_core::Value::as_string)
+            {
+                ext_ids.push(ext.to_owned());
+            }
+            if let Some(seq) = props
+                .get(&props_key("external-ids"))
+                .and_then(mneme_core::Value::as_sequence)
+            {
+                for item in seq {
+                    if let Some(s) = item.as_string()
+                        && !ext_ids.iter().any(|existing| existing == s)
+                    {
+                        ext_ids.push(s.to_owned());
+                    }
                 }
             }
+            let citekey = props
+                .get(&props_key("citekey"))
+                .and_then(mneme_core::Value::as_string)
+                .unwrap_or("")
+                .to_owned();
+            if !citekey.is_empty() {
+                citekeys.insert(citekey.clone());
+            }
+            let paper_key = props
+                .get(&props_key("paper-key"))
+                .and_then(mneme_core::Value::as_string)
+                .map(str::to_owned)
+                .or_else(|| {
+                    ext_ids
+                        .first()
+                        .map(|ext| format!("mneme-paper-v1:{scope}:{ext}"))
+                })
+                .unwrap_or_default();
+            papers.push(ExistingPaperEntity {
+                record_id: record.record_id,
+                citekey,
+                paper_key,
+                external_ids: ext_ids,
+            });
         }
-
-        let citekey = props
-            .get(&props_key("citekey"))
-            .and_then(mneme_core::Value::as_string)
-            .unwrap_or("")
-            .to_owned();
-        if !citekey.is_empty() {
-            citekeys.insert(citekey.clone());
+        if !page.has_more {
+            break;
         }
-
-        let paper_key = props
-            .get(&props_key("paper-key"))
-            .and_then(mneme_core::Value::as_string)
-            .map(str::to_owned)
-            .or_else(|| {
-                ext_ids
-                    .first()
-                    .map(|ext| format!("mneme-paper-v1:{scope}:{ext}"))
-            })
-            .unwrap_or_default();
-
-        papers.push(ExistingPaperEntity {
-            record_id: record.record_id,
-            citekey,
-            paper_key,
-            external_ids: ext_ids,
-        });
+        after = page.next_after;
     }
-
-    (papers, citekeys)
+    Ok((papers, citekeys))
 }
 
 fn collect_external_ids(meta: &PaperMetadata) -> Vec<String> {
@@ -727,7 +937,7 @@ fn build_receipt(
     citekey: &str,
     entity_id: mneme_core::RecordId,
     metadata_source_id: mneme_core::RecordId,
-    pdf_source_id: Option<mneme_core::RecordId>,
+    pdf_pin: Option<(mneme_core::RecordId, mneme_core::RevisionId)>,
     document_id: mneme_core::RecordId,
     document_path: &str,
     workspace_revision: mneme_core::WorkspaceRevisionId,
@@ -746,7 +956,8 @@ fn build_receipt(
         "citekey": citekey,
         "entity_id": entity_id.to_hex(),
         "metadata_source_id": metadata_source_id.to_hex(),
-        "pdf_source_id": pdf_source_id.map(|id| id.to_hex()),
+        "pdf_source_id": pdf_pin.map(|(id, _)| id.to_hex()),
+        "pdf_source_revision": pdf_pin.map(|(_, rev)| rev.to_hex()),
         "document_id": document_id.to_hex(),
         "document_path": document_path,
         "metadata": {

@@ -107,7 +107,8 @@ pub(crate) fn run_workspace_query(
         globalworkspace::DisputedPolicy::Exclude
     };
 
-    let mut workspace = crate::open_workspace(&root)?;
+    let mut workspace = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let bounded = globalworkspace::workspace_query(
         &mut workspace,
         &globalworkspace::WorkspaceQueryRequest {
@@ -177,7 +178,12 @@ pub(crate) fn run_review_consolidation(
         }
     });
 
-    let mut workspace = crate::open_workspace(&root)?;
+    let mut workspace = if matches!(action, globalworkspace::ReviewAction::Validate) {
+        mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
+            .map_err(|error| crate::CliError::Message(error.to_string()))?
+    } else {
+        crate::open_workspace(&root)?
+    };
     let receipt = globalworkspace::review_consolidation(
         &mut workspace,
         &globalworkspace::ReviewConsolidationRequest {

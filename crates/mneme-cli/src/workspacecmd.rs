@@ -71,10 +71,22 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
         crate::WorkspaceCmd::Verify { root, quick } => run_verify(root, quick),
         crate::WorkspaceCmd::Record { root, record_id } => {
-            let document = crate::workspace_record_document(&root, &record_id)?;
+            let record_id = crate::parse_record_id(&record_id)?;
+            let workspace = open_read_only(&root)?;
+            let envelope = workspace
+                .current_record(record_id)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    crate::CliError::Message(format!("record {} was not found", record_id.to_hex()))
+                })?;
+            let document = mneme_core::encode_document(&envelope.to_value());
             print_json(&document)
         }
     }
+}
+
+fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, workspace_config()).map_err(store_error)
 }
 
 fn run_init(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
@@ -86,12 +98,12 @@ fn run_init(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::C
 fn run_status(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
     // `Workspace::status` reads the revision, sequence, counts and generation
     // in one transaction, so the reported fields always describe one commit.
-    let workspace = crate::open_workspace(&root)?;
+    let workspace = open_read_only(&root)?;
     print_json(&status_json(&workspace)?)
 }
 
 fn run_snapshot(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
-    let workspace = mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let workspace = open_read_only(&root)?;
     print_json(&snapshot_json(&workspace)?)
 }
 
@@ -151,6 +163,7 @@ fn run_backup(
     scope: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let scope = crate::parse_scope_id(&scope)?;
+    // `export_portable` pins the export with a shared commit lock against concurrent sweeps.
     let workspace = crate::open_workspace(&root)?;
     let report = workspace
         .export_portable(&out, &scope)
@@ -268,7 +281,7 @@ fn run_export_ledger(
     root: std::path::PathBuf,
     out: std::path::PathBuf,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let workspace = crate::open_workspace(&root)?;
+    let workspace = open_read_only(&root)?;
     let ledger = workspace.export_suppression_ledger().map_err(store_error)?;
     std::fs::write(&out, &ledger).map_err(|error| {
         crate::CliError::Message(format!("cannot write {}: {error}", out.display()))

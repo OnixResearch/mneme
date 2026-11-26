@@ -44,19 +44,18 @@ pub(crate) fn run(
         ));
     }
     let scope = crate::parse_scope_id(&options.scope)?;
-    let mut workspace = crate::open_workspace(&root)?;
-    let snapshot = workspace
-        .snapshot()
+    let mut workspace = if options.dry_run {
+        mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
+            .map_err(|error| crate::CliError::Message(error.to_string()))?
+    } else {
+        crate::open_workspace(&root)?
+    };
+    let base_revision = workspace
+        .current_revision()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
 
-    let existing_ids: BTreeSet<mneme_core::RecordId> = snapshot
-        .records
-        .iter()
-        .map(|record| record.record_id)
-        .collect();
-
-    let existing_entities = collect_entities(&snapshot.records, &scope);
-    let documents = collect_documents(&mut workspace, &snapshot.records, &scope)?;
+    let existing_entities = collect_entities_indexed(&workspace, &scope)?;
+    let documents = collect_documents_indexed(&workspace, &scope)?;
 
     let config = extract::DiscoveryConfig {
         min_cosine: options.min_cosine,
@@ -65,18 +64,20 @@ pub(crate) fn run(
     };
     let plan = extract::discover_relations(&documents, &existing_entities, &config);
 
-    let new_entities: Vec<&extract::ProposedEntity> = plan
-        .entities
-        .iter()
-        .filter(|entity| !existing_ids.contains(&entity.record_id))
-        .collect();
-    let new_relations: Vec<&extract::ProposedRelation> = plan
-        .relations
-        .iter()
-        .filter(|relation| !existing_ids.contains(&relation.record_id))
-        .collect();
+    let mut new_entities = Vec::new();
+    for entity in &plan.entities {
+        if !record_exists_or_suppressed(&workspace, entity.record_id)? {
+            new_entities.push(entity);
+        }
+    }
+    let mut new_relations = Vec::new();
+    for relation in &plan.relations {
+        if !record_exists_or_suppressed(&workspace, relation.record_id)? {
+            new_relations.push(relation);
+        }
+    }
 
-    let mut committed_revision = snapshot.revision;
+    let mut committed_revision = base_revision;
     let mut committed = false;
 
     if !options.dry_run && (!new_entities.is_empty() || !new_relations.is_empty()) {
@@ -87,16 +88,12 @@ pub(crate) fn run(
         for relation in &new_relations {
             drafts.push(build_relation_draft(relation, &scope));
         }
-        let key = options.idempotency_key.unwrap_or_else(|| {
-            format!(
-                "discover-relations-{}-{}",
-                scope,
-                snapshot.revision.to_hex()
-            )
-        });
+        let key = options
+            .idempotency_key
+            .unwrap_or_else(|| format!("discover-relations-{}-{}", scope, base_revision.to_hex()));
         let outcome = workspace
             .commit(mneme_store::CommitCommand {
-                base: snapshot.revision,
+                base: base_revision,
                 actor: options.actor,
                 scope: scope.clone(),
                 idempotency_key: key,
@@ -131,7 +128,7 @@ pub(crate) fn run(
 
     let output = serde_json::json!({
         "scope": scope.to_string(),
-        "baseRevision": snapshot.revision.to_hex(),
+        "baseRevision": base_revision.to_hex(),
         "revision": committed_revision.to_hex(),
         "dryRun": options.dry_run,
         "committed": committed,
@@ -147,70 +144,101 @@ pub(crate) fn run(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn collect_entities(
-    records: &[mneme_core::RecordEnvelope],
-    scope: &mneme_core::ScopeId,
-) -> Vec<extract::EntityInput> {
-    records
-        .iter()
-        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
-        .map(|record| {
-            let entity_type = record
-                .payload
-                .get("entity-type")
-                .and_then(mneme_core::Value::as_symbol)
-                .map(|sym| sym.as_str().to_owned())
-                .unwrap_or_else(|| "unknown".to_owned());
-            let label = record
-                .payload
-                .get("label")
-                .and_then(mneme_core::Value::as_string)
-                .unwrap_or("")
-                .to_owned();
-            extract::EntityInput {
-                entity_id: record.record_id,
-                entity_type,
-                label,
-            }
-        })
-        .collect()
+fn record_exists_or_suppressed(
+    workspace: &mneme_store::Workspace,
+    record_id: mneme_core::RecordId,
+) -> Result<bool, crate::CliError> {
+    match workspace.current_record(record_id) {
+        Ok(Some(_)) | Err(mneme_store::Failure::RetentionSuppressed { .. }) => Ok(true),
+        Ok(None) => Ok(false),
+        Err(error) => Err(crate::CliError::Message(error.to_string())),
+    }
 }
 
-fn collect_documents(
-    workspace: &mut mneme_store::Workspace,
-    records: &[mneme_core::RecordEnvelope],
+fn collect_entities_indexed(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<Vec<extract::EntityInput>, crate::CliError> {
+    let mut entities = Vec::new();
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_entities(&mneme_store::EntityQuery {
+                scope: Some(scope.clone()),
+                entity_type: None,
+                external_id: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        for row in page.items {
+            entities.push(extract::EntityInput {
+                entity_id: row.record_id,
+                entity_type: row.entity_type,
+                label: row.label,
+            });
+        }
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    Ok(entities)
+}
+
+fn collect_documents_indexed(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
 ) -> Result<Vec<extract::DocumentInput>, crate::CliError> {
-    let reads = mneme_doc::Documents::new(workspace)
-        .current_reads()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-
     let mut inputs = Vec::new();
-    for record in records {
-        if record.scope != *scope || record.kind != mneme_core::RecordKind::Document {
-            continue;
+    let mut after = None;
+    loop {
+        let page = workspace
+            .query_documents(&mneme_store::DocumentQuery {
+                scope: Some(scope.clone()),
+                path: None,
+                after,
+                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+            })
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        for doc in page.items {
+            let Ok(Some(record)) = workspace.current_record(doc.record_id) else {
+                continue;
+            };
+            let Some(entity_id) = extract_local_ref(&record, "entity") else {
+                continue;
+            };
+            let Some(src_id) = doc.source_revision_id else {
+                continue;
+            };
+            let Ok(Some(src_rec)) = workspace.current_record(src_id) else {
+                continue;
+            };
+            let Some(content_val) = src_rec.payload.get("content") else {
+                continue;
+            };
+            let Ok(mneme_core::SourceContent::Retained(retained)) =
+                mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root())
+            else {
+                continue;
+            };
+            let Ok(bytes) = mneme_store::payload::read(workspace.root(), retained.digest()) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            inputs.push(extract::DocumentInput {
+                entity_id,
+                document_id: doc.record_id,
+                title: doc.title,
+                text,
+            });
         }
-        let Some(entity_id) = extract_local_ref(record, "entity") else {
-            continue;
-        };
-        let Ok(bytes) = reads.source_bytes(record.record_id) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        let title = record
-            .payload
-            .get("title")
-            .and_then(mneme_core::Value::as_string)
-            .unwrap_or("")
-            .to_owned();
-        inputs.push(extract::DocumentInput {
-            entity_id,
-            document_id: record.record_id,
-            title,
-            text,
-        });
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
     }
     Ok(inputs)
 }

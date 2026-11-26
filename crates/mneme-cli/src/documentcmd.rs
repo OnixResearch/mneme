@@ -28,7 +28,7 @@ fn run_list(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate
             "invalid document command dispatch".to_owned(),
         ));
     };
-    let workspace = open(&root)?;
+    let workspace = open_read_only(&root)?;
     let query = mneme_store::DocumentQuery {
         scope: scope.as_deref().map(parse_scope).transpose()?,
         path: None,
@@ -73,7 +73,11 @@ fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cra
             "invalid document command dispatch".to_owned(),
         ));
     };
-    let mut workspace = open(&root)?;
+    let mut workspace = if dry_run {
+        open_read_only(&root)?
+    } else {
+        open(&root)?
+    };
     let request = mneme_doc::ImportRequest {
         actor,
         scope: parse_scope(&scope)?,
@@ -383,7 +387,7 @@ fn run_preview(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
             "invalid document command dispatch".to_owned(),
         ));
     };
-    let mut workspace = open(&root)?;
+    let mut workspace = open_read_only(&root)?;
     let revision = revision
         .as_deref()
         .map(mneme_core::WorkspaceRevisionId::from_hex)
@@ -407,7 +411,7 @@ fn run_anchors(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
             "invalid document command dispatch".to_owned(),
         ));
     };
-    let mut workspace = open(&root)?;
+    let mut workspace = open_read_only(&root)?;
     let anchors = mneme_doc::Documents::new(&mut workspace)
         .anchors(parse_record(&document)?)
         .map_err(document_error)?;
@@ -429,7 +433,7 @@ fn run_extract(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
             "invalid document command dispatch".to_owned(),
         ));
     };
-    let mut workspace = open(&root)?;
+    let mut workspace = open_read_only(&root)?;
     let candidates = mneme_doc::Documents::new(&mut workspace)
         .extract_proposals(parse_record(&document)?)
         .map_err(document_error)?;
@@ -473,6 +477,10 @@ pub(crate) fn render_config() -> mneme_doc::RenderConfig {
 
 fn open(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
     crate::open_workspace(root)
+}
+
+fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, crate::workspace_config()).map_err(store_error)
 }
 
 fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {

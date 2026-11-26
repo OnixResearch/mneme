@@ -443,8 +443,12 @@ fn open_workspace(
     root: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
 ) -> Result<mneme_store::Workspace, mneme_api::ApiError> {
-    mneme_store::Workspace::open_with_cache(root, crate::workspace_config(), cache.clone())
-        .map_err(mneme_api::ApiError::from_store)
+    mneme_store::Workspace::open_read_only_with_cache(
+        root,
+        crate::workspace_config(),
+        cache.clone(),
+    )
+    .map_err(mneme_api::ApiError::from_store)
 }
 
 fn required_non_empty_str<'a>(
