@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "sync/p2p",
+  "cases": [
+    {
+      "id": "concap-grant-delegate-revoke-and-merge",
+      "expect": "concap-grant-delegate-revoke-and-merge"
+    },
+    {
+      "id": "iroh-loopback-sync-and-rbsr-convergence",
+      "expect": "iroh-loopback-sync-and-rbsr-convergence"
+    }
+  ]
+}

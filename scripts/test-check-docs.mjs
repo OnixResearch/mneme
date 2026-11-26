@@ -36,6 +36,14 @@ async function fixture(t) {
   await write('docs/experiments.json', JSON.stringify({
     formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [],
   }));
+  await write('fixtures/evaluation/example.json', JSON.stringify({
+    format: 'mneme.fixture-file', version: 1, suite: 'example/basic', cases: [{ id: 'basic', expect: 'basic' }],
+  }));
+  await write('fixtures/evaluation/manifest.json', JSON.stringify({
+    format: 'mneme.evaluation-fixtures',
+    version: 1,
+    fixtures: [{ id: 'example', suite: 'example/basic', path: 'example.json', capabilities: [capability] }],
+  }));
   await saveRequiredOwners();
   await write(`${activePath}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-10\n');
   await write(`${activePath}/proposal.md`, '# Proposal\n\nCapability: `example`.\n');
@@ -501,4 +509,94 @@ test('optional names cannot claim reserved or generated paths', async (t) => {
       fails(f.run(), /reserved planning path name/);
     }
   }
+});
+
+test('eval-graduation requires at least one registered mneme-eval suite when promoted to plan.json', async (t) => {
+  const f = await fixture(t);
+  await f.archive();
+
+  const gradId = 'add-graduated-feature';
+  const gradCap = 'graduated-feature';
+  const gradArchive = `openspec/changes/archive/2026-11-26-${gradId}`;
+  const gradSpec = '# Graduated\n\n### Requirement: Graduated behavior\n\nThe system SHALL behave.\n\n#### Scenario: Works\n\n- **WHEN** invoked\n- **THEN** it works\n';
+  await f.write(`${gradArchive}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-26\n');
+  await f.write(`${gradArchive}/proposal.md`, `# Proposal\n\nCapability: \`${gradCap}\`.\n`);
+  await f.write(`${gradArchive}/design.md`, '# Design\n\nGraduated from experiments.\n');
+  await f.write(`${gradArchive}/tasks.md`, '# Tasks\n\n- [x] 1.1 Implement graduated feature\n');
+  await f.write(`${gradArchive}/specs/${gradCap}/spec.md`, gradSpec);
+  await f.write(`openspec/specs/${gradCap}/spec.md`, gradSpec);
+
+  f.plan.changes.push({
+    id: gradId,
+    capability: gradCap,
+    phase: 21,
+    dependencies: [],
+    status: 'implemented',
+    graduatedFrom: 'experiments',
+    archivePath: gradArchive,
+  });
+  await f.savePlan();
+  await f.saveRequiredOwners();
+
+  // Without any registered mneme-eval suite for graduated-feature, graduation fails closed.
+  fails(f.run(), /capability graduated-feature in docs\/plan\.json requires at least one registered mneme-eval suite/);
+
+  // Registering a suite whose fixture file is missing also fails closed.
+  await f.write('fixtures/evaluation/manifest.json', JSON.stringify({
+    format: 'mneme.evaluation-fixtures',
+    version: 1,
+    fixtures: [
+      { id: 'example', suite: 'example/basic', path: 'example.json', capabilities: [capability] },
+      { id: 'graduated-feature', suite: 'graduated/basic', path: 'missing-graduated.json', capabilities: [gradCap] },
+    ],
+  }));
+  fails(f.run(), /missing fixture file fixtures\/evaluation\/missing-graduated\.json/);
+
+  // Adding the real fixture file satisfies the eval-graduation gate.
+  await f.write('fixtures/evaluation/graduated.json', JSON.stringify({
+    format: 'mneme.fixture-file',
+    version: 1,
+    suite: 'graduated/basic',
+    cases: [{ id: 'graduated-case', expect: 'graduated-case' }],
+  }));
+  await f.write('fixtures/evaluation/manifest.json', JSON.stringify({
+    format: 'mneme.evaluation-fixtures',
+    version: 1,
+    fixtures: [
+      { id: 'example', suite: 'example/basic', path: 'example.json', capabilities: [capability] },
+      { id: 'graduated-feature', suite: 'graduated/basic', path: 'graduated.json', capabilities: [gradCap] },
+    ],
+  }));
+  succeeds(f.run());
+});
+
+test('eval-graduation gate also blocks planned changes explicitly graduated from experiments without a suite', async (t) => {
+  const f = await fixture(t);
+  f.plan.changes[0].graduatedFrom = 'experiments';
+  await f.savePlan();
+  // Remove the suite covering `example`.
+  await f.write('fixtures/evaluation/manifest.json', JSON.stringify({
+    format: 'mneme.evaluation-fixtures',
+    version: 1,
+    fixtures: [],
+  }));
+  fails(f.run(), /capability example in docs\/plan\.json requires at least one registered mneme-eval suite/);
+
+  // Restoring via acceptance/required-capabilities.json + manifest.json passes.
+  await f.write('fixtures/evaluation/manifest.json', JSON.stringify({
+    format: 'mneme.evaluation-fixtures',
+    version: 1,
+    fixtures: [{ id: 'ex-suite', suite: 'custom/suite', path: 'example.json' }],
+  }));
+  await f.write('acceptance/required-capabilities.json', JSON.stringify({
+    format: 'mneme.required-capabilities',
+    version: 1,
+    capabilities: [{
+      capability,
+      change: id,
+      suites: ['custom/suite'],
+      cases: { 'custom/suite': ['basic'] },
+    }],
+  }));
+  succeeds(f.run());
 });

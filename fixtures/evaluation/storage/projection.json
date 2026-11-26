@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "storage/projection",
+  "cases": [
+    {
+      "id": "sqlite-metadata-projection-queries-and-erasure",
+      "expect": "sqlite-metadata-projection-queries-and-erasure"
+    },
+    {
+      "id": "batch-import-and-streaming-blobs",
+      "expect": "batch-import-and-streaming-blobs"
+    }
+  ]
+}

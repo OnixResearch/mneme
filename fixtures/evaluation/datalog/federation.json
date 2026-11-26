@@ -1,0 +1,19 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/federation",
+  "cases": [
+    {
+      "id": "multi-vault-federated-join-and-scope-isolation",
+      "expect": "multi-vault-federated-join-and-scope-isolation"
+    },
+    {
+      "id": "federated-external-vault-view-and-peer-metadata",
+      "expect": "federated-external-vault-view-and-peer-metadata"
+    },
+    {
+      "id": "inline-mneme-query-parse-and-evaluate",
+      "expect": "inline-mneme-query-parse-and-evaluate"
+    }
+  ]
+}

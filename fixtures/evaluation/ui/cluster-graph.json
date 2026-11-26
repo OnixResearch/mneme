@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/cluster-graph",
+  "cases": [
+    {
+      "id": "cluster-graph-bounds-and-inspection",
+      "expect": "cluster-graph-bounds-and-inspection"
+    }
+  ]
+}

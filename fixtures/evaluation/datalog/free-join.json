@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/free-join",
+  "cases": [
+    {
+      "id": "cyclic-triangle-query-exact-rows",
+      "expect": "cyclic-triangle-query-exact-rows"
+    },
+    {
+      "id": "cyclic-four-clique-and-bound-honesty",
+      "expect": "cyclic-four-clique-and-bound-honesty"
+    }
+  ]
+}
