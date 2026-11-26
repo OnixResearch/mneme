@@ -19,6 +19,53 @@ pub enum DisputedPolicy {
     Include,
 }
 
+/// Opt-in ranking policy for Global-Workspace queries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RankingPolicy {
+    /// Legacy lexical score with LIFO recorded-timestamp tie-breaking.
+    #[default]
+    Default,
+    /// Snapshot-pure ACT-R/FSRS base-level activation salience computed purely
+    /// from ancestry-root-deduplicated committed timestamps `<= request.at`.
+    SalienceActR,
+}
+
+/// Optional extensions for [`workspace_query_with_options`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspaceQueryOptions {
+    pub ranking_policy: RankingPolicy,
+    pub calibration: Option<mneme_recall::CalibrationConfig>,
+}
+
+/// Statistical abstention signal derived from an opt-in Conformal Risk Control profile.
+///
+/// Statistical abstention indicates insufficient pre-RRF score support under the
+/// calibrated profile; it NEVER establishes factual absence (`absence_established`
+/// is always `false`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AbstentionSignal {
+    pub abstained: bool,
+    pub profile_digest: String,
+    pub threshold: f64,
+    pub top_pre_rrf_score: f64,
+    pub omitted_below_threshold: u64,
+    pub absence_established: bool,
+}
+
+/// ACT-R/FSRS salience scale `Delta_0 = 1 day` in nanoseconds.
+const SALIENCE_SCALE_NANOS: f64 = 86_400_000_000_000.0;
+/// Minimum normalized age floor `epsilon = 1.0` (1 day, matching FSRS day-scale
+/// stability) preventing unbounded spikes for just-written single notes.
+const SALIENCE_AGE_FLOOR: f64 = 1.0;
+/// ACT-R power-law decay exponent `-0.5`.
+const SALIENCE_DECAY: f64 = -0.5;
+/// Bounded salience prior fusion weight for non-empty lexical queries.
+const SALIENCE_PRIOR_WEIGHT: f64 = 0.15;
+/// Fallback activation when a claim has zero events `<= request.at`.
+const SALIENCE_EMPTY_ACTIVATION: f64 = -10.0;
+/// Bounded explanation walk limit for resolving evidence ancestry roots.
+const SALIENCE_EXPLAIN_NODES: usize = 4096;
+
 /// Input parameters for one bounded Global-Workspace epistemic query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceQueryRequest {
@@ -94,6 +141,10 @@ pub struct WorkspaceClaimItem {
     pub timestamp: String,
     pub valid_time: ValidTimeInfo,
     pub score: f64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub salience_activation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub independent_event_count: Option<u64>,
     pub text_truncated: bool,
     pub source_refs: Vec<SourceRef>,
     pub conflict_flags: Vec<ConflictFlag>,
@@ -112,6 +163,8 @@ pub struct WorkspaceBundle {
     pub at: String,
     pub budget: WorkspaceBudget,
     pub epistemic_summary: EpistemicSummary,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub abstention_signal: Option<AbstentionSignal>,
     pub items: Vec<WorkspaceClaimItem>,
 }
 
@@ -132,12 +185,41 @@ struct RetractedMeta {
 struct RecallScores {
     assertions: BTreeMap<mneme_core::RecordId, f64>,
     sources: BTreeMap<mneme_core::RecordId, f64>,
+    pre_rrf_assertions: BTreeMap<mneme_core::RecordId, f64>,
+    pre_rrf_sources: BTreeMap<mneme_core::RecordId, f64>,
+    recall_omitted_below_threshold: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SalienceEventKey {
+    Acceptance(mneme_core::RecordId),
+    EvidenceRoot(mneme_core::RecordId, mneme_core::RevisionId),
+    Episode(mneme_core::RecordId),
+}
+
+struct SalienceMetrics {
+    activation: f64,
+    prior: f64,
+    independent_event_count: u64,
+}
+
+type EpisodeRefMap = BTreeMap<mneme_core::RecordId, Vec<(SalienceEventKey, i64)>>;
 
 /// Execute one bounded Global-Workspace epistemic query against a committed Mneme workspace.
 pub fn workspace_query(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
+) -> Result<BoundedWorkspaceBundle, WorkspaceError> {
+    workspace_query_with_options(workspace, request, &WorkspaceQueryOptions::default())
+}
+
+/// Execute one bounded Global-Workspace epistemic query with explicit ranking
+/// policy (`RankingPolicy::SalienceActR`) and/or opt-in Conformal Risk Control
+/// calibration (`WorkspaceQueryOptions::calibration`).
+pub fn workspace_query_with_options(
+    workspace: &mut mneme_store::Workspace,
+    request: &WorkspaceQueryRequest,
+    options: &WorkspaceQueryOptions,
 ) -> Result<BoundedWorkspaceBundle, WorkspaceError> {
     if request.actor.trim().is_empty() {
         return Err(WorkspaceError::InvalidInput(
@@ -170,10 +252,18 @@ pub fn workspace_query(
         revision,
         &target_scopes,
         request.disputed_policy,
+        options.calibration.as_ref(),
     )?;
 
     // Collect entity labels for lexical matching against subject names.
     let entity_labels = collect_entity_labels(&view, &scope_set);
+
+    // Pre-index referencing episodes `<= request.at` when ACT-R salience is enabled.
+    let episode_refs = if matches!(options.ranking_policy, RankingPolicy::SalienceActR) {
+        collect_episode_references(&view, &scope_set, request.at)
+    } else {
+        BTreeMap::new()
+    };
 
     // Scan all assertions in the queried scopes to count excluded retracted/provisional
     // claims and build metadata-only recent-retraction lookups (never leaking text).
@@ -253,6 +343,8 @@ pub fn workspace_query(
         .collect();
 
     let mut ranked: Vec<(f64, i64, WorkspaceClaimItem)> = Vec::new();
+    let mut top_pre_rrf_score = 0.0_f64;
+    let mut omitted_below_threshold = recall_scores.recall_omitted_below_threshold;
     for scope in &target_scopes {
         let belief_view = mneme_memory::BeliefView {
             scope: scope.clone(),
@@ -289,7 +381,7 @@ pub fn workspace_query(
                 .map(String::as_str)
                 .unwrap_or("");
 
-            let score = compute_claim_score(
+            let base_score = compute_claim_score(
                 query_trimmed,
                 &query_lower,
                 &query_terms,
@@ -299,9 +391,42 @@ pub fn workspace_query(
                 &source_refs,
                 &recall_scores,
             );
-            if !query_trimmed.is_empty() && score <= 0.0 {
+            if !query_trimmed.is_empty() && base_score <= 0.0 {
                 continue;
             }
+
+            if let Some(calibration) = &options.calibration
+                && !query_trimmed.is_empty()
+            {
+                let pre_rrf = compute_claim_pre_rrf_score(
+                    &assertion,
+                    &source_refs,
+                    &recall_scores,
+                    &query_terms,
+                    subject_label,
+                    &claim_text,
+                );
+                top_pre_rrf_score = top_pre_rrf_score.max(pre_rrf);
+                if pre_rrf < calibration.score_threshold() {
+                    omitted_below_threshold = omitted_below_threshold.saturating_add(1);
+                    continue;
+                }
+            }
+
+            let salience = match options.ranking_policy {
+                RankingPolicy::Default => None,
+                RankingPolicy::SalienceActR => Some(compute_salience_actr(
+                    &view,
+                    &assertion,
+                    &episode_refs,
+                    request.at,
+                )),
+            };
+            let score = match &salience {
+                None => base_score,
+                Some(metrics) if query_trimmed.is_empty() => round_score(metrics.prior),
+                Some(metrics) => round_score(base_score + SALIENCE_PRIOR_WEIGHT * metrics.prior),
+            };
 
             let mut conflict_flags = conflict_map
                 .get(&assertion.record.record_id)
@@ -339,6 +464,10 @@ pub fn workspace_query(
                 timestamp: recorded_ts.to_rfc3339(),
                 valid_time: valid_time_info(assertion.valid_time),
                 score,
+                salience_activation: salience.as_ref().map(|metrics| metrics.activation),
+                independent_event_count: salience
+                    .as_ref()
+                    .map(|metrics| metrics.independent_event_count),
                 text_truncated: false,
                 source_refs,
                 conflict_flags,
@@ -369,6 +498,19 @@ pub fn workspace_query(
         .map(|(_, _, item)| item)
         .collect();
 
+    let abstention_signal = options
+        .calibration
+        .as_ref()
+        .map(|calibration| AbstentionSignal {
+            abstained: items.is_empty(),
+            profile_digest: calibration.profile_digest.clone(),
+            threshold: calibration.score_threshold(),
+            top_pre_rrf_score: round_score(top_pre_rrf_score),
+            omitted_below_threshold,
+            // Statistical abstention is NEVER factual absence.
+            absence_established: false,
+        });
+
     let mut bundle = WorkspaceBundle {
         schema: GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
         non_claims: NON_CLAIMS_STATEMENT.to_owned(),
@@ -392,6 +534,7 @@ pub fn workspace_query(
             conflicted_items: 0,
             items_with_recent_retractions: 0,
         },
+        abstention_signal,
         items,
     };
 
@@ -421,17 +564,25 @@ fn collect_recall_scores(
     revision: mneme_core::WorkspaceRevisionId,
     scopes: &[mneme_core::ScopeId],
     disputed_policy: DisputedPolicy,
+    calibration: Option<&mneme_recall::CalibrationConfig>,
 ) -> Result<RecallScores, WorkspaceError> {
     let include_disputed = matches!(disputed_policy, DisputedPolicy::Include);
     let mut assertions: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
     let mut sources: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
+    let mut pre_rrf_assertions: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
+    let mut pre_rrf_sources: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
+    let mut recall_omitted_below_threshold: u64 = 0;
     if request.query.trim().is_empty() || scopes.is_empty() {
         return Ok(RecallScores {
             assertions,
             sources,
+            pre_rrf_assertions,
+            pre_rrf_sources,
+            recall_omitted_below_threshold,
         });
     }
 
+    let score_mode = calibration.and_then(|cfg| cfg.score_mode);
     let mut recall_service = mneme_recall::Service::new(workspace);
     for scope in scopes {
         let mut recall_req = mneme_recall::Request::lexical(
@@ -448,10 +599,19 @@ fn collect_recall_scores(
         recall_req.max_context_bytes = 262_144;
         recall_req.max_quote_bytes = 4096;
         recall_req.max_time_ms = 5_000;
+        recall_req.calibration = calibration.cloned();
 
         let response = recall_service
             .recall(recall_req)
             .map_err(|error| WorkspaceError::Recall(error.to_string()))?;
+
+        let omitted = response
+            .omissions
+            .iter()
+            .filter(|omission| omission.reason == "below-conformal-threshold")
+            .count();
+        recall_omitted_below_threshold =
+            recall_omitted_below_threshold.saturating_add(usize_to_u64(omitted)?);
 
         for candidate in response.candidates {
             let candidate_score = if candidate.score.is_finite() && candidate.score > 0.0 {
@@ -459,13 +619,18 @@ fn collect_recall_scores(
             } else {
                 0.0
             };
+            let pre_rrf = mneme_recall::pre_rrf_normalized_score(&candidate, score_mode);
             if let Some(assertion_id) = candidate.assertion {
                 let entry = assertions.entry(assertion_id).or_insert(0.0);
                 *entry = (*entry).max(candidate_score);
+                let pre_entry = pre_rrf_assertions.entry(assertion_id).or_insert(0.0);
+                *pre_entry = (*pre_entry).max(pre_rrf);
             }
             if let Some(source_id) = candidate.source {
                 let entry = sources.entry(source_id).or_insert(0.0);
                 *entry = (*entry).max(candidate_score);
+                let pre_entry = pre_rrf_sources.entry(source_id).or_insert(0.0);
+                *pre_entry = (*pre_entry).max(pre_rrf);
             }
         }
     }
@@ -473,7 +638,211 @@ fn collect_recall_scores(
     Ok(RecallScores {
         assertions,
         sources,
+        pre_rrf_assertions,
+        pre_rrf_sources,
+        recall_omitted_below_threshold,
     })
+}
+
+fn compute_claim_pre_rrf_score(
+    assertion: &mneme_memory::AssertionView,
+    source_refs: &[SourceRef],
+    recall_scores: &RecallScores,
+    query_terms: &BTreeSet<String>,
+    subject_label: &str,
+    claim_text: &str,
+) -> f64 {
+    let mut best = recall_scores
+        .pre_rrf_assertions
+        .get(&assertion.record.record_id)
+        .copied()
+        .unwrap_or(0.0);
+    for source_ref in source_refs {
+        if let Ok(source_id) = mneme_core::RecordId::from_hex(&source_ref.source_id)
+            && let Some(&src_score) = recall_scores.pre_rrf_sources.get(&source_id)
+        {
+            best = best.max(src_score);
+        }
+    }
+    if best > 0.0 || query_terms.is_empty() {
+        return best;
+    }
+    // Fallback when recall omitted candidates before reaching globalworkspace:
+    // conservative pre-RRF term coverage ratio in [0, 1] only if recall did not
+    // already supply a score for this claim or its sources.
+    let combined_text = format!("{subject_label} {} {claim_text}", assertion.predicate);
+    let doc_terms: BTreeSet<String> = mneme_recall::lexical_terms(&combined_text)
+        .into_iter()
+        .collect();
+    let matched = query_terms
+        .iter()
+        .filter(|term| doc_terms.contains(*term))
+        .count();
+    if matched == 0 {
+        0.0
+    } else {
+        // Scale down below production BM25F so recall-omitted stopword matches
+        // cannot bypass an abstention threshold.
+        ((matched as f64) / (query_terms.len() as f64)) * 0.5
+    }
+}
+
+fn collect_episode_references(
+    view: &mneme_memory::View,
+    scopes: &BTreeSet<mneme_core::ScopeId>,
+    at: mneme_core::Timestamp,
+) -> EpisodeRefMap {
+    let t_at = at.nanos();
+    let mut map: EpisodeRefMap = BTreeMap::new();
+    for record in &view.snapshot().records {
+        if record.kind != mneme_core::RecordKind::Episode || !scopes.contains(&record.scope) {
+            continue;
+        }
+        if view.suppression_for(record).is_some() || view.is_withdrawn(record.record_id) {
+            continue;
+        }
+        let ep_ts = record.recorded.at().nanos();
+        if ep_ts > t_at {
+            continue;
+        }
+        let Ok(episode) = mneme_memory::EpisodeView::parse(record.clone()) else {
+            continue;
+        };
+        let event_key = episode
+            .source
+            .and_then(|src_id| view.record(src_id).ok())
+            .and_then(|src_rec| {
+                let pin = mneme_core::SourcePin::new(src_rec.record_id, src_rec.revision_id);
+                let roots = view.source_roots(pin).ok()?;
+                let &(root_id, root_rev) = roots.iter().next()?;
+                Some(SalienceEventKey::EvidenceRoot(root_id, root_rev))
+            })
+            .unwrap_or(SalienceEventKey::Episode(record.record_id));
+        for &target_id in &episode.related {
+            map.entry(target_id).or_default().push((event_key, ep_ts));
+        }
+    }
+    map
+}
+
+fn compute_salience_actr(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    episode_refs: &EpisodeRefMap,
+    at: mneme_core::Timestamp,
+) -> SalienceMetrics {
+    let t_at = at.nanos();
+    let mut events: BTreeMap<SalienceEventKey, i64> = BTreeMap::new();
+
+    // 1. Acceptance decision timestamp `<= t_at`.
+    let mut has_acceptance_event = false;
+    if let Some(decision_id) = assertion.decision
+        && let Ok(decision_record) = view.record(decision_id)
+        && view.suppression_for(decision_record).is_none()
+        && !view.is_withdrawn(decision_id)
+        && let Ok(decision) = mneme_memory::DecisionView::parse(decision_record.clone())
+        && decision.decision_kind == mneme_memory::DecisionKind::Acceptance
+    {
+        let ts = decision.record.recorded.at().nanos();
+        if ts <= t_at {
+            record_earliest_event(&mut events, SalienceEventKey::Acceptance(decision_id), ts);
+            has_acceptance_event = true;
+        }
+    }
+    if !has_acceptance_event {
+        let ts = assertion.record.recorded.at().nanos();
+        if ts <= t_at {
+            record_earliest_event(
+                &mut events,
+                SalienceEventKey::Acceptance(assertion.record.record_id),
+                ts,
+            );
+        }
+    }
+
+    // 2. Ancestry-root-deduplicated supporting Evidence timestamps `<= t_at`.
+    if let Ok(explanation) = view.explain(
+        assertion.record.record_id,
+        mneme_memory::Policy {
+            max_explanation_nodes: SALIENCE_EXPLAIN_NODES,
+            max_excerpt_bytes: 0,
+        },
+    ) {
+        for item in &explanation.evidence {
+            if item.inaccessible || !item.eligible || item.withdrawn {
+                continue;
+            }
+            let Ok(ev) = view.evidence(item.evidence) else {
+                continue;
+            };
+            if ev.relation != mneme_memory::SupportRelation::Supports {
+                continue;
+            }
+            let ev_ts = ev.record.recorded.at().nanos();
+            if ev_ts > t_at {
+                continue;
+            }
+            for &(root_id, root_rev) in &item.ancestry_roots {
+                let root_ts = view
+                    .source_at(root_id, root_rev)
+                    .map(|src| src.record.recorded.at().nanos())
+                    .unwrap_or(ev_ts);
+                if root_ts > t_at {
+                    continue;
+                }
+                let canonical_ts = root_ts.min(ev_ts);
+                record_earliest_event(
+                    &mut events,
+                    SalienceEventKey::EvidenceRoot(root_id, root_rev),
+                    canonical_ts,
+                );
+            }
+        }
+    }
+
+    // 3. Referencing Episodes committed `<= t_at`.
+    if let Some(ep_events) = episode_refs.get(&assertion.record.record_id) {
+        for &(key, ts) in ep_events {
+            if ts <= t_at {
+                record_earliest_event(&mut events, key, ts);
+            }
+        }
+    }
+
+    let independent_event_count = events.len() as u64;
+    if events.is_empty() {
+        let prior = 1.0 / (1.0 + (-SALIENCE_EMPTY_ACTIVATION).exp());
+        return SalienceMetrics {
+            activation: SALIENCE_EMPTY_ACTIVATION,
+            prior,
+            independent_event_count: 0,
+        };
+    }
+
+    let mut sum = 0.0_f64;
+    for &event_ts in events.values() {
+        let delta_nanos = t_at.saturating_sub(event_ts) as f64;
+        let scaled_age = (delta_nanos / SALIENCE_SCALE_NANOS).max(SALIENCE_AGE_FLOOR);
+        sum += scaled_age.powf(SALIENCE_DECAY);
+    }
+    let activation = sum.ln();
+    let prior = 1.0 / (1.0 + (-activation).exp());
+    SalienceMetrics {
+        activation,
+        prior,
+        independent_event_count,
+    }
+}
+
+fn record_earliest_event(
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+    key: SalienceEventKey,
+    ts: i64,
+) {
+    let slot = events.entry(key).or_insert(ts);
+    if ts < *slot {
+        *slot = ts;
+    }
 }
 
 fn collect_entity_labels(
@@ -811,6 +1180,10 @@ fn refresh_bundle_counts(bundle: &mut WorkspaceBundle) -> Result<(), WorkspaceEr
         .count();
     bundle.epistemic_summary.conflicted_items = usize_to_u64(conflicted)?;
     bundle.epistemic_summary.items_with_recent_retractions = usize_to_u64(with_retractions)?;
+    if let Some(signal) = bundle.abstention_signal.as_mut() {
+        signal.abstained = bundle.items.is_empty();
+        signal.absence_established = false;
+    }
     Ok(())
 }
 
@@ -900,6 +1273,7 @@ mod tests {
                 conflicted_items: 0,
                 items_with_recent_retractions: 0,
             },
+            abstention_signal: None,
             items: Vec::new(),
         };
         let result = pack_bundle_within_budget(&mut bundle, 32);

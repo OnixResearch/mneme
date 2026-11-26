@@ -10,6 +10,7 @@
 
 pub mod beir;
 pub(crate) mod bm25;
+pub mod conformal;
 pub mod lmeb;
 pub mod longmemeval;
 pub(crate) mod metrics;
