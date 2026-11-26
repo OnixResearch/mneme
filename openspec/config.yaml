@@ -1,8 +1,10 @@
 schema: spec-driven
 context: |
   Mneme is a new OnixResearch project for a local knowledge workspace and durable
-  external agent memory. Implemented in Rust as four application crates in
-  this repository and eleven backend crates in private OnixResearch/mneme-core.
+  external agent memory. Implemented in Rust as five application crates in
+  this repository (`mneme-notes`, `mneme-desktop`, `mneme-tablet`, `mneme-eval`,
+  `mneme-cli`, plus `crates/mneme-android`) and twelve backend crates in public
+  OnixResearch/mneme-core (including `mneme-sync`).
   The engine owns the versioned
   Preserves record contract, the SQLite/immutable-blob workspace coordinator
   with CAS, request-fingerprinted idempotency, publication, recovery and a
@@ -19,12 +21,14 @@ context: |
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists eighty-two implemented and archived changes: sixty-eight
-  product capabilities and fourteen tooling capabilities. The archived baselines
+  docs/plan.json lists 93 changes (76 product capabilities and 17 tooling
+  capabilities): 88 are implemented and archived, and 5 capture qualification
+  changes remain active. The archived baselines
   include the issue-driven additions from 2026-11-14; completion does not claim
   that optional experiments improved results or that every performance target
   was met.
-  Cargo and Nix must select the same exact private engine revision.
+  Cargo, crates/mneme-android/Cargo.lock, and Nix must select the same exact
+  public HTTPS engine revision (managed via `just pin-core <rev>`).
   The engine's crates/mneme-kernel is the pure decision core: shells take admission,
   publish, purge, cleanup, restore, isolation, claim, completeness, budget,
   extent, digest and text decisions from it, and its proofs/kernel holds the

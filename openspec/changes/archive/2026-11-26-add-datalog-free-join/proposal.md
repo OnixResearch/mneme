@@ -32,7 +32,7 @@ multi-way trie intersection with indexed acyclic execution.
   keys, probes, and filters.
 - Add cyclic triangle, cyclic 4-clique, and seeded cyclic equivalence tests plus
   before/after work measurements in
-  [datalog-evaluation.md](../../../docs/datalog-evaluation.md).
+  [datalog-evaluation.md](../../../../docs/datalog-evaluation.md).
 
 ## Capabilities
 

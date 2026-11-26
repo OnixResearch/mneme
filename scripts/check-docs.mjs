@@ -323,12 +323,22 @@ for (const change of changes.values()) {
   const taskMatches = [...taskText.matchAll(/^- \[([ xX])\]\s+(\d+\.\d+)\s+(.+)$/gm)];
   if (taskMatches.length === 0) fail(`${base}: no numbered implementation tasks`);
   const taskIds = new Set();
+  let changeCompletedTasks = 0;
   for (const match of taskMatches) {
     if (taskIds.has(match[2])) fail(`${base}: duplicate task ${match[2]}`);
     taskIds.add(match[2]);
     tasks++;
-    if (match[1] !== ' ') completedTasks++;
-    else if (status === 'implemented') fail(`${base}: implemented change has unfinished task ${match[2]}`);
+    if (match[1] !== ' ') {
+      completedTasks++;
+      changeCompletedTasks++;
+    } else if (status === 'implemented') {
+      fail(`${base}: implemented change has unfinished task ${match[2]}`);
+    }
+  }
+  if (status === 'in_progress' && taskMatches.length > 0
+    && changeCompletedTasks === taskMatches.length
+    && !/^\s*[-*+] \[ \]\s+/m.test(taskText)) {
+    fail(`${base}: in_progress change has 100% tasks checked [x] without archival; archive the change and populate its baseline`);
   }
   if (status === 'implemented') {
     for (const [capability, deltaSpec] of deltaSpecs) {

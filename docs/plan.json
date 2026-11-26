@@ -1005,7 +1005,8 @@
       "kind": "tooling",
       "phase": 20,
       "dependencies": ["add-datalog-views", "extract-headless-engine"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-datalog-join-planning"
     },
     {
       "id": "add-datalog-free-join",
@@ -1013,7 +1014,8 @@
       "kind": "tooling",
       "phase": 20,
       "dependencies": ["add-datalog-join-planning", "add-datalog-views", "extract-headless-engine"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-datalog-free-join"
     },
     {
       "id": "add-datalog-provenance-semiring",
@@ -1021,28 +1023,32 @@
       "kind": "tooling",
       "phase": 20,
       "dependencies": ["add-datalog-views", "add-datalog-join-planning"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-datalog-provenance-semiring"
     },
     {
       "id": "add-datalog-mcp-repl",
       "capability": "datalog-mcp-repl",
       "phase": 20,
       "dependencies": ["add-datalog-views", "add-agent-memory-api", "add-typed-mcp-tools"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-datalog-mcp-repl"
     },
     {
       "id": "add-dbsp-datalog-ivm",
       "capability": "dbsp-datalog-ivm",
       "phase": 20,
       "dependencies": ["add-datalog-mcp-repl", "add-datalog-views"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-dbsp-datalog-ivm"
     },
     {
       "id": "add-identifier-ingest",
       "capability": "identifier-ingest",
       "phase": 21,
       "dependencies": ["add-canonical-workspace", "add-asciidoc-documents", "add-evidence-memory"],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-identifier-ingest"
     }
   ]
 }

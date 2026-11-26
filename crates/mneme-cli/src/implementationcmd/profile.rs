@@ -648,7 +648,9 @@ fn required<'a>(texts: &'a [(&str, String)], path: &str) -> Result<&'a str, Stri
 fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
     let mut revisions = std::collections::BTreeSet::new();
     for line in cargo_manifest.lines() {
-        if line.contains("git = \"ssh://git@github.com/OnixResearch/mneme-core.git\"") {
+        if line.contains("git = \"https://github.com/OnixResearch/mneme-core.git\"")
+            || line.contains("git = \"ssh://git@github.com/OnixResearch/mneme-core.git\"")
+        {
             revisions.insert(parse_quoted_field(line, "rev = ")?);
         }
     }

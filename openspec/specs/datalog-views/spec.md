@@ -49,7 +49,17 @@ The adapter SHALL distinguish completed execution from relation coverage. Negati
 
 ### Requirement: Bounded execution and partial results
 
-The adapter SHALL enforce configured execution and result limits and return complete, partial, timeout, cancelled, or failed status. Partial output MUST be non-exhaustive and contain only verified positive rows; incomplete negating or aggregate evaluations MUST NOT yield absence-based results or complete materializations.
+The adapter SHALL enforce configured execution and result limits, evaluate multi-atom joins and stratified negations deterministically using Free Join sorted-trie intersection with cardinality-aware planning, and return complete, partial, timeout, cancelled, or failed status. Partial output MUST remain non-exhaustive with only verified positive rows; incomplete negations or aggregates MUST NOT yield absence-based results.
+
+#### Scenario: Cyclic triangle and 4-clique queries complete under default limits
+
+- **WHEN** cyclic triangle or 4-clique graph queries with high-degree hubs run under default limits (`max_work: 100_000`, `max_result_rows: 1_000`)
+- **THEN** Free Join completes exhaustively without intermediate binary-join blowup and matches binary evaluation results
+
+#### Scenario: Unfactored multi-atom rule completes within default limits
+
+- **WHEN** an unfactored five-atom entity and relation rule with stratified negation runs over a 194-record workspace under default limits (`max_work: 100_000`)
+- **THEN** Free Join completes exhaustively within budget with identical rows and derivation support to manually factored rules
 
 #### Scenario: Recursive query exhausts its budget
 
@@ -75,7 +85,7 @@ The adapter SHALL publish only coherent builds from one eligible snapshot after 
 
 ### Requirement: Conditional derivation provenance
 
-Each emitted derivation SHALL identify its rule version, all premises used, revision/scope, temporal parameters, and source availability. Explanations MUST preserve conditional inference, independent support, and shared ancestry, disclosing incomplete proof enumeration or support certificates. Pruning source bytes MUST NOT by itself retract an otherwise eligible premise.
+Each emitted derivation and row SHALL identify its rule version, premises, revision/scope, temporal parameters, source availability, and algebraic `epistemic` provenance (`Accepted > Proposed > Rejected`). Explanations MUST preserve conditional inference, independent support, shared ancestry, and incomplete proof disclosures; `explain_missing` MUST diagnose absent target atoms without mutating state, and pruning source bytes MUST NOT retract an eligible premise.
 
 #### Scenario: Explain a result with copied evidence
 
@@ -88,6 +98,11 @@ Each emitted derivation SHALL identify its rule version, all premises used, revi
 - GIVEN a retained assertion and provenance envelope whose original source bytes were pruned by policy
 - WHEN a permitted query derives a result from that assertion
 - THEN the result can retain that support while the explanation marks source content unavailable and does not fabricate a quote.
+
+#### Scenario: Explain why a derived atom is missing without side effects
+
+- **WHEN** a caller runs `mneme memory explain-missing` against a committed snapshot and rule bundle
+- **THEN** the command returns deterministic JSON identifying missing base facts, blocking stratified negations, unmet constraints, or budget cutoffs while leaving the workspace revision unchanged
 
 ### Requirement: Retraction preserves only eligible support
 

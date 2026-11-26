@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  ANDROID_CORE_CRATES,
   CORE_CRATES,
   CORE_REPO_URL,
   pinnedCoreRevision,
@@ -23,6 +24,28 @@ function fixture() {
     ]),
     '',
   ].join('\n');
+  const androidCargoLock = [
+    'version = 4',
+    ...ANDROID_CORE_CRATES.flatMap((name) => [
+      '', '[[package]]', `name = "${name}"`, 'version = "0.1.0"', `source = "${source}"`,
+    ]),
+    '',
+  ].join('\n');
+  const flakeNix = [
+    '{',
+    '  inputs = {',
+    '    mnemeCore = {',
+    `      url = "git+${CORE_REPO_URL}?rev=${revision}";`,
+    '      flake = false;',
+    '    };',
+    '  };',
+    '  outputs = { mnemeCore, ... }:',
+    '    let',
+    `      coreCargoSource = "git+${CORE_REPO_URL}?rev=\${mnemeCore.rev}#\${mnemeCore.rev}";`,
+    '    in { inherit coreCargoSource; };',
+    '}',
+    '',
+  ].join('\n');
   const flakeLock = {
     version: 7,
     root: 'root',
@@ -34,10 +57,10 @@ function fixture() {
       },
     },
   };
-  return { cargoManifest, cargoLock, flakeLock };
+  return { cargoManifest, cargoLock, androidCargoLock, flakeNix, flakeLock };
 }
 
-test('consumer core manifests and Nix lock bind every engine library to one revision', () => {
+test('consumer core manifests, Android lock, flake.nix, and flake.lock bind every engine library to one revision', () => {
   const pin = pinnedCoreRevision(fixture());
   assert.deepEqual(pin, { revision, narHash, source });
 });
@@ -73,8 +96,51 @@ test('consumer refuses a missing engine package or a path-based workspace depend
   assert.throws(() => pinnedCoreRevision(pathDependency), /mneme-kernel must use/);
 });
 
-test('consumer refuses a Nix lock that does not identify the private upstream input', () => {
+test('consumer refuses crates/mneme-android/Cargo.lock drift or missing Android core crate', () => {
+  const drifted = fixture();
+  const stale = 'a'.repeat(40);
+  drifted.androidCargoLock = drifted.androidCargoLock.replace(
+    source,
+    `git+${CORE_REPO_URL}?rev=${stale}#${stale}`,
+  );
+  assert.throws(
+    () => pinnedCoreRevision(drifted),
+    /crates\/mneme-android\/Cargo\.lock must contain exactly one/,
+  );
+
+  const missing = fixture();
+  missing.androidCargoLock = missing.androidCargoLock.replace(
+    `\n[[package]]\nname = "${ANDROID_CORE_CRATES[0]}"\nversion = "0.1.0"\nsource = "${source}"\n`,
+    '',
+  );
+  assert.throws(
+    () => pinnedCoreRevision(missing),
+    /crates\/mneme-android\/Cargo\.lock must contain exactly one/,
+  );
+});
+
+test('consumer refuses flake.nix mnemeCore.url or coreCargoSource drift', () => {
+  const driftedRev = fixture();
+  driftedRev.flakeNix = driftedRev.flakeNix.replace(revision, 'b'.repeat(40));
+  assert.throws(() => pinnedCoreRevision(driftedRev), /flake\.nix mnemeCore\.url must be/);
+
+  const driftedUrl = fixture();
+  driftedUrl.flakeNix = driftedUrl.flakeNix.replace(
+    `url = "git+${CORE_REPO_URL}?rev=${revision}";`,
+    `url = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=${revision}";`,
+  );
+  assert.throws(() => pinnedCoreRevision(driftedUrl), /flake\.nix mnemeCore\.url must be/);
+
+  const driftedCargoSource = fixture();
+  driftedCargoSource.flakeNix = driftedCargoSource.flakeNix.replace(
+    `coreCargoSource = "git+${CORE_REPO_URL}?rev=\${mnemeCore.rev}#\${mnemeCore.rev}";`,
+    'coreCargoSource = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=${mnemeCore.rev}#${mnemeCore.rev}";',
+  );
+  assert.throws(() => pinnedCoreRevision(driftedCargoSource), /flake\.nix coreCargoSource must be/);
+});
+
+test('consumer refuses a Nix lock that pins an SSH or non-canonical upstream input', () => {
   const input = fixture();
-  input.flakeLock.nodes.mnemeCore.locked.url = 'https://github.com/OnixResearch/mneme-core.git';
+  input.flakeLock.nodes.mnemeCore.locked.url = 'ssh://git@github.com/OnixResearch/mneme-core.git';
   assert.throws(() => pinnedCoreRevision(input), /flake\.lock must pin/);
 });

@@ -28,7 +28,7 @@ while a manually factored 2–3 atom version completed in `37,366` work.
   order/truncation (via canonical binding re-sorting when positive atoms are
   reordered), coverage, and exhaustiveness flags.
 - Add benchmark measurements and regression/equivalence test results in
-  [datalog-evaluation.md](../../../docs/datalog-evaluation.md).
+  [datalog-evaluation.md](../../../../docs/datalog-evaluation.md).
 
 ## Capabilities
 
