@@ -1,0 +1,8 @@
+{
+  "depends_on": [
+    "add-aspic-argumentation-and-subjective-logic",
+    "add-bitemporal-algebra-and-datalog-mtl",
+    "add-hansson-kernel-contraction-and-wf-withdrawal",
+    "unify-zero-rehash-sync-mcp-and-cli"
+  ]
+}
