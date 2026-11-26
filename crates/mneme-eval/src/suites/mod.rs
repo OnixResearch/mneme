@@ -40,6 +40,7 @@ pub mod lensing;
 pub mod markdown;
 pub mod mediaexchange;
 pub mod mentions;
+pub mod metamorphic;
 pub mod modelconsolidation;
 pub mod navigation;
 pub mod plugins;
@@ -187,6 +188,9 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/daily", daily::notes),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
+    ("metamorphic/recall", metamorphic::recall_suite),
+    ("metamorphic/datalog", metamorphic::datalog_suite),
+    ("metamorphic/code-index", metamorphic::code_index_suite),
 ];
 
 /// Find a runner by suite id.
