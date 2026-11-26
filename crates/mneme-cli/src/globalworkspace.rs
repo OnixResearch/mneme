@@ -15,9 +15,10 @@ pub use consolidation::{
     propose_consolidation, review_consolidation,
 };
 pub use query::{
-    BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary, RecentRetractionFlag,
-    ValidTimeInfo, WorkspaceBudget, WorkspaceBundle, WorkspaceClaimItem, WorkspaceQueryRequest,
-    workspace_query,
+    AbstentionSignal, BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary,
+    RankingPolicy, RecentRetractionFlag, ValidTimeInfo, WorkspaceBudget, WorkspaceBundle,
+    WorkspaceClaimItem, WorkspaceQueryOptions, WorkspaceQueryRequest, workspace_query,
+    workspace_query_with_options,
 };
 
 /// Schema identifier for bounded Global-Workspace read bundles.
