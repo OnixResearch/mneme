@@ -170,8 +170,23 @@ fn collect_rule_vars(rule: &mneme_datalog::Rule) -> std::collections::BTreeSet<S
     collect_atom_vars(&rule.head, &mut vars);
     for lit in &rule.body {
         match lit {
-            mneme_datalog::Literal::Positive(a) | mneme_datalog::Literal::Negative(a) => {
+            mneme_datalog::Literal::Positive(a)
+            | mneme_datalog::Literal::Negative(a)
+            | mneme_datalog::Literal::DiamondMinus { atom: a, .. }
+            | mneme_datalog::Literal::BoxMinus { atom: a, .. } => {
                 collect_atom_vars(a, &mut vars);
+            }
+            mneme_datalog::Literal::Since {
+                maintained,
+                trigger,
+                ..
+            } => {
+                collect_atom_vars(maintained, &mut vars);
+                collect_atom_vars(trigger, &mut vars);
+            }
+            mneme_datalog::Literal::Allen { left, right, .. } => {
+                collect_atom_vars(left, &mut vars);
+                collect_atom_vars(right, &mut vars);
             }
             mneme_datalog::Literal::Compare { left, right, .. } => {
                 if let mneme_datalog::Term::Variable(name) = left {
@@ -244,6 +259,44 @@ fn permute_and_alpha_rename_bundle(
                         .get(output)
                         .cloned()
                         .unwrap_or_else(|| output.clone()),
+                },
+                mneme_datalog::Literal::DiamondMinus {
+                    atom,
+                    lower_ns,
+                    upper_ns,
+                } => mneme_datalog::Literal::DiamondMinus {
+                    atom: rename_atom(atom, &mapping),
+                    lower_ns: *lower_ns,
+                    upper_ns: *upper_ns,
+                },
+                mneme_datalog::Literal::BoxMinus {
+                    atom,
+                    lower_ns,
+                    upper_ns,
+                } => mneme_datalog::Literal::BoxMinus {
+                    atom: rename_atom(atom, &mapping),
+                    lower_ns: *lower_ns,
+                    upper_ns: *upper_ns,
+                },
+                mneme_datalog::Literal::Since {
+                    maintained,
+                    trigger,
+                    lower_ns,
+                    upper_ns,
+                } => mneme_datalog::Literal::Since {
+                    maintained: rename_atom(maintained, &mapping),
+                    trigger: rename_atom(trigger, &mapping),
+                    lower_ns: *lower_ns,
+                    upper_ns: *upper_ns,
+                },
+                mneme_datalog::Literal::Allen {
+                    relation,
+                    left,
+                    right,
+                } => mneme_datalog::Literal::Allen {
+                    relation: *relation,
+                    left: rename_atom(left, &mapping),
+                    right: rename_atom(right, &mapping),
                 },
                 mneme_datalog::Literal::Forbidden(name) => {
                     mneme_datalog::Literal::Forbidden(name.clone())
