@@ -35,7 +35,9 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             after,
             limit,
         } => {
-            let workspace = crate::open_workspace(&root)?;
+            let workspace =
+                mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
+                    .map_err(|error| crate::CliError::Message(error.to_string()))?;
             let query = mneme_store::EntityQuery {
                 scope: scope.as_deref().map(crate::parse_scope_id).transpose()?,
                 entity_type,

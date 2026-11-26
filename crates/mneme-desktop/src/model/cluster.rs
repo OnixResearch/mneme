@@ -307,7 +307,7 @@ impl super::ViewReader {
     /// Open a read-only workspace handle sharing the verified-record cache,
     /// without mutating retention-participant registration on every read.
     fn read_only_workspace(&self) -> Result<mneme_store::Workspace, super::UiError> {
-        Ok(mneme_store::Workspace::open_with_cache(
+        Ok(mneme_store::Workspace::open_read_only_with_cache(
             &self.root,
             mneme_store::WorkspaceConfig::new(
                 Box::new(mneme_store::SystemClock),
@@ -1932,11 +1932,11 @@ fn read_retained_span_excerpt(
         return Err(super::UiError::Denied);
     }
     let source = mneme_memory::SourceView::parse(source_env)?;
-    let digest = match &source.content {
+    let (digest, byte_length) = match &source.content {
         mneme_core::SourceContent::Retained(retained)
             if source.availability == mneme_memory::SourceAvailability::Retained =>
         {
-            retained.digest()
+            (retained.digest(), retained.byte_length())
         }
         _ => {
             return Ok((
@@ -1945,19 +1945,14 @@ fn read_retained_span_excerpt(
             ));
         }
     };
-    let bytes = mneme_store::payload::read(workspace.root(), digest)?;
-    let start_idx = usize::try_from(start)
-        .map_err(|_| super::UiError::State("span start exceeds addressable range".to_owned()))?;
-    let end_idx = usize::try_from(end)
-        .map_err(|_| super::UiError::State("span end exceeds addressable range".to_owned()))?
-        .min(bytes.len());
-    if start_idx >= end_idx || start_idx >= bytes.len() {
+    let clamped_end = end.min(byte_length);
+    if start >= clamped_end || start >= byte_length {
         return Ok((None, "recorded byte span is out of bounds".to_owned()));
     }
-    let slice_end = end_idx.min(start_idx.saturating_add(MAX_QUOTE_BYTES));
-    let slice = &bytes[start_idx..slice_end];
-    let text = String::from_utf8_lossy(slice).into_owned();
-    let note = if slice_end < end_idx {
+    let slice_end = clamped_end.min(start.saturating_add(MAX_QUOTE_BYTES as u64));
+    let slice = workspace.verify_span_range(digest, start..slice_end)?;
+    let text = String::from_utf8_lossy(&slice).into_owned();
+    let note = if slice_end < clamped_end {
         "verbatim excerpt from retained source (truncated to 1024 bytes)".to_owned()
     } else {
         "verbatim excerpt from retained source".to_owned()
@@ -2057,7 +2052,7 @@ fn decide_edge_in(
         request.edge, request.base.revision
     );
     let next_revision = super::derived_revision_id(&seed)?;
-    let draft = mneme_store::RecordDraft {
+    let mut drafts = vec![mneme_store::RecordDraft {
         schema_version: current.schema_version,
         kind: mneme_core::RecordKind::Relation,
         record_id: current.record_id,
@@ -2065,7 +2060,52 @@ fn decide_edge_in(
         predecessor: Some(current.revision_id),
         scope: scope.clone(),
         payload: next_payload,
-    };
+    }];
+
+    let companion_proposals = collect_companion_proposals(workspace, scope, request.edge)?;
+    for proposal in companion_proposals {
+        let mut proposal_payload = proposal.payload.clone();
+        proposal_payload.insert(
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol(status_symbol),
+        );
+        proposal_payload.insert(
+            mneme_core::Symbol::from("decided-by"),
+            mneme_core::Value::string(actor.to_owned()),
+        );
+        if !request.rationale.trim().is_empty() {
+            proposal_payload.insert(
+                mneme_core::Symbol::from("decision-rationale"),
+                mneme_core::Value::string(request.rationale.trim().to_owned()),
+            );
+        }
+        if request.decision == EdgeDecisionKind::Reject
+            && let Some(blocker) = request
+                .blocker_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            proposal_payload.insert(
+                mneme_core::Symbol::from("blocker-id"),
+                mneme_core::Value::string(blocker.to_owned()),
+            );
+        }
+        let proposal_seed = format!(
+            "proposal-decision:{action_name}:{}:{}:{actor}",
+            proposal.record_id, request.base.revision
+        );
+        let proposal_next_rev = super::derived_revision_id(&proposal_seed)?;
+        drafts.push(mneme_store::RecordDraft {
+            schema_version: proposal.schema_version,
+            kind: mneme_core::RecordKind::Proposal,
+            record_id: proposal.record_id,
+            revision_id: proposal_next_rev,
+            predecessor: Some(proposal.revision_id),
+            scope: scope.clone(),
+            payload: proposal_payload,
+        });
+    }
 
     let outcome = workspace.commit(mneme_store::CommitCommand {
         base: request.base.revision,
@@ -2075,7 +2115,7 @@ fn decide_edge_in(
             "ui-edge-{action_name}-{}-{}",
             request.edge, request.base.revision
         ),
-        records: vec![draft],
+        records: drafts,
         source_blobs: Vec::new(),
         publications: Vec::new(),
         import_candidates: Vec::new(),
@@ -2105,4 +2145,40 @@ fn decide_edge_in(
         generation: outcome.eligibility_generation,
         status_message,
     })
+}
+
+fn collect_companion_proposals(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    relation_id: mneme_core::RecordId,
+) -> Result<Vec<mneme_core::RecordEnvelope>, super::UiError> {
+    let snapshot = workspace.snapshot()?;
+    let mut matches = Vec::new();
+    for record in snapshot.records {
+        if record.scope != *scope || record.kind != mneme_core::RecordKind::Proposal {
+            continue;
+        }
+        let status = record
+            .payload
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str);
+        if status != Some("proposed") {
+            continue;
+        }
+        let Some(candidate) = record.payload.get("candidate") else {
+            continue;
+        };
+        let is_target =
+            match mneme_core::Reference::from_value(candidate, &mneme_core::Path::root()) {
+                Ok(mneme_core::Reference::Local { target, .. }) => target == relation_id,
+                _ => mneme_core::RecordId::from_value(candidate, &mneme_core::Path::root())
+                    .ok()
+                    .is_some_and(|target| target == relation_id),
+            };
+        if is_target {
+            matches.push(record);
+        }
+    }
+    Ok(matches)
 }

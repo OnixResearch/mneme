@@ -1,6 +1,6 @@
 //! Bounded original/page export, durable page jobs and the official worker.
 
-mod convert;
+pub(crate) mod convert;
 mod epub;
 mod jobs;
 mod paddle;

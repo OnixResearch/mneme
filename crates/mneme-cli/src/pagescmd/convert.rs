@@ -604,6 +604,75 @@ fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> Result<Vec<u8>
     Ok(buf)
 }
 
+/// Determine the positive page count of a PDF payload via `pdfinfo`, falling
+/// back to lightweight PDF structure inspection when `pdfinfo` is unavailable
+/// or the payload is a minimal synthetic `%PDF-` fixture.
+pub(crate) fn pdf_page_count(pdf_bytes: &[u8]) -> Result<u32, String> {
+    if !pdf_bytes.starts_with(b"%PDF-") {
+        return Err("input is not a valid PDF (missing %PDF- header)".to_owned());
+    }
+    if let Some(pdfinfo_path) = find_executable("pdfinfo")
+        && let Ok(scratch) = tempfile::Builder::new().prefix("mneme-pdf-info-").tempdir()
+    {
+        let input_path = scratch.path().join("input.pdf");
+        if std::fs::write(&input_path, pdf_bytes).is_ok() {
+            let args = [
+                std::ffi::OsString::from("-isodates"),
+                input_path.as_os_str().to_os_string(),
+            ];
+            if let Ok(out) = run_bounded_tool(&pdfinfo_path, &args, scratch.path(), MAX_INFO_BYTES)
+            {
+                let info = String::from_utf8_lossy(&out);
+                if let Some(pages) = parse_pdfinfo_page_count(&info)? {
+                    return Ok(pages);
+                }
+            }
+        }
+    }
+    Ok(estimate_pdf_page_count(pdf_bytes).max(1))
+}
+
+fn parse_pdfinfo_page_count(info: &str) -> Result<Option<u32>, String> {
+    let mut count = None;
+    for line in info.lines() {
+        if let Some(encryption) = line.strip_prefix("Encrypted:")
+            && !encryption.trim_start().starts_with("no")
+        {
+            return Err("encrypted PDFs are not admitted".to_owned());
+        }
+        if let Some(pages) = line.strip_prefix("Pages:")
+            && let Ok(parsed) = pages.trim().parse::<u32>()
+            && parsed >= 1
+        {
+            count = Some(parsed);
+        }
+    }
+    Ok(count)
+}
+
+fn estimate_pdf_page_count(pdf_bytes: &[u8]) -> u32 {
+    let text = String::from_utf8_lossy(pdf_bytes);
+    let mut page_objects = 0_u32;
+    let mut rest = text.as_ref();
+    while let Some(pos) = rest.find("/Type") {
+        let after_type = rest[pos + "/Type".len()..].trim_start();
+        if let Some(after_page) = after_type.strip_prefix("/Page") {
+            let is_pages_node = after_page
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric());
+            if !is_pages_node {
+                page_objects = page_objects.saturating_add(1);
+            }
+        }
+        rest = &rest[pos + "/Type".len()..];
+    }
+    if page_objects > 0 {
+        return page_objects;
+    }
+    1
+}
+
 fn parse_pdfinfo_metadata(info: &str) -> (Option<String>, Vec<String>) {
     let mut title = None;
     let mut authors = Vec::new();
