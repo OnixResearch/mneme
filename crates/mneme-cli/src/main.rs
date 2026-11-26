@@ -536,6 +536,13 @@ pub(crate) enum WorkspaceCmd {
         #[arg(long)]
         archive: std::path::PathBuf,
     },
+    /// Audit the physical integrity of a workspace (blobs and manifest chain).
+    Verify {
+        root: std::path::PathBuf,
+        /// Check blob existence and byte length only, skipping SHA-256 re-hashing.
+        #[arg(long)]
+        quick: bool,
+    },
 }
 
 #[derive(Subcommand)]
