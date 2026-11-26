@@ -33,3 +33,13 @@ Peers MAY subscribe to a private `iroh-gossip` topic keyed by `vault_id` to broa
 
 - **WHEN** an allowlisted serving peer broadcasts a `HeadAnnouncement` on the vault's private gossip topic
 - **THEN** a listening allowlisted peer pulls the referenced portable bundle over `iroh-blobs`, ingests it through Mneme's restore/commit pipeline, and passes `verify_workspace(VerifyMode::Full)`.
+
+### Requirement: Fault-tolerant replication across NAT, loss, disconnect, and partition
+
+`mneme-sync` SHALL converge without partial ledger corruption or duplicate records across direct LAN (relay disabled), NAT/router traversal, packet loss and latency, mid-transfer link disconnects with idempotent resume, and network partitions followed by heal, as verified by Linux-namespace `patchbay` fault-injection tests.
+
+#### Scenario: Fault-injected peer sync converges with verified identical state
+
+- **GIVEN** two mutually allowlisted peers in isolated Linux network namespaces
+- **WHEN** a pull is subjected to NAT traversal, `tc netem` packet loss/latency, mid-transfer `link_down`/`link_up`, or a `100%` packet-drop partition followed by heal
+- **THEN** failed or interrupted pulls leave no partial or corrupt workspace state, subsequent pulls converge idempotently, and both peers pass `verify_workspace(VerifyMode::Full)` with matching synced head revision and identical records/blobs.
