@@ -1,0 +1,5 @@
+{
+  "depends_on": [
+    "harden-sync-federation-and-miner-security"
+  ]
+}

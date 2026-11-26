@@ -1,0 +1,5 @@
+{
+  "depends_on": [
+    "add-bm25f-fielded-recall-and-leiden-clusters"
+  ]
+}

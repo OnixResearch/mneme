@@ -1,0 +1,6 @@
+{
+  "depends_on": [
+    "add-calm-stratification-and-hlc-cuts",
+    "fix-storage-erasure-framing-and-sha256"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "depends_on": [
+    "add-bitemporal-algebra-and-datalog-mtl",
+    "lift-epistemic-admission-and-concap-to-kernel"
+  ]
+}

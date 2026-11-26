@@ -1,0 +1,5 @@
+{
+  "depends_on": [
+    "upgrade-datalog-epistemic-negation-k-ivm-and-proofs"
+  ]
+}
