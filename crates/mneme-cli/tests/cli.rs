@@ -863,6 +863,7 @@ fn memory_query_reports_rows_and_coverage() {
     let rows = result["rows"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "{result}");
     assert_eq!(rows[0]["values"][1]["v"], "Cedar Notes");
+    assert_eq!(rows[0]["epistemic"], "accepted");
 }
 
 #[test]
@@ -1465,4 +1466,332 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
         serde_json::from_slice(&std::fs::read(&edit_file).expect("preserved proposal"))
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
+}
+
+#[test]
+fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8 root");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+
+    let rid_hex = |num: u128| format!("{num:032x}");
+    let rev_hex = |num: u128| format!("e{num:031x}");
+    let scope_val = mneme_core::Value::record_named(
+        "scope",
+        vec![
+            mneme_core::Value::symbol("project"),
+            mneme_core::Value::string("oracle-lab"),
+        ],
+    );
+    let make_entity = |idx: u128, etype: &str, label: &str| {
+        let val = mneme_core::Value::record_named(
+            "mneme-record",
+            vec![
+                mneme_core::Value::integer(1),
+                mneme_core::Value::symbol("entity"),
+                mneme_core::Value::record_named(
+                    "record-id",
+                    vec![mneme_core::Value::string(rid_hex(idx))],
+                ),
+                mneme_core::Value::record_named(
+                    "revision-id",
+                    vec![mneme_core::Value::string(rev_hex(idx))],
+                ),
+                mneme_core::Value::symbol("none"),
+                scope_val.clone(),
+                mneme_core::Value::record_named(
+                    "recorded-time",
+                    vec![
+                        mneme_core::Value::record_named(
+                            "instant",
+                            vec![mneme_core::Value::integer(idx as i64)],
+                        ),
+                        mneme_core::Value::integer(idx as i64),
+                    ],
+                ),
+                value_dictionary(vec![
+                    ("entity-type", mneme_core::Value::symbol(etype)),
+                    ("label", mneme_core::Value::string(label)),
+                    (
+                        "properties",
+                        value_dictionary(vec![("status", mneme_core::Value::symbol("proposed"))]),
+                    ),
+                ]),
+            ],
+        );
+        mneme_core::encode_value(&val)
+    };
+    let make_relation = |idx: u128, rtype: &str, from: u128, to: u128| {
+        let local_ref = |target: u128| {
+            mneme_core::Value::record_named(
+                "local-ref",
+                vec![
+                    mneme_core::Value::record_named(
+                        "record-id",
+                        vec![mneme_core::Value::string(rid_hex(target))],
+                    ),
+                    mneme_core::Value::symbol("entity"),
+                ],
+            )
+        };
+        let val = mneme_core::Value::record_named(
+            "mneme-record",
+            vec![
+                mneme_core::Value::integer(1),
+                mneme_core::Value::symbol("relation"),
+                mneme_core::Value::record_named(
+                    "record-id",
+                    vec![mneme_core::Value::string(rid_hex(idx))],
+                ),
+                mneme_core::Value::record_named(
+                    "revision-id",
+                    vec![mneme_core::Value::string(rev_hex(idx))],
+                ),
+                mneme_core::Value::symbol("none"),
+                scope_val.clone(),
+                mneme_core::Value::record_named(
+                    "recorded-time",
+                    vec![
+                        mneme_core::Value::record_named(
+                            "instant",
+                            vec![mneme_core::Value::integer(idx as i64)],
+                        ),
+                        mneme_core::Value::integer(idx as i64),
+                    ],
+                ),
+                value_dictionary(vec![
+                    ("relation-type", mneme_core::Value::symbol(rtype)),
+                    ("from", local_ref(from)),
+                    ("to", local_ref(to)),
+                    (
+                        "properties",
+                        value_dictionary(vec![("status", mneme_core::Value::symbol("proposed"))]),
+                    ),
+                ]),
+            ],
+        );
+        mneme_core::encode_value(&val)
+    };
+
+    let command = serde_json::json!({
+        "format": "mneme.workspace-command",
+        "version": 1,
+        "baseRevision": initialized["revision"],
+        "actor": "atms-test",
+        "scope": {"class": "project", "local": "oracle-lab"},
+        "idempotencyKey": "atms-explain-missing-seed",
+        "records": [
+            make_entity(1, "hypothesis", "Sparse attention"),
+            make_entity(10, "blocker", "KV-cache OOM"),
+            make_entity(11, "blocker", "Tokenizer mismatch"),
+            make_entity(20, "unblocker", "PagedAttention"),
+            make_entity(21, "unblocker", "RingAttention"),
+            make_entity(22, "unblocker", "Byte-fallback"),
+            make_relation(101, "denied_because", 1, 10),
+            make_relation(102, "mitigates", 20, 10),
+            make_relation(103, "mitigates", 21, 10),
+            make_relation(104, "mitigates", 22, 11),
+            make_relation(105, "retested_with", 1, 21),
+        ],
+        "sourceBlobs": [],
+        "publications": [],
+        "importCandidates": []
+    });
+    let cmd_path = temp.path().join("command.json");
+    std::fs::write(&cmd_path, command.to_string()).expect("command file");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        cmd_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+
+    let var = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let sym = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("constant")),
+            ("value", mneme_core::Value::symbol(name)),
+        ])
+    };
+    let atom = |pred: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(pred)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let pos = |pred: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("positive")),
+            ("atom", atom(pred, terms)),
+        ])
+    };
+    let neg = |pred: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("negative")),
+            ("atom", atom(pred, terms)),
+        ])
+    };
+    let rules_doc = mneme_core::encode_document(&value_dictionary(vec![
+        ("id", mneme_core::Value::string("atms-whynot")),
+        ("version", mneme_core::Value::string("1")),
+        ("schema-version", mneme_core::Value::integer(3)),
+        (
+            "base-predicates",
+            value_dictionary(vec![("relation", mneme_core::Value::integer(3))]),
+        ),
+        (
+            "complete-predicates",
+            mneme_core::Value::sequence(vec![
+                mneme_core::Value::string("relation"),
+                mneme_core::Value::string("retested"),
+            ]),
+        ),
+        (
+            "rules",
+            mneme_core::Value::sequence(vec![
+                value_dictionary(vec![
+                    ("id", mneme_core::Value::string("retested")),
+                    ("head", atom("retested", vec![var("H"), var("X")])),
+                    (
+                        "body",
+                        mneme_core::Value::sequence(vec![pos(
+                            "relation",
+                            vec![sym("retested_with"), var("H"), var("X")],
+                        )]),
+                    ),
+                ]),
+                value_dictionary(vec![
+                    (
+                        "id",
+                        mneme_core::Value::string("unblocked-retest-candidate"),
+                    ),
+                    (
+                        "head",
+                        atom(
+                            "unblocked_retest_candidate",
+                            vec![var("H"), var("B"), var("X")],
+                        ),
+                    ),
+                    (
+                        "body",
+                        mneme_core::Value::sequence(vec![
+                            pos("relation", vec![sym("denied_because"), var("H"), var("B")]),
+                            pos("relation", vec![sym("mitigates"), var("X"), var("B")]),
+                            neg("retested", vec![var("H"), var("X")]),
+                        ]),
+                    ),
+                ]),
+            ]),
+        ),
+    ]));
+    let rules_path = temp.path().join("atms-rules.json");
+    std::fs::write(
+        &rules_path,
+        serde_json::to_string_pretty(&rules_doc).expect("rules json"),
+    )
+    .expect("rules file");
+    let rules_str = rules_path.to_str().expect("utf8");
+
+    // Verify query reports Proposed epistemic status on present candidate (1, 10, 20).
+    let query_out = run(&[
+        "memory",
+        "query",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules_str,
+        "--relation",
+        "unblocked_retest_candidate",
+    ]);
+    assert!(query_out.status.success(), "{}", stderr(&query_out));
+    let query_json: serde_json::Value = serde_json::from_str(&stdout(&query_out)).expect("query");
+    assert_eq!(query_json["rows"][0]["epistemic"], "proposed");
+
+    // 1. Missing premise via --relation + --term flags: X3 (22) does not mitigate B1 (10).
+    let missing_out = run(&[
+        "memory",
+        "explain-missing",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules_str,
+        "--relation",
+        "unblocked_retest_candidate",
+        "--term",
+        &format!("record:{}", rid_hex(1)),
+        "--term",
+        &format!("record:{}", rid_hex(10)),
+        "--term",
+        &format!("record:{}", rid_hex(22)),
+    ]);
+    assert!(missing_out.status.success(), "{}", stderr(&missing_out));
+    let missing_json: serde_json::Value =
+        serde_json::from_str(&stdout(&missing_out)).expect("missing json");
+    assert_eq!(missing_json["status"], "missing");
+    assert_eq!(missing_json["reasons"][0]["kind"], "missing_base_fact");
+    assert_eq!(missing_json["reasons"][0]["predicate"], "relation");
+
+    // 2. Active negation blocker via --atom text: H1 (1) already retested_with X2 (21).
+    let atom_spec = format!(
+        "unblocked_retest_candidate(record:{}, record:{}, record:{})",
+        rid_hex(1),
+        rid_hex(10),
+        rid_hex(21)
+    );
+    let blocker_out = run(&[
+        "memory",
+        "explain-missing",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules_str,
+        "--atom",
+        &atom_spec,
+    ]);
+    assert!(blocker_out.status.success(), "{}", stderr(&blocker_out));
+    let blocker_json: serde_json::Value =
+        serde_json::from_str(&stdout(&blocker_out)).expect("blocker json");
+    assert_eq!(blocker_json["status"], "missing");
+    assert_eq!(blocker_json["reasons"][0]["kind"], "blocking_negation");
+    assert_eq!(blocker_json["reasons"][0]["predicate"], "retested");
+    assert_eq!(blocker_json["reasons"][0]["blockerEpistemic"], "proposed");
+
+    // 3. Budget cutoff via --max-work 4.
+    let cutoff_out = run(&[
+        "memory",
+        "explain-missing",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules_str,
+        "--relation",
+        "unblocked_retest_candidate",
+        "--term",
+        &format!("record:{}", rid_hex(1)),
+        "--term",
+        &format!("record:{}", rid_hex(10)),
+        "--term",
+        &format!("record:{}", rid_hex(20)),
+        "--max-work",
+        "4",
+    ]);
+    assert!(cutoff_out.status.success(), "{}", stderr(&cutoff_out));
+    let cutoff_json: serde_json::Value =
+        serde_json::from_str(&stdout(&cutoff_out)).expect("cutoff json");
+    assert_eq!(cutoff_json["status"], "budget_cutoff");
+    assert_eq!(cutoff_json["truncated"], true);
+    assert_eq!(cutoff_json["reasons"][0]["kind"], "budget_cutoff");
 }
