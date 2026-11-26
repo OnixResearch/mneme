@@ -516,6 +516,11 @@ fn tool_version(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> 
     None
 }
 
+#[allow(unknown_lints, ambient_clock)] // subprocess execution enforces a wall-clock timeout boundary
+fn monotonic_now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 fn run_bounded_tool(
     exe: &std::path::Path,
     args: &[std::ffi::OsString],
@@ -544,12 +549,12 @@ fn run_bounded_tool(
     let out_handle = std::thread::spawn(move || read_bounded(stdout, max_bytes));
     let err_handle = std::thread::spawn(move || read_bounded(stderr, 64 * 1024));
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(MAX_TOOL_SECONDS);
+    let deadline = monotonic_now() + std::time::Duration::from_secs(MAX_TOOL_SECONDS);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if std::time::Instant::now() >= deadline {
+                if monotonic_now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!(

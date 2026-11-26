@@ -358,7 +358,10 @@ pub fn workspace_query(
     });
 
     let total_active_matches = usize_to_u64(ranked.len())?;
-    let max_items_usize = usize::try_from(request.max_items).unwrap_or(usize::MAX);
+    let max_items_clamped = request.max_items.min(total_active_matches);
+    let max_items_usize = usize::try_from(max_items_clamped).map_err(|_| {
+        WorkspaceError::InvalidInput("max_items exceeds platform usize range".to_owned())
+    })?;
     let truncated_by_items = total_active_matches > request.max_items;
     let items: Vec<WorkspaceClaimItem> = ranked
         .into_iter()

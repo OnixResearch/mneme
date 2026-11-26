@@ -1,10 +1,13 @@
 name: Verification
 
-# The specifications gate always runs. The ten-gate completion controller runs
-# on main only when a read-only Rats deploy key is configured; the private Rats
-# source cannot be read with the workflow's GITHUB_TOKEN. See
-# docs/hosted-verification.md for the subset, the administrator setup and the
-# public input rewrites. Every action is pinned by commit SHA.
+# The specifications and PR fast checks always run with zero secrets.
+# The headless Rust fast lane runs on pull requests, pushes, and manual
+# dispatches whenever MNEME_RATS_DEPLOY_KEY is configured (`mneme-cli` and
+# `mneme-eval` currently depend on `mneme-desktop` -> private `vendor/rats`).
+# The ten-gate completion controller runs on main only when that read-only Rats
+# deploy key is configured. See docs/hosted-verification.md for the subset,
+# administrator setup, and public input rewrites. Every action is pinned by
+# commit SHA.
 on:
   push:
     branches:
@@ -44,9 +47,57 @@ jobs:
       - name: Run the specifications gate
         run: npm run check
 
+  pr_fast_checks:
+    name: PR fast checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Verify mneme-core pin consistency
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { pinnedCoreRevision } from "./scripts/verify-core-dependency.mjs";
+            const pin = pinnedCoreRevision({
+              cargoManifest: readFileSync("Cargo.toml", "utf8"),
+              cargoLock: readFileSync("Cargo.lock", "utf8"),
+              flakeLock: JSON.parse(readFileSync("flake.lock", "utf8")),
+            });
+            console.log(`Verified mneme-core pin: ${pin.revision} (${pin.narHash})`);
+          '
+      - name: Run candidate gate and loop-control tests
+        run: node --test scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs
+      - name: Install Nix
+        uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
+      - name: Fetch public OnixResearch sources over HTTPS
+        run: |
+          config="$RUNNER_TEMP/mneme_gitconfig"
+          git config --file "$config" --unset-all credential.helper || true
+          git config --file "$config" url."https://github.com/OnixResearch/".insteadOf "ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
+          echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
+      - name: Run Rats-free Rust format and Nix loop-control checks
+        run: >-
+          nix build --no-link --no-update-lock-file --print-build-logs
+          .#checks.x86_64-linux.rust-format
+          .#checks.x86_64-linux.loop-control
+      - name: Remove temporary git config
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mneme_gitconfig"
+
   rats_access:
     name: Rats access
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -59,11 +110,95 @@ jobs:
         run: |
           if [ -n "${MNEME_RATS_DEPLOY_KEY:-}" ]; then
             echo 'configured=true' >> "$GITHUB_OUTPUT"
-            echo '::notice title=Full verification::A read-only Rats deploy key is configured; the ten completion gates will run.'
+            echo '::notice title=Rats access::A read-only Rats deploy key is configured; Rust verification jobs will run.'
           else
             echo 'configured=false' >> "$GITHUB_OUTPUT"
-            echo '::notice title=Specifications subset::No MNEME_RATS_DEPLOY_KEY secret is configured, so the controller and its nine other gates are omitted. See docs/hosted-verification.md.'
+            echo '::notice title=Rats-free subset::No MNEME_RATS_DEPLOY_KEY secret is configured, so Rats-dependent Rust jobs are omitted. See docs/hosted-verification.md.'
           fi
+
+  headless_rust:
+    name: Headless Rust fast lane
+    # `mneme-cli` and `mneme-eval` currently depend on `mneme-desktop` ->
+    # private `vendor/rats`, so this fast lane materializes the pinned Rats
+    # checkout when `MNEME_RATS_DEPLOY_KEY` is configured (same-repo PRs & pushes).
+    needs:
+      - rats_access
+    if: needs.rats_access.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+      - name: Install Nix
+        uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
+      - name: Fetch public OnixResearch sources over HTTPS
+        run: |
+          config="$RUNNER_TEMP/mneme_gitconfig"
+          git config --file "$config" --unset-all credential.helper || true
+          git config --file "$config" url."https://github.com/OnixResearch/".insteadOf "ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
+          echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
+      - name: Install the read-only Rats deploy key
+        env:
+          MNEME_RATS_DEPLOY_KEY: ${{ secrets.MNEME_RATS_DEPLOY_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/mneme_rats_deploy_key"
+          known_hosts="$RUNNER_TEMP/mneme_github_known_hosts"
+          printf '%s\n' "$MNEME_RATS_DEPLOY_KEY" >"$key"
+          test -s "$key"
+          cat >"$known_hosts" <<'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          EOF
+          echo "GIT_SSH_COMMAND=ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$known_hosts -o ConnectTimeout=30" >>"$GITHUB_ENV"
+      - name: Check out the pinned Rats source
+        run: |
+          revision="$(node <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const match = readFileSync('flake.nix', 'utf8')
+            .match(/ratsSrc\s*=\s*builtins\.fetchTree\s*\{[^}]*?\brev\s*=\s*"([0-9a-f]{40})"/s);
+          if (!match) process.exit(1);
+          process.stdout.write(match[1]);
+          NODE
+          )"
+          test -n "$revision"
+          mkdir -p vendor
+          rm -rf vendor/rats
+          git init -q vendor/rats
+          git -C vendor/rats remote add origin ssh://git@github.com/brittonr/rats.git
+          git -C vendor/rats fetch --no-tags --depth=1 origin "$revision" || git -C vendor/rats fetch --no-tags origin "$revision"
+          git -C vendor/rats checkout --detach FETCH_HEAD
+          test "$(git -C vendor/rats rev-parse HEAD)" = "$revision"
+      - name: Run headless Rust fmt, clippy, tests, and strict Octet
+        run: >-
+          nix develop --no-update-lock-file --command env
+          GIT_SSH_COMMAND="$GIT_SSH_COMMAND"
+          GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL"
+          CARGO_NET_GIT_FETCH_WITH_CLI=true
+          GIT_CONFIG_NOSYSTEM=1
+          GIT_TERMINAL_PROMPT=0
+          bash -euo pipefail -c '
+            cargo fmt -p mneme-notes -p mneme-cli -p mneme-eval -- --check
+            cargo clippy --locked -p mneme-notes -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
+            cargo test --locked -p mneme-notes -p mneme-cli -p mneme-eval
+            cargo-octet check -p mneme-notes -p mneme-eval -- --all-targets --all-features --ignore-rust-version
+          '
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mneme_rats_deploy_key" "$RUNNER_TEMP/mneme_github_known_hosts" "$RUNNER_TEMP/mneme_gitconfig"
 
   full_verification:
     name: Ten completion gates
