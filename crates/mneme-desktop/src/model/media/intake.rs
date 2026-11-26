@@ -224,6 +224,7 @@ impl crate::notes::Vault {
                 self.scope(),
                 options,
                 mneme_memory::SourceProvenance {
+                    derivation: None,
                     acquisition: mneme_core::Acquisition::Imported,
                     derived_from: None,
                     media_extent: Some(extent),

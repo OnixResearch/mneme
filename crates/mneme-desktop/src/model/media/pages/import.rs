@@ -163,6 +163,7 @@ fn commit_original(
         },
         mneme_memory::SourceProvenance {
             acquisition,
+            derivation: None,
             derived_from: None,
             media_extent: Some(mneme_core::MediaExtent::Pages {
                 page_count: admitted.page_count,

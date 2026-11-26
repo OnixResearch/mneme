@@ -593,6 +593,7 @@ The `mneme` binary can be exercised directly:
 cargo run -p mneme-cli -- transport check fixtures/evaluation/typed-records/records/entity.json
 cargo run -p mneme-cli -- record validate fixtures/evaluation/typed-records/records/entity.json
 cargo run -p mneme-cli -- record digest fixtures/evaluation/typed-records/records/assertion-proposed.json
+cargo run -p mneme-cli -- record show fixtures/evaluation/typed-records/records/assertion-proposed.json
 cargo run -p mneme-cli -- workspace init /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace status /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace commit /tmp/mneme-workspace command.json

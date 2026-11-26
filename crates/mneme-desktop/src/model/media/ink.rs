@@ -153,6 +153,7 @@ fn drafts(
             path_hint: None,
         },
         mneme_memory::SourceProvenance {
+            derivation: None,
             acquisition: origin.0,
             derived_from: origin.1,
             media_extent: Some(mneme_core::MediaExtent::InkPages { page_count }),
