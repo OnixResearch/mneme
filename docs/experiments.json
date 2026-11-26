@@ -4,6 +4,15 @@
   "completionScope": "optional",
   "changes": [
     {
+      "id": "add-miner-contract",
+      "capability": "miner-contract",
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-agent-memory-api"
+      ],
+      "status": "in_progress"
+    },
+    {
       "id": "add-optional-inet-compute",
       "capability": "inet-compute",
       "dependencies": [

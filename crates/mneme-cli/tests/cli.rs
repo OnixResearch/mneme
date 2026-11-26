@@ -1673,3 +1673,384 @@ fn workspace_commit_streams_large_file_path_blob_and_refuses_ambiguous_blob() {
     let stored = mneme_store::payload::blob_path(&root, digest);
     assert_eq!(std::fs::read(stored).expect("stored blob"), bytes);
 }
+
+#[cfg(unix)]
+fn write_fixture_miner(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join(name);
+    let script = "#!/bin/sh\nset -eu\nreq=$(cat)\nbase=$(printf '%s' \"$req\" | sed -n 's/.*\"baseRevision\":\"\\([^\"]*\\)\".*/\\1/p')\nif printf '%s' \"$req\" | grep -q '\"sinceCursor\":\"cursor-1\"'; then\n  printf '{\"format\":\"mneme.miner-proposal\",\"version\":1,\"minerId\":\"fixture-vein\",\"minerVersion\":\"0.1.0\",\"baseRevision\":\"%s\",\"newCursor\":\"cursor-1\",\"records\":[],\"sourceBlobs\":[],\"diagnostics\":[]}\\n' \"$base\"\nelse\n  sed \"s/__BASE__/$base/g\" \"$1\"\nfi\n";
+    std::fs::write(&path, script).expect("write fixture miner");
+    let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod +x");
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn miner_run_commits_valid_proposal_and_replays_idempotently() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8");
+
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    let source_bytes = b"Rust structural clone finder vein emits proposals.".to_vec();
+    let source_digest = mneme_core::ContentDigest::of_source_bytes(&source_bytes);
+    let source_id = mneme_core::RecordId::from_bytes([10_u8; 16]);
+    let entity_id = mneme_core::RecordId::from_bytes([13_u8; 16]);
+    let assertion_id = mneme_core::RecordId::from_bytes([11_u8; 16]);
+    let evidence_id = mneme_core::RecordId::from_bytes([12_u8; 16]);
+
+    let ts = mneme_core::RecordedTime::new(
+        mneme_core::Timestamp::parse("2026-11-25T00:00:00Z").expect("ts"),
+        1,
+    );
+
+    let entity_record = mneme_core::RecordEnvelope {
+        schema_version: 5,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: entity_id,
+        revision_id: mneme_core::RevisionId::from_bytes([23_u8; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        recorded: ts,
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("entity-type"),
+                mneme_core::Value::symbol("tool"),
+            ),
+            (
+                mneme_core::Symbol::from("label"),
+                mneme_core::Value::string("vein"),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::dictionary([]),
+            ),
+        ]),
+    };
+
+    let retained =
+        mneme_core::RetainedSource::new(source_digest, source_bytes.len() as u64, "text/plain")
+            .expect("retained source");
+    let source_record = mneme_core::RecordEnvelope {
+        schema_version: 5,
+        kind: mneme_core::RecordKind::SourceRevision,
+        record_id: source_id,
+        revision_id: mneme_core::RevisionId::from_bytes([20_u8; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        recorded: ts,
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("content"),
+                mneme_core::SourceContent::Retained(retained).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("acquisition"),
+                mneme_core::Acquisition::Imported.to_value(),
+            ),
+        ]),
+    };
+
+    let assertion_record = mneme_core::RecordEnvelope {
+        schema_version: 5,
+        kind: mneme_core::RecordKind::Assertion,
+        record_id: assertion_id,
+        revision_id: mneme_core::RevisionId::from_bytes([21_u8; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        recorded: ts,
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("subject"),
+                mneme_core::Reference::Local {
+                    target: entity_id,
+                    kind: mneme_core::RecordKind::Entity,
+                }
+                .to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("predicate"),
+                mneme_core::Value::symbol("emits"),
+            ),
+            (
+                mneme_core::Symbol::from("value"),
+                mneme_core::Value::string("proposals"),
+            ),
+            (
+                mneme_core::Symbol::from("stance"),
+                mneme_core::Value::symbol("affirm"),
+            ),
+            (
+                mneme_core::Symbol::from("lifecycle"),
+                mneme_core::Value::symbol("proposed"),
+            ),
+            (
+                mneme_core::Symbol::from("origin"),
+                mneme_core::Value::symbol("model-extraction"),
+            ),
+            (
+                mneme_core::Symbol::from("asserted-by"),
+                mneme_core::Value::string("fixture-vein"),
+            ),
+            (
+                mneme_core::Symbol::from("valid-time"),
+                mneme_core::ValidTime::Unknown.to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("evidence"),
+                mneme_core::Value::set([mneme_core::Reference::Local {
+                    target: evidence_id,
+                    kind: mneme_core::RecordKind::Evidence,
+                }
+                .to_value()]),
+            ),
+        ]),
+    };
+
+    let evidence_record = mneme_core::RecordEnvelope {
+        schema_version: 5,
+        kind: mneme_core::RecordKind::Evidence,
+        record_id: evidence_id,
+        revision_id: mneme_core::RevisionId::from_bytes([22_u8; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        recorded: source_record.recorded,
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("assertion"),
+                mneme_core::Reference::Local {
+                    target: assertion_id,
+                    kind: mneme_core::RecordKind::Assertion,
+                }
+                .to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("source"),
+                mneme_core::Reference::Local {
+                    target: source_id,
+                    kind: mneme_core::RecordKind::SourceRevision,
+                }
+                .to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("span"),
+                mneme_core::SourceSpan::new(0, 3).expect("span").to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("relation"),
+                mneme_core::Value::symbol("supports"),
+            ),
+            (
+                mneme_core::Symbol::from("origin"),
+                mneme_core::Value::symbol("model-extraction"),
+            ),
+            (
+                mneme_core::Symbol::from("ancestry"),
+                mneme_core::Value::set([mneme_core::Reference::Local {
+                    target: source_id,
+                    kind: mneme_core::RecordKind::SourceRevision,
+                }
+                .to_value()]),
+            ),
+            (
+                mneme_core::Symbol::from("quote"),
+                mneme_core::Value::string("Rust"),
+            ),
+        ]),
+    };
+
+    let proposal_path = temp.path().join("proposal.json");
+    std::fs::write(
+        &proposal_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.miner-proposal",
+            "version": 1,
+            "minerId": "fixture-vein",
+            "minerVersion": "0.1.0",
+            "baseRevision": "__BASE__",
+            "newCursor": "cursor-1",
+            "records": [
+                mneme_core::encode_value(&entity_record.to_value()),
+                mneme_core::encode_value(&source_record.to_value()),
+                mneme_core::encode_value(&assertion_record.to_value()),
+                mneme_core::encode_value(&evidence_record.to_value()),
+            ],
+            "sourceBlobs": [{
+                "bytes": mneme_core::base64::encode(&source_bytes),
+                "mediaType": "text/plain"
+            }],
+            "diagnostics": [{
+                "level": "info",
+                "message": "mined 1 assertion",
+                "workUnits": 3
+            }]
+        }))
+        .expect("proposal json"),
+    )
+    .expect("write proposal");
+
+    let miner = write_fixture_miner(temp.path(), "miner.sh");
+    let first = run(&[
+        "miner",
+        "run",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--exec",
+        miner.to_str().expect("utf8"),
+        "--",
+        proposal_path.to_str().expect("utf8"),
+    ]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let first_json: serde_json::Value = serde_json::from_str(&stdout(&first)).expect("json");
+    assert_eq!(first_json["committed"], true);
+    assert_eq!(first_json["sequence"], 1);
+    assert_eq!(first_json["recordCount"], 4);
+    assert_eq!(first_json["cursor"], "cursor-1");
+
+    // Second run receives `sinceCursor: "cursor-1"` and replays idempotently without a new commit.
+    let second = run(&[
+        "miner",
+        "run",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--exec",
+        miner.to_str().expect("utf8"),
+        "--",
+        proposal_path.to_str().expect("utf8"),
+    ]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    let second_json: serde_json::Value = serde_json::from_str(&stdout(&second)).expect("json");
+    assert_eq!(second_json["committed"], false);
+    assert_eq!(second_json["cursor"], "cursor-1");
+    assert_eq!(
+        second_json["committedRevision"],
+        first_json["committedRevision"]
+    );
+    let status = run(&["workspace", "status", root_text]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status_json: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status");
+    assert_eq!(status_json["sequence"], 1);
+    assert_eq!(status_json["recordCount"], 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn miner_run_refuses_accepted_and_untagged_proposals() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8");
+
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    let accepted = mneme_core::RecordEnvelope {
+        schema_version: 5,
+        kind: mneme_core::RecordKind::Assertion,
+        record_id: mneme_core::RecordId::from_bytes([30_u8; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([31_u8; 16]),
+        predecessor: None,
+        scope,
+        recorded: mneme_core::RecordedTime::new(
+            mneme_core::Timestamp::parse("2026-11-25T00:00:00Z").expect("ts"),
+            1,
+        ),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("subject"),
+                mneme_core::Value::string("x"),
+            ),
+            (
+                mneme_core::Symbol::from("predicate"),
+                mneme_core::Value::string("y"),
+            ),
+            (
+                mneme_core::Symbol::from("object"),
+                mneme_core::Value::string("z"),
+            ),
+            (
+                mneme_core::Symbol::from("lifecycle"),
+                mneme_core::Value::symbol("accepted"),
+            ),
+            (
+                mneme_core::Symbol::from("evidence"),
+                mneme_core::Value::set([]),
+            ),
+        ]),
+    };
+
+    let accepted_path = temp.path().join("accepted.json");
+    std::fs::write(
+        &accepted_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.miner-proposal",
+            "version": 1,
+            "minerId": "bad-miner",
+            "minerVersion": "0.1.0",
+            "baseRevision": "__BASE__",
+            "records": [mneme_core::encode_value(&accepted.to_value())],
+            "sourceBlobs": [],
+            "diagnostics": []
+        }))
+        .expect("accepted json"),
+    )
+    .expect("write accepted");
+
+    let miner = write_fixture_miner(temp.path(), "miner.sh");
+    let refused_accepted = run(&[
+        "miner",
+        "run",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--exec",
+        miner.to_str().expect("utf8"),
+        "--",
+        accepted_path.to_str().expect("utf8"),
+    ]);
+    assert!(!refused_accepted.status.success());
+    assert!(stderr(&refused_accepted).contains("proposed"));
+
+    let untagged_path = temp.path().join("untagged.json");
+    std::fs::write(
+        &untagged_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.miner-proposal",
+            "version": 1,
+            "minerId": "bad-miner",
+            "minerVersion": "0.1.0",
+            "baseRevision": "__BASE__",
+            "records": [{"untagged": true}],
+            "sourceBlobs": [],
+            "diagnostics": []
+        }))
+        .expect("untagged json"),
+    )
+    .expect("write untagged");
+
+    let refused_untagged = run(&[
+        "miner",
+        "run",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--exec",
+        miner.to_str().expect("utf8"),
+        "--",
+        untagged_path.to_str().expect("utf8"),
+    ]);
+    assert!(!refused_untagged.status.success());
+
+    // Workspace must remain at genesis (sequence 0).
+    let status = run(&["workspace", "status", root_text]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status_json: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status");
+    assert_eq!(status_json["sequence"], 0);
+}
