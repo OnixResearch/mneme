@@ -88,4 +88,5 @@ export const expectedCapabilities = {
   'add-live-dictation': 'live-dictation',
   'add-android-media': 'android-media',
   'evaluate-capture-workflows': 'capture-evaluation',
+  'add-datalog-join-planning': 'datalog-join-planning',
 };
