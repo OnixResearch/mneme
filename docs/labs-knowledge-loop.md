@@ -2,7 +2,7 @@
 
 Conventions on existing Mneme records (`source-revision`, `entity`, `relation`, `proposal` — zero schema changes to `mneme-core` or `mneme-kernel`), the universal CLI ingestor `mneme lab ingest`, the read-only frontier command `mneme lab frontier`, and the standing Datalog bundle [`examples/labs-knowledge-loop-rules.json`](../examples/labs-knowledge-loop-rules.json) (`id: mneme.labs-knowledge-loop`, `version: 1`).
 
-Design and Cairn change records: [proposal.md](../.cairn/changes/add-labs-knowledge-loop/proposal.md), [design.md](../.cairn/changes/add-labs-knowledge-loop/design.md), [tasks.md](../.cairn/changes/add-labs-knowledge-loop/tasks.md). Related oracle verdict conventions: [oracle-verdicts.md](oracle-verdicts.md).
+Design and Cairn change records: [proposal.md](../.cairn/archive/2026-11-26-add-labs-knowledge-loop/proposal.md), [design.md](../.cairn/archive/2026-11-26-add-labs-knowledge-loop/design.md), [tasks.md](../.cairn/archive/2026-11-26-add-labs-knowledge-loop/tasks.md). Related oracle verdict conventions: [oracle-verdicts.md](oracle-verdicts.md).
 
 ## 5-Bridge Architecture
 

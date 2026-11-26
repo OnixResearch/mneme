@@ -194,7 +194,7 @@ jobs:
             cargo fmt -p mneme-notes -p mneme-cli -p mneme-eval -- --check
             cargo clippy --locked -p mneme-notes -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
             cargo test --locked -p mneme-notes -p mneme-cli -p mneme-eval
-            cargo-octet check -p mneme-notes -p mneme-eval -- --all-targets --all-features --ignore-rust-version
+            cargo-octet check -p mneme-notes -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
           '
       - name: Remove the deploy key
         if: always()
