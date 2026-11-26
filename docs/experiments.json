@@ -194,6 +194,19 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-convergent-capabilities"
+    },
+    {
+      "id": "add-code-indexing",
+      "capability": "code-indexing",
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-preserves-record-model",
+        "add-datalog-views",
+        "add-retention-and-retraction",
+        "add-asciidoc-documents"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-code-indexing"
     }
   ]
 }

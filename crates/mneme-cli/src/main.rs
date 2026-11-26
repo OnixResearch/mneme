@@ -16,6 +16,7 @@ mod audiocmd;
 mod authimportcmd;
 mod benchmarkcmd;
 mod capturecmd;
+mod codecmd;
 mod consolidatecmd;
 mod datalogcmd;
 mod dictationcmd;
@@ -150,6 +151,11 @@ enum Command {
     Implementation {
         #[command(subcommand)]
         command: implementationcmd::Command,
+    },
+    /// First-class code indexing, clone/oracle ingest, and graph analysis.
+    Code {
+        #[command(subcommand)]
+        command: codecmd::Command,
     },
 }
 
@@ -1035,6 +1041,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Agent { command } => agentcmd::run(command),
         Command::Miner { command } => minercmd::run(command),
         Command::Implementation { command } => implementationcmd::run(command),
+        Command::Code { command } => codecmd::run(command),
     }
 }
 
