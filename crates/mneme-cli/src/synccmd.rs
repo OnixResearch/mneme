@@ -500,6 +500,11 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
         "verifyHealthy": outcome.verify_report.is_healthy(),
         "blobsChecked": outcome.verify_report.blobs_checked,
         "bytesVerified": outcome.verify_report.bytes_verified,
+        "rbsrRounds": outcome.stats.rbsr_rounds,
+        "rbsrBytesSent": outcome.stats.control_bytes_sent,
+        "rbsrBytesReceived": outcome.stats.control_bytes_received,
+        "blobsFetched": outcome.stats.blobs_fetched,
+        "blobBytesFetched": outcome.stats.blob_bytes_fetched,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
