@@ -224,6 +224,7 @@ fn run_verify(
         "mode": report.mode.symbol(),
         "headRevision": report.head_revision,
         "blobsChecked": report.blobs_checked,
+        "outboardsChecked": report.outboards_checked,
         "bytesVerified": report.bytes_verified,
         "bytesSized": report.bytes_sized,
         "recordsChecked": report.records_checked,
