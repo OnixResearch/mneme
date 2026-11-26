@@ -27,9 +27,7 @@ impl Fixture {
         let workspace = mneme_store::Workspace::create(
             temp.path(),
             mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::FixedClock::new(
-                    mneme_core::Timestamp::from_nanos(1_000),
-                )),
+                Box::new(mneme_store::SystemClock),
                 Box::new(mneme_store::NoFaults),
             ),
         )
