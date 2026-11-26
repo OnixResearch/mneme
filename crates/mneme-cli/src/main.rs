@@ -273,6 +273,14 @@ pub(crate) enum MemoryCmd {
         #[command(flatten)]
         limits: DatalogLimits,
     },
+    /// Explain why a target ground atom was not derived under one Datalog rule bundle.
+    ExplainMissing {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: ExplainMissingOptions,
+        #[command(flatten)]
+        limits: DatalogLimits,
+    },
     /// Run one consolidation job and commit its proposals as proposed
     /// assertions.
     ///
@@ -394,6 +402,37 @@ pub(crate) struct QueryOptions {
     /// Row limit for this query.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,
+}
+
+/// What one bounded Datalog Why-Not explanation asks of the workspace.
+#[derive(clap::Args)]
+pub(crate) struct ExplainMissingOptions {
+    #[arg(long)]
+    pub(crate) scope: String,
+    /// Tagged JSON rule bundle document.
+    #[arg(long)]
+    pub(crate) rules: std::path::PathBuf,
+    /// Relation the target ground atom names (paired with `--term`).
+    #[arg(long, conflicts_with = "atom", required_unless_present = "atom")]
+    pub(crate) relation: Option<String>,
+    /// Ground term value for `--relation` (`record:<hex>`, `revision:<hex>`, `symbol:<name>`, `string:<text>`, `int:<n>`, `bool:<true|false>`, or tagged JSON).
+    #[arg(long = "term", value_name = "VALUE", requires = "relation")]
+    pub(crate) terms: Vec<String>,
+    /// Target ground atom as `predicate(term, ...)` text or JSON (`{"predicate": "...", "terms": [...]}`).
+    #[arg(long, conflicts_with = "relation")]
+    pub(crate) atom: Option<String>,
+    /// Workspace revision to pin; defaults to the current head.
+    #[arg(long)]
+    pub(crate) at: Option<String>,
+    /// Work budget for the Why-Not explanation traversal.
+    #[arg(long, default_value_t = 10_000)]
+    pub(crate) explain_max_work: u64,
+    /// Recursion depth bound for the Why-Not explanation traversal.
+    #[arg(long, default_value_t = 16)]
+    pub(crate) explain_max_depth: u32,
+    /// Maximum number of reasons emitted per goal frame.
+    #[arg(long, default_value_t = 64)]
+    pub(crate) explain_max_reasons: u32,
 }
 
 /// Evaluation bounds for a Datalog build and query.

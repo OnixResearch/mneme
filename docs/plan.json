@@ -1014,6 +1014,14 @@
       "phase": 20,
       "dependencies": ["add-datalog-join-planning", "add-datalog-views", "extract-headless-engine"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-datalog-provenance-semiring",
+      "capability": "datalog-provenance-semiring",
+      "kind": "tooling",
+      "phase": 20,
+      "dependencies": ["add-datalog-views", "add-datalog-join-planning"],
+      "status": "in_progress"
     }
   ]
 }

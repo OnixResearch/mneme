@@ -90,4 +90,5 @@ export const expectedCapabilities = {
   'evaluate-capture-workflows': 'capture-evaluation',
   'add-datalog-join-planning': 'datalog-join-planning',
   'add-datalog-free-join': 'datalog-free-join',
+  'add-datalog-provenance-semiring': 'datalog-provenance-semiring',
 };
