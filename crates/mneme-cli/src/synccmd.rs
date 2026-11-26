@@ -34,6 +34,27 @@ impl DiscoveryArg {
     }
 }
 
+/// Capability authority level for `mneme sync cap`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AuthorityArg {
+    /// Read-only head metadata and query inspection.
+    ReadOnly,
+    /// Read-only inspection plus pulling verified bundles and blobs.
+    SyncPull,
+    /// Full pull authority plus pushing/announcing head revisions.
+    SyncPush,
+}
+
+impl AuthorityArg {
+    fn into_authority(self) -> mneme_sync::CapabilityAuthority {
+        match self {
+            AuthorityArg::ReadOnly => mneme_sync::CapabilityAuthority::ReadOnly,
+            AuthorityArg::SyncPull => mneme_sync::CapabilityAuthority::SyncPull,
+            AuthorityArg::SyncPush => mneme_sync::CapabilityAuthority::SyncPush,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Print or initialize this node's Ed25519 Iroh NodeId.
@@ -48,6 +69,11 @@ pub(crate) enum Command {
     Peer {
         #[command(subcommand)]
         command: PeerCommand,
+    },
+    /// Issue, delegate, revoke, merge, and list offline-verifiable sync capabilities.
+    Cap {
+        #[command(subcommand)]
+        command: CapCommand,
     },
     /// Print local node identity, workspace revision/digest, allowlist, and sync receipts.
     Status {
@@ -73,6 +99,9 @@ pub(crate) enum Command {
         /// Optional allowlisted gossip bootstrap peer NodeId(s).
         #[arg(long = "bootstrap")]
         bootstrap: Vec<String>,
+        /// Optional additional trusted root capability issuer NodeId(s).
+        #[arg(long = "trusted-root")]
+        trusted_roots: Vec<String>,
         /// Optional bounded serve duration in seconds (omitted = wait for Ctrl-C).
         #[arg(long)]
         max_seconds: Option<u64>,
@@ -80,7 +109,7 @@ pub(crate) enum Command {
         #[arg(long)]
         ready_file: Option<std::path::PathBuf>,
     },
-    /// Pull a scope from an allowlisted peer, verify over Iroh/Mneme, and ingest locally.
+    /// Pull a scope from an authorized peer, verify over Iroh/Mneme, and ingest locally.
     Pull {
         /// Destination workspace directory (created if absent, updated/checked if present).
         destination: std::path::PathBuf,
@@ -90,6 +119,9 @@ pub(crate) enum Command {
         /// Scope to pull (`class:local`).
         #[arg(long)]
         scope: String,
+        /// Optional path to a signed capability token JSON file (`concap`).
+        #[arg(long)]
+        cap: Option<std::path::PathBuf>,
         /// Explicit peer socket address(es) (`ip:port`), supplementing discovery.
         #[arg(long = "peer-addr")]
         peer_addrs: Vec<std::net::SocketAddr>,
@@ -99,6 +131,110 @@ pub(crate) enum Command {
         /// Discovery mode (`mdns` offline-first by default).
         #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
         discovery: DiscoveryArg,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CapCommand {
+    /// Grant a new root Ed25519 capability token to a peer NodeId.
+    Grant {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// Subject peer Ed25519 NodeId.
+        #[arg(long)]
+        peer: String,
+        /// Authorized scope(s) (`scope:*` or `class:local`).
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
+        /// Authority level (`read-only`, `sync-pull`, `sync-push`).
+        #[arg(long, value_enum, default_value_t = AuthorityArg::SyncPull)]
+        authority: AuthorityArg,
+        /// Validity lifetime in seconds from now.
+        #[arg(long, default_value_t = 3600)]
+        ttl_secs: u64,
+        /// Maximum remaining delegation hops (`0..=8`).
+        #[arg(long, default_value_t = 4)]
+        max_depth: u8,
+        /// Optional human-readable label.
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional output path to write the standalone capability token JSON.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Optional override for the sync state directory (`<root>/sync` by default).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
+    },
+    /// Delegate an attenuated capability link from an existing capability token.
+    Delegate {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// Parent capability token file path OR 32-char hex TokenId in local store.
+        #[arg(long)]
+        token: String,
+        /// Delegate peer Ed25519 NodeId.
+        #[arg(long)]
+        peer: String,
+        /// Attenuated scope(s) (`scope:*` or `class:local`).
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
+        /// Attenuated authority level (`read-only`, `sync-pull`, `sync-push`).
+        #[arg(long, value_enum)]
+        authority: AuthorityArg,
+        /// Validity lifetime in seconds from now (clamped/checked against parent expiry).
+        #[arg(long, default_value_t = 3600)]
+        ttl_secs: u64,
+        /// Optional explicit remaining delegation depth (< parent depth).
+        #[arg(long)]
+        max_depth: Option<u8>,
+        /// Optional human-readable label.
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional output path to write the delegated capability token JSON.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Optional override for the sync state directory (`<root>/sync` by default).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
+    },
+    /// Issue a signed CRDT revocation tombstone targeting a capability link TokenId.
+    Revoke {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// 32-char hex TokenId to revoke (root or delegation link).
+        #[arg(long)]
+        token_id: String,
+        /// Optional explicit vault_id (resolved from capability store or workspace if omitted).
+        #[arg(long)]
+        vault_id: Option<String>,
+        /// Optional revocation reason.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Optional output path to write the updated CRDT revocation set JSON.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Optional override for the sync state directory (`<root>/sync` by default).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
+    },
+    /// List stored capabilities and CRDT revocation tombstones.
+    List {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// Optional override for the sync state directory (`<root>/sync` by default).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
+    },
+    /// Merge an exported CRDT revocation set file deterministically into local revocations.
+    MergeRevocations {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// Path to an exported `revocations.json` file.
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// Optional override for the sync state directory (`<root>/sync` by default).
+        #[arg(long)]
+        state_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -146,6 +282,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
     match command {
         Command::Identity { root, state_dir } => run_identity(&root, state_dir),
         Command::Peer { command } => run_peer(command),
+        Command::Cap { command } => run_cap(command),
         Command::Status { root, state_dir } => run_status(&root, state_dir),
         Command::Serve {
             root,
@@ -153,6 +290,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             state_dir,
             discovery,
             bootstrap,
+            trusted_roots,
             max_seconds,
             ready_file,
         } => run_serve(ServeArgs {
@@ -161,6 +299,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             state_dir,
             discovery,
             bootstrap,
+            trusted_roots,
             max_seconds,
             ready_file,
         }),
@@ -168,6 +307,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             destination,
             peer,
             scope,
+            cap,
             peer_addrs,
             state_dir,
             discovery,
@@ -175,6 +315,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             destination,
             peer,
             scope,
+            cap,
             peer_addrs,
             state_dir,
             discovery,
@@ -188,6 +329,7 @@ struct ServeArgs {
     state_dir: Option<std::path::PathBuf>,
     discovery: DiscoveryArg,
     bootstrap: Vec<String>,
+    trusted_roots: Vec<String>,
     max_seconds: Option<u64>,
     ready_file: Option<std::path::PathBuf>,
 }
@@ -196,6 +338,7 @@ struct PullArgs {
     destination: std::path::PathBuf,
     peer: String,
     scope: String,
+    cap: Option<std::path::PathBuf>,
     peer_addrs: Vec<std::net::SocketAddr>,
     state_dir: Option<std::path::PathBuf>,
     discovery: DiscoveryArg,
@@ -317,6 +460,320 @@ fn run_peer(command: PeerCommand) -> Result<std::process::ExitCode, crate::CliEr
     }
 }
 
+fn sync_clock() -> std::sync::Arc<dyn mneme_store::Clock> {
+    std::sync::Arc::new(mneme_store::SystemClock)
+}
+
+fn current_epoch_secs() -> Result<u64, crate::CliError> {
+    let now = mneme_store::Clock::now(&mneme_store::SystemClock);
+    mneme_sync::timestamp_to_epoch_secs(now).map_err(sync_error)
+}
+
+fn resolve_cli_vault_id(
+    root: &std::path::Path,
+    paths: &mneme_sync::SyncPaths,
+) -> Result<String, crate::CliError> {
+    let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
+    if let Some(vault_id) = state.vault_id {
+        return Ok(vault_id);
+    }
+    let workspace = crate::open_workspace(root)?;
+    mneme_sync::resolve_vault_id(&workspace, &mneme_sync::SyncState::default()).map_err(sync_error)
+}
+
+fn load_parent_token(
+    store: &mneme_sync::CapabilityStore,
+    token_arg: &str,
+) -> Result<mneme_sync::CapabilityToken, crate::CliError> {
+    if let Ok(token_id) = mneme_sync::TokenId::from_hex(token_arg)
+        && let Some(entry) = store.get_leaf(token_id)
+    {
+        return Ok(entry.token.clone());
+    }
+    mneme_sync::CapabilityToken::load(std::path::Path::new(token_arg)).map_err(sync_error)
+}
+
+fn is_token_revoked_locally(
+    token: &mneme_sync::CapabilityToken,
+    revocations: &mneme_sync::RevocationSet,
+    local_node_id: iroh::EndpointId,
+) -> bool {
+    let mut authorized_revokers = std::collections::BTreeSet::new();
+    authorized_revokers.insert(local_node_id);
+    for link in &token.links {
+        authorized_revokers.insert(link.issuer);
+        if revocations
+            .find_valid_revocation(&link.vault_id, link.token_id, &authorized_revokers)
+            .is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn run_cap(command: CapCommand) -> Result<std::process::ExitCode, crate::CliError> {
+    match command {
+        CapCommand::Grant {
+            root,
+            peer,
+            scopes,
+            authority,
+            ttl_secs,
+            max_depth,
+            label,
+            out,
+            state_dir,
+        } => {
+            let paths = sync_paths(&root, state_dir);
+            let key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
+                .map_err(sync_error)?;
+            let subject = mneme_sync::parse_endpoint_id(&peer).map_err(sync_error)?;
+            let scope = mneme_sync::CapabilityScope::parse_list(&scopes).map_err(sync_error)?;
+            let vault_id = resolve_cli_vault_id(&root, &paths)?;
+            let issued_at_secs = current_epoch_secs()?;
+            let expires_at_secs = issued_at_secs.checked_add(ttl_secs).ok_or_else(|| {
+                crate::CliError::Message("ttl_secs overflowed u64 timestamp".to_owned())
+            })?;
+            let token = mneme_sync::CapabilityToken::grant(
+                &key,
+                mneme_sync::GrantRequest {
+                    vault_id: vault_id.clone(),
+                    subject,
+                    scope: scope.clone(),
+                    authority: authority.into_authority(),
+                    issued_at_secs,
+                    expires_at_secs,
+                    max_delegation_depth: max_depth,
+                },
+            )
+            .map_err(sync_error)?;
+            if let Some(out_path) = &out {
+                token.save(out_path).map_err(sync_error)?;
+            }
+            let mut store = mneme_sync::CapabilityStore::load(&paths.capabilities_path())
+                .map_err(sync_error)?;
+            store
+                .upsert(label.clone(), token.clone())
+                .map_err(sync_error)?;
+            store.save(&paths.capabilities_path()).map_err(sync_error)?;
+            let leaf = token.leaf().ok_or_else(|| {
+                crate::CliError::Message("granted token missing leaf link".to_owned())
+            })?;
+            crate::print_json(&serde_json::json!({
+                "action": "granted",
+                "tokenId": leaf.token_id.to_hex(),
+                "rootId": token.root_id().map(|id| id.to_hex()),
+                "vaultId": vault_id,
+                "issuer": leaf.issuer.to_string(),
+                "subject": leaf.subject.to_string(),
+                "authority": leaf.authority,
+                "scope": leaf.scope,
+                "issuedAtSecs": leaf.issued_at_secs,
+                "expiresAtSecs": leaf.expires_at_secs,
+                "remainingDepth": leaf.remaining_depth,
+                "label": label,
+                "token": token,
+            }))?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        CapCommand::Delegate {
+            root,
+            token,
+            peer,
+            scopes,
+            authority,
+            ttl_secs,
+            max_depth,
+            label,
+            out,
+            state_dir,
+        } => {
+            let paths = sync_paths(&root, state_dir);
+            let key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
+                .map_err(sync_error)?;
+            let mut store = mneme_sync::CapabilityStore::load(&paths.capabilities_path())
+                .map_err(sync_error)?;
+            let parent_token = load_parent_token(&store, &token)?;
+            let subject = mneme_sync::parse_endpoint_id(&peer).map_err(sync_error)?;
+            let scope = mneme_sync::CapabilityScope::parse_list(&scopes).map_err(sync_error)?;
+            let issued_at_secs = current_epoch_secs()?;
+            let expires_at_secs = issued_at_secs.checked_add(ttl_secs).ok_or_else(|| {
+                crate::CliError::Message("ttl_secs overflowed u64 timestamp".to_owned())
+            })?;
+            let delegated = parent_token
+                .delegate(
+                    &key,
+                    mneme_sync::DelegateRequest {
+                        subject,
+                        scope,
+                        authority: authority.into_authority(),
+                        issued_at_secs,
+                        expires_at_secs,
+                        remaining_depth: max_depth,
+                    },
+                )
+                .map_err(sync_error)?;
+            if let Some(out_path) = &out {
+                delegated.save(out_path).map_err(sync_error)?;
+            }
+            store
+                .upsert(label.clone(), delegated.clone())
+                .map_err(sync_error)?;
+            store.save(&paths.capabilities_path()).map_err(sync_error)?;
+            let leaf = delegated.leaf().ok_or_else(|| {
+                crate::CliError::Message("delegated token missing leaf link".to_owned())
+            })?;
+            crate::print_json(&serde_json::json!({
+                "action": "delegated",
+                "tokenId": leaf.token_id.to_hex(),
+                "parentId": leaf.parent_id.map(|id| id.to_hex()),
+                "rootId": delegated.root_id().map(|id| id.to_hex()),
+                "vaultId": leaf.vault_id,
+                "issuer": leaf.issuer.to_string(),
+                "subject": leaf.subject.to_string(),
+                "authority": leaf.authority,
+                "scope": leaf.scope,
+                "issuedAtSecs": leaf.issued_at_secs,
+                "expiresAtSecs": leaf.expires_at_secs,
+                "remainingDepth": leaf.remaining_depth,
+                "depth": delegated.links.len(),
+                "label": label,
+                "token": delegated,
+            }))?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        CapCommand::Revoke {
+            root,
+            token_id,
+            vault_id,
+            reason,
+            out,
+            state_dir,
+        } => {
+            let paths = sync_paths(&root, state_dir);
+            let key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
+                .map_err(sync_error)?;
+            let target_id = mneme_sync::TokenId::from_hex(&token_id).map_err(sync_error)?;
+            let store = mneme_sync::CapabilityStore::load(&paths.capabilities_path())
+                .map_err(sync_error)?;
+            let resolved_vault = match vault_id {
+                Some(explicit) => explicit,
+                None => match store
+                    .find_by_token_id(target_id)
+                    .and_then(|entry| entry.token.links.first())
+                {
+                    Some(link) => link.vault_id.clone(),
+                    None => resolve_cli_vault_id(&root, &paths)?,
+                },
+            };
+            let revoked_at_secs = current_epoch_secs()?;
+            let tombstone = mneme_sync::RevocationTombstone::issue(
+                &key,
+                &resolved_vault,
+                target_id,
+                revoked_at_secs,
+                reason.as_deref(),
+            )
+            .map_err(sync_error)?;
+            let mut revocations =
+                mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
+            let _ = revocations.insert(tombstone.clone()).map_err(sync_error)?;
+            revocations
+                .save(&paths.revocations_path())
+                .map_err(sync_error)?;
+            if let Some(out_path) = &out {
+                revocations.save(out_path).map_err(sync_error)?;
+            }
+            crate::print_json(&serde_json::json!({
+                "action": "revoked",
+                "tombstoneId": tombstone.tombstone_id.to_hex(),
+                "targetTokenId": tombstone.target_token_id.to_hex(),
+                "vaultId": tombstone.vault_id,
+                "revoker": tombstone.revoker.to_string(),
+                "revokedAtSecs": tombstone.revoked_at_secs,
+                "reason": tombstone.reason,
+                "revocationCount": revocations.len_u64(),
+            }))?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        CapCommand::List { root, state_dir } => {
+            let paths = sync_paths(&root, state_dir);
+            let key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
+                .map_err(sync_error)?;
+            let store = mneme_sync::CapabilityStore::load(&paths.capabilities_path())
+                .map_err(sync_error)?;
+            let revocations =
+                mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
+            let now_secs = current_epoch_secs()?;
+            let local_id = key.public();
+            let capabilities: Vec<_> = store
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let leaf = entry.token.leaf()?;
+                    Some(serde_json::json!({
+                        "tokenId": leaf.token_id.to_hex(),
+                        "rootId": entry.token.root_id().map(|id| id.to_hex()),
+                        "parentId": leaf.parent_id.map(|id| id.to_hex()),
+                        "label": entry.label,
+                        "vaultId": leaf.vault_id,
+                        "issuer": leaf.issuer.to_string(),
+                        "subject": leaf.subject.to_string(),
+                        "authority": leaf.authority,
+                        "scope": leaf.scope,
+                        "issuedAtSecs": leaf.issued_at_secs,
+                        "expiresAtSecs": leaf.expires_at_secs,
+                        "expired": now_secs >= leaf.expires_at_secs,
+                        "revoked": is_token_revoked_locally(&entry.token, &revocations, local_id),
+                        "remainingDepth": leaf.remaining_depth,
+                        "depth": entry.token.links.len(),
+                    }))
+                })
+                .collect();
+            let tombstones: Vec<_> = revocations
+                .tombstones()
+                .map(|item| {
+                    serde_json::json!({
+                        "tombstoneId": item.tombstone_id.to_hex(),
+                        "targetTokenId": item.target_token_id.to_hex(),
+                        "vaultId": item.vault_id,
+                        "revoker": item.revoker.to_string(),
+                        "revokedAtSecs": item.revoked_at_secs,
+                        "reason": item.reason,
+                    })
+                })
+                .collect();
+            crate::print_json(&serde_json::json!({
+                "stateDir": paths.state_dir.display().to_string(),
+                "nodeId": local_id.to_string(),
+                "capabilities": capabilities,
+                "revocationCount": revocations.len_u64(),
+                "revocations": tombstones,
+            }))?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        CapCommand::MergeRevocations {
+            root,
+            from,
+            state_dir,
+        } => {
+            let paths = sync_paths(&root, state_dir);
+            let incoming = mneme_sync::RevocationSet::load(&from).map_err(sync_error)?;
+            let mut local =
+                mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
+            let inserted = local.merge(&incoming).map_err(sync_error)?;
+            local.save(&paths.revocations_path()).map_err(sync_error)?;
+            crate::print_json(&serde_json::json!({
+                "action": "merged",
+                "inserted": inserted,
+                "revocationCount": local.len_u64(),
+            }))?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+    }
+}
+
 fn run_status(
     root: &std::path::Path,
     state_dir: Option<std::path::PathBuf>,
@@ -324,6 +781,10 @@ fn run_status(
     let paths = sync_paths(root, state_dir);
     let key = mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
     let allowlist = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
+    let cap_store =
+        mneme_sync::CapabilityStore::load(&paths.capabilities_path()).map_err(sync_error)?;
+    let revocations =
+        mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
     let workspace = crate::open_workspace(root)?;
     let ws_status = workspace
@@ -340,6 +801,8 @@ fn run_status(
         "headRevisionDigest": head_digest.to_hex(),
         "sequence": ws_status.sequence,
         "allowlistCount": allowlist.len_u64(),
+        "capabilityCount": cap_store.entries.len(),
+        "revocationCount": revocations.len_u64(),
         "receipts": state.receipts,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
@@ -353,6 +816,15 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
     let allowlist = mneme_sync::SharedAllowlist::new(
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?,
     );
+    let revocations = mneme_sync::SharedRevocationSet::new(
+        mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?,
+    );
+    let trusted_roots = args
+        .trusted_roots
+        .iter()
+        .map(|text| mneme_sync::parse_endpoint_id(text))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()
+        .map_err(sync_error)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
     let workspace = crate::open_workspace(&args.root)?;
     let vault_id = mneme_sync::resolve_vault_id(&workspace, &state).map_err(sync_error)?;
@@ -368,6 +840,9 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
         let node = mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
             secret_key,
             allowlist,
+            revocations,
+            trusted_roots,
+            clock: sync_clock(),
             discovery,
             relay,
             bind_addrs: Vec::new(),
@@ -427,6 +902,15 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let allowlist = mneme_sync::SharedAllowlist::new(
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?,
     );
+    let revocations = mneme_sync::SharedRevocationSet::new(
+        mneme_sync::RevocationSet::load(&paths.revocations_path()).map_err(sync_error)?,
+    );
+    let cap_token = args
+        .cap
+        .as_deref()
+        .map(mneme_sync::CapabilityToken::load)
+        .transpose()
+        .map_err(sync_error)?;
     let (discovery, relay) = args.discovery.into_modes();
 
     // If `destination` was pre-initialized only with `<destination>/sync` before
@@ -448,6 +932,9 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
         let node = mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
             secret_key,
             allowlist,
+            revocations,
+            trusted_roots: std::collections::BTreeSet::new(),
+            clock: sync_clock(),
             discovery,
             relay,
             bind_addrs: Vec::new(),
@@ -461,15 +948,27 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
             }
             node.add_peer_addr(addr);
         }
-        let result = node
-            .pull_scope(mneme_sync::PullRequest {
-                peer,
-                scope,
-                destination: args.destination.clone(),
-                state_dir: Some(effective_state_dir),
-                workspace_config: std::sync::Arc::new(workspace_config),
-            })
-            .await;
+        let pull_req = mneme_sync::PullRequest {
+            peer,
+            scope,
+            destination: args.destination.clone(),
+            state_dir: Some(effective_state_dir),
+            workspace_config: std::sync::Arc::new(workspace_config),
+        };
+        let result = match cap_token {
+            Some(token) => {
+                let vault_id = token
+                    .links
+                    .first()
+                    .map(|link| link.vault_id.clone())
+                    .ok_or_else(|| {
+                        crate::CliError::Message("capability token has no links".to_owned())
+                    })?;
+                node.pull_scope_with_capability(pull_req, &vault_id, &token)
+                    .await
+            }
+            None => node.pull_scope(pull_req).await,
+        };
         let _ = node.shutdown().await;
         result.map_err(sync_error)
     });

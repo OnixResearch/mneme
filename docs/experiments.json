@@ -185,6 +185,15 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-26-add-rbsr-sync"
+    },
+    {
+      "id": "add-convergent-capabilities",
+      "capability": "convergent-capabilities",
+      "dependencies": [
+        "add-iroh-p2p-sync"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-convergent-capabilities"
     }
   ]
 }

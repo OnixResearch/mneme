@@ -410,3 +410,353 @@ fn cli_sync_peer_management_serve_pull_repull_and_verify() {
     let _ = serve_2.kill();
     let _ = serve_2.wait();
 }
+
+#[test]
+fn cli_sync_cap_grant_delegate_pull_and_offline_revocation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    let delegate_b = dir.path().join("peer-b");
+    let dest_c = dir.path().join("peer-c");
+    let dest_d = dir.path().join("peer-d");
+    let ready_file = dir.path().join("serve-ready.json");
+
+    let cap_ab_path = dir.path().join("cap-ab.json");
+    let cap_bc_path = dir.path().join("cap-bc.json");
+    let cap_cd_ro_path = dir.path().join("cap-cd-ro.json");
+    let rev_export_path = dir.path().join("rev-export.json");
+
+    let source_str = source.to_str().unwrap();
+    let b_str = delegate_b.to_str().unwrap();
+    let c_str = dest_c.to_str().unwrap();
+    let d_str = dest_d.to_str().unwrap();
+
+    init_populated_workspace(&source);
+
+    let id_a = run(&["sync", "identity", source_str]);
+    assert!(id_a.status.success(), "id_a stderr: {}", stderr(&id_a));
+    let node_a = serde_json::from_str::<serde_json::Value>(&stdout(&id_a)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let id_b = run(&["sync", "identity", b_str]);
+    assert!(id_b.status.success(), "id_b stderr: {}", stderr(&id_b));
+    let node_b = serde_json::from_str::<serde_json::Value>(&stdout(&id_b)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let id_c = run(&["sync", "identity", c_str]);
+    assert!(id_c.status.success(), "id_c stderr: {}", stderr(&id_c));
+    let node_c = serde_json::from_str::<serde_json::Value>(&stdout(&id_c)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let id_d = run(&["sync", "identity", d_str]);
+    assert!(id_d.status.success(), "id_d stderr: {}", stderr(&id_d));
+    let node_d = serde_json::from_str::<serde_json::Value>(&stdout(&id_d)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Source grants SyncPush on scope:* to B (no PeerAllowlist entries on source!).
+    let grant_ab = run(&[
+        "sync",
+        "cap",
+        "grant",
+        source_str,
+        "--peer",
+        &node_b,
+        "--scope",
+        "scope:*",
+        "--authority",
+        "sync-push",
+        "--ttl-secs",
+        "600",
+        "--max-depth",
+        "3",
+        "--label",
+        "peer-b-root",
+        "--out",
+        cap_ab_path.to_str().unwrap(),
+    ]);
+    assert!(
+        grant_ab.status.success(),
+        "grant_ab stderr: {}",
+        stderr(&grant_ab)
+    );
+    let grant_ab_json: serde_json::Value = serde_json::from_str(&stdout(&grant_ab)).unwrap();
+    let root_token_id = grant_ab_json["tokenId"].as_str().unwrap().to_owned();
+
+    // 2. B delegates attenuated SyncPull on project:cedar to C.
+    let delegate_bc = run(&[
+        "sync",
+        "cap",
+        "delegate",
+        b_str,
+        "--token",
+        cap_ab_path.to_str().unwrap(),
+        "--peer",
+        &node_c,
+        "--scope",
+        "project:cedar",
+        "--authority",
+        "sync-pull",
+        "--ttl-secs",
+        "400",
+        "--max-depth",
+        "1",
+        "--out",
+        cap_bc_path.to_str().unwrap(),
+    ]);
+    assert!(
+        delegate_bc.status.success(),
+        "delegate_bc stderr: {}",
+        stderr(&delegate_bc)
+    );
+    let delegate_bc_json: serde_json::Value = serde_json::from_str(&stdout(&delegate_bc)).unwrap();
+    assert_eq!(delegate_bc_json["depth"], 2);
+
+    // 3. C delegates ReadOnly to D; escalation from C (SyncPull -> SyncPush or scope:*) fails closed.
+    let escalate_auth = run(&[
+        "sync",
+        "cap",
+        "delegate",
+        c_str,
+        "--token",
+        cap_bc_path.to_str().unwrap(),
+        "--peer",
+        &node_d,
+        "--scope",
+        "project:cedar",
+        "--authority",
+        "sync-push",
+    ]);
+    assert!(!escalate_auth.status.success());
+
+    let escalate_scope = run(&[
+        "sync",
+        "cap",
+        "delegate",
+        c_str,
+        "--token",
+        cap_bc_path.to_str().unwrap(),
+        "--peer",
+        &node_d,
+        "--scope",
+        "scope:*",
+        "--authority",
+        "read-only",
+    ]);
+    assert!(!escalate_scope.status.success());
+
+    let delegate_cd = run(&[
+        "sync",
+        "cap",
+        "delegate",
+        c_str,
+        "--token",
+        cap_bc_path.to_str().unwrap(),
+        "--peer",
+        &node_d,
+        "--scope",
+        "project:cedar",
+        "--authority",
+        "read-only",
+        "--ttl-secs",
+        "300",
+        "--out",
+        cap_cd_ro_path.to_str().unwrap(),
+    ]);
+    assert!(
+        delegate_cd.status.success(),
+        "delegate_cd stderr: {}",
+        stderr(&delegate_cd)
+    );
+
+    // 4. Spawn `mneme sync serve` on source (with empty PeerAllowlist).
+    let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "sync",
+            "serve",
+            source_str,
+            "--scope",
+            "project:cedar",
+            "--discovery",
+            "offline",
+            "--max-seconds",
+            "15",
+            "--ready-file",
+            ready_file.to_str().unwrap(),
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sync serve");
+
+    let mut ready_json: Option<serde_json::Value> = None;
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(&ready_file)
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            ready_json = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ready = ready_json.expect("serve ready file written");
+    let peer_addr = ready["addrs"]
+        .as_array()
+        .unwrap()
+        .first()
+        .expect("at least one bound addr")
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 5. D with ReadOnly token fails closed on `sync pull`.
+    let pull_ro = run(&[
+        "sync",
+        "pull",
+        d_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--cap",
+        cap_cd_ro_path.to_str().unwrap(),
+        "--peer-addr",
+        &peer_addr,
+        "--discovery",
+        "offline",
+    ]);
+    assert!(!pull_ro.status.success());
+
+    // 6. C with delegated SyncPull token succeeds WITHOUT allowlist and passes verify.
+    let pull_c = run(&[
+        "sync",
+        "pull",
+        c_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--cap",
+        cap_bc_path.to_str().unwrap(),
+        "--peer-addr",
+        &peer_addr,
+        "--discovery",
+        "offline",
+    ]);
+    assert!(
+        pull_c.status.success(),
+        "pull_c stderr: {}",
+        stderr(&pull_c)
+    );
+    let pull_c_json: serde_json::Value = serde_json::from_str(&stdout(&pull_c)).unwrap();
+    assert_eq!(pull_c_json["disposition"], "restored");
+    assert_eq!(pull_c_json["verifyHealthy"], true);
+
+    let _ = serve.kill();
+    let _ = serve.wait();
+
+    // 7. Source revokes root token offline and exports revocations; list shows revoked=true.
+    let revoke = run(&[
+        "sync",
+        "cap",
+        "revoke",
+        source_str,
+        "--token-id",
+        &root_token_id,
+        "--reason",
+        "device retired",
+        "--out",
+        rev_export_path.to_str().unwrap(),
+    ]);
+    assert!(
+        revoke.status.success(),
+        "revoke stderr: {}",
+        stderr(&revoke)
+    );
+    let list_a = run(&["sync", "cap", "list", source_str]);
+    assert!(list_a.status.success());
+    let list_a_json: serde_json::Value = serde_json::from_str(&stdout(&list_a)).unwrap();
+    assert_eq!(list_a_json["capabilities"][0]["revoked"], true);
+    assert_eq!(list_a_json["revocationCount"], 1);
+
+    // 8. Merge revocations into C offline; re-serving from source blocks C's delegated token.
+    let merge_c = run(&[
+        "sync",
+        "cap",
+        "merge-revocations",
+        c_str,
+        "--from",
+        rev_export_path.to_str().unwrap(),
+    ]);
+    assert!(merge_c.status.success());
+    let merge_c_json: serde_json::Value = serde_json::from_str(&stdout(&merge_c)).unwrap();
+    assert_eq!(merge_c_json["revocationCount"], 1);
+
+    let ready_file_2 = dir.path().join("serve-ready-2.json");
+    let mut serve_2 = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "sync",
+            "serve",
+            source_str,
+            "--scope",
+            "project:cedar",
+            "--discovery",
+            "offline",
+            "--max-seconds",
+            "15",
+            "--ready-file",
+            ready_file_2.to_str().unwrap(),
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sync serve 2");
+
+    let mut ready_json_2: Option<serde_json::Value> = None;
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(&ready_file_2)
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            ready_json_2 = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ready_2 = ready_json_2.expect("serve 2 ready");
+    let peer_addr_2 = ready_2["addrs"]
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let blocked_pull = run(&[
+        "sync",
+        "pull",
+        c_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--cap",
+        cap_bc_path.to_str().unwrap(),
+        "--peer-addr",
+        &peer_addr_2,
+        "--discovery",
+        "offline",
+    ]);
+    assert!(!blocked_pull.status.success());
+
+    let _ = serve_2.kill();
+    let _ = serve_2.wait();
+}
