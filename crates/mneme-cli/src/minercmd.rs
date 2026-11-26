@@ -6,13 +6,29 @@
 //! promotion, destructive overwrite, or invalid verbatim-quote span), and
 //! commits valid proposals atomically while persisting the miner cursor.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const MINER_POLL_INTERVAL_MS: u64 = 10;
+
+// Platform `O_NOFOLLOW | O_NONBLOCK` flags so opening an untrusted miner
+// `filePath` refuses final symbolic links and never blocks on a FIFO.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+const OPEN_GUARD_FLAGS: i32 = 0o400000 | 0o4000;
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const OPEN_GUARD_FLAGS: i32 = 0o100000 | 0o4000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const OPEN_GUARD_FLAGS: i32 = 0x0100 | 0x0004;
 
 /// Subcommands under `mneme miner`.
 #[derive(clap::Subcommand)]
@@ -47,6 +63,10 @@ pub(crate) struct RunArgs {
     /// Optional read-only attached vault roots passed in the miner request.
     #[arg(long = "attach")]
     attachments: Vec<std::path::PathBuf>,
+    /// Explicitly permitted root directories for streaming `filePath` source blobs
+    /// (in addition to workspace `working/` and attached working roots).
+    #[arg(long = "allow-file-root", value_name = "DIR")]
+    allow_file_roots: Vec<std::path::PathBuf>,
     /// Validate the miner output without committing or advancing the cursor.
     #[arg(long)]
     dry_run: bool,
@@ -106,6 +126,9 @@ fn run_miner(args: RunArgs) -> Result<std::process::ExitCode, crate::CliError> {
         .validate()
         .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?;
 
+    let allowed_roots =
+        resolve_allowed_file_roots(&args.root, &args.attachments, &args.allow_file_roots)?;
+
     let request_json = serde_json::to_string(&request)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let stdout_text = execute_miner(&args.exec, &args.args, &request_json, &limits)?;
@@ -118,11 +141,12 @@ fn run_miner(args: RunArgs) -> Result<std::process::ExitCode, crate::CliError> {
     )
     .map_err(crate::CliError::Diagnostics)?;
 
-    let blob_drafts = build_blob_drafts(&validated.source_blobs)?;
+    let (blob_drafts, resolved_blobs) =
+        build_blob_drafts(&validated.source_blobs, &allowed_roots, limits.max_bytes)?;
     verify_verbatim_spans(
         &workspace,
         &validated.records,
-        &validated.source_blobs,
+        &resolved_blobs,
         &blob_drafts,
     )?;
 
@@ -231,12 +255,12 @@ fn execute_miner(
         })
     });
 
-    let deadline = Instant::now() + Duration::from_millis(limits.max_wall_clock_ms);
+    let mut elapsed_ms: u64 = 0;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if elapsed_ms >= limits.max_wall_clock_ms {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(crate::CliError::Message(format!(
@@ -244,7 +268,8 @@ fn execute_miner(
                         limits.max_wall_clock_ms
                     )));
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(MINER_POLL_INTERVAL_MS));
+                elapsed_ms = elapsed_ms.saturating_add(MINER_POLL_INTERVAL_MS);
             }
             Err(error) => {
                 let _ = child.kill();
@@ -287,35 +312,256 @@ fn execute_miner(
     })
 }
 
+enum ResolvedBlob {
+    Inline(Vec<u8>),
+    FilePath(std::path::PathBuf),
+}
+
+fn resolve_allowed_file_roots(
+    workspace_root: &std::path::Path,
+    attachments: &[std::path::PathBuf],
+    explicit_roots: &[std::path::PathBuf],
+) -> Result<Vec<std::path::PathBuf>, crate::CliError> {
+    let mut roots = Vec::with_capacity(explicit_roots.len().saturating_add(attachments.len()) + 1);
+    let working_dir = workspace_root.join("working");
+    if working_dir.is_dir()
+        && let Ok(canonical) = working_dir.canonicalize()
+    {
+        roots.push(canonical);
+    }
+    for attachment in attachments {
+        let candidate = if attachment.join(mneme_store::LEDGER_FILE).exists() {
+            attachment.join("working")
+        } else {
+            attachment.clone()
+        };
+        if candidate.is_dir()
+            && let Ok(canonical) = candidate.canonicalize()
+        {
+            roots.push(canonical);
+        }
+    }
+    for root in explicit_roots {
+        let canonical = root.canonicalize().map_err(|error| {
+            crate::CliError::Message(format!(
+                "invalid --allow-file-root {}: {error}",
+                root.display()
+            ))
+        })?;
+        if !canonical.is_dir() {
+            return Err(crate::CliError::Message(format!(
+                "--allow-file-root {} is not a directory",
+                root.display()
+            )));
+        }
+        roots.push(canonical);
+    }
+    Ok(roots)
+}
+
+fn resolve_contained_regular_file(
+    raw_path: &str,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, crate::CliError> {
+    if raw_path.trim().is_empty()
+        || raw_path.contains('\0')
+        || raw_path.chars().any(char::is_control)
+    {
+        return Err(crate::CliError::Message(
+            "miner filePath must be non-empty without NUL or control characters".to_owned(),
+        ));
+    }
+    let candidate = std::path::Path::new(raw_path);
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {raw_path:?} contains disallowed parent traversal (`..`)"
+        )));
+    }
+    let link_meta = std::fs::symlink_metadata(candidate).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot inspect miner filePath {raw_path:?}: {error}"
+        ))
+    })?;
+    if link_meta.file_type().is_symlink() {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {raw_path:?} must not be a symbolic link"
+        )));
+    }
+    if !link_meta.file_type().is_file() {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {raw_path:?} is not a regular file"
+        )));
+    }
+    let parent = candidate.parent().ok_or_else(|| {
+        crate::CliError::Message(format!(
+            "miner filePath {raw_path:?} has no parent directory"
+        ))
+    })?;
+    let file_name = candidate.file_name().ok_or_else(|| {
+        crate::CliError::Message(format!("miner filePath {raw_path:?} has no file name"))
+    })?;
+    let canonical_parent = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".").canonicalize()
+    } else {
+        parent.canonicalize()
+    }
+    .map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot canonicalize parent of miner filePath {raw_path:?}: {error}"
+        ))
+    })?;
+    let canonical_path = canonical_parent.join(file_name);
+    if !allowed_roots
+        .iter()
+        .any(|root| canonical_path.starts_with(root))
+    {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} is outside allowed file roots (pass --allow-file-root <DIR> to permit)",
+            canonical_path.display()
+        )));
+    }
+    let final_meta = std::fs::symlink_metadata(&canonical_path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot inspect canonical miner filePath {}: {error}",
+            canonical_path.display()
+        ))
+    })?;
+    if final_meta.file_type().is_symlink() || !final_meta.file_type().is_file() {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} must be a regular non-symlink file",
+            canonical_path.display()
+        )));
+    }
+    Ok(canonical_path)
+}
+
+fn open_regular_nofollow_nonblock(
+    path: &std::path::Path,
+) -> Result<std::fs::File, crate::CliError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "arm"
+            )
+        ),
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_GUARD_FLAGS);
+    let file = options.open(path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "failed to open miner filePath {} safely: {error}",
+            path.display()
+        ))
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        crate::CliError::Message(format!(
+            "failed to stat miner filePath {}: {error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
 fn build_blob_drafts(
     blobs: &[mneme_core::miner::ValidatedBlob],
-) -> Result<Vec<mneme_store::SourceBlobDraft>, crate::CliError> {
+    allowed_roots: &[std::path::PathBuf],
+    max_bytes: u64,
+) -> Result<(Vec<mneme_store::SourceBlobDraft>, Vec<ResolvedBlob>), crate::CliError> {
     let mut drafts = Vec::with_capacity(blobs.len());
+    let mut resolved = Vec::with_capacity(blobs.len());
+    let mut total_bytes: u64 = 0;
     for blob in blobs {
         match blob {
             mneme_core::miner::ValidatedBlob::Inline { bytes, media_type } => {
+                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                if total_bytes > max_bytes {
+                    return Err(crate::CliError::Message(format!(
+                        "total sourceBlobs ({total_bytes} bytes) exceed maxBytes ({max_bytes})"
+                    )));
+                }
                 drafts.push(mneme_store::SourceBlobDraft::inline(
                     bytes.clone(),
                     media_type.clone(),
                 ));
+                resolved.push(ResolvedBlob::Inline(bytes.clone()));
             }
             mneme_core::miner::ValidatedBlob::FilePath { path, media_type } => {
-                let draft = mneme_store::SourceBlobDraft::from_file(
-                    std::path::Path::new(path),
-                    media_type.clone(),
-                )
-                .map_err(store_error)?;
+                let canonical = resolve_contained_regular_file(path, allowed_roots)?;
+                let mut file = open_regular_nofollow_nonblock(&canonical)?;
+                let metadata = file.metadata().map_err(|error| {
+                    crate::CliError::Message(format!(
+                        "failed to stat miner filePath {}: {error}",
+                        canonical.display()
+                    ))
+                })?;
+                let remaining = max_bytes.saturating_sub(total_bytes);
+                if metadata.len() > remaining {
+                    return Err(crate::CliError::Message(format!(
+                        "miner filePath {} ({} bytes) exceeds remaining maxBytes budget ({remaining} bytes)",
+                        canonical.display(),
+                        metadata.len()
+                    )));
+                }
+                let mut bounded = (&mut file).take(remaining.saturating_add(1));
+                let (streamed_digest, streamed_bytes) =
+                    mneme_core::ContentDigest::of_source_reader(&mut bounded).map_err(|error| {
+                        crate::CliError::Message(format!(
+                            "failed hashing miner filePath {}: {error}",
+                            canonical.display()
+                        ))
+                    })?;
+                if streamed_bytes > remaining {
+                    return Err(crate::CliError::Message(format!(
+                        "miner filePath {} exceeded maxBytes ({max_bytes}) while streaming",
+                        canonical.display()
+                    )));
+                }
+                if streamed_bytes != metadata.len() {
+                    return Err(crate::CliError::Message(format!(
+                        "miner filePath {} changed concurrently while reading",
+                        canonical.display()
+                    )));
+                }
+                total_bytes = total_bytes.saturating_add(streamed_bytes);
+                let draft = mneme_store::SourceBlobDraft::from_file(&canonical, media_type.clone())
+                    .map_err(store_error)?;
+                if draft.digest() != streamed_digest || draft.byte_length() != streamed_bytes {
+                    return Err(crate::CliError::Message(format!(
+                        "miner filePath {} changed concurrently before staging",
+                        canonical.display()
+                    )));
+                }
                 drafts.push(draft);
+                resolved.push(ResolvedBlob::FilePath(canonical));
             }
         }
     }
-    Ok(drafts)
+    Ok((drafts, resolved))
 }
 
 fn verify_verbatim_spans(
     workspace: &mneme_store::Workspace,
     records: &[mneme_core::RecordEnvelope],
-    validated_blobs: &[mneme_core::miner::ValidatedBlob],
+    resolved_blobs: &[ResolvedBlob],
     blob_drafts: &[mneme_store::SourceBlobDraft],
 ) -> Result<(), crate::CliError> {
     let mut has_spans = false;
@@ -347,8 +593,8 @@ fn verify_verbatim_spans(
     }
 
     let mut staged_blobs = std::collections::BTreeMap::new();
-    for (validated, draft) in validated_blobs.iter().zip(blob_drafts.iter()) {
-        staged_blobs.insert(draft.digest(), (validated, draft));
+    for (resolved, draft) in resolved_blobs.iter().zip(blob_drafts.iter()) {
+        staged_blobs.insert(draft.digest(), (resolved, draft));
     }
 
     for record in records {
@@ -400,13 +646,10 @@ fn verify_span_against_digest(
     quote: Option<&str>,
     staged_blobs: &std::collections::BTreeMap<
         mneme_core::ContentDigest,
-        (
-            &mneme_core::miner::ValidatedBlob,
-            &mneme_store::SourceBlobDraft,
-        ),
+        (&ResolvedBlob, &mneme_store::SourceBlobDraft),
     >,
 ) -> Result<(), crate::CliError> {
-    if let Some((validated, draft)) = staged_blobs.get(&digest) {
+    if let Some((resolved, draft)) = staged_blobs.get(&digest) {
         let len = draft.byte_length();
         if span.end() >= len {
             return Err(crate::CliError::Message(format!(
@@ -416,8 +659,12 @@ fn verify_span_against_digest(
             )));
         }
         if let Some(expected_quote) = quote {
-            let bytes = read_validated_blob_bytes(validated)?;
-            verify_quote_slice(&bytes, span, expected_quote)?;
+            match resolved {
+                ResolvedBlob::Inline(bytes) => verify_quote_slice(bytes, span, expected_quote)?,
+                ResolvedBlob::FilePath(path) => {
+                    verify_quote_from_file(path, span, expected_quote)?;
+                }
+            }
         }
         return Ok(());
     }
@@ -438,21 +685,50 @@ fn verify_span_against_digest(
         )));
     }
     if let Some(expected_quote) = quote {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
-        verify_quote_slice(&bytes, span, expected_quote)?;
+        verify_quote_from_file(&path, span, expected_quote)?;
     }
     Ok(())
 }
 
-fn read_validated_blob_bytes(
-    blob: &mneme_core::miner::ValidatedBlob,
-) -> Result<Vec<u8>, crate::CliError> {
-    match blob {
-        mneme_core::miner::ValidatedBlob::FilePath { path, .. } => std::fs::read(path)
-            .map_err(|error| crate::CliError::Message(format!("{path}: {error}"))),
-        mneme_core::miner::ValidatedBlob::Inline { bytes, .. } => Ok(bytes.clone()),
+fn verify_quote_from_file(
+    path: &std::path::Path,
+    span: mneme_core::SourceSpan,
+    expected_quote: &str,
+) -> Result<(), crate::CliError> {
+    let span_len = span
+        .end()
+        .checked_sub(span.start())
+        .and_then(|delta| delta.checked_add(1))
+        .ok_or_else(|| crate::CliError::Message("verbatim span length overflow".to_owned()))?;
+    if span_len != expected_quote.len() as u64 {
+        return Err(crate::CliError::Message(
+            "verbatim quote does not match source bytes at span".to_owned(),
+        ));
     }
+    let mut file = open_regular_nofollow_nonblock(path)?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
+    if span.end() >= metadata.len() {
+        return Err(crate::CliError::Message(format!(
+            "verbatim span {}..={} out of bounds for source length {}",
+            span.start(),
+            span.end(),
+            metadata.len()
+        )));
+    }
+    let _ = file
+        .seek(SeekFrom::Start(span.start()))
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
+    let mut buf = vec![0_u8; expected_quote.len()];
+    file.read_exact(&mut buf)
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
+    if buf.as_slice() != expected_quote.as_bytes() {
+        return Err(crate::CliError::Message(
+            "verbatim quote does not match source bytes at span".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn verify_quote_slice(
