@@ -38,6 +38,7 @@ mod prologcmd;
 mod readercmd;
 mod relationscmd;
 mod researchcmd;
+mod synccmd;
 mod workspacecmd;
 
 #[derive(Parser)]
@@ -129,6 +130,11 @@ enum Command {
     Exchange {
         #[command(subcommand)]
         command: exchangecmd::Command,
+    },
+    /// Peer-to-peer Iroh BLAKE3 blob/bundle sync, LAN discovery, and head gossip.
+    Sync {
+        #[command(subcommand)]
+        command: synccmd::Command,
     },
     /// Shared local agent memory API and stdio MCP.
     Agent {
@@ -1025,6 +1031,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Dictation { command } => dictationcmd::run(command),
         Command::Image { command } => imagecmd::run(command),
         Command::Exchange { command } => exchangecmd::run(command),
+        Command::Sync { command } => synccmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
         Command::Miner { command } => minercmd::run(command),
         Command::Implementation { command } => implementationcmd::run(command),

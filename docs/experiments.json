@@ -166,6 +166,16 @@
         "add-datalog-views"
       ],
       "status": "in_progress"
+    },
+    {
+      "id": "add-iroh-p2p-sync",
+      "capability": "iroh-p2p-sync",
+      "dependencies": [
+        "add-workspace-verify",
+        "default-blake3-digest"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-iroh-p2p-sync"
     }
   ]
 }

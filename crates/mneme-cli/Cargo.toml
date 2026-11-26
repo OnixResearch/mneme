@@ -24,6 +24,7 @@ mneme-datalog.workspace = true
 mneme-consolidation.workspace = true
 mneme-notes.workspace = true
 mneme-prolog.workspace = true
+mneme-sync.workspace = true
 clap.workspace = true
 flate2.workspace = true
 ctrlc = { version = "=3.5.2", features = ["termination"] }
