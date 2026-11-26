@@ -16,6 +16,7 @@ pub(crate) struct ProveCommand {
     pub(super) local_variables: Vec<String>,
     pub(super) at: Option<String>,
     pub(super) attach: Vec<String>,
+    pub(super) remote_attach: crate::federationcmd::RemoteAttachOptions,
     pub(super) limits: crate::ProveLimits,
 }
 
@@ -29,9 +30,10 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
         local_variables,
         at,
         attach,
+        remote_attach,
         limits,
     } = command;
-    let attachments = crate::datalogcmd::parse_attachments(&attach)?;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
     let primary_revision = match at.as_deref() {
         Some(text) => Some(
             mneme_core::WorkspaceRevisionId::from_hex(text)
@@ -79,12 +81,18 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
         features: program.features.clone(),
         limits: request_limits,
     };
+    let sources = crate::federationcmd::resolve_reason_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &request_limits,
+    )?;
     let session = mneme_api::LocalSession::for_scope("local-operator", &root, scope.clone())
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let service = mneme_api::ApiService::new(session)
         .with_prolog(engine, metadata)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let response = if primary_revision.is_none() && attachments.is_empty() {
+    let response = if primary_revision.is_none() && sources.is_empty() {
         let command = mneme_api::ApiCommand::ReasonQuery {
             request_id: "memory-prove".to_owned(),
             scope,
@@ -92,13 +100,15 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
         };
         service.execute(&command)
     } else {
-        service.execute_federated_reason(&mneme_api::FederatedReasonRequest {
-            request_id: "memory-prove".to_owned(),
-            scope,
-            primary_revision,
-            attachments,
-            query,
-        })
+        service.execute_federated_reason_with_sources(
+            &mneme_api::FederatedReasonWithSourcesRequest {
+                request_id: "memory-prove".to_owned(),
+                scope,
+                primary_revision,
+                sources,
+                query,
+            },
+        )
     };
     crate::print_json(&mneme_core::encode_document(&response.value))?;
     if response_status(&response.value)

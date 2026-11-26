@@ -16,9 +16,10 @@ pub(crate) fn run(
         relation,
         at,
         attach,
+        remote_attach,
         limit,
     } = options;
-    let attachments = parse_attachments(&attach)?;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
     let bundle = read_bundle(&rules)?;
     let scope = crate::parse_scope_id(&scope)?;
     let mut workspace = crate::open_workspace(&root)?;
@@ -35,13 +36,20 @@ pub(crate) fn run(
             .current_revision()
             .map_err(|error| crate::CliError::Message(error.to_string()))?,
     };
+    let datalog_limits = limits.limits();
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+    )?;
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let request = mneme_datalog::BuildRequest {
         actor: "local-operator".to_owned(),
         scope,
         revision,
         bundle,
-        limits: limits.limits(),
+        limits: datalog_limits,
         // A one-shot query registers no projection: publication is a
         // separate, explicit decision.
         publish: false,
@@ -50,14 +58,11 @@ pub(crate) fn run(
         access: mneme_memory::Access::Operator,
         at: None,
     };
-    let build = if attachments.is_empty() {
+    let build = if sources.is_empty() {
         service.build(request).map_err(structured_error)?
     } else {
         service
-            .build_federated(mneme_datalog::FederatedBuildRequest {
-                request,
-                attachments,
-            })
+            .build_federated_sources(request, sources)
             .map_err(structured_error)?
     };
     let mut query = mneme_datalog::Query::all(relation, limit);
@@ -67,61 +72,6 @@ pub(crate) fn run(
         .map_err(structured_error)?;
     crate::print_json(&query_json(&result))?;
     Ok(std::process::ExitCode::SUCCESS)
-}
-
-/// Parse repeatable `--attach <ALIAS>=<VAULT_ROOT>[@<REVISION>]` specifications.
-pub(crate) fn parse_attachments(
-    specs: &[String],
-) -> Result<Vec<mneme_datalog::VaultAttachment>, crate::CliError> {
-    let mut attachments = Vec::with_capacity(specs.len());
-    let mut seen_aliases = std::collections::BTreeSet::new();
-    for spec in specs {
-        let attachment = parse_attachment(spec)?;
-        if !seen_aliases.insert(attachment.alias.clone()) {
-            return Err(crate::CliError::Message(format!(
-                "duplicate --attach alias {:?}",
-                attachment.alias
-            )));
-        }
-        attachments.push(attachment);
-    }
-    Ok(attachments)
-}
-
-fn parse_attachment(spec: &str) -> Result<mneme_datalog::VaultAttachment, crate::CliError> {
-    let (alias, rest) = spec.split_once('=').ok_or_else(|| {
-        crate::CliError::Message(format!(
-            "invalid --attach {spec:?}: expected <ALIAS>=<VAULT_ROOT>[@<REVISION>]"
-        ))
-    })?;
-    mneme_datalog::validate_vault_alias(alias)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let last_sep = rest.rfind(['/', std::path::MAIN_SEPARATOR]);
-    let (root_text, revision) = match rest.rfind('@') {
-        Some(at_pos) if last_sep.is_none_or(|sep| at_pos > sep) => {
-            let root_part = &rest[..at_pos];
-            let rev_part = &rest[at_pos + 1..];
-            if root_part.is_empty() || rev_part.is_empty() {
-                return Err(crate::CliError::Message(format!(
-                    "invalid --attach {spec:?}: expected <ALIAS>=<VAULT_ROOT>[@<REVISION>]"
-                )));
-            }
-            let rev = mneme_core::WorkspaceRevisionId::from_hex(rev_part)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-            (root_part, Some(rev))
-        }
-        _ => (rest, None),
-    };
-    if root_text.trim().is_empty() {
-        return Err(crate::CliError::Message(format!(
-            "invalid --attach {spec:?}: vault root must not be empty"
-        )));
-    }
-    Ok(mneme_datalog::VaultAttachment {
-        alias: alias.to_owned(),
-        root: std::path::PathBuf::from(root_text),
-        revision,
-    })
 }
 
 /// Read one tagged JSON rule bundle document.
@@ -141,12 +91,20 @@ fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
         "status": result.status.name(),
         "requestedRevision": result.requested_revision.to_hex(),
         "servedRevision": result.served_revision.to_hex(),
-        "vaults": result.vaults.iter().map(|vault| serde_json::json!({
-            "alias": vault.alias,
-            "root": vault.root.display().to_string(),
-            "requestedRevision": vault.requested_revision.to_hex(),
-            "servedRevision": vault.served_revision.to_hex(),
-        })).collect::<Vec<_>>(),
+        "vaults": result.vaults.iter().map(|vault| {
+            let mut obj = serde_json::json!({
+                "alias": vault.alias,
+                "root": vault.root.display().to_string(),
+                "requestedRevision": vault.requested_revision.to_hex(),
+                "servedRevision": vault.served_revision.to_hex(),
+            });
+            if let Some(peer) = vault.peer()
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("peer".to_owned(), serde_json::Value::String(peer.to_owned()));
+            }
+            obj
+        }).collect::<Vec<_>>(),
         "stale": result.stale,
         "generation": result.context.eligibility_generation,
         "ruleBundle": {
