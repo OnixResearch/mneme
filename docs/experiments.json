@@ -128,6 +128,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-cluster-graph-explorer"
+    },
+    {
+      "id": "add-vault-federation",
+      "capability": "vault-federation",
+      "dependencies": [
+        "add-datalog-views",
+        "add-prolog-reasoning",
+        "add-bounded-query-modes"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-vault-federation"
     }
   ]
 }

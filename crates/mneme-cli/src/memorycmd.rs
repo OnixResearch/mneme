@@ -55,6 +55,8 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             rules,
             mode,
             local,
+            at,
+            attach,
             limits,
         } => crate::prologcmd::run(crate::prologcmd::ProveCommand {
             root,
@@ -63,6 +65,8 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             rules,
             mode: mode.query_mode(),
             local_variables: local,
+            at,
+            attach,
             limits,
         }),
         crate::MemoryCmd::DiscoverRelations {
