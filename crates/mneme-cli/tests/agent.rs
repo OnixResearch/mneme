@@ -1462,8 +1462,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         .collect();
     assert_eq!(
         names.len(),
-        12,
-        "generic/image/capability plus nine typed tools"
+        13,
+        "generic/image/capability plus ten typed/domain tools"
     );
     for name in [
         "mneme_command",
@@ -1478,6 +1478,7 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         "mneme_revise",
         "mneme_forget",
         "mneme_direction_context",
+        "mneme_datalog_repl",
     ] {
         assert!(names.contains(&name), "missing advertised tool {name}");
     }
@@ -2424,5 +2425,430 @@ fn mcp_startup_recovery_completes_an_interrupted_publication() {
         reopened.status().expect("status").pending_publications,
         0,
         "no intent may stay pending after recovery"
+    );
+}
+
+#[test]
+fn datalog_repl_mcp_enforces_pinning_stratification_limits_and_authority() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let mut workspace = mneme_store::Workspace::create(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("create workspace");
+    let base_rev = workspace.current_revision().expect("base");
+
+    let e1 = mneme_core::RecordId::from_bytes([0x11; 16]);
+    let e2 = mneme_core::RecordId::from_bytes([0x22; 16]);
+    let e3 = mneme_core::RecordId::from_bytes([0x33; 16]);
+    let rel_id = mneme_core::RecordId::from_bytes([0x44; 16]);
+    let commit1 = workspace
+        .commit(mneme_store::CommitCommand {
+            base: base_rev,
+            actor: "mcp-repl-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "seed-repl".to_owned(),
+            records: vec![
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e1,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x11; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Alpha Paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e2,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x22; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Beta Paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e3,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x33; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("concept"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Bridge Concept"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Relation,
+                    record_id: rel_id,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x44; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("relation-type"),
+                            mneme_core::Value::symbol("bridges"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("from"),
+                            mneme_core::Reference::local(e1, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                        (
+                            mneme_core::Symbol::from("to"),
+                            mneme_core::Reference::local(e3, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+            ],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("commit1");
+
+    let session_path = temp.path().join("session.json");
+    std::fs::write(
+        &session_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "mcp-repl-agent",
+            "workspace_root": root,
+            "scopes": ["project:cedar"]
+        }))
+        .expect("serialize session"),
+    )
+    .expect("write session");
+
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["agent", "mcp", "--session"])
+        .arg(&session_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut mcp = Session::from_child(child);
+
+    // 1. Open pinned session.
+    let open_resp = mcp.call(
+        701,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "open-1",
+            "scope": "project:cedar",
+            "action": "open",
+            "revision": commit1.revision.to_hex(),
+            "limits": { "max_rules": 3 }
+        }),
+    );
+    assert_eq!(open_resp["result"]["isError"], false, "{open_resp}");
+    let open_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&open_resp)).expect("open json");
+    let session_id = open_json["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    assert_eq!(
+        open_json["summary"]["servedRevision"],
+        commit1.revision.to_hex()
+    );
+
+    // 2. Add paper_in_class, already_bridged, and stratified negation unbridged_candidate.
+    let rule1 = serde_json::json!({
+        "id": "r-paper",
+        "head": {
+            "predicate": "paper_in_class",
+            "terms": [
+                { "kind": { "$symbol": "variable" }, "name": "E" },
+                { "kind": { "$symbol": "variable" }, "name": "Name" }
+            ]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "entity",
+                "terms": [
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "paper" } },
+                    { "kind": { "$symbol": "variable" }, "name": "Name" }
+                ]
+            }
+        }]
+    });
+    let add1 = mcp.call(
+        702,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-1",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": rule1
+        }),
+    );
+    assert_eq!(add1["result"]["isError"], false, "{add1}");
+
+    let rule2 = serde_json::json!({
+        "id": "r-bridged",
+        "head": {
+            "predicate": "already_bridged",
+            "terms": [{ "kind": { "$symbol": "variable" }, "name": "E" }]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "relation",
+                "terms": [
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "bridges" } },
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "variable" }, "name": "Target" }
+                ]
+            }
+        }]
+    });
+    let add2 = mcp.call(
+        703,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-2",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": rule2
+        }),
+    );
+    assert_eq!(add2["result"]["isError"], false, "{add2}");
+    let add2_json: serde_json::Value = serde_json::from_str(&tool_text(&add2)).expect("add2 json");
+    assert_eq!(
+        add2_json["summary"]["reusedPredicates"],
+        serde_json::json!(["paper_in_class"])
+    );
+
+    let rule3 = serde_json::json!({
+        "id": "r-unbridged",
+        "head": {
+            "predicate": "unbridged_candidate",
+            "terms": [
+                { "kind": { "$symbol": "variable" }, "name": "E" },
+                { "kind": { "$symbol": "variable" }, "name": "Name" }
+            ]
+        },
+        "body": [
+            {
+                "kind": { "$symbol": "positive" },
+                "atom": {
+                    "predicate": "paper_in_class",
+                    "terms": [
+                        { "kind": { "$symbol": "variable" }, "name": "E" },
+                        { "kind": { "$symbol": "variable" }, "name": "Name" }
+                    ]
+                }
+            },
+            {
+                "kind": { "$symbol": "negative" },
+                "atom": {
+                    "predicate": "already_bridged",
+                    "terms": [{ "kind": { "$symbol": "variable" }, "name": "E" }]
+                }
+            }
+        ]
+    });
+    let add3 = mcp.call(
+        704,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-3",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": rule3
+        }),
+    );
+    assert_eq!(add3["result"]["isError"], false, "{add3}");
+
+    // 3. Query unbridged_candidate: only Beta Paper (e2) is unbridged.
+    let query1 = mcp.call(
+        705,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "query-1",
+            "scope": "project:cedar",
+            "action": "query_relation",
+            "session_id": session_id,
+            "relation": "unbridged_candidate",
+            "limit": 10
+        }),
+    );
+    assert_eq!(query1["result"]["isError"], false, "{query1}");
+    let q1_json: serde_json::Value = serde_json::from_str(&tool_text(&query1)).expect("q1 json");
+    assert_eq!(q1_json["result"]["rows"].as_array().expect("rows").len(), 1);
+    assert_eq!(
+        q1_json["result"]["rows"][0]["values"][1],
+        serde_json::json!({"t": "string", "v": "Beta Paper"})
+    );
+    assert_eq!(q1_json["result"]["exhaustive"], true);
+
+    // 4. Reject invalid (unsafe) rule without mutating session.
+    let unsafe_rule = serde_json::json!({
+        "id": "r-unsafe",
+        "head": {
+            "predicate": "bad_rel",
+            "terms": [{ "kind": { "$symbol": "variable" }, "name": "Z" }]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "paper_in_class",
+                "terms": [
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "variable" }, "name": "Name" }
+                ]
+            }
+        }]
+    });
+    let bad_resp = mcp.call(
+        706,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-bad",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": unsafe_rule
+        }),
+    );
+    assert_eq!(bad_resp["result"]["isError"], true, "{bad_resp}");
+
+    // 5. Enforce max_rules = 3: 4th valid rule is rejected with limit error.
+    let extra_rule = serde_json::json!({
+        "id": "r-extra",
+        "head": {
+            "predicate": "extra_rel",
+            "terms": [{ "kind": { "$symbol": "variable" }, "name": "E" }]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "paper_in_class",
+                "terms": [
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "variable" }, "name": "Name" }
+                ]
+            }
+        }]
+    });
+    let limit_resp = mcp.call(
+        707,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-limit",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": extra_rule
+        }),
+    );
+    assert_eq!(limit_resp["result"]["isError"], true, "{limit_resp}");
+
+    // 6. Retract r-unbridged cleanly, then close session.
+    let retract_resp = mcp.call(
+        708,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "retract-1",
+            "scope": "project:cedar",
+            "action": "retract_rule",
+            "session_id": session_id,
+            "rule_id": "r-unbridged"
+        }),
+    );
+    assert_eq!(retract_resp["result"]["isError"], false, "{retract_resp}");
+
+    // 7. Cross-scope access is denied.
+    let denied = mcp.call(
+        709,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "denied-1",
+            "scope": "project:birch",
+            "action": "status",
+            "session_id": session_id
+        }),
+    );
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+
+    let close_resp = mcp.call(
+        710,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "close-1",
+            "scope": "project:cedar",
+            "action": "close",
+            "session_id": session_id
+        }),
+    );
+    assert_eq!(close_resp["result"]["isError"], false, "{close_resp}");
+    assert_eq!(
+        workspace.current_revision().expect("head unchanged"),
+        commit1.revision,
+        "REPL must remain strictly read-only"
     );
 }

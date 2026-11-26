@@ -91,4 +91,5 @@ export const expectedCapabilities = {
   'add-datalog-join-planning': 'datalog-join-planning',
   'add-datalog-free-join': 'datalog-free-join',
   'add-datalog-provenance-semiring': 'datalog-provenance-semiring',
+  'add-datalog-mcp-repl': 'datalog-mcp-repl',
 };

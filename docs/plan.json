@@ -1022,6 +1022,13 @@
       "phase": 20,
       "dependencies": ["add-datalog-views", "add-datalog-join-planning"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-datalog-mcp-repl",
+      "capability": "datalog-mcp-repl",
+      "phase": 20,
+      "dependencies": ["add-datalog-views", "add-agent-memory-api", "add-typed-mcp-tools"],
+      "status": "in_progress"
     }
   ]
 }
