@@ -366,11 +366,18 @@ fn parse_cli_value(raw: &str) -> Result<mneme_core::Value, crate::CliError> {
 }
 
 /// Read one tagged JSON rule bundle document.
-fn read_bundle(path: &std::path::Path) -> Result<mneme_datalog::RuleBundle, crate::CliError> {
+pub(crate) fn read_bundle(
+    path: &std::path::Path,
+) -> Result<mneme_datalog::RuleBundle, crate::CliError> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         crate::CliError::Message(format!("cannot read {}: {error}", path.display()))
     })?;
-    let value = mneme_core::decode_document(&text).map_err(crate::diagnostic_error)?;
+    parse_bundle_text(&text)
+}
+
+/// Parse one tagged JSON rule bundle document from memory.
+pub(crate) fn parse_bundle_text(text: &str) -> Result<mneme_datalog::RuleBundle, crate::CliError> {
+    let value = mneme_core::decode_document(text).map_err(crate::diagnostic_error)?;
     mneme_api::parse_bundle(&value, &mneme_core::Path::root())
         .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))
 }
@@ -441,7 +448,7 @@ fn explain_missing_json(explanation: &mneme_datalog::MissingExplanation) -> serd
     })
 }
 
-fn coverage_json(coverage: &[mneme_datalog::Coverage]) -> Vec<serde_json::Value> {
+pub(crate) fn coverage_json(coverage: &[mneme_datalog::Coverage]) -> Vec<serde_json::Value> {
     coverage
         .iter()
         .map(|entry| {
@@ -454,7 +461,7 @@ fn coverage_json(coverage: &[mneme_datalog::Coverage]) -> Vec<serde_json::Value>
         .collect()
 }
 
-fn support_summary_json(support: &mneme_datalog::Derivation) -> serde_json::Value {
+pub(crate) fn support_summary_json(support: &mneme_datalog::Derivation) -> serde_json::Value {
     serde_json::json!({
         "ruleId": support.rule_id,
         "ruleVersion": support.rule_version,
@@ -495,7 +502,7 @@ fn term_json(term: &mneme_datalog::Term) -> serde_json::Value {
 }
 
 /// Render one Datalog failure without dropping bundle diagnostics.
-fn structured_error(error: mneme_datalog::Error) -> crate::CliError {
+pub(crate) fn structured_error(error: mneme_datalog::Error) -> crate::CliError {
     match error {
         mneme_datalog::Error::InvalidBundle(diagnostics) => crate::CliError::Message(
             diagnostics
