@@ -143,3 +143,137 @@ fn workspace_verify_healthy_corrupt_deleted_truncated_and_quick() {
     assert_eq!(del_json["issues"][0]["kind"], "missing-blob");
     assert_eq!(del_json["issues"][0]["digest"], digest);
 }
+
+#[test]
+fn workspace_verify_audits_bao_tree_outboards_for_large_blake3_blobs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("vault");
+    let root_str = root.to_str().expect("utf8 root path");
+
+    let init = run(&["workspace", "init", root_str]);
+    assert!(init.status.success(), "init stderr: {}", stderr(&init));
+    let init_json: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init json");
+    let base = init_json["revision"]
+        .as_str()
+        .expect("init revision")
+        .to_owned();
+
+    // Large BLAKE3 source (>= 64 KiB) triggers `.obao4` outboard creation.
+    let large_bytes: Vec<u8> = (0..(160 * 1024 + 123))
+        .map(|i| ((i * 29 + (i >> 7)) & 0xff) as u8)
+        .collect();
+    let content_digest = mneme_core::ContentDigest::of_source_bytes(&large_bytes);
+    let digest = content_digest.to_hex();
+    let retained =
+        mneme_core::RetainedSource::new(content_digest, large_bytes.len() as u64, "text/plain")
+            .expect("retained");
+    let record = mneme_core::RecordEnvelope {
+        schema_version: 2,
+        kind: mneme_core::RecordKind::SourceRevision,
+        record_id: mneme_core::RecordId::from_bytes([0x41; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([0x42; 16]),
+        predecessor: None,
+        scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope"),
+        recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(1_000), 0),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("content"),
+                mneme_core::SourceContent::Retained(retained.clone()).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("acquisition"),
+                mneme_core::Value::symbol("authored"),
+            ),
+            (
+                mneme_core::Symbol::from("path-hint"),
+                mneme_core::Value::string("notes/large.txt"),
+            ),
+        ]),
+    };
+
+    let cmd_file = dir.path().join("commit-large.json");
+    std::fs::write(
+        &cmd_file,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.workspace-command",
+            "version": 1,
+            "baseRevision": base,
+            "actor": "cli-author",
+            "scope": { "class": "project", "local": "cedar" },
+            "idempotencyKey": "verify-bao-1",
+            "records": [mneme_core::encode_value(&record.to_value())],
+            "sourceBlobs": [
+                { "bytes": mneme_core::base64::encode(&large_bytes), "mediaType": "text/plain" }
+            ],
+        }))
+        .expect("serialize commit"),
+    )
+    .expect("write cmd_file");
+    let commit = run(&[
+        "workspace",
+        "commit",
+        root_str,
+        cmd_file.to_str().expect("cmd_file path"),
+    ]);
+    assert!(
+        commit.status.success(),
+        "commit stderr: {}",
+        stderr(&commit)
+    );
+
+    let ob_path = root
+        .join("blobs")
+        .join("blake3")
+        .join(&digest[0..2])
+        .join(format!("{digest}.obao4"));
+    assert!(
+        ob_path.exists(),
+        "expected outboard at {}",
+        ob_path.display()
+    );
+
+    let healthy = run(&["workspace", "verify", root_str]);
+    assert!(healthy.status.success(), "stderr: {}", stderr(&healthy));
+    let healthy_json: serde_json::Value =
+        serde_json::from_str(&stdout(&healthy)).expect("healthy json");
+    assert_eq!(healthy_json["healthy"], true);
+    assert!(
+        healthy_json["outboardsChecked"]
+            .as_u64()
+            .expect("outboardsChecked")
+            >= 1
+    );
+
+    // Flip 1 byte inside `.obao4`: full verify fails closed with `corrupt-outboard`.
+    let orig_ob = std::fs::read(&ob_path).expect("read ob");
+    let mut bad_ob = orig_ob.clone();
+    bad_ob[0] ^= 0x01;
+    std::fs::write(&ob_path, &bad_ob).expect("write bad ob");
+    let corrupt = run(&["workspace", "verify", root_str]);
+    assert!(!corrupt.status.success());
+    let corrupt_json: serde_json::Value =
+        serde_json::from_str(&stdout(&corrupt)).expect("corrupt json");
+    assert_eq!(corrupt_json["healthy"], false);
+    assert_eq!(corrupt_json["issues"][0]["kind"], "corrupt-outboard");
+    assert_eq!(corrupt_json["issues"][0]["digest"], digest);
+    assert!(
+        corrupt_json["issues"][0]["path"]
+            .as_str()
+            .expect("issue path")
+            .ends_with(".obao4")
+    );
+
+    // Truncate `.obao4` by 1 byte: `--quick` also fails closed.
+    std::fs::write(&ob_path, &orig_ob[..orig_ob.len() - 1]).expect("truncate ob");
+    let trunc_quick = run(&["workspace", "verify", root_str, "--quick"]);
+    assert!(!trunc_quick.status.success());
+    let trunc_json: serde_json::Value =
+        serde_json::from_str(&stdout(&trunc_quick)).expect("trunc json");
+    assert_eq!(trunc_json["issues"][0]["kind"], "corrupt-outboard");
+
+    // Deterministic rebuild restores exact `.obao4` and healthy verify.
+    assert!(mneme_store::rebuild_outboard(&root, retained.digest()).expect("rebuild"));
+    assert_eq!(std::fs::read(&ob_path).expect("rebuilt"), orig_ob);
+    let restored = run(&["workspace", "verify", root_str]);
+    assert!(restored.status.success(), "stderr: {}", stderr(&restored));
+}

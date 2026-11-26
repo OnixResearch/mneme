@@ -42,6 +42,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-default-blake3-digest"
+    },
+    {
+      "id": "add-bao-tree-span-proofs",
+      "capability": "bao-tree-span-proofs",
+      "dependencies": [
+        "default-blake3-digest",
+        "add-workspace-verify"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-bao-tree-span-proofs"
     }
   ]
 }
