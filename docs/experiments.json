@@ -61,6 +61,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-zstd-text-blob-compression"
+    },
+    {
+      "id": "add-fastcdc-zstd-dictionary-storage",
+      "capability": "fastcdc-zstd-dictionary-storage",
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-zstd-text-blob-compression"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-fastcdc-zstd-dictionary-storage"
     }
   ]
 }
