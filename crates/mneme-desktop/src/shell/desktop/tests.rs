@@ -4989,3 +4989,179 @@ fn edit_part(state: &mut State, index: usize) {
         Message::Editor(editing::EditorMessage::EditPart(index)),
     );
 }
+
+#[test]
+fn cluster_explorer_pane_renders_and_reviews_proposed_edges() {
+    let (_temp, mut state) = demo_state();
+    let root = state.vault.as_ref().expect("vault").root().to_path_buf();
+    let scope = state.vault.as_ref().expect("vault").scope().clone();
+
+    let paper_a = mneme_core::RecordId::from_bytes([0x41; 16]);
+    let paper_b = mneme_core::RecordId::from_bytes([0x42; 16]);
+    let rel_proposed = mneme_core::RecordId::from_bytes([0x43; 16]);
+    let rel_accepted = mneme_core::RecordId::from_bytes([0x44; 16]);
+
+    let mut ws = mneme_store::Workspace::open(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let base = ws.current_revision().expect("base");
+    let make_entity = |record_id, rev_byte, label| mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id,
+        revision_id: mneme_core::RevisionId::from_bytes([rev_byte; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("entity-type"),
+                mneme_core::Value::symbol("paper"),
+            ),
+            (
+                mneme_core::Symbol::from("label"),
+                mneme_core::Value::string(label),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::symbol_dictionary([]),
+            ),
+        ]),
+    };
+    let make_rel = |record_id, rev_byte, rel_type, props| mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Relation,
+        record_id,
+        revision_id: mneme_core::RevisionId::from_bytes([rev_byte; 16]),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("relation-type"),
+                mneme_core::Value::symbol(rel_type),
+            ),
+            (
+                mneme_core::Symbol::from("from"),
+                mneme_core::Reference::local(paper_a, mneme_core::RecordKind::Entity).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("to"),
+                mneme_core::Reference::local(paper_b, mneme_core::RecordKind::Entity).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::dictionary(props),
+            ),
+        ]),
+    };
+    let mut prop_props = std::collections::BTreeMap::new();
+    prop_props.insert(
+        mneme_core::Value::symbol("status"),
+        mneme_core::Value::symbol("proposed"),
+    );
+    prop_props.insert(
+        mneme_core::Value::symbol("cosine"),
+        mneme_core::Value::string("0.910"),
+    );
+    prop_props.insert(
+        mneme_core::Value::symbol("shared-terms"),
+        mneme_core::Value::string("attention, routing"),
+    );
+    ws.commit(mneme_store::CommitCommand {
+        base,
+        actor: "ui-test".to_owned(),
+        scope: scope.clone(),
+        idempotency_key: "cluster-shell-test".to_owned(),
+        records: vec![
+            make_entity(paper_a, 0x51, "Paper Alpha"),
+            make_entity(paper_b, 0x52, "Paper Beta"),
+            make_rel(
+                rel_accepted,
+                0x53,
+                "cites_arxiv",
+                std::collections::BTreeMap::new(),
+            ),
+            make_rel(rel_proposed, 0x54, "lexically_similar", prop_props),
+        ],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })
+    .expect("commit cluster fixtures");
+    drop(ws);
+
+    // Open via Alt+9 shortcut / Cluster Action::Open.
+    let _ = update(&mut state, Message::Cluster(cluster::Action::Open));
+    assert_eq!(
+        state.navigation.link_graph,
+        Some(navigation::GraphScope::Cluster)
+    );
+    let graph = state.cluster.graph.as_ref().expect("cluster graph loaded");
+    assert_eq!(graph.nodes.len(), 2);
+    assert_eq!(graph.edges.len(), 2);
+
+    // Select the proposed edge; verify inspector shows cosine/shared terms and does NOT promote.
+    let _ = update(
+        &mut state,
+        Message::Cluster(cluster::Action::SelectEdge(rel_proposed)),
+    );
+    let insp = state
+        .cluster
+        .edge_inspector
+        .as_ref()
+        .expect("edge inspector");
+    assert_eq!(
+        insp.edge.status,
+        mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed
+    );
+    assert_eq!(insp.cosine.as_deref(), Some("0.910"));
+
+    // Render full graph & cluster pane with side inspector in headless Iced surface.
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(1080, 720, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(views::graph_pane(&state).map(|_| ()), &iced::Theme::Light);
+    assert_eq!(capture.width(), 1080);
+    assert_eq!(capture.height(), 720);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+
+    // Keyboard step (`Alt+J` -> GraphNextNode) moves selection to a node; re-select proposed edge and accept.
+    let _ = update(&mut state, Message::GraphNextNode);
+    assert!(state.cluster.node_inspector.is_some());
+    let _ = update(
+        &mut state,
+        Message::Cluster(cluster::Action::SelectEdge(rel_proposed)),
+    );
+    let _ = update(
+        &mut state,
+        Message::Cluster(cluster::Action::Rationale(
+            "verified shared mechanism".to_owned(),
+        )),
+    );
+    let _ = update(&mut state, Message::AcceptProposal);
+    let updated_graph = state
+        .cluster
+        .graph
+        .as_ref()
+        .expect("cluster graph reloaded");
+    let decided = updated_graph
+        .edges
+        .iter()
+        .find(|e| e.canonical == rel_proposed)
+        .expect("decided edge");
+    assert_eq!(
+        decided.status,
+        mneme_desktop::model::cluster::EdgeEpistemicStatus::Accepted
+    );
+
+    // First Escape clears selection; second Escape closes the graph pane.
+    let _ = update(&mut state, Message::Escape);
+    assert!(state.cluster.selection.is_none());
+    let _ = update(&mut state, Message::Escape);
+    assert!(state.navigation.link_graph.is_none());
+}

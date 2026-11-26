@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod audio;
 pub mod canvas;
+pub mod cluster;
 pub mod comments;
 pub mod dictation;
 pub mod direction;

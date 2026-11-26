@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod cluster;
 pub mod daily;
 pub mod exchange;
 pub mod folder;
@@ -710,8 +711,11 @@ impl Vault {
     /// Read the inbox of this vault's scope: the proposals waiting for a
     /// decision and what actors other than this vault's own recorded.
     pub fn inbox(&self) -> Result<crate::model::review::Inbox, crate::model::UiError> {
+        self.view_reader().inbox(&self.actor)
+    }
+
+    pub(crate) fn view_reader(&self) -> crate::model::ViewReader {
         crate::model::ViewReader::open(&self.root, self.scope.clone(), self.cache.clone())
-            .inbox(&self.actor)
     }
 
     /// List committed notes in the authorized scope.

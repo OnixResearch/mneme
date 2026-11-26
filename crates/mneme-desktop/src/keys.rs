@@ -25,6 +25,7 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("context_history", "Alt+6"),
     ("context_media", "Alt+7"),
     ("research_open", "Alt+8"),
+    ("open_cluster_graph", "Alt+9"),
     ("passage_select", "Alt+Shift+C"),
     ("passage_copy", "Alt+Shift+Y"),
     ("passage_attach", "Alt+Shift+A"),

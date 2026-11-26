@@ -190,9 +190,17 @@ pub(in crate::shell::desktop) fn graph_section(state: &State) -> iced::Element<'
 
 fn graph_intro() -> iced::Element<'static, Message> {
     iced::widget::column![
-        iced::widget::text("Bounded graph")
-            .size(mneme_desktop::design::TEXT_MD)
-            .font(bold_font()),
+        iced::widget::row![
+            iced::widget::text("Bounded graph")
+                .size(mneme_desktop::design::TEXT_MD)
+                .font(bold_font())
+                .width(iced::Length::Fill),
+            iced::widget::button("Open cluster explorer (Alt+9)")
+                .padding([4, 8])
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::Cluster(cluster::Action::Open)),
+        ]
+        .align_y(iced::Alignment::Center),
         iced::widget::text(
             "Entity-only canonical relation view; omitted nodes or edges are not negative facts."
         ),

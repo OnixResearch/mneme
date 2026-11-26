@@ -118,6 +118,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-metadata-projection"
+    },
+    {
+      "id": "add-cluster-graph-explorer",
+      "capability": "cluster-graph-explorer",
+      "dependencies": [
+        "add-metadata-projection",
+        "add-graph-filters"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-cluster-graph-explorer"
     }
   ]
 }

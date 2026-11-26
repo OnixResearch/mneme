@@ -139,13 +139,15 @@ pub(super) enum MissingChoice {
     ConfirmForget,
 }
 
-/// Which notes the link graph shows.
+/// Which notes or entities the graph pane shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GraphScope {
     /// The notes within two links of the open note.
     Around,
     /// The most linked notes of the vault.
     Whole,
+    /// Interactive SQLite-backed entity/relation & cluster explorer.
+    Cluster,
 }
 
 /// A step through the picker rows.
@@ -480,7 +482,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     commands
 }
 
-fn primary_commands(state: &State) -> [Command; 14] {
+fn primary_commands(state: &State) -> [Command; 15] {
     [
         Command {
             label: "New note",
@@ -547,6 +549,10 @@ fn primary_commands(state: &State) -> [Command; 14] {
         Command {
             label: "Open graph",
             message: Message::Structured(Structured::OpenGraph),
+        },
+        Command {
+            label: "Open cluster & entity graph",
+            message: Message::Cluster(cluster::Action::Open),
         },
     ]
 }
@@ -2096,8 +2102,11 @@ fn choose_missing_file(
     commands::begin_command(state, commands::CommandInstruction::Note(instruction))
 }
 
-/// Show the link graph of `scope`, or close it.
+/// Show the link graph or cluster explorer of `scope`, or close it.
 fn show_graph(state: &mut State, scope: Option<GraphScope>) -> iced::Task<Message> {
+    if scope == Some(GraphScope::Cluster) {
+        return cluster::update(state, cluster::Action::Open);
+    }
     state.navigation.link_graph = scope;
     if scope.is_some() {
         state.navigation.is_inbox_open = false;
@@ -2118,14 +2127,17 @@ pub(super) fn refresh_link_graph(state: &mut State) {
         .as_ref()
         .map(|controller| controller.state().document);
     let (lens, depth) = (&state.navigation.graph_lens, state.navigation.graph_depth);
-    state.link_graph = state.index.as_ref().map(|index| match (scope, open) {
-        (GraphScope::Around, Some(open)) => {
-            mneme_notes::listing::graph::around(index, open, depth, lens)
-        }
-        (GraphScope::Around, None) | (GraphScope::Whole, _) => {
-            mneme_notes::listing::graph::whole(index, lens)
-        }
-    });
+    state.link_graph = match scope {
+        GraphScope::Cluster => None,
+        GraphScope::Around => state.index.as_ref().map(|index| match open {
+            Some(open) => mneme_notes::listing::graph::around(index, open, depth, lens),
+            None => mneme_notes::listing::graph::whole(index, lens),
+        }),
+        GraphScope::Whole => state
+            .index
+            .as_ref()
+            .map(|index| mneme_notes::listing::graph::whole(index, lens)),
+    };
 }
 
 /// Apply one change to the navigation state.
