@@ -68,12 +68,32 @@ pub(crate) fn parse_attachments(
     Ok(parsed)
 }
 
+fn resolve_local_attachment_revision(
+    root: &std::path::Path,
+    explicit: Option<mneme_core::WorkspaceRevisionId>,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
+) -> Result<Option<mneme_core::WorkspaceRevisionId>, crate::CliError> {
+    if let Some(revision) = explicit {
+        return Ok(Some(revision));
+    }
+    let Some(hlc_cut) = read_hlc else {
+        return Ok(None);
+    };
+    let workspace = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    workspace
+        .resolve_revision_at_hlc(hlc_cut)
+        .map(Some)
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
 /// Resolve local and remote `iroh://` attachments for `mneme memory query`.
 pub(crate) fn resolve_datalog_sources(
     attachments: Vec<mneme_api::federation::ParsedAttachment>,
     remote: &RemoteAttachOptions,
     scope: &mneme_core::ScopeId,
     limits: &mneme_datalog::Limits,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
 ) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
     if attachments.is_empty() {
         return Ok(Vec::new());
@@ -85,19 +105,20 @@ pub(crate) fn resolve_datalog_sources(
         )
     });
     if !has_remote {
-        return Ok(attachments
-            .into_iter()
-            .filter_map(|item| match item.target {
-                mneme_api::federation::AttachmentTarget::Local(root) => Some(
-                    mneme_datalog::FederatedVaultSource::Local(mneme_datalog::VaultAttachment {
+        let mut sources = Vec::with_capacity(attachments.len());
+        for item in attachments {
+            if let mneme_api::federation::AttachmentTarget::Local(root) = item.target {
+                let revision = resolve_local_attachment_revision(&root, item.revision, read_hlc)?;
+                sources.push(mneme_datalog::FederatedVaultSource::Local(
+                    mneme_datalog::VaultAttachment {
                         alias: item.alias,
                         root,
-                        revision: item.revision,
-                    }),
-                ),
-                mneme_api::federation::AttachmentTarget::Iroh { .. } => None,
-            })
-            .collect());
+                        revision,
+                    },
+                ));
+            }
+        }
+        return Ok(sources);
     }
     let peer_addrs = parse_peer_addrs(&remote.peer_addr)?;
     let secret_key = load_optional_secret_key(remote.iroh_identity.as_deref())?;
@@ -115,11 +136,13 @@ pub(crate) fn resolve_datalog_sources(
         for item in attachments {
             match item.target {
                 mneme_api::federation::AttachmentTarget::Local(root) => {
+                    let revision =
+                        resolve_local_attachment_revision(&root, item.revision, read_hlc)?;
                     sources.push(mneme_datalog::FederatedVaultSource::Local(
                         mneme_datalog::VaultAttachment {
                             alias: item.alias,
                             root,
-                            revision: item.revision,
+                            revision,
                         },
                     ));
                 }
@@ -132,12 +155,18 @@ pub(crate) fn resolve_datalog_sources(
                         endpoint.clone(),
                         addr,
                     );
+                    let remote_read_hlc = if item.revision.is_some() {
+                        None
+                    } else {
+                        read_hlc
+                    };
                     let external = client
                         .fetch_external_vault_view(mneme_api::federation::RemoteViewFetchOptions {
                             alias: &item.alias,
                             locator: &canonical_uri,
                             scope,
                             revision: item.revision,
+                            read_hlc: remote_read_hlc,
                             limits: fed_limits,
                             access: &access,
                         })
@@ -168,7 +197,15 @@ pub(crate) fn resolve_reason_sources(
         max_supports_per_fact: 8,
         max_recursion_depth: 32,
     };
-    let resolved = resolve_datalog_sources(attachments, remote, scope, &datalog_limits)?;
+    let read_hlc = if attachments.iter().any(|item| item.revision.is_none()) {
+        Some(mneme_kernel::hlc::HybridTimestamp {
+            physical_ns: crate::now_timestamp()?.nanos(),
+            logical: 0,
+        })
+    } else {
+        None
+    };
+    let resolved = resolve_datalog_sources(attachments, remote, scope, &datalog_limits, read_hlc)?;
     Ok(resolved
         .into_iter()
         .map(|source| match source {

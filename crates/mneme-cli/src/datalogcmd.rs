@@ -22,16 +22,24 @@ pub(crate) fn run(
     } = options;
     let attachments = crate::federationcmd::parse_attachments(&attach)?;
     let bundle = read_bundle(&rules)?;
+    let stratum = bundle_calm_stratum(&bundle);
+    let query_boundary = if attachments.is_empty() {
+        QueryBoundary::SingleVault
+    } else {
+        QueryBoundary::Federated
+    };
     let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = crate::open_workspace(&root)?;
+    let mut workspace = open_read_only_workspace(&root)?;
     let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let revision = resolve_revision(&workspace, pinned_revision)?;
+    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
+    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
     let datalog_limits = limits.limits();
     let sources = crate::federationcmd::resolve_datalog_sources(
         attachments,
         &remote_attach,
         &scope,
         &datalog_limits,
+        read_hlc,
     )?;
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let build = build_projection_with_sources(
@@ -46,10 +54,11 @@ pub(crate) fn run(
         },
     )?;
     let mut query = mneme_datalog::Query::all(relation, limit);
-    query.allow_stale = pinned_revision.is_some();
-    let result = service
+    query.allow_stale = pinned_revision.is_some() || read_hlc.is_some();
+    let mut result = service
         .query_build(&build, query)
         .map_err(structured_error)?;
+    apply_unsealed_federated_calm_gate(&mut result, stratum, query_boundary);
     crate::print_json(&query_json(&result))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -78,15 +87,17 @@ pub(crate) fn run_explain_missing(
     let attachments = crate::federationcmd::parse_attachments(&attach)?;
     let bundle = read_bundle(&rules)?;
     let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = crate::open_workspace(&root)?;
+    let mut workspace = open_read_only_workspace(&root)?;
     let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let revision = resolve_revision(&workspace, pinned_revision)?;
+    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
+    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
     let datalog_limits = limits.limits();
     let sources = crate::federationcmd::resolve_datalog_sources(
         attachments,
         &remote_attach,
         &scope,
         &datalog_limits,
+        read_hlc,
     )?;
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let build = build_projection_with_sources(
@@ -108,7 +119,7 @@ pub(crate) fn run_explain_missing(
             max_depth: explain_max_depth,
             max_reasons: explain_max_reasons,
         },
-        allow_stale: pinned_revision.is_some(),
+        allow_stale: pinned_revision.is_some() || read_hlc.is_some(),
         cancellation: None,
     };
     let explanation = service
@@ -116,6 +127,82 @@ pub(crate) fn run_explain_missing(
         .map_err(structured_error)?;
     crate::print_json(&explain_missing_json(&explanation))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn open_read_only_workspace(
+    root: &std::path::Path,
+) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
+fn mint_attach_read_hlc(
+    workspace: &mneme_store::Workspace,
+    pinned_revision: Option<mneme_core::WorkspaceRevisionId>,
+    attachments: &[mneme_api::federation::ParsedAttachment],
+) -> Result<Option<mneme_kernel::hlc::HybridTimestamp>, crate::CliError> {
+    if attachments.is_empty() {
+        return Ok(None);
+    }
+    let has_unpinned =
+        pinned_revision.is_none() || attachments.iter().any(|item| item.revision.is_none());
+    if !has_unpinned {
+        return Ok(None);
+    }
+    workspace
+        .tick_hlc()
+        .map(Some)
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
+fn bundle_calm_stratum(bundle: &mneme_datalog::RuleBundle) -> mneme_kernel::calm::CalmStratum {
+    let has_non_monotonic = bundle.rules.iter().any(|rule| {
+        rule.body.iter().any(|literal| {
+            matches!(
+                literal,
+                mneme_datalog::Literal::Negative(_) | mneme_datalog::Literal::Aggregate { .. }
+            )
+        })
+    });
+    let op = if has_non_monotonic {
+        mneme_kernel::calm::DistributedOp::NegatedFederatedDatalog
+    } else {
+        mneme_kernel::calm::DistributedOp::PositiveFederatedDatalog
+    };
+    mneme_kernel::calm::classify_op(op)
+}
+
+enum QueryBoundary {
+    SingleVault,
+    Federated,
+}
+
+fn apply_unsealed_federated_calm_gate(
+    result: &mut mneme_datalog::QueryResult,
+    stratum: mneme_kernel::calm::CalmStratum,
+    boundary: QueryBoundary,
+) {
+    let gated = mneme_kernel::calm::federated_absence_established(
+        &mneme_kernel::calm::FederatedNegationFacts {
+            local_absence_established: result.absence_established,
+            stratum,
+            is_federated: matches!(boundary, QueryBoundary::Federated),
+            barrier_seal: mneme_kernel::calm::CalmSealFacts {
+                sealed: false,
+                quorum_satisfied: false,
+                epoch_matches: false,
+            },
+        },
+    );
+    if result.absence_established && !gated {
+        result.absence_established = false;
+        if result.reason.is_none() {
+            result.reason = Some(
+                "CALM barrier required: unsealed federated Stratum B negation cannot establish closed-world absence"
+                    .to_owned(),
+            );
+        }
+    }
 }
 
 fn parse_optional_revision(
@@ -132,13 +219,19 @@ fn parse_optional_revision(
 fn resolve_revision(
     workspace: &mneme_store::Workspace,
     pinned: Option<mneme_core::WorkspaceRevisionId>,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
 ) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
-    match pinned {
-        Some(revision) => Ok(revision),
-        None => workspace
-            .current_revision()
-            .map_err(|error| crate::CliError::Message(error.to_string())),
+    if let Some(revision) = pinned {
+        return Ok(revision);
     }
+    if let Some(hlc_cut) = read_hlc {
+        return workspace
+            .resolve_revision_at_hlc(hlc_cut)
+            .map_err(|error| crate::CliError::Message(error.to_string()));
+    }
+    workspace
+        .current_revision()
+        .map_err(|error| crate::CliError::Message(error.to_string()))
 }
 
 struct BuildProjectionSpec {
