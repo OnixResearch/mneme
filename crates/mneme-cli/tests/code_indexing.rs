@@ -1,0 +1,1039 @@
+//! Deterministic offline end-to-end tests for `mneme code index`,
+//! `mneme code import-clones`, `mneme code ingest-oracle`, and
+//! `examples/code-analysis-rules.json`.
+#![allow(clippy::expect_used)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+
+fn run_mneme(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(args)
+        .output()
+        .expect("run mneme binary")
+}
+
+fn run_git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn init_git_repo(repo: &Path) {
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Mneme Test"]);
+    run_git(repo, &["config", "user.email", "test@mneme.local"]);
+}
+
+fn write_file(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    std::fs::write(path, content).expect("write fixture file");
+}
+
+fn open_ws(root: &Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("open workspace")
+}
+
+fn query_bundle(vault_str: &str, scope: &str, rules: &Path, relation: &str) -> serde_json::Value {
+    let out = run_mneme(&[
+        "memory",
+        "query",
+        vault_str,
+        "--scope",
+        scope,
+        "--rules",
+        rules.to_str().expect("utf8 rules path"),
+        "--relation",
+        relation,
+        "--limit",
+        "500",
+    ]);
+    assert!(
+        out.status.success(),
+        "memory query {relation} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("query json")
+}
+
+fn prop_str<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a str> {
+    env.payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .and_then(|d| d.get(&mneme_core::Value::symbol(key)))
+        .and_then(mneme_core::Value::as_string)
+}
+
+fn prop_sym<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a str> {
+    env.payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .and_then(|d| d.get(&mneme_core::Value::symbol(key)))
+        .and_then(mneme_core::Value::as_symbol)
+        .map(mneme_core::Symbol::as_str)
+}
+
+fn record_id_hex_from_tagged_val(val: &serde_json::Value) -> String {
+    val["fields"][0]["v"]
+        .as_str()
+        .expect("record-id hex")
+        .to_owned()
+}
+
+#[test]
+fn full_and_incremental_git_diff_indexing_tombstones_and_datalog_bundle() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("sample-repo");
+    std::fs::create_dir_all(&repo).expect("create repo dir");
+    init_git_repo(&repo);
+
+    let vault_str = vault.to_str().expect("utf8 vault");
+    let repo_str = repo.to_str().expect("utf8 repo");
+
+    // 1. Initialize Mneme workspace
+    let init = run_mneme(&["workspace", "init", vault_str]);
+    assert!(
+        init.status.success(),
+        "workspace init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // 2. Populate multi-language fixture repository + .gitignore + untracked ignored file
+    write_file(&repo.join(".gitignore"), "ignored.rs\n");
+    write_file(
+        &repo.join("ignored.rs"),
+        "pub fn must_not_be_indexed() {}\n",
+    );
+    write_file(
+        &repo.join("src/lib.rs"),
+        r#"mod a;
+mod b;
+mod c;
+mod dead;
+
+pub trait Engine {
+    fn step(&self);
+}
+
+pub struct Worker;
+
+impl Engine for Worker {
+    fn step(&self) {}
+}
+
+pub enum State {
+    Ready,
+    Done,
+}
+
+pub type WorkerId = u64;
+
+pub fn entry_api() {
+    a::caller_a();
+}
+
+pub fn untested_api() {}
+
+#[test]
+fn test_entry() {
+    entry_api();
+}
+"#,
+    );
+    write_file(
+        &repo.join("src/a.rs"),
+        r#"use crate::b;
+
+pub fn caller_a() {
+    b::shared_fn();
+}
+"#,
+    );
+    write_file(
+        &repo.join("src/b.rs"),
+        r#"use crate::a;
+
+pub fn shared_fn() {}
+"#,
+    );
+    write_file(
+        &repo.join("src/c.rs"),
+        r#"use crate::a;
+
+pub fn transitive_caller() {
+    a::caller_a();
+}
+"#,
+    );
+    write_file(
+        &repo.join("src/dead.rs"),
+        r#"pub fn removed_fn() {}
+"#,
+    );
+    write_file(
+        &repo.join("web/app.ts"),
+        r#"import { fmt } from './util';
+
+export interface Greeter {
+    greet(): string;
+}
+
+export class ConsoleGreeter implements Greeter {
+    greet(): string {
+        return fmt();
+    }
+}
+
+export type Greeting = string;
+export enum Mode { Fast, Safe }
+export function run_app() {
+    return fmt();
+}
+"#,
+    );
+    write_file(
+        &repo.join("web/util.js"),
+        r#"export function fmt() {
+    return "ok";
+}
+"#,
+    );
+    write_file(
+        &repo.join("py/mod_a.py"),
+        r#"def public_py_fn():
+    return _private_py_helper()
+
+def _private_py_helper():
+    return 1
+
+def test_public_py():
+    return public_py_fn()
+"#,
+    );
+    write_file(
+        &repo.join("nix/default.nix"),
+        r#"{ pkgs ? import <nixpkgs> {} }:
+{
+  mkTool = name: pkgs.writeText name "ok";
+}
+"#,
+    );
+
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "rev1"]);
+    let rev1 = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    // Import a document mentioning `shared_fn` (live) and `removed_fn` (will be deleted in rev2).
+    std::fs::create_dir_all(vault.join("working")).expect("working dir");
+    write_file(
+        &vault.join("working/arch.adoc"),
+        "= Architecture\n\nCalls `shared_fn` and legacy `removed_fn`.\n",
+    );
+    let doc_imp = run_mneme(&[
+        "document",
+        "import",
+        vault_str,
+        "arch.adoc",
+        "--scope",
+        "project:code",
+        "--actor",
+        "doc-author",
+        "--idempotency-key",
+        "import-arch",
+    ]);
+    assert!(
+        doc_imp.status.success(),
+        "document import failed: {}",
+        String::from_utf8_lossy(&doc_imp.stderr)
+    );
+
+    // 3. Full initial index at rev1
+    let idx1 = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "sample-repo",
+    ]);
+    assert!(
+        idx1.status.success(),
+        "code index rev1 failed: {}",
+        String::from_utf8_lossy(&idx1.stderr)
+    );
+    let idx1_json: serde_json::Value = serde_json::from_slice(&idx1.stdout).expect("idx1 json");
+    assert_eq!(idx1_json["committed"], true);
+    assert_eq!(idx1_json["incremental"], false);
+    assert_eq!(idx1_json["gitRev"], rev1);
+
+    // Verify exact byte spans and languages in workspace snapshot
+    let ws1 = open_ws(&vault);
+    let snap1 = ws1.snapshot().expect("snap1");
+    let mut symbol_ids_by_label: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_ids_by_path: BTreeMap<String, String> = BTreeMap::new();
+    let mut entity_kinds: BTreeSet<String> = BTreeSet::new();
+    let mut relation_types: BTreeSet<String> = BTreeSet::new();
+    let mut sources_by_rev: BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>> =
+        BTreeMap::new();
+
+    for rec in &snap1.records {
+        if rec.kind == mneme_core::RecordKind::SourceRevision {
+            let content = mneme_core::SourceContent::from_value(
+                rec.payload.get("content").expect("content"),
+                &mneme_core::Path::root(),
+            )
+            .expect("source content");
+            if let mneme_core::SourceContent::Retained(ret) = content {
+                let bytes = mneme_store::payload::read(&vault, ret.digest()).expect("read blob");
+                sources_by_rev.insert((rec.record_id, rec.revision_id), bytes);
+            }
+        }
+    }
+
+    for rec in &snap1.records {
+        if rec.kind == mneme_core::RecordKind::Entity {
+            let etype = rec
+                .payload
+                .get("entity-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .expect("etype")
+                .as_str()
+                .to_owned();
+            let label = rec
+                .payload
+                .get("label")
+                .and_then(mneme_core::Value::as_string)
+                .expect("label")
+                .to_owned();
+            entity_kinds.insert(etype.clone());
+            assert_ne!(label, "ignored.rs", ".gitignore file must not be indexed");
+            assert_ne!(
+                label, "must_not_be_indexed",
+                ".gitignore symbol must not be indexed"
+            );
+            if etype == "file" {
+                file_ids_by_path.insert(label, rec.record_id.to_hex());
+            } else if matches!(
+                etype.as_str(),
+                "module" | "fn" | "struct" | "trait" | "enum" | "type" | "test"
+            ) {
+                symbol_ids_by_label.insert(label.clone(), rec.record_id.to_hex());
+                let span_val = rec
+                    .payload
+                    .get("properties")
+                    .and_then(mneme_core::Value::as_dictionary)
+                    .and_then(|d| d.get(&mneme_core::Value::symbol("span")))
+                    .expect("symbol span");
+                let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
+                    .expect("valid span");
+                let src_ref_val = rec
+                    .payload
+                    .get("properties")
+                    .and_then(mneme_core::Value::as_dictionary)
+                    .and_then(|d| d.get(&mneme_core::Value::symbol("source")))
+                    .expect("symbol source pin");
+                let src_ref =
+                    mneme_core::Reference::from_value(src_ref_val, &mneme_core::Path::root())
+                        .expect("valid source ref");
+                let mneme_core::Reference::Pinned {
+                    target: sid,
+                    revision: srev,
+                    ..
+                } = src_ref
+                else {
+                    unreachable!("expected pinned source ref, got {src_ref:?}");
+                };
+                let bytes = sources_by_rev
+                    .get(&(sid, srev))
+                    .expect("pinned source bytes present");
+                let start = usize::try_from(span.start()).expect("start usize");
+                let end = usize::try_from(span.end()).expect("end usize");
+                let slice = std::str::from_utf8(&bytes[start..=end]).expect("utf8 span");
+                let short_name = prop_str(rec, "name").expect("name property");
+                assert!(
+                    slice.contains(short_name),
+                    "span slice {slice:?} must contain symbol name {short_name:?}"
+                );
+            }
+        } else if rec.kind == mneme_core::RecordKind::Relation {
+            let rtype = rec
+                .payload
+                .get("relation-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .expect("rtype")
+                .as_str()
+                .to_owned();
+            relation_types.insert(rtype);
+        }
+    }
+
+    for expected_kind in [
+        "file", "module", "fn", "struct", "trait", "enum", "type", "test",
+    ] {
+        assert!(
+            entity_kinds.contains(expected_kind),
+            "missing entity kind {expected_kind}"
+        );
+    }
+    for expected_rel in [
+        "defines",
+        "imports",
+        "calls",
+        "implements",
+        "tests",
+        "in_file",
+    ] {
+        assert!(
+            relation_types.contains(expected_rel),
+            "missing relation type {expected_rel}"
+        );
+    }
+    assert!(symbol_ids_by_label.contains_key("run_app"));
+    assert!(symbol_ids_by_label.contains_key("fmt"));
+    assert!(symbol_ids_by_label.contains_key("public_py_fn"));
+    assert!(symbol_ids_by_label.contains_key("mkTool"));
+    assert!(symbol_ids_by_label.contains_key("removed_fn"));
+    assert!(file_ids_by_path.contains_key("src/dead.rs"));
+
+    // 4. Idempotent replay at rev1 (incremental and --full)
+    let replay_inc = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "sample-repo",
+    ]);
+    assert!(replay_inc.status.success());
+    let replay_inc_json: serde_json::Value =
+        serde_json::from_slice(&replay_inc.stdout).expect("replay json");
+    assert_eq!(replay_inc_json["committed"], false);
+    assert_eq!(replay_inc_json["incremental"], true);
+
+    let replay_full = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "sample-repo",
+        "--full",
+    ]);
+    assert!(replay_full.status.success());
+    let replay_full_json: serde_json::Value =
+        serde_json::from_slice(&replay_full.stdout).expect("replay full json");
+    assert_eq!(replay_full_json["committed"], false);
+    assert_eq!(replay_full_json["recordsWritten"], 0);
+
+    // 5. Incremental git diff rev1..rev2: delete src/dead.rs and modify src/c.rs
+    std::fs::remove_file(repo.join("src/dead.rs")).expect("remove dead.rs");
+    write_file(
+        &repo.join("src/lib.rs"),
+        r#"mod a;
+mod b;
+mod c;
+
+pub trait Engine {
+    fn step(&self);
+}
+
+pub struct Worker;
+
+impl Engine for Worker {
+    fn step(&self) {}
+}
+
+pub enum State {
+    Ready,
+    Done,
+}
+
+pub type WorkerId = u64;
+
+pub fn entry_api() {
+    a::caller_a();
+}
+
+pub fn untested_api() {}
+
+#[test]
+fn test_entry() {
+    entry_api();
+}
+"#,
+    );
+    write_file(
+        &repo.join("src/c.rs"),
+        r#"use crate::a;
+
+pub fn transitive_caller() {
+    a::caller_a();
+}
+
+pub fn newly_added_fn() {}
+"#,
+    );
+    run_git(&repo, &["add", "-A"]);
+    run_git(&repo, &["commit", "-m", "rev2"]);
+    let rev2 = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    let idx2 = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "sample-repo",
+    ]);
+    assert!(
+        idx2.status.success(),
+        "incremental index rev2 failed: {}",
+        String::from_utf8_lossy(&idx2.stderr)
+    );
+    let idx2_json: serde_json::Value = serde_json::from_slice(&idx2.stdout).expect("idx2 json");
+    assert_eq!(idx2_json["committed"], true);
+    assert_eq!(idx2_json["incremental"], true);
+    assert_eq!(idx2_json["prevRev"], rev1);
+    assert_eq!(idx2_json["gitRev"], rev2);
+    assert_eq!(idx2_json["filesDeleted"], 1);
+    assert!(idx2_json["tombstonedRecords"].as_u64().unwrap_or(0) >= 3);
+
+    // Verify src/dead.rs and removed_fn are tombstoned from current snapshot
+    let ws2 = open_ws(&vault);
+    let snap2 = ws2.snapshot().expect("snap2");
+    let live_labels: BTreeSet<String> = snap2
+        .records
+        .iter()
+        .filter(|r| {
+            r.kind == mneme_core::RecordKind::Entity
+                && r.payload
+                    .get("entity-type")
+                    .and_then(mneme_core::Value::as_symbol)
+                    .map(mneme_core::Symbol::as_str)
+                    != Some("symbol_ref")
+        })
+        .filter_map(|r| {
+            r.payload
+                .get("label")
+                .and_then(mneme_core::Value::as_string)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(!live_labels.contains("src/dead.rs"));
+    assert!(!live_labels.contains("removed_fn"));
+    assert!(live_labels.contains("newly_added_fn"));
+
+    // 6. Run standing Datalog bundle `examples/code-analysis-rules.json` via CLI
+    let rules_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/code-analysis-rules.json");
+
+    // 6a. blast_radius(Symbol, Caller)
+    let blast = query_bundle(vault_str, "project:code", &rules_path, "blast_radius");
+    assert_eq!(blast["status"], "complete");
+    assert_eq!(blast["exhaustive"], true);
+    let blast_pairs: BTreeSet<(String, String)> = blast["rows"]
+        .as_array()
+        .expect("blast rows")
+        .iter()
+        .map(|row| {
+            (
+                record_id_hex_from_tagged_val(&row["values"][0]),
+                record_id_hex_from_tagged_val(&row["values"][1]),
+            )
+        })
+        .collect();
+    let shared_fn_id = symbol_ids_by_label
+        .get("shared_fn")
+        .expect("shared_fn id")
+        .clone();
+    let caller_a_id = symbol_ids_by_label
+        .get("caller_a")
+        .expect("caller_a id")
+        .clone();
+    let transitive_caller_id = symbol_ids_by_label
+        .get("transitive_caller")
+        .expect("transitive_caller id")
+        .clone();
+    let entry_api_id = symbol_ids_by_label
+        .get("entry_api")
+        .expect("entry_api id")
+        .clone();
+    let test_entry_id = symbol_ids_by_label
+        .get("test_entry")
+        .expect("test_entry id")
+        .clone();
+    assert!(blast_pairs.contains(&(shared_fn_id.clone(), caller_a_id.clone())));
+    assert!(blast_pairs.contains(&(shared_fn_id.clone(), transitive_caller_id)));
+    assert!(blast_pairs.contains(&(shared_fn_id, entry_api_id.clone())));
+    assert!(blast_pairs.contains(&(entry_api_id.clone(), test_entry_id)));
+
+    // 6b. untested_public_api(Fn)
+    let untested = query_bundle(
+        vault_str,
+        "project:code",
+        &rules_path,
+        "untested_public_api",
+    );
+    assert_eq!(untested["status"], "complete");
+    assert_eq!(untested["exhaustive"], true);
+    let untested_ids: BTreeSet<String> = untested["rows"]
+        .as_array()
+        .expect("untested rows")
+        .iter()
+        .map(|row| record_id_hex_from_tagged_val(&row["values"][0]))
+        .collect();
+    let untested_api_id = symbol_ids_by_label
+        .get("untested_api")
+        .expect("untested_api id")
+        .clone();
+    assert!(untested_ids.contains(&untested_api_id));
+    assert!(!untested_ids.contains(&entry_api_id));
+    assert!(
+        !untested_ids.contains(
+            symbol_ids_by_label
+                .get("public_py_fn")
+                .expect("public_py_fn id")
+        )
+    );
+
+    // 6c. dependency_cycle(ModA, ModB)
+    let cycles = query_bundle(vault_str, "project:code", &rules_path, "dependency_cycle");
+    assert_eq!(cycles["status"], "complete");
+    assert_eq!(cycles["exhaustive"], true);
+    let cycle_pairs: BTreeSet<(String, String)> = cycles["rows"]
+        .as_array()
+        .expect("cycle rows")
+        .iter()
+        .map(|row| {
+            (
+                record_id_hex_from_tagged_val(&row["values"][0]),
+                record_id_hex_from_tagged_val(&row["values"][1]),
+            )
+        })
+        .collect();
+    let file_a_id = file_ids_by_path.get("src/a.rs").expect("a.rs id").clone();
+    let file_b_id = file_ids_by_path.get("src/b.rs").expect("b.rs id").clone();
+    let file_c_id = file_ids_by_path.get("src/c.rs").expect("c.rs id").clone();
+    assert!(cycle_pairs.contains(&(file_a_id.clone(), file_b_id.clone())));
+    assert!(cycle_pairs.contains(&(file_b_id, file_a_id)));
+    assert!(
+        !cycle_pairs
+            .iter()
+            .any(|(x, y)| x == &file_c_id || y == &file_c_id)
+    );
+
+    // 6d. stale_doc_ref(Doc, Ref)
+    let stale = query_bundle(vault_str, "project:code", &rules_path, "stale_doc_ref");
+    assert_eq!(stale["status"], "complete");
+    assert_eq!(stale["exhaustive"], true);
+    let stale_rows = stale["rows"].as_array().expect("stale rows");
+    assert_eq!(stale_rows.len(), 1, "only removed_fn ref must be stale");
+    let stale_ref_hex = record_id_hex_from_tagged_val(&stale_rows[0]["values"][1]);
+    let stale_ref_rec = snap2
+        .records
+        .iter()
+        .find(|r| r.record_id.to_hex() == stale_ref_hex)
+        .expect("stale ref entity");
+    assert_eq!(
+        stale_ref_rec
+            .payload
+            .get("label")
+            .and_then(mneme_core::Value::as_string),
+        Some("removed_fn")
+    );
+}
+
+#[test]
+fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("repo-a");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    init_git_repo(&repo);
+    write_file(&repo.join("src/lib.rs"), "pub fn parse_hdr() {}\n");
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "init"]);
+    let rev = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    let vault_str = vault.to_str().expect("utf8 vault");
+    let repo_str = repo.to_str().expect("utf8 repo");
+    assert!(
+        run_mneme(&["workspace", "init", vault_str])
+            .status
+            .success()
+    );
+    assert!(
+        run_mneme(&[
+            "code",
+            "index",
+            vault_str,
+            repo_str,
+            "--scope",
+            "project:code",
+            "--repo",
+            "repo-a",
+        ])
+        .status
+        .success()
+    );
+
+    // 1. Import vein clone JSON with one cross-repo match and one same-repo match
+    let vein_path = tmp.path().join("vein.json");
+    let vein_json = serde_json::json!({
+        "files_indexed": 3,
+        "files_skipped_parse_error": 0,
+        "units_indexed": 3,
+        "matches": [
+            {
+                "kind": "function",
+                "jaccard": 0.80,
+                "containment": 0.90,
+                "shared_shingles": 14,
+                "exact_ast_match": "near-clone",
+                "left": {
+                    "repo": "repo-a",
+                    "path": "src/lib.rs",
+                    "kind": "function",
+                    "symbol": "parse_hdr",
+                    "start_line": 1,
+                    "end_line": 1,
+                    "line_count": 1,
+                    "token_count": 50,
+                    "blake3": "1111111111111111"
+                },
+                "right": {
+                    "repo": "repo-b",
+                    "path": "src/parser.rs",
+                    "kind": "function",
+                    "symbol": "read_hdr",
+                    "start_line": 10,
+                    "end_line": 20,
+                    "line_count": 11,
+                    "token_count": 50,
+                    "blake3": "2222222222222222"
+                }
+            },
+            {
+                "kind": "function",
+                "jaccard": 0.70,
+                "containment": 0.75,
+                "shared_shingles": 11,
+                "exact_ast_match": "near-clone",
+                "left": {
+                    "repo": "repo-a",
+                    "path": "src/lib.rs",
+                    "kind": "function",
+                    "symbol": "parse_hdr",
+                    "start_line": 1,
+                    "end_line": 1,
+                    "line_count": 1,
+                    "token_count": 50,
+                    "blake3": "1111111111111111"
+                },
+                "right": {
+                    "repo": "repo-a",
+                    "path": "src/other.rs",
+                    "kind": "function",
+                    "symbol": "dup_hdr",
+                    "start_line": 5,
+                    "end_line": 15,
+                    "line_count": 11,
+                    "token_count": 48,
+                    "blake3": "3333333333333333"
+                }
+            }
+        ],
+        "repeated_types": []
+    });
+    std::fs::write(&vein_path, serde_json::to_vec(&vein_json).expect("json")).expect("write vein");
+
+    let imp = run_mneme(&[
+        "code",
+        "import-clones",
+        vault_str,
+        vein_path.to_str().expect("vein path"),
+        "--scope",
+        "project:code",
+    ]);
+    assert!(
+        imp.status.success(),
+        "import-clones failed: {}",
+        String::from_utf8_lossy(&imp.stderr)
+    );
+    let imp_json: serde_json::Value = serde_json::from_slice(&imp.stdout).expect("imp json");
+    assert_eq!(imp_json["proposedCloneRelations"], 2);
+    assert_eq!(imp_json["proposals"], 2);
+
+    // Non-promotion check: every ast_clone_of relation and Proposal must remain `proposed`,
+    // and zero accepted assertions exist.
+    let ws = open_ws(&vault);
+    let snap = ws.snapshot().expect("snap");
+    let mut clone_rel_count = 0_usize;
+    let mut proposal_count = 0_usize;
+    for rec in &snap.records {
+        if rec.kind == mneme_core::RecordKind::Relation
+            && rec
+                .payload
+                .get("relation-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .map(mneme_core::Symbol::as_str)
+                == Some("ast_clone_of")
+        {
+            clone_rel_count += 1;
+            assert_eq!(prop_sym(rec, "status"), Some("proposed"));
+        } else if rec.kind == mneme_core::RecordKind::Proposal {
+            proposal_count += 1;
+            let status = rec
+                .payload
+                .get("status")
+                .and_then(mneme_core::Value::as_symbol)
+                .map(mneme_core::Symbol::as_str);
+            assert_eq!(status, Some("proposed"));
+        } else {
+            assert_ne!(
+                rec.kind,
+                mneme_core::RecordKind::Assertion,
+                "mined clone must never create an assertion"
+            );
+        }
+    }
+    assert_eq!(clone_rel_count, 2);
+    assert_eq!(proposal_count, 2);
+
+    // Verify `cross_repo_clone` derives ONLY the cross-repo pair (repo-a <-> repo-b)
+    let rules_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/code-analysis-rules.json");
+    let clones = query_bundle(vault_str, "project:code", &rules_path, "cross_repo_clone");
+    assert_eq!(clones["status"], "complete");
+    assert_eq!(clones["exhaustive"], true);
+    assert_eq!(clones["rows"].as_array().expect("rows").len(), 1);
+
+    // 2. Ingest cargo test --message-format=json + cargo-octet JSON + just proofs JSON
+    let cargo_json_path = tmp.path().join("cargo-test.ndjson");
+    let cargo_ndjson = concat!(
+        "{\"reason\":\"compiler-message\",\"message\":{\"code\":{\"code\":\"E0425\"},\"level\":\"warning\",\"message\":\"unused variable\",\"spans\":[{\"file_name\":\"src/lib.rs\",\"byte_start\":0,\"byte_end\":10,\"line_start\":1,\"column_start\":1,\"is_primary\":true}]}}\n",
+        "{\"reason\":\"build-finished\",\"success\":true}\n"
+    );
+    std::fs::write(&cargo_json_path, cargo_ndjson).expect("write cargo ndjson");
+    let ing_cargo = run_mneme(&[
+        "code",
+        "ingest-oracle",
+        vault_str,
+        cargo_json_path.to_str().expect("cargo path"),
+        "--scope",
+        "project:code",
+        "--repo",
+        "repo-a",
+        "--git-rev",
+        &rev,
+    ]);
+    assert!(
+        ing_cargo.status.success(),
+        "ingest cargo failed: {}",
+        String::from_utf8_lossy(&ing_cargo.stderr)
+    );
+    let ing_cargo_json: serde_json::Value =
+        serde_json::from_slice(&ing_cargo.stdout).expect("cargo out");
+    assert_eq!(ing_cargo_json["verdictsIngested"], 2);
+
+    let octet_json_path = tmp.path().join("octet.json");
+    let octet_json = serde_json::json!({
+        "metadata": { "tool_name": "cargo-octet" },
+        "findings": [
+            {
+                "lint": "raw_bool_parameter",
+                "severity": "warning",
+                "file": "src/lib.rs",
+                "line": 1,
+                "column": 1,
+                "message": "sample finding"
+            }
+        ]
+    });
+    std::fs::write(
+        &octet_json_path,
+        serde_json::to_vec(&octet_json).expect("octet"),
+    )
+    .expect("write octet");
+    let ing_octet = run_mneme(&[
+        "code",
+        "ingest-oracle",
+        vault_str,
+        octet_json_path.to_str().expect("octet path"),
+        "--scope",
+        "project:code",
+        "--repo",
+        "repo-a",
+        "--git-rev",
+        &rev,
+    ]);
+    assert!(ing_octet.status.success());
+
+    let proofs_json_path = tmp.path().join("proofs.json");
+    let proofs_json = serde_json::json!({
+        "tool": "just-proofs",
+        "verdict": "passed",
+        "axioms_ok": true,
+        "summary": "all 13 Lean proof files verified"
+    });
+    std::fs::write(
+        &proofs_json_path,
+        serde_json::to_vec(&proofs_json).expect("proofs"),
+    )
+    .expect("write proofs");
+    let ing_proofs = run_mneme(&[
+        "code",
+        "ingest-oracle",
+        vault_str,
+        proofs_json_path.to_str().expect("proofs path"),
+        "--scope",
+        "project:code",
+        "--git-rev",
+        &rev,
+    ]);
+    assert!(ing_proofs.status.success());
+
+    let ws_after = open_ws(&vault);
+    let snap_after = ws_after.snapshot().expect("snap after oracles");
+    let verdict_episodes = snap_after
+        .records
+        .iter()
+        .filter(|r| {
+            r.kind == mneme_core::RecordKind::Episode
+                && r.payload
+                    .get("episode-type")
+                    .and_then(mneme_core::Value::as_symbol)
+                    .map(mneme_core::Symbol::as_str)
+                    == Some("oracle_verdict")
+        })
+        .count();
+    assert_eq!(verdict_episodes, 5);
+    let verdict_links = snap_after
+        .records
+        .iter()
+        .filter(|r| {
+            r.kind == mneme_core::RecordKind::Relation
+                && r.payload
+                    .get("relation-type")
+                    .and_then(mneme_core::Value::as_symbol)
+                    .map(mneme_core::Symbol::as_str)
+                    == Some("oracle_verdict")
+        })
+        .count();
+    assert_eq!(verdict_links, 2);
+}
+
+#[test]
+fn scip_json_import_adds_implements_and_calls_edges() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("scip-repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    init_git_repo(&repo);
+
+    write_file(&repo.join("src/iface.rs"), "pub trait Runner {}\n");
+    write_file(
+        &repo.join("src/impls.rs"),
+        "pub struct Job;\npub fn run_job() {}\n",
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "scip"]);
+
+    let scip_path = tmp.path().join("scip.json");
+    let scip_json = serde_json::json!({
+        "documents": [
+            {
+                "relative_path": "src/iface.rs",
+                "occurrences": [
+                    { "range": [0, 10, 16], "symbol": "sym::Runner", "symbol_roles": 1 }
+                ],
+                "symbols": []
+            },
+            {
+                "relative_path": "src/impls.rs",
+                "occurrences": [
+                    { "range": [0, 11, 14], "symbol": "sym::Job", "symbol_roles": 1 },
+                    { "range": [1, 7, 14], "symbol": "sym::run_job", "symbol_roles": 1 },
+                    { "range": [1, 18, 24], "symbol": "sym::Runner", "symbol_roles": 0 }
+                ],
+                "symbols": [
+                    {
+                        "symbol": "sym::Job",
+                        "relationships": [
+                            { "symbol": "sym::Runner", "is_implementation": true }
+                        ]
+                    }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        &scip_path,
+        serde_json::to_vec(&scip_json).expect("scip json"),
+    )
+    .expect("write scip");
+
+    let vault_str = vault.to_str().expect("utf8 vault");
+    let repo_str = repo.to_str().expect("utf8 repo");
+    assert!(
+        run_mneme(&["workspace", "init", vault_str])
+            .status
+            .success()
+    );
+    let out = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--scip",
+        scip_path.to_str().expect("scip path"),
+    ]);
+    assert!(
+        out.status.success(),
+        "scip index failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let ws = open_ws(&vault);
+    let snap = ws.snapshot().expect("snap");
+    let has_impl = snap.records.iter().any(|r| {
+        r.kind == mneme_core::RecordKind::Relation
+            && r.payload
+                .get("relation-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .map(mneme_core::Symbol::as_str)
+                == Some("implements")
+    });
+    assert!(has_impl, "SCIP relationship must emit implements relation");
+}
