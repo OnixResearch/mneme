@@ -432,6 +432,9 @@ pub(crate) struct QueryOptions {
     /// Workspace revision to pin; defaults to the current head.
     #[arg(long)]
     pub(crate) at: Option<String>,
+    /// Principal recorded in evaluation metadata.
+    #[arg(long, default_value = "local-operator")]
+    pub(crate) actor: String,
     /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
     /// Repeat the option to attach multiple vaults.
     #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
@@ -463,6 +466,15 @@ pub(crate) struct ExplainMissingOptions {
     /// Workspace revision to pin; defaults to the current head.
     #[arg(long)]
     pub(crate) at: Option<String>,
+    /// Principal recorded in evaluation metadata.
+    #[arg(long, default_value = "local-operator")]
+    pub(crate) actor: String,
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
+    /// Repeat the option to attach multiple vaults.
+    #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
+    pub(crate) attach: Vec<String>,
+    #[command(flatten)]
+    pub(crate) remote_attach: federationcmd::RemoteAttachOptions,
     /// Work budget for the Why-Not explanation traversal.
     #[arg(long, default_value_t = 10_000)]
     pub(crate) explain_max_work: u64,
@@ -626,12 +638,19 @@ pub(crate) enum WorkspaceCmd {
         #[arg(long)]
         archive: std::path::PathBuf,
     },
-    /// Audit the physical integrity of a workspace (blobs and manifest chain).
+    /// Audit the physical integrity of a workspace (blobs, `bao-tree` outboards, and manifest chain).
     Verify {
         root: std::path::PathBuf,
-        /// Check blob existence and byte length only, skipping SHA-256 re-hashing.
+        /// Check blob and `bao-tree` `.obao4` sidecar existence and byte lengths only, skipping full BLAKE3, `bao-tree`, and legacy SHA-256 re-hashing.
         #[arg(long)]
         quick: bool,
+    },
+    /// Print the current committed tagged-JSON envelope for one workspace record ID.
+    Record {
+        /// Workspace root directory.
+        root: std::path::PathBuf,
+        /// Canonical 32-hex record identity.
+        record_id: String,
     },
 }
 
@@ -667,11 +686,13 @@ enum RecordCommand {
         /// Tagged document containing one envelope or a sequence of envelopes.
         file: String,
     },
-    /// Show validated record metadata from a tagged document, or print a workspace record's current revision.
+    /// Show validated record metadata from a tagged document (`mneme record show <FILE>`).
+    ///
+    /// Compatibility: passing `<ROOT> <RECORD_ID>` also looks up a workspace record (prefer `mneme workspace record <ROOT> <RECORD_ID>`).
     Show {
-        /// Tagged document path (or `-` for stdin), or workspace root when `<RECORD_ID>` is given.
+        /// Tagged document path (or `-` for stdin); compatibility: workspace root when `<RECORD_ID>` is also provided.
         target: String,
-        /// Optional record ID hex when reading from a workspace root.
+        /// Deprecated compatibility argument: record ID hex when reading from a workspace root (prefer `mneme workspace record <ROOT> <RECORD_ID>`).
         record_id: Option<String>,
     },
 }
@@ -1124,18 +1145,7 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
         RecordCommand::Show { target, record_id } => {
             let document = match record_id {
                 Some(record_id) => {
-                    let record_id = parse_record_id(&record_id)?;
-                    let workspace = open_workspace(std::path::Path::new(&target))?;
-                    let envelope = workspace
-                        .current_record(record_id)
-                        .map_err(|error| CliError::Message(error.to_string()))?
-                        .ok_or_else(|| {
-                            CliError::Message(format!(
-                                "record {} was not found",
-                                record_id.to_hex()
-                            ))
-                        })?;
-                    mneme_core::encode_document(&envelope.to_value())
+                    workspace_record_document(std::path::Path::new(&target), &record_id)?
                 }
                 None => {
                     let text = read_input(Some(&target))?;
@@ -1161,6 +1171,20 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
+}
+
+/// Load one workspace record's current committed revision as a tagged JSON document.
+pub(crate) fn workspace_record_document(
+    root: &std::path::Path,
+    record_id: &str,
+) -> Result<serde_json::Value, CliError> {
+    let record_id = parse_record_id(record_id)?;
+    let workspace = open_workspace(root)?;
+    let envelope = workspace
+        .current_record(record_id)
+        .map_err(|error| CliError::Message(error.to_string()))?
+        .ok_or_else(|| CliError::Message(format!("record {} was not found", record_id.to_hex())))?;
+    Ok(mneme_core::encode_document(&envelope.to_value()))
 }
 
 /// Validate every named file in turn, reporting each failure, and say whether

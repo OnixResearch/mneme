@@ -8,6 +8,7 @@
 use std::io::{BufRead, Read, Write};
 
 mod datalog_repl;
+mod domain;
 mod typed;
 
 /// Largest request line the server will buffer, in bytes.
@@ -411,6 +412,9 @@ fn call_tool(
     };
     if name == datalog_repl::TOOL_NAME {
         return datalog_repl::call(session, cache, repl_registry, raw);
+    }
+    if domain::is_tool(name) {
+        return domain::call(session, cache, raw, name);
     }
     if name == "mneme_direction_context" {
         return crate::directioncmd::mcp(session, cache, raw);
@@ -822,5 +826,6 @@ fn tools() -> Vec<serde_json::Value> {
     tools.extend(typed::tools());
     tools.push(crate::directioncmd::tool());
     tools.push(datalog_repl::tool());
+    tools.extend(domain::tools());
     tools
 }

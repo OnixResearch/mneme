@@ -29,7 +29,7 @@ struct ReplEntry {
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": TOOL_NAME,
-        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog REPL pinned to one workspace revision. Supports open, add_rule, retract_rule, query_relation, advance, status, and close without mutating committed records.",
+        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog REPL pinned to one workspace revision. Supports open, add_rule, retract_rule, query_relation, explain_missing, advance, status, and close without mutating committed records.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -49,7 +49,7 @@ pub(super) fn tool() -> serde_json::Value {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "advance", "status", "close"],
+                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "explain_missing", "advance", "status", "close"],
                     "description": "REPL operation to execute."
                 },
                 "session_id": {
@@ -83,11 +83,25 @@ pub(super) fn tool() -> serde_json::Value {
                 },
                 "relation": {
                     "type": "string",
-                    "description": "Relation name to query on query_relation."
+                    "description": "Relation name to query on query_relation or explain on explain_missing."
                 },
                 "constants": {
                     "type": "array",
                     "description": "Optional positional filter values (null leaves position free) on query_relation."
+                },
+                "terms": {
+                    "type": "array",
+                    "description": "Ground term values for the target atom on explain_missing."
+                },
+                "explain_limits": {
+                    "type": "object",
+                    "description": "Optional tighter Why-Not traversal bounds on explain_missing.",
+                    "properties": {
+                        "max_work": { "type": "integer", "minimum": 1 },
+                        "max_depth": { "type": "integer", "minimum": 1 },
+                        "max_reasons": { "type": "integer", "minimum": 1 }
+                    },
+                    "additionalProperties": false
                 },
                 "limit": {
                     "type": "integer",
@@ -164,6 +178,8 @@ fn execute_call(
         "rule_id",
         "relation",
         "constants",
+        "terms",
+        "explain_limits",
         "limit",
     ];
     for key in object.keys() {
@@ -271,6 +287,9 @@ fn execute_call(
                 "action": "query_relation",
                 "result": query_json(&result, entry.session.total_work(), entry.session.limits().max_total_work),
             }))
+        }
+        "explain_missing" => {
+            explain_missing_action(&local_session, cache, registry, request_id, &scope, object)
         }
         "advance" => {
             let session_id = required_non_empty_str(object, "session_id")?;
@@ -621,6 +640,160 @@ fn summary_json(summary: &mneme_datalog::ReplStepSummary) -> serde_json::Value {
     })
 }
 
+fn explain_missing_action(
+    local_session: &mneme_api::LocalSession,
+    cache: &mneme_store::SharedRecordCache,
+    registry: &mut ReplRegistry,
+    request_id: &str,
+    scope: &mneme_core::ScopeId,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let session_id = required_non_empty_str(object, "session_id")?;
+    let relation = required_non_empty_str(object, "relation")?;
+    let terms = parse_ground_terms(object.get("terms"))?;
+    let explain_limits = parse_explain_limits(object.get("explain_limits"))?;
+    let entry = authorized_entry_mut(registry, session_id, scope)?;
+    let pinned_context = entry.session.context().clone();
+    let rules = entry.session.rules().to_vec();
+    let step_limits = entry.session.limits().per_step.clone();
+
+    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+    let current_generation = workspace
+        .eligibility_generation()
+        .map_err(mneme_api::ApiError::from_store)?;
+    if current_generation != pinned_context.eligibility_generation {
+        return Err(mneme_api::ApiError::from_store(
+            mneme_store::Failure::BarrierAdvanced {
+                pinned: pinned_context.eligibility_generation,
+                current: current_generation,
+            },
+        ));
+    }
+
+    let bundle = repl_session_bundle(rules);
+    let access = mneme_memory::Access::scopes(local_session.scopes().cloned());
+    let mut service = mneme_datalog::Service::new(&mut workspace);
+    let build = service
+        .build(mneme_datalog::BuildRequest {
+            actor: local_session.principal.clone(),
+            scope: scope.clone(),
+            revision: pinned_context.served_revision,
+            bundle,
+            limits: step_limits,
+            publish: false,
+            incomplete_extents: BTreeSet::new(),
+            cancellation: None,
+            access,
+            at: None,
+        })
+        .map_err(mneme_api::ApiError::from_datalog)?;
+    let explanation = service
+        .explain_missing_build(
+            &build,
+            mneme_datalog::ExplainMissingRequest {
+                predicate: relation.to_owned(),
+                terms,
+                limits: explain_limits,
+                allow_stale: true,
+                cancellation: None,
+            },
+        )
+        .map_err(mneme_api::ApiError::from_datalog)?;
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "sessionId": session_id,
+        "action": "explain_missing",
+        "explanation": crate::datalogcmd::explain_missing_json(&explanation),
+    }))
+}
+
+fn repl_session_bundle(rules: Vec<mneme_datalog::Rule>) -> mneme_datalog::RuleBundle {
+    let mut base_predicates = BTreeMap::new();
+    let mut complete_predicates = BTreeSet::new();
+    for (name, arity) in [
+        ("entity", 3_usize),
+        ("relation", 3),
+        ("assertion", 4),
+        ("denial", 4),
+        ("hypothesis", 4),
+        ("evidence", 2),
+        ("document", 3),
+        ("derivation", 2),
+        ("source", 3),
+    ] {
+        base_predicates.insert(name.to_owned(), arity);
+        complete_predicates.insert(name.to_owned());
+    }
+    for rule in &rules {
+        for literal in &rule.body {
+            if let mneme_datalog::Literal::Negative(atom) = literal {
+                complete_predicates.insert(atom.predicate.clone());
+            }
+        }
+    }
+    mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
+        id: "repl-session".to_owned(),
+        version: "1".to_owned(),
+        schema_version: 3,
+        base_predicates,
+        complete_predicates,
+        rules,
+    })
+}
+
+fn parse_ground_terms(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<mneme_core::Value>, mneme_api::ApiError> {
+    let array = value.and_then(serde_json::Value::as_array).ok_or_else(|| {
+        mneme_api::ApiError::invalid("terms must be an array of ground values for explain_missing")
+    })?;
+    let mut terms = Vec::with_capacity(array.len());
+    for item in array {
+        if item.is_null() {
+            return Err(mneme_api::ApiError::invalid(
+                "explain_missing terms must be ground values, not null",
+            ));
+        }
+        terms.push(decode_json_value(item)?);
+    }
+    Ok(terms)
+}
+
+fn parse_explain_limits(
+    value: Option<&serde_json::Value>,
+) -> Result<mneme_datalog::ExplainLimits, mneme_api::ApiError> {
+    let defaults = mneme_datalog::ExplainLimits::default();
+    let Some(value) = value else {
+        return Ok(defaults);
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| mneme_api::ApiError::invalid("explain_limits must be a JSON object"))?;
+    let allowed = ["max_work", "max_depth", "max_reasons"];
+    for key in object.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported explain_limits field {key}"
+            )));
+        }
+    }
+    let mut limits = defaults.clone();
+    if let Some(v) = positive_u64(object, "max_work")? {
+        limits.max_work = v.min(defaults.max_work);
+    }
+    if let Some(v) = positive_u64(object, "max_depth")? {
+        let capped = u32::try_from(v)
+            .map_err(|_| mneme_api::ApiError::invalid("max_depth exceeds u32 range"))?;
+        limits.max_depth = capped.min(defaults.max_depth);
+    }
+    if let Some(v) = positive_u64(object, "max_reasons")? {
+        let capped = u32::try_from(v)
+            .map_err(|_| mneme_api::ApiError::invalid("max_reasons exceeds u32 range"))?;
+        limits.max_reasons = capped.min(defaults.max_reasons);
+    }
+    Ok(limits)
+}
+
 fn query_json(
     result: &mneme_datalog::QueryResult,
     session_total_work: u64,
@@ -640,10 +813,12 @@ fn query_json(
         })).collect::<Vec<_>>(),
         "rows": result.rows.iter().map(|row| serde_json::json!({
             "values": row.values.iter().map(mneme_core::encode_value).collect::<Vec<_>>(),
+            "epistemic": row.epistemic.name(),
             "supports": row.supports.iter().map(|support| serde_json::json!({
                 "ruleId": support.rule_id,
                 "ruleVersion": support.rule_version,
                 "premises": support.premises.len(),
+                "epistemic": support.epistemic.name(),
                 "truncated": support.truncated,
             })).collect::<Vec<_>>(),
             "supportTruncated": row.support_truncated,

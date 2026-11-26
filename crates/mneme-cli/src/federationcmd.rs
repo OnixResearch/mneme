@@ -1,6 +1,5 @@
 //! Read-only `iroh://<node-id>[@<rev>]` remote federation attach and serve commands.
 
-use std::io::Write;
 use std::str::FromStr;
 
 /// Optional transport settings for `iroh://` `--attach` targets.
@@ -10,10 +9,14 @@ pub(crate) struct RemoteAttachOptions {
     #[arg(long = "peer-addr", value_name = "NODE_ID=ADDR")]
     pub(crate) peer_addr: Vec<String>,
     /// Path to a 64-hex Ed25519 secret key file identifying this client peer.
-    #[arg(long = "iroh-identity", value_name = "KEY_PATH")]
+    #[arg(
+        long = "identity",
+        visible_alias = "iroh-identity",
+        value_name = "KEY_PATH"
+    )]
     pub(crate) iroh_identity: Option<std::path::PathBuf>,
     /// Disable Iroh relays and external address lookup (for LAN/loopback).
-    #[arg(long = "iroh-no-relay")]
+    #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
     pub(crate) iroh_no_relay: bool,
 }
 
@@ -257,13 +260,7 @@ pub(crate) fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate
             "quinnAddr": quinn_info.as_ref().map(|(addr, _)| addr.to_string()),
             "allowlistedPeers": server.allowlist().len(),
         });
-        let mut stdout = std::io::stdout().lock();
-        writeln!(stdout, "{announcement}")
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        stdout
-            .flush()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        drop(stdout);
+        crate::write_stdout(&format!("{announcement}\n"))?;
 
         wait_for_shutdown_signal().await;
         if let Some((_, handle)) = quinn_info {
