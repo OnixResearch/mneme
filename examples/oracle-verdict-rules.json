@@ -1,0 +1,2112 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "dictionary",
+    "entries": [
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "id"
+        },
+        "value": {
+          "t": "string",
+          "v": "mneme.oracle-verdicts"
+        }
+      },
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "version"
+        },
+        "value": {
+          "t": "string",
+          "v": "1"
+        }
+      },
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "schema-version"
+        },
+        "value": {
+          "t": "int",
+          "v": "3"
+        }
+      },
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "base-predicates"
+        },
+        "value": {
+          "t": "dictionary",
+          "entries": [
+            {
+              "t": "entry",
+              "key": {
+                "t": "symbol",
+                "v": "entity"
+              },
+              "value": {
+                "t": "int",
+                "v": "3"
+              }
+            },
+            {
+              "t": "entry",
+              "key": {
+                "t": "symbol",
+                "v": "relation"
+              },
+              "value": {
+                "t": "int",
+                "v": "3"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "complete-predicates"
+        },
+        "value": {
+          "t": "sequence",
+          "items": [
+            {
+              "t": "string",
+              "v": "entity"
+            },
+            {
+              "t": "string",
+              "v": "relation"
+            },
+            {
+              "t": "string",
+              "v": "falsified"
+            },
+            {
+              "t": "string",
+              "v": "verified"
+            },
+            {
+              "t": "string",
+              "v": "retested"
+            }
+          ]
+        }
+      },
+      {
+        "t": "entry",
+        "key": {
+          "t": "symbol",
+          "v": "rules"
+        },
+        "value": {
+          "t": "sequence",
+          "items": [
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "falsified-under"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "falsified_under"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "M"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "C"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "falsifies"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "V"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "M"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "boundary_condition"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "V"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "C"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "falsified-any"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "falsified"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "H"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "falsifies"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "V"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "verified-any"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "verified"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "H"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "verifies"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "V"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "open-hypothesis"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "open_hypothesis"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "H"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "L"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "entity"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "hypothesis"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "L"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "negative"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "falsified"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "negative"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "verified"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "retested"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "retested"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "H"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "X"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "retested_with"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "X"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "t": "dictionary",
+              "entries": [
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "id"
+                  },
+                  "value": {
+                    "t": "string",
+                    "v": "unblocked-retest-candidate"
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "head"
+                  },
+                  "value": {
+                    "t": "dictionary",
+                    "entries": [
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "predicate"
+                        },
+                        "value": {
+                          "t": "string",
+                          "v": "unblocked_retest_candidate"
+                        }
+                      },
+                      {
+                        "t": "entry",
+                        "key": {
+                          "t": "symbol",
+                          "v": "terms"
+                        },
+                        "value": {
+                          "t": "sequence",
+                          "items": [
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "H"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "B"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "kind"
+                                  },
+                                  "value": {
+                                    "t": "symbol",
+                                    "v": "variable"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "name"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "X"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "t": "entry",
+                  "key": {
+                    "t": "symbol",
+                    "v": "body"
+                  },
+                  "value": {
+                    "t": "sequence",
+                    "items": [
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "denied_because"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "B"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "positive"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "relation"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "constant"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "value"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "mitigates"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "X"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "B"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "t": "dictionary",
+                        "entries": [
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "kind"
+                            },
+                            "value": {
+                              "t": "symbol",
+                              "v": "negative"
+                            }
+                          },
+                          {
+                            "t": "entry",
+                            "key": {
+                              "t": "symbol",
+                              "v": "atom"
+                            },
+                            "value": {
+                              "t": "dictionary",
+                              "entries": [
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "predicate"
+                                  },
+                                  "value": {
+                                    "t": "string",
+                                    "v": "retested"
+                                  }
+                                },
+                                {
+                                  "t": "entry",
+                                  "key": {
+                                    "t": "symbol",
+                                    "v": "terms"
+                                  },
+                                  "value": {
+                                    "t": "sequence",
+                                    "items": [
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "H"
+                                            }
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "t": "dictionary",
+                                        "entries": [
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "kind"
+                                            },
+                                            "value": {
+                                              "t": "symbol",
+                                              "v": "variable"
+                                            }
+                                          },
+                                          {
+                                            "t": "entry",
+                                            "key": {
+                                              "t": "symbol",
+                                              "v": "name"
+                                            },
+                                            "value": {
+                                              "t": "string",
+                                              "v": "X"
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

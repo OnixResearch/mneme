@@ -158,6 +158,14 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-inline-datalog-queries"
+    },
+    {
+      "id": "add-oracle-verdicts",
+      "capability": "oracle-verdicts",
+      "dependencies": [
+        "add-datalog-views"
+      ],
+      "status": "in_progress"
     }
   ]
 }
