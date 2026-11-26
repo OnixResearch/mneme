@@ -15,10 +15,12 @@ const CONSTRAINTS: [&str; 3] = [
     "results are not question-answering accuracy",
 ];
 
-const PREPROCESSING: &str = "documents are title + \" \" + text in corpus file order; \
-     only query IDs named in qrels are judged, kept in queries.jsonl order; each query ranks \
-     against the full shared corpus; qrels are query-id/corpus-id/score TSV with graded \
-     nonnegative labels; nDCG, recall and capped recall use the existing TREC-style metrics";
+const PREPROCESSING: &str = "flat BM25 baselines index title + \" \" + text in corpus file order; \
+     Mneme recall indexes non-empty title as Markdown H1 (TitleOrLabel) and text as body \
+     (BodyOrValue) in corpus file order; only query IDs named in qrels are judged, kept in \
+     queries.jsonl order; each query ranks against the full shared corpus; qrels are \
+     query-id/corpus-id/score TSV with graded nonnegative labels; nDCG, recall and capped \
+     recall use the existing TREC-style metrics";
 
 #[derive(Debug, Deserialize)]
 struct Document {
@@ -38,7 +40,8 @@ struct Query {
 
 struct Corpus {
     ids: Vec<String>,
-    texts: Vec<String>,
+    flat_texts: Vec<String>,
+    fielded_texts: Vec<String>,
 }
 
 struct Dataset {
@@ -81,11 +84,22 @@ pub fn run(
         .min(judged_queries.len());
     let queries = &judged_queries[..selected];
     let ids: Vec<&str> = dataset.corpus.ids.iter().map(String::as_str).collect();
-    let texts: Vec<&str> = dataset.corpus.texts.iter().map(String::as_str).collect();
+    let flat_texts: Vec<&str> = dataset
+        .corpus
+        .flat_texts
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let fielded_texts: Vec<&str> = dataset
+        .corpus
+        .fielded_texts
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut ingest = Vec::new();
-    let mut rankings = bm25_rankings(&texts, queries, &options.retrievers);
+    let mut rankings = bm25_rankings(&flat_texts, queries, &options.retrievers);
     rankings.extend(recall_rankings(
-        &texts,
+        &fielded_texts,
         queries,
         &options.retrievers,
         &mut ingest,
@@ -147,7 +161,8 @@ fn load_corpus(
         return Err(format!("{} has no corpus documents", path.display()));
     }
     let mut ids = Vec::with_capacity(documents.len());
-    let mut texts = Vec::with_capacity(documents.len());
+    let mut flat_texts = Vec::with_capacity(documents.len());
+    let mut fielded_texts = Vec::with_capacity(documents.len());
     for (index, document) in documents.into_iter().enumerate() {
         if document.id.trim().is_empty() {
             return Err(format!(
@@ -156,7 +171,8 @@ fn load_corpus(
                 index.saturating_add(1)
             ));
         }
-        texts.push(format!("{} {}", document.title, document.text));
+        flat_texts.push(format!("{} {}", document.title, document.text));
+        fielded_texts.push(format_fielded_document(&document.title, &document.text));
         ids.push(document.id);
     }
     let mut corpus_ids = std::collections::HashSet::with_capacity(ids.len());
@@ -168,7 +184,26 @@ fn load_corpus(
             ));
         }
     }
-    Ok(Corpus { ids, texts })
+    Ok(Corpus {
+        ids,
+        flat_texts,
+        fielded_texts,
+    })
+}
+
+/// Format BEIR `(title, text)` so Mneme's BM25F routes `title` into
+/// `TitleOrLabel` (via Markdown H1) and `text` into `BodyOrValue`.
+fn format_fielded_document(title: &str, text: &str) -> String {
+    let single_line: String = title
+        .chars()
+        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+        .collect();
+    let clean_title = single_line.trim();
+    if clean_title.is_empty() {
+        text.to_owned()
+    } else {
+        format!("# {clean_title}\n\n{text}")
+    }
 }
 
 fn load_queries(
@@ -553,4 +588,55 @@ fn report(
         retrievers: super::summarize(&rows, &options.retrievers),
         queries: rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beir_title_routes_into_title_field_and_beats_body_only_match() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let task = dir.path().join("SciFactMini");
+        std::fs::create_dir_all(task.join("qrels")).expect("qrels dir");
+        let corpus = [
+            serde_json::json!({
+                "_id": "d-body",
+                "title": "General Metabolism Notes",
+                "text": "General clinical review covering baseline nutrition, insulin sensitivity, and aspirin dosage trials across several cohorts."
+            }),
+            serde_json::json!({
+                "_id": "d-title",
+                "title": "Aspirin Dosage Trials",
+                "text": "General clinical review covering baseline nutrition, insulin sensitivity, and daily metabolic markers across several cohorts."
+            }),
+        ];
+        let corpus_lines: String = corpus.iter().map(|v| format!("{v}\n")).collect();
+        std::fs::write(task.join("corpus.jsonl"), corpus_lines).expect("corpus");
+        let query_line = format!(
+            "{}\n",
+            serde_json::json!({ "_id": "q1", "text": "trials aspirin" })
+        );
+        std::fs::write(task.join("queries.jsonl"), query_line).expect("queries");
+        std::fs::write(
+            task.join("qrels/test.tsv"),
+            "query-id\tcorpus-id\tscore\nq1\td-title\t1\n",
+        )
+        .expect("qrels");
+
+        let options = crate::benchmark::Options {
+            dataset_revision: "scifact-mini@1".to_owned(),
+            retrievers: vec![
+                crate::benchmark::Retriever::Bm25MnemeTerms,
+                crate::benchmark::Retriever::MnemeLexical,
+            ],
+            limit: None,
+            ranked_depth: 0,
+            generated_at: "2026-11-26T00:00:00Z".to_owned(),
+        };
+        let report = run(&task, "test", &options, &mut |_, _| {}).expect("beir run");
+        let lexical = &report.queries[0].results["mneme-lexical"];
+        assert_eq!(lexical.ranked.first().map(String::as_str), Some("d-title"));
+        assert!((lexical.metrics["ndcg@1"] - 1.0).abs() < 1e-12);
+    }
 }

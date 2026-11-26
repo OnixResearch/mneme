@@ -58,6 +58,8 @@ pub enum ClusterGrouping {
     /// Connected components (e.g. topic cliques and `lexically_similar` communities).
     #[default]
     Component,
+    /// Deterministic Constant-Potts-Model Leiden communities with epistemic edge weights.
+    Community,
     /// Entity `entity-type` (`paper`, `author`, `repo`, `bookmark`, `hypothesis`, etc.).
     EntityType,
     /// Dominant incident relation kind (or `isolated`).
@@ -120,6 +122,9 @@ pub struct ClusterQuery {
     pub cluster_filter: Option<String>,
     pub grouping: ClusterGrouping,
     pub epistemic: EpistemicFilter,
+    /// Constant-Potts-Model resolution `gamma in {0.1, 0.25, 0.5}` used when
+    /// `grouping == ClusterGrouping::Community`.
+    pub leiden_resolution: super::leiden::LeidenResolution,
 }
 
 impl Default for ClusterQuery {
@@ -135,6 +140,7 @@ impl Default for ClusterQuery {
             cluster_filter: None,
             grouping: ClusterGrouping::Component,
             epistemic: EpistemicFilter::AllActive,
+            leiden_resolution: super::leiden::LeidenResolution::Balanced,
         }
     }
 }
@@ -172,12 +178,17 @@ pub struct ClusterEdge {
 }
 
 /// Summary of one cluster group rendered in the graph legend and filter chips.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClusterGroupSummary {
     pub name: String,
     pub node_count: u32,
     pub proposed_edges: u32,
     pub accepted_edges: u32,
+    /// Cross-cluster `Proposed` bridge edges incident to this cluster.
+    pub proposed_bridge_edges: u32,
+    /// Internal edge density `2 * e_c / (n_c * (n_c - 1))` over active
+    /// community-forming edges (`0.0` when `node_count < 2`).
+    pub internal_density: f64,
 }
 
 /// Coverage bounds and truncation indicators for one cluster graph query.
@@ -805,7 +816,13 @@ fn build_cluster_graph(
 
     // Assign clusters according to grouping, optionally filter to one cluster,
     // and finalize node indices, degrees, summaries, and deterministic layout.
-    let cluster_map = assign_clusters(&selection.nodes, &selection.edges, query.grouping);
+    let cluster_map = assign_clusters(
+        &selection.nodes,
+        &selection.edges,
+        query.grouping,
+        query.epistemic,
+        query.leiden_resolution,
+    );
     if let Some(wanted_cluster) = &filter.cluster {
         selection.nodes.retain(|id, _| {
             cluster_map
@@ -1233,11 +1250,17 @@ fn proposal_priority(relation_type: &str) -> u8 {
     }
 }
 
-/// Union-find connected component assignment with deterministic cluster names.
+/// Maximum characters taken from an anchor entity label for a cluster name.
+const ANCHOR_LABEL_CHARS: usize = 18;
+const DENSITY_NUMERATOR_FACTOR: f64 = 2.0;
+
+/// Cluster assignment across grouping modes with deterministic cluster names.
 fn assign_clusters(
     nodes: &BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
     edges: &[CandidateEdge],
     grouping: ClusterGrouping,
+    epistemic: EpistemicFilter,
+    leiden_resolution: super::leiden::LeidenResolution,
 ) -> BTreeMap<mneme_core::RecordId, String> {
     match grouping {
         ClusterGrouping::EntityType => nodes
@@ -1272,6 +1295,48 @@ fn assign_clusters(
                     (*id, dominant)
                 })
                 .collect()
+        }
+        ClusterGrouping::Community => {
+            let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
+            let mut weighted_degree: BTreeMap<mneme_core::RecordId, u32> = BTreeMap::new();
+            let leiden_edges: Vec<super::leiden::LeidenEdge> = edges
+                .iter()
+                .filter_map(|edge| {
+                    let weight = super::leiden::epistemic_edge_weight(edge.status, epistemic);
+                    if weight <= 0.0 {
+                        return None;
+                    }
+                    *weighted_degree.entry(edge.from).or_insert(0_u32) += 1;
+                    *weighted_degree.entry(edge.to).or_insert(0_u32) += 1;
+                    Some(super::leiden::LeidenEdge {
+                        from: edge.from,
+                        to: edge.to,
+                        weight,
+                    })
+                })
+                .collect();
+            let result = super::leiden::detect_communities(&ids, &leiden_edges, leiden_resolution);
+            let mut out = BTreeMap::new();
+            for (cluster_idx, members) in result.communities.into_iter().enumerate() {
+                let anchor_id = members
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| {
+                        let deg_a = weighted_degree.get(a).copied().unwrap_or(0);
+                        let deg_b = weighted_degree.get(b).copied().unwrap_or(0);
+                        deg_a.cmp(&deg_b).then_with(|| b.cmp(a))
+                    })
+                    .unwrap_or(members[0]);
+                let anchor_label = nodes
+                    .get(&anchor_id)
+                    .map_or("cluster", |m| m.label.as_str());
+                let short_anchor: String = anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
+                let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
+                for member in members {
+                    out.insert(member, name.clone());
+                }
+            }
+            out
         }
         ClusterGrouping::Component => {
             let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
@@ -1315,7 +1380,7 @@ fn assign_clusters(
                 let anchor_label = nodes
                     .get(&ids[anchor_idx])
                     .map_or("cluster", |m| m.label.as_str());
-                let short_anchor: String = anchor_label.chars().take(18).collect();
+                let short_anchor: String = anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
                 let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
                 for member in members {
                     out.insert(ids[member], name.clone());
@@ -1444,7 +1509,7 @@ fn finalize_cluster_graph(
         });
     }
 
-    let clusters = summarize_clusters(&nodes, &edges);
+    let clusters = summarize_clusters(&nodes, &edges, query.epistemic);
 
     Ok(ClusterGraph {
         metadata,
@@ -1461,36 +1526,75 @@ fn finalize_cluster_graph(
     })
 }
 
-fn summarize_clusters(nodes: &[ClusterNode], edges: &[ClusterEdge]) -> Vec<ClusterGroupSummary> {
+fn summarize_clusters(
+    nodes: &[ClusterNode],
+    edges: &[ClusterEdge],
+    epistemic: EpistemicFilter,
+) -> Vec<ClusterGroupSummary> {
     let mut node_counts: BTreeMap<&str, u32> = BTreeMap::new();
     for node in nodes {
         *node_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
     }
     let mut proposed_counts: BTreeMap<&str, u32> = BTreeMap::new();
     let mut accepted_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut proposed_bridges: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut internal_pairs: BTreeMap<&str, BTreeSet<(u32, u32)>> = BTreeMap::new();
     for edge in edges {
-        let from_idx = usize::try_from(edge.from_index);
-        if let Ok(idx) = from_idx
-            && let Some(node) = nodes.get(idx)
-        {
-            match edge.status {
-                EdgeEpistemicStatus::Proposed => {
-                    *proposed_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
+        let (Ok(from_idx), Ok(to_idx)) = (
+            usize::try_from(edge.from_index),
+            usize::try_from(edge.to_index),
+        ) else {
+            continue;
+        };
+        let (Some(from_node), Some(to_node)) = (nodes.get(from_idx), nodes.get(to_idx)) else {
+            continue;
+        };
+        let from_cluster = from_node.cluster.as_str();
+        let to_cluster = to_node.cluster.as_str();
+        match edge.status {
+            EdgeEpistemicStatus::Proposed => {
+                *proposed_counts.entry(from_cluster).or_insert(0) += 1;
+                if from_cluster != to_cluster {
+                    *proposed_bridges.entry(from_cluster).or_insert(0) += 1;
+                    *proposed_bridges.entry(to_cluster).or_insert(0) += 1;
                 }
-                EdgeEpistemicStatus::Accepted => {
-                    *accepted_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
-                }
-                EdgeEpistemicStatus::Rejected => {}
             }
+            EdgeEpistemicStatus::Accepted => {
+                *accepted_counts.entry(from_cluster).or_insert(0) += 1;
+            }
+            EdgeEpistemicStatus::Rejected => {}
+        }
+        if from_cluster == to_cluster
+            && edge.from_index != edge.to_index
+            && super::leiden::epistemic_edge_weight(edge.status, epistemic) > 0.0
+        {
+            let pair = if edge.from_index < edge.to_index {
+                (edge.from_index, edge.to_index)
+            } else {
+                (edge.to_index, edge.from_index)
+            };
+            internal_pairs.entry(from_cluster).or_default().insert(pair);
         }
     }
     let mut summaries: Vec<ClusterGroupSummary> = node_counts
         .into_iter()
-        .map(|(name, node_count)| ClusterGroupSummary {
-            name: name.to_owned(),
-            node_count,
-            proposed_edges: proposed_counts.get(name).copied().unwrap_or(0),
-            accepted_edges: accepted_counts.get(name).copied().unwrap_or(0),
+        .map(|(name, node_count)| {
+            let internal_density = if node_count < 2 {
+                0.0
+            } else {
+                let n = f64::from(node_count);
+                let possible = n * (n - 1.0);
+                let internal_edges = internal_pairs.get(name).map_or(0_usize, BTreeSet::len);
+                (DENSITY_NUMERATOR_FACTOR * (internal_edges as f64) / possible).min(1.0)
+            };
+            ClusterGroupSummary {
+                name: name.to_owned(),
+                node_count,
+                proposed_edges: proposed_counts.get(name).copied().unwrap_or(0),
+                accepted_edges: accepted_counts.get(name).copied().unwrap_or(0),
+                proposed_bridge_edges: proposed_bridges.get(name).copied().unwrap_or(0),
+                internal_density,
+            }
         })
         .collect();
     summaries.sort_by(|a, b| {
