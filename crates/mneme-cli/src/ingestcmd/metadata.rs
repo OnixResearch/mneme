@@ -1,0 +1,660 @@
+//! Bibliographic metadata fetching, parsing, normalization, and citekey generation.
+
+use super::identifier::PaperIdentifier;
+use super::transport::{HttpTransport, MAX_METADATA_BYTES};
+
+const DEFAULT_ARXIV_API_BASE: &str = "https://export.arxiv.org/api/query";
+const DEFAULT_DOI_API_BASE: &str = "https://api.crossref.org/works";
+const DEFAULT_ARXIV_PDF_BASE: &str = "https://arxiv.org/pdf";
+
+const STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "by", "for", "from", "in", "into", "is", "of", "on", "or",
+    "the", "to", "via", "with",
+];
+
+/// Normalized bibliographic metadata for one paper.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct PaperMetadata {
+    pub(crate) canonical_id: String,
+    pub(crate) arxiv_id: Option<String>,
+    pub(crate) doi: Option<String>,
+    pub(crate) title: String,
+    pub(crate) authors: Vec<String>,
+    pub(crate) published_date: Option<String>,
+    pub(crate) published_year: Option<u32>,
+    pub(crate) abstract_text: Option<String>,
+    pub(crate) source_url: String,
+    pub(crate) pdf_url: Option<String>,
+    pub(crate) citekey: String,
+}
+
+/// Optional endpoint overrides (used in offline integration tests).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EndpointOverrides {
+    pub(crate) arxiv_api_base: Option<String>,
+    pub(crate) doi_api_base: Option<String>,
+    pub(crate) arxiv_pdf_base: Option<String>,
+}
+
+/// Fetch and normalize metadata for a validated `PaperIdentifier`.
+pub(crate) fn fetch_metadata(
+    transport: &dyn HttpTransport,
+    id: &PaperIdentifier,
+    overrides: &EndpointOverrides,
+) -> Result<PaperMetadata, String> {
+    match id {
+        PaperIdentifier::Arxiv { query_id, .. } => {
+            let base = overrides
+                .arxiv_api_base
+                .as_deref()
+                .unwrap_or(DEFAULT_ARXIV_API_BASE)
+                .trim_end_matches('/');
+            let url = format!("{base}?id_list={}", percent_encode(query_id));
+            let bytes = transport.get(
+                &url,
+                "application/atom+xml, application/xml",
+                MAX_METADATA_BYTES,
+            )?;
+            let xml = std::str::from_utf8(&bytes)
+                .map_err(|_| format!("arXiv response from {url} is not valid UTF-8"))?;
+            parse_arxiv_atom(xml, id, overrides.arxiv_pdf_base.as_deref())
+        }
+        PaperIdentifier::Doi { canonical } => {
+            let base = overrides
+                .doi_api_base
+                .as_deref()
+                .unwrap_or(DEFAULT_DOI_API_BASE)
+                .trim_end_matches('/');
+            let url = format!("{base}/{}", percent_encode(canonical));
+            let bytes = transport.get(&url, "application/json", MAX_METADATA_BYTES)?;
+            parse_crossref_json(&bytes, id)
+        }
+    }
+}
+
+/// Parse an arXiv Atom XML response into normalized `PaperMetadata`.
+pub(crate) fn parse_arxiv_atom(
+    xml: &str,
+    id: &PaperIdentifier,
+    pdf_base_override: Option<&str>,
+) -> Result<PaperMetadata, String> {
+    let PaperIdentifier::Arxiv {
+        canonical,
+        query_id,
+    } = id
+    else {
+        return Err("expected arXiv identifier".to_owned());
+    };
+
+    let entry = extract_tag_inner(xml, "entry")
+        .ok_or_else(|| format!("arXiv feed contained no <entry> for {canonical}"))?;
+
+    let entry_id = extract_tag_inner(entry, "id")
+        .map(|s| decode_xml_entities(s.trim()))
+        .unwrap_or_default();
+    if entry_id.contains("/api/errors") {
+        let summary = extract_tag_inner(entry, "summary")
+            .map(normalize_xml_text)
+            .unwrap_or_else(|| "unknown arXiv API error".to_owned());
+        return Err(format!("arXiv API error for {canonical}: {summary}"));
+    }
+
+    let raw_title = extract_tag_inner(entry, "title")
+        .ok_or_else(|| format!("arXiv entry missing <title> for {canonical}"))?;
+    let title = normalize_xml_text(raw_title);
+    if title.is_empty() || title.eq_ignore_ascii_case("error") {
+        return Err(format!(
+            "arXiv entry returned invalid title for {canonical}"
+        ));
+    }
+
+    let authors = extract_arxiv_authors(entry);
+    if authors.is_empty() {
+        return Err(format!("arXiv entry missing authors for {canonical}"));
+    }
+
+    let published_raw = extract_tag_inner(entry, "published").map(str::trim);
+    let (published_date, published_year) = parse_iso_date(published_raw.unwrap_or_default());
+
+    let abstract_text = extract_tag_inner(entry, "summary")
+        .map(normalize_xml_text)
+        .filter(|s| !s.is_empty());
+
+    let doi = extract_tag_inner(entry, "arxiv:doi")
+        .or_else(|| extract_tag_inner(entry, "doi"))
+        .map(|s| decode_xml_entities(s.trim()).to_ascii_lowercase())
+        .filter(|s| s.starts_with("10."));
+
+    let source_url = if entry_id.starts_with("http://") || entry_id.starts_with("https://") {
+        entry_id
+    } else {
+        format!("https://arxiv.org/abs/{query_id}")
+    };
+
+    let pdf_url = match pdf_base_override {
+        Some(base) => Some(format!("{}/{}.pdf", base.trim_end_matches('/'), query_id)),
+        None => extract_arxiv_pdf_link(entry)
+            .or_else(|| Some(format!("{DEFAULT_ARXIV_PDF_BASE}/{query_id}.pdf"))),
+    };
+
+    let citekey = generate_citekey(&authors, published_year, &title);
+
+    Ok(PaperMetadata {
+        canonical_id: id.external_id(),
+        arxiv_id: Some(canonical.clone()),
+        doi,
+        title,
+        authors,
+        published_date,
+        published_year,
+        abstract_text,
+        source_url,
+        pdf_url,
+        citekey,
+    })
+}
+
+/// Parse a CrossRef `/works/<doi>` JSON response into normalized `PaperMetadata`.
+pub(crate) fn parse_crossref_json(
+    bytes: &[u8],
+    id: &PaperIdentifier,
+) -> Result<PaperMetadata, String> {
+    let PaperIdentifier::Doi { canonical } = id else {
+        return Err("expected DOI identifier".to_owned());
+    };
+
+    let root: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid CrossRef JSON for {canonical}: {error}"))?;
+    let message = root
+        .get("message")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("CrossRef response missing 'message' object for {canonical}"))?;
+
+    let raw_title = message
+        .get("title")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("CrossRef response missing title for {canonical}"))?;
+    let title = normalize_markup_text(raw_title);
+    if title.is_empty() {
+        return Err(format!("CrossRef response had empty title for {canonical}"));
+    }
+
+    let authors = extract_crossref_authors(message);
+    let (published_date, published_year) = extract_crossref_date(message);
+
+    let abstract_text = message
+        .get("abstract")
+        .and_then(serde_json::Value::as_str)
+        .map(normalize_markup_text)
+        .filter(|s| !s.is_empty());
+
+    let source_url = message
+        .get("URL")
+        .and_then(serde_json::Value::as_str)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map_or_else(|| format!("https://doi.org/{canonical}"), str::to_owned);
+
+    let pdf_url = extract_crossref_pdf_url(message);
+    let arxiv_id = canonical.strip_prefix("10.48550/arxiv.").map(str::to_owned);
+
+    let citekey = generate_citekey(&authors, published_year, &title);
+
+    Ok(PaperMetadata {
+        canonical_id: id.external_id(),
+        arxiv_id,
+        doi: Some(canonical.clone()),
+        title,
+        authors,
+        published_date,
+        published_year,
+        abstract_text,
+        source_url,
+        pdf_url,
+        citekey,
+    })
+}
+
+/// Generate a deterministic citation key like `quek2026memo`.
+pub(crate) fn generate_citekey(authors: &[String], year: Option<u32>, title: &str) -> String {
+    let author_part = authors
+        .first()
+        .map(|name| extract_family_name(name))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "anon".to_owned());
+
+    let year_part = year.map_or_else(|| "nd".to_owned(), |y| y.to_string());
+
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let title_part = words
+        .iter()
+        .find(|w| !STOPWORDS.contains(&w.as_str()))
+        .or_else(|| words.first())
+        .cloned()
+        .unwrap_or_else(|| "paper".to_owned());
+
+    format!("{author_part}{year_part}{title_part}")
+}
+
+fn extract_family_name(name: &str) -> String {
+    let base = if let Some((before_comma, _)) = name.split_once(',') {
+        before_comma.trim()
+    } else {
+        name.split_whitespace().last().unwrap_or(name)
+    };
+    base.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn extract_crossref_authors(message: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let Some(arr) = message.get("author").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut authors = Vec::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let given = obj
+            .get("given")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim);
+        let family = obj
+            .get("family")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim);
+        let full = match (given, family) {
+            (Some(g), Some(f)) if !g.is_empty() && !f.is_empty() => format!("{g} {f}"),
+            (_, Some(f)) if !f.is_empty() => f.to_owned(),
+            (Some(g), _) if !g.is_empty() => g.to_owned(),
+            _ => obj
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned(),
+        };
+        if !full.is_empty() {
+            authors.push(collapse_whitespace(&full));
+        }
+    }
+    authors
+}
+
+fn extract_crossref_date(
+    message: &serde_json::Map<String, serde_json::Value>,
+) -> (Option<String>, Option<u32>) {
+    for field in ["published-print", "published-online", "issued", "created"] {
+        let Some(parts) = message
+            .get(field)
+            .and_then(|v| v.get("date-parts"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|outer| outer.first())
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let Some(year) = parts
+            .first()
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|y| u32::try_from(y).ok())
+        else {
+            continue;
+        };
+        let month = parts.get(1).and_then(serde_json::Value::as_u64);
+        let day = parts.get(2).and_then(serde_json::Value::as_u64);
+        let formatted = match (month, day) {
+            (Some(m), Some(d)) => format!("{year:04}-{m:02}-{d:02}"),
+            (Some(m), None) => format!("{year:04}-{m:02}"),
+            _ => format!("{year:04}"),
+        };
+        return (Some(formatted), Some(year));
+    }
+    (None, None)
+}
+
+fn extract_crossref_pdf_url(
+    message: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let links = message.get("link").and_then(serde_json::Value::as_array)?;
+    for link in links {
+        let Some(obj) = link.as_object() else {
+            continue;
+        };
+        let is_pdf = obj
+            .get("content-type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|ct| ct.eq_ignore_ascii_case("application/pdf"));
+        if !is_pdf {
+            continue;
+        }
+        if let Some(url) = obj
+            .get("URL")
+            .and_then(serde_json::Value::as_str)
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        {
+            return Some(url.to_owned());
+        }
+    }
+    None
+}
+
+fn extract_arxiv_authors(entry: &str) -> Vec<String> {
+    let mut authors = Vec::new();
+    let mut rest = entry;
+    while let Some(start) = rest.find("<author>") {
+        let after_start = &rest[start + "<author>".len()..];
+        let Some(end) = after_start.find("</author>") else {
+            break;
+        };
+        let block = &after_start[..end];
+        if let Some(name) = extract_tag_inner(block, "name") {
+            let normalized = normalize_xml_text(name);
+            if !normalized.is_empty() {
+                authors.push(normalized);
+            }
+        }
+        rest = &after_start[end + "</author>".len()..];
+    }
+    authors
+}
+
+fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
+    let mut rest = entry;
+    while let Some(pos) = rest.find("<link ") {
+        let after = &rest[pos..];
+        let Some(close) = after.find('>') else {
+            break;
+        };
+        let tag = &after[..=close];
+        if (tag.contains("title=\"pdf\"") || tag.contains("title='pdf'"))
+            && let Some(href) = extract_attr(tag, "href")
+            && (href.starts_with("https://") || href.starts_with("http://"))
+        {
+            return Some(decode_xml_entities(href));
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
+fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        if let Some(idx) = tag.find(&needle) {
+            let after = &tag[idx + needle.len()..];
+            if let Some(end) = after.find(quote) {
+                return Some(&after[..end]);
+            }
+        }
+    }
+    None
+}
+
+fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open_exact = format!("<{tag}>");
+    let open_with_attrs = format!("<{tag} ");
+    let close = format!("</{tag}>");
+
+    let start_idx = if let Some(idx) = xml.find(&open_exact) {
+        idx + open_exact.len()
+    } else {
+        let idx = xml.find(&open_with_attrs)?;
+        let after = &xml[idx..];
+        let gt = after.find('>')?;
+        idx + gt + 1
+    };
+
+    let rest = &xml[start_idx..];
+    let end_idx = rest.find(&close)?;
+    Some(&rest[..end_idx])
+}
+
+fn parse_iso_date(raw: &str) -> (Option<String>, Option<u32>) {
+    let trimmed = raw.trim();
+    if trimmed.len() < 4 {
+        return (None, None);
+    }
+    let Ok(year) = trimmed[..4].parse::<u32>() else {
+        return (None, None);
+    };
+    let date_part = trimmed.split('T').next().unwrap_or(trimmed);
+    if date_part.len() >= 10 && date_part.as_bytes()[4] == b'-' && date_part.as_bytes()[7] == b'-' {
+        return (Some(date_part[..10].to_owned()), Some(year));
+    }
+    (Some(format!("{year:04}")), Some(year))
+}
+
+fn normalize_xml_text(raw: &str) -> String {
+    collapse_whitespace(&decode_xml_entities(raw))
+}
+
+fn normalize_markup_text(raw: &str) -> String {
+    let mut stripped = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        stripped.push_str(&rest[..lt]);
+        let after = &rest[lt + 1..];
+        let Some(gt) = after.find('>') else {
+            stripped.push_str(&rest[lt..]);
+            rest = "";
+            break;
+        };
+        let tag = after[..gt].trim().to_ascii_lowercase();
+        if tag == "br"
+            || tag == "br/"
+            || tag == "/p"
+            || tag == "/jats:p"
+            || tag == "p"
+            || tag == "jats:p"
+        {
+            stripped.push(' ');
+        }
+        rest = &after[gt + 1..];
+    }
+    stripped.push_str(rest);
+    collapse_whitespace(&decode_xml_entities(&stripped))
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        if let Some(semi) = after_amp.find(';') {
+            let entity = &after_amp[..semi];
+            if let Some(decoded) = decode_single_entity(entity) {
+                out.push_str(&decoded);
+                rest = &after_amp[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_single_entity(entity: &str) -> Option<String> {
+    match entity {
+        "amp" => Some("&".to_owned()),
+        "lt" => Some("<".to_owned()),
+        "gt" => Some(">".to_owned()),
+        "quot" => Some("\"".to_owned()),
+        "apos" => Some("'".to_owned()),
+        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+            let code = u32::from_str_radix(&entity[2..], 16).ok()?;
+            char::from_u32(code).map(|c| c.to_string())
+        }
+        _ if entity.starts_with('#') => {
+            let code = entity[1..].parse::<u32>().ok()?;
+            char::from_u32(code).map(|c| c.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            _ => {
+                encoded.push('%');
+                encoded.push(hex_upper(byte >> 4));
+                encoded.push(hex_upper(byte & 0x0f));
+            }
+        }
+    }
+    encoded
+}
+
+fn hex_upper(nibble: u8) -> char {
+    match nibble {
+        0..=9 => char::from(b'0' + nibble),
+        10..=15 => char::from(b'A' + (nibble - 10)),
+        _ => '0',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingestcmd::identifier::{parse_arxiv_id, parse_doi};
+    use crate::ingestcmd::transport::MockTransport;
+
+    const SAMPLE_ARXIV_ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2611.18859v1</id>
+    <published>2026-11-24T18:00:00Z</published>
+    <title>Memo: Deterministic
+      Memory &amp; Recall</title>
+    <summary>We present Memo, a deterministic memory system.</summary>
+    <author><name>Alice Quek</name></author>
+    <author><name>Bob Smith</name></author>
+    <arxiv:doi>10.48550/arXiv.2611.18859</arxiv:doi>
+    <link title="pdf" href="https://arxiv.org/pdf/2611.18859v1" rel="related" type="application/pdf"/>
+  </entry>
+</feed>"#;
+
+    const SAMPLE_CROSSREF_JSON: &str = r#"{
+  "status": "ok",
+  "message": {
+    "DOI": "10.1145/358916.361990",
+    "title": ["<i>Mneme</i>: Durable External Memory"],
+    "author": [
+      { "given": "Jane", "family": "Doe" },
+      { "given": "John", "family": "Roe" }
+    ],
+    "published-print": { "date-parts": [[2025, 6, 15]] },
+    "abstract": "<jats:p>A system for durable memory.</jats:p>",
+    "URL": "https://doi.org/10.1145/358916.361990",
+    "link": [
+      { "URL": "https://example.org/mneme.pdf", "content-type": "application/pdf" }
+    ]
+  }
+}"#;
+
+    #[test]
+    fn fetches_and_normalizes_arxiv_atom_offline() -> Result<(), String> {
+        let id = parse_arxiv_id("2611.18859")?;
+        let mut transport = MockTransport::new();
+        transport.insert_ok(
+            "https://export.arxiv.org/api/query?id_list=2611.18859",
+            SAMPLE_ARXIV_ATOM.as_bytes(),
+        );
+        let meta = fetch_metadata(&transport, &id, &EndpointOverrides::default())?;
+        assert_eq!(meta.canonical_id, "arxiv:2611.18859");
+        assert_eq!(meta.arxiv_id.as_deref(), Some("2611.18859"));
+        assert_eq!(meta.doi.as_deref(), Some("10.48550/arxiv.2611.18859"));
+        assert_eq!(meta.title, "Memo: Deterministic Memory & Recall");
+        assert_eq!(meta.authors, vec!["Alice Quek", "Bob Smith"]);
+        assert_eq!(meta.published_date.as_deref(), Some("2026-11-24"));
+        assert_eq!(meta.published_year, Some(2026));
+        assert_eq!(meta.citekey, "quek2026memo");
+        assert_eq!(
+            meta.pdf_url.as_deref(),
+            Some("https://arxiv.org/pdf/2611.18859v1")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fetches_and_normalizes_crossref_doi_offline() -> Result<(), String> {
+        let id = parse_doi("10.1145/358916.361990")?;
+        let mut transport = MockTransport::new();
+        transport.insert_ok(
+            "https://api.crossref.org/works/10.1145%2F358916.361990",
+            SAMPLE_CROSSREF_JSON.as_bytes(),
+        );
+        let meta = fetch_metadata(&transport, &id, &EndpointOverrides::default())?;
+        assert_eq!(meta.canonical_id, "doi:10.1145/358916.361990");
+        assert_eq!(meta.doi.as_deref(), Some("10.1145/358916.361990"));
+        assert_eq!(meta.title, "Mneme: Durable External Memory");
+        assert_eq!(meta.authors, vec!["Jane Doe", "John Roe"]);
+        assert_eq!(meta.published_date.as_deref(), Some("2025-06-15"));
+        assert_eq!(meta.published_year, Some(2025));
+        assert_eq!(
+            meta.abstract_text.as_deref(),
+            Some("A system for durable memory.")
+        );
+        assert_eq!(
+            meta.pdf_url.as_deref(),
+            Some("https://example.org/mneme.pdf")
+        );
+        assert_eq!(meta.citekey, "doe2025mneme");
+        Ok(())
+    }
+
+    #[test]
+    fn fails_closed_on_fetch_error_or_empty_feed() -> Result<(), String> {
+        let id = parse_arxiv_id("2611.18859")?;
+        let mut transport = MockTransport::new();
+        transport.insert_err(
+            "https://export.arxiv.org/api/query?id_list=2611.18859",
+            "HTTP 503",
+        );
+        assert!(fetch_metadata(&transport, &id, &EndpointOverrides::default()).is_err());
+
+        let mut empty_feed = MockTransport::new();
+        empty_feed.insert_ok(
+            "https://export.arxiv.org/api/query?id_list=2611.18859",
+            b"<feed></feed>".to_vec(),
+        );
+        assert!(fetch_metadata(&empty_feed, &id, &EndpointOverrides::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn generates_citekeys_skipping_stopwords() {
+        assert_eq!(
+            generate_citekey(
+                &["Theodor Adorno".to_owned()],
+                Some(1966),
+                "The Dialectic of Enlightenment"
+            ),
+            "adorno1966dialectic"
+        );
+        assert_eq!(
+            generate_citekey(&["O'Connor, Mary".to_owned()], Some(2024), "On Memory"),
+            "oconnor2024memory"
+        );
+        assert_eq!(generate_citekey(&[], None, "All"), "anonndall");
+    }
+}

@@ -1036,6 +1036,13 @@
       "phase": 20,
       "dependencies": ["add-datalog-mcp-repl", "add-datalog-views"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-identifier-ingest",
+      "capability": "identifier-ingest",
+      "phase": 21,
+      "dependencies": ["add-canonical-workspace", "add-asciidoc-documents", "add-evidence-memory"],
+      "status": "in_progress"
     }
   ]
 }

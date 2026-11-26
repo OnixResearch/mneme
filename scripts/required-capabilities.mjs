@@ -93,4 +93,5 @@ export const expectedCapabilities = {
   'add-datalog-provenance-semiring': 'datalog-provenance-semiring',
   'add-datalog-mcp-repl': 'datalog-mcp-repl',
   'add-dbsp-datalog-ivm': 'dbsp-datalog-ivm',
+  'add-identifier-ingest': 'identifier-ingest',
 };

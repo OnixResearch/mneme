@@ -28,6 +28,7 @@ mod gwcmd;
 mod imagecmd;
 mod implementationcmd;
 mod inetcmd;
+mod ingestcmd;
 mod inkcmd;
 mod memorycmd;
 mod minercmd;
@@ -97,6 +98,8 @@ enum Command {
         #[command(subcommand)]
         command: entitycmd::Command,
     },
+    /// Identifier-driven bibliographic ingestion (arXiv ID or DOI).
+    Ingest(ingestcmd::IngestArgs),
     /// Voice notes: audio import, transcription and the whisper.cpp worker.
     Audio {
         #[command(subcommand)]
@@ -1015,6 +1018,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
         Command::Entity { command } => entitycmd::run(command),
+        Command::Ingest(args) => ingestcmd::run(args),
         Command::Audio { command } => audiocmd::run(command),
         Command::Pages { command } => pagescmd::run(command),
         Command::Ink { command } => inkcmd::run(command),
