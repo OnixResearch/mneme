@@ -147,3 +147,29 @@ truncation remain identical to naive written-order evaluation.
 See `mneme-datalog::engine::tests` and `crates/mneme-datalog/tests/datalog.rs`
 in `mneme-core` for the equivalence, cyclic-triangle, permutation, and
 unfactored 5-atom regression tests.
+
+## Free Join worst-case optimal evaluation
+
+Measured 2026-11-26 on `mneme-core` (`fbad335`) for `add-datalog-free-join`:
+
+`mneme-datalog` now evaluates multi-atom rule bodies (2+ positive atoms) with
+deterministic Free Join (`crates/mneme-datalog/src/freejoin.rs`), combining
+sorted `BTreeMap` tries (`FactTrie` on `FactStore`, incrementally updated in
+`add_fact` and shared across atoms with matching `(arity, col_order)`),
+minimum-cardinality multi-way variable-at-a-time intersection, join-before-payload
+variable ordering, and early `Compare` and ground `Negative` pushdown.
+Single-atom and zero-atom rules continue on the planned/indexed path.
+
+| Fixture | Binary indexed (#98) work (status) | Free Join (#131) work (status) | Reduction |
+| --- | --- | --- | --- |
+| Cyclic triangle hub (375 edges, 15 triangles) | `Partial` at default `max_result_rows: 1,000` (`90,332` under raised limit) | `3,829` (`Complete`, `exhaustive: true`, default limits) | `23.6x` |
+| Cyclic 4-clique hub (184 edges, 48 $K_4$ tuples) | `Partial` at default `max_result_rows: 1,000`; `Timeout` at `100,000` (`157,618` under raised limits) | `2,426` (`Complete`, `exhaustive: true`, default limits) | `65.0x` |
+| 5-atom unfactored bridge query (194 records, acyclic) | `10,064` (`Complete`; naive `165,894`) | `8,554` (`Complete`, `exhaustive: true`, default limits) | `1.18x` vs #98 (`19.4x` vs naive) |
+| 2-atom indexed join (`left(k, 0), right(k, s)`, 200 rows) | `684` (`Complete`; naive `4,562`) | `642` (`Complete`, `exhaustive: true`, default limits) | `1.07x` vs #98 (`7.1x` vs naive) |
+
+See `mneme-datalog::engine::tests` (`cyclic_triangle_hub_query_completes_under_default_limits_vs_binary_blowup`,
+`cyclic_four_clique_completes_under_default_limits_vs_binary_blowup`,
+`property_equivalence_against_binary_and_naive_across_cyclic_seeded_programs`) and
+`crates/mneme-datalog/tests/datalog.rs`
+(`cyclic_triangle_and_four_clique_complete_under_default_limits_with_provenance`)
+in `mneme-core` for exact before/after regression and equivalence verification.

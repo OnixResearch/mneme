@@ -1006,6 +1006,14 @@
       "phase": 20,
       "dependencies": ["add-datalog-views", "extract-headless-engine"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-datalog-free-join",
+      "capability": "datalog-free-join",
+      "kind": "tooling",
+      "phase": 20,
+      "dependencies": ["add-datalog-join-planning", "add-datalog-views", "extract-headless-engine"],
+      "status": "in_progress"
     }
   ]
 }
