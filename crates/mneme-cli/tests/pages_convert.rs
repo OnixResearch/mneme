@@ -315,8 +315,12 @@ fn empty_scanned_pdf_fails_closed_with_ocr_diagnostic() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("empty or scanned PDF") && stderr.contains("ocria-nano"),
-        "expected scanned PDF + OCR diagnostic, got: {stderr}"
+        stderr.contains("empty or scanned PDF"),
+        "expected scanned PDF diagnostic, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("ocria-nano"),
+        "expected OCR diagnostic, got: {stderr}"
     );
 }
 

@@ -2761,7 +2761,8 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
             lexical.context_serialized_bytes,
             lexical.questions.iter().fold(0_u64, |total, question| {
                 total.saturating_add(
-                    u64::try_from(question.context_serialized_bytes).unwrap_or(u64::MAX),
+                    u64::try_from(question.context_serialized_bytes)
+                        .expect("context serialized bytes fit in u64"),
                 )
             })
         );
@@ -2775,7 +2776,8 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
         assert!(
             lexical.questions.iter().all(|question| {
                 question.context_text_bytes
-                    <= u64::try_from(limits.max_context_bytes).unwrap_or(u64::MAX)
+                    <= u64::try_from(limits.max_context_bytes)
+                        .expect("max_context_bytes fits in u64")
             }),
             "lexical context bytes stay within the configured limit"
         );
@@ -3142,9 +3144,11 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
             budget: mneme_recall::BudgetUse {
                 items_used: 2,
                 items_allowed: 2,
-                text_bytes_used: u64::try_from(returned_candidate_text_bytes).unwrap_or(u64::MAX),
+                text_bytes_used: u64::try_from(returned_candidate_text_bytes)
+                    .expect("returned candidate text bytes fit in u64"),
                 text_bytes_allowed: 256,
-                excerpt_bytes_used: u64::try_from(excerpt.len()).unwrap_or(u64::MAX),
+                excerpt_bytes_used: u64::try_from(excerpt.len())
+                    .expect("excerpt length fits in u64"),
                 excerpt_bytes_allowed: 32,
                 elapsed_ms_used: 1,
                 elapsed_ms_allowed: 10,
@@ -3165,7 +3169,7 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
         assert_eq!(context[0].text.as_ref(), excerpt.as_str());
         assert_eq!(
             context_bytes(&context),
-            u64::try_from(excerpt.len()).unwrap_or(u64::MAX)
+            u64::try_from(excerpt.len()).expect("excerpt length fits in u64")
         );
         assert!(response.budget.text_bytes_used > context_bytes(&context));
         drop(context);

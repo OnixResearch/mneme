@@ -370,7 +370,7 @@
                 cp -R ${self} source
                 chmod -R u+w source
                 cd source
-                node --test scripts/test-loop-state.mjs scripts/test-core-dependency.mjs
+                node --test scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs
                 touch "$out"
               '';
           desktop-help = pkgs.runCommand "mneme-desktop-help-check" { } ''

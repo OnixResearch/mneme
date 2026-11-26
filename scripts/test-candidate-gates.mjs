@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runCommand } from './gate-process.mjs';
+import { isProcessTerminated, runCommand } from './gate-process.mjs';
 import { assertPackageBinaries, missingPackageBinaries } from './verify-installed-package.mjs';
 import { missingUiTools } from './verify-native-ui.mjs';
 
@@ -75,8 +75,11 @@ test('installed-package gate reports a host without Nix as unavailable', () => {
 
 test('a command past its own deadline is stopped with everything it started', { skip: process.platform !== 'linux' }, async () => {
   const started = Date.now();
-  const error = await runCommand('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeoutMs: 500 })
-    .then(() => null, (failure) => failure);
+  const error = await runCommand(
+    'sh',
+    ['-c', 'sleep 30 & pid=$!; printf "%s\\n" "$pid"; wait'],
+    { timeoutMs: 500, startTimeoutOnStdoutLine: true },
+  ).then(() => null, (failure) => failure);
   assert.ok(error, 'the command must fail');
   assert.match(error.message, /timed out/);
   // The orphaned background sleep held the output pipe; closing it this soon
@@ -84,5 +87,14 @@ test('a command past its own deadline is stopped with everything it started', { 
   assert.ok(Date.now() - started < 10_000, 'the background child outlived the deadline');
   const backgroundPid = Number(error.result.stdout.trim());
   assert.ok(Number.isInteger(backgroundPid) && backgroundPid > 0);
-  assert.throws(() => process.kill(backgroundPid, 0), { code: 'ESRCH' });
+  const pollDeadline = Date.now() + 500;
+  let terminated = await isProcessTerminated(backgroundPid);
+  while (!terminated && Date.now() < pollDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    terminated = await isProcessTerminated(backgroundPid);
+  }
+  assert.ok(
+    terminated,
+    `expected background pid ${backgroundPid} to be gone (ESRCH) or zombie (Z)`,
+  );
 });

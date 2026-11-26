@@ -232,9 +232,7 @@ pub(crate) fn ingest_with_transport(
             existing_doc_id.unwrap_or(predicted_doc_id),
             &doc_rel_path,
             snapshot.revision,
-            false,
-            true,
-            false,
+            IngestDisposition::DryRun,
         ));
     }
 
@@ -384,6 +382,11 @@ pub(crate) fn ingest_with_transport(
     }
 
     let has_pdf = existing_ids.contains(&pdf_source_id) || pdf_bytes.is_some();
+    let disposition = if mutated {
+        IngestDisposition::Committed
+    } else {
+        IngestDisposition::Replayed
+    };
     Ok(build_receipt(
         meta,
         &citekey,
@@ -393,9 +396,7 @@ pub(crate) fn ingest_with_transport(
         document_id,
         &doc_rel_path,
         committed_revision,
-        mutated,
-        false,
-        !mutated,
+        disposition,
     ))
 }
 
@@ -713,6 +714,13 @@ fn render_paper_asciidoc(
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IngestDisposition {
+    DryRun,
+    Committed,
+    Replayed,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_receipt(
     meta: &PaperMetadata,
@@ -723,10 +731,11 @@ fn build_receipt(
     document_id: mneme_core::RecordId,
     document_path: &str,
     workspace_revision: mneme_core::WorkspaceRevisionId,
-    committed: bool,
-    dry_run: bool,
-    replayed: bool,
+    disposition: IngestDisposition,
 ) -> serde_json::Value {
+    let committed = disposition == IngestDisposition::Committed;
+    let dry_run = disposition == IngestDisposition::DryRun;
+    let replayed = disposition == IngestDisposition::Replayed;
     serde_json::json!({
         "schema": "mneme.ingest.receipt.v1",
         "committed": committed,
