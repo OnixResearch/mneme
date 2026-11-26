@@ -523,6 +523,7 @@ fn store_error(error: mneme_store::Failure) -> crate::CliError {
 }
 fn status_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let status = workspace.status().map_err(store_error)?;
+    let mixed_scope_warnings = mixed_scope_warnings(workspace, status.record_count);
     Ok(serde_json::json!({
         "revision": status.revision.to_hex(),
         "sequence": status.sequence,
@@ -530,7 +531,63 @@ fn status_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, 
         "recordCount": status.record_count,
         "blobCount": status.blob_count,
         "pendingPublications": status.pending_publications,
+        "mixedScopeWarnings": mixed_scope_warnings,
     }))
+}
+
+/// Detect active local scope names that appear under more than one scope class
+/// (for example `project:foo` and `workspace:foo`) without failing status.
+fn mixed_scope_warnings(
+    workspace: &mneme_store::Workspace,
+    record_count: usize,
+) -> Vec<serde_json::Value> {
+    if record_count == 0 {
+        return Vec::new();
+    }
+    let Ok(snapshot) = workspace.snapshot() else {
+        return Vec::new();
+    };
+    let mut by_local: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, usize>,
+    > = std::collections::BTreeMap::new();
+    for record in &snapshot.records {
+        *by_local
+            .entry(record.scope.local().to_owned())
+            .or_default()
+            .entry(record.scope.class().symbol().to_owned())
+            .or_insert(0) += 1;
+    }
+    let mut warnings = Vec::new();
+    for (local, class_counts) in by_local {
+        if class_counts.len() <= 1 {
+            continue;
+        }
+        let classes: Vec<String> = class_counts.keys().cloned().collect();
+        let scopes: Vec<String> = class_counts
+            .keys()
+            .map(|class| format!("{class}:{local}"))
+            .collect();
+        let record_counts: std::collections::BTreeMap<String, usize> = class_counts
+            .iter()
+            .map(|(class, &count)| (format!("{class}:{local}"), count))
+            .collect();
+        let detail = record_counts
+            .iter()
+            .map(|(scope, count)| format!("{scope} ({count})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        warnings.push(serde_json::json!({
+            "local": local,
+            "classes": classes,
+            "scopes": scopes,
+            "recordCounts": record_counts,
+            "message": format!(
+                "local scope '{local}' spans multiple scope classes: {detail}"
+            ),
+        }));
+    }
+    warnings
 }
 fn snapshot_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;
