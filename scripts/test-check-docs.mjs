@@ -74,13 +74,30 @@ test('proposal-only plans remain valid without explicit change statuses', async 
   succeeds(f.run());
 });
 
-test('active plans allow an in-progress change and checked tasks', async (t) => {
+test('active plans allow an in-progress change with partial checked tasks', async (t) => {
+  const f = await fixture(t);
+  f.plan.state = 'active';
+  f.plan.changes[0].status = 'in_progress';
+  await f.savePlan();
+  await f.write(`${activePath}/tasks.md`, '# Tasks\n\n- [x] 1.1 Preserve source\n- [ ] 1.2 Archive after verification\n');
+  succeeds(f.run());
+});
+
+test('in-progress changes with 100% tasks checked fail until archived', async (t) => {
   const f = await fixture(t);
   f.plan.state = 'active';
   f.plan.changes[0].status = 'in_progress';
   await f.savePlan();
   await f.write(`${activePath}/tasks.md`, '# Tasks\n\n- [x] 1.1 Preserve source\n');
-  succeeds(f.run());
+  fails(f.run(), /in_progress change has 100% tasks checked \[x\] without archival/);
+
+  await f.archive();
+  const optional = await optionalFixture(f);
+  optional.inventory.state = 'active';
+  optional.experiment.status = 'in_progress';
+  await optional.save();
+  await f.write(`${optional.base}/tasks.md`, '# Tasks\n\n- [x] 1.1 Finish optional work\n');
+  fails(f.run(), /in_progress optional change has 100% tasks checked \[x\] without archival/);
 });
 
 test('implemented archive with completed tasks and baseline permits a complete plan', async (t) => {

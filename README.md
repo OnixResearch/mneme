@@ -8,12 +8,14 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json)
-keeps the eighty-two implemented and archived changes separate from the five
-active capture changes. This status does not claim that
+tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping
+the 88 implemented and archived changes separate from the 5 active capture
+changes. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
-its history and pinning the application to one engine revision.
+its history and pinning the application to one engine revision over public HTTPS
+(`just pin-core <rev>`).
 Lexical recall weights stems by rarity and remains the default
 ([results](docs/benchmarks.md)). The 2026-11-14 reader comparison found semantic
 retrieval identical to lexical on the measured sets, so semantic mode remains
@@ -35,10 +37,10 @@ rename, and the editor's undo history, find and replace, highlighting, outline,
 link completion, checklists and autosave policy); it performs no I/O, reaches storage only
 through its `CatalogSource` port, and the Octet profiles check it as a core
 scope.
-The engine repository owns eleven backend crates: `mneme-kernel` (pure,
+The engine repository owns twelve backend crates: `mneme-kernel` (pure,
 `no_std` decisions), `mneme-core`, `mneme-store`, `mneme-memory`,
 `mneme-retention`, `mneme-consolidation`, `mneme-prolog`, `mneme-doc`,
-`mneme-datalog`, `mneme-recall` and `mneme-api`. Together they
+`mneme-datalog`, `mneme-recall`, `mneme-api`, and `mneme-sync`. Together they
 implement the versioned record contract, the SQLite/blob workspace coordinator,
 attributed evidence and belief policy, scoped retention with resumable cleanup,
 source-first document authoring with bounded image preview, Datalog projections,
@@ -124,9 +126,11 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The eighty-two archived baselines are under
+and an implementation task list. The 88 archived required baselines (plus 20
+archived optional experiment baselines) are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
-paths are recorded in [`docs/plan.json`](docs/plan.json).
+paths are recorded in [`docs/plan.json`](docs/plan.json) and
+[`docs/experiments.json`](docs/experiments.json).
 
 | Change | Capability |
 | --- | --- |
@@ -212,6 +216,12 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |
+| [add-datalog-join-planning](openspec/changes/archive/2026-11-26-add-datalog-join-planning/proposal.md) | Deterministic indexed Datalog joins and cardinality-aware greedy rule body planning |
+| [add-datalog-free-join](openspec/changes/archive/2026-11-26-add-datalog-free-join/proposal.md) | Worst-case optimal deterministic Free Join sorted-trie evaluator for cyclic Datalog queries |
+| [add-datalog-provenance-semiring](openspec/changes/archive/2026-11-26-add-datalog-provenance-semiring/proposal.md) | Algebraic epistemic provenance semiring (`Accepted > Proposed > Rejected`) and bounded Why-Not explanations |
+| [add-datalog-mcp-repl](openspec/changes/archive/2026-11-26-add-datalog-mcp-repl/proposal.md) | Session-scoped, read-only, revision-pinned Dynamic Datalog REPL over MCP |
+| [add-dbsp-datalog-ivm](openspec/changes/archive/2026-11-26-add-dbsp-datalog-ivm/proposal.md) | DBSP Z-set incremental view maintenance across committed workspace revisions |
+| [add-identifier-ingest](openspec/changes/archive/2026-11-26-add-identifier-ingest/proposal.md) | Bibliographic ingestion by arXiv ID or DOI with deterministic citekeys and optional retained PDFs |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),

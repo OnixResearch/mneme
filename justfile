@@ -32,6 +32,15 @@ fmt:
 proofs:
     node scripts/verify-core-dependency.mjs proofs
 
+# Atomically pin OnixResearch/mneme-core across Cargo.toml, Cargo.lock,
+# crates/mneme-android/Cargo.lock, flake.nix, and flake.lock.
+pin-core rev:
+    node scripts/pin-core.mjs {{rev}}
+
+# Verify all 5 core pin files match the exact same HTTPS commit SHA.
+verify-core-pin:
+    node scripts/verify-core-dependency.mjs verify
+
 # Real behavioral acceptance: every required suite must pass and no required
 # capability may remain unimplemented.
 acceptance:

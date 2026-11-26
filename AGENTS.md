@@ -6,12 +6,21 @@ This repository contains specifications and five application crates:
 `mneme-notes` (the pure notes core), `mneme-desktop`, `mneme-tablet` (stylus
 input on Wayland), `mneme-eval` and `mneme-cli`, plus the Android app
 `crates/mneme-android` in its own Cargo
-workspace. Eleven backend libraries and the
-kernel proofs belong to private `OnixResearch/mneme-core`; the application
-consumes one exact engine revision, not a sibling checkout or local source copy.
-[`docs/plan.json`](docs/plan.json) lists eighty-two implemented and archived
-changes: sixty-eight product capabilities and fourteen tooling capabilities. All
-eighty-two have populated baselines, including authenticated import, bounded
+workspace. Twelve backend libraries (`mneme-kernel`, `mneme-core`,
+`mneme-store`, `mneme-memory`, `mneme-consolidation`, `mneme-prolog`,
+`mneme-retention`, `mneme-doc`, `mneme-datalog`, `mneme-recall`, `mneme-api`,
+and `mneme-sync`) and the kernel proofs belong to public
+`OnixResearch/mneme-core`; the application consumes one exact engine revision
+over public HTTPS across all five pin files (`Cargo.toml`, `Cargo.lock`,
+`crates/mneme-android/Cargo.lock`, `flake.nix`, `flake.lock`) managed via
+`just pin-core <rev>`, not a sibling checkout or local source copy.
+[`docs/plan.json`](docs/plan.json) lists 93 changes (76 product capabilities
+and 17 tooling capabilities): 88 are implemented and archived with populated
+baselines under `openspec/specs/`, and 5 capture qualification changes remain
+active (`add-handwriting-pages`, `add-native-ink`, `add-live-dictation`,
+`add-android-media`, `evaluate-capture-workflows`). [`docs/experiments.json`](docs/experiments.json)
+tracks 21 optional experiments (20 archived, 1 active). The 88 archived required
+changes include authenticated import, bounded
 query modes, branching scenarios, draft custody, typed MCP tools, optional
 semantic retrieval, bounded model extraction, versioned work projection,
 candidate-slice verification, admitted-work assurance, reader-candidate
@@ -55,12 +64,15 @@ The repository also supplies the pinned Nix development environment and the
 
 ## Workflow
 
-Use the OpenSpec workflow requested for this repository. This does not migrate
-other OnixResearch projects away from their own Cairn or OpenSpec workflows.
-Planned behavior lives under `openspec/changes/`; archived behavior lives under
-`openspec/changes/archive/` with its baseline in `openspec/specs/`. Archive a
-change and populate the baseline only after its implementation and relevant
-verification exist. Keep unrelated changes separate.
+Use the OpenSpec workflow for product capability specifications in this
+repository. Planned capability behavior lives under `openspec/changes/`;
+archived behavior lives under `openspec/changes/archive/` with its baseline in
+`openspec/specs/`. Archive a change and populate its baseline as soon as its
+implementation and relevant verification exist (`scripts/check-docs.mjs` fails
+on `in_progress` changes with 100% tasks checked `[x]` without archival).
+Cross-repository audit and multi-crate implementation campaigns live separately
+under `.cairn/changes/` and do not replace OpenSpec capability baselines. Keep
+unrelated changes separate.
 
 Use the pinned Nix shell and OpenSpec version from package-lock.json:
 

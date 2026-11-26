@@ -653,12 +653,12 @@
         "rev": "882d37e53478ec321c384d96f29170ca3685ce16",
         "revCount": 235,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/mneme-core.git"
+        "url": "https://github.com/OnixResearch/mneme-core.git"
       },
       "original": {
         "rev": "882d37e53478ec321c384d96f29170ca3685ce16",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/mneme-core.git"
+        "url": "https://github.com/OnixResearch/mneme-core.git"
       }
     },
     "nickel-1-17-0": {

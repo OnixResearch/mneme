@@ -10,7 +10,8 @@
         "add-canonical-workspace",
         "add-agent-memory-api"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-miner-contract"
     },
     {
       "id": "add-optional-inet-compute",
@@ -87,7 +88,8 @@
       "dependencies": [
         "add-asciidoc-documents"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-26-add-batch-import-and-streaming-blobs"
     },
     {
       "id": "add-derived-acquisition",

@@ -267,6 +267,11 @@ export async function auditOptionalChange(root, change, archiveEntries) {
     else if (implemented) errors.push(`${base}: implemented optional change has unfinished task ${match[2]}`);
   }
   if (implemented && /^\s*[-*+] \[ \]\s+/m.test(taskText)) errors.push(`${base}: implemented optional change has unchecked tasks`);
+  if (status === 'in_progress' && taskMatches.length > 0
+    && result.completedTasks === taskMatches.length
+    && !/^\s*[-*+] \[ \]\s+/m.test(taskText)) {
+    errors.push(`${base}: in_progress optional change has 100% tasks checked [x] without archival; archive the change and populate its baseline`);
+  }
   if (change.inventoryState === 'proposal-only' && result.completedTasks) {
     errors.push(`Proposal-only optional inventory contains ${result.completedTasks} completed implementation tasks (${id})`);
   }

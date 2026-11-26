@@ -79,20 +79,13 @@ disabled_lints = [
   "path_segment_repetition",
   "excessive_file_length",
   "module_file_count",
-  # No `use ... as` aliases remain in crates/*/src, so this entry no longer
-  # suppresses anything; it is kept only until the all-lint ratchet owns this
-  # profile and removes the dead entry.
-  "renamed_imports",
-  # No `_` module filenames remain in crates/*/src either; obsolete for the same
-  # reason.
-  "underscore_in_module_filename",
 ]
 
-# Gate semantics: the 62 lints disabled above plus the 15 below account for all
-# 77 the pinned runner registers. The eight deny-level lints fail the check on a
-# finding. The seven Octet leaves at warn are named explicitly because Octet maps
-# warn-level findings to exit 0: they are visible here, but only `octet-all`
-# fails on them.
+# Gate semantics: the 60 lints disabled above plus the 17 remaining active lints
+# (15 configured below plus `renamed_imports` and `underscore_in_module_filename`
+# at their defaults) account for all 77 the pinned runner registers. The eight
+# deny-level lints fail the check on a finding. The warn-level lints are visible
+# here, but only `octet-all` fails on them.
 [octet.lint_levels]
 ambient_clock = "deny"
 compound_assertion = "deny"

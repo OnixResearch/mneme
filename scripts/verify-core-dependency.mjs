@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Verify the exact private engine revision consumed by Cargo, then run either
-// its source-bound flake checks or its proof gate outside a Nix build sandbox.
+// Verify the exact public engine revision consumed across all five pin files
+// (Cargo.toml, Cargo.lock, crates/mneme-android/Cargo.lock, flake.nix, flake.lock),
+// then run either its source-bound flake checks or its proof gate outside a Nix sandbox.
 import { chmod, cp, lstat, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
@@ -8,11 +9,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const CORE_REPO_URL = 'ssh://git@github.com/OnixResearch/mneme-core.git';
+export const CORE_REPO_URL = 'https://github.com/OnixResearch/mneme-core.git';
 export const CORE_CRATES = [
   'mneme-kernel', 'mneme-core', 'mneme-store', 'mneme-memory', 'mneme-consolidation',
   'mneme-prolog', 'mneme-retention', 'mneme-doc', 'mneme-datalog', 'mneme-recall', 'mneme-api',
   'mneme-sync',
+];
+export const ANDROID_CORE_CRATES = [
+  'mneme-kernel', 'mneme-core', 'mneme-store', 'mneme-memory', 'mneme-consolidation',
+  'mneme-retention', 'mneme-doc', 'mneme-datalog', 'mneme-recall',
 ];
 
 function fail(message) {
@@ -47,8 +52,27 @@ function lockPackages(lockfile) {
   });
 }
 
-/** Validate that consumer manifests and the Nix input share one immutable Git revision. */
-export function pinnedCoreRevision({ cargoManifest, cargoLock, flakeLock }) {
+function validateFlakeNix(flakeNix, revision) {
+  if (typeof flakeNix !== 'string' || !flakeNix.trim()) {
+    fail('flake.nix is missing or empty');
+  }
+  const expectedFlakeUrl = `git+${CORE_REPO_URL}?rev=${revision}`;
+  const mnemeCoreBlock = /\bmnemeCore\s*=\s*\{([\s\S]*?)\};/m.exec(flakeNix);
+  const actualFlakeUrl = mnemeCoreBlock
+    ? /\burl\s*=\s*"([^"]+)"\s*;/m.exec(mnemeCoreBlock[1])?.[1]
+    : null;
+  if (actualFlakeUrl !== expectedFlakeUrl) {
+    fail(`flake.nix mnemeCore.url must be "${expectedFlakeUrl}" (found ${JSON.stringify(actualFlakeUrl)})`);
+  }
+  const expectedCargoSource = `git+${CORE_REPO_URL}?rev=\${mnemeCore.rev}#\${mnemeCore.rev}`;
+  const actualCargoSource = /\bcoreCargoSource\s*=\s*"([^"]+)"\s*;/m.exec(flakeNix)?.[1] ?? null;
+  if (actualCargoSource !== expectedCargoSource) {
+    fail(`flake.nix coreCargoSource must be "${expectedCargoSource}" (found ${JSON.stringify(actualCargoSource)})`);
+  }
+}
+
+/** Validate that all 5 core pin files share one immutable Git revision and HTTPS URL. */
+export function pinnedCoreRevision({ cargoManifest, cargoLock, androidCargoLock, flakeNix, flakeLock }) {
   const rootNode = flakeLock.nodes?.[flakeLock.root ?? 'root'];
   const inputNodeName = rootNode?.inputs?.mnemeCore;
   const inputNode = typeof inputNodeName === 'string' ? flakeLock.nodes?.[inputNodeName] : null;
@@ -59,8 +83,10 @@ export function pinnedCoreRevision({ cargoManifest, cargoLock, flakeLock }) {
     || original?.type !== 'git' || original.url !== CORE_REPO_URL || original.rev !== revision
     || typeof revision !== 'string' || !/^[a-f0-9]{40}$/.test(revision)
     || typeof locked.narHash !== 'string' || !/^sha256-[A-Za-z0-9+/]{43}=$/.test(locked.narHash)) {
-    fail('flake.lock must pin the mnemeCore input to the private Git source with a full revision and NAR hash');
+    fail(`flake.lock must pin the mnemeCore input to ${CORE_REPO_URL} with a full revision and NAR hash`);
   }
+
+  validateFlakeNix(flakeNix, revision);
 
   const dependencies = workspaceDependencies(cargoManifest);
   for (const crate of CORE_CRATES) {
@@ -78,6 +104,24 @@ export function pinnedCoreRevision({ cargoManifest, cargoLock, flakeLock }) {
       fail(`Cargo.lock must contain exactly one ${crate} package from ${expectedSource}`);
     }
   }
+
+  if (typeof androidCargoLock !== 'string' || !androidCargoLock.trim()) {
+    fail('crates/mneme-android/Cargo.lock is missing or empty');
+  }
+  const androidPackages = lockPackages(androidCargoLock);
+  for (const crate of ANDROID_CORE_CRATES) {
+    const matches = androidPackages.filter((packageRecord) => packageRecord.name === crate);
+    if (matches.length !== 1 || matches[0].source !== expectedSource) {
+      fail(`crates/mneme-android/Cargo.lock must contain exactly one ${crate} package from ${expectedSource}`);
+    }
+  }
+  for (const crate of CORE_CRATES) {
+    const matches = androidPackages.filter((packageRecord) => packageRecord.name === crate);
+    if (matches.length > 0 && (matches.length !== 1 || matches[0].source !== expectedSource)) {
+      fail(`crates/mneme-android/Cargo.lock has drifted ${crate} package (expected ${expectedSource})`);
+    }
+  }
+
   return { revision, narHash: locked.narHash, source: expectedSource };
 }
 
@@ -96,16 +140,18 @@ function run(label, command, args, cwd = root) {
   return result.stdout;
 }
 
-async function readPin() {
-  const [cargoManifest, cargoLock, flakeLockText] = await Promise.all([
-    readFile(path.join(root, 'Cargo.toml'), 'utf8'),
-    readFile(path.join(root, 'Cargo.lock'), 'utf8'),
-    readFile(path.join(root, 'flake.lock'), 'utf8'),
+export async function readPin(repoRoot = root) {
+  const [cargoManifest, cargoLock, androidCargoLock, flakeNix, flakeLockText] = await Promise.all([
+    readFile(path.join(repoRoot, 'Cargo.toml'), 'utf8'),
+    readFile(path.join(repoRoot, 'Cargo.lock'), 'utf8'),
+    readFile(path.join(repoRoot, 'crates/mneme-android/Cargo.lock'), 'utf8'),
+    readFile(path.join(repoRoot, 'flake.nix'), 'utf8'),
+    readFile(path.join(repoRoot, 'flake.lock'), 'utf8'),
   ]);
   let flakeLock;
   try { flakeLock = JSON.parse(flakeLockText); }
   catch (error) { fail(`cannot parse flake.lock: ${error.message}`); }
-  return pinnedCoreRevision({ cargoManifest, cargoLock, flakeLock });
+  return pinnedCoreRevision({ cargoManifest, cargoLock, androidCargoLock, flakeNix, flakeLock });
 }
 
 async function resolveCoreSource(expectedNarHash) {
@@ -169,8 +215,14 @@ async function proofCheckout(source, revision) {
 }
 
 async function main(mode) {
-  if (!['checks', 'proofs'].includes(mode)) fail('usage: node scripts/verify-core-dependency.mjs <checks|proofs>');
+  if (!['verify', 'checks', 'proofs'].includes(mode)) {
+    fail('usage: node scripts/verify-core-dependency.mjs <verify|checks|proofs>');
+  }
   const pin = await readPin();
+  if (mode === 'verify') {
+    console.log(`Core dependency pins verified across all 5 files: ${pin.revision} (${pin.source})`);
+    return;
+  }
   const source = await resolveCoreSource(pin.narHash);
   if (mode === 'checks') {
     process.stdout.write(run(`pinned engine flake checks at ${pin.revision}`, 'nix', [
