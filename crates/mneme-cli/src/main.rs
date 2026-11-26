@@ -21,6 +21,7 @@ mod datalogcmd;
 mod dictationcmd;
 mod directioncmd;
 mod documentcmd;
+mod entitycmd;
 mod exchangecmd;
 mod gwcmd;
 mod imagecmd;
@@ -89,6 +90,11 @@ enum Command {
     Document {
         #[command(subcommand)]
         command: DocumentCmd,
+    },
+    /// Indexed entity metadata queries.
+    Entity {
+        #[command(subcommand)]
+        command: entitycmd::Command,
     },
     /// Voice notes: audio import, transcription and the whisper.cpp worker.
     Audio {
@@ -583,10 +589,12 @@ enum RecordCommand {
         /// Tagged document containing one envelope or a sequence of envelopes.
         file: String,
     },
-    /// Show validated record metadata, including acquisition and derivation on source revisions.
+    /// Show validated record metadata from a tagged document, or print a workspace record's current revision.
     Show {
-        /// Tagged document containing one envelope or a sequence of envelopes.
-        file: String,
+        /// Tagged document path (or `-` for stdin), or workspace root when `<RECORD_ID>` is given.
+        target: String,
+        /// Optional record ID hex when reading from a workspace root.
+        record_id: Option<String>,
     },
 }
 
@@ -837,6 +845,19 @@ pub(crate) enum DocumentCmd {
         root: std::path::PathBuf,
         document: String,
     },
+    /// List indexed documents in a workspace.
+    List {
+        root: std::path::PathBuf,
+        /// Filter documents by scope (`class:local`).
+        #[arg(long)]
+        scope: Option<String>,
+        /// Keyset cursor (`recordId` hex) to resume after.
+        #[arg(long)]
+        after: Option<String>,
+        /// Maximum number of documents to return (1..=1000).
+        #[arg(long)]
+        limit: Option<u32>,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -913,6 +934,11 @@ pub(crate) fn parse_scope_id(text: &str) -> Result<mneme_core::ScopeId, CliError
     mneme_core::ScopeId::new(class, local).map_err(|message| CliError::Message(message.to_owned()))
 }
 
+/// Parse one 32-hex-digit record identifier.
+pub(crate) fn parse_record_id(text: &str) -> Result<mneme_core::RecordId, CliError> {
+    mneme_core::RecordId::from_hex(text).map_err(|message| CliError::Message(message.to_owned()))
+}
+
 /// The current wall-clock instant, recorded through the one ambient-clock
 /// boundary the CLI owns.
 pub(crate) fn now_timestamp() -> Result<mneme_core::Timestamp, CliError> {
@@ -931,6 +957,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
+        Command::Entity { command } => entitycmd::run(command),
         Command::Audio { command } => audiocmd::run(command),
         Command::Pages { command } => pagescmd::run(command),
         Command::Ink { command } => inkcmd::run(command),
@@ -1012,24 +1039,39 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
             print_json(&document)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
-        RecordCommand::Show { file } => {
-            let text = read_input(Some(&file))?;
-            let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
-            let values = match singles_or_batch(document).map_err(CliError::Message)? {
-                Batch::Single(single) => vec![single],
-                Batch::Many(many) => many,
+        RecordCommand::Show { target, record_id } => {
+            let document = match record_id {
+                Some(record_id) => {
+                    let record_id = parse_record_id(&record_id)?;
+                    let workspace = open_workspace(std::path::Path::new(&target))?;
+                    let envelope = workspace
+                        .current_record(record_id)
+                        .map_err(|error| CliError::Message(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliError::Message(format!("record {} was not found", record_id.to_hex()))
+                        })?;
+                    mneme_core::encode_document(&envelope.to_value())
+                }
+                None => {
+                    let text = read_input(Some(&target))?;
+                    let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
+                    let values = match singles_or_batch(document).map_err(CliError::Message)? {
+                        Batch::Single(single) => vec![single],
+                        Batch::Many(many) => many,
+                    };
+                    let mut records = Vec::with_capacity(values.len());
+                    for value in values {
+                        let envelope = mneme_core::validate_record_value(
+                            &value,
+                            &mneme_core::SchemaRegistry::production(),
+                            None,
+                        )
+                        .map_err(CliError::Diagnostics)?;
+                        records.push(show_json(&envelope)?);
+                    }
+                    serde_json::json!({ "records": records })
+                }
             };
-            let mut records = Vec::with_capacity(values.len());
-            for value in values {
-                let envelope = mneme_core::validate_record_value(
-                    &value,
-                    &mneme_core::SchemaRegistry::production(),
-                    None,
-                )
-                .map_err(CliError::Diagnostics)?;
-                records.push(show_json(&envelope)?);
-            }
-            let document = serde_json::json!({ "records": records });
             print_json(&document)?;
             Ok(std::process::ExitCode::SUCCESS)
         }

@@ -34,7 +34,6 @@
       "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
     },
     {
-<<<<<<< HEAD
       "id": "add-workspace-verify",
       "capability": "workspace-verify",
       "dependencies": [
@@ -108,6 +107,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-pages-convert"
+    },
+    {
+      "id": "add-metadata-projection",
+      "capability": "metadata-projection",
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-asciidoc-documents",
+        "add-retention-and-retraction"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-metadata-projection"
     }
   ]
 }
