@@ -2852,3 +2852,349 @@ fn datalog_repl_mcp_enforces_pinning_stratification_limits_and_authority() {
         "REPL must remain strictly read-only"
     );
 }
+
+#[test]
+fn datalog_repl_mcp_advance_steps_across_commits_incrementally() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let mut workspace = mneme_store::Workspace::create(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("create workspace");
+    let base_rev = workspace.current_revision().expect("base");
+
+    let e1 = mneme_core::RecordId::from_bytes([0x11; 16]);
+    let e2 = mneme_core::RecordId::from_bytes([0x22; 16]);
+    let e3 = mneme_core::RecordId::from_bytes([0x33; 16]);
+    let rel_id = mneme_core::RecordId::from_bytes([0x44; 16]);
+    let rev1 = workspace
+        .commit(mneme_store::CommitCommand {
+            base: base_rev,
+            actor: "mcp-advance-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "seed-advance".to_owned(),
+            records: vec![
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e1,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x11; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Alpha Paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e2,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x22; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Beta Paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e3,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x33; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("concept"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Concept C"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Relation,
+                    record_id: rel_id,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x44; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("relation-type"),
+                            mneme_core::Value::symbol("bridges"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("from"),
+                            mneme_core::Reference::local(e1, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                        (
+                            mneme_core::Symbol::from("to"),
+                            mneme_core::Reference::local(e3, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+            ],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("commit1")
+        .revision;
+
+    let session_file = temp.path().join("session.json");
+    std::fs::write(
+        &session_file,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "mcp-repl-agent",
+            "workspace_root": root,
+            "scopes": ["project:cedar"]
+        }))
+        .expect("serialize session"),
+    )
+    .expect("write session");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["agent", "mcp", "--session"])
+        .arg(&session_file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut mcp = Session::from_child(child);
+
+    let open_resp = mcp.call(
+        801,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "open-adv",
+            "scope": "project:cedar",
+            "action": "open"
+        }),
+    );
+    assert_eq!(open_resp["result"]["isError"], false, "{open_resp}");
+    let open_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&open_resp)).expect("open json");
+    let session_id = open_json["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+
+    let paper_rule = serde_json::json!({
+        "id": "r-paper",
+        "head": {
+            "predicate": "paper_in_class",
+            "terms": [
+                { "kind": { "$symbol": "variable" }, "name": "E" },
+                { "kind": { "$symbol": "variable" }, "name": "Name" }
+            ]
+        },
+        "body": [{
+            "kind": { "$symbol": "positive" },
+            "atom": {
+                "predicate": "entity",
+                "terms": [
+                    { "kind": { "$symbol": "variable" }, "name": "E" },
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "paper" } },
+                    { "kind": { "$symbol": "variable" }, "name": "Name" }
+                ]
+            }
+        }]
+    });
+    let add1 = mcp.call(
+        802,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-adv-1",
+            "scope": "project:cedar",
+            "action": "add_rule",
+            "session_id": session_id,
+            "rule": paper_rule
+        }),
+    );
+    assert_eq!(add1["result"]["isError"], false, "{add1}");
+
+    // Commit rev2 inserting a new paper e4 and replacing e1's label.
+    let e4 = mneme_core::RecordId::from_bytes([0x55; 16]);
+    let rev2 = workspace
+        .commit(mneme_store::CommitCommand {
+            base: rev1,
+            actor: "mcp-advance-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "commit-2".to_owned(),
+            records: vec![
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e1,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x12; 16]),
+                    predecessor: Some(mneme_core::RevisionId::from_bytes([0x11; 16])),
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Alpha Revised"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+                mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: e4,
+                    revision_id: mneme_core::RevisionId::from_bytes([0x55; 16]),
+                    predecessor: None,
+                    scope: scope(),
+                    payload: mneme_core::Payload::new([
+                        (
+                            mneme_core::Symbol::from("entity-type"),
+                            mneme_core::Value::symbol("paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("label"),
+                            mneme_core::Value::string("Gamma Paper"),
+                        ),
+                        (
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::dictionary([]),
+                        ),
+                    ]),
+                },
+            ],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("commit2")
+        .revision;
+
+    // Before advance, query_relation reports stale = true and servedRevision = rev1.
+    let stale_q = mcp.call(
+        803,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "q-stale",
+            "scope": "project:cedar",
+            "action": "query_relation",
+            "session_id": session_id,
+            "relation": "paper_in_class"
+        }),
+    );
+    assert_eq!(stale_q["result"]["isError"], false, "{stale_q}");
+    let stale_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&stale_q)).expect("stale json");
+    assert_eq!(stale_json["result"]["stale"], true);
+    assert_eq!(
+        stale_json["result"]["rows"].as_array().expect("rows").len(),
+        2
+    );
+
+    // Advance incrementally to head (rev2).
+    let adv_resp = mcp.call(
+        804,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "adv-1",
+            "scope": "project:cedar",
+            "action": "advance",
+            "session_id": session_id
+        }),
+    );
+    assert_eq!(adv_resp["result"]["isError"], false, "{adv_resp}");
+    let adv_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&adv_resp)).expect("advance json");
+    assert_eq!(adv_json["action"], "advance");
+    assert_eq!(adv_json["summary"]["servedRevision"], rev2.to_hex());
+
+    let fresh_q = mcp.call(
+        805,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "q-fresh",
+            "scope": "project:cedar",
+            "action": "query_relation",
+            "session_id": session_id,
+            "relation": "paper_in_class"
+        }),
+    );
+    assert_eq!(fresh_q["result"]["isError"], false, "{fresh_q}");
+    let fresh_json: serde_json::Value =
+        serde_json::from_str(&tool_text(&fresh_q)).expect("fresh json");
+    assert_eq!(fresh_json["result"]["stale"], false);
+    assert_eq!(fresh_json["result"]["servedRevision"], rev2.to_hex());
+    let rows = fresh_json["result"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .any(|r| r["values"][1] == serde_json::json!({ "t": "string", "v": "Alpha Revised" }))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r["values"][1] == serde_json::json!({ "t": "string", "v": "Gamma Paper" }))
+    );
+
+    let close_resp = mcp.call(
+        806,
+        "mneme_datalog_repl",
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "close-adv",
+            "scope": "project:cedar",
+            "action": "close",
+            "session_id": session_id
+        }),
+    );
+    assert_eq!(close_resp["result"]["isError"], false, "{close_resp}");
+}

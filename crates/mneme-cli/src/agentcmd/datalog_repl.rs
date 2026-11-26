@@ -29,7 +29,7 @@ struct ReplEntry {
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": TOOL_NAME,
-        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog REPL pinned to one workspace revision. Supports open, add_rule, retract_rule, query_relation, status, and close without mutating committed records.",
+        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog REPL pinned to one workspace revision. Supports open, add_rule, retract_rule, query_relation, advance, status, and close without mutating committed records.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -49,7 +49,7 @@ pub(super) fn tool() -> serde_json::Value {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "status", "close"],
+                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "advance", "status", "close"],
                     "description": "REPL operation to execute."
                 },
                 "session_id": {
@@ -58,7 +58,7 @@ pub(super) fn tool() -> serde_json::Value {
                 },
                 "revision": {
                     "type": "string",
-                    "description": "Optional canonical lowercase 32-hex workspace revision id to pin on open (defaults to current head at open)."
+                    "description": "Optional canonical lowercase 32-hex workspace revision id to pin on open or step to on advance (defaults to current head)."
                 },
                 "limits": {
                     "type": "object",
@@ -272,6 +272,22 @@ fn execute_call(
                 "result": query_json(&result, entry.session.total_work(), entry.session.limits().max_total_work),
             }))
         }
+        "advance" => {
+            let session_id = required_non_empty_str(object, "session_id")?;
+            let revision = parse_optional_revision(object.get("revision"))?;
+            let entry = authorized_entry_mut(registry, session_id, &scope)?;
+            let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+            let summary = entry
+                .session
+                .advance_to_revision(&mut workspace, revision)
+                .map_err(mneme_api::ApiError::from_datalog)?;
+            Ok(serde_json::json!({
+                "requestId": request_id,
+                "sessionId": session_id,
+                "action": "advance",
+                "summary": summary_json(&summary),
+            }))
+        }
         "status" => {
             let session_id = required_non_empty_str(object, "session_id")?;
             let entry = authorized_entry_mut(registry, session_id, &scope)?;
@@ -337,17 +353,7 @@ fn open_session(
             ),
         ));
     }
-    let revision = match object.get("revision") {
-        None => None,
-        Some(value) => {
-            let text = value
-                .as_str()
-                .ok_or_else(|| mneme_api::ApiError::invalid("revision must be text"))?;
-            let parsed = mneme_core::WorkspaceRevisionId::from_hex(text)
-                .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
-            Some(parsed)
-        }
-    };
+    let revision = parse_optional_revision(object.get("revision"))?;
     let limits = parse_limits(object.get("limits"))?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let access = mneme_memory::Access::scopes(local_session.scopes().cloned());
@@ -398,6 +404,20 @@ fn authorized_entry_mut<'a>(
         ));
     }
     Ok(entry)
+}
+
+fn parse_optional_revision(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<mneme_core::WorkspaceRevisionId>, mneme_api::ApiError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| mneme_api::ApiError::invalid("revision must be text"))?;
+    let parsed = mneme_core::WorkspaceRevisionId::from_hex(text)
+        .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
+    Ok(Some(parsed))
 }
 
 fn open_workspace(

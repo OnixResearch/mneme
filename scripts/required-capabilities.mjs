@@ -92,4 +92,5 @@ export const expectedCapabilities = {
   'add-datalog-free-join': 'datalog-free-join',
   'add-datalog-provenance-semiring': 'datalog-provenance-semiring',
   'add-datalog-mcp-repl': 'datalog-mcp-repl',
+  'add-dbsp-datalog-ivm': 'dbsp-datalog-ivm',
 };
