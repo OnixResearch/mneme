@@ -8,6 +8,7 @@
 - [ ] Add `proptest` differential suite for DBSP IVM (`advance_to_revision` == fresh `Service::build`) in `crates/mneme-datalog`.
 - [ ] Add `proptest` suites for RBSR set reconciliation convergence and `concap` ACI/delegation-attenuation laws in `crates/mneme-sync`.
 - [ ] Add `proptest` round-trip & 1-byte bitflip rejection suite for `outboard.rs` (`bao-tree`), `dedup.rs` (FastCDC + Zstd dicts), and `payload.rs` in `crates/mneme-store`.
+- [ ] Vendor official `gitlab.com/preserves/preserves/tests/samples.bin` (with pinned commit SHA & Apache-2.0 notice) into `crates/mneme-core/tests/` and add a wire-conformance oracle verifying canonical round-trip + invalid/non-canonical rejection in `mneme_core::{binary, transport}` without adding `preserves-rs` as a runtime dependency.
 
 ## Phase 3 — Criterion Micro-Benchmarks & CI Smoke Gate
 - [ ] Add `[[bench]]` Criterion targets for Free Join, DBSP IVM, RBSR diffing, FastCDC/Zstd, and 10k-note save/metadata lookup.
