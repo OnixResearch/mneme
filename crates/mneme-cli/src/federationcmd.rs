@@ -224,9 +224,10 @@ pub(crate) fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate
         config.max_limits = max_limits;
         let server = mneme_api::federation::VaultFederationServer::spawn(config)
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        let key_for_quinn = secret_key
-            .clone()
-            .unwrap_or_else(|| iroh::SecretKey::from_bytes(&random_seed_bytes()));
+        let key_for_quinn = match secret_key {
+            Some(key) => key,
+            None => iroh::SecretKey::from_bytes(&random_seed_bytes()?),
+        };
         let iroh_ep = bind_iroh_endpoint(Some(key_for_quinn.clone()), args.no_relay).await?;
         let router = server.serve_iroh(iroh_ep.clone());
         let quinn_info = match args.quinn_listen {
@@ -386,12 +387,14 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn random_seed_bytes() -> [u8; 32] {
+fn random_seed_bytes() -> Result<[u8; 32], crate::CliError> {
     let mut seed = [0_u8; 32];
-    if getrandom::fill(&mut seed).is_ok() {
-        return seed;
-    }
-    seed
+    getrandom::fill(&mut seed).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot generate ephemeral federation identity: {error}"
+        ))
+    })?;
+    Ok(seed)
 }
 
 fn datalog_to_federation_limits(
