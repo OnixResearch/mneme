@@ -1,5 +1,7 @@
 //! Bounded original/page export, durable page jobs and the official worker.
 
+mod convert;
+mod epub;
 mod jobs;
 mod paddle;
 
@@ -7,6 +9,8 @@ mod paddle;
 pub(crate) enum Command {
     /// Retain an exact PNG/JPEG or PDF and create its note, without inference.
     Import(ImportArgs),
+    /// Convert a retained PDF into a derived AsciiDoc companion and/or EPUB 3 export.
+    Convert(convert::ConvertArgs),
     /// Recognize pending pages; Ctrl-C durably stops and reaps the worker.
     Recognize(jobs::Args),
     /// Explicitly retry uncertain/failed/cancelled pages and continue the job.
@@ -46,6 +50,7 @@ pub(crate) enum Command {
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         Command::Import(args) => import(&args),
+        Command::Convert(args) => convert::run(&args),
         Command::Recognize(args) => jobs::run(&args, jobs::Action::Recognize),
         Command::Retry(args) => jobs::run(&args, jobs::Action::Retry),
         Command::Status(args) => jobs::run(&args, jobs::Action::Status),
@@ -110,6 +115,9 @@ pub(crate) struct ImportArgs {
     /// Explicit page-renderer.json. Images need no renderer.
     #[arg(long)]
     renderer: Option<std::path::PathBuf>,
+    /// Optionally convert an imported PDF immediately into AsciiDoc and/or EPUB 3.
+    #[arg(long, value_enum)]
+    convert: Option<convert::ConvertFormat>,
 }
 
 fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
@@ -150,8 +158,37 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
     } else {
         "mneme-image"
     };
+    let converted = if let Some(format) = args.convert {
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(crate::CliError::Message(
+                "--convert requires an application/pdf input".to_owned(),
+            ));
+        }
+        let scope = crate::parse_scope_id(&args.scope)?;
+        Some(convert::convert_source(
+            &args.root,
+            &args.actor,
+            &scope,
+            imported.capture,
+            convert::ConvertOptions {
+                format,
+                backend: convert::ConvertBackend::Auto,
+                out: None,
+                allow_network: false,
+                source_url: None,
+                title: args.title.as_deref(),
+                path: None,
+                retain_epub: matches!(
+                    format,
+                    convert::ConvertFormat::Epub | convert::ConvertFormat::Both
+                ),
+            },
+        )?)
+    } else {
+        None
+    };
     crate::print_json(
-        &serde_json::json!({"document":imported.document.to_hex(),"title":imported.title,"capture":format!("{prefix}:{}/{}",imported.capture.source().to_hex(),imported.capture.revision().to_hex()),"page-count":imported.page_count,"recognition":"not-queued","original-retained":true}),
+        &serde_json::json!({"document":imported.document.to_hex(),"title":imported.title,"capture":format!("{prefix}:{}/{}",imported.capture.source().to_hex(),imported.capture.revision().to_hex()),"page-count":imported.page_count,"recognition":"not-queued","original-retained":true,"converted":converted}),
     )?;
     Ok(std::process::ExitCode::SUCCESS)
 }

@@ -25,6 +25,7 @@ mneme-consolidation.workspace = true
 mneme-notes.workspace = true
 mneme-prolog.workspace = true
 clap.workspace = true
+flate2.workspace = true
 ctrlc = { version = "=3.5.2", features = ["termination"] }
 serde.workspace = true
 serde_json.workspace = true

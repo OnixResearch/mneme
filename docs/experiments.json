@@ -98,6 +98,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-derived-acquisition"
+    },
+    {
+      "id": "add-pages-convert",
+      "capability": "pages-convert",
+      "dependencies": [
+        "add-derived-acquisition",
+        "add-handwriting-pages"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-pages-convert"
     }
   ]
 }
