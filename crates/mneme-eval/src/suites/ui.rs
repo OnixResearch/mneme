@@ -598,7 +598,8 @@ fn property_edit_case(case: &crate::cases::Case) -> Result<(), String> {
     }
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(&after).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(&after, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     );
     if digest != expectation.expected_source_digest {
         return Err(format!(

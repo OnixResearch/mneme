@@ -83,7 +83,8 @@ fn longmemeval_ranks_every_question_and_averages_the_answerable_ones() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(
         report.inputs[0].sha256,
-        mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(&bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     );
     for summary in &report.retrievers {
         assert_eq!(summary.averaged, 2, "{}", summary.id);

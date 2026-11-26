@@ -102,7 +102,7 @@ fn workspace_verify_healthy_corrupt_deleted_truncated_and_quick() {
     // 2. Corrupting a single byte fails full verify with exact digest, record, and path.
     let blob_path = root
         .join("blobs")
-        .join("sha256")
+        .join(mneme_core::HashAlgorithm::default().symbol())
         .join(&digest[0..2])
         .join(&digest);
     let original = std::fs::read(&blob_path).expect("read blob");

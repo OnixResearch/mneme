@@ -488,7 +488,8 @@ fn exact_quote(bytes: &[u8], span: mneme_core::SourceSpan) -> Result<&str, Strin
 fn digest_text(bytes: &[u8]) -> String {
     format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     )
 }
 

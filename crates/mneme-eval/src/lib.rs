@@ -207,7 +207,8 @@ fn validate_generated_at(generated_at: Option<&str>) -> Result<(), HarnessError>
 fn digest_bytes(bytes: &[u8]) -> String {
     format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     )
 }
 

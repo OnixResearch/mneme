@@ -33,6 +33,15 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-25-add-workspace-verify"
+    },
+    {
+      "id": "default-blake3-digest",
+      "capability": "blake3-digest",
+      "dependencies": [
+        "add-workspace-verify"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-default-blake3-digest"
     }
   ]
 }

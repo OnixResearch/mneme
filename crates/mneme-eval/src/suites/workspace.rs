@@ -175,7 +175,7 @@ fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, String> {
         bytes[index] = (high << 4) | low;
     }
     mneme_core::ContentDigest::from_parts(
-        mneme_core::HashAlgorithm::Sha256,
+        mneme_core::HashAlgorithm::default(),
         mneme_core::EncodingProfile::RawBytesV1,
         mneme_core::ValueBoundary::SourceBytes,
         bytes,

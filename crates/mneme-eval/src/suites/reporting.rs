@@ -201,7 +201,11 @@ fn write_and_run(
         .map_err(|error| format!("the harness run failed: {error}"))?;
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(&manifest_bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(
+            &manifest_bytes,
+            mneme_core::HashAlgorithm::Sha256,
+        )
+        .to_hex()
     );
     if spec.expectation.expect_manifest_digest_bound && report.fixture_manifest_digest != digest {
         return Err(format!(

@@ -2501,7 +2501,11 @@ fn workspace_source_digest(
             .map_err(|_| "cannot verify time-visible source bytes".to_owned())?;
         let actual_digest = format!(
             "sha256:{}",
-            mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+            mneme_core::ContentDigest::of_source_bytes_with(
+                &bytes,
+                mneme_core::HashAlgorithm::Sha256,
+            )
+            .to_hex()
         );
         if bytes != source.bytes || actual_digest != event.source_digest {
             return Err("time-visible source bytes changed in the experiment workspace".to_owned());

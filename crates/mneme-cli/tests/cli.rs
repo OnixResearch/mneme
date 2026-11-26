@@ -169,7 +169,7 @@ fn record_digest_reports_explicit_metadata_and_lifecycle() {
     let record = &digest["records"][0];
     assert_eq!(record["kind"], "assertion");
     assert_eq!(record["lifecycle"], "proposed");
-    assert_eq!(record["fullDigest"]["algorithm"], "sha256");
+    assert_eq!(record["fullDigest"]["algorithm"], "blake3");
     assert_eq!(
         record["fullDigest"]["profile"],
         "preserves-canonical-binary-v1"

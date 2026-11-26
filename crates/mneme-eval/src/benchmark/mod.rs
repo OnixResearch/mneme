@@ -148,7 +148,11 @@ impl InputFile {
             path: path.display().to_string(),
             bytes: u64::try_from(bytes.len())
                 .map_err(|_| format!("{} is larger than 2^64 bytes", path.display()))?,
-            sha256: mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex(),
+            sha256: mneme_core::ContentDigest::of_source_bytes_with(
+                &bytes,
+                mneme_core::HashAlgorithm::Sha256,
+            )
+            .to_hex(),
         };
         Ok((file, bytes))
     }
