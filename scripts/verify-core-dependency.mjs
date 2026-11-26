@@ -12,6 +12,7 @@ export const CORE_REPO_URL = 'ssh://git@github.com/OnixResearch/mneme-core.git';
 export const CORE_CRATES = [
   'mneme-kernel', 'mneme-core', 'mneme-store', 'mneme-memory', 'mneme-consolidation',
   'mneme-prolog', 'mneme-retention', 'mneme-doc', 'mneme-datalog', 'mneme-recall', 'mneme-api',
+  'mneme-sync',
 ];
 
 function fail(message) {
