@@ -2936,3 +2936,457 @@ fn memory_prove_federates_attached_vaults_through_real_engine() {
         "cross-vault-topic"
     );
 }
+
+#[test]
+fn memory_serve_and_iroh_attach_federate_datalog_and_prolog_offline() {
+    use std::io::BufRead;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let engine = real_engine();
+    let temp = tempfile::tempdir().expect("temp");
+    let primary = temp.path().join("primary");
+    let remote = temp.path().join("remote");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+
+    let commit_entity =
+        |root: &std::path::Path, key: &str, id_byte: u8, kind: &str, label: &str| {
+            let mut ws = if root.join("ledger.sqlite3").exists() {
+                mneme_store::Workspace::open(
+                    root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                )
+                .expect("open")
+            } else {
+                mneme_store::Workspace::create(
+                    root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                )
+                .expect("create")
+            };
+            let base = ws.current_revision().expect("base");
+            let payload = mneme_core::Payload::new([
+                (
+                    mneme_core::Symbol::from("entity-type"),
+                    mneme_core::Value::symbol(kind),
+                ),
+                (
+                    mneme_core::Symbol::from("label"),
+                    mneme_core::Value::string(label),
+                ),
+                (
+                    mneme_core::Symbol::from("properties"),
+                    mneme_core::Value::dictionary([]),
+                ),
+            ]);
+            ws.commit(mneme_store::CommitCommand {
+                base,
+                actor: "cli-test".to_owned(),
+                scope: scope.clone(),
+                idempotency_key: key.to_owned(),
+                records: vec![mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: mneme_core::RecordId::from_bytes([id_byte; 16]),
+                    revision_id: mneme_core::RevisionId::from_bytes([id_byte.wrapping_add(1); 16]),
+                    predecessor: None,
+                    scope: scope.clone(),
+                    payload,
+                }],
+                source_blobs: Vec::new(),
+                publications: Vec::new(),
+                import_candidates: Vec::new(),
+                retention: None,
+            })
+            .expect("commit");
+            ws.current_revision().expect("rev")
+        };
+
+    let primary_rev = commit_entity(&primary, "p1", 0x11, "principle", "stratified-negation");
+    let _ = commit_entity(&primary, "p2", 0x12, "principle", "bounded-search");
+    let primary_head = commit_entity(&primary, "sup", 0x13, "suppressed", "bounded-search");
+    let _ = primary_rev;
+    let remote_rev1 = commit_entity(&remote, "r1", 0x21, "paper", "stratified-negation");
+    let remote_rev2 = commit_entity(&remote, "r2", 0x22, "paper", "bounded-search");
+
+    let server_key_hex = "15".repeat(32);
+    let allowed_key_hex = "16".repeat(32);
+    let denied_key_hex = "17".repeat(32);
+    let server_key_path = temp.path().join("server.key");
+    let allowed_key_path = temp.path().join("allowed.key");
+    let denied_key_path = temp.path().join("denied.key");
+    std::fs::write(&server_key_path, &server_key_hex).expect("server key");
+    std::fs::write(&allowed_key_path, &allowed_key_hex).expect("allowed key");
+    std::fs::write(&denied_key_path, &denied_key_hex).expect("denied key");
+    let allowed_id = iroh::SecretKey::from_bytes(&[0x16; 32])
+        .public()
+        .to_string();
+
+    let mut serve_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "memory",
+            "serve",
+            remote.to_str().expect("remote"),
+            "--allow-peer",
+            &allowed_id,
+            "--identity",
+            server_key_path.to_str().expect("server key path"),
+            "--no-relay",
+            "--max-work",
+            "100000",
+            "--max-rows",
+            "10000",
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout_pipe = serve_cmd.stdout.take().expect("stdout");
+    let _guard = ChildGuard(serve_cmd);
+    let mut reader = std::io::BufReader::new(stdout_pipe);
+    let mut ready_line = String::new();
+    reader.read_line(&mut ready_line).expect("ready line");
+    let ready: serde_json::Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    let node_id = ready["nodeId"].as_str().expect("nodeId");
+    let peer_addr = ready["addrs"][0].as_str().expect("direct addr");
+    let peer_hint = format!("{node_id}={peer_addr}");
+
+    // Build Datalog bridge rule file.
+    let variable = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let constant = |value: mneme_core::Value| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("constant")),
+            ("value", value),
+        ])
+    };
+    let atom = |predicate: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(predicate)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let literal = |kind: &str, atom_val: mneme_core::Value| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol(kind)),
+            ("atom", atom_val),
+        ])
+    };
+    let bundle = value_dictionary(vec![
+        ("id", mneme_core::Value::string("iroh-federated")),
+        ("version", mneme_core::Value::string("1")),
+        ("schema-version", mneme_core::Value::integer(3)),
+        (
+            "base-predicates",
+            value_dictionary(vec![("vault_entity", mneme_core::Value::integer(4))]),
+        ),
+        (
+            "complete-predicates",
+            mneme_core::Value::sequence(vec![mneme_core::Value::string("vault_entity")]),
+        ),
+        (
+            "rules",
+            mneme_core::Value::sequence(vec![value_dictionary(vec![
+                ("id", mneme_core::Value::string("active-bridge")),
+                (
+                    "head",
+                    atom(
+                        "bridge",
+                        vec![variable("Paper"), variable("Principle"), variable("Label")],
+                    ),
+                ),
+                (
+                    "body",
+                    mneme_core::Value::sequence(vec![
+                        literal(
+                            "positive",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("bookmarks")),
+                                    variable("Paper"),
+                                    constant(mneme_core::Value::symbol("paper")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                        literal(
+                            "positive",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("primary")),
+                                    variable("Principle"),
+                                    constant(mneme_core::Value::symbol("principle")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                        literal(
+                            "negative",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("primary")),
+                                    constant(
+                                        mneme_core::RecordId::from_bytes([0x13; 16]).to_value(),
+                                    ),
+                                    constant(mneme_core::Value::symbol("suppressed")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let rules = temp.path().join("iroh-rules.json");
+    std::fs::write(
+        &rules,
+        serde_json::to_string_pretty(&mneme_core::encode_document(&bundle)).expect("rule JSON"),
+    )
+    .expect("write rules");
+
+    // 1. Remote Datalog join over iroh://<node-id> with pinned @remote_rev1.
+    let attach_pinned = format!("bookmarks=iroh://{node_id}@{}", remote_rev1.to_hex());
+    let output = run(&[
+        "memory",
+        "query",
+        primary.to_str().expect("primary"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_pinned,
+        "--peer-addr",
+        &peer_hint,
+        "--iroh-identity",
+        allowed_key_path.to_str().expect("allowed key"),
+        "--iroh-no-relay",
+        "--max-work",
+        "400",
+        "--max-result-rows",
+        "40",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["vaults"][0]["alias"], "primary");
+    assert_eq!(result["vaults"][0]["servedRevision"], primary_head.to_hex());
+    assert_eq!(result["vaults"][1]["alias"], "bookmarks");
+    assert_eq!(result["vaults"][1]["peer"], node_id);
+    assert_eq!(result["vaults"][1]["root"], format!("iroh://{node_id}"));
+    assert_eq!(result["vaults"][1]["servedRevision"], remote_rev1.to_hex());
+    let rows = result["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["values"][2]["v"], "stratified-negation");
+    assert_eq!(
+        rows[0]["supports"][0]["vaults"],
+        serde_json::json!(["bookmarks", "primary"])
+    );
+
+    // 2. Unallowlisted peer identity is refused.
+    let denied = run(&[
+        "memory",
+        "query",
+        primary.to_str().expect("primary"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_pinned,
+        "--peer-addr",
+        &peer_hint,
+        "--iroh-identity",
+        denied_key_path.to_str().expect("denied key"),
+        "--iroh-no-relay",
+        "--max-work",
+        "400",
+        "--max-result-rows",
+        "40",
+    ]);
+    assert!(!denied.status.success());
+
+    // 3. Exceeding server max-work ceiling fails closed.
+    let over_budget = run(&[
+        "memory",
+        "query",
+        primary.to_str().expect("primary"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_pinned,
+        "--peer-addr",
+        &peer_hint,
+        "--iroh-identity",
+        allowed_key_path.to_str().expect("allowed key"),
+        "--iroh-no-relay",
+        "--max-work",
+        "200000",
+        "--max-result-rows",
+        "40",
+    ]);
+    assert!(!over_budget.status.success());
+
+    // 4. Remote Prolog prove over iroh://<node-id> (head rev2).
+    let prolog_var = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let prolog_str = |value: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("string")),
+            ("value", mneme_core::Value::string(value)),
+        ])
+    };
+    let prolog_atom = |predicate: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(predicate)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let program = value_dictionary(vec![(
+        "rules",
+        mneme_core::Value::sequence(vec![value_dictionary(vec![
+            ("id", mneme_core::Value::string("r1")),
+            ("version", mneme_core::Value::string("1")),
+            (
+                "head",
+                prolog_atom(
+                    "bridge",
+                    vec![
+                        prolog_var("Paper"),
+                        prolog_var("Principle"),
+                        prolog_var("Label"),
+                    ],
+                ),
+            ),
+            (
+                "body",
+                mneme_core::Value::sequence(vec![
+                    value_dictionary(vec![
+                        ("kind", mneme_core::Value::symbol("positive")),
+                        (
+                            "atom",
+                            prolog_atom(
+                                "vault_entity",
+                                vec![
+                                    prolog_str("bookmarks"),
+                                    prolog_var("Paper"),
+                                    prolog_str("paper"),
+                                    prolog_var("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                    value_dictionary(vec![
+                        ("kind", mneme_core::Value::symbol("positive")),
+                        (
+                            "atom",
+                            prolog_atom(
+                                "vault_entity",
+                                vec![
+                                    prolog_str("primary"),
+                                    prolog_var("Principle"),
+                                    prolog_str("principle"),
+                                    prolog_var("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                ]),
+            ),
+        ])]),
+    )]);
+    let program_path = write_program(
+        temp.path(),
+        "iroh-prolog-program.json",
+        &mneme_core::encode_document(&program),
+    );
+    let attach_head = format!("bookmarks=iroh://{node_id}");
+    let prove_out = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            primary.to_str().expect("primary"),
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "bridge(Paper, Principle, Label)",
+            "--mode",
+            "enumerate",
+            "--rules",
+            program_path.to_str().expect("program"),
+            "--attach",
+            &attach_head,
+            "--peer-addr",
+            &peer_hint,
+            "--iroh-identity",
+            allowed_key_path.to_str().expect("allowed key"),
+            "--iroh-no-relay",
+        ],
+        &engine,
+    );
+    assert!(prove_out.status.success(), "{}", stderr(&prove_out));
+    let document = cli_value(&prove_out);
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "status")), "complete");
+    let vaults = cli_field(data, "vaults").as_sequence().expect("vaults");
+    assert_eq!(vaults.len(), 2);
+    assert_eq!(
+        cli_field(&vaults[1], "alias").as_string(),
+        Some("bookmarks")
+    );
+    assert_eq!(cli_field(&vaults[1], "peer").as_string(), Some(node_id));
+    assert_eq!(
+        cli_record_fields(
+            cli_field(&vaults[1], "served-revision"),
+            "workspace-revision"
+        )[0]
+        .as_string(),
+        Some(remote_rev2.to_hex().as_str())
+    );
+    let prolog_res = cli_record_fields(cli_field(data, "result"), "prolog-enumerate-result");
+    let solutions = prolog_res[0].as_sequence().expect("solutions");
+    assert_eq!(solutions.len(), 2);
+
+    // Neither vault was mutated.
+    assert_eq!(
+        workspace_revision(primary.to_str().expect("utf8")),
+        primary_head.to_hex()
+    );
+    assert_eq!(
+        workspace_revision(remote.to_str().expect("utf8")),
+        remote_rev2.to_hex()
+    );
+}

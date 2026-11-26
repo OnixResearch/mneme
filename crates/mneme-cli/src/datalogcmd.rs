@@ -16,22 +16,30 @@ pub(crate) fn run(
         relation,
         at,
         attach,
+        remote_attach,
         limit,
     } = options;
-    let attachments = parse_attachments(&attach)?;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
     let bundle = read_bundle(&rules)?;
     let scope = crate::parse_scope_id(&scope)?;
     let mut workspace = crate::open_workspace(&root)?;
     let pinned_revision = parse_optional_revision(at.as_deref())?;
     let revision = resolve_revision(&workspace, pinned_revision)?;
+    let datalog_limits = limits.limits();
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+    )?;
     let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection_with_attachments(
+    let build = build_projection_with_sources(
         &mut service,
         scope,
         revision,
         bundle,
-        limits,
-        attachments,
+        datalog_limits,
+        sources,
     )?;
     let mut query = mneme_datalog::Query::all(relation, limit);
     query.allow_stale = pinned_revision.is_some();
@@ -104,23 +112,23 @@ fn build_projection(
     bundle: mneme_datalog::RuleBundle,
     limits: &crate::DatalogLimits,
 ) -> Result<mneme_datalog::Build, crate::CliError> {
-    build_projection_with_attachments(service, scope, revision, bundle, limits, Vec::new())
+    build_projection_with_sources(service, scope, revision, bundle, limits.limits(), Vec::new())
 }
 
-fn build_projection_with_attachments(
+fn build_projection_with_sources(
     service: &mut mneme_datalog::Service<'_>,
     scope: mneme_core::ScopeId,
     revision: mneme_core::WorkspaceRevisionId,
     bundle: mneme_datalog::RuleBundle,
-    limits: &crate::DatalogLimits,
-    attachments: Vec<mneme_datalog::VaultAttachment>,
+    limits: mneme_datalog::Limits,
+    sources: Vec<mneme_datalog::FederatedVaultSource>,
 ) -> Result<mneme_datalog::Build, crate::CliError> {
     let request = mneme_datalog::BuildRequest {
         actor: "local-operator".to_owned(),
         scope,
         revision,
         bundle,
-        limits: limits.limits(),
+        limits,
         // A one-shot query/explanation registers no projection:
         // publication is a separate, explicit decision.
         publish: false,
@@ -129,14 +137,11 @@ fn build_projection_with_attachments(
         access: mneme_memory::Access::Operator,
         at: None,
     };
-    if attachments.is_empty() {
+    if sources.is_empty() {
         service.build(request).map_err(structured_error)
     } else {
         service
-            .build_federated(mneme_datalog::FederatedBuildRequest {
-                request,
-                attachments,
-            })
+            .build_federated_sources(request, sources)
             .map_err(structured_error)
     }
 }
@@ -353,61 +358,6 @@ fn parse_cli_value(raw: &str) -> Result<mneme_core::Value, crate::CliError> {
     Ok(mneme_core::Value::string(trimmed))
 }
 
-/// Parse repeatable `--attach <ALIAS>=<VAULT_ROOT>[@<REVISION>]` specifications.
-pub(crate) fn parse_attachments(
-    specs: &[String],
-) -> Result<Vec<mneme_datalog::VaultAttachment>, crate::CliError> {
-    let mut attachments = Vec::with_capacity(specs.len());
-    let mut seen_aliases = std::collections::BTreeSet::new();
-    for spec in specs {
-        let attachment = parse_attachment(spec)?;
-        if !seen_aliases.insert(attachment.alias.clone()) {
-            return Err(crate::CliError::Message(format!(
-                "duplicate --attach alias {:?}",
-                attachment.alias
-            )));
-        }
-        attachments.push(attachment);
-    }
-    Ok(attachments)
-}
-
-fn parse_attachment(spec: &str) -> Result<mneme_datalog::VaultAttachment, crate::CliError> {
-    let (alias, rest) = spec.split_once('=').ok_or_else(|| {
-        crate::CliError::Message(format!(
-            "invalid --attach {spec:?}: expected <ALIAS>=<VAULT_ROOT>[@<REVISION>]"
-        ))
-    })?;
-    mneme_datalog::validate_vault_alias(alias)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let last_sep = rest.rfind(['/', std::path::MAIN_SEPARATOR]);
-    let (root_text, revision) = match rest.rfind('@') {
-        Some(at_pos) if last_sep.is_none_or(|sep| at_pos > sep) => {
-            let root_part = &rest[..at_pos];
-            let rev_part = &rest[at_pos + 1..];
-            if root_part.is_empty() || rev_part.is_empty() {
-                return Err(crate::CliError::Message(format!(
-                    "invalid --attach {spec:?}: expected <ALIAS>=<VAULT_ROOT>[@<REVISION>]"
-                )));
-            }
-            let rev = mneme_core::WorkspaceRevisionId::from_hex(rev_part)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-            (root_part, Some(rev))
-        }
-        _ => (rest, None),
-    };
-    if root_text.trim().is_empty() {
-        return Err(crate::CliError::Message(format!(
-            "invalid --attach {spec:?}: vault root must not be empty"
-        )));
-    }
-    Ok(mneme_datalog::VaultAttachment {
-        alias: alias.to_owned(),
-        root: std::path::PathBuf::from(root_text),
-        revision,
-    })
-}
-
 /// Read one tagged JSON rule bundle document.
 fn read_bundle(path: &std::path::Path) -> Result<mneme_datalog::RuleBundle, crate::CliError> {
     let text = std::fs::read_to_string(path).map_err(|error| {
@@ -425,12 +375,20 @@ fn query_json(result: &mneme_datalog::QueryResult) -> serde_json::Value {
         "status": result.status.name(),
         "requestedRevision": result.requested_revision.to_hex(),
         "servedRevision": result.served_revision.to_hex(),
-        "vaults": result.vaults.iter().map(|vault| serde_json::json!({
-            "alias": vault.alias,
-            "root": vault.root.display().to_string(),
-            "requestedRevision": vault.requested_revision.to_hex(),
-            "servedRevision": vault.served_revision.to_hex(),
-        })).collect::<Vec<_>>(),
+        "vaults": result.vaults.iter().map(|vault| {
+            let mut obj = serde_json::json!({
+                "alias": vault.alias,
+                "root": vault.root.display().to_string(),
+                "requestedRevision": vault.requested_revision.to_hex(),
+                "servedRevision": vault.served_revision.to_hex(),
+            });
+            if let Some(peer) = vault.peer()
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("peer".to_owned(), serde_json::Value::String(peer.to_owned()));
+            }
+            obj
+        }).collect::<Vec<_>>(),
         "stale": result.stale,
         "generation": result.context.eligibility_generation,
         "ruleBundle": {

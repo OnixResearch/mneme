@@ -23,6 +23,7 @@ mod directioncmd;
 mod documentcmd;
 mod entitycmd;
 mod exchangecmd;
+mod federationcmd;
 mod gwcmd;
 mod imagecmd;
 mod implementationcmd;
@@ -318,13 +319,17 @@ pub(crate) enum MemoryCmd {
         /// Primary workspace revision to pin; defaults to the current head.
         #[arg(long)]
         at: Option<String>,
-        /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT>[@<REVISION>]`.
+        /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
         /// Repeat the option to attach multiple vaults.
-        #[arg(long = "attach", value_name = "ALIAS=ROOT[@REV]")]
+        #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
         attach: Vec<String>,
+        #[command(flatten)]
+        remote_attach: federationcmd::RemoteAttachOptions,
         #[command(flatten)]
         limits: ProveLimits,
     },
+    /// Serve one vault strictly read-only over `irpc` (Iroh and optional Quinn).
+    Serve(federationcmd::ServeArgs),
     /// Automatically discover proposed relations across committed documents
     /// (canonical links, unlinked entity mentions, and lexical neighborhoods),
     /// with optional Datalog closure.
@@ -406,10 +411,12 @@ pub(crate) struct QueryOptions {
     /// Workspace revision to pin; defaults to the current head.
     #[arg(long)]
     pub(crate) at: Option<String>,
-    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT>[@<REVISION>]`.
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
     /// Repeat the option to attach multiple vaults.
-    #[arg(long = "attach", value_name = "ALIAS=ROOT[@REV]")]
+    #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
     pub(crate) attach: Vec<String>,
+    #[command(flatten)]
+    pub(crate) remote_attach: federationcmd::RemoteAttachOptions,
     /// Row limit for this query.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,
