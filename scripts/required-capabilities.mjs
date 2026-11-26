@@ -89,4 +89,5 @@ export const expectedCapabilities = {
   'add-android-media': 'android-media',
   'evaluate-capture-workflows': 'capture-evaluation',
   'add-datalog-mcp-repl': 'datalog-mcp-repl',
+  'add-dbsp-datalog-ivm': 'dbsp-datalog-ivm',
 };

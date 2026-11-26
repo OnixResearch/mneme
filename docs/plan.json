@@ -1005,6 +1005,13 @@
       "phase": 20,
       "dependencies": ["add-datalog-views", "add-agent-memory-api", "add-typed-mcp-tools"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-dbsp-datalog-ivm",
+      "capability": "dbsp-datalog-ivm",
+      "phase": 20,
+      "dependencies": ["add-datalog-mcp-repl", "add-datalog-views"],
+      "status": "in_progress"
     }
   ]
 }
