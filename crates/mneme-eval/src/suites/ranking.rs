@@ -474,3 +474,248 @@ pub fn relevance(
         SCENARIOS,
     )
 }
+
+const MULTI_FIELD_MAX_ITEMS: usize = 64;
+const MULTI_FIELD_QUOTE_BYTES: usize = 64;
+const MULTI_FIELD_TITLE_ID: u8 = 0x70;
+const MULTI_FIELD_HEADING_ID: u8 = 0x71;
+const MULTI_FIELD_BODY_ID: u8 = 0x72;
+const MERGED_PATH_DOC_ID: u8 = 0x73;
+const CODE_CAMEL_DOC_ID: u8 = 0x74;
+const CODE_SNAKE_DOC_ID: u8 = 0x75;
+const CODE_PROSE_DOC_ID: u8 = 0x76;
+const SUITE_QUERY_NANOS: i64 = 2_000;
+
+struct FieldedDoc {
+    byte: u8,
+    path_hint: Option<&'static str>,
+    media_type: &'static str,
+    text: &'static str,
+}
+
+impl FieldedDoc {
+    fn record(&self) -> mneme_core::RecordId {
+        mneme_core::RecordId::from_bytes([self.byte; 16])
+    }
+
+    fn revision(&self) -> mneme_core::RevisionId {
+        let mut bytes = [self.byte; 16];
+        bytes[0] = 0xee;
+        mneme_core::RevisionId::from_bytes(bytes)
+    }
+}
+
+fn commit_fielded_docs(space: &mut Space, docs: &[FieldedDoc]) -> Result<(), String> {
+    let scope = scope_named(SCOPE)?;
+    let mut records = Vec::with_capacity(docs.len());
+    let mut blobs = Vec::with_capacity(docs.len());
+    for doc in docs {
+        let (record, blob) = mneme_memory::build_source(
+            doc.record(),
+            doc.revision(),
+            &scope,
+            mneme_memory::SourceOptions {
+                bytes: doc.text.as_bytes(),
+                media_type: doc.media_type,
+                entity: None,
+                path_hint: doc.path_hint,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        records.push(record);
+        blobs.push(blob);
+    }
+    let base = space
+        .workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    space
+        .workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: ACTOR.to_owned(),
+            scope,
+            idempotency_key: format!(
+                "ranking-fielded-{:02x}",
+                docs.first().map_or(0, |doc| doc.byte)
+            ),
+            records,
+            source_blobs: blobs,
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn run_lexical_response(space: &mut Space, query: &str) -> Result<mneme_recall::Response, String> {
+    let revision = space
+        .workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    let mut request = mneme_recall::Request::lexical(
+        ACTOR,
+        scope_named(SCOPE)?,
+        revision,
+        mneme_core::Timestamp::from_nanos(SUITE_QUERY_NANOS),
+        query,
+    );
+    request.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]);
+    request.max_items = MULTI_FIELD_MAX_ITEMS;
+    request.max_quote_bytes = MULTI_FIELD_QUOTE_BYTES;
+    request.max_context_bytes = MULTI_FIELD_QUOTE_BYTES.saturating_mul(MULTI_FIELD_MAX_ITEMS);
+    mneme_recall::Service::new(&mut space.workspace)
+        .recall(request)
+        .map_err(|error| error.to_string())
+}
+
+/// Verify BM25F multi-field ranking (`TitleOrLabel > HeadingOrSymbol > BodyOrValue`)
+/// and single-slot `source.path-hint` merging under `mneme-lexical-bm25f-v3`.
+pub fn verify_multi_field_bm25f() -> Result<(), String> {
+    let docs = [
+        FieldedDoc {
+            byte: MULTI_FIELD_TITLE_ID,
+            path_hint: Some("notes/title.md"),
+            media_type: "text/markdown",
+            text: "# Conformal Calibration\n\nLong review discussing baseline distributions, sample variance, and daily experimental notes across vaults.",
+        },
+        FieldedDoc {
+            byte: MULTI_FIELD_HEADING_ID,
+            path_hint: Some("notes/heading.md"),
+            media_type: "text/markdown",
+            text: "# Daily Notes\n\n## Conformal Calibration\n\nLong review discussing baseline distributions, sample variance, and daily experimental notes across vaults.",
+        },
+        FieldedDoc {
+            byte: MULTI_FIELD_BODY_ID,
+            path_hint: Some("notes/body.md"),
+            media_type: "text/markdown",
+            text: "# Daily Notes\n\nLong review discussing conformal bounds, sample variance, and calibration notes across vaults.",
+        },
+        FieldedDoc {
+            byte: MERGED_PATH_DOC_ID,
+            path_hint: Some("manuals/cryostat_guide.txt"),
+            media_type: "text/plain",
+            text: "Operating checklist for the cryostat helium valve and pressure gauge.",
+        },
+    ];
+    let mut space = Space::new()?;
+    commit_fielded_docs(&mut space, &docs)?;
+
+    let response = run_lexical_response(&mut space, "calibration conformal")?;
+    let version = response
+        .modes
+        .iter()
+        .find(|mode| mode.mode == mneme_recall::Mode::Lexical)
+        .and_then(|mode| mode.index_version.as_deref());
+    if version != Some("mneme-lexical-bm25f-v3") {
+        return Err(format!(
+            "expected mneme-lexical-bm25f-v3 index version, got {version:?}"
+        ));
+    }
+    let order: Vec<mneme_core::RecordId> = response
+        .candidates
+        .iter()
+        .filter_map(|candidate| candidate.source)
+        .collect();
+    let expected = vec![docs[0].record(), docs[1].record(), docs[2].record()];
+    if order != expected {
+        return Err(format!(
+            "multi-field order {order:?} did not match Title > Heading > Body {expected:?}"
+        ));
+    }
+
+    // Merged `path-hint` + body consumes exactly one candidate slot.
+    let path_response = run_lexical_response(&mut space, "cryostat")?;
+    let matching: Vec<_> = path_response
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.source == Some(docs[3].record()))
+        .collect();
+    if matching.len() != 1 {
+        return Err(format!(
+            "expected merged path-hint source to occupy 1 slot, got {}",
+            matching.len()
+        ));
+    }
+    if path_response
+        .candidates
+        .iter()
+        .any(|candidate| candidate.id.starts_with("source-path:"))
+    {
+        return Err("retained UTF-8 source emitted a duplicate source-path candidate".to_owned());
+    }
+    Ok(())
+}
+
+/// Verify `#136` camelCase and snake_case code-symbol sub-tokenization and
+/// `HeadingOrSymbol` boost over plain prose.
+pub fn verify_code_symbol_ranking() -> Result<(), String> {
+    let docs = [
+        FieldedDoc {
+            byte: CODE_CAMEL_DOC_ID,
+            path_hint: Some("src/router.rs"),
+            media_type: "text/plain",
+            text: "pub fn resolveGraphPartition(nodes: u32) -> u32 { nodes }\n",
+        },
+        FieldedDoc {
+            byte: CODE_SNAKE_DOC_ID,
+            path_hint: Some("src/partition.rs"),
+            media_type: "text/plain",
+            text: "pub fn resolve_graph_partition(nodes: u32) -> u32 { nodes }\n",
+        },
+        FieldedDoc {
+            byte: CODE_PROSE_DOC_ID,
+            path_hint: Some("notes/meeting.txt"),
+            media_type: "text/plain",
+            text: "During the meeting we discussed how to resolve a large graph into a clean partition.\n",
+        },
+    ];
+    let mut space = Space::new()?;
+    commit_fielded_docs(&mut space, &docs)?;
+
+    let nl_response = run_lexical_response(&mut space, "resolve graph partition")?;
+    let nl_order: Vec<mneme_core::RecordId> = nl_response
+        .candidates
+        .iter()
+        .filter_map(|candidate| candidate.source)
+        .collect();
+    if nl_order.len() != docs.len() {
+        return Err(format!(
+            "expected all 3 symbol/prose docs to match, got {}",
+            nl_order.len()
+        ));
+    }
+    if nl_order.last() != Some(&docs[2].record()) {
+        return Err(format!(
+            "expected plain prose doc last behind symbol definitions, got {nl_order:?}"
+        ));
+    }
+
+    let camel_response = run_lexical_response(&mut space, "resolveGraphPartition")?;
+    if camel_response.candidates.first().and_then(|c| c.source) != Some(docs[0].record()) {
+        return Err(
+            "exact camelCase symbol query did not rank the camelCase definition first".to_owned(),
+        );
+    }
+    let snake_response = run_lexical_response(&mut space, "resolve_graph_partition")?;
+    if snake_response.candidates.first().and_then(|c| c.source) != Some(docs[1].record()) {
+        return Err(
+            "exact snake_case symbol query did not rank the snake_case definition first".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod bm25f_suite_tests {
+    #[test]
+    fn multi_field_bm25f_and_merged_path_hint_pass() {
+        assert_eq!(super::verify_multi_field_bm25f(), Ok(()));
+    }
+
+    #[test]
+    fn code_symbol_camel_and_snake_case_ranking_passes() {
+        assert_eq!(super::verify_code_symbol_ranking(), Ok(()));
+    }
+}

@@ -638,6 +638,8 @@ mod tests {
                 node_count: 2,
                 accepted_edges: 0,
                 proposed_edges: 1,
+                proposed_bridge_edges: 0,
+                internal_density: 0.0,
             }],
             available_relation_types: vec!["lexically_similar".to_owned()],
             max_nodes: 256,
