@@ -34,7 +34,12 @@ struct ScopeDocument {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlobDocument {
-    bytes: String,
+    /// Inline base64 bytes; mutually exclusive with `file_path`.
+    #[serde(default)]
+    bytes: Option<String>,
+    /// Local file streamed into the blob store; mutually exclusive with `bytes`.
+    #[serde(default)]
+    file_path: Option<String>,
     media_type: String,
 }
 #[derive(Deserialize)]
@@ -400,10 +405,7 @@ fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliErr
     }
     let mut source_blobs = Vec::with_capacity(document.source_blobs.len());
     for blob in document.source_blobs {
-        source_blobs.push(mneme_store::SourceBlobDraft {
-            bytes: decode_base64(&blob.bytes, "source blob")?,
-            media_type: mneme_core::Symbol::from(blob.media_type),
-        });
+        source_blobs.push(blob_draft(blob)?);
     }
     let mut publications = Vec::with_capacity(document.publications.len());
     for publication in document.publications {
@@ -434,6 +436,26 @@ fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliErr
         import_candidates,
         retention: None,
     })
+}
+/// Build one source-blob draft from exactly one of inline bytes or a file path.
+fn blob_draft(blob: BlobDocument) -> Result<mneme_store::SourceBlobDraft, crate::CliError> {
+    let media_type = mneme_core::Symbol::from(blob.media_type);
+    match (blob.bytes, blob.file_path) {
+        (Some(bytes), None) => Ok(mneme_store::SourceBlobDraft::inline(
+            decode_base64(&bytes, "source blob")?,
+            media_type,
+        )),
+        (None, Some(path)) => {
+            mneme_store::SourceBlobDraft::from_file(std::path::Path::new(&path), media_type)
+                .map_err(store_error)
+        }
+        (Some(_), Some(_)) => Err(crate::CliError::Message(
+            "source blob: `bytes` and `filePath` are mutually exclusive".to_owned(),
+        )),
+        (None, None) => Err(crate::CliError::Message(
+            "source blob: exactly one of `bytes` or `filePath` is required".to_owned(),
+        )),
+    }
 }
 fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, crate::CliError> {
     mneme_core::base64::decode(text)

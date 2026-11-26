@@ -2346,10 +2346,10 @@ fn interrupted_publication(root: &std::path::Path) -> usize {
             .iter()
             .map(draft)
             .collect(),
-        source_blobs: vec![mneme_store::SourceBlobDraft {
-            bytes: source.clone(),
-            media_type: mneme_core::Symbol::from("text/asciidoc"),
-        }],
+        source_blobs: vec![mneme_store::SourceBlobDraft::inline(
+            source.clone(),
+            mneme_core::Symbol::from("text/asciidoc"),
+        )],
         publications: vec![mneme_store::PublicationDraft {
             path: "project.adoc".to_owned(),
             expected_previous: None,

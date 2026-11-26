@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "state": "complete",
+  "state": "active",
   "completionScope": "optional",
   "changes": [
     {
@@ -71,6 +71,14 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-26-add-fastcdc-zstd-dictionary-storage"
+    },
+    {
+      "id": "add-batch-import-and-streaming-blobs",
+      "capability": "batch-import-and-streaming-blobs",
+      "dependencies": [
+        "add-asciidoc-documents"
+      ],
+      "status": "in_progress"
     }
   ]
 }

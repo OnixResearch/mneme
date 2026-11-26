@@ -5,6 +5,7 @@
 pub(crate) fn run(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         command @ crate::DocumentCmd::Import { .. } => run_import(command),
+        command @ crate::DocumentCmd::ImportBatch { .. } => run_import_batch(command),
         command @ crate::DocumentCmd::Move { .. } => run_move(command),
         command @ crate::DocumentCmd::Bind { .. } => run_bind(command),
         command @ crate::DocumentCmd::Property { .. } => run_property(command),
@@ -56,6 +57,164 @@ fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cra
             .map_err(document_error)?;
         print(&revision_json(&revision))
     }
+}
+
+fn run_import_batch(
+    command: crate::DocumentCmd,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::ImportBatch {
+        root,
+        scope,
+        actor,
+        idempotency_key,
+        paths,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let expanded = expand_batch_paths(&root, &paths)?;
+    let mut workspace = open(&root)?;
+    let request = mneme_doc::BatchImportRequest {
+        actor,
+        scope: parse_scope(&scope)?,
+        base_revision: workspace.current_revision().map_err(store_error)?,
+        idempotency_key,
+        documents: expanded
+            .into_iter()
+            .map(|path| mneme_doc::BatchDocument {
+                path,
+                title: None,
+                document_id: None,
+            })
+            .collect(),
+        policy: import_policy(),
+        render_config: render_config(),
+    };
+    let revisions = mneme_doc::Documents::new(&mut workspace)
+        .import_working_files(request)
+        .map_err(document_error)?;
+    let workspace_revision = revisions
+        .first()
+        .map(|revision| revision.workspace_revision.to_hex());
+    print(&serde_json::json!({
+        "workspaceRevision": workspace_revision,
+        "count": revisions.len(),
+        "documents": revisions.iter().map(revision_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// Upper bound on directory entries visited while expanding globs.
+const MAX_GLOB_VISITS: usize = 1_000_000;
+
+/// Expand literal paths and globs against `<root>/working`, sorted and unique.
+fn expand_batch_paths(
+    root: &std::path::Path,
+    patterns: &[String],
+) -> Result<Vec<String>, crate::CliError> {
+    let working = root.join(mneme_store::payload::WORKING_DIRECTORY);
+    let mut found = std::collections::BTreeSet::new();
+    let mut listing: Option<Vec<String>> = None;
+    for pattern in patterns {
+        if !pattern.contains(['*', '?']) {
+            found.insert(pattern.clone());
+            continue;
+        }
+        if listing.is_none() {
+            let mut files = Vec::new();
+            let mut visits = 0_usize;
+            list_working_files(&working, "", &mut files, &mut visits)?;
+            listing = Some(files);
+        }
+        let segments: Vec<&str> = pattern.split('/').collect();
+        let before = found.len();
+        for file in listing.iter().flatten() {
+            let parts: Vec<&str> = file.split('/').collect();
+            if glob_match(&segments, &parts) {
+                found.insert(file.clone());
+            }
+        }
+        if found.len() == before {
+            return Err(crate::CliError::Message(format!(
+                "glob {pattern:?} matched no working files"
+            )));
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Collect regular files below `directory` as `/`-separated relative paths.
+/// Symbolic links are never followed.
+fn list_working_files(
+    directory: &std::path::Path,
+    prefix: &str,
+    files: &mut Vec<String>,
+    visits: &mut usize,
+) -> Result<(), crate::CliError> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", directory.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| crate::CliError::Message(error.to_string()))?;
+        *visits += 1;
+        if *visits > MAX_GLOB_VISITS {
+            return Err(crate::CliError::Message(
+                "glob expansion visited too many entries".to_owned(),
+            ));
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let relative = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let kind = entry
+            .file_type()
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        if kind.is_dir() {
+            list_working_files(&entry.path(), &relative, files, visits)?;
+        } else if kind.is_file() {
+            files.push(relative);
+        }
+    }
+    Ok(())
+}
+
+/// Match path `parts` against glob `segments`; `**` spans zero or more segments.
+fn glob_match(segments: &[&str], parts: &[&str]) -> bool {
+    match segments.split_first() {
+        None => parts.is_empty(),
+        Some((&"**", rest)) => (0..=parts.len()).any(|skip| glob_match(rest, &parts[skip..])),
+        Some((segment, rest)) => parts
+            .split_first()
+            .is_some_and(|(part, tail)| segment_match(segment, part) && glob_match(rest, tail)),
+    }
+}
+
+/// Match one path segment against `*` and `?` wildcards.
+fn segment_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0_usize, 0_usize);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, t));
+            p += 1;
+        } else if let Some((star_p, star_t)) = star {
+            p = star_p + 1;
+            t = star_t + 1;
+            star = Some((star_p, star_t + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 fn run_move(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
