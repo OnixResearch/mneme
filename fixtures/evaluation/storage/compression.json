@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "storage/compression",
+  "cases": [
+    {
+      "id": "zstd-and-fastcdc-roundtrip-dedup",
+      "expect": "zstd-and-fastcdc-roundtrip-dedup"
+    },
+    {
+      "id": "zstd-dict-and-erasure-boundary",
+      "expect": "zstd-dict-and-erasure-boundary"
+    }
+  ]
+}

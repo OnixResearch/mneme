@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ingest/acquisition",
+  "cases": [
+    {
+      "id": "identifier-ingest-offline-derived-provenance",
+      "expect": "identifier-ingest-offline-derived-provenance"
+    },
+    {
+      "id": "pages-convert-synthetic-pdf-derived-provenance",
+      "expect": "pages-convert-synthetic-pdf-derived-provenance"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/ivm",
+  "cases": [
+    {
+      "id": "repl-session-advance-matches-full-rebuild",
+      "expect": "repl-session-advance-matches-full-rebuild"
+    },
+    {
+      "id": "repl-session-retract-rule-and-limits",
+      "expect": "repl-session-retract-rule-and-limits"
+    }
+  ]
+}

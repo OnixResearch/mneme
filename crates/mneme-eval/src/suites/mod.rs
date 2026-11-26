@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod bookmarks;
 pub mod branching;
 pub mod canvas;
+pub mod capabilities;
 pub mod clip;
 pub mod comments;
 pub mod companion;
@@ -48,6 +49,7 @@ pub mod prolog;
 pub mod ranking;
 pub mod reach;
 pub mod reading;
+pub mod reasoning;
 pub mod recall;
 pub mod recognition;
 pub mod remembering;
@@ -58,6 +60,7 @@ pub mod retention;
 pub mod rich;
 pub mod richviews;
 pub mod semanticrecall;
+pub mod storage;
 pub mod structured;
 pub mod syncing;
 pub mod tasks;
@@ -191,6 +194,19 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("metamorphic/recall", metamorphic::recall_suite),
     ("metamorphic/datalog", metamorphic::datalog_suite),
     ("metamorphic/code-index", metamorphic::code_index_suite),
+    ("storage/integrity", storage::integrity),
+    ("storage/compression", storage::compression),
+    ("storage/projection", storage::projection),
+    ("datalog/free-join", reasoning::free_join),
+    ("datalog/provenance", reasoning::provenance),
+    ("datalog/ivm", reasoning::ivm),
+    ("datalog/federation", reasoning::federation),
+    ("sync/p2p", capabilities::sync_p2p),
+    ("code/indexing", capabilities::code_indexing),
+    ("ingest/acquisition", capabilities::ingest_acquisition),
+    ("workspace/miner", capabilities::miner_contract),
+    ("memory/global-workspace", capabilities::global_workspace),
+    ("ui/cluster-graph", capabilities::cluster_graph),
 ];
 
 /// Find a runner by suite id.

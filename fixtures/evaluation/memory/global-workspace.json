@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "memory/global-workspace",
+  "cases": [
+    {
+      "id": "global-workspace-query-respects-claim-and-byte-budgets",
+      "expect": "global-workspace-query-respects-claim-and-byte-budgets"
+    }
+  ]
+}

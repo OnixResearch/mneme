@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/miner",
+  "cases": [
+    {
+      "id": "miner-run-commits-proposed-and-enforces-budgets",
+      "expect": "miner-run-commits-proposed-and-enforces-budgets"
+    }
+  ]
+}

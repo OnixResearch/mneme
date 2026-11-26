@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "code/indexing",
+  "cases": [
+    {
+      "id": "code-index-extracts-symbols-and-incremental-diff",
+      "expect": "code-index-extracts-symbols-and-incremental-diff"
+    }
+  ]
+}

@@ -627,6 +627,97 @@
       "suite": "ui/comments",
       "path": "ui/comments.json",
       "description": "Comment records: notes left unedited, replies and resolutions as later records, refused text, comments about earlier text, exchanged and agent comments waiting in the Inbox, scopes a device does not accept, and resolutions that resolve only when accepted."
+    },
+    {
+      "id": "storage-integrity",
+      "suite": "storage/integrity",
+      "path": "storage/integrity.json",
+      "capabilities": ["blake3-digest", "bao-tree-span-proofs", "workspace-verify"],
+      "description": "BLAKE3 default digests with legacy SHA-256 compatibility, bao-tree verified span proofs and bitflip rejection, and workspace verify corruption/orphan scrubbing."
+    },
+    {
+      "id": "storage-compression",
+      "suite": "storage/compression",
+      "path": "storage/compression.json",
+      "capabilities": ["zstd-text-blob-compression", "fastcdc-zstd-dictionary-storage"],
+      "description": "Zstd text framing, FastCDC content-defined chunk deduplication, trained Zstd dictionaries, and erasure boundaries."
+    },
+    {
+      "id": "storage-projection",
+      "suite": "storage/projection",
+      "path": "storage/projection.json",
+      "capabilities": ["metadata-projection", "batch-import-and-streaming-blobs"],
+      "description": "SQLite metadata projection queries and erasure consistency, atomic batch document imports, and bounded file blob streaming."
+    },
+    {
+      "id": "datalog-free-join",
+      "suite": "datalog/free-join",
+      "path": "datalog/free-join.json",
+      "capabilities": ["datalog-free-join"],
+      "description": "Worst-case optimal Free Join cyclic triangle and 4-clique queries with row-cap non-absence honesty."
+    },
+    {
+      "id": "datalog-provenance",
+      "suite": "datalog/provenance",
+      "path": "datalog/provenance.json",
+      "capabilities": ["datalog-provenance-semiring", "oracle-verdicts"],
+      "description": "Epistemic provenance semiring non-promotion laws, Why-Not explain-missing causes, and proposed-only ATMS oracle verdict ingestion."
+    },
+    {
+      "id": "datalog-ivm",
+      "suite": "datalog/ivm",
+      "path": "datalog/ivm.json",
+      "capabilities": ["dbsp-datalog-ivm", "datalog-mcp-repl"],
+      "description": "DBSP incremental view maintenance via ReplSession::advance_to_revision matching fresh rebuilds, rule retraction, and REPL budget caps."
+    },
+    {
+      "id": "datalog-federation",
+      "suite": "datalog/federation",
+      "path": "datalog/federation.json",
+      "capabilities": ["vault-federation", "irpc-federation", "inline-datalog-queries"],
+      "description": "Multi-vault attached federation with scope isolation, iRPC ExternalVaultView peer snapshots, and inline [mneme-query] parsing and evaluation."
+    },
+    {
+      "id": "sync-p2p",
+      "suite": "sync/p2p",
+      "path": "sync/p2p.json",
+      "capabilities": ["iroh-p2p-sync", "rbsr-sync", "convergent-capabilities"],
+      "description": "Convergent capability grant/attenuation/non-escalation/revocation CRDT merges and offline loopback Iroh/RBSR reconciliation."
+    },
+    {
+      "id": "code-indexing",
+      "suite": "code/indexing",
+      "path": "code/indexing.json",
+      "capabilities": ["code-indexing"],
+      "description": "Deterministic tree-sitter Rust symbol extraction and incremental git diff re-indexing."
+    },
+    {
+      "id": "ingest-acquisition",
+      "suite": "ingest/acquisition",
+      "path": "ingest/acquisition.json",
+      "capabilities": ["identifier-ingest", "derived-acquisition", "pages-convert"],
+      "description": "Offline arXiv identifier ingestion with idempotent replay, derived acquisition provenance, and born-digital PDF pages conversion."
+    },
+    {
+      "id": "workspace-miner",
+      "suite": "workspace/miner",
+      "path": "workspace/miner.json",
+      "capabilities": ["miner-contract"],
+      "description": "External miner proposal contract: proposed-only commits, path-escape containment, and record-count budget refusal."
+    },
+    {
+      "id": "memory-global-workspace",
+      "suite": "memory/global-workspace",
+      "path": "memory/global-workspace.json",
+      "capabilities": ["global-workspace"],
+      "description": "Global-Workspace provisional consolidation isolation, explicit promotion, and hard item and byte budget ceilings."
+    },
+    {
+      "id": "ui-cluster-graph",
+      "suite": "ui/cluster-graph",
+      "path": "ui/cluster-graph.json",
+      "capabilities": ["cluster-graph-explorer"],
+      "description": "Cluster Graph Explorer node/edge caps, non-absence coverage disclosure, and read-only node/edge inspection."
     }
   ]
 }

@@ -1,0 +1,19 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "storage/integrity",
+  "cases": [
+    {
+      "id": "blake3-default-and-legacy-sha256-compat",
+      "expect": "blake3-default-and-legacy-sha256-compat"
+    },
+    {
+      "id": "bao-tree-verified-span-and-bitflip-rejection",
+      "expect": "bao-tree-verified-span-and-bitflip-rejection"
+    },
+    {
+      "id": "workspace-verify-detects-corruption-and-orphans",
+      "expect": "workspace-verify-detects-corruption-and-orphans"
+    }
+  ]
+}

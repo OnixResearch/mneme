@@ -1,0 +1,19 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/provenance",
+  "cases": [
+    {
+      "id": "epistemic-semiring-non-promotion",
+      "expect": "epistemic-semiring-non-promotion"
+    },
+    {
+      "id": "why-not-explain-missing-causes",
+      "expect": "why-not-explain-missing-causes"
+    },
+    {
+      "id": "oracle-verdicts-stay-proposed-until-accepted",
+      "expect": "oracle-verdicts-stay-proposed-until-accepted"
+    }
+  ]
+}
