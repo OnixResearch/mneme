@@ -2250,14 +2250,14 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
                     ("label", mneme_core::Value::string(label)),
                     (
                         "properties",
-                        value_dictionary(vec![("status", mneme_core::Value::symbol("proposed"))]),
+                        value_dictionary(vec![("status", mneme_core::Value::symbol("accepted"))]),
                     ),
                 ]),
             ],
         );
         mneme_core::encode_value(&val)
     };
-    let make_relation = |idx: u128, rtype: &str, from: u128, to: u128| {
+    let make_relation = |idx: u128, rtype: &str, from: u128, to: u128, status: &str| {
         let local_ref = |target: u128| {
             mneme_core::Value::record_named(
                 "local-ref",
@@ -2301,7 +2301,7 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
                     ("to", local_ref(to)),
                     (
                         "properties",
-                        value_dictionary(vec![("status", mneme_core::Value::symbol("proposed"))]),
+                        value_dictionary(vec![("status", mneme_core::Value::symbol(status))]),
                     ),
                 ]),
             ],
@@ -2323,11 +2323,11 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
             make_entity(20, "unblocker", "PagedAttention"),
             make_entity(21, "unblocker", "RingAttention"),
             make_entity(22, "unblocker", "Byte-fallback"),
-            make_relation(101, "denied_because", 1, 10),
-            make_relation(102, "mitigates", 20, 10),
-            make_relation(103, "mitigates", 21, 10),
-            make_relation(104, "mitigates", 22, 11),
-            make_relation(105, "retested_with", 1, 21),
+            make_relation(101, "denied_because", 1, 10, "proposed"),
+            make_relation(102, "mitigates", 20, 10, "proposed"),
+            make_relation(103, "mitigates", 21, 10, "proposed"),
+            make_relation(104, "mitigates", 22, 11, "proposed"),
+            make_relation(105, "retested_with", 1, 21, "accepted"),
         ],
         "sourceBlobs": [],
         "publications": [],
@@ -2499,7 +2499,7 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
     assert_eq!(blocker_json["status"], "missing");
     assert_eq!(blocker_json["reasons"][0]["kind"], "blocking_negation");
     assert_eq!(blocker_json["reasons"][0]["predicate"], "retested");
-    assert_eq!(blocker_json["reasons"][0]["blockerEpistemic"], "proposed");
+    assert_eq!(blocker_json["reasons"][0]["blockerEpistemic"], "accepted");
 
     // 3. Budget cutoff via --max-work 4.
     let cutoff_out = run(&[
