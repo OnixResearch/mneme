@@ -615,6 +615,17 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
@@ -622,6 +633,19 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+dependencies = [
+ "aead",
+ "chacha20 0.9.1",
+ "cipher",
+ "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -646,6 +670,7 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common 0.1.7",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -1026,6 +1051,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core 0.6.4",
  "typenum",
 ]
 
@@ -3369,7 +3395,7 @@ dependencies = [
 [[package]]
 name = "mneme-api"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "iroh",
  "iroh-base",
@@ -3437,7 +3463,7 @@ dependencies = [
 [[package]]
 name = "mneme-consolidation"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3452,7 +3478,7 @@ dependencies = [
 [[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "blake3",
  "mneme-kernel",
@@ -3466,7 +3492,7 @@ dependencies = [
 [[package]]
 name = "mneme-datalog"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3510,7 +3536,7 @@ dependencies = [
 [[package]]
 name = "mneme-doc"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "image",
  "mneme-core",
@@ -3553,12 +3579,12 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 
 [[package]]
 name = "mneme-memory"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "mneme-core",
@@ -3579,7 +3605,7 @@ dependencies = [
 [[package]]
 name = "mneme-prolog"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -3593,7 +3619,7 @@ dependencies = [
 [[package]]
 name = "mneme-recall"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -3610,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "mneme-retention"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3622,10 +3648,11 @@ dependencies = [
 [[package]]
 name = "mneme-store"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "bao-tree 0.16.1",
  "blake3",
+ "chacha20poly1305",
  "getrandom 0.4.3",
  "mneme-core",
  "mneme-kernel",
@@ -3634,13 +3661,14 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
  "zstd",
 ]
 
 [[package]]
 name = "mneme-sync"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9bf41d65893414bd6ab2c03c6d9e5020ca252a7b#9bf41d65893414bd6ab2c03c6d9e5020ca252a7b"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=617a7b8e40fb72074a4f88587736b5f053a95cb5#617a7b8e40fb72074a4f88587736b5f053a95cb5"
 dependencies = [
  "blake3",
  "bytes",
@@ -4764,6 +4792,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poly1305"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash",
+]
+
+[[package]]
 name = "polyval"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5001,7 +5040,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
- "chacha20",
+ "chacha20 0.10.2",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
 ]
