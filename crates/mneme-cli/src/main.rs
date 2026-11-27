@@ -16,6 +16,7 @@ mod audiocmd;
 mod authimportcmd;
 mod benchmarkcmd;
 mod capturecmd;
+mod checkcmd;
 mod codecmd;
 mod consolidatecmd;
 mod datalogcmd;
@@ -164,6 +165,20 @@ enum Command {
         #[command(subcommand)]
         command: labcmd::Command,
     },
+    /// Zero-write consistency check for `.mneme` files and AsciiDoc `[mneme]` blocks.
+    Check(checkcmd::CheckArgs),
+    /// Explain one current assertion with minimal-support antichains and ASPIC+ verdict.
+    Explain {
+        root: std::path::PathBuf,
+        assertion: String,
+        #[arg(long, default_value_t = 64)]
+        max_nodes: usize,
+        #[arg(long, default_value_t = 4096)]
+        max_excerpt_bytes: usize,
+        /// Emit structured JSON output (default format).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -200,7 +215,7 @@ pub(crate) enum AgentCmd {
 pub(crate) enum MemoryCmd {
     /// Import one signed assertion bundle under an explicit local issuer policy.
     ImportAuthenticated(authimportcmd::ImportArgs),
-    /// Explain one current assertion with bounded evidence.
+    /// Explain one current assertion with bounded evidence and minimal-support antichains.
     Explain {
         root: std::path::PathBuf,
         assertion: String,
@@ -208,8 +223,11 @@ pub(crate) enum MemoryCmd {
         max_nodes: usize,
         #[arg(long, default_value_t = 4096)]
         max_excerpt_bytes: usize,
+        /// Emit structured JSON output (default format).
+        #[arg(long)]
+        json: bool,
     },
-    /// Current accepted beliefs under an explicit scope and time.
+    /// Current beliefs under an explicit scope, time, and epistemic layer (`certain` or `shadow`).
     Beliefs {
         root: std::path::PathBuf,
         #[arg(long)]
@@ -220,6 +238,36 @@ pub(crate) enum MemoryCmd {
         include_hypothetical: bool,
         #[arg(long)]
         include_disputed: bool,
+        /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
+        #[arg(long, value_enum, default_value_t = checkcmd::LayerArg::Certain)]
+        layer: checkcmd::LayerArg,
+    },
+    /// Compare two workspace revisions (or as-of slots) with 3-way `Active` / `Dead` / `Absent` classification.
+    Diff {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        scope: String,
+        /// Cut instant at which slot status (`Active` / `Dead` / `Absent`) is evaluated.
+        #[arg(long)]
+        at: String,
+        /// Earlier workspace revision hex (defaults to current revision).
+        #[arg(long)]
+        from: Option<String>,
+        /// Later workspace revision hex (defaults to current revision).
+        #[arg(long)]
+        to: Option<String>,
+        /// Optional half-open valid-time window start (defaults to `-∞`).
+        #[arg(long)]
+        start: Option<String>,
+        /// Optional half-open valid-time window end (defaults to `+∞`).
+        #[arg(long)]
+        end: Option<String>,
+        /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
+        #[arg(long, value_enum, default_value_t = checkcmd::LayerArg::Certain)]
+        layer: checkcmd::LayerArg,
+        /// Optional explicit `<subject_hex>:<predicate>` slots to classify as `Active` / `Dead` / `Absent`.
+        #[arg(long = "slot", value_name = "SUBJECT_HEX:PREDICATE")]
+        slots: Vec<String>,
     },
     /// Detected conflicts in a belief view.
     Conflicts {
@@ -1075,6 +1123,20 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Implementation { command } => implementationcmd::run(command),
         Command::Code { command } => codecmd::run(command),
         Command::Lab { command } => labcmd::run(command),
+        Command::Check(args) => checkcmd::run(args),
+        Command::Explain {
+            root,
+            assertion,
+            max_nodes,
+            max_excerpt_bytes,
+            json,
+        } => memorycmd::run(MemoryCmd::Explain {
+            root,
+            assertion,
+            max_nodes,
+            max_excerpt_bytes,
+            json,
+        }),
     }
 }
 

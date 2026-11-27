@@ -198,6 +198,7 @@ fn inspector_panel_renders_times_status_and_corroboration() {
         decisions: Vec::new(),
         evidence: Vec::new(),
         derivations: Vec::new(),
+        minimal_supports: Vec::new(),
         corroboration: mneme_memory::Corroboration {
             roots: std::collections::BTreeSet::new(),
             independent_supports: 0,

@@ -9,6 +9,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             assertion,
             max_nodes,
             max_excerpt_bytes,
+            json: _json,
         } => run_explain(root, assertion, max_nodes, max_excerpt_bytes),
         crate::MemoryCmd::Beliefs {
             root,
@@ -16,6 +17,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             at,
             include_hypothetical,
             include_disputed,
+            layer,
         } => run_beliefs(
             root,
             scope,
@@ -23,8 +25,30 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             BeliefInclude {
                 hypothetical: include_hypothetical,
                 disputed: include_disputed,
+                layer: layer.to_memory_layer(),
             },
         ),
+        crate::MemoryCmd::Diff {
+            root,
+            scope,
+            at,
+            from,
+            to,
+            start,
+            end,
+            layer,
+            slots,
+        } => run_diff(DiffArgs {
+            root,
+            scope,
+            at,
+            from,
+            to,
+            start,
+            end,
+            layer: layer.to_memory_layer(),
+            slots,
+        }),
         crate::MemoryCmd::Conflicts { root, scope, at } => run_conflicts(root, scope, at),
         crate::MemoryCmd::Corroboration { root, assertion } => run_corroboration(root, assertion),
         crate::MemoryCmd::Revisions { root, record } => run_revisions(root, record),
@@ -160,6 +184,18 @@ fn run_explain(
             "eligible": alternative.eligible,
             "reasons": alternative.reasons,
         })).collect::<Vec<_>>(),
+        "minimalSupports": explanation.minimal_supports.iter().map(|set| {
+            set.iter().map(|id| id.to_hex()).collect::<Vec<_>>()
+        }).collect::<Vec<_>>(),
+        "argumentation": verdict_json(&explanation.argumentation),
+        "opinion": serde_json::json!({
+            "b": explanation.opinion.b(),
+            "d": explanation.opinion.d(),
+            "u": explanation.opinion.u(),
+            "a": explanation.opinion.a(),
+            "conflict": explanation.opinion.conflict(),
+            "expectedProbability": explanation.opinion.expected_probability(),
+        }),
         "corroboration": corroboration_json(&explanation.corroboration),
         "truncated": explanation.truncated,
         "visitedNodes": explanation.visited_nodes,
@@ -171,6 +207,7 @@ fn run_explain(
 struct BeliefInclude {
     hypothetical: bool,
     disputed: bool,
+    layer: mneme_memory::QueryLayer,
 }
 
 fn run_beliefs(
@@ -193,13 +230,226 @@ fn run_beliefs(
     // newer revision.
     let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let view = memory.view().map_err(memory_error)?;
-    let beliefs = view.current_beliefs(&belief).map_err(memory_error)?;
+    let beliefs = view
+        .current_beliefs_in_layer(&belief, include.layer)
+        .map_err(memory_error)?;
+    let belief_items: Vec<serde_json::Value> = beliefs
+        .iter()
+        .map(|(assertion, item_layer)| {
+            let mut val = assertion_json(assertion);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "layer".to_owned(),
+                    serde_json::Value::String(item_layer.name().to_owned()),
+                );
+            }
+            val
+        })
+        .collect();
     print(&serde_json::json!({
         "revision": view.revision().to_hex(),
         "scope": belief.scope.to_string(),
         "at": belief.at.to_rfc3339(),
-        "beliefs": beliefs.iter().map(assertion_json).collect::<Vec<_>>(),
+        "layer": include.layer.name(),
+        "beliefs": belief_items,
     }))
+}
+
+struct DiffArgs {
+    root: std::path::PathBuf,
+    scope: String,
+    at: String,
+    from: Option<String>,
+    to: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    layer: mneme_memory::QueryLayer,
+    slots: Vec<String>,
+}
+
+fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace = mneme_store::Workspace::open_read_only(
+        &args.root,
+        mneme_store::WorkspaceConfig {
+            clock: Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(0),
+            )),
+            faults: Box::new(mneme_store::NoFaults),
+        },
+    )
+    .map_err(store_error)?;
+    let scope = parse_scope(&args.scope)?;
+    let at = mneme_core::Timestamp::parse(&args.at)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let head = workspace.current_revision().map_err(store_error)?;
+    let rev_a_id = match args.from.as_deref() {
+        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
+            .map_err(|message| crate::CliError::Message(message.to_owned()))?,
+        None => head,
+    };
+    let rev_b_id = match args.to.as_deref() {
+        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
+            .map_err(|message| crate::CliError::Message(message.to_owned()))?,
+        None => head,
+    };
+    let start_bound = match args.start.as_deref() {
+        Some(text) => i128::from(
+            mneme_core::Timestamp::parse(text)
+                .map_err(|message| crate::CliError::Message(message.to_owned()))?
+                .nanos(),
+        ),
+        None => mneme_kernel::temporal::NEG_INF,
+    };
+    let end_bound = match args.end.as_deref() {
+        Some(text) => i128::from(
+            mneme_core::Timestamp::parse(text)
+                .map_err(|message| crate::CliError::Message(message.to_owned()))?
+                .nanos(),
+        ),
+        None => mneme_kernel::temporal::POS_INF,
+    };
+    let valid_window = mneme_kernel::temporal::Period {
+        start: start_bound,
+        stop: end_bound,
+    };
+    let parsed_slots = parse_slot_specs(&args.slots)?;
+    let view_a = load_view_at(&workspace, rev_a_id)?;
+    let view_b = load_view_at(&workspace, rev_b_id)?;
+    let diff =
+        mneme_memory::View::bitemporal_diff_in_layer(&view_a, &view_b, valid_window, args.layer)
+            .map_err(memory_error)?;
+    let queried_slots = if parsed_slots.is_empty() {
+        diff.slots.clone()
+    } else {
+        mneme_memory::View::slot_diff(
+            &view_a,
+            &view_b,
+            &mneme_memory::SlotDiffRequest {
+                scope: scope.clone(),
+                at,
+                layer: args.layer,
+                slots: parsed_slots,
+            },
+        )
+        .map_err(memory_error)?
+    };
+    print(&bitemporal_diff_json(&diff, &scope, at, &queried_slots))
+}
+
+pub(crate) fn load_view_at(
+    workspace: &mneme_store::Workspace,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> Result<mneme_memory::View, crate::CliError> {
+    let snapshot = workspace.snapshot_at(revision, None).map_err(store_error)?;
+    let context = mneme_memory::view_context(workspace, &snapshot).map_err(memory_error)?;
+    let suppressions = workspace.active_suppressions().map_err(store_error)?;
+    Ok(mneme_memory::View::with_retention(
+        snapshot,
+        workspace.root(),
+        context.history,
+        context.revision_sequences,
+        suppressions,
+    )
+    .with_access(mneme_memory::Access::Operator))
+}
+
+fn parse_slot_specs(
+    raw: &[String],
+) -> Result<Vec<(mneme_core::RecordId, String)>, crate::CliError> {
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let Some((subject_hex, predicate)) = entry.split_once(':') else {
+            return Err(crate::CliError::Message(format!(
+                "invalid --slot `{entry}`: expected `<subject_hex>:<predicate>`"
+            )));
+        };
+        let subject = parse_record(subject_hex)?;
+        if predicate.trim().is_empty() {
+            return Err(crate::CliError::Message(format!(
+                "invalid --slot `{entry}`: predicate must not be empty"
+            )));
+        }
+        out.push((subject, predicate.to_owned()));
+    }
+    Ok(out)
+}
+
+pub(crate) fn verdict_json(verdict: &mneme_memory::ArgumentationVerdict) -> serde_json::Value {
+    serde_json::json!({
+        "status": verdict.status.name(),
+        "rounds": verdict.rounds,
+        "truncated": verdict.is_truncated,
+        "defeats": verdict.defeats.iter().map(|reason| serde_json::json!({
+            "kind": reason.kind.name(),
+            "attacker": reason.attacker.to_hex(),
+            "target": reason.target.to_hex(),
+            "symmetric": reason.is_symmetric,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn slot_status_json(status: &mneme_memory::SlotStatus) -> serde_json::Value {
+    match status {
+        mneme_memory::SlotStatus::Active {
+            assertion_id,
+            value,
+            layer,
+            verdict,
+        } => serde_json::json!({
+            "status": "active",
+            "assertionId": assertion_id.to_hex(),
+            "value": mneme_core::encode_value(value),
+            "layer": layer.name(),
+            "verdict": verdict_json(verdict),
+        }),
+        mneme_memory::SlotStatus::Dead {
+            assertion_id,
+            value,
+            reason,
+            since_rev,
+        } => serde_json::json!({
+            "status": "dead",
+            "assertionId": assertion_id.to_hex(),
+            "value": mneme_core::encode_value(value),
+            "reason": reason.name(),
+            "sinceRev": since_rev.to_hex(),
+        }),
+        mneme_memory::SlotStatus::Absent => serde_json::json!({
+            "status": "absent",
+        }),
+    }
+}
+
+pub(crate) fn bitemporal_diff_json(
+    diff: &mneme_memory::BitemporalDiff,
+    scope: &mneme_core::ScopeId,
+    at: mneme_core::Timestamp,
+    slots: &[mneme_memory::SlotDiffEntry],
+) -> serde_json::Value {
+    serde_json::json!({
+        "revA": diff.rev_a.to_hex(),
+        "revB": diff.rev_b.to_hex(),
+        "scope": scope.to_string(),
+        "at": at.to_rfc3339(),
+        "layer": diff.layer.name(),
+        "changes": diff.changes.iter().map(|change| serde_json::json!({
+            "assertionId": change.assertion_id.to_hex(),
+            "subject": change.subject.to_hex(),
+            "predicate": change.predicate,
+            "kind": match change.kind {
+                mneme_memory::BitemporalChangeKind::WorldEvolution => "world-evolution",
+                mneme_memory::BitemporalChangeKind::RetroactiveCorrection => "retroactive-correction",
+            },
+            "beforeStatus": slot_status_json(&change.before_status),
+            "afterStatus": slot_status_json(&change.after_status),
+        })).collect::<Vec<_>>(),
+        "slots": slots.iter().map(|entry| serde_json::json!({
+            "subject": entry.subject.to_hex(),
+            "predicate": entry.predicate,
+            "before": slot_status_json(&entry.before),
+            "after": slot_status_json(&entry.after),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn run_conflicts(
