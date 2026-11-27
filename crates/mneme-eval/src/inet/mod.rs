@@ -15,6 +15,7 @@
 mod check;
 mod clock;
 pub mod consumer;
+pub mod counterfactual;
 mod measure;
 mod noble;
 mod process;

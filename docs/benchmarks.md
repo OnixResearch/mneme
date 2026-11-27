@@ -629,6 +629,46 @@ measured: peak process RSS, Noble's per-phase timings, an OS-page-cache-cold
 start, an LLVM arm and a real Mneme workload. The finite controls do not prove
 a universal graph-to-net correspondence.
 
+### Counterfactual provenance interaction-net kill gate (2026-11-26)
+
+**Decision (#5): NO-GO (permanent closure).** Scalar arithmetic remains
+permanently `NO-GO`. To test Mneme's actual shared-DAG workload without cold
+subprocess stdio overhead, [`crates/mneme-eval/src/inet/counterfactual.rs`](../crates/mneme-eval/src/inet/counterfactual.rs)
+implements an in-process bounded-arena Lafont Interaction Combinator reducer
+(`Con`/`Dup`/`Era` plus exact integer epistemic bottleneck semiring gates
+`(u64, ⊕ = max, ⊗ = min, 0 = 0, 1 = 1_000_000)`) alongside a memoized
+topological Rust DAG baseline and `consumer::decision::superseded` admission
+checks (`Snapshot`, `Schema`, `Authorization`, `Erasure`).
+
+**Confluence & parity verification** ([`crates/mneme-eval/tests/inet_counterfactual.rs`](../crates/mneme-eval/tests/inet_counterfactual.rs)):
+1,000 randomized active-pair reduction schedules (`Lifo`, `Fifo`, and 998
+deterministic PRNG schedules) on a shared counterfactual provenance net (`K=16`)
+yielded 0 parity mismatches against an independent oracle, identical canonical
+normal-form BLAKE3 digest (`5cf6b8b31d8fa330`), and identical exact
+`interaction_fuel` (`1,383`) across all 1,000 schedules, confirming Lafont's
+one-step diamond property.
+
+**Pre-registered speedup gate** (`cargo test --release -p mneme-eval --test inet_counterfactual -- --nocapture`,
+500-node layered justification DAG, 64 source leaves, 2 retractions per
+scenario, 5 repetitions median, pre-registered adoption bar `>= 2.0x` speedup
+vs memoized Rust DAG at `K >= 64` with 0 parity drift):
+
+| Nodes | Scenarios (`K`) | Memoized Rust DAG median (µs) | In-process INet median (µs) | Speedup (DAG ÷ INet) | Exact `interaction_fuel` | Peak live arena nodes | Parity mismatches | Gate (`>= 2.0x`) |
+|------:|----------------:|------------------------------:|----------------------------:|---------------------:|-------------------------:|----------------------:|------------------:|-----------------:|
+| 500 | 16 | 7 | 705 | 0.0106x | 22,641 | 6,729 | 0 | Fail |
+| 500 | 64 | 32 | 3,576 | 0.0090x | 108,177 | 28,521 | 0 | Fail |
+| 500 | 256 | 125 | 12,937 | 0.0097x | 382,979 | 96,928 | 0 | Fail |
+
+Removing subprocess startup lowered INet cost by an order of magnitude compared
+to the external Noble runner, and `Con`/`Dup` sharing avoided recomputing
+unaffected sub-DAGs with zero parity drift. However, flat topological evaluation
+over a contiguous `Vec<u64>` evaluates 500 exact `min`/`max` gates per scenario
+in L1 cache (~0.49 µs/scenario), whereas arena-rewriting active pairs and
+`Con`/`Dup` commutation diamonds along the dirty cone cost ~34 ns per
+interaction (~100x slower than memoized Rust at `K = 64` and `K = 256`). Under
+the pre-registered `>= 2.0x` gate at `K >= 64`, `#5` is permanently closed as
+**NO-GO** and no interaction-net backend graduates out of `mneme-eval`.
+
 ## Measurement limits
 
 - Ranking only. Answer accuracy needs a reader and a judge, which these runs
