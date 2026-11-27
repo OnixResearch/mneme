@@ -329,6 +329,7 @@ fn store_code(error: &mneme_store::Failure) -> &'static str {
         mneme_store::Failure::Io { .. } | mneme_store::Failure::Sqlite(_) => "io",
         mneme_store::Failure::Random(_) => "random",
         mneme_store::Failure::ClockSkewExceeded(_) => "clock-skew-exceeded",
+        mneme_store::Failure::CryptographicallyErased { .. } => "cryptographically-erased",
     }
 }
 
