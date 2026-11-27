@@ -40,6 +40,7 @@ mod prologcmd;
 mod readercmd;
 mod relationscmd;
 mod researchcmd;
+mod revisecmd;
 mod synccmd;
 mod workspacecmd;
 
@@ -242,10 +243,11 @@ pub(crate) enum MemoryCmd {
     ///
     /// Exactly one selector is accepted, and the operation decides which one
     /// it accepts: expiry takes `--assertion`, retraction takes `--assertion`
-    /// or `--source`, and pruning or forgetting takes `--source` or `--digest`.
+    /// or `--source`, kernel-contract takes `--assertion`, and pruning or
+    /// forgetting takes `--source` or `--digest`.
     Retain {
         root: std::path::PathBuf,
-        /// expire, retract, prune, or forget.
+        /// expire, retract, prune, forget, or kernel-contract.
         operation: String,
         #[arg(long)]
         scope: String,
@@ -262,6 +264,9 @@ pub(crate) enum MemoryCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Plan a Hansson kernel contraction or Levi-identity belief revision
+    /// (`B * φ = (B ÷_σ ¬φ) + φ`) without mutating workspace state.
+    Revise(revisecmd::ReviseArgs),
     /// Print safe progress for one retention operation.
     RetentionStatus {
         root: std::path::PathBuf,

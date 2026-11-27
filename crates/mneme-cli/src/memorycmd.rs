@@ -29,6 +29,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         crate::MemoryCmd::Corroboration { root, assertion } => run_corroboration(root, assertion),
         crate::MemoryCmd::Revisions { root, record } => run_revisions(root, record),
         command @ crate::MemoryCmd::Retain { .. } => run_retain_command(command),
+        crate::MemoryCmd::Revise(args) => crate::revisecmd::run(args),
         crate::MemoryCmd::RetentionStatus { root, operation } => run_status(root, operation),
         crate::MemoryCmd::RetentionResume { root, operation } => run_resume(root, operation),
         crate::MemoryCmd::RetentionCancel { root, operation } => run_cancel(root, operation),
@@ -393,6 +394,7 @@ fn parse_operation(text: &str) -> Result<mneme_retention::OperationKind, crate::
         "retract" | "retraction" => Ok(mneme_retention::OperationKind::AssertionRetraction),
         "prune" | "source-pruning" => Ok(mneme_retention::OperationKind::SourcePruning),
         "forget" | "erasure" => Ok(mneme_retention::OperationKind::Forget),
+        "contract" | "kernel-contract" => Ok(mneme_retention::OperationKind::KernelContract),
         other => Err(crate::CliError::Message(format!(
             "unknown retention operation {other:?}"
         ))),
@@ -414,7 +416,8 @@ fn parse_selector(
     let choice = SelectorChoice::parse(source, assertion, digest)?;
     match (operation, choice) {
         (mneme_retention::OperationKind::ValidTimeExpiry, SelectorChoice::Assertion(text))
-        | (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Assertion(text)) => {
+        | (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Assertion(text))
+        | (mneme_retention::OperationKind::KernelContract, SelectorChoice::Assertion(text)) => {
             Ok(mneme_retention::Selector::Assertion(parse_record(&text)?))
         }
         (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Source(text)) => Ok(
@@ -574,6 +577,7 @@ fn plan_json(plan: &mneme_retention::Plan) -> serde_json::Value {
         "retainedMetadata": plan.retained_metadata,
         "limitations": plan.limitations,
         "warnings": plan.warnings,
+        "contraction": plan.contraction.as_ref().map(crate::revisecmd::kernel_report_json),
     })
 }
 
