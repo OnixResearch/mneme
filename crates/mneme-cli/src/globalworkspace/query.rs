@@ -127,6 +127,47 @@ pub struct ValidTimeInfo {
     pub end: Option<String>,
 }
 
+/// Read-only Subjective Logic binomial opinion `{ b, d, u, a, conflict }` projected
+/// from exact `RootIdentity`-partitioned rational evidence counts.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceOpinion {
+    pub b: f64,
+    pub d: f64,
+    pub u: f64,
+    pub a: f64,
+    pub conflict: f64,
+}
+
+impl Default for WorkspaceOpinion {
+    fn default() -> Self {
+        let vacuous = mneme_memory::Opinion::vacuous();
+        WorkspaceOpinion {
+            b: vacuous.b(),
+            d: vacuous.d(),
+            u: vacuous.u(),
+            a: vacuous.a(),
+            conflict: vacuous.conflict(),
+        }
+    }
+}
+
+/// Read-only ASPIC+ grounded argumentation verdict attached to a workspace claim.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceArgumentationVerdict {
+    pub status: String,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub defeats: Vec<String>,
+}
+
+impl Default for WorkspaceArgumentationVerdict {
+    fn default() -> Self {
+        WorkspaceArgumentationVerdict {
+            status: "in".to_owned(),
+            defeats: Vec::new(),
+        }
+    }
+}
+
 /// One active, non-retracted, source-attributed claim in the narrow workspace bundle.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceClaimItem {
@@ -149,6 +190,10 @@ pub struct WorkspaceClaimItem {
     pub source_refs: Vec<SourceRef>,
     pub conflict_flags: Vec<ConflictFlag>,
     pub recent_retraction_flags: Vec<RecentRetractionFlag>,
+    #[serde(default)]
+    pub argumentation: WorkspaceArgumentationVerdict,
+    #[serde(default)]
+    pub opinion: WorkspaceOpinion,
 }
 
 /// Compact deterministic JSON bundle (`mneme.global-workspace-bundle.v1`).
@@ -451,6 +496,28 @@ pub fn workspace_query_with_options(
                 &withdrawn_sources,
             );
 
+            let raw_verdict = view
+                .argumentation_verdict(assertion.record.record_id)
+                .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+            let argumentation = WorkspaceArgumentationVerdict {
+                status: raw_verdict.status.name().to_owned(),
+                defeats: raw_verdict
+                    .defeats
+                    .iter()
+                    .map(|reason| format!("{}:{}", reason.kind.name(), reason.attacker.to_hex()))
+                    .collect(),
+            };
+            let raw_opinion = view
+                .opinion(assertion.record.record_id)
+                .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+            let opinion = WorkspaceOpinion {
+                b: raw_opinion.b(),
+                d: raw_opinion.d(),
+                u: raw_opinion.u(),
+                a: raw_opinion.a(),
+                conflict: raw_opinion.conflict(),
+            };
+
             let recorded_ts = assertion.record.recorded.at();
             let item = WorkspaceClaimItem {
                 claim_id: assertion.record.record_id.to_hex(),
@@ -472,6 +539,8 @@ pub fn workspace_query_with_options(
                 source_refs,
                 conflict_flags,
                 recent_retraction_flags,
+                argumentation,
+                opinion,
             };
             ranked.push((score, recorded_ts.nanos(), item));
         }
@@ -959,6 +1028,18 @@ fn collect_conflict_map(
                             subject_id: group.subject.to_hex(),
                             predicate: group.predicate.clone(),
                         });
+                }
+            }
+            for defeat in &group.argumentation.defeats {
+                if defeat.kind == mneme_memory::DefeatKind::Undercut
+                    && active_ids.contains(&defeat.target)
+                {
+                    map.entry(defeat.target).or_default().push(ConflictFlag {
+                        kind: "challenged_evidence".to_owned(),
+                        conflicting_claim_id: defeat.attacker.to_hex(),
+                        subject_id: group.subject.to_hex(),
+                        predicate: group.predicate.clone(),
+                    });
                 }
             }
         }
