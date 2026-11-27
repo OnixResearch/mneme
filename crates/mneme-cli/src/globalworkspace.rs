@@ -16,9 +16,9 @@ pub use consolidation::{
 };
 pub use query::{
     AbstentionSignal, BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary,
-    RankingPolicy, RecentRetractionFlag, ValidTimeInfo, WorkspaceBudget, WorkspaceBundle,
-    WorkspaceClaimItem, WorkspaceQueryOptions, WorkspaceQueryRequest, workspace_query,
-    workspace_query_with_options,
+    RankingPolicy, RecentRetractionFlag, ValidTimeInfo, WorkspaceArgumentationVerdict,
+    WorkspaceBudget, WorkspaceBundle, WorkspaceClaimItem, WorkspaceOpinion, WorkspaceQueryOptions,
+    WorkspaceQueryRequest, workspace_query, workspace_query_with_options,
 };
 
 /// Schema identifier for bounded Global-Workspace read bundles.
