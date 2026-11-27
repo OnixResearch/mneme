@@ -68,11 +68,14 @@ pub(crate) struct ParsedVerdict {
     pub(crate) byte_start: Option<u64>,
     pub(crate) byte_end_exclusive: Option<u64>,
     pub(crate) code: Option<String>,
+    pub(crate) artifact_digest: Option<String>,
+    pub(crate) toolchain_digest: Option<String>,
+    pub(crate) receipt: Option<mneme_core::ReproducibilityReceipt>,
 }
 
 /// Detect the oracle format of `text` when `OracleFormat::Auto` is requested.
 pub(crate) fn detect_format(text: &str) -> Result<OracleFormat, String> {
-    let trimmed = text.trim();
+    let trimmed = strip_trailing_kernel_summary(text.trim());
     if trimmed.is_empty() {
         return Err("oracle input is empty".to_owned());
     }
@@ -91,6 +94,12 @@ pub(crate) fn detect_format(text: &str) -> Result<OracleFormat, String> {
         }
         if value.get("findings").is_some() {
             return Ok(OracleFormat::CargoOctet);
+        }
+        if let Some(format) = value.get("format").and_then(serde_json::Value::as_str)
+            && (format == mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT
+                || format == "mneme-kernel-proof-receipt")
+        {
+            return Ok(OracleFormat::JustProofs);
         }
         if let Some(tool) = value.get("tool").and_then(serde_json::Value::as_str)
             && (tool.contains("proofs") || tool.contains("kernel"))
@@ -190,6 +199,9 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                             byte_start,
                             byte_end_exclusive: byte_end,
                             code,
+                            artifact_digest: None,
+                            toolchain_digest: None,
+                            receipt: None,
                         });
                     }
                 }
@@ -216,6 +228,9 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                         byte_start: None,
                         byte_end_exclusive: None,
                         code: None,
+                        artifact_digest: None,
+                        toolchain_digest: None,
+                        receipt: None,
                     });
                 }
                 _ => {}
@@ -245,6 +260,9 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                     byte_start: None,
                     byte_end_exclusive: None,
                     code: Some(name.to_owned()),
+                    artifact_digest: None,
+                    toolchain_digest: None,
+                    receipt: None,
                 });
             } else if kind == "suite" && matches!(event, "ok" | "failed") {
                 let passed = value
@@ -269,6 +287,9 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                     byte_start: None,
                     byte_end_exclusive: None,
                     code: None,
+                    artifact_digest: None,
+                    toolchain_digest: None,
+                    receipt: None,
                 });
             }
         }
@@ -326,6 +347,9 @@ pub(crate) fn parse_cargo_octet(text: &str) -> Result<Vec<ParsedVerdict>, String
             byte_start: None,
             byte_end_exclusive: None,
             code: Some(lint.to_owned()),
+            artifact_digest: None,
+            toolchain_digest: None,
+            receipt: None,
         });
     }
 
@@ -348,36 +372,66 @@ pub(crate) fn parse_cargo_octet(text: &str) -> Result<Vec<ParsedVerdict>, String
             byte_start: None,
             byte_end_exclusive: None,
             code: None,
+            artifact_digest: None,
+            toolchain_digest: None,
+            receipt: None,
         },
     );
     Ok(verdicts)
 }
 
-/// Parse `just proofs` JSON receipt.
+const MAX_PROOF_EXPORT_BYTES: usize = 8 * 1024 * 1024;
+const ED25519_SIG_LEN: usize = 64;
+const ED25519_SIG_HEX_LEN: usize = 128;
+const KERNEL_RECEIPT_V2_VERSION: u64 = 2;
+const KERNEL_RECEIPT_LABEL: &str = "mneme-kernel-proof-receipt-v2";
+
+/// Parse and cryptographically verify a `just proofs` JSON receipt.
+///
+/// Signed `mneme-kernel-proof-receipt/v2` receipts must pass Ed25519 signature
+/// verification over canonical Preserves bytes, gzip/BLAKE3 proof-artifact
+/// verification, and optional `MNEME_KERNEL_SOURCE_ROOT` BLAKE3 Merkle-root
+/// binding before being admitted with verdict `verified`. Tampered v2 receipts
+/// fail closed (`Err`), while unsigned/legacy JSON (including forged
+/// `{"ok": true}`) is downgraded to `unverified-claim` and never admitted as
+/// `verified` or `passed`.
 pub(crate) fn parse_just_proofs(text: &str) -> Result<Vec<ParsedVerdict>, String> {
+    let source_root = std::env::var_os("MNEME_KERNEL_SOURCE_ROOT").map(std::path::PathBuf::from);
+    parse_just_proofs_with_root(text, source_root.as_deref())
+}
+
+pub(crate) fn parse_just_proofs_with_root(
+    text: &str,
+    source_root: Option<&std::path::Path>,
+) -> Result<Vec<ParsedVerdict>, String> {
+    let cleaned = strip_trailing_kernel_summary(text.trim());
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| format!("invalid proofs JSON: {error}"))?;
-    let verdict = if let Some(v) = value.get("verdict").and_then(serde_json::Value::as_str) {
-        v.to_owned()
-    } else if let Some(ok) = value.get("ok").and_then(serde_json::Value::as_bool) {
-        if ok {
-            "passed".to_owned()
-        } else {
-            "failed".to_owned()
-        }
-    } else if let Some(status) = value.get("status").and_then(serde_json::Value::as_str) {
-        status.to_owned()
+        serde_json::from_str(cleaned).map_err(|error| format!("invalid proofs JSON: {error}"))?;
+    if value.get("format").and_then(serde_json::Value::as_str)
+        == Some(mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT)
+    {
+        let verified = verify_kernel_proof_receipt_v2(&value, source_root)?;
+        return Ok(vec![verified]);
+    }
+
+    let claimed = extract_legacy_proof_verdict(&value)?;
+    let downgraded = if claimed == "failed" {
+        "failed".to_owned()
     } else {
-        return Err("proofs JSON missing `verdict`, `ok`, or `status`".to_owned());
+        "unverified-claim".to_owned()
     };
-    let summary = value
+    let raw_summary = value
         .get("summary")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("just proofs: {verdict}"));
+        .unwrap_or("unsigned just proofs JSON");
+    let summary = if downgraded == "unverified-claim" {
+        format!("unverified-claim (unsigned receipt, claimed {claimed}): {raw_summary}")
+    } else {
+        format!("just proofs: failed ({raw_summary})")
+    };
     Ok(vec![ParsedVerdict {
         tool: "just-proofs".to_owned(),
-        verdict,
+        verdict: downgraded,
         summary,
         file: None,
         line: None,
@@ -385,7 +439,404 @@ pub(crate) fn parse_just_proofs(text: &str) -> Result<Vec<ParsedVerdict>, String
         byte_start: None,
         byte_end_exclusive: None,
         code: None,
+        artifact_digest: None,
+        toolchain_digest: None,
+        receipt: None,
     }])
+}
+
+fn strip_trailing_kernel_summary(text: &str) -> &str {
+    if let Some(idx) = text.rfind("\nKERNEL-PROOFS:") {
+        text[..idx].trim_end()
+    } else {
+        text
+    }
+}
+
+fn extract_legacy_proof_verdict(value: &serde_json::Value) -> Result<String, String> {
+    if let Some(v) = value.get("verdict").and_then(serde_json::Value::as_str) {
+        Ok(v.to_owned())
+    } else if let Some(ok) = value.get("ok").and_then(serde_json::Value::as_bool) {
+        Ok(if ok { "passed" } else { "failed" }.to_owned())
+    } else if let Some(status) = value.get("status").and_then(serde_json::Value::as_str) {
+        Ok(status.to_owned())
+    } else {
+        Err("proofs JSON missing `verdict`, `ok`, or `status`".to_owned())
+    }
+}
+
+fn verify_kernel_proof_receipt_v2(
+    value: &serde_json::Value,
+    source_root: Option<&std::path::Path>,
+) -> Result<ParsedVerdict, String> {
+    let version = require_json_u64(value, "version")?;
+    if version != KERNEL_RECEIPT_V2_VERSION {
+        return Err(format!(
+            "unsupported kernel proof receipt version {version}"
+        ));
+    }
+    let verdict_str = require_json_str(value, "verdict")?;
+    if verdict_str != "passed" {
+        return Err(format!(
+            "kernel proof receipt verdict is `{verdict_str}`, expected `passed`"
+        ));
+    }
+    let lean_version = require_json_str(value, "lean")?;
+    let translation_sha256 = require_json_str(value, "translationSha256")?;
+    let source_tree_blake3 = require_json_str(value, "sourceTreeBlake3")?;
+    let _ = mneme_core::decode_hex_32(source_tree_blake3)?;
+    let theorems = require_json_u64(value, "theorems")?;
+    let kernel_functions = require_json_u64(value, "kernelFunctions")?;
+
+    let artifact = value
+        .get("proofArtifact")
+        .ok_or_else(|| "missing `proofArtifact` object".to_owned())?;
+    let checker = require_json_str(artifact, "checker")?;
+    let constants = require_json_u64(artifact, "constants")?;
+    let replayed_theorems = require_json_u64(artifact, "replayedTheorems")?;
+    let artifact_digest = require_json_str(artifact, "artifactDigestBlake3")?;
+    let compressed_b64 = require_json_str(artifact, "compressedExportBase64")?;
+    verify_proof_artifact_export(compressed_b64, artifact_digest, theorems, constants)?;
+
+    let sig_obj = value
+        .get("signature")
+        .ok_or_else(|| "missing `signature` object".to_owned())?;
+    if require_json_str(sig_obj, "algorithm")? != "ed25519" {
+        return Err("unsupported receipt signature algorithm".to_owned());
+    }
+    let pubkey_hex = require_json_str(sig_obj, "publicKeyHex")?;
+    let sig_hex = require_json_str(sig_obj, "signatureHex")?;
+    check_trusted_signer_allowlist(pubkey_hex)?;
+
+    let canonical_b64 = require_json_str(value, "canonicalPayloadBase64")?;
+    let canonical_bytes = decode_base64_standard(canonical_b64)?;
+    verify_ed25519_hex(&canonical_bytes, pubkey_hex, sig_hex)?;
+    verify_canonical_preserves_fields(
+        &canonical_bytes,
+        &CanonicalReceiptExpectation {
+            source_tree_blake3,
+            translation_sha256,
+            artifact_digest,
+            checker,
+            theorems,
+            kernel_functions,
+            constants,
+            replayed_theorems,
+        },
+    )?;
+
+    if let Some(root) = source_root {
+        let actual_root = compute_kernel_source_tree_hex(root)?;
+        if actual_root != source_tree_blake3 {
+            return Err(format!(
+                "sourceTreeBlake3 mismatch: receipt binds {source_tree_blake3}, workspace tree is {actual_root}"
+            ));
+        }
+    }
+
+    let toolchain_digest = blake3_hex(lean_version.as_bytes());
+    let command_spec_digest = blake3_hex(b"node scripts/verify-kernel-proofs.mjs");
+    let metrics_digest = blake3_hex(
+        format!("theorems={theorems};functions={kernel_functions};constants={constants}")
+            .as_bytes(),
+    );
+    let receipt = mneme_core::ReproducibilityReceipt {
+        subject_digest: source_tree_blake3.to_owned(),
+        git_rev: "pinned-source-tree".to_owned(),
+        flake_lock_digest: toolchain_digest.clone(),
+        command_spec_digest,
+        seed_class: "deterministic".to_owned(),
+        boundary_conditions: vec![
+            format!("checker:{checker}"),
+            "axioms:standard-only".to_owned(),
+            "kernel:no-std".to_owned(),
+        ],
+        outcome: "verified".to_owned(),
+        metrics_digest,
+    };
+
+    Ok(ParsedVerdict {
+        tool: "just-proofs".to_owned(),
+        verdict: "verified".to_owned(),
+        summary: format!(
+            "verified mneme-kernel-proof-receipt/v2 ({theorems} theorems over {kernel_functions} kernel functions; {constants} constants replayed via {checker})"
+        ),
+        file: None,
+        line: None,
+        column: None,
+        byte_start: None,
+        byte_end_exclusive: None,
+        code: Some("mneme-kernel-proof-receipt/v2".to_owned()),
+        artifact_digest: Some(source_tree_blake3.to_owned()),
+        toolchain_digest: Some(toolchain_digest),
+        receipt: Some(receipt),
+    })
+}
+
+struct CanonicalReceiptExpectation<'a> {
+    source_tree_blake3: &'a str,
+    translation_sha256: &'a str,
+    artifact_digest: &'a str,
+    checker: &'a str,
+    theorems: u64,
+    kernel_functions: u64,
+    constants: u64,
+    replayed_theorems: u64,
+}
+
+fn verify_canonical_preserves_fields(
+    canonical_bytes: &[u8],
+    expected: &CanonicalReceiptExpectation<'_>,
+) -> Result<(), String> {
+    let decoded = mneme_core::binary::decode_canonical(canonical_bytes)
+        .map_err(|diag| format!("non-canonical Preserves payload: {diag}"))?;
+    let record = decoded
+        .as_record()
+        .ok_or_else(|| "canonical payload is not a Preserves record".to_owned())?;
+    if record.label() != &mneme_core::Value::symbol(KERNEL_RECEIPT_LABEL)
+        || record.fields().len() != 1
+    {
+        return Err("canonical payload has unexpected record label".to_owned());
+    }
+    let dict = record.fields()[0]
+        .as_dictionary()
+        .ok_or_else(|| "canonical payload body is not a dictionary".to_owned())?;
+    let check_str = |key: &str, want: &str| -> Result<(), String> {
+        let actual = dict
+            .get(&mneme_core::Value::symbol(key))
+            .and_then(mneme_core::Value::as_string)
+            .ok_or_else(|| format!("canonical payload missing string `{key}`"))?;
+        if actual != want {
+            return Err(format!("canonical payload `{key}` mismatch"));
+        }
+        Ok(())
+    };
+    let check_u64 = |key: &str, want: u64| -> Result<(), String> {
+        let actual = dict
+            .get(&mneme_core::Value::symbol(key))
+            .and_then(mneme_core::Value::as_integer)
+            .and_then(mneme_core::SignedInteger::to_i64)
+            .and_then(|v| u64::try_from(v).ok())
+            .ok_or_else(|| format!("canonical payload missing integer `{key}`"))?;
+        if actual != want {
+            return Err(format!("canonical payload `{key}` mismatch"));
+        }
+        Ok(())
+    };
+    check_str("format", mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT)?;
+    check_str("source-tree-blake3", expected.source_tree_blake3)?;
+    check_str("translation-sha256", expected.translation_sha256)?;
+    check_str("artifact-digest-blake3", expected.artifact_digest)?;
+    check_str("checker", expected.checker)?;
+    check_u64("version", KERNEL_RECEIPT_V2_VERSION)?;
+    check_u64("theorems", expected.theorems)?;
+    check_u64("kernel-functions", expected.kernel_functions)?;
+    check_u64("replayed-constants", expected.constants)?;
+    check_u64("replayed-theorems", expected.replayed_theorems)?;
+    let verdict_sym = dict
+        .get(&mneme_core::Value::symbol("verdict"))
+        .and_then(mneme_core::Value::as_symbol)
+        .map(mneme_core::Symbol::as_str);
+    if verdict_sym != Some("passed") {
+        return Err("canonical payload verdict is not `passed`".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_proof_artifact_export(
+    compressed_b64: &str,
+    expected_digest: &str,
+    expected_theorems: u64,
+    expected_constants: u64,
+) -> Result<(), String> {
+    let compressed = decode_base64_standard(compressed_b64)?;
+    let mut decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+    let mut raw = Vec::new();
+    let mut limited = std::io::Read::take(
+        &mut decoder,
+        (MAX_PROOF_EXPORT_BYTES as u64).saturating_add(1),
+    );
+    std::io::Read::read_to_end(&mut limited, &mut raw)
+        .map_err(|error| format!("proofArtifact gunzip failed: {error}"))?;
+    if raw.len() > MAX_PROOF_EXPORT_BYTES {
+        return Err("proofArtifact exceeds maximum allowed size".to_owned());
+    }
+    let actual_digest = blake3_hex(&raw);
+    if actual_digest != expected_digest {
+        return Err(format!(
+            "proofArtifact BLAKE3 mismatch: expected {expected_digest}, got {actual_digest}"
+        ));
+    }
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| "proofArtifact export is not valid UTF-8".to_owned())?;
+    let mut theorem_count = 0_u64;
+    let mut has_matching_constants = false;
+    for line in text.lines() {
+        if line.starts_with("THEOREM ") {
+            theorem_count = theorem_count.saturating_add(1);
+        } else if let Some(rest) = line.strip_prefix("CONSTANTS ")
+            && rest.trim().parse::<u64>().ok() == Some(expected_constants)
+        {
+            has_matching_constants = true;
+        }
+    }
+    if theorem_count != expected_theorems || !has_matching_constants {
+        return Err("proofArtifact export counts do not match signed receipt".to_owned());
+    }
+    Ok(())
+}
+
+fn check_trusted_signer_allowlist(pubkey_hex: &str) -> Result<(), String> {
+    let Ok(raw) = std::env::var("MNEME_TRUSTED_PROOF_SIGNERS") else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let normalized = pubkey_hex.to_ascii_lowercase();
+    let is_allowed = trimmed
+        .split(',')
+        .map(str::trim)
+        .any(|allowed| allowed.eq_ignore_ascii_case(&normalized));
+    if !is_allowed {
+        return Err(format!(
+            "receipt signer {pubkey_hex} is not in MNEME_TRUSTED_PROOF_SIGNERS"
+        ));
+    }
+    Ok(())
+}
+
+/// Verify an Ed25519-signed [`mneme_core::SignedReceiptEnvelope`] (used for
+/// both proof receipts and retention erasure compliance receipts) and decode
+/// its canonical Preserves payload.
+#[allow(dead_code)]
+pub(crate) fn verify_signed_receipt_envelope(
+    envelope: &mneme_core::SignedReceiptEnvelope,
+) -> Result<mneme_core::Value, String> {
+    let key = iroh::EndpointId::from_bytes(&envelope.public_key)
+        .map_err(|_| "invalid Ed25519 public key in signed receipt envelope".to_owned())?;
+    let sig = iroh::Signature::from_bytes(&envelope.signature);
+    key.verify(&envelope.canonical_payload, &sig).map_err(|_| {
+        "Ed25519 signature verification failed on signed receipt envelope".to_owned()
+    })?;
+    envelope.decode_payload()
+}
+
+/// Compute the BLAKE3 source-tree Merkle root over `crates/mneme-kernel/src/*.rs`,
+/// `proofs/kernel/MnemeKernel.lean`, and `proofs/kernel/inventory.json`.
+pub(crate) fn compute_kernel_source_tree_hex(root: &std::path::Path) -> Result<String, String> {
+    let src_dir = root.join("crates").join("mneme-kernel").join("src");
+    let dir_entries = std::fs::read_dir(&src_dir)
+        .map_err(|error| format!("read {}: {error}", src_dir.display()))?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for entry in dir_entries {
+        let entry = entry.map_err(|error| format!("dir entry: {error}"))?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.ends_with(".rs") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path())
+            .map_err(|error| format!("read {}: {error}", entry.path().display()))?;
+        files.push((format!("crates/mneme-kernel/src/{name_str}"), bytes));
+    }
+    for rel in [
+        "proofs/kernel/MnemeKernel.lean",
+        "proofs/kernel/inventory.json",
+    ] {
+        let full = root.join(rel);
+        let bytes =
+            std::fs::read(&full).map_err(|error| format!("read {}: {error}", full.display()))?;
+        files.push((rel.to_owned(), bytes));
+    }
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    let digest = mneme_core::compute_source_tree_merkle_root(&refs);
+    Ok(mneme_core::encode_hex_bytes(&digest))
+}
+
+fn verify_ed25519_hex(payload: &[u8], pubkey_hex: &str, sig_hex: &str) -> Result<(), String> {
+    let pubkey_bytes = mneme_core::decode_hex_32(pubkey_hex)?;
+    let sig_bytes = decode_hex_64(sig_hex)?;
+    let key = iroh::EndpointId::from_bytes(&pubkey_bytes)
+        .map_err(|_| "invalid Ed25519 public key".to_owned())?;
+    let sig = iroh::Signature::from_bytes(&sig_bytes);
+    key.verify(payload, &sig)
+        .map_err(|_| "Ed25519 signature verification failed".to_owned())
+}
+
+fn decode_hex_64(hex: &str) -> Result<[u8; ED25519_SIG_LEN], String> {
+    if hex.len() != ED25519_SIG_HEX_LEN {
+        return Err(format!(
+            "expected {ED25519_SIG_HEX_LEN} hex characters for Ed25519 signature, got {}",
+            hex.len()
+        ));
+    }
+    let left = mneme_core::decode_hex_32(&hex[..ED25519_SIG_LEN])?;
+    let right = mneme_core::decode_hex_32(&hex[ED25519_SIG_LEN..])?;
+    let mut out = [0_u8; ED25519_SIG_LEN];
+    out[..32].copy_from_slice(&left);
+    out[32..].copy_from_slice(&right);
+    Ok(out)
+}
+
+fn blake3_hex(bytes: &[u8]) -> String {
+    let mut hasher =
+        mneme_core::hashing::StreamingHasher::new(mneme_core::hashing::HashAlgorithm::Blake3);
+    hasher.update(bytes);
+    mneme_core::encode_hex_bytes(&hasher.finish())
+}
+
+fn decode_base64_standard(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !cleaned.len().is_multiple_of(4) {
+        return Err("invalid base64 length".to_owned());
+    }
+    let mut out = Vec::with_capacity((cleaned.len() / 4).saturating_mul(3));
+    for chunk in cleaned.as_chunks::<4>().0 {
+        let a = base64_val(chunk[0])?;
+        let b = base64_val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = base64_val(chunk[2])?;
+            out.push(((b & 0x0f) << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = base64_val(chunk[3])?;
+                out.push(((c & 0x03) << 6) | d);
+            }
+        } else if chunk[3] != b'=' {
+            return Err("invalid base64 padding".to_owned());
+        }
+    }
+    Ok(out)
+}
+
+fn base64_val(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'A'..=b'Z' => Ok(byte.saturating_sub(b'A')),
+        b'a'..=b'z' => Ok(byte.saturating_sub(b'a').saturating_add(26)),
+        b'0'..=b'9' => Ok(byte.saturating_sub(b'0').saturating_add(52)),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err("invalid base64 character".to_owned()),
+    }
+}
+
+fn require_json_str<'a>(obj: &'a serde_json::Value, key: &str) -> Result<&'a str, String> {
+    obj.get(key)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("missing or non-string JSON field `{key}`"))
+}
+
+fn require_json_u64(obj: &serde_json::Value, key: &str) -> Result<u64, String> {
+    obj.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("missing or non-integer JSON field `{key}`"))
 }
 
 /// Deterministic 16-byte record ID from a domain-separated tag.
@@ -891,6 +1342,48 @@ pub(crate) fn build_oracle_verdict_drafts(
         {
             ep_entries.push((mneme_core::Symbol::from("span"), span.to_value()));
         }
+        let linked_target = v
+            .file
+            .as_deref()
+            .and_then(|f| file_entities.get(f))
+            .copied();
+        if let Some(target_id) = linked_target {
+            ep_entries.push((
+                mneme_core::Symbol::from("target-entity"),
+                local_entity_ref(target_id),
+            ));
+        }
+        let typed_receipt = v.receipt.as_ref().map(|receipt| {
+            let mut r = receipt.clone();
+            if let Some(rev) = git_rev {
+                r.git_rev = rev.to_owned();
+            }
+            r
+        });
+        let target_label = linked_target
+            .map(|id| id.to_hex())
+            .or_else(|| v.file.clone())
+            .or_else(|| v.code.clone())
+            .unwrap_or_else(|| v.tool.clone());
+        let typed_verdict = mneme_core::OracleVerdict {
+            tool: v.tool.clone(),
+            target: target_label,
+            outcome: v.verdict.clone(),
+            artifact_digest: v.artifact_digest.clone().unwrap_or_default(),
+            toolchain_digest: v.toolchain_digest.clone().unwrap_or_default(),
+            eval_rev: rev_tag.to_owned(),
+            receipt: typed_receipt.clone(),
+        };
+        ep_entries.push((
+            mneme_core::Symbol::from("oracle-verdict"),
+            typed_verdict.to_value(),
+        ));
+        if let Some(receipt) = typed_receipt {
+            ep_entries.push((
+                mneme_core::Symbol::from("reproducibility-receipt"),
+                receipt.to_value(),
+            ));
+        }
         drafts.push(mneme_store::RecordDraft {
             schema_version: 2,
             kind: mneme_core::RecordKind::Episode,
@@ -919,6 +1412,18 @@ pub(crate) fn build_oracle_verdict_drafts(
                 mneme_core::Value::symbol(v.verdict.clone()),
             ),
         ];
+        if let Some(digest) = &v.artifact_digest {
+            props.push((
+                mneme_core::Symbol::from("artifact-digest"),
+                mneme_core::Value::string(digest.clone()),
+            ));
+        }
+        if let Some(tc) = &v.toolchain_digest {
+            props.push((
+                mneme_core::Symbol::from("toolchain-digest"),
+                mneme_core::Value::string(tc.clone()),
+            ));
+        }
         if let Some(rev) = git_rev {
             props.push((
                 mneme_core::Symbol::from("git-rev"),
