@@ -16,6 +16,8 @@ pub(super) const TOOL_PROPOSE_CONSOLIDATION: &str = "mneme_propose_consolidation
 pub(super) const TOOL_REVIEW_CONSOLIDATION: &str = "mneme_review_consolidation";
 pub(super) const TOOL_ENTITY_FIND: &str = "mneme_entity_find";
 pub(super) const TOOL_DOCUMENT_LIST: &str = "mneme_document_list";
+pub(super) const TOOL_CHECK_DSL: &str = "mneme_check_dsl";
+pub(super) const TOOL_BITEMPORAL_DIFF: &str = "mneme_bitemporal_diff";
 
 /// Whether `name` is one of this module's typed domain tools.
 pub(super) fn is_tool(name: &str) -> bool {
@@ -26,10 +28,12 @@ pub(super) fn is_tool(name: &str) -> bool {
             | TOOL_REVIEW_CONSOLIDATION
             | TOOL_ENTITY_FIND
             | TOOL_DOCUMENT_LIST
+            | TOOL_CHECK_DSL
+            | TOOL_BITEMPORAL_DIFF
     )
 }
 
-/// JSON Schemas advertised by `tools/list` for Global-Workspace and indexed metadata tools.
+/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, and indexed metadata tools.
 pub(super) fn tools() -> Vec<serde_json::Value> {
     vec![
         workspace_query_tool(),
@@ -37,6 +41,8 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         review_consolidation_tool(),
         entity_find_tool(),
         document_list_tool(),
+        check_dsl_tool(),
+        bitemporal_diff_tool(),
     ]
 }
 
@@ -113,6 +119,8 @@ fn execute_call(
         }
         TOOL_ENTITY_FIND => run_entity_find(&local_session, cache, request_id, scope, object),
         TOOL_DOCUMENT_LIST => run_document_list(&local_session, cache, request_id, scope, object),
+        TOOL_CHECK_DSL => run_check_dsl(&local_session, request_id, scope, object),
+        TOOL_BITEMPORAL_DIFF => run_bitemporal_diff(&local_session, request_id, scope, object),
         _ => Err(mneme_api::ApiError::invalid(format!(
             "unsupported domain tool {name}"
         ))),
@@ -442,6 +450,29 @@ fn check_allowed_fields(
             "after",
             "limit",
         ],
+        TOOL_CHECK_DSL => &[
+            "contract_version",
+            "request_id",
+            "scope",
+            "source",
+            "format",
+            "file",
+            "layer",
+            "strict",
+            "accept",
+        ],
+        TOOL_BITEMPORAL_DIFF => &[
+            "contract_version",
+            "request_id",
+            "scope",
+            "from_revision",
+            "to_revision",
+            "at",
+            "start",
+            "end",
+            "layer",
+            "slots",
+        ],
         _ => &[],
     };
     for key in object.keys() {
@@ -689,6 +720,243 @@ fn entity_find_tool() -> serde_json::Value {
                 "entity_type": { "type": "string", "minLength": 1 },
                 "after": { "type": "string", "minLength": 1, "description": "Keyset cursor (32-hex recordId)." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            },
+            "required": ["contract_version", "request_id", "scope"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn run_check_dsl(
+    local_session: &mneme_api::LocalSession,
+    request_id: &str,
+    scope: mneme_core::ScopeId,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let source = required_str(object, "source")?;
+    let file = optional_non_empty_str(object, "file")?.unwrap_or("<mcp-inline>.mneme");
+    let format = match optional_non_empty_str(object, "format")? {
+        None | Some("mneme") => mneme_cli::dsl::SourceFormat::Mneme,
+        Some("asciidoc") | Some("adoc") => mneme_cli::dsl::SourceFormat::AsciiDoc,
+        Some(other) => {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported format {other:?}; expected mneme or asciidoc"
+            )));
+        }
+    };
+    let layer = match optional_non_empty_str(object, "layer")? {
+        None | Some("shadow") => mneme_memory::QueryLayer::Shadow,
+        Some("certain") => mneme_memory::QueryLayer::Certain,
+        Some(other) => {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported layer {other:?}; expected certain or shadow"
+            )));
+        }
+    };
+    let is_strict = optional_bool(object, "strict")?.unwrap_or(false);
+    let is_accept = optional_bool(object, "accept")?.unwrap_or(false);
+
+    // Ensure scope in DSL text defaults to the authorized tool scope if absent.
+    let scoped_source = if source
+        .lines()
+        .any(|line| line.trim_start().starts_with("scope "))
+    {
+        source.to_owned()
+    } else if matches!(format, mneme_cli::dsl::SourceFormat::Mneme) {
+        format!("scope {scope}\n{source}")
+    } else {
+        source.to_owned()
+    };
+
+    let options = mneme_cli::dsl::CheckOptions {
+        vault: Some(local_session.workspace_root.clone()),
+        layer,
+        strict: if is_strict {
+            mneme_cli::dsl::StrictMode::Strict
+        } else {
+            mneme_cli::dsl::StrictMode::Normal
+        },
+        ratification: if is_accept {
+            mneme_cli::dsl::RatificationMode::AcceptAllAsserts
+        } else {
+            mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly
+        },
+    };
+    let report = mneme_cli::dsl::check_text(file, &scoped_source, format, &options)
+        .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err))?;
+    let report_json = serde_json::to_value(&report)
+        .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?;
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "report": report_json,
+    }))
+}
+
+fn run_bitemporal_diff(
+    local_session: &mneme_api::LocalSession,
+    request_id: &str,
+    scope: mneme_core::ScopeId,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let at = parse_optional_timestamp(object.get("at"))?;
+    let layer = match optional_non_empty_str(object, "layer")? {
+        None | Some("certain") => mneme_memory::QueryLayer::Certain,
+        Some("shadow") => mneme_memory::QueryLayer::Shadow,
+        Some(other) => {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported layer {other:?}; expected certain or shadow"
+            )));
+        }
+    };
+    let workspace = mneme_store::Workspace::open_read_only(
+        &local_session.workspace_root,
+        mneme_store::WorkspaceConfig {
+            clock: Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(0),
+            )),
+            faults: Box::new(mneme_store::NoFaults),
+        },
+    )
+    .map_err(mneme_api::ApiError::from_store)?;
+    let head = workspace
+        .current_revision()
+        .map_err(mneme_api::ApiError::from_store)?;
+    let rev_a_id = match optional_non_empty_str(object, "from_revision")? {
+        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
+            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?,
+        None => head,
+    };
+    let rev_b_id = match optional_non_empty_str(object, "to_revision")? {
+        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
+            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?,
+        None => head,
+    };
+    let start_bound = match optional_non_empty_str(object, "start")? {
+        Some(text) => i128::from(
+            mneme_core::Timestamp::parse(text)
+                .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?
+                .nanos(),
+        ),
+        None => mneme_kernel::temporal::NEG_INF,
+    };
+    let end_bound = match optional_non_empty_str(object, "end")? {
+        Some(text) => i128::from(
+            mneme_core::Timestamp::parse(text)
+                .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?
+                .nanos(),
+        ),
+        None => mneme_kernel::temporal::POS_INF,
+    };
+    let valid_window = mneme_kernel::temporal::Period {
+        start: start_bound,
+        stop: end_bound,
+    };
+    let parsed_slots = parse_mcp_slots(object.get("slots"))?;
+    let view_a = crate::memorycmd::load_view_at(&workspace, rev_a_id).map_err(|err| {
+        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
+    })?;
+    let view_b = crate::memorycmd::load_view_at(&workspace, rev_b_id).map_err(|err| {
+        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
+    })?;
+    let diff = mneme_memory::View::bitemporal_diff_in_layer(&view_a, &view_b, valid_window, layer)
+        .map_err(|err| {
+            mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
+        })?;
+    let queried_slots = if parsed_slots.is_empty() {
+        diff.slots.clone()
+    } else {
+        mneme_memory::View::slot_diff(
+            &view_a,
+            &view_b,
+            &mneme_memory::SlotDiffRequest {
+                scope: scope.clone(),
+                at,
+                layer,
+                slots: parsed_slots,
+            },
+        )
+        .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string()))?
+    };
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "diff": crate::memorycmd::bitemporal_diff_json(&diff, &scope, at, &queried_slots),
+    }))
+}
+
+fn parse_mcp_slots(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<(mneme_core::RecordId, String)>, mneme_api::ApiError> {
+    let Some(raw) = value else {
+        return Ok(Vec::new());
+    };
+    let items = raw
+        .as_array()
+        .ok_or_else(|| mneme_api::ApiError::invalid("slots must be an array"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| mneme_api::ApiError::invalid("each slot must be an object"))?;
+        let subject_hex = required_non_empty_str(obj, "subject")?;
+        let predicate = required_non_empty_str(obj, "predicate")?;
+        let subject = mneme_core::RecordId::from_hex(subject_hex)
+            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?;
+        out.push((subject, predicate.to_owned()));
+    }
+    Ok(out)
+}
+
+fn check_dsl_tool() -> serde_json::Value {
+    serde_json::json!({
+        "name": TOOL_CHECK_DSL,
+        "description": "Contract version 1: zero-write consistency check for `.mneme` or AsciiDoc `[mneme]` DSL blocks evaluated in memory against a read-only vault snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "contract_version": { "type": "integer", "enum": [CONTRACT_VERSION], "description": "Contract version. Version 1 is supported." },
+                "request_id": { "type": "string", "minLength": 1 },
+                "scope": { "type": "string", "description": "Authorized class:local scope." },
+                "source": { "type": "string", "description": "Raw `.mneme` or `.adoc` source text to check." },
+                "format": { "type": "string", "enum": ["mneme", "asciidoc"] },
+                "file": { "type": "string", "minLength": 1 },
+                "layer": { "type": "string", "enum": ["certain", "shadow"] },
+                "strict": { "type": "boolean" },
+                "accept": { "type": "boolean" }
+            },
+            "required": ["contract_version", "request_id", "scope", "source"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn bitemporal_diff_tool() -> serde_json::Value {
+    serde_json::json!({
+        "name": TOOL_BITEMPORAL_DIFF,
+        "description": "Contract version 1: read-only bitemporal diff and 3-way Active / Dead (retracted | superseded | defeated) / Absent slot classification across certain or shadow layers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "contract_version": { "type": "integer", "enum": [CONTRACT_VERSION], "description": "Contract version. Version 1 is supported." },
+                "request_id": { "type": "string", "minLength": 1 },
+                "scope": { "type": "string", "description": "Authorized class:local scope." },
+                "from_revision": { "type": "string", "minLength": 1 },
+                "to_revision": { "type": "string", "minLength": 1 },
+                "at": { "type": "string", "description": "Optional RFC 3339 cut instant." },
+                "start": { "type": "string", "description": "Optional half-open window start timestamp." },
+                "end": { "type": "string", "description": "Optional half-open window end timestamp." },
+                "layer": { "type": "string", "enum": ["certain", "shadow"] },
+                "slots": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "subject": { "type": "string", "minLength": 1 },
+                            "predicate": { "type": "string", "minLength": 1 }
+                        },
+                        "required": ["subject", "predicate"],
+                        "additionalProperties": false
+                    }
+                }
             },
             "required": ["contract_version", "request_id", "scope"],
             "additionalProperties": false

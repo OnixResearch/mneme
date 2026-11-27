@@ -1462,8 +1462,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         .collect();
     assert_eq!(
         names.len(),
-        18,
-        "generic/image/capability plus fifteen typed/domain tools"
+        20,
+        "generic/image/capability plus seventeen typed/domain tools"
     );
     for name in [
         "mneme_command",
@@ -1484,6 +1484,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         "mneme_review_consolidation",
         "mneme_entity_find",
         "mneme_document_list",
+        "mneme_check_dsl",
+        "mneme_bitemporal_diff",
     ] {
         assert!(names.contains(&name), "missing advertised tool {name}");
     }
