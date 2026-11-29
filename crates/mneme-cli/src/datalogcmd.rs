@@ -129,6 +129,129 @@ pub(crate) fn run_explain_missing(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// Execute one `memory eclasses` command inspecting projection-local e-classes.
+pub(crate) fn run_eclasses(
+    root: std::path::PathBuf,
+    options: crate::EclassesOptions,
+    limits: &crate::DatalogLimits,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::EclassesOptions {
+        scope,
+        rules,
+        at,
+        actor,
+        attach,
+        remote_attach,
+    } = options;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
+    let bundle = read_bundle(&rules)?;
+    let scope = crate::parse_scope_id(&scope)?;
+    let mut workspace = open_read_only_workspace(&root)?;
+    let pinned_revision = parse_optional_revision(at.as_deref())?;
+    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
+    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
+    let datalog_limits = limits.limits();
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+        read_hlc,
+    )?;
+    let mut service = mneme_datalog::Service::new(&mut workspace);
+    let build = build_projection_with_sources(
+        &mut service,
+        BuildProjectionSpec {
+            actor,
+            scope,
+            revision,
+            bundle,
+            limits: datalog_limits,
+            sources,
+        },
+    )?;
+    let payload = serde_json::json!({
+        "status": build.status().name(),
+        "requestedRevision": build.context().requested_revision.to_hex(),
+        "servedRevision": build.context().served_revision.to_hex(),
+        "eclasses": eclasses_json(build.eclasses()),
+    });
+    crate::print_json(&payload)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Execute one `memory extract` command running epistemic-stratified cost-based extraction.
+pub(crate) fn run_extract(
+    root: std::path::PathBuf,
+    options: crate::ExtractOptions,
+    limits: &crate::DatalogLimits,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::ExtractOptions {
+        scope,
+        rules,
+        target,
+        stratum,
+        weights,
+        at,
+        actor,
+        attach,
+        remote_attach,
+    } = options;
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
+    let bundle = read_bundle(&rules)?;
+    let scope = crate::parse_scope_id(&scope)?;
+    let mut workspace = open_read_only_workspace(&root)?;
+    let pinned_revision = parse_optional_revision(at.as_deref())?;
+    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
+    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
+    let datalog_limits = limits.limits();
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+        read_hlc,
+    )?;
+    let mut service = mneme_datalog::Service::new(&mut workspace);
+    let build = build_projection_with_sources(
+        &mut service,
+        BuildProjectionSpec {
+            actor,
+            scope,
+            revision,
+            bundle,
+            limits: datalog_limits,
+            sources,
+        },
+    )?;
+    let epistemic_stratum = stratum.to_epistemic_status();
+    let target_value = resolve_target_value(&target, build.eclasses(), epistemic_stratum)?;
+    let parsed_weights = parse_cli_weights(&weights)?;
+    let extracted = if parsed_weights.is_empty() {
+        build.extract_term(
+            &target_value,
+            epistemic_stratum,
+            &mneme_datalog::AstSizeCost,
+        )
+    } else {
+        let model = mneme_datalog::WeightedCost {
+            constructor_weights: parsed_weights,
+            ..mneme_datalog::WeightedCost::default()
+        };
+        build.extract_term(&target_value, epistemic_stratum, &model)
+    };
+    let payload = serde_json::json!({
+        "status": build.status().name(),
+        "requestedRevision": build.context().requested_revision.to_hex(),
+        "servedRevision": build.context().served_revision.to_hex(),
+        "target": target,
+        "stratum": epistemic_stratum.name(),
+        "extracted": extracted_json(extracted.as_ref()),
+    });
+    crate::print_json(&payload)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 fn open_read_only_workspace(
     root: &std::path::Path,
 ) -> Result<mneme_store::Workspace, crate::CliError> {
@@ -492,11 +615,573 @@ pub(crate) fn read_bundle(
     parse_bundle_text(&text)
 }
 
-/// Parse one tagged JSON rule bundle document from memory.
+/// Parse one tagged JSON (or ergonomic plain JSON) rule bundle document from memory,
+/// supporting optional Egglog `actions` and `lattice_merge` rule extensions.
 pub(crate) fn parse_bundle_text(text: &str) -> Result<mneme_datalog::RuleBundle, crate::CliError> {
+    if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(text) {
+        let is_tagged = json
+            .as_object()
+            .and_then(|obj| obj.get("format"))
+            .and_then(serde_json::Value::as_str)
+            == Some("mneme.preserves-tagged-json");
+        let extras = strip_bundle_egraph_extras(&mut json)
+            .map_err(|err| crate::CliError::Message(crate::api_error_text(&err)))?;
+        if extras.is_some() || !is_tagged {
+            let value = if is_tagged {
+                let stripped = serde_json::to_string(&json).map_err(|err| {
+                    crate::CliError::Message(format!(
+                        "cannot re-encode stripped rule bundle: {err}"
+                    ))
+                })?;
+                mneme_core::decode_document(&stripped).map_err(crate::diagnostic_error)?
+            } else {
+                json_value_to_preserves(&json)
+                    .map_err(|err| crate::CliError::Message(crate::api_error_text(&err)))?
+            };
+            let mut bundle = mneme_api::parse_bundle(&value, &mneme_core::Path::root())
+                .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))?;
+            if let Some(extras) = extras {
+                for (rule, (actions, lattice_merge)) in bundle.rules.iter_mut().zip(extras) {
+                    if !actions.is_empty() {
+                        rule.actions = actions;
+                    }
+                    if lattice_merge.is_some() {
+                        rule.lattice_merge = lattice_merge;
+                    }
+                }
+            }
+            return Ok(bundle);
+        }
+    }
     let value = mneme_core::decode_document(text).map_err(crate::diagnostic_error)?;
     mneme_api::parse_bundle(&value, &mneme_core::Path::root())
         .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))
+}
+
+type RuleEgraphExtras = (
+    Vec<mneme_datalog::Action>,
+    Option<mneme_datalog::LatticeMerge>,
+);
+
+fn strip_bundle_egraph_extras(
+    root: &mut serde_json::Value,
+) -> Result<Option<Vec<RuleEgraphExtras>>, mneme_api::ApiError> {
+    let target = if root
+        .as_object()
+        .and_then(|obj| obj.get("format"))
+        .and_then(serde_json::Value::as_str)
+        == Some("mneme.preserves-tagged-json")
+    {
+        root.as_object_mut()
+            .and_then(|obj| obj.get_mut("value"))
+            .and_then(serde_json::Value::as_object_mut)
+    } else {
+        root.as_object_mut()
+    };
+    let Some(bundle_obj) = target else {
+        return Ok(None);
+    };
+    let Some(rules_val) = bundle_obj.get_mut("rules") else {
+        return Ok(None);
+    };
+    let Some(rules_arr) = rules_val.as_array_mut() else {
+        return Ok(None);
+    };
+    let has_any_extra = rules_arr.iter().any(|item| {
+        item.as_object().is_some_and(|obj| {
+            obj.contains_key("actions")
+                || obj.contains_key("lattice_merge")
+                || obj.contains_key("lattice-merge")
+        })
+    });
+    if !has_any_extra {
+        return Ok(None);
+    }
+    let mut extras = Vec::with_capacity(rules_arr.len());
+    for item in rules_arr.iter_mut() {
+        let Some(obj) = item.as_object_mut() else {
+            extras.push((Vec::new(), None));
+            continue;
+        };
+        let extra = extract_and_strip_rule_extras(obj)?;
+        extras.push(extra);
+    }
+    Ok(Some(extras))
+}
+
+/// Parse one JSON Datalog rule object (supporting optional Egglog `actions` and
+/// `lattice_merge` fields, including pure `union` rules with omitted `head`).
+pub(crate) fn parse_rule_json_with_egraph(
+    rule_value: &serde_json::Value,
+) -> Result<mneme_datalog::Rule, mneme_api::ApiError> {
+    let mut cloned = rule_value.clone();
+    let (actions, lattice_merge) = if let Some(obj) = cloned.as_object_mut() {
+        if obj.get("format").and_then(serde_json::Value::as_str)
+            == Some("mneme.preserves-tagged-json")
+        {
+            if let Some(inner) = obj
+                .get_mut("value")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                extract_and_strip_rule_extras(inner)?
+            } else {
+                (Vec::new(), None)
+            }
+        } else {
+            extract_and_strip_rule_extras(obj)?
+        }
+    } else {
+        (Vec::new(), None)
+    };
+    let encoded_text = serde_json::to_string(&cloned)
+        .map_err(|_| mneme_api::ApiError::invalid("cannot encode rule JSON"))?;
+    let decoded = if cloned
+        .as_object()
+        .and_then(|o| o.get("format"))
+        .and_then(serde_json::Value::as_str)
+        == Some("mneme.preserves-tagged-json")
+    {
+        mneme_core::decode_document(&encoded_text).map_err(|diag| {
+            mneme_api::ApiError::invalid(format!("invalid tagged JSON rule: {}", diag.message))
+        })?
+    } else {
+        json_value_to_preserves(&cloned)?
+    };
+    let mut rule = mneme_api::parse_rule(&decoded, &mneme_core::Path::root().field("rule"))?;
+    if !actions.is_empty() {
+        rule.actions = actions;
+    }
+    if lattice_merge.is_some() {
+        rule.lattice_merge = lattice_merge;
+    }
+    Ok(rule)
+}
+
+fn extract_and_strip_rule_extras(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<RuleEgraphExtras, mneme_api::ApiError> {
+    let actions = match obj.remove("actions") {
+        None => Vec::new(),
+        Some(val) => parse_json_actions(&val)?,
+    };
+    let lattice_val = obj
+        .remove("lattice_merge")
+        .or_else(|| obj.remove("lattice-merge"));
+    let lattice_merge = match lattice_val {
+        None => None,
+        Some(val) => Some(parse_json_lattice_merge(&val)?),
+    };
+    if !obj.contains_key("head") && !actions.is_empty() {
+        obj.insert(
+            "head".to_owned(),
+            serde_json::json!({
+                "predicate": mneme_datalog::UNION_HEAD_PREDICATE,
+                "terms": [
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "left" } },
+                    { "kind": { "$symbol": "constant" }, "value": { "$symbol": "right" } }
+                ]
+            }),
+        );
+    }
+    Ok((actions, lattice_merge))
+}
+
+fn parse_json_actions(
+    value: &serde_json::Value,
+) -> Result<Vec<mneme_datalog::Action>, mneme_api::ApiError> {
+    let arr = value
+        .as_array()
+        .ok_or_else(|| mneme_api::ApiError::invalid("rule actions must be an array"))?;
+    let mut actions = Vec::with_capacity(arr.len());
+    for item in arr {
+        let map = item
+            .as_object()
+            .ok_or_else(|| mneme_api::ApiError::invalid("each action must be a JSON object"))?;
+        let kind = map
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| mneme_api::ApiError::invalid("action must have string field `kind`"))?;
+        match kind {
+            "union" => {
+                let left = parse_json_term(map.get("left").ok_or_else(|| {
+                    mneme_api::ApiError::invalid("union action requires `left`")
+                })?)?;
+                let right = parse_json_term(map.get("right").ok_or_else(|| {
+                    mneme_api::ApiError::invalid("union action requires `right`")
+                })?)?;
+                actions.push(mneme_datalog::Action::Union { left, right });
+            }
+            "union_expr" | "union-expr" => {
+                let left = parse_json_term_expr(
+                    map.get("left").ok_or_else(|| {
+                        mneme_api::ApiError::invalid("union_expr action requires `left`")
+                    })?,
+                    0,
+                )?;
+                let right = parse_json_term_expr(
+                    map.get("right").ok_or_else(|| {
+                        mneme_api::ApiError::invalid("union_expr action requires `right`")
+                    })?,
+                    0,
+                )?;
+                actions.push(mneme_datalog::Action::UnionExpr { left, right });
+            }
+            "make" => {
+                let constructor = map
+                    .get("constructor")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        mneme_api::ApiError::invalid("make action requires non-empty `constructor`")
+                    })?
+                    .to_owned();
+                let args_arr = map
+                    .get("args")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| {
+                        mneme_api::ApiError::invalid("make action requires array `args`")
+                    })?;
+                let mut args = Vec::with_capacity(args_arr.len());
+                for arg in args_arr {
+                    args.push(parse_json_term_expr(arg, 1)?);
+                }
+                let bind = match map.get("bind") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(v)) if !v.is_empty() => Some(v.clone()),
+                    _ => {
+                        return Err(mneme_api::ApiError::invalid(
+                            "make action `bind` must be a non-empty variable string",
+                        ));
+                    }
+                };
+                actions.push(mneme_datalog::Action::Make {
+                    constructor,
+                    args,
+                    bind,
+                });
+            }
+            other => {
+                return Err(mneme_api::ApiError::invalid(format!(
+                    "unsupported e-graph action kind `{other}`"
+                )));
+            }
+        }
+    }
+    Ok(actions)
+}
+
+fn parse_json_term(value: &serde_json::Value) -> Result<mneme_datalog::Term, mneme_api::ApiError> {
+    if let Some(obj) = value.as_object() {
+        if let Some(kind_str) = obj.get("kind").and_then(|k| {
+            k.as_str().or_else(|| {
+                k.as_object()
+                    .and_then(|m| m.get("$symbol"))
+                    .and_then(serde_json::Value::as_str)
+            })
+        }) {
+            if kind_str == "variable"
+                && let Some(name) = obj.get("name").and_then(serde_json::Value::as_str)
+            {
+                return Ok(mneme_datalog::Term::var(name));
+            }
+            if kind_str == "constant"
+                && let Some(const_val) = obj.get("value")
+            {
+                return Ok(mneme_datalog::Term::constant(json_value_to_preserves(
+                    const_val,
+                )?));
+            }
+        }
+        if let Some(var) = obj
+            .get("var")
+            .or_else(|| obj.get("variable"))
+            .and_then(serde_json::Value::as_str)
+        {
+            return Ok(mneme_datalog::Term::var(var));
+        }
+        if let Some(const_val) = obj.get("const").or_else(|| obj.get("constant")) {
+            return Ok(mneme_datalog::Term::constant(json_value_to_preserves(
+                const_val,
+            )?));
+        }
+    }
+    Ok(mneme_datalog::Term::constant(json_value_to_preserves(
+        value,
+    )?))
+}
+
+fn parse_json_term_expr(
+    value: &serde_json::Value,
+    depth: u32,
+) -> Result<mneme_datalog::TermExpr, mneme_api::ApiError> {
+    if depth > mneme_datalog::MAX_TERM_EXPR_DEPTH {
+        return Err(mneme_api::ApiError::invalid(
+            "nested constructor expression exceeds maximum depth",
+        ));
+    }
+    if let Some(obj) = value.as_object()
+        && let Some(ctor) = obj
+            .get("apply")
+            .or_else(|| obj.get("constructor"))
+            .and_then(serde_json::Value::as_str)
+    {
+        let args_arr = obj
+            .get("args")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                mneme_api::ApiError::invalid("constructor term expression requires array `args`")
+            })?;
+        let mut args = Vec::with_capacity(args_arr.len());
+        for arg in args_arr {
+            args.push(parse_json_term_expr(arg, depth.saturating_add(1))?);
+        }
+        return Ok(mneme_datalog::TermExpr::apply(ctor, args));
+    }
+    Ok(mneme_datalog::TermExpr::Leaf(parse_json_term(value)?))
+}
+
+fn parse_json_lattice_merge(
+    value: &serde_json::Value,
+) -> Result<mneme_datalog::LatticeMerge, mneme_api::ApiError> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| mneme_api::ApiError::invalid("lattice_merge must be a JSON object"))?;
+    let col_u64 = obj
+        .get("column")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            mneme_api::ApiError::invalid("lattice_merge requires non-negative integer `column`")
+        })?;
+    let column = u32::try_from(col_u64)
+        .map_err(|_| mneme_api::ApiError::invalid("lattice_merge `column` exceeds u32"))?;
+    let op_str = obj
+        .get("op")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| mneme_api::ApiError::invalid("lattice_merge requires string `op`"))?;
+    let op = match op_str {
+        "max" => mneme_datalog::LatticeOp::Max,
+        "min" => mneme_datalog::LatticeOp::Min,
+        "set-union" | "set_union" => mneme_datalog::LatticeOp::SetUnion,
+        other => {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported lattice_merge op `{other}` (expected max, min, or set-union)"
+            )));
+        }
+    };
+    Ok(mneme_datalog::LatticeMerge { column, op })
+}
+
+fn json_value_to_preserves(
+    value: &serde_json::Value,
+) -> Result<mneme_core::Value, mneme_api::ApiError> {
+    match value {
+        serde_json::Value::Null => Err(mneme_api::ApiError::invalid("unexpected null value")),
+        serde_json::Value::Bool(flag) => Ok(mneme_core::Value::Boolean(*flag)),
+        serde_json::Value::Number(num) => num
+            .as_i64()
+            .map(mneme_core::Value::integer)
+            .ok_or_else(|| mneme_api::ApiError::invalid("only exact integer numbers supported")),
+        serde_json::Value::String(text) => Ok(mneme_core::Value::string(text.clone())),
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_value_to_preserves(item)?);
+            }
+            Ok(mneme_core::Value::sequence(out))
+        }
+        serde_json::Value::Object(map) => {
+            if map.len() == 1
+                && let Some(sym) = map.get("$symbol").and_then(serde_json::Value::as_str)
+            {
+                return Ok(mneme_core::Value::symbol(sym));
+            }
+            if map.len() == 1
+                && let Some(hex) = map.get("$record-id").and_then(serde_json::Value::as_str)
+            {
+                let id = mneme_core::RecordId::from_hex(hex)
+                    .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?;
+                return Ok(id.to_value());
+            }
+            let mut entries = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                entries.push((
+                    mneme_core::Symbol::from(k.as_str()),
+                    json_value_to_preserves(v)?,
+                ));
+            }
+            Ok(mneme_core::Value::symbol_dictionary(entries))
+        }
+    }
+}
+
+/// Encode an `EClassTable` into deterministic operator/MCP JSON.
+pub(crate) fn eclasses_json(table: &mneme_datalog::EClassTable) -> serde_json::Value {
+    let accepted_classes: Vec<serde_json::Value> = table
+        .accepted_classes()
+        .into_iter()
+        .map(|(rep, members)| {
+            serde_json::json!({
+                "representative": mneme_core::encode_value(&rep),
+                "members": members.iter().map(mneme_core::encode_value).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let proposed_classes: Vec<serde_json::Value> = table
+        .proposed_classes()
+        .into_iter()
+        .map(|(rep, members)| {
+            serde_json::json!({
+                "representative": mneme_core::encode_value(&rep),
+                "members": members.iter().map(mneme_core::encode_value).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let enodes: Vec<serde_json::Value> = table
+        .enodes()
+        .into_iter()
+        .map(|stored| {
+            serde_json::json!({
+                "constructor": stored.node.constructor,
+                "args": stored.node.args.iter().map(mneme_core::encode_value).collect::<Vec<_>>(),
+                "eclass": mneme_core::encode_value(&stored.eclass),
+                "status": stored.status.name(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "acceptedUnions": table.accepted_unions(),
+        "proposedUnions": table.proposed_unions(),
+        "rebuildRounds": table.rebuild_rounds(),
+        "enodeCount": table.enode_count(),
+        "acceptedClasses": accepted_classes,
+        "proposedClasses": proposed_classes,
+        "enodes": enodes,
+    })
+}
+
+/// Encode an optional `ExtractedTerm` into JSON.
+pub(crate) fn extracted_json(
+    extracted: Option<&mneme_datalog::ExtractedTerm>,
+) -> serde_json::Value {
+    match extracted {
+        None => serde_json::Value::Null,
+        Some(term) => serde_json::json!({
+            "sexp": term.display_sexp(),
+            "call": term.display_call(),
+            "cost": term.cost,
+            "status": term.status.name(),
+        }),
+    }
+}
+
+pub(crate) fn resolve_target_value(
+    raw: &str,
+    table: &mneme_datalog::EClassTable,
+    stratum: mneme_datalog::EpistemicStatus,
+) -> Result<mneme_core::Value, crate::CliError> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        || trimmed.starts_with("record:")
+        || trimmed.starts_with("revision:")
+        || trimmed.starts_with("symbol:")
+        || trimmed.starts_with("string:")
+        || trimmed.starts_with("int:")
+        || trimmed.starts_with("bool:")
+        || trimmed.starts_with(':')
+        || trimmed.starts_with('"')
+    {
+        return parse_cli_value(trimmed);
+    }
+    if trimmed.contains('(') {
+        let loc = mneme_cli::dsl::SourceLoc {
+            file: "<cli-target>".to_owned(),
+            line: 1,
+            col: 1,
+        };
+        let expr = mneme_cli::dsl::parser::parse_term_expr(trimmed, 0, &loc)
+            .map_err(|diag| crate::CliError::Message(diag.message))?;
+        return resolve_term_expr_against_table(&expr, table, stratum);
+    }
+    parse_atom_text_term(trimmed)
+}
+
+fn resolve_term_expr_against_table(
+    expr: &mneme_datalog::TermExpr,
+    table: &mneme_datalog::EClassTable,
+    stratum: mneme_datalog::EpistemicStatus,
+) -> Result<mneme_core::Value, crate::CliError> {
+    match expr {
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(name)) => {
+            Err(crate::CliError::Message(format!(
+                "extract target must be ground; found variable `{name}`"
+            )))
+        }
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(val)) => Ok(val.clone()),
+        mneme_datalog::TermExpr::Apply { constructor, args } => {
+            let mut resolved_args = Vec::with_capacity(args.len());
+            for arg in args {
+                let raw = resolve_term_expr_against_table(arg, table, stratum)?;
+                let canon = if stratum == mneme_datalog::EpistemicStatus::Accepted {
+                    table.find_accepted(&raw).clone()
+                } else {
+                    table.find_proposed(&raw).clone()
+                };
+                resolved_args.push(canon);
+            }
+            for stored in table.enodes() {
+                if stratum == mneme_datalog::EpistemicStatus::Accepted
+                    && stored.status != mneme_datalog::EpistemicStatus::Accepted
+                {
+                    continue;
+                }
+                if stored.node.constructor != *constructor
+                    || stored.node.args.len() != resolved_args.len()
+                {
+                    continue;
+                }
+                let matches = stored
+                    .node
+                    .args
+                    .iter()
+                    .zip(resolved_args.iter())
+                    .all(|(a, b)| {
+                        if stratum == mneme_datalog::EpistemicStatus::Accepted {
+                            table.find_accepted(a) == b
+                        } else {
+                            table.find_proposed(a) == b
+                        }
+                    });
+                if matches {
+                    return Ok(stored.eclass.clone());
+                }
+            }
+            Ok(mneme_datalog::skolem_eclass_id(constructor, &resolved_args))
+        }
+    }
+}
+
+fn parse_cli_weights(
+    raw_weights: &[String],
+) -> Result<std::collections::BTreeMap<String, u64>, crate::CliError> {
+    let mut map = std::collections::BTreeMap::new();
+    for item in raw_weights {
+        let Some((ctor, cost_str)) = item.split_once('=') else {
+            return Err(crate::CliError::Message(format!(
+                "invalid --weight `{item}` (expected `<constructor>=<u64>`)"
+            )));
+        };
+        let ctor = ctor.trim();
+        if ctor.is_empty() {
+            return Err(crate::CliError::Message(
+                "--weight constructor name must not be empty".to_owned(),
+            ));
+        }
+        let cost = cost_str.trim().parse::<u64>().map_err(|_| {
+            crate::CliError::Message(format!("invalid --weight cost `{cost_str}` for `{ctor}`"))
+        })?;
+        map.insert(ctor.to_owned(), cost);
+    }
+    Ok(map)
 }
 
 fn vaults_json(vaults: &[mneme_datalog::VaultRevision]) -> Vec<serde_json::Value> {

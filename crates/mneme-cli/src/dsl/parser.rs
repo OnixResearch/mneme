@@ -113,6 +113,12 @@ pub enum Statement {
         rule: mneme_datalog::Rule,
         loc: SourceLoc,
     },
+    Extract {
+        target: mneme_datalog::TermExpr,
+        stratum: mneme_datalog::EpistemicStatus,
+        weights: std::collections::BTreeMap<String, u64>,
+        loc: SourceLoc,
+    },
 }
 
 /// Source format selector for DSL parsing.
@@ -258,6 +264,9 @@ fn parse_single_line_statement(
 ) -> Result<Statement, Box<DslDiagnostic>> {
     if let Some(rest) = raw.strip_prefix("rule ") {
         return parse_rule_statement(rest.trim(), loc);
+    }
+    if let Some(rest) = raw.strip_prefix("extract ") {
+        return parse_extract_statement(rest.trim(), loc);
     }
     let tokens = tokenize(raw, loc)?;
     let Some(first) = tokens.first() else {
@@ -869,7 +878,20 @@ fn parse_rule_statement(text: &str, loc: &SourceLoc) -> Result<Statement, Box<Ds
             "expected `rule <head> :- <body>.`",
         ));
     };
-    let head = parse_datalog_atom(head_raw.trim(), loc)?;
+    let body = parse_rule_body(body_raw, loc)?;
+    let rule_id = format!("dsl-rule-line-{}", loc.line);
+    let rule = parse_rule_head_and_actions(rule_id, head_raw.trim(), body, loc)?;
+    Ok(Statement::Rule {
+        raw: text.to_owned(),
+        rule,
+        loc: loc.clone(),
+    })
+}
+
+fn parse_rule_body(
+    body_raw: &str,
+    loc: &SourceLoc,
+) -> Result<Vec<mneme_datalog::Literal>, Box<DslDiagnostic>> {
     let body_parts = split_top_level(body_raw, ',', loc)?;
     if body_parts.is_empty() {
         return Err(DslDiagnostic::boxed_syntax(
@@ -893,12 +915,509 @@ fn parse_rule_statement(text: &str, loc: &SourceLoc) -> Result<Statement, Box<Ds
             "rule body must contain at least one literal",
         ));
     }
-    let rule_id = format!("dsl-rule-line-{}", loc.line);
-    Ok(Statement::Rule {
-        raw: text.to_owned(),
-        rule: mneme_datalog::Rule::new(rule_id, head, body),
+    Ok(body)
+}
+
+fn parse_rule_head_and_actions(
+    rule_id: String,
+    head_raw: &str,
+    body: Vec<mneme_datalog::Literal>,
+    loc: &SourceLoc,
+) -> Result<mneme_datalog::Rule, Box<DslDiagnostic>> {
+    if let Some((head_part, with_part)) = split_top_level_keyword(head_raw, " with ") {
+        let (head, lattice_merge) = parse_head_with_optional_merge(head_part.trim(), loc)?;
+        let actions = parse_action_list(with_part.trim(), loc)?;
+        let mut rule = mneme_datalog::Rule::new(rule_id, head, body).with_actions(actions);
+        if let Some(merge) = lattice_merge {
+            rule = rule.with_lattice_merge(merge);
+        }
+        return Ok(rule);
+    }
+    if head_raw.starts_with("union(") && head_raw.ends_with(')') {
+        return parse_union_head_rule(rule_id, head_raw, body, loc);
+    }
+    if head_raw.starts_with("make(") && head_raw.ends_with(')') {
+        return parse_make_head_rule(rule_id, head_raw, body, loc);
+    }
+    let (head, lattice_merge) = parse_head_with_optional_merge(head_raw, loc)?;
+    let mut rule = mneme_datalog::Rule::new(rule_id, head, body);
+    if let Some(merge) = lattice_merge {
+        rule = rule.with_lattice_merge(merge);
+    }
+    Ok(rule)
+}
+
+fn split_top_level_keyword<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let bytes = input.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut depth: u32 = 0;
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        let ch = bytes[idx];
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == b'\\' {
+                escaped = true;
+            } else if ch == b'"' {
+                in_quote = false;
+            }
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if ch == b'"' {
+            in_quote = true;
+        } else if ch == b'(' {
+            depth = depth.saturating_add(1);
+        } else if ch == b')' {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0
+            && idx.saturating_add(needle_bytes.len()) <= bytes.len()
+            && &bytes[idx..idx.saturating_add(needle_bytes.len())] == needle_bytes
+        {
+            return Some((
+                &input[..idx],
+                &input[idx.saturating_add(needle_bytes.len())..],
+            ));
+        }
+        idx = idx.saturating_add(1);
+    }
+    None
+}
+
+fn parse_action_list(
+    raw: &str,
+    loc: &SourceLoc,
+) -> Result<Vec<mneme_datalog::Action>, Box<DslDiagnostic>> {
+    let parts = split_top_level(raw, ',', loc)?;
+    if parts.is_empty() {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-egraph-action",
+            "expected at least one `union(...)` or `make(...)` action after `with`",
+        ));
+    }
+    let mut actions = Vec::with_capacity(parts.len());
+    for part in parts {
+        let piece = part.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        actions.push(parse_single_action(piece, loc)?);
+    }
+    Ok(actions)
+}
+
+fn parse_single_action(
+    text: &str,
+    loc: &SourceLoc,
+) -> Result<mneme_datalog::Action, Box<DslDiagnostic>> {
+    if let Some(inner) = text
+        .strip_prefix("union(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let args = split_top_level(inner, ',', loc)?;
+        if args.len() != 2 {
+            return Err(DslDiagnostic::boxed_syntax(
+                loc,
+                "invalid-union-action",
+                "expected `union(<lhs>, <rhs>)` with exactly 2 arguments",
+            ));
+        }
+        let left = parse_term_expr(args[0].trim(), 0, loc)?;
+        let right = parse_term_expr(args[1].trim(), 0, loc)?;
+        return match (left, right) {
+            (mneme_datalog::TermExpr::Leaf(l), mneme_datalog::TermExpr::Leaf(r)) => {
+                Ok(mneme_datalog::Action::Union { left: l, right: r })
+            }
+            (l, r) => Ok(mneme_datalog::Action::UnionExpr { left: l, right: r }),
+        };
+    }
+    if let Some(inner) = text.strip_prefix("make(").and_then(|s| s.strip_suffix(')')) {
+        let (constructor, ctor_args, bind) = parse_make_inner(inner, loc)?;
+        return Ok(mneme_datalog::Action::Make {
+            constructor,
+            args: ctor_args,
+            bind,
+        });
+    }
+    Err(DslDiagnostic::boxed_syntax(
+        loc,
+        "invalid-egraph-action",
+        format!("unsupported e-graph action `{text}` (expected `union(...)` or `make(...)`)"),
+    ))
+}
+
+fn parse_union_head_rule(
+    rule_id: String,
+    head_raw: &str,
+    body: Vec<mneme_datalog::Literal>,
+    loc: &SourceLoc,
+) -> Result<mneme_datalog::Rule, Box<DslDiagnostic>> {
+    let action = parse_single_action(head_raw, loc)?;
+    match action {
+        mneme_datalog::Action::Union { left, right } => {
+            Ok(mneme_datalog::Rule::union(rule_id, left, right, body))
+        }
+        mneme_datalog::Action::UnionExpr { left, right } => {
+            Ok(mneme_datalog::Rule::union_expr(rule_id, left, right, body))
+        }
+        mneme_datalog::Action::Make { .. } => Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-union-head",
+            "expected `union(<lhs>, <rhs>)` head",
+        )),
+    }
+}
+
+fn parse_make_head_rule(
+    rule_id: String,
+    head_raw: &str,
+    body: Vec<mneme_datalog::Literal>,
+    loc: &SourceLoc,
+) -> Result<mneme_datalog::Rule, Box<DslDiagnostic>> {
+    let inner = head_raw
+        .strip_prefix("make(")
+        .and_then(|s| s.strip_suffix(')'))
+        .ok_or_else(|| {
+            DslDiagnostic::boxed_syntax(loc, "invalid-make-head", "expected `make(ctor(...), Var)`")
+        })?;
+    let (constructor, ctor_args, bind) = parse_make_inner(inner, loc)?;
+    let bind_var = bind.clone().unwrap_or_else(|| "__egraph_made".to_owned());
+    let head = mneme_datalog::Atom::new(
+        "egraph_node",
+        vec![
+            mneme_datalog::Term::constant(mneme_core::Value::symbol(constructor.clone())),
+            mneme_datalog::Term::var(bind_var.clone()),
+        ],
+    );
+    Ok(mneme_datalog::Rule::make(
+        rule_id,
+        head,
+        constructor,
+        ctor_args,
+        Some(bind_var),
+        body,
+    ))
+}
+
+fn parse_make_inner(
+    inner: &str,
+    loc: &SourceLoc,
+) -> Result<(String, Vec<mneme_datalog::TermExpr>, Option<String>), Box<DslDiagnostic>> {
+    let parts = split_top_level(inner, ',', loc)?;
+    if parts.is_empty() || parts.len() > 2 {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-make-action",
+            "expected `make(ctor(arg1, ...))` or `make(ctor(arg1, ...), BindVar)`",
+        ));
+    }
+    let expr = parse_term_expr(parts[0].trim(), 0, loc)?;
+    let mneme_datalog::TermExpr::Apply { constructor, args } = expr else {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-make-action",
+            "first argument to `make(...)` must be a constructor application `ctor(arg1, ...)`",
+        ));
+    };
+    let bind = if parts.len() == 2 {
+        let var_name = parts[1].trim();
+        let first = var_name.chars().next().unwrap_or('a');
+        if !first.is_ascii_uppercase() && first != '_' {
+            return Err(DslDiagnostic::boxed_syntax(
+                loc,
+                "invalid-make-bind",
+                format!("`make` bind target `{var_name}` must be a variable name"),
+            ));
+        }
+        Some(var_name.to_owned())
+    } else {
+        None
+    };
+    Ok((constructor, args, bind))
+}
+
+fn parse_head_with_optional_merge(
+    text: &str,
+    loc: &SourceLoc,
+) -> Result<(mneme_datalog::Atom, Option<mneme_datalog::LatticeMerge>), Box<DslDiagnostic>> {
+    let Some((pred_raw, rest)) = text.split_once('(') else {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-rule-atom",
+            format!("expected `predicate(arg1, ...)` in rule, got `{text}`"),
+        ));
+    };
+    let Some(inner) = rest.strip_suffix(')') else {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-rule-atom",
+            format!("missing closing `)` in atom `{text}`"),
+        ));
+    };
+    let predicate = pred_raw.trim();
+    if predicate.is_empty() {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-rule-atom",
+            "atom predicate name must not be empty",
+        ));
+    }
+    let arg_parts = split_top_level(inner, ',', loc)?;
+    let mut terms = Vec::with_capacity(arg_parts.len());
+    let mut lattice_merge: Option<mneme_datalog::LatticeMerge> = None;
+    for arg in arg_parts {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(merge_inner) = trimmed
+            .strip_prefix("merge(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            if lattice_merge.is_some() {
+                return Err(DslDiagnostic::boxed_syntax(
+                    loc,
+                    "duplicate-lattice-merge",
+                    "at most one `merge(...)` lattice column is permitted per rule head",
+                ));
+            }
+            let merge_parts = split_top_level(merge_inner, ',', loc)?;
+            if merge_parts.len() != 2 {
+                return Err(DslDiagnostic::boxed_syntax(
+                    loc,
+                    "invalid-lattice-merge",
+                    "expected `merge(max|min|set-union, <term>)`",
+                ));
+            }
+            let op = match merge_parts[0].trim() {
+                "max" => mneme_datalog::LatticeOp::Max,
+                "min" => mneme_datalog::LatticeOp::Min,
+                "set-union" | "set_union" => mneme_datalog::LatticeOp::SetUnion,
+                other => {
+                    return Err(DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-lattice-op",
+                        format!(
+                            "unknown lattice merge op `{other}` (expected `max`, `min`, or `set-union`)"
+                        ),
+                    ));
+                }
+            };
+            let column = u32::try_from(terms.len()).map_err(|_| {
+                DslDiagnostic::boxed_syntax(
+                    loc,
+                    "invalid-lattice-merge",
+                    "lattice column index exceeds u32",
+                )
+            })?;
+            terms.push(parse_datalog_term(merge_parts[1].trim(), loc)?);
+            lattice_merge = Some(mneme_datalog::LatticeMerge { column, op });
+        } else {
+            terms.push(parse_datalog_term(trimmed, loc)?);
+        }
+    }
+    Ok((mneme_datalog::Atom::new(predicate, terms), lattice_merge))
+}
+
+fn parse_extract_statement(text: &str, loc: &SourceLoc) -> Result<Statement, Box<DslDiagnostic>> {
+    let trimmed = text.trim().strip_suffix('.').unwrap_or(text.trim()).trim();
+    if trimmed.is_empty() {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-extract",
+            "expected `extract <expr> [stratum accepted|proposed] [weight <ctor>=<cost> ...]`",
+        ));
+    }
+    let (expr_raw, rest_raw) = split_first_expr(trimmed, loc)?;
+    let target = parse_term_expr(expr_raw.trim(), 0, loc)?;
+    let mut stratum = mneme_datalog::EpistemicStatus::Proposed;
+    let mut weights = std::collections::BTreeMap::new();
+    let rest_tokens = tokenize(rest_raw, loc)?;
+    let mut idx = 0_usize;
+    while idx < rest_tokens.len() {
+        match rest_tokens[idx].as_str() {
+            "stratum" => {
+                let Some(val) = rest_tokens.get(idx.saturating_add(1)) else {
+                    return Err(DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-extract",
+                        "missing stratum value after `stratum` (expected `accepted` or `proposed`)",
+                    ));
+                };
+                stratum = match val.as_str() {
+                    "accepted" | "certain" => mneme_datalog::EpistemicStatus::Accepted,
+                    "proposed" | "shadow" => mneme_datalog::EpistemicStatus::Proposed,
+                    other => {
+                        return Err(DslDiagnostic::boxed_syntax(
+                            loc,
+                            "invalid-extract-stratum",
+                            format!(
+                                "invalid extract stratum `{other}` (expected `accepted` or `proposed`)"
+                            ),
+                        ));
+                    }
+                };
+                idx = idx.saturating_add(2);
+            }
+            "weight" => {
+                let Some(spec) = rest_tokens.get(idx.saturating_add(1)) else {
+                    return Err(DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-extract-weight",
+                        "missing `<ctor>=<u64>` after `weight`",
+                    ));
+                };
+                let Some((ctor, cost_str)) = spec.as_str().split_once('=') else {
+                    return Err(DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-extract-weight",
+                        format!("expected `<ctor>=<u64>` weight, got `{}`", spec.as_str()),
+                    ));
+                };
+                let ctor = ctor.trim();
+                let cost = cost_str.trim().parse::<u64>().map_err(|_| {
+                    DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-extract-weight",
+                        format!("invalid integer cost `{cost_str}` for constructor `{ctor}`"),
+                    )
+                })?;
+                if ctor.is_empty() {
+                    return Err(DslDiagnostic::boxed_syntax(
+                        loc,
+                        "invalid-extract-weight",
+                        "constructor name in `weight` must not be empty",
+                    ));
+                }
+                weights.insert(ctor.to_owned(), cost);
+                idx = idx.saturating_add(2);
+            }
+            other => {
+                return Err(DslDiagnostic::boxed_syntax(
+                    loc,
+                    "invalid-extract",
+                    format!("unexpected token `{other}` in `extract` statement"),
+                ));
+            }
+        }
+    }
+    Ok(Statement::Extract {
+        target,
+        stratum,
+        weights,
         loc: loc.clone(),
     })
+}
+
+fn split_first_expr<'a>(
+    input: &'a str,
+    loc: &SourceLoc,
+) -> Result<(&'a str, &'a str), Box<DslDiagnostic>> {
+    let bytes = input.as_bytes();
+    let mut depth: u32 = 0;
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        let ch = bytes[idx];
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == b'\\' {
+                escaped = true;
+            } else if ch == b'"' {
+                in_quote = false;
+            }
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if ch == b'"' {
+            in_quote = true;
+        } else if ch == b'(' {
+            depth = depth.saturating_add(1);
+        } else if ch == b')' {
+            if depth == 0 {
+                return Err(DslDiagnostic::boxed_syntax(
+                    loc,
+                    "unbalanced-paren",
+                    "unmatched `)` in `extract` target",
+                ));
+            }
+            depth = depth.saturating_sub(1);
+        } else if ch.is_ascii_whitespace() && depth == 0 {
+            return Ok((&input[..idx], input[idx..].trim()));
+        }
+        idx = idx.saturating_add(1);
+    }
+    if in_quote || depth != 0 {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "unbalanced-expr",
+            "unclosed string or parenthesis in `extract` target",
+        ));
+    }
+    Ok((input, ""))
+}
+
+pub fn parse_term_expr(
+    text: &str,
+    depth: u32,
+    loc: &SourceLoc,
+) -> Result<mneme_datalog::TermExpr, Box<DslDiagnostic>> {
+    if depth > mneme_datalog::MAX_TERM_EXPR_DEPTH {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "term-expr-depth",
+            format!(
+                "nested constructor expression exceeds maximum depth {}",
+                mneme_datalog::MAX_TERM_EXPR_DEPTH
+            ),
+        ));
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(DslDiagnostic::boxed_syntax(
+            loc,
+            "invalid-rule-term",
+            "empty term expression",
+        ));
+    }
+    if !trimmed.starts_with('"')
+        && let Some((ctor_raw, rest)) = trimmed.split_once('(')
+    {
+        let Some(inner) = rest.strip_suffix(')') else {
+            return Err(DslDiagnostic::boxed_syntax(
+                loc,
+                "invalid-term-expr",
+                format!("missing closing `)` in constructor expression `{trimmed}`"),
+            ));
+        };
+        let ctor = ctor_raw.trim();
+        if ctor.is_empty() {
+            return Err(DslDiagnostic::boxed_syntax(
+                loc,
+                "invalid-term-expr",
+                "constructor name must not be empty",
+            ));
+        }
+        let arg_parts = split_top_level(inner, ',', loc)?;
+        let mut args = Vec::with_capacity(arg_parts.len());
+        for part in arg_parts {
+            let piece = part.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            args.push(parse_term_expr(piece, depth.saturating_add(1), loc)?);
+        }
+        return Ok(mneme_datalog::TermExpr::apply(ctor, args));
+    }
+    Ok(mneme_datalog::TermExpr::Leaf(parse_datalog_term(
+        trimmed, loc,
+    )?))
 }
 
 fn parse_datalog_literal(

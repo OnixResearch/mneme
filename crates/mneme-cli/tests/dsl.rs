@@ -942,3 +942,527 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
         );
     }
 }
+
+#[test]
+fn dsl_egglog_union_make_lattice_merge_and_epistemic_extract() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dsl_path = dir.path().join("egglog.mneme");
+    let source = r#"
+scope project:cedar
+
+propose p_x: node_x expr "x" valid 2026-01-01T00:00:00Z.. source doc:prop
+assert a_y: node_y expr "y" valid 2026-01-01T00:00:00Z.. source doc:acc
+ratify a_y by reviewer because "accepted algebraic expression"
+assert m1: node_y metric 10 valid 2026-01-01T00:00:00Z.. source doc:acc
+assert m2: node_y metric 42 valid 2026-01-01T00:00:00Z.. source doc:acc
+
+rule union(add(X, 0), X) :- assertion(S, expr, X, A).
+rule union(mul(X, 2), shl(X, 1)) :- assertion(S, expr, X, A).
+rule make(mul(X, 2), M) :- assertion(S, expr, X, A).
+rule score(S, merge(max, V)) :- assertion(S, metric, V, A).
+
+extract add("x", 0) stratum proposed
+extract add("y", 0) stratum accepted
+extract mul("y", 2) stratum accepted weight mul=10 weight shl=1
+"#;
+    std::fs::write(&dsl_path, source).expect("write dsl");
+
+    let out = run_mneme(&[
+        "check",
+        dsl_path.to_str().expect("path"),
+        "--layer",
+        "shadow",
+        "--json",
+    ]);
+    assert!(
+        out.status.success(),
+        "mneme check failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("parse report");
+    assert_eq!(report["consistent"], true, "report={report}");
+    assert_eq!(report["rules"], 4);
+
+    let eclasses = &report["eclasses"];
+    assert!(
+        eclasses["accepted_unions"].as_u64().unwrap_or(0) >= 2,
+        "expected >=2 accepted unions, got {eclasses}"
+    );
+    // Strict #71 non-promotion: unratified `propose p_x` is never admitted into `assertion`.
+    assert_eq!(
+        eclasses["proposed_unions"].as_u64().unwrap_or(99),
+        0,
+        "unratified proposal must not leak into accepted assertion extent: {eclasses}"
+    );
+    assert!(
+        eclasses["enode_count"].as_u64().unwrap_or(0) >= 2,
+        "expected >=2 enodes, got {eclasses}"
+    );
+
+    let extractions = report["extractions"].as_array().expect("extractions array");
+    assert_eq!(extractions.len(), 3, "extractions={extractions:?}");
+    // 1. Unratified add("x", 0) is NOT simplified to "x" (non-promotion)
+    assert_eq!(extractions[0]["stratum"], "proposed");
+    assert_ne!(extractions[0]["extracted_call"], "\"x\"");
+    // 2. Accepted add("y", 0) -> "y" with status accepted
+    assert_eq!(extractions[1]["stratum"], "accepted");
+    assert_eq!(extractions[1]["extracted_call"], "\"y\"");
+    assert_eq!(extractions[1]["status"], "accepted");
+    // 3. Accepted mul("y", 2) with mul=10, shl=1 -> shl("y", 1) with status accepted
+    assert_eq!(extractions[2]["stratum"], "accepted");
+    assert_eq!(extractions[2]["extracted_call"], "shl(\"y\", 1)");
+    assert_eq!(extractions[2]["status"], "accepted");
+}
+
+#[test]
+fn cli_memory_eclasses_and_extract_and_mcp_repl_egglog() {
+    let (vault_dir, mut workspace, subj) = init_test_vault();
+    let seed_src = r#"
+scope project:cedar
+propose p_x: node_x expr "x" valid 2026-01-01T00:00:00Z.. source doc:prop
+assert a_y: node_y expr "y" valid 2026-01-01T00:00:00Z.. source doc:acc
+ratify a_y by test-author because "ratify y"
+"#;
+    let stmts =
+        mneme_cli::dsl::parse_source("seed.mneme", seed_src, mneme_cli::dsl::SourceFormat::Mneme)
+            .expect("parse seed");
+    let head_rev = workspace.current_revision().expect("head rev");
+    let compiled = mneme_cli::dsl::compile(
+        &stmts,
+        &mneme_cli::dsl::CompileOptions {
+            file: "seed.mneme".to_owned(),
+            source_bytes: seed_src.as_bytes().to_vec(),
+            actor: "test-author".to_owned(),
+            default_scope: scope(),
+            base_revision: head_rev,
+            base_sequence: 1,
+            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+        },
+    );
+    assert!(
+        compiled.diagnostics.is_empty(),
+        "seed diagnostics: {:?}",
+        compiled.diagnostics
+    );
+    mneme_cli::dsl::commit_compiled_batch(&mut workspace, &compiled.batch)
+        .expect("commit egglog fixtures");
+
+    // Seed a Proposed `same_as` relation so we exercise BOTH Accepted and Proposed e-graph tiers.
+    let node_y_id = mneme_cli::dsl::deterministic_record_id("dsl-entity", "project:cedar:node_y");
+    let prop_rel_draft = mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Relation,
+        record_id: rid(0x88),
+        revision_id: rev(0x88),
+        predecessor: None,
+        scope: scope(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("relation-type"),
+                mneme_core::Value::symbol("same_as"),
+            ),
+            (
+                mneme_core::Symbol::from("from"),
+                mneme_core::Reference::local(subj, mneme_core::RecordKind::Entity).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("to"),
+                mneme_core::Reference::local(node_y_id, mneme_core::RecordKind::Entity).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::symbol_dictionary([(
+                    mneme_core::Symbol::from("status"),
+                    mneme_core::Value::symbol("proposed"),
+                )]),
+            ),
+        ]),
+    };
+    {
+        let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+        engine
+            .commit(mneme_memory::Batch {
+                actor: "test-author".to_owned(),
+                scope: scope(),
+                idempotency_key: "seed-proposed-same-as".to_owned(),
+                records: vec![prop_rel_draft],
+                source_blobs: Vec::new(),
+                publications: Vec::new(),
+            })
+            .expect("commit proposed relation");
+    }
+
+    // 1. CLI `memory eclasses` and `memory extract` with JSON Egglog bundle.
+    let bundle_path = vault_dir.path().join("egglog-rules.json");
+    let var_t = |name: &str| serde_json::json!({ "kind": { "$symbol": "variable" }, "name": name });
+    let sym_t = |name: &str| serde_json::json!({ "kind": { "$symbol": "constant" }, "value": { "$symbol": name } });
+    let bundle_json = serde_json::json!({
+        "id": "egglog-cli-test",
+        "version": "1",
+        "schema-version": 3,
+        "base-predicates": {
+            "assertion": 4,
+            "relation": 3
+        },
+        "complete-predicates": ["assertion", "relation"],
+        "rules": [
+            {
+                "id": "add-zero",
+                "body": [
+                    {
+                        "kind": { "$symbol": "positive" },
+                        "atom": {
+                            "predicate": "assertion",
+                            "terms": [var_t("S"), sym_t("expr"), var_t("X"), var_t("A")]
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "kind": "union_expr",
+                        "left": { "apply": "add", "args": [{ "var": "X" }, 0] },
+                        "right": { "var": "X" }
+                    },
+                    {
+                        "kind": "union_expr",
+                        "left": { "apply": "mul", "args": [{ "var": "X" }, 2] },
+                        "right": { "apply": "shl", "args": [{ "var": "X" }, 1] }
+                    }
+                ]
+            },
+            {
+                "id": "proposed-alias-union",
+                "body": [
+                    {
+                        "kind": { "$symbol": "positive" },
+                        "atom": {
+                            "predicate": "relation",
+                            "terms": [sym_t("same_as"), var_t("L"), var_t("R")]
+                        }
+                    }
+                ],
+                "actions": [
+                    {
+                        "kind": "union",
+                        "left": { "var": "L" },
+                        "right": { "var": "R" }
+                    }
+                ]
+            }
+        ]
+    });
+    std::fs::write(&bundle_path, bundle_json.to_string()).expect("write rules");
+
+    let eclasses_out = run_mneme(&[
+        "memory",
+        "eclasses",
+        vault_dir.path().to_str().expect("root"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        bundle_path.to_str().expect("rules"),
+    ]);
+    assert!(
+        eclasses_out.status.success(),
+        "memory eclasses failed: {}",
+        String::from_utf8_lossy(&eclasses_out.stderr)
+    );
+    let ec_json: serde_json::Value =
+        serde_json::from_slice(&eclasses_out.stdout).expect("parse eclasses json");
+    assert!(
+        ec_json["eclasses"]["acceptedUnions"].as_u64().unwrap_or(0) >= 2,
+        "ec={ec_json}"
+    );
+    assert!(
+        ec_json["eclasses"]["proposedUnions"].as_u64().unwrap_or(0) >= 1,
+        "ec={ec_json}"
+    );
+
+    let extract_acc = run_mneme(&[
+        "memory",
+        "extract",
+        vault_dir.path().to_str().expect("root"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        bundle_path.to_str().expect("rules"),
+        "--target",
+        "mul(\"y\", 2)",
+        "--stratum",
+        "accepted",
+        "--weight",
+        "mul=10",
+        "--weight",
+        "shl=1",
+    ]);
+    assert!(
+        extract_acc.status.success(),
+        "memory extract failed: {}",
+        String::from_utf8_lossy(&extract_acc.stderr)
+    );
+    let ext_acc_json: serde_json::Value =
+        serde_json::from_slice(&extract_acc.stdout).expect("parse extract json");
+    assert_eq!(ext_acc_json["extracted"]["call"], "shl(\"y\", 1)");
+    assert_eq!(ext_acc_json["extracted"]["status"], "accepted");
+
+    let bigger_id = subj.max(node_y_id);
+    let smaller_id = subj.min(node_y_id);
+    let extract_prop = run_mneme(&[
+        "memory",
+        "extract",
+        vault_dir.path().to_str().expect("root"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        bundle_path.to_str().expect("rules"),
+        "--target",
+        &format!("record:{}", bigger_id.to_hex()),
+        "--stratum",
+        "proposed",
+    ]);
+    assert!(extract_prop.status.success());
+    let ext_prop_json: serde_json::Value =
+        serde_json::from_slice(&extract_prop.stdout).expect("parse prop extract json");
+    assert!(
+        ext_prop_json["extracted"]["call"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&smaller_id.to_hex()),
+        "ext_prop_json={ext_prop_json}"
+    );
+    assert_eq!(ext_prop_json["extracted"]["status"], "proposed");
+
+    // 2. MCP `mneme_datalog_repl`: open -> add_rule (union_expr + proposed union) -> eclasses -> extract -> close.
+    let session_path = vault_dir.path().join("egglog-mcp-session.json");
+    std::fs::write(
+        &session_path,
+        serde_json::json!({
+            "workspace_root": vault_dir.path(),
+            "principal": "egglog-mcp-test",
+            "scopes": ["project:cedar"]
+        })
+        .to_string(),
+    )
+    .expect("write session");
+
+    let reqs = [
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-1",
+                    "scope": "project:cedar",
+                    "action": "open"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-2",
+                    "scope": "project:cedar",
+                    "action": "add_rule",
+                    "session_id": "datalog-repl-1",
+                    "rule": {
+                        "id": "mcp-add-zero",
+                        "body": [
+                            {
+                                "kind": { "$symbol": "positive" },
+                                "atom": {
+                                    "predicate": "assertion",
+                                    "terms": [var_t("S"), sym_t("expr"), var_t("X"), var_t("A")]
+                                }
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "kind": "union_expr",
+                                "left": { "apply": "add", "args": [{ "var": "X" }, 0] },
+                                "right": { "var": "X" }
+                            }
+                        ]
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-2b",
+                    "scope": "project:cedar",
+                    "action": "add_rule",
+                    "session_id": "datalog-repl-1",
+                    "rule": {
+                        "id": "mcp-prop-union",
+                        "body": [
+                            {
+                                "kind": { "$symbol": "positive" },
+                                "atom": {
+                                    "predicate": "relation",
+                                    "terms": [sym_t("same_as"), var_t("L"), var_t("R")]
+                                }
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "kind": "union",
+                                "left": { "var": "L" },
+                                "right": { "var": "R" }
+                            }
+                        ]
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-3",
+                    "scope": "project:cedar",
+                    "action": "eclasses",
+                    "session_id": "datalog-repl-1"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-4",
+                    "scope": "project:cedar",
+                    "action": "extract",
+                    "session_id": "datalog-repl-1",
+                    "target": "add(\"y\", 0)",
+                    "stratum": "accepted"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-5",
+                    "scope": "project:cedar",
+                    "action": "extract",
+                    "session_id": "datalog-repl-1",
+                    "target": format!("record:{}", bigger_id.to_hex()),
+                    "stratum": "proposed"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-6",
+                    "scope": "project:cedar",
+                    "action": "close",
+                    "session_id": "datalog-repl-1"
+                }
+            }
+        }),
+    ];
+
+    let mut child = Command::new(bin())
+        .args([
+            "agent",
+            "mcp",
+            "--session",
+            session_path.to_str().expect("s"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        for req in &reqs {
+            writeln!(stdin, "{req}").expect("write req");
+        }
+    }
+    let mcp_out = child.wait_with_output().expect("mcp wait");
+    assert!(
+        mcp_out.status.success(),
+        "mcp stderr: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&mcp_out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("parse rpc line"))
+        .collect();
+    assert_eq!(lines.len(), 7, "expected 7 RPC responses, got {lines:?}");
+
+    let parse_tool_payload = |resp: &serde_json::Value| -> serde_json::Value {
+        assert_eq!(
+            resp["result"]["isError"],
+            serde_json::json!(false),
+            "tool call errored: {resp}"
+        );
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("content text");
+        serde_json::from_str(text).expect("parse tool payload")
+    };
+
+    let ec_payload = parse_tool_payload(&lines[3]);
+    assert!(
+        ec_payload["eclasses"]["acceptedUnions"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+    assert!(
+        ec_payload["eclasses"]["proposedUnions"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+
+    let ext_acc_payload = parse_tool_payload(&lines[4]);
+    assert_eq!(ext_acc_payload["extracted"]["call"], "\"y\"");
+    assert_eq!(ext_acc_payload["extracted"]["status"], "accepted");
+
+    let ext_prop_payload = parse_tool_payload(&lines[5]);
+    assert!(
+        ext_prop_payload["extracted"]["call"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&smaller_id.to_hex()),
+        "ext_prop_payload={ext_prop_payload}"
+    );
+    assert_eq!(ext_prop_payload["extracted"]["status"], "proposed");
+}

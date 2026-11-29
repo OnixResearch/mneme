@@ -24,6 +24,29 @@ pub struct CheckOptions {
     pub ratification: RatificationMode,
 }
 
+/// E-graph saturation summary emitted by `mneme check` when Egglog rules or
+/// `extract` statements are present.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DslEClassSummary {
+    pub accepted_unions: u64,
+    pub proposed_unions: u64,
+    pub rebuild_rounds: u64,
+    pub enode_count: u64,
+    pub accepted_classes: u64,
+    pub proposed_classes: u64,
+}
+
+/// Result of evaluating one `extract` directive during zero-write `mneme check`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DslExtractionReport {
+    pub target: String,
+    pub stratum: String,
+    pub extracted_sexp: Option<String>,
+    pub extracted_call: Option<String>,
+    pub cost: Option<u64>,
+    pub status: Option<String>,
+}
+
 /// Structured result emitted by `mneme check` and `mneme_check_dsl`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CheckReport {
@@ -36,6 +59,10 @@ pub struct CheckReport {
     pub inertial_fluents: u64,
     pub rules: u64,
     pub diagnostics: Vec<DslDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eclasses: Option<DslEClassSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extractions: Vec<DslExtractionReport>,
 }
 
 /// Evaluate a DSL file on disk (`.mneme` or `.adoc`) without mutating any vault.
@@ -66,6 +93,8 @@ pub fn check_text(
                 inertial_fluents: 0,
                 rules: 0,
                 diagnostics,
+                eclasses: None,
+                extractions: Vec::new(),
             });
         }
     };
@@ -231,6 +260,8 @@ pub fn check_text(
         }
     }
 
+    let (eclasses, extractions) = evaluate_dsl_egraph(&compiled, &mut diagnostics)?;
+
     let overlay_assertion_count = compiled
         .overlay_envelopes
         .iter()
@@ -251,7 +282,269 @@ pub fn check_text(
         inertial_fluents: compiled.inertial_fluents.len() as u64,
         rules: rule_count as u64,
         diagnostics,
+        eclasses,
+        extractions,
     })
+}
+
+fn evaluate_dsl_egraph(
+    compiled: &super::compiler::CompiledProgram,
+    diagnostics: &mut Vec<DslDiagnostic>,
+) -> Result<(Option<DslEClassSummary>, Vec<DslExtractionReport>), String> {
+    let Some(bundle) = compiled.rule_bundle.as_ref() else {
+        return Ok((None, Vec::new()));
+    };
+    let has_egraph = bundle
+        .rules
+        .iter()
+        .any(|rule| !rule.actions.is_empty() || rule.lattice_merge.is_some());
+    if !has_egraph && compiled.extractions.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    if !diagnostics.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+
+    let tmp = tempfile::tempdir()
+        .map_err(|err| format!("failed to allocate ephemeral e-graph tempdir: {err}"))?;
+    let mut ephemeral = mneme_store::Workspace::create(
+        tmp.path(),
+        mneme_store::WorkspaceConfig {
+            clock: Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(1_000),
+            )),
+            faults: Box::new(mneme_store::NoFaults),
+        },
+    )
+    .map_err(|err| format!("failed to initialize ephemeral e-graph workspace: {err}"))?;
+    {
+        if let Err(err) = commit_compiled_batch(&mut ephemeral, &compiled.batch) {
+            diagnostics.push(DslDiagnostic::syntax(
+                &default_loc("dsl-egraph"),
+                "egraph-overlay-commit",
+                format!("ephemeral e-graph overlay commit failed: {err}"),
+            ));
+            return Ok((None, Vec::new()));
+        }
+    }
+    let revision = ephemeral
+        .current_revision()
+        .map_err(|err| format!("failed to read ephemeral revision: {err}"))?;
+    let mut service = mneme_datalog::Service::new(&mut ephemeral);
+    let build = match service.build(mneme_datalog::BuildRequest {
+        actor: "mneme-check".to_owned(),
+        scope: compiled.scope.clone(),
+        revision,
+        bundle: bundle.clone(),
+        limits: mneme_datalog::Limits::default(),
+        publish: false,
+        incomplete_extents: BTreeSet::new(),
+        cancellation: None,
+        access: mneme_memory::Access::Operator,
+        at: None,
+    }) {
+        Ok(b) => b,
+        Err(err) => {
+            diagnostics.push(DslDiagnostic::syntax(
+                &default_loc("dsl-egraph"),
+                "egraph-eval-error",
+                format!("e-graph evaluation failed: {err}"),
+            ));
+            return Ok((None, Vec::new()));
+        }
+    };
+
+    let table = build.eclasses();
+    let summary = DslEClassSummary {
+        accepted_unions: table.accepted_unions(),
+        proposed_unions: table.proposed_unions(),
+        rebuild_rounds: table.rebuild_rounds(),
+        enode_count: table.enode_count(),
+        accepted_classes: table.accepted_classes().len() as u64,
+        proposed_classes: table.proposed_classes().len() as u64,
+    };
+
+    let mut extractions = Vec::with_capacity(compiled.extractions.len());
+    for req in &compiled.extractions {
+        let Some(target_val) =
+            resolve_extract_target(&req.target, table, req.stratum, &compiled.scope)
+        else {
+            diagnostics.push(DslDiagnostic::syntax(
+                &req.loc,
+                "invalid-extract-target",
+                format!(
+                    "extract target `{}` must be ground (no unbound variables)",
+                    req.target.display_call()
+                ),
+            ));
+            continue;
+        };
+        let extracted = if req.weights.is_empty() {
+            build.extract_term(&target_val, req.stratum, &mneme_datalog::AstSizeCost)
+        } else {
+            let cost = mneme_datalog::WeightedCost {
+                constructor_weights: req.weights.clone(),
+                ..mneme_datalog::WeightedCost::default()
+            };
+            build.extract_term(&target_val, req.stratum, &cost)
+        };
+        extractions.push(DslExtractionReport {
+            target: req.target.display_call(),
+            stratum: req.stratum.name().to_owned(),
+            extracted_sexp: extracted
+                .as_ref()
+                .map(mneme_datalog::ExtractedTerm::display_sexp),
+            extracted_call: extracted
+                .as_ref()
+                .map(mneme_datalog::ExtractedTerm::display_call),
+            cost: extracted.as_ref().map(|e| e.cost),
+            status: extracted.as_ref().map(|e| e.status.name().to_owned()),
+        });
+    }
+
+    Ok((Some(summary), extractions))
+}
+
+/// Commit a compiled DSL batch into a workspace, staging base proposals first
+/// and then applying each `(Decision, promoted Assertion revision)` pair under
+/// its decision actor so lifecycle transition policies hold.
+pub fn commit_compiled_batch(
+    workspace: &mut mneme_store::Workspace,
+    batch: &mneme_memory::Batch,
+) -> Result<(), String> {
+    let mut base_records = Vec::new();
+    let mut promotions: Vec<Vec<mneme_store::RecordDraft>> = Vec::new();
+    let mut idx = 0_usize;
+    while idx < batch.records.len() {
+        let rec = &batch.records[idx];
+        if rec.kind == mneme_core::RecordKind::Decision {
+            let mut group = vec![rec.clone()];
+            if let Some(next) = batch.records.get(idx.saturating_add(1))
+                && next.predecessor.is_some()
+            {
+                group.push(next.clone());
+                idx = idx.saturating_add(2);
+            } else {
+                idx = idx.saturating_add(1);
+            }
+            promotions.push(group);
+        } else {
+            base_records.push(rec.clone());
+            idx = idx.saturating_add(1);
+        }
+    }
+    let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: batch.actor.clone(),
+            scope: batch.scope.clone(),
+            idempotency_key: format!("{}:base", batch.idempotency_key),
+            records: base_records,
+            source_blobs: batch.source_blobs.clone(),
+            publications: Vec::new(),
+        })
+        .map_err(|err| err.to_string())?;
+    for (p_idx, mut group) in promotions.into_iter().enumerate() {
+        let current_base = workspace
+            .current_revision()
+            .map_err(|err| err.to_string())?;
+        if let Some(decision) = group.first_mut() {
+            decision
+                .payload
+                .insert("input-revision", current_base.to_value());
+        }
+        let decision_actor = group
+            .first()
+            .and_then(|d| d.payload.get("actor"))
+            .and_then(|v| v.as_string())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| batch.actor.clone());
+        let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+        engine
+            .commit(mneme_memory::Batch {
+                actor: decision_actor,
+                scope: batch.scope.clone(),
+                idempotency_key: format!("{}:promo:{p_idx}", batch.idempotency_key),
+                records: group,
+                source_blobs: Vec::new(),
+                publications: Vec::new(),
+            })
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn resolve_extract_target(
+    expr: &mneme_datalog::TermExpr,
+    table: &mneme_datalog::EClassTable,
+    stratum: mneme_datalog::EpistemicStatus,
+    scope: &mneme_core::ScopeId,
+) -> Option<mneme_core::Value> {
+    match expr {
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(_)) => None,
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(val)) => {
+            if let Some(sym) = val.as_symbol() {
+                let is_known_direct = table.proposed_classes().values().any(|m| m.contains(val))
+                    || table
+                        .enodes()
+                        .iter()
+                        .any(|e| &e.eclass == val || e.node.args.contains(val));
+                if !is_known_direct {
+                    let key = format!("{scope}:{}", sym.as_str());
+                    let entity_val =
+                        super::compiler::deterministic_record_id("dsl-entity", &key).to_value();
+                    if table
+                        .proposed_classes()
+                        .values()
+                        .any(|m| m.contains(&entity_val))
+                    {
+                        return Some(entity_val);
+                    }
+                }
+            }
+            Some(val.clone())
+        }
+        mneme_datalog::TermExpr::Apply { constructor, args } => {
+            let mut resolved_args = Vec::with_capacity(args.len());
+            for arg in args {
+                let raw = resolve_extract_target(arg, table, stratum, scope)?;
+                let canon = if stratum == mneme_datalog::EpistemicStatus::Accepted {
+                    table.find_accepted(&raw).clone()
+                } else {
+                    table.find_proposed(&raw).clone()
+                };
+                resolved_args.push(canon);
+            }
+            for stored in table.enodes() {
+                if stratum == mneme_datalog::EpistemicStatus::Accepted
+                    && stored.status != mneme_datalog::EpistemicStatus::Accepted
+                {
+                    continue;
+                }
+                if stored.node.constructor != *constructor
+                    || stored.node.args.len() != resolved_args.len()
+                {
+                    continue;
+                }
+                let args_match = stored
+                    .node
+                    .args
+                    .iter()
+                    .zip(resolved_args.iter())
+                    .all(|(a, b)| {
+                        if stratum == mneme_datalog::EpistemicStatus::Accepted {
+                            table.find_accepted(a) == b
+                        } else {
+                            table.find_proposed(a) == b
+                        }
+                    });
+                if args_match {
+                    return Some(stored.eclass.clone());
+                }
+            }
+            Some(mneme_datalog::skolem_eclass_id(constructor, &resolved_args))
+        }
+    }
 }
 
 type ReadonlyBase = (

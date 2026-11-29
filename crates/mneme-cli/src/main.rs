@@ -356,6 +356,22 @@ pub(crate) enum MemoryCmd {
         #[command(flatten)]
         limits: DatalogLimits,
     },
+    /// Inspect projection-local epistemic-stratified e-graph equivalence classes and e-nodes.
+    Eclasses {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: EclassesOptions,
+        #[command(flatten)]
+        limits: DatalogLimits,
+    },
+    /// Run epistemic-stratified, cycle-safe cost-based extraction over a projection's e-graph.
+    Extract {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: ExtractOptions,
+        #[command(flatten)]
+        limits: DatalogLimits,
+    },
     /// Run one consolidation job and commit its proposals as proposed
     /// assertions.
     ///
@@ -537,6 +553,73 @@ pub(crate) struct ExplainMissingOptions {
     /// Maximum number of reasons emitted per goal frame.
     #[arg(long, default_value_t = 64)]
     pub(crate) explain_max_reasons: u32,
+}
+
+/// Epistemic stratum selector for `memory extract`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ExtractStratumArg {
+    Accepted,
+    Proposed,
+}
+
+impl ExtractStratumArg {
+    pub(crate) const fn to_epistemic_status(self) -> mneme_datalog::EpistemicStatus {
+        match self {
+            ExtractStratumArg::Accepted => mneme_datalog::EpistemicStatus::Accepted,
+            ExtractStratumArg::Proposed => mneme_datalog::EpistemicStatus::Proposed,
+        }
+    }
+}
+
+/// Options for `memory eclasses`.
+#[derive(clap::Args)]
+pub(crate) struct EclassesOptions {
+    #[arg(long)]
+    pub(crate) scope: String,
+    /// Tagged JSON rule bundle document (supports Egglog `actions` and `lattice_merge`).
+    #[arg(long)]
+    pub(crate) rules: std::path::PathBuf,
+    /// Workspace revision to pin; defaults to the current head.
+    #[arg(long)]
+    pub(crate) at: Option<String>,
+    /// Principal recorded in evaluation metadata.
+    #[arg(long, default_value = "local-operator")]
+    pub(crate) actor: String,
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
+    #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
+    pub(crate) attach: Vec<String>,
+    #[command(flatten)]
+    pub(crate) remote_attach: federationcmd::RemoteAttachOptions,
+}
+
+/// Options for `memory extract`.
+#[derive(clap::Args)]
+pub(crate) struct ExtractOptions {
+    #[arg(long)]
+    pub(crate) scope: String,
+    /// Tagged JSON rule bundle document (supports Egglog `actions` and `lattice_merge`).
+    #[arg(long)]
+    pub(crate) rules: std::path::PathBuf,
+    /// Target value or constructor expression (e.g. `add(x, 0)`, `symbol:x`, `record:<hex>`).
+    #[arg(long)]
+    pub(crate) target: String,
+    /// Epistemic stratum (`accepted` never uses `proposed` rewrites; `proposed` includes both).
+    #[arg(long, value_enum, default_value_t = ExtractStratumArg::Proposed)]
+    pub(crate) stratum: ExtractStratumArg,
+    /// Optional per-constructor cost weights as `<constructor>=<u64>` (switches to `WeightedCost`).
+    #[arg(long = "weight", value_name = "CTOR=COST")]
+    pub(crate) weights: Vec<String>,
+    /// Workspace revision to pin; defaults to the current head.
+    #[arg(long)]
+    pub(crate) at: Option<String>,
+    /// Principal recorded in evaluation metadata.
+    #[arg(long, default_value = "local-operator")]
+    pub(crate) actor: String,
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
+    #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
+    pub(crate) attach: Vec<String>,
+    #[command(flatten)]
+    pub(crate) remote_attach: federationcmd::RemoteAttachOptions,
 }
 
 /// Evaluation bounds for a Datalog build and query.

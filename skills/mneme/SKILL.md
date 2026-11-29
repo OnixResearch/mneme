@@ -49,6 +49,12 @@ event e2 at 2026-03-01T00:00:00Z accepted { sets svc-auth status deprecated; }
 
 rule reachable(X, Y) :- edge(X, Y).
 rule reachable(X, Z) :- reachable(X, Y), edge(Y, Z).
+
+# Egglog e-graph rules: union, nested constructors, Skolem make, lattice merge, and extract
+rule union(add(X, 0), X) :- assertion(S, expr, X, A).
+rule make(mul(X, 2), M) :- assertion(S, expr, X, A).
+rule score(S, merge(max, V)) :- assertion(S, metric, V, A).
+extract add("x", 0) stratum proposed
 ```
 
 ### 3. Zero-Write Consistency Check (`mneme check`)
@@ -60,7 +66,18 @@ mneme check <path> --vault <root> --layer certain --strict --json
 
 - Exit `0`: consistent (`consistent: true`, empty `diagnostics`).
 - Exit `1`: syntax error, functional-predicate overlap over intersecting half-open `[start, end)` `ValidTime`, unresolved `Accepted` conflict (or `UNDEC` under `--strict`), or unstratified Datalog rule.
-- JSON output fields: `consistent`, `file`, `scope`, `layer`, `statements`, `assertions`, `inertial_fluents`, `rules`, `diagnostics` (`file`, `line`, `col`, `code`, `message`, `conflicting_ids`, `minimal_antichains`).
+- JSON output fields: `consistent`, `file`, `scope`, `layer`, `statements`, `assertions`, `inertial_fluents`, `rules`, `diagnostics` (`file`, `line`, `col`, `code`, `message`, `conflicting_ids`, `minimal_antichains`), plus optional `eclasses` and `extractions` when Egglog rules or `extract` directives are present.
+
+### 3b. Epistemic E-Graphs & Cost-Based Extraction (`memory eclasses`, `memory extract`)
+
+```bash
+mneme memory eclasses <root> --scope <scope> --rules <rules.json>
+mneme memory extract <root> --scope <scope> --rules <rules.json> --target "add(x, 0)" --stratum proposed
+mneme memory extract <root> --scope <scope> --rules <rules.json> --target "mul(x, 2)" --stratum accepted --weight shl=1 --weight mul=10
+```
+
+- JSON rule bundles accept optional `actions` (`union`, `union_expr`, `make`) and `lattice_merge` (`column`, `op: "max" | "min" | "set-union"`).
+- `--stratum accepted` strictly excludes `Proposed` unions and e-nodes; `--stratum proposed` includes both and reports `status: "proposed"` whenever any `Proposed` edge or e-node contributed to the extracted witness.
 
 ### 4. Explanation Antichains, Beliefs & 3-Way Diffs
 
@@ -103,6 +120,6 @@ Typed MCP tools registered in `tools/list`:
 - `mneme_review_consolidation`: validate, explicitly promote, or reject a provisional proposal.
 - `mneme_entity_find`: keyset-paginated lookup over indexed entity metadata.
 - `mneme_document_list`: keyset-paginated listing of indexed workspace documents.
-- `mneme_datalog_repl`: bounded read-only Datalog evaluation session.
+- `mneme_datalog_repl`: bounded read-only Datalog & Egglog evaluation session (`open`, `add_rule` with optional `actions`/`lattice_merge`, `retract_rule`, `query_relation`, `explain_missing`, `eclasses`, `extract`, `advance`, `status`, `close`).
 - `mneme_command`: tagged JSON workspace/memory command dispatcher.
 - `mneme_capabilities`: list supported API versions, operations, and modes.

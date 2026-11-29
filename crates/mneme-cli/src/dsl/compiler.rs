@@ -33,6 +33,15 @@ pub struct CompileOptions {
     pub ratification: RatificationMode,
 }
 
+/// Compiled `extract` directive requesting cost-based e-graph extraction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtractRequest {
+    pub target: mneme_datalog::TermExpr,
+    pub stratum: mneme_datalog::EpistemicStatus,
+    pub weights: BTreeMap<String, u64>,
+    pub loc: SourceLoc,
+}
+
 /// Compiled canonical Mneme operations and metadata for one DSL program.
 #[derive(Clone, Debug)]
 pub struct CompiledProgram {
@@ -43,6 +52,7 @@ pub struct CompiledProgram {
     pub label_map: BTreeMap<String, mneme_core::RecordId>,
     pub record_locs: BTreeMap<mneme_core::RecordId, SourceLoc>,
     pub rule_bundle: Option<mneme_datalog::RuleBundle>,
+    pub extractions: Vec<ExtractRequest>,
     pub inertial_fluents: Vec<mneme_memory::InertialFluent>,
     pub diagnostics: Vec<DslDiagnostic>,
 }
@@ -80,7 +90,7 @@ fn entity_draft(
     let record_id = deterministic_record_id("dsl-entity", &key);
     let revision_id = deterministic_revision_id("dsl-entity", &key);
     let draft = mneme_store::RecordDraft {
-        schema_version: 2,
+        schema_version: 1,
         kind: mneme_core::RecordKind::Entity,
         record_id,
         revision_id,
@@ -94,6 +104,10 @@ fn entity_draft(
             (
                 mneme_core::Symbol::from("label"),
                 mneme_core::Value::string(subject_name.to_owned()),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::symbol_dictionary([]),
             ),
         ]),
     };
@@ -139,6 +153,7 @@ struct CompileState {
     inertial_preds: BTreeSet<String>,
     fluent_events: Vec<(mneme_memory::FluentEvent, SourceLoc)>,
     rules: Vec<(mneme_datalog::Rule, SourceLoc)>,
+    extractions: Vec<ExtractRequest>,
     diagnostics: Vec<DslDiagnostic>,
     recorded_seq: u64,
 }
@@ -183,11 +198,16 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
         inertial_preds: BTreeSet::new(),
         fluent_events: Vec::new(),
         rules: Vec::new(),
+        extractions: Vec::new(),
         diagnostics: Vec::new(),
         recorded_seq: options.base_sequence.saturating_add(1),
     };
 
     let mut source_blobs = Vec::new();
+    let path_hint = std::path::Path::new(&options.file)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.is_empty());
     if let Ok((src_draft, blob)) = mneme_memory::build_source(
         source_id,
         source_rev,
@@ -196,7 +216,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
             bytes: &source_bytes,
             media_type: "text/plain",
             entity: None,
-            path_hint: Some(&options.file),
+            path_hint,
         },
     ) {
         state.push_draft(src_draft, None);
@@ -259,6 +279,19 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
             Statement::Rule { rule, loc, .. } => {
                 state.rules.push((rule.clone(), loc.clone()));
             }
+            Statement::Extract {
+                target,
+                stratum,
+                weights,
+                loc,
+            } => {
+                state.extractions.push(ExtractRequest {
+                    target: target.clone(),
+                    stratum: *stratum,
+                    weights: weights.clone(),
+                    loc: loc.clone(),
+                });
+            }
         }
     }
 
@@ -315,7 +348,8 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
             | Statement::DeclareTrait { .. }
             | Statement::Claim { .. }
             | Statement::Event { .. }
-            | Statement::Rule { .. } => {}
+            | Statement::Rule { .. }
+            | Statement::Extract { .. } => {}
         }
     }
 
@@ -358,6 +392,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
         label_map: state.label_map,
         record_locs: state.record_locs,
         rule_bundle,
+        extractions: state.extractions,
         inertial_fluents,
         diagnostics: state.diagnostics,
     }

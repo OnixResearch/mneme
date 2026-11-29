@@ -29,7 +29,7 @@ struct ReplEntry {
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": TOOL_NAME,
-        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog REPL pinned to one workspace revision. Supports open, add_rule, retract_rule, query_relation, explain_missing, advance, status, and close without mutating committed records.",
+        "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog & Egglog REPL pinned to one workspace revision. Supports open, add_rule (including e-graph actions and lattice_merge), retract_rule, query_relation, explain_missing, eclasses, extract, advance, status, and close without mutating committed records.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -49,7 +49,7 @@ pub(super) fn tool() -> serde_json::Value {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "explain_missing", "advance", "status", "close"],
+                    "enum": ["open", "add_rule", "retract_rule", "query_relation", "explain_missing", "eclasses", "extract", "advance", "status", "close"],
                     "description": "REPL operation to execute."
                 },
                 "session_id": {
@@ -107,6 +107,18 @@ pub(super) fn tool() -> serde_json::Value {
                     "type": "integer",
                     "minimum": 1,
                     "description": "Maximum rows to return on query_relation (capped at server default)."
+                },
+                "target": {
+                    "description": "Target value or constructor expression string/JSON for extract."
+                },
+                "stratum": {
+                    "type": "string",
+                    "enum": ["accepted", "proposed"],
+                    "description": "Epistemic stratum for extract (defaults to proposed)."
+                },
+                "cost_weights": {
+                    "type": "object",
+                    "description": "Optional constructor -> integer weight map for WeightedCost extraction."
                 }
             },
             "required": ["contract_version", "request_id", "scope", "action"],
@@ -181,6 +193,9 @@ fn execute_call(
         "terms",
         "explain_limits",
         "limit",
+        "target",
+        "stratum",
+        "cost_weights",
     ];
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -223,8 +238,7 @@ fn execute_call(
             let rule_value = object
                 .get("rule")
                 .ok_or_else(|| mneme_api::ApiError::invalid("rule is required for add_rule"))?;
-            let decoded = decode_json_value(rule_value)?;
-            let rule = mneme_api::parse_rule(&decoded, &mneme_core::Path::root().field("rule"))?;
+            let rule = crate::datalogcmd::parse_rule_json_with_egraph(rule_value)?;
             let entry = authorized_entry_mut(registry, session_id, &scope)?;
             let summary = entry
                 .session
@@ -291,6 +305,17 @@ fn execute_call(
         "explain_missing" => {
             explain_missing_action(&local_session, cache, registry, request_id, &scope, object)
         }
+        "eclasses" => {
+            let session_id = required_non_empty_str(object, "session_id")?;
+            let entry = authorized_entry_mut(registry, session_id, &scope)?;
+            Ok(serde_json::json!({
+                "requestId": request_id,
+                "sessionId": session_id,
+                "action": "eclasses",
+                "eclasses": crate::datalogcmd::eclasses_json(entry.session.eclasses()),
+            }))
+        }
+        "extract" => extract_action(registry, request_id, &scope, object),
         "advance" => {
             let session_id = required_non_empty_str(object, "session_id")?;
             let revision = parse_optional_revision(object.get("revision"))?;
@@ -642,6 +667,79 @@ fn summary_json(summary: &mneme_datalog::ReplStepSummary) -> serde_json::Value {
         "affectedPredicates": summary.affected_predicates,
         "reusedPredicates": summary.reused_predicates,
     })
+}
+
+fn extract_action(
+    registry: &mut ReplRegistry,
+    request_id: &str,
+    scope: &mneme_core::ScopeId,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let session_id = required_non_empty_str(object, "session_id")?;
+    let target_raw = object
+        .get("target")
+        .ok_or_else(|| mneme_api::ApiError::invalid("target is required for extract"))?;
+    let stratum = match object.get("stratum").and_then(serde_json::Value::as_str) {
+        None | Some("proposed") => mneme_datalog::EpistemicStatus::Proposed,
+        Some("accepted") => mneme_datalog::EpistemicStatus::Accepted,
+        Some(other) => {
+            return Err(mneme_api::ApiError::invalid(format!(
+                "unsupported stratum {other} (expected accepted or proposed)"
+            )));
+        }
+    };
+    let weights = parse_cost_weights(object.get("cost_weights"))?;
+    let entry = authorized_entry_mut(registry, session_id, scope)?;
+    let target_value = if let Some(text) = target_raw.as_str() {
+        crate::datalogcmd::resolve_target_value(text, entry.session.eclasses(), stratum)
+            .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?
+    } else {
+        decode_json_value(target_raw)?
+    };
+    let extracted = if weights.is_empty() {
+        entry
+            .session
+            .extract_term(&target_value, stratum, &mneme_datalog::AstSizeCost)
+    } else {
+        let model = mneme_datalog::WeightedCost {
+            constructor_weights: weights,
+            ..mneme_datalog::WeightedCost::default()
+        };
+        entry.session.extract_term(&target_value, stratum, &model)
+    };
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "sessionId": session_id,
+        "action": "extract",
+        "stratum": stratum.name(),
+        "extracted": crate::datalogcmd::extracted_json(extracted.as_ref()),
+    }))
+}
+
+fn parse_cost_weights(
+    value: Option<&serde_json::Value>,
+) -> Result<BTreeMap<String, u64>, mneme_api::ApiError> {
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let map = value
+        .as_object()
+        .ok_or_else(|| mneme_api::ApiError::invalid("cost_weights must be a JSON object"))?;
+    let mut out = BTreeMap::new();
+    for (ctor, cost) in map {
+        if ctor.is_empty() {
+            return Err(mneme_api::ApiError::invalid(
+                "cost_weights constructor name must not be empty",
+            ));
+        }
+        let w = cost.as_u64().ok_or_else(|| {
+            mneme_api::ApiError::invalid(format!(
+                "cost_weights[{ctor}] must be a non-negative integer"
+            ))
+        })?;
+        out.insert(ctor.clone(), w);
+    }
+    Ok(out)
 }
 
 fn explain_missing_action(

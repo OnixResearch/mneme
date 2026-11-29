@@ -68,6 +68,16 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             options,
             limits,
         } => crate::datalogcmd::run_explain_missing(root, options, &limits),
+        crate::MemoryCmd::Eclasses {
+            root,
+            options,
+            limits,
+        } => crate::datalogcmd::run_eclasses(root, options, &limits),
+        crate::MemoryCmd::Extract {
+            root,
+            options,
+            limits,
+        } => crate::datalogcmd::run_extract(root, options, &limits),
         crate::MemoryCmd::Consolidate {
             root,
             options,
