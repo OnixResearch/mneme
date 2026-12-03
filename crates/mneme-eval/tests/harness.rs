@@ -1222,15 +1222,15 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
 
 #[test]
 fn continuation_compares_observed_actions_with_the_declared_count() {
-    let resume = mneme_eval::work::evaluate_task(&task_case(1, 1, None));
+    let resume = mneme_eval::suites::work::evaluate_task(&task_case(1, 1, None));
     assert!(!resume.resume_executed_action);
     assert_eq!(resume.expected_action_invocations, 1);
     assert_eq!(resume.resume.action_invocations, 1);
 
-    let reran = mneme_eval::work::evaluate_task(&task_case(1, 2, None));
+    let reran = mneme_eval::suites::work::evaluate_task(&task_case(1, 2, None));
     assert!(reran.resume_executed_action);
 
-    let declared = mneme_eval::work::evaluate_task(&task_case(1, 1, Some(3)));
+    let declared = mneme_eval::suites::work::evaluate_task(&task_case(1, 1, Some(3)));
     assert!(declared.resume_executed_action);
     assert_eq!(declared.expected_action_invocations, 3);
 }
@@ -1239,7 +1239,7 @@ fn task_case(
     attempts: usize,
     invocations: usize,
     expected: Option<usize>,
-) -> mneme_eval::work::TaskCase {
+) -> mneme_eval::suites::work::TaskCase {
     let attempts: Vec<serde_json::Value> = (0..attempts)
         .map(|index| {
             serde_json::json!({

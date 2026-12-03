@@ -143,7 +143,7 @@ fn run_case_transfer(seconds: u32) -> Result<(), String> {
         || outcome
             .cases
             .iter()
-            .any(|case| case.status != crate::Status::Passed)
+            .any(|case| case.status != crate::summary::Status::Passed)
     {
         return Err(format!(
             "large transfer lifecycle failed: {:?}",

@@ -643,7 +643,7 @@ pub fn run_suites(
     directory: &std::path::Path,
 ) -> Result<serde_json::Value, String> {
     std::fs::create_dir(directory).map_err(crate::capture::err)?;
-    let manifest = crate::load_manifest(fixtures).map_err(crate::capture::err)?;
+    let manifest = crate::entry::load_manifest(fixtures).map_err(crate::capture::err)?;
     let mut files = std::collections::BTreeMap::new();
     let executors: [(&str, crate::suites::Executor); 4] = [
         ("ui/voice-notes", crate::suites::voicenotes::execute),
@@ -706,7 +706,11 @@ pub fn run_suites(
 }
 
 /// One check per case of a suite, or a failed check when it observed none.
-fn record_suite_cases(checks: &mut Vec<super::Check>, suite: &str, outcome: crate::SuiteOutcome) {
+fn record_suite_cases(
+    checks: &mut Vec<super::Check>,
+    suite: &str,
+    outcome: crate::summary::SuiteOutcome,
+) {
     if outcome.cases.is_empty() {
         checks.push(crate::capture::protocol::check(
             suite,
@@ -717,7 +721,7 @@ fn record_suite_cases(checks: &mut Vec<super::Check>, suite: &str, outcome: crat
     for case in outcome.cases {
         checks.push(crate::capture::protocol::check(
             format!("{suite}/{}", case.id),
-            Some(case.status == crate::Status::Passed),
+            Some(case.status == crate::summary::Status::Passed),
             format!("{case:?}"),
         ));
     }

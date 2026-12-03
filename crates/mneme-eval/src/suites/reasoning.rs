@@ -2093,7 +2093,7 @@ mod tests {
         let outcome = runner(&root, &[fixture]).expect("suite executes");
         assert_eq!(
             outcome.status,
-            crate::Status::Passed,
+            crate::summary::Status::Passed,
             "suite {} failed: {:?}",
             suite.id,
             outcome.cases,

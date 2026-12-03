@@ -40,7 +40,7 @@ struct ResumeExpectation {
 struct CaseSpec {
     scope_class: String,
     scope_local: String,
-    task: crate::work::TaskCase,
+    task: crate::suites::work::TaskCase,
     outcome: OutcomeExpectation,
     resume: ResumeExpectation,
 }
@@ -127,7 +127,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
 fn seed_workspace(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
-    task: &crate::work::TaskCase,
+    task: &crate::suites::work::TaskCase,
 ) -> Result<mneme_core::RecordId, String> {
     let mut workspace = mneme_store::Workspace::create(
         root,
@@ -181,7 +181,7 @@ fn seed_workspace(
 /// Plan, attempt, observation and verified-outcome episodes for one task.
 fn checkpoint_episodes(
     scope: &mneme_core::ScopeId,
-    task: &crate::work::TaskCase,
+    task: &crate::suites::work::TaskCase,
 ) -> Result<Episodes, String> {
     if task.environment.action_invocations != task.checkpoint.attempts.len() {
         return Err(format!(
@@ -323,7 +323,7 @@ fn run_resume(
 }
 
 fn check_task(spec: &CaseSpec) -> Result<(), String> {
-    let evaluation = crate::work::evaluate_task(&spec.task);
+    let evaluation = crate::suites::work::evaluate_task(&spec.task);
     let expectation = &spec.outcome;
     if evaluation.task_success != expectation.task_success {
         return Err(format!(

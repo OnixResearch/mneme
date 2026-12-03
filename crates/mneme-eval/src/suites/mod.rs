@@ -74,6 +74,8 @@ mod workspace;
 /// Run a branching-scenario contract fixture.
 pub use crate::branching::run_file;
 /// Run a whisper.cpp tool stand-in for the voice-notes suite.
+pub mod work;
+
 pub use crate::standin::{recognize, speech_segments};
 
 /// A registered suite runner.

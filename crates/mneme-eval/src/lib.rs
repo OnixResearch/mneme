@@ -31,7 +31,6 @@ pub mod runmanifest;
 mod standin;
 pub mod suites;
 pub mod summary;
-pub mod work;
 
 /// The detail of a declared case a required suite's fixture no longer holds.
 const REQUIRED_CASE_MISSING: &str = "required case is missing from the fixture";
@@ -39,20 +38,54 @@ const REQUIRED_CASE_MISSING: &str = "required case is missing from the fixture";
 /// The detail of a fixture case the required-capabilities file does not declare.
 const UNDECLARED_CASE: &str = "case is not declared in the required-capabilities file";
 
-pub(crate) use entry::{HarnessError, load_manifest};
-pub(crate) use summary::{Status, SuiteOutcome};
+/// A harness infrastructure failure. Case failures are report data, not errors.
+#[derive(Debug)]
+pub enum HarnessError {
+    Io {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    Json {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    Fixture {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    /// A caller-supplied argument or manifest is malformed.
+    Input { subject: String, message: String },
+}
 
-use cases::{FixtureManifest, RequiredCapabilities, RequiredCapability, ResolvedFixture};
-use summary::{CapabilityOutcome, CaseOutcome, GateResult, Totals};
+impl std::fmt::Display for HarnessError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HarnessError::Io { path, message } => {
+                write!(formatter, "{}: {message}", path.display())
+            }
+            HarnessError::Json { path, message } => {
+                write!(formatter, "{}: invalid JSON: {message}", path.display())
+            }
+            HarnessError::Fixture { path, message } => {
+                write!(formatter, "{}: invalid fixture: {message}", path.display())
+            }
+            HarnessError::Input { subject, message } => {
+                write!(formatter, "{subject}: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HarnessError {}
 
 /// Load the fixture manifest and the digest of its exact bytes.
-fn read_manifest(root: &std::path::Path) -> Result<(FixtureManifest, String), HarnessError> {
+fn read_manifest(root: &std::path::Path) -> Result<(cases::FixtureManifest, String), HarnessError> {
     let path = root.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|error| HarnessError::Io {
         path: path.clone(),
         message: error.to_string(),
     })?;
-    let manifest: FixtureManifest =
+    let manifest: cases::FixtureManifest =
         serde_json::from_slice(&bytes).map_err(|error| HarnessError::Json {
             path: path.clone(),
             message: error.to_string(),
@@ -84,7 +117,7 @@ fn digest_bytes(bytes: &[u8]) -> String {
     )
 }
 
-fn required_digest(required: &RequiredCapabilities) -> Result<String, HarnessError> {
+fn required_digest(required: &cases::RequiredCapabilities) -> Result<String, HarnessError> {
     let bytes = serde_json::to_vec(required).map_err(|error| HarnessError::Input {
         subject: "required capabilities".to_owned(),
         message: error.to_string(),
@@ -181,15 +214,15 @@ fn canonical_relative_text(path: &std::path::Path) -> Result<String, HarnessErro
 
 fn group_fixtures(
     fixtures_root: &std::path::Path,
-    manifest: &FixtureManifest,
-) -> std::collections::BTreeMap<String, Vec<ResolvedFixture>> {
-    let mut by_suite: std::collections::BTreeMap<String, Vec<ResolvedFixture>> =
+    manifest: &cases::FixtureManifest,
+) -> std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>> {
+    let mut by_suite: std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>> =
         std::collections::BTreeMap::new();
     for entry in &manifest.fixtures {
         by_suite
             .entry(entry.suite.clone())
             .or_default()
-            .push(ResolvedFixture {
+            .push(cases::ResolvedFixture {
                 entry: entry.clone(),
                 path: fixtures_root.join(&entry.path),
             });
@@ -198,8 +231,8 @@ fn group_fixtures(
 }
 
 fn all_suite_ids(
-    required: &RequiredCapabilities,
-    manifest: &FixtureManifest,
+    required: &cases::RequiredCapabilities,
+    manifest: &cases::FixtureManifest,
 ) -> std::collections::BTreeSet<String> {
     let mut suite_ids = std::collections::BTreeSet::new();
     for capability in &required.capabilities {
@@ -216,10 +249,10 @@ fn all_suite_ids(
 
 fn run_suites(
     fixtures_root: &std::path::Path,
-    required: &RequiredCapabilities,
-    by_suite: &std::collections::BTreeMap<String, Vec<ResolvedFixture>>,
+    required: &cases::RequiredCapabilities,
+    by_suite: &std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>>,
     suite_ids: std::collections::BTreeSet<String>,
-) -> Result<Vec<SuiteOutcome>, HarnessError> {
+) -> Result<Vec<summary::SuiteOutcome>, HarnessError> {
     let mut suites = Vec::with_capacity(suite_ids.len());
     for suite_id in suite_ids {
         let requirement = required
@@ -239,7 +272,7 @@ fn run_suites(
                     // harness reports it unimplemented instead of letting the
                     // runner's completeness check turn the empty fixture into a
                     // failure verdict about the implementation.
-                    SuiteOutcome::unimplemented(
+                    summary::SuiteOutcome::unimplemented(
                         suite_id.clone(),
                         capability.clone(),
                         "suite has no cases",
@@ -248,12 +281,12 @@ fn run_suites(
                     runner(fixtures_root, entries)?
                 }
             }
-            (Some(_), None) => SuiteOutcome::unimplemented(
+            (Some(_), None) => summary::SuiteOutcome::unimplemented(
                 suite_id.clone(),
                 capability.clone(),
                 "required suite has no registered fixture files",
             ),
-            (None, _) => SuiteOutcome::unimplemented(
+            (None, _) => summary::SuiteOutcome::unimplemented(
                 suite_id.clone(),
                 capability.clone(),
                 "no implemented runner for this required suite",
@@ -280,7 +313,7 @@ fn run_suites(
 /// A suite the fixtures do not cover declares none, which is what makes its
 /// outcome unimplemented rather than empty.
 fn fixture_case_ids(
-    fixtures: Option<&[ResolvedFixture]>,
+    fixtures: Option<&[cases::ResolvedFixture]>,
 ) -> Result<std::collections::BTreeSet<String>, HarnessError> {
     let mut ids = std::collections::BTreeSet::new();
     let Some(fixtures) = fixtures else {
@@ -303,8 +336,8 @@ fn fixture_case_ids(
 fn enforce_declared_cases(
     declared: &[String],
     fixture_ids: &std::collections::BTreeSet<String>,
-    mut outcome: SuiteOutcome,
-) -> SuiteOutcome {
+    mut outcome: summary::SuiteOutcome,
+) -> summary::SuiteOutcome {
     if outcome.cases.is_empty() {
         return outcome;
     }
@@ -319,21 +352,24 @@ fn enforce_declared_cases(
                     continue;
                 }
                 let detail = missing_detail(outcome.cases[index].detail.as_deref());
-                outcome.cases[index] = CaseOutcome::failed(id.clone(), detail);
+                outcome.cases[index] = summary::CaseOutcome::failed(id.clone(), detail);
             }
             // No outcome row carries the identifier, so the case is missing even
             // if the fixture still declares it.
-            None => missing.push(CaseOutcome::failed(id.clone(), REQUIRED_CASE_MISSING)),
+            None => missing.push(summary::CaseOutcome::failed(
+                id.clone(),
+                REQUIRED_CASE_MISSING,
+            )),
         }
     }
     for case in &mut outcome.cases {
         if !declared.contains(&case.id) {
             let detail = undeclared_detail(case.detail.as_deref());
-            *case = CaseOutcome::failed(case.id.clone(), detail);
+            *case = summary::CaseOutcome::failed(case.id.clone(), detail);
         }
     }
     outcome.cases.extend(missing);
-    let SuiteOutcome {
+    let summary::SuiteOutcome {
         id,
         capability,
         detail,
@@ -344,7 +380,7 @@ fn enforce_declared_cases(
         executed,
         ..
     } = outcome;
-    let mut suite = SuiteOutcome::from_cases(id, capability, cases)
+    let mut suite = summary::SuiteOutcome::from_cases(id, capability, cases)
         .with_measurements(budgets, latency)
         .with_comparisons(comparisons)
         .with_executed(executed);
@@ -370,7 +406,7 @@ fn undeclared_detail(detail: Option<&str>) -> String {
 
 fn reject_duplicate_case_ids(
     fixtures_root: &std::path::Path,
-    outcome: &SuiteOutcome,
+    outcome: &summary::SuiteOutcome,
 ) -> Result<(), HarnessError> {
     let mut seen = std::collections::BTreeSet::new();
     for case in &outcome.cases {
@@ -387,8 +423,8 @@ fn reject_duplicate_case_ids(
     Ok(())
 }
 
-fn totals_for_suites(suites: &[SuiteOutcome]) -> Totals {
-    let mut totals = Totals::default();
+fn totals_for_suites(suites: &[summary::SuiteOutcome]) -> summary::Totals {
+    let mut totals = summary::Totals::default();
     for suite in suites {
         if suite.cases.is_empty() {
             // A suite that produced no cases is unimplemented work; counting
@@ -403,28 +439,28 @@ fn totals_for_suites(suites: &[SuiteOutcome]) -> Totals {
     totals
 }
 
-fn suite_budgets(suites: &[SuiteOutcome]) -> Vec<summary::BudgetUsage> {
+fn suite_budgets(suites: &[summary::SuiteOutcome]) -> Vec<summary::BudgetUsage> {
     suites
         .iter()
         .flat_map(|suite| suite.budgets.iter().cloned())
         .collect()
 }
 
-fn suite_latency(suites: &[SuiteOutcome]) -> Vec<summary::Latency> {
+fn suite_latency(suites: &[summary::SuiteOutcome]) -> Vec<summary::Latency> {
     suites
         .iter()
         .flat_map(|suite| suite.latency.iter().cloned())
         .collect()
 }
 
-fn suite_comparisons(suites: &[SuiteOutcome]) -> Vec<comparisons::BaselineComparison> {
+fn suite_comparisons(suites: &[summary::SuiteOutcome]) -> Vec<comparisons::BaselineComparison> {
     suites
         .iter()
         .flat_map(|suite| suite.comparisons.iter().cloned())
         .collect()
 }
 
-fn suite_executed(suites: &[SuiteOutcome]) -> Vec<summary::ExecutedObservation> {
+fn suite_executed(suites: &[summary::SuiteOutcome]) -> Vec<summary::ExecutedObservation> {
     suites
         .iter()
         .flat_map(|suite| suite.executed.iter().cloned())
@@ -432,9 +468,9 @@ fn suite_executed(suites: &[SuiteOutcome]) -> Vec<summary::ExecutedObservation> 
 }
 
 fn capability_outcomes(
-    required: &RequiredCapabilities,
-    suites: &[SuiteOutcome],
-) -> (Vec<CapabilityOutcome>, Vec<String>) {
+    required: &cases::RequiredCapabilities,
+    suites: &[summary::SuiteOutcome],
+) -> (Vec<summary::CapabilityOutcome>, Vec<String>) {
     let mut reasons = Vec::with_capacity(required.capabilities.len());
     let mut capabilities = Vec::with_capacity(required.capabilities.len());
     if required.capabilities.is_empty() {
@@ -445,7 +481,7 @@ fn capability_outcomes(
     }
     for requirement in &required.capabilities {
         let (status, details) = capability_status(requirement, suites);
-        if status != Status::Passed {
+        if status != summary::Status::Passed {
             reasons.push(format!(
                 "{}: {} ({})",
                 requirement.capability,
@@ -457,7 +493,7 @@ fn capability_outcomes(
                 }
             ));
         }
-        capabilities.push(CapabilityOutcome {
+        capabilities.push(summary::CapabilityOutcome {
             capability: requirement.capability.clone(),
             change: requirement.change.clone(),
             status,
@@ -473,9 +509,9 @@ fn capability_outcomes(
 }
 
 fn capability_status(
-    requirement: &RequiredCapability,
-    suites: &[SuiteOutcome],
-) -> (Status, Vec<String>) {
+    requirement: &cases::RequiredCapability,
+    suites: &[summary::SuiteOutcome],
+) -> (summary::Status, Vec<String>) {
     let mut observed = Vec::with_capacity(requirement.suites.len());
     let mut details = Vec::with_capacity(requirement.suites.len());
     if requirement.suites.is_empty() {
@@ -485,7 +521,7 @@ fn capability_status(
         match suites.iter().find(|suite| &suite.id == suite_id) {
             Some(suite) => {
                 observed.push(suite.status.to_kernel());
-                if suite.status != Status::Passed {
+                if suite.status != summary::Status::Passed {
                     details.push(match &suite.detail {
                         Some(detail) => {
                             format!("suite {suite_id} is {} ({detail})", suite.status)
@@ -500,12 +536,12 @@ fn capability_status(
             }
         }
     }
-    let status = Status::from_kernel(mneme_kernel::verdict::aggregate(&observed));
+    let status = summary::Status::from_kernel(mneme_kernel::verdict::aggregate(&observed));
     (status, details)
 }
 
 fn capability_kernel_statuses(
-    capabilities: &[CapabilityOutcome],
+    capabilities: &[summary::CapabilityOutcome],
 ) -> Vec<mneme_kernel::verdict::Status> {
     capabilities
         .iter()
@@ -514,8 +550,8 @@ fn capability_kernel_statuses(
 }
 
 fn unassigned_failure_reasons(
-    required: &RequiredCapabilities,
-    suites: &[SuiteOutcome],
+    required: &cases::RequiredCapabilities,
+    suites: &[summary::SuiteOutcome],
 ) -> Vec<String> {
     suites
         .iter()
@@ -524,16 +560,16 @@ fn unassigned_failure_reasons(
                 .capabilities
                 .iter()
                 .any(|capability| capability.suites.contains(&suite.id))
-                && suite.status == Status::Failed
+                && suite.status == summary::Status::Failed
         })
         .map(|suite| format!("unassigned suite {} failed", suite.id))
         .collect()
 }
 
-fn capability_gates(capabilities: &[CapabilityOutcome]) -> Vec<GateResult> {
+fn capability_gates(capabilities: &[summary::CapabilityOutcome]) -> Vec<summary::GateResult> {
     capabilities
         .iter()
-        .map(|capability| GateResult {
+        .map(|capability| summary::GateResult {
             name: format!("capability:{}", capability.capability),
             status: capability.status,
             detail: capability.detail.clone(),
@@ -543,28 +579,29 @@ fn capability_gates(capabilities: &[CapabilityOutcome]) -> Vec<GateResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn kernel_status_mapping_roundtrips_every_variant() {
         for status in [
-            Status::Passed,
-            Status::Failed,
-            Status::Skipped,
-            Status::Unimplemented,
+            crate::summary::Status::Passed,
+            crate::summary::Status::Failed,
+            crate::summary::Status::Skipped,
+            crate::summary::Status::Unimplemented,
         ] {
-            assert_eq!(Status::from_kernel(status.to_kernel()), status);
+            assert_eq!(
+                crate::summary::Status::from_kernel(status.to_kernel()),
+                status
+            );
         }
         assert_eq!(
-            Status::from_kernel(mneme_kernel::verdict::aggregate(&[])),
-            Status::Unimplemented
+            crate::summary::Status::from_kernel(mneme_kernel::verdict::aggregate(&[])),
+            crate::summary::Status::Unimplemented
         );
         assert_eq!(
-            Status::from_kernel(mneme_kernel::verdict::merge(
-                Status::Skipped.to_kernel(),
-                Status::Failed.to_kernel()
+            crate::summary::Status::from_kernel(mneme_kernel::verdict::merge(
+                crate::summary::Status::Skipped.to_kernel(),
+                crate::summary::Status::Failed.to_kernel()
             )),
-            Status::Failed
+            crate::summary::Status::Failed
         );
     }
 }
