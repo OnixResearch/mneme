@@ -532,18 +532,19 @@ fn resolve_extract_target(
                 {
                     continue;
                 }
-                let is_args_match = stored
-                    .node
-                    .args
-                    .iter()
-                    .zip(resolved_args.iter())
-                    .all(|(a, b)| {
-                        if stratum == mneme_datalog::EpistemicStatus::Accepted {
-                            table.find_accepted(a) == b
-                        } else {
-                            table.find_proposed(a) == b
-                        }
-                    });
+                let is_args_match =
+                    stored
+                        .node
+                        .args
+                        .iter()
+                        .zip(resolved_args.iter())
+                        .all(|(a, b)| {
+                            if stratum == mneme_datalog::EpistemicStatus::Accepted {
+                                table.find_accepted(a) == b
+                            } else {
+                                table.find_proposed(a) == b
+                            }
+                        });
                 if is_args_match {
                     return Some(stored.eclass.clone());
                 }

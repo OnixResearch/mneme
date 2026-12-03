@@ -523,9 +523,19 @@ fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
 }
 
 fn has_tagged_value_prefix(text: &str) -> bool {
-    const TAGGED_PREFIXES: [&str; 7] =
-        ["record:", "revision:", "symbol:", "string:", "int:", "bool:", ":"];
-    text.starts_with('{') || TAGGED_PREFIXES.iter().any(|prefix| text.starts_with(*prefix))
+    const TAGGED_PREFIXES: [&str; 7] = [
+        "record:",
+        "revision:",
+        "symbol:",
+        "string:",
+        "int:",
+        "bool:",
+        ":",
+    ];
+    text.starts_with('{')
+        || TAGGED_PREFIXES
+            .iter()
+            .any(|prefix| text.starts_with(*prefix))
 }
 
 fn parse_atom_text_term(raw: &str) -> Result<mneme_core::Value, crate::CliError> {

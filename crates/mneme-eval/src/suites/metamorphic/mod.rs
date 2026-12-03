@@ -58,14 +58,14 @@ impl SeededRng {
         }
         let span = high_exclusive - low;
         let bound = u16::try_from(span).ok();
-        let offset = match bound {
+        let position = match bound {
             Some(limit) => {
                 let rem = (self.next_u64() % u64::from(limit)) as u16;
                 usize::from(rem)
             }
             None => 0,
         };
-        low + offset
+        low + position
     }
 
     pub(crate) fn range_i64(&mut self, low: i64, high_exclusive: i64) -> i64 {
@@ -73,8 +73,8 @@ impl SeededRng {
             return low;
         }
         let span = high_exclusive.abs_diff(low);
-        let offset = self.next_u64() % span;
-        low.wrapping_add_unsigned(offset)
+        let position = self.next_u64() % span;
+        low.wrapping_add_unsigned(position)
     }
 
     pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
@@ -225,7 +225,7 @@ fn dispatch_suite(
     fixtures: &[crate::cases::ResolvedFixture],
     run_case: fn(&crate::cases::Case) -> Result<(), String>,
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    let mut outcomes = Vec::new();
+    let mut outcomes = Vec::with_capacity(fixtures.len());
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, suite_id)?;
         for case in &cases {

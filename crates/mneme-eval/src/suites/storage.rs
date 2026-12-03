@@ -121,10 +121,10 @@ fn source_draft(
     record_seed: u8,
     scope: &mneme_core::ScopeId,
     digest: mneme_core::ContentDigest,
-    byte_length: u64,
+    length_bytes: u64,
     media_type: &str,
 ) -> Result<mneme_store::RecordDraft, String> {
-    let retained = mneme_core::RetainedSource::new(digest, byte_length, media_type)
+    let retained = mneme_core::RetainedSource::new(digest, length_bytes, media_type)
         .map_err(|error| error.to_string())?;
     let payload = mneme_core::Payload::new([
         (
@@ -330,9 +330,9 @@ fn bao_tree_verified_span_and_bitflip() -> Result<(), String> {
     }
 
     // Rebuilding the outboard deterministically restores span verification.
-    let rebuilt = mneme_store::rebuild_outboard(workspace.root(), digest)
+    let is_rebuilt = mneme_store::rebuild_outboard(workspace.root(), digest)
         .map_err(|error| error.to_string())?;
-    if !rebuilt {
+    if !is_rebuilt {
         return Err("rebuild_outboard must return true for a large BLAKE3 blob".to_owned());
     }
     let restored = workspace
@@ -673,10 +673,10 @@ fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
     {
         return Err("forgotten Zstd-dictionary source remained in active snapshot".to_owned());
     }
-    let still_present =
+    let is_still_present =
         mneme_store::payload::blob_is_present(workspace.root(), target_digest, target_len)
             .map_err(|error| error.to_string())?;
-    if still_present {
+    if is_still_present {
         return Err("forgotten unshared Zstd-dictionary blob remained on disk".to_owned());
     }
     Ok(())
@@ -1099,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_integrity_suite_passes() {
+    fn integrity_suite_passes() {
         run_registered(
             "storage/integrity",
             "storage/integrity.json",
@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_compression_suite_passes() {
+    fn compression_suite_passes() {
         run_registered(
             "storage/compression",
             "storage/compression.json",
@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_projection_suite_passes() {
+    fn projection_suite_passes() {
         run_registered(
             "storage/projection",
             "storage/projection.json",

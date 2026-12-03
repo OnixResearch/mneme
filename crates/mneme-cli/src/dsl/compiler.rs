@@ -833,8 +833,8 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
             .entry(rule.head.predicate.clone())
             .or_insert(rule.head.terms.len());
         for literal in &rule.body {
-            if let mneme_datalog::Literal::Positive(atom)
-                | mneme_datalog::Literal::Negative(atom) = literal
+            if let mneme_datalog::Literal::Positive(atom) | mneme_datalog::Literal::Negative(atom) =
+                literal
             {
                 all_atoms
                     .entry(atom.predicate.clone())
@@ -862,15 +862,16 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
         rules: rules_vec,
     });
     if let Err(diags) = bundle.validate() {
-        let fallback_loc = state
-            .rules
-            .first()
-            .map(|(_, loc)| loc.clone())
-            .unwrap_or(super::parser::SourceLoc {
-                file: String::new(),
-                line: 1,
-                col: 1,
-            });
+        let fallback_loc =
+            state
+                .rules
+                .first()
+                .map(|(_, loc)| loc.clone())
+                .unwrap_or(super::parser::SourceLoc {
+                    file: String::new(),
+                    line: 1,
+                    col: 1,
+                });
         for diag in diags {
             let loc = diag
                 .rule
@@ -883,9 +884,11 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
                         .map(|(_, l)| l.clone())
                 })
                 .unwrap_or_else(|| fallback_loc.clone());
-            state
-                .diagnostics
-                .push(super::parser::DslDiagnostic::syntax(&loc, diag.code, diag.message));
+            state.diagnostics.push(super::parser::DslDiagnostic::syntax(
+                &loc,
+                diag.code,
+                diag.message,
+            ));
         }
     }
     Some(bundle)

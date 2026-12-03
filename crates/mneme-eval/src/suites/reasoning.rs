@@ -106,7 +106,7 @@ pub fn federation(
                 multi_vault_federated_join_and_isolation()
             }
             "federated-external-vault-view-and-peer-metadata" => federated_external_vault_view(),
-            "inline-mneme-query-parse-and-evaluate" => inline_mneme_query_parse_and_evaluate(),
+            "inline-mneme-query-parse-and-evaluate" => inline_query_parse_and_evaluate(),
             other => Err(format!("unknown datalog/federation case {other}")),
         },
     )
@@ -391,7 +391,9 @@ fn cyclic_four_clique_and_bounds() -> Result<(), String> {
     let (_temp, mut workspace) = fresh_workspace()?;
     let scope = scope()?;
     let ids = [NODE_A, NODE_B, NODE_C, NODE_D];
-    let mut records = Vec::new();
+    // `CLIQUE_FOUR_SIZE` entities plus one relation draft per ordered pair,
+    // which is bounded by `CLIQUE_FOUR_SIZE * CLIQUE_FOUR_SIZE`.
+    let mut records = Vec::with_capacity(CLIQUE_FOUR_SIZE.saturating_mul(CLIQUE_FOUR_SIZE));
     let mut entities = Vec::with_capacity(CLIQUE_FOUR_SIZE);
     for (idx, &seed) in ids.iter().enumerate() {
         let draft = entity_draft(seed, &scope, &format!("clique-{idx}"));
@@ -854,7 +856,7 @@ fn oracle_verdicts_stay_proposed() -> Result<(), String> {
     let vault_str = vault
         .to_str()
         .ok_or_else(|| "non-utf8 vault path".to_owned())?;
-    let bin = super::metamorphic::codeindex::mneme_binary()?;
+    let bin = super::metamorphic::codeindex::cli_binary()?;
 
     let init = std::process::Command::new(&bin)
         .args(["workspace", "init", vault_str])
@@ -1485,7 +1487,7 @@ fn federated_external_vault_view() -> Result<(), String> {
     Ok(())
 }
 
-fn inline_mneme_query_parse_and_evaluate() -> Result<(), String> {
+fn inline_query_parse_and_evaluate() -> Result<(), String> {
     // Reject malformed `[mneme-query` header missing closing bracket.
     match mneme_doc::datalog::parse_attribute_line("[mneme-query, limit=10") {
         Some(Err(_)) => {}

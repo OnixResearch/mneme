@@ -1012,7 +1012,9 @@ fn build_compressed_con_tree(
         Join(u32),
     }
     let mut stack = vec![Step::Emit(values, start_level)];
-    let mut outputs: Vec<Port> = Vec::new();
+    // One output per leaf of the split tree: exactly `values.len()` for a
+    // non-empty input, and the single empty-slice leaf otherwise.
+    let mut outputs: Vec<Port> = Vec::with_capacity(values.len().max(1));
     while let Some(step) = stack.pop() {
         match step {
             Step::Emit(slice, level) => {
@@ -1246,7 +1248,7 @@ pub fn run_benchmark_gate(
     let config = ArenaConfig::standard();
     let mut points = Vec::with_capacity(scenario_counts.len());
     let mut gate_points_seen = 0_u32;
-    let mut all_gate_points_pass = true;
+    let mut has_all_gate_points_passed = true;
     for &scenario_count in scenario_counts {
         let batch = deterministic_counterfactual_batch(
             source_count,
@@ -1292,11 +1294,11 @@ pub fn run_benchmark_gate(
         } else {
             (dag_med_ns as f64) / (inet_med_ns as f64)
         };
-        let passes_gate = parity_mismatches == 0 && speedup >= GATE_MIN_SPEEDUP;
+        let is_gate_passed = parity_mismatches == 0 && speedup >= GATE_MIN_SPEEDUP;
         if scenario_count >= GATE_MIN_SCENARIOS {
             gate_points_seen = gate_points_seen.saturating_add(1);
-            if !passes_gate {
-                all_gate_points_pass = false;
+            if !is_gate_passed {
+                has_all_gate_points_passed = false;
             }
         }
         points.push(GatePoint {
@@ -1309,10 +1311,10 @@ pub fn run_benchmark_gate(
             interaction_fuel,
             peak_live_nodes,
             parity_mismatches,
-            passes_gate,
+            passes_gate: is_gate_passed,
         });
     }
-    let verdict = if gate_points_seen > 0 && all_gate_points_pass {
+    let verdict = if gate_points_seen > 0 && has_all_gate_points_passed {
         GateVerdict::Go
     } else {
         GateVerdict::NoGo

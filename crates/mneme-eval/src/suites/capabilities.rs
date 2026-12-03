@@ -153,16 +153,16 @@ fn path_str(path: &std::path::Path) -> Result<&str, String> {
         .ok_or_else(|| format!("non-utf8 path: {}", path.display()))
 }
 
-fn run_mneme_raw(args: &[&str]) -> Result<std::process::Output, String> {
-    let bin = super::metamorphic::codeindex::mneme_binary()?;
+fn run_cli_raw(args: &[&str]) -> Result<std::process::Output, String> {
+    let bin = super::metamorphic::codeindex::cli_binary()?;
     std::process::Command::new(bin)
         .args(args)
         .output()
         .map_err(|error| format!("failed to run mneme {}: {error}", args.join(" ")))
 }
 
-fn run_mneme_json(args: &[&str]) -> Result<serde_json::Value, String> {
-    let output = run_mneme_raw(args)?;
+fn run_cli_json(args: &[&str]) -> Result<serde_json::Value, String> {
+    let output = run_cli_raw(args)?;
     if !output.status.success() {
         return Err(format!(
             "mneme {} failed: {}",
@@ -196,7 +196,7 @@ fn init_populated_workspace(
     temp_parent: &std::path::Path,
 ) -> Result<(), String> {
     let root_str = path_str(root)?;
-    let init = run_mneme_json(&["workspace", "init", root_str])?;
+    let init = run_cli_json(&["workspace", "init", root_str])?;
     let base = init["revision"]
         .as_str()
         .ok_or_else(|| "workspace init missing revision".to_owned())?;
@@ -218,7 +218,7 @@ fn init_populated_workspace(
     let cmd_file = temp_parent.join("seed-commit.json");
     let encoded = serde_json::to_string(&cmd).map_err(|error| error.to_string())?;
     std::fs::write(&cmd_file, encoded).map_err(|error| error.to_string())?;
-    let _committed = run_mneme_json(&["workspace", "commit", root_str, path_str(&cmd_file)?])?;
+    let _committed = run_cli_json(&["workspace", "commit", root_str, path_str(&cmd_file)?])?;
     Ok(())
 }
 
@@ -231,16 +231,16 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
     let b_str = path_str(&root_b)?;
     let c_str = path_str(&root_c)?;
 
-    let _ = run_mneme_json(&["workspace", "init", a_str])?;
-    let _ = run_mneme_json(&["workspace", "init", b_str])?;
-    let _ = run_mneme_json(&["workspace", "init", c_str])?;
+    let _ = run_cli_json(&["workspace", "init", a_str])?;
+    let _ = run_cli_json(&["workspace", "init", b_str])?;
+    let _ = run_cli_json(&["workspace", "init", c_str])?;
 
-    let id_b = run_mneme_json(&["sync", "identity", b_str])?;
+    let id_b = run_cli_json(&["sync", "identity", b_str])?;
     let node_b = id_b["nodeId"]
         .as_str()
         .ok_or_else(|| "missing nodeId for B".to_owned())?
         .to_owned();
-    let id_c = run_mneme_json(&["sync", "identity", c_str])?;
+    let id_c = run_cli_json(&["sync", "identity", c_str])?;
     let node_c = id_c["nodeId"]
         .as_str()
         .ok_or_else(|| "missing nodeId for C".to_owned())?
@@ -250,7 +250,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
     let cap_bc = dir.path().join("cap-bc.json");
     let rev_export = dir.path().join("revocations.json");
 
-    let grant = run_mneme_json(&[
+    let grant = run_cli_json(&[
         "sync",
         "cap",
         "grant",
@@ -276,7 +276,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
         .to_owned();
 
     // B attenuates capability to SyncPull on project:cedar for C.
-    let delegated = run_mneme_json(&[
+    let delegated = run_cli_json(&[
         "sync",
         "cap",
         "delegate",
@@ -301,7 +301,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
     }
 
     // Escalation attempts (SyncPull -> SyncPush or project:cedar -> scope:*) MUST fail closed.
-    let esc_auth = run_mneme_raw(&[
+    let esc_auth = run_cli_raw(&[
         "sync",
         "cap",
         "delegate",
@@ -318,7 +318,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
     if esc_auth.status.success() {
         return Err("authority escalation must fail closed".to_owned());
     }
-    let esc_scope = run_mneme_raw(&[
+    let esc_scope = run_cli_raw(&[
         "sync",
         "cap",
         "delegate",
@@ -337,7 +337,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
     }
 
     // Revoke root token on A, export tombstones, and merge into C deterministically.
-    let _revoked = run_mneme_json(&[
+    let _revoked = run_cli_json(&[
         "sync",
         "cap",
         "revoke",
@@ -349,11 +349,11 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
         "--out",
         path_str(&rev_export)?,
     ])?;
-    let list_a = run_mneme_json(&["sync", "cap", "list", a_str])?;
+    let list_a = run_cli_json(&["sync", "cap", "list", a_str])?;
     if list_a["capabilities"][0]["revoked"] != serde_json::Value::Bool(true) {
         return Err(format!("expected root token marked revoked, got {list_a}"));
     }
-    let merged = run_mneme_json(&[
+    let merged = run_cli_json(&[
         "sync",
         "cap",
         "merge-revocations",
@@ -367,7 +367,7 @@ fn concap_grant_delegate_revoke_and_merge() -> Result<(), String> {
         ));
     }
     // Idempotent re-merge keeps count at 1.
-    let merged_again = run_mneme_json(&[
+    let merged_again = run_cli_json(&[
         "sync",
         "cap",
         "merge-revocations",
@@ -387,7 +387,7 @@ fn spawn_offline_sync_server(
     source_str: &str,
     ready_file: &std::path::Path,
 ) -> Result<(std::process::Child, String), String> {
-    let bin = super::metamorphic::codeindex::mneme_binary()?;
+    let bin = super::metamorphic::codeindex::cli_binary()?;
     let mut child = std::process::Command::new(bin)
         .args([
             "sync",
@@ -432,21 +432,21 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
     let dest_str = path_str(&dest)?;
 
     init_populated_workspace(&source, dir.path())?;
-    let _ = run_mneme_json(&["workspace", "init", dest_str])?;
+    let _ = run_cli_json(&["workspace", "init", dest_str])?;
 
-    let id_a = run_mneme_json(&["sync", "identity", source_str])?;
+    let id_a = run_cli_json(&["sync", "identity", source_str])?;
     let node_a = id_a["nodeId"]
         .as_str()
         .ok_or_else(|| "missing source nodeId".to_owned())?
         .to_owned();
-    let id_b = run_mneme_json(&["sync", "identity", dest_str])?;
+    let id_b = run_cli_json(&["sync", "identity", dest_str])?;
     let node_b = id_b["nodeId"]
         .as_str()
         .ok_or_else(|| "missing dest nodeId".to_owned())?
         .to_owned();
 
     // Deny-by-default before capability grant or allowlist.
-    let denied = run_mneme_raw(&[
+    let denied = run_cli_raw(&[
         "sync",
         "pull",
         dest_str,
@@ -462,7 +462,7 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
     }
 
     let cap_path = dir.path().join("cap-pull.json");
-    let grant = run_mneme_json(&[
+    let grant = run_cli_json(&[
         "sync",
         "cap",
         "grant",
@@ -488,7 +488,7 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
     let ready_1 = dir.path().join("ready-1.json");
     let (mut serve_1, addr_1) = spawn_offline_sync_server(source_str, &ready_1)?;
 
-    let pull_1 = run_mneme_json(&[
+    let pull_1 = run_cli_json(&[
         "sync",
         "pull",
         dest_str,
@@ -503,7 +503,7 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
         "--discovery",
         "offline",
     ]);
-    let pull_2 = run_mneme_json(&[
+    let pull_2 = run_cli_json(&[
         "sync",
         "pull",
         dest_str,
@@ -534,7 +534,7 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
 
     // Revoke token and verify subsequent loopback pull is blocked.
     let rev_file = dir.path().join("revoked.json");
-    let _ = run_mneme_json(&[
+    let _ = run_cli_json(&[
         "sync",
         "cap",
         "revoke",
@@ -548,7 +548,7 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
     ])?;
     let ready_2 = dir.path().join("ready-2.json");
     let (mut serve_2, addr_2) = spawn_offline_sync_server(source_str, &ready_2)?;
-    let blocked = run_mneme_raw(&[
+    let blocked = run_cli_raw(&[
         "sync",
         "pull",
         dest_str,
@@ -592,8 +592,8 @@ fn code_index_symbols_and_incremental() -> Result<(), String> {
 
     let vault_str = path_str(&vault)?;
     let repo_str = path_str(&repo)?;
-    let _ = run_mneme_json(&["workspace", "init", vault_str])?;
-    let _idx1 = run_mneme_json(&[
+    let _ = run_cli_json(&["workspace", "init", vault_str])?;
+    let _idx1 = run_cli_json(&[
         "code",
         "index",
         vault_str,
@@ -613,7 +613,7 @@ fn code_index_symbols_and_incremental() -> Result<(), String> {
     let _ = run_git(&repo, &["add", "."])?;
     let _ = run_git(&repo, &["commit", "-q", "-m", "replace helper"])?;
 
-    let _idx2 = run_mneme_json(&[
+    let _idx2 = run_cli_json(&[
         "code",
         "index",
         vault_str,
@@ -715,13 +715,13 @@ fn identifier_ingest_and_derived_source() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = dir.path().join("vault");
     let root_str = path_str(&root)?;
-    let _ = run_mneme_json(&["workspace", "init", root_str])?;
+    let _ = run_cli_json(&["workspace", "init", root_str])?;
 
     let (base_url, handle) = spawn_local_ingest_fixture_server()?;
     let arxiv_api = format!("{base_url}/api/query");
     let pdf_base = format!("{base_url}/pdf");
 
-    let first = run_mneme_json(&[
+    let first = run_cli_json(&[
         "ingest",
         root_str,
         "--arxiv",
@@ -734,7 +734,7 @@ fn identifier_ingest_and_derived_source() -> Result<(), String> {
         "--arxiv-pdf-base",
         &pdf_base,
     ]);
-    let second = run_mneme_json(&[
+    let second = run_cli_json(&[
         "ingest",
         root_str,
         "--arxiv",
@@ -853,7 +853,7 @@ fn build_synthetic_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
         offsets.push(pdf.len());
         pdf.extend_from_slice(obj.as_bytes());
     }
-    let xref_offset = pdf.len();
+    let xref_offset_bytes = pdf.len();
     pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
     pdf.extend_from_slice(b"0000000000 65535 f \n");
     for offset in offsets {
@@ -861,7 +861,7 @@ fn build_synthetic_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
     }
     pdf.extend_from_slice(
         format!(
-            "trailer\n<< /Size {} /Info 6 0 R /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            "trailer\n<< /Size {} /Info 6 0 R /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
             objects.len() + 1
         )
         .as_bytes(),
@@ -932,7 +932,7 @@ fn pages_convert_synthetic_pdf() -> Result<(), String> {
         pdf_pin.source().to_hex(),
         pdf_pin.revision().to_hex()
     );
-    let converted = run_mneme_json(&[
+    let converted = run_cli_json(&[
         "pages",
         "convert",
         path_str(&root)?,
@@ -1180,7 +1180,7 @@ fn miner_run_and_budget_enforcement() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = temp.path().join("workspace");
     let root_str = path_str(&root)?;
-    let _ = run_mneme_json(&["workspace", "init", root_str])?;
+    let _ = run_cli_json(&["workspace", "init", root_str])?;
 
     let working = root.join(mneme_store::payload::WORKING_DIRECTORY);
     std::fs::create_dir_all(&working).map_err(|error| error.to_string())?;
@@ -1222,7 +1222,7 @@ fn miner_run_and_budget_enforcement() -> Result<(), String> {
         serde_json::to_string(&escape_json).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    let escape_out = run_mneme_raw(&[
+    let escape_out = run_cli_raw(&[
         "miner",
         "run",
         root_str,
@@ -1259,7 +1259,7 @@ fn miner_run_and_budget_enforcement() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
 
-    let over_budget = run_mneme_raw(&[
+    let over_budget = run_cli_raw(&[
         "miner",
         "run",
         root_str,
@@ -1276,7 +1276,7 @@ fn miner_run_and_budget_enforcement() -> Result<(), String> {
         return Err("miner proposal exceeding --max-records must fail closed".to_owned());
     }
 
-    let ok_json = run_mneme_json(&[
+    let ok_json = run_cli_json(&[
         "miner",
         "run",
         root_str,
@@ -1324,7 +1324,7 @@ fn global_workspace_budgets() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = dir.path().join("ws");
     let root_str = path_str(&root)?;
-    let _ = run_mneme_json(&["workspace", "init", root_str])?;
+    let _ = run_cli_json(&["workspace", "init", root_str])?;
 
     let at = "2026-11-24T18:00:00Z";
     let query_at = "2026-11-24T18:05:00Z";
@@ -1366,7 +1366,7 @@ fn global_workspace_budgets() -> Result<(), String> {
             serde_json::to_vec(&body).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let receipt = run_mneme_json(&[
+        let receipt = run_cli_json(&[
             "memory",
             "propose-consolidation",
             root_str,
@@ -1386,7 +1386,7 @@ fn global_workspace_budgets() -> Result<(), String> {
     }
 
     // Before promotion, workspace-query must exclude all 3 provisional proposals.
-    let before = run_mneme_json(&[
+    let before = run_cli_json(&[
         "memory",
         "workspace-query",
         root_str,
@@ -1411,7 +1411,7 @@ fn global_workspace_budgets() -> Result<(), String> {
 
     // Promote all 3 proposals explicitly.
     for pid in &proposal_ids {
-        let _ = run_mneme_json(&[
+        let _ = run_cli_json(&[
             "memory",
             "review-consolidation",
             root_str,
@@ -1425,7 +1425,7 @@ fn global_workspace_budgets() -> Result<(), String> {
     }
 
     // Query with --max-items 2 and --max-bytes 4096: hard cap at <= 2 items and <= 4096 stdout bytes.
-    let bounded_out = run_mneme_raw(&[
+    let bounded_out = run_cli_raw(&[
         "memory",
         "workspace-query",
         root_str,
@@ -1478,11 +1478,12 @@ fn cluster_graph_bounds_and_inspection() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
 
-    let mut records = Vec::new();
+    // One entity draft per cluster entity plus one relation draft per edge.
+    let mut records = Vec::with_capacity(CLUSTER_ENTITY_COUNT.saturating_mul(2));
     let mut ids = Vec::with_capacity(CLUSTER_ENTITY_COUNT);
     for idx in 0..CLUSTER_ENTITY_COUNT {
-        let offset = u8::try_from(idx).map_err(|_| "index overflow".to_owned())?;
-        let seed = CLUSTER_ENTITY_BASE.wrapping_add(offset);
+        let index_byte = u8::try_from(idx).map_err(|_| "index overflow".to_owned())?;
+        let seed = CLUSTER_ENTITY_BASE.wrapping_add(index_byte);
         let id = mneme_core::RecordId::from_bytes([seed; 16]);
         ids.push(id);
         records.push(mneme_store::RecordDraft {
@@ -1513,8 +1514,8 @@ fn cluster_graph_bounds_and_inspection() -> Result<(), String> {
 
     let mut proposed_edge_id = mneme_core::RecordId::from_bytes([CLUSTER_REL_BASE; 16]);
     for idx in 0..(CLUSTER_ENTITY_COUNT - 1) {
-        let offset = u8::try_from(idx).map_err(|_| "edge index overflow".to_owned())?;
-        let seed = CLUSTER_REL_BASE.wrapping_add(offset);
+        let index_byte = u8::try_from(idx).map_err(|_| "edge index overflow".to_owned())?;
+        let seed = CLUSTER_REL_BASE.wrapping_add(index_byte);
         let edge_id = mneme_core::RecordId::from_bytes([seed; 16]);
         let mut props = Vec::new();
         if idx == 0 {

@@ -3,16 +3,11 @@
 //! 2. Idempotent Commit-Order / Batch-Split Commutation
 //! 3. Monotonic Exact-Term Boost & Retraction Exclusion
 
-use super::{
-    FIXED_TIME_NANOS, FaultInjection, RelationReport, SeededRng, entity_payload, fresh_workspace,
-    full_text_span, scope_label, seeded_record_id, seeded_revision_id,
-};
-
 const TARGET_SCOPE: &str = "project:cedar";
 const FOREIGN_SCOPE: &str = "project:birch";
 const HYPOTHESIS_SCOPE: &str = "hypothesis:shadow";
 const ACTOR: &str = "metamorphic-runner";
-const QUERY_TIME_NANOS: i64 = FIXED_TIME_NANOS + 5_000;
+const QUERY_TIME_NANOS: i64 = super::FIXED_TIME_NANOS + 5_000;
 const RECALL_MAX_ITEMS: usize = 32;
 const RECALL_MAX_CONTEXT_BYTES: usize = 32_768;
 const RECALL_MAX_QUOTE_BYTES: usize = 2_048;
@@ -89,22 +84,18 @@ struct GeneratedDoc {
 }
 
 #[derive(Clone, Copy)]
-enum RecallModeKind {
+enum ModeKind {
     Lexical,
     Vector,
     Fused,
 }
 
-impl RecallModeKind {
+impl ModeKind {
     fn modes(self) -> std::collections::BTreeSet<mneme_recall::Mode> {
         match self {
-            RecallModeKind::Lexical => {
-                std::collections::BTreeSet::from([mneme_recall::Mode::Lexical])
-            }
-            RecallModeKind::Vector => {
-                std::collections::BTreeSet::from([mneme_recall::Mode::Vector])
-            }
-            RecallModeKind::Fused => std::collections::BTreeSet::from([
+            ModeKind::Lexical => std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
+            ModeKind::Vector => std::collections::BTreeSet::from([mneme_recall::Mode::Vector]),
+            ModeKind::Fused => std::collections::BTreeSet::from([
                 mneme_recall::Mode::Lexical,
                 mneme_recall::Mode::Vector,
             ]),
@@ -113,14 +104,19 @@ impl RecallModeKind {
 
     const fn label(self) -> &'static str {
         match self {
-            RecallModeKind::Lexical => "lexical",
-            RecallModeKind::Vector => "vector",
-            RecallModeKind::Fused => "fused",
+            ModeKind::Lexical => "lexical",
+            ModeKind::Vector => "vector",
+            ModeKind::Fused => "fused",
         }
     }
 }
 
-fn generate_doc(seed: u64, ordinal: u32, rng: &mut SeededRng, tag_offset: u8) -> GeneratedDoc {
+fn generate_doc(
+    seed: u64,
+    ordinal: u32,
+    rng: &mut super::SeededRng,
+    tag_delta: u8,
+) -> GeneratedDoc {
     let word_count = rng.range_usize(4, 9);
     let mut words = Vec::with_capacity(word_count);
     for _ in 0..word_count {
@@ -130,17 +126,25 @@ fn generate_doc(seed: u64, ordinal: u32, rng: &mut SeededRng, tag_offset: u8) ->
     let source_text = format!("Document {ordinal} records {} in detail.", words.join(" "));
     GeneratedDoc {
         ordinal,
-        entity_id: seeded_record_id(seed, 0x10_u8.wrapping_add(tag_offset), ordinal),
-        entity_rev: seeded_revision_id(seed, 0x11_u8.wrapping_add(tag_offset), ordinal),
-        source_id: seeded_record_id(seed, 0x20_u8.wrapping_add(tag_offset), ordinal),
-        source_rev: seeded_revision_id(seed, 0x21_u8.wrapping_add(tag_offset), ordinal),
-        evidence_id: seeded_record_id(seed, 0x30_u8.wrapping_add(tag_offset), ordinal),
-        evidence_rev: seeded_revision_id(seed, 0x31_u8.wrapping_add(tag_offset), ordinal),
-        assertion_id: seeded_record_id(seed, 0x40_u8.wrapping_add(tag_offset), ordinal),
-        assertion_proposed_rev: seeded_revision_id(seed, 0x41_u8.wrapping_add(tag_offset), ordinal),
-        decision_id: seeded_record_id(seed, 0x50_u8.wrapping_add(tag_offset), ordinal),
-        decision_rev: seeded_revision_id(seed, 0x51_u8.wrapping_add(tag_offset), ordinal),
-        assertion_accepted_rev: seeded_revision_id(seed, 0x42_u8.wrapping_add(tag_offset), ordinal),
+        entity_id: super::seeded_record_id(seed, 0x10_u8.wrapping_add(tag_delta), ordinal),
+        entity_rev: super::seeded_revision_id(seed, 0x11_u8.wrapping_add(tag_delta), ordinal),
+        source_id: super::seeded_record_id(seed, 0x20_u8.wrapping_add(tag_delta), ordinal),
+        source_rev: super::seeded_revision_id(seed, 0x21_u8.wrapping_add(tag_delta), ordinal),
+        evidence_id: super::seeded_record_id(seed, 0x30_u8.wrapping_add(tag_delta), ordinal),
+        evidence_rev: super::seeded_revision_id(seed, 0x31_u8.wrapping_add(tag_delta), ordinal),
+        assertion_id: super::seeded_record_id(seed, 0x40_u8.wrapping_add(tag_delta), ordinal),
+        assertion_proposed_rev: super::seeded_revision_id(
+            seed,
+            0x41_u8.wrapping_add(tag_delta),
+            ordinal,
+        ),
+        decision_id: super::seeded_record_id(seed, 0x50_u8.wrapping_add(tag_delta), ordinal),
+        decision_rev: super::seeded_revision_id(seed, 0x51_u8.wrapping_add(tag_delta), ordinal),
+        assertion_accepted_rev: super::seeded_revision_id(
+            seed,
+            0x42_u8.wrapping_add(tag_delta),
+            ordinal,
+        ),
         label: format!("Entity-{ordinal}"),
         predicate: format!("topic_{}", ordinal % 3),
         claim_value,
@@ -187,7 +191,7 @@ fn build_doc_initial_drafts(
         revision_id: doc.entity_rev,
         predecessor: None,
         scope: scope.clone(),
-        payload: entity_payload("note", &doc.label),
+        payload: super::entity_payload("note", &doc.label),
     };
     let (source_rec, source_blob) = mneme_memory::build_source(
         doc.source_id,
@@ -209,7 +213,7 @@ fn build_doc_initial_drafts(
             assertion: doc.assertion_id,
             source: doc.source_id,
             source_revision: doc.source_rev,
-            span: Some(full_text_span(&doc.source_text)?),
+            span: Some(super::full_text_span(&doc.source_text)?),
             anchor: Some("body"),
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
@@ -301,9 +305,9 @@ fn retract_doc(
     let base = workspace
         .current_revision()
         .map_err(|error| error.to_string())?;
-    let retract_decision_id = seeded_record_id(seed, 0x60, doc.ordinal);
-    let retract_decision_rev = seeded_revision_id(seed, 0x61, doc.ordinal);
-    let retracted_rev = seeded_revision_id(seed, 0x62, doc.ordinal);
+    let retract_decision_id = super::seeded_record_id(seed, 0x60, doc.ordinal);
+    let retract_decision_rev = super::seeded_revision_id(seed, 0x61, doc.ordinal);
+    let retracted_rev = super::seeded_revision_id(seed, 0x62, doc.ordinal);
     let decision = mneme_memory::build_decision(
         retract_decision_id,
         retract_decision_rev,
@@ -353,11 +357,11 @@ fn commit_doc_separately(
     accept_doc(workspace, doc, scope, key_prefix)
 }
 
-fn run_recall(
+fn run_query(
     workspace: &mut mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     query: &str,
-    mode: RecallModeKind,
+    mode: ModeKind,
     temporal: mneme_recall::TemporalMode,
 ) -> Result<mneme_recall::Response, String> {
     let revision = workspace
@@ -394,15 +398,15 @@ fn fingerprint_candidates(response: &mneme_recall::Response) -> Vec<CandidateFin
 /// excerpts byte-identical across lexical, vector, and fused modes.
 pub fn verify_foreign_scope_non_interference(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let target = scope_label(TARGET_SCOPE)?;
-    let foreign = scope_label(FOREIGN_SCOPE)?;
-    let hypothesis = scope_label(HYPOTHESIS_SCOPE)?;
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let target = super::scope_label(TARGET_SCOPE)?;
+    let foreign = super::scope_label(FOREIGN_SCOPE)?;
+    let hypothesis = super::scope_label(HYPOTHESIS_SCOPE)?;
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(31).wrapping_add(1));
-        let (_temp, mut workspace) = fresh_workspace()?;
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(31).wrapping_add(1));
+        let (_temp, mut workspace) = super::fresh_workspace()?;
         let doc_count = rng.range_usize(3, 6);
         let mut docs = Vec::with_capacity(doc_count);
         for ordinal in 0..doc_count {
@@ -413,14 +417,10 @@ pub fn verify_foreign_scope_non_interference(
         }
 
         let query = format!("{} {}", *rng.pick(VOCAB), *rng.pick(VOCAB));
-        let modes = [
-            RecallModeKind::Lexical,
-            RecallModeKind::Vector,
-            RecallModeKind::Fused,
-        ];
+        let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
         let mut baseline = Vec::with_capacity(modes.len());
         for mode in modes {
-            let resp = run_recall(
+            let resp = run_query(
                 &mut workspace,
                 &target,
                 &query,
@@ -441,7 +441,7 @@ pub fn verify_foreign_scope_non_interference(
             adv.source_text = format!("Adversarial foreign record: {repeated_query}.");
             adv.claim_value = repeated_query.clone();
             let chosen_scope = match fault {
-                FaultInjection::ScopeFilterLeak => &target,
+                super::FaultInjection::ScopeFilterLeak => &target,
                 _ if extra % 2 == 0 => &foreign,
                 _ => &hypothesis,
             };
@@ -449,7 +449,7 @@ pub fn verify_foreign_scope_non_interference(
         }
 
         for (mode_idx, mode) in modes.iter().enumerate() {
-            let after = run_recall(
+            let after = run_query(
                 &mut workspace,
                 &target,
                 &query,
@@ -468,7 +468,7 @@ pub fn verify_foreign_scope_non_interference(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "recall/foreign-scope-non-interference",
         seeds_run: seeds,
     })
@@ -479,17 +479,13 @@ pub fn verify_foreign_scope_non_interference(
 /// vector, and fused rankings and scores.
 pub fn verify_commit_order_commutation(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let target = scope_label(TARGET_SCOPE)?;
-    let modes = [
-        RecallModeKind::Lexical,
-        RecallModeKind::Vector,
-        RecallModeKind::Fused,
-    ];
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let target = super::scope_label(TARGET_SCOPE)?;
+    let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(97).wrapping_add(2));
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(97).wrapping_add(2));
         let doc_count = rng.range_usize(3, 6);
         let mut docs = Vec::with_capacity(doc_count);
         for ordinal in 0..doc_count {
@@ -498,20 +494,20 @@ pub fn verify_commit_order_commutation(
         }
 
         // Workspace A: forward order, one commit per doc + accept.
-        let (_temp_a, mut ws_a) = fresh_workspace()?;
+        let (_temp_a, mut ws_a) = super::fresh_workspace()?;
         for doc in &docs {
             commit_doc_separately(&mut ws_a, doc, &target, "forward")?;
         }
 
         // Workspace B: reversed order, initial drafts batched together, then accepted in reversed order.
-        let (_temp_b, mut ws_b) = fresh_workspace()?;
+        let (_temp_b, mut ws_b) = super::fresh_workspace()?;
         let mut reversed = docs.clone();
         reversed.reverse();
-        if fault == FaultInjection::BatchDrop {
+        if fault == super::FaultInjection::BatchDrop {
             let _ = reversed.pop();
         }
         let mut merged_records = Vec::new();
-        let mut merged_blobs = Vec::new();
+        let mut merged_blobs = Vec::with_capacity(reversed.len());
         for doc in &reversed {
             let (mut recs, blob) = build_doc_initial_drafts(doc, &target)?;
             merged_records.append(&mut recs);
@@ -530,14 +526,14 @@ pub fn verify_commit_order_commutation(
 
         let query = format!("{} {}", docs[0].claim_value, *rng.pick(VOCAB));
         for mode in modes {
-            let resp_a = run_recall(
+            let resp_a = run_query(
                 &mut ws_a,
                 &target,
                 &query,
                 mode,
                 mneme_recall::TemporalMode::Current,
             )?;
-            let resp_b = run_recall(
+            let resp_b = run_query(
                 &mut ws_b,
                 &target,
                 &query,
@@ -557,7 +553,7 @@ pub fn verify_commit_order_commutation(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "recall/commit-order-commutation",
         seeds_run: seeds,
     })
@@ -569,12 +565,12 @@ pub fn verify_commit_order_commutation(
 /// unrelated candidates ahead of higher-ranked retained docs.
 pub fn verify_monotonic_boost_and_retraction(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let target = scope_label(TARGET_SCOPE)?;
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let target = super::scope_label(TARGET_SCOPE)?;
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(131).wrapping_add(3));
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(131).wrapping_add(3));
         let query_token = *rng.pick(BOOST_TOKENS);
         let secondary_token = *rng.pick(VOCAB);
         let query = format!("{query_token} {secondary_token}");
@@ -601,15 +597,15 @@ pub fn verify_monotonic_boost_and_retraction(
         }
 
         // Part A: Monotonic exact-term boost.
-        let (_temp_base, mut ws_base) = fresh_workspace()?;
+        let (_temp_base, mut ws_base) = super::fresh_workspace()?;
         for doc in &base_docs {
             commit_doc_separately(&mut ws_base, doc, &target, "base")?;
         }
-        let base_lex = run_recall(
+        let base_lex = run_query(
             &mut ws_base,
             &target,
             &query,
-            RecallModeKind::Lexical,
+            ModeKind::Lexical,
             mneme_recall::TemporalMode::Current,
         )?;
         let target_assertion_id = base_docs[0].assertion_id;
@@ -630,15 +626,15 @@ pub fn verify_monotonic_boost_and_retraction(
             boosted_docs[0].source_text
         );
 
-        let (_temp_boost, mut ws_boost) = fresh_workspace()?;
+        let (_temp_boost, mut ws_boost) = super::fresh_workspace()?;
         for doc in &boosted_docs {
             commit_doc_separately(&mut ws_boost, doc, &target, "boost")?;
         }
-        let boosted_lex = run_recall(
+        let boosted_lex = run_query(
             &mut ws_boost,
             &target,
             &query,
-            RecallModeKind::Lexical,
+            ModeKind::Lexical,
             mneme_recall::TemporalMode::Current,
         )?;
         let boosted_target_pos = boosted_lex
@@ -677,16 +673,10 @@ pub fn verify_monotonic_boost_and_retraction(
         retract_doc(&mut ws_boost, seed, &boosted_docs[0], &target)?;
 
         let temporal = match fault {
-            FaultInjection::TombstoneBypass => mneme_recall::TemporalMode::Historical,
+            super::FaultInjection::TombstoneBypass => mneme_recall::TemporalMode::Historical,
             _ => mneme_recall::TemporalMode::Current,
         };
-        let after_retract = run_recall(
-            &mut ws_boost,
-            &target,
-            &query,
-            RecallModeKind::Lexical,
-            temporal,
-        )?;
+        let after_retract = run_query(&mut ws_boost, &target, &query, ModeKind::Lexical, temporal)?;
         if after_retract
             .candidates
             .iter()
@@ -712,7 +702,7 @@ pub fn verify_monotonic_boost_and_retraction(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "recall/monotonic-boost-and-retraction",
         seeds_run: seeds,
     })

@@ -710,12 +710,12 @@ pub fn verify_code_symbol_ranking() -> Result<(), String> {
 #[cfg(test)]
 mod bm25f_suite_tests {
     #[test]
-    fn multi_field_bm25f_and_merged_path_hint_pass() {
+    fn multi_field_and_merged_path_hint_pass() {
         assert_eq!(super::verify_multi_field_bm25f(), Ok(()));
     }
 
     #[test]
-    fn code_symbol_camel_and_snake_case_ranking_passes() {
+    fn code_symbol_camel_and_snake_case_passes() {
         assert_eq!(super::verify_code_symbol_ranking(), Ok(()));
     }
 }

@@ -3,11 +3,6 @@
 //! 5. Ternary Logic Partitioning (TLP) under `Complete` coverage
 //! 6. Federation Sharding Invariance (single vault vs primary + attached vaults)
 
-use super::{
-    FaultInjection, RelationReport, SeededRng, entity_payload, fresh_workspace, full_text_span,
-    relation_payload, scope_label, seeded_record_id, seeded_revision_id,
-};
-
 const SCOPE: &str = "project:cedar";
 const ACTOR: &str = "metamorphic-datalog";
 const QUERY_LIMIT: usize = 500;
@@ -17,7 +12,7 @@ const DATALOG_MAX_ROWS: usize = 2_000;
 const DATALOG_MAX_SUPPORTS: usize = 8;
 const DATALOG_MAX_RECURSION: usize = 32;
 
-fn datalog_limits() -> mneme_datalog::Limits {
+fn limits() -> mneme_datalog::Limits {
     mneme_datalog::Limits {
         max_work: DATALOG_MAX_WORK,
         max_time_ms: DATALOG_MAX_TIME_MS,
@@ -72,7 +67,7 @@ fn commit_records(
         .map_err(|error| error.to_string())
 }
 
-fn format_datalog_error(error: mneme_datalog::Error) -> String {
+fn format_error(error: mneme_datalog::Error) -> String {
     match error {
         mneme_datalog::Error::InvalidBundle(diagnostics) => {
             format!("rule bundle is invalid: {diagnostics:?}")
@@ -97,14 +92,14 @@ fn build_projection(
             scope: scope.clone(),
             revision,
             bundle,
-            limits: datalog_limits(),
+            limits: limits(),
             publish: false,
             incomplete_extents,
             cancellation: None,
             access: mneme_memory::Access::Operator,
             at: None,
         })
-        .map_err(format_datalog_error)
+        .map_err(format_error)
 }
 
 fn query_tuples(
@@ -210,8 +205,8 @@ fn collect_rule_vars(rule: &mneme_datalog::Rule) -> std::collections::BTreeSet<S
 
 fn permute_and_alpha_rename_bundle(
     original: &mneme_datalog::RuleBundle,
-    rng: &mut SeededRng,
-    fault: FaultInjection,
+    rng: &mut super::SeededRng,
+    fault: super::FaultInjection,
 ) -> mneme_datalog::RuleBundle {
     let mut rules = Vec::with_capacity(original.rules.len());
     for (rule_idx, rule) in original.rules.iter().enumerate() {
@@ -224,7 +219,7 @@ fn permute_and_alpha_rename_bundle(
             orig_vars.into_iter().zip(fresh_names).collect();
 
         let mut head = rename_atom(&rule.head, &mapping);
-        if fault == FaultInjection::JoinColumnSwap
+        if fault == super::FaultInjection::JoinColumnSwap
             && head.predicate == "tri"
             && head.terms.len() >= 2
         {
@@ -408,29 +403,30 @@ fn graph_rule_bundle() -> mneme_datalog::RuleBundle {
 /// semi-naive recursive, and 3-way cyclic Free Join rules.
 pub fn verify_permutation_and_alpha_renaming(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let scope = scope_label(SCOPE)?;
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let scope = super::scope_label(SCOPE)?;
     let base_bundle = graph_rule_bundle();
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(53).wrapping_add(4));
-        let (_temp, mut workspace) = fresh_workspace()?;
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(53).wrapping_add(4));
+        let (_temp, mut workspace) = super::fresh_workspace()?;
         let node_count = rng.range_usize(5, 8);
         let mut nodes = Vec::with_capacity(node_count);
-        let mut drafts = Vec::new();
+        // Entity drafts plus at most 13 seeded edge drafts and 2 blocking edge drafts.
+        let mut drafts = Vec::with_capacity(node_count.saturating_add(15));
         for idx in 0..node_count {
             let idx_u32 = u32::try_from(idx).map_err(|_| "node overflow".to_owned())?;
-            let id = seeded_record_id(seed, 0x10, idx_u32);
+            let id = super::seeded_record_id(seed, 0x10, idx_u32);
             nodes.push(id);
             drafts.push(mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Entity,
                 record_id: id,
-                revision_id: seeded_revision_id(seed, 0x11, idx_u32),
+                revision_id: super::seeded_revision_id(seed, 0x11, idx_u32),
                 predecessor: None,
                 scope: scope.clone(),
-                payload: entity_payload("node", &format!("N{idx}")),
+                payload: super::entity_payload("node", &format!("N{idx}")),
             });
         }
 
@@ -448,11 +444,11 @@ pub fn verify_permutation_and_alpha_renaming(
             drafts.push(mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Relation,
-                record_id: seeded_record_id(seed, 0x20, edge_ord),
-                revision_id: seeded_revision_id(seed, 0x21, edge_ord),
+                record_id: super::seeded_record_id(seed, 0x20, edge_ord),
+                revision_id: super::seeded_revision_id(seed, 0x21, edge_ord),
                 predecessor: None,
                 scope: scope.clone(),
-                payload: relation_payload("depends", nodes[a], nodes[b]),
+                payload: super::relation_payload("depends", nodes[a], nodes[b]),
             });
             edge_ord += 1;
         }
@@ -463,11 +459,11 @@ pub fn verify_permutation_and_alpha_renaming(
             drafts.push(mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Relation,
-                record_id: seeded_record_id(seed, 0x22, edge_ord),
-                revision_id: seeded_revision_id(seed, 0x23, edge_ord),
+                record_id: super::seeded_record_id(seed, 0x22, edge_ord),
+                revision_id: super::seeded_revision_id(seed, 0x23, edge_ord),
                 predecessor: None,
                 scope: scope.clone(),
-                payload: relation_payload("blocks", nodes[a], nodes[b]),
+                payload: super::relation_payload("blocks", nodes[a], nodes[b]),
             });
             edge_ord += 1;
         }
@@ -506,15 +502,15 @@ pub fn verify_permutation_and_alpha_renaming(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "datalog/permutation-and-alpha-renaming",
         seeds_run: seeds,
     })
 }
 
-fn tlp_rule_bundle(threshold: i64, fault: FaultInjection) -> mneme_datalog::RuleBundle {
+fn tlp_rule_bundle(threshold: i64, fault: super::FaultInjection) -> mneme_datalog::RuleBundle {
     let pos_op = match fault {
-        FaultInjection::TlpBoundaryDrop => mneme_datalog::CompareOp::Gt,
+        super::FaultInjection::TlpBoundaryDrop => mneme_datalog::CompareOp::Gt,
         _ => mneme_datalog::CompareOp::Ge,
     };
     mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
@@ -602,19 +598,19 @@ fn tlp_rule_bundle(threshold: i64, fault: FaultInjection) -> mneme_datalog::Rule
 /// must NOT claim `Complete` coverage.
 pub fn verify_ternary_logic_partitioning(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let scope = scope_label(SCOPE)?;
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let scope = super::scope_label(SCOPE)?;
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(71).wrapping_add(5));
-        let (_temp, mut workspace) = fresh_workspace()?;
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(71).wrapping_add(5));
+        let (_temp, mut workspace) = super::fresh_workspace()?;
         let threshold = rng.range_i64(2, 6);
         let entity_count = rng.range_usize(6, 11);
 
         let source_text = "Seeded TLP priority attributes source.";
-        let source_id = seeded_record_id(seed, 0x05, 0);
-        let source_rev = seeded_revision_id(seed, 0x06, 0);
+        let source_id = super::seeded_record_id(seed, 0x05, 0);
+        let source_rev = super::seeded_revision_id(seed, 0x06, 0);
         let (source_rec, source_blob) = mneme_memory::build_source(
             source_id,
             source_rev,
@@ -629,19 +625,20 @@ pub fn verify_ternary_logic_partitioning(
         .map_err(|error| error.to_string())?;
 
         let mut initial_records = vec![source_rec];
-        let mut assertions_to_accept = Vec::new();
+        // At most one proposed assertion per entity.
+        let mut assertions_to_accept = Vec::with_capacity(entity_count);
 
         for idx in 0..entity_count {
             let idx_u32 = u32::try_from(idx).map_err(|_| "entity overflow".to_owned())?;
-            let entity_id = seeded_record_id(seed, 0x10, idx_u32);
+            let entity_id = super::seeded_record_id(seed, 0x10, idx_u32);
             initial_records.push(mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Entity,
                 record_id: entity_id,
-                revision_id: seeded_revision_id(seed, 0x11, idx_u32),
+                revision_id: super::seeded_revision_id(seed, 0x11, idx_u32),
                 predecessor: None,
                 scope: scope.clone(),
-                payload: entity_payload("item", &format!("Item-{idx}")),
+                payload: super::entity_payload("item", &format!("Item-{idx}")),
             });
 
             // Guarantee boundary value (`== threshold`), below-threshold, above-threshold,
@@ -661,17 +658,17 @@ pub fn verify_ternary_logic_partitioning(
             };
 
             if let Some(score) = assigned_score {
-                let ev_id = seeded_record_id(seed, 0x30, idx_u32);
-                let asrt_id = seeded_record_id(seed, 0x40, idx_u32);
+                let ev_id = super::seeded_record_id(seed, 0x30, idx_u32);
+                let asrt_id = super::seeded_record_id(seed, 0x40, idx_u32);
                 initial_records.push(mneme_memory::build_evidence(
                     ev_id,
-                    seeded_revision_id(seed, 0x31, idx_u32),
+                    super::seeded_revision_id(seed, 0x31, idx_u32),
                     &scope,
                     mneme_memory::EvidenceOptions {
                         assertion: asrt_id,
                         source: source_id,
                         source_revision: source_rev,
-                        span: Some(full_text_span(source_text)?),
+                        span: Some(super::full_text_span(source_text)?),
                         anchor: Some("score"),
                         relation: mneme_memory::SupportRelation::Supports,
                         origin: mneme_core::Origin::AuthoredStatement,
@@ -680,7 +677,7 @@ pub fn verify_ternary_logic_partitioning(
                 ));
                 initial_records.push(mneme_memory::build_proposed_assertion(
                     asrt_id,
-                    seeded_revision_id(seed, 0x41, idx_u32),
+                    super::seeded_revision_id(seed, 0x41, idx_u32),
                     &scope,
                     mneme_memory::ProposedAssertionOptions {
                         subject: entity_id,
@@ -722,10 +719,10 @@ pub fn verify_ternary_logic_partitioning(
                     .into_iter()
                     .next_back()
                     .ok_or_else(|| "missing proposed assertion".to_owned())?;
-                let dec_id = seeded_record_id(seed, 0x50, idx_u32);
+                let dec_id = super::seeded_record_id(seed, 0x50, idx_u32);
                 accept_batch.push(mneme_memory::build_decision(
                     dec_id,
-                    seeded_revision_id(seed, 0x51, idx_u32),
+                    super::seeded_revision_id(seed, 0x51, idx_u32),
                     &scope,
                     mneme_memory::DecisionOptions {
                         kind: mneme_memory::DecisionKind::Acceptance,
@@ -741,7 +738,7 @@ pub fn verify_ternary_logic_partitioning(
                 ));
                 accept_batch.push(mneme_memory::build_assertion_revision(
                     &current,
-                    seeded_revision_id(seed, 0x42, idx_u32),
+                    super::seeded_revision_id(seed, 0x42, idx_u32),
                     mneme_core::Lifecycle::Accepted,
                     mneme_core::Reference::local(dec_id, mneme_core::RecordKind::Decision),
                     None,
@@ -841,7 +838,7 @@ pub fn verify_ternary_logic_partitioning(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "datalog/ternary-logic-partitioning",
         seeds_run: seeds,
     })
@@ -957,19 +954,21 @@ fn build_shard_drafts(
         labels.insert(to_lbl.clone());
     }
     let mut label_ids = std::collections::BTreeMap::new();
-    let mut drafts = Vec::new();
+    // One entity draft per label plus one relation draft per edge; each edge
+    // contributes at most two new labels.
+    let mut drafts = Vec::with_capacity(edges.len().saturating_mul(3));
     for (idx, lbl) in labels.into_iter().enumerate() {
         let idx_u32 = u32::try_from(idx).map_err(|_| "shard entity overflow".to_owned())?;
-        let id = seeded_record_id(seed, shard_tag, idx_u32);
+        let id = super::seeded_record_id(seed, shard_tag, idx_u32);
         label_ids.insert(lbl.clone(), id);
         drafts.push(mneme_store::RecordDraft {
             schema_version: 1,
             kind: mneme_core::RecordKind::Entity,
             record_id: id,
-            revision_id: seeded_revision_id(seed, shard_tag.wrapping_add(1), idx_u32),
+            revision_id: super::seeded_revision_id(seed, shard_tag.wrapping_add(1), idx_u32),
             predecessor: None,
             scope: scope.clone(),
-            payload: entity_payload("service", &lbl),
+            payload: super::entity_payload("service", &lbl),
         });
     }
     for (idx, (rel_type, from_lbl, to_lbl)) in edges.iter().enumerate() {
@@ -979,11 +978,11 @@ fn build_shard_drafts(
         drafts.push(mneme_store::RecordDraft {
             schema_version: 1,
             kind: mneme_core::RecordKind::Relation,
-            record_id: seeded_record_id(seed, shard_tag.wrapping_add(2), idx_u32),
-            revision_id: seeded_revision_id(seed, shard_tag.wrapping_add(3), idx_u32),
+            record_id: super::seeded_record_id(seed, shard_tag.wrapping_add(2), idx_u32),
+            revision_id: super::seeded_revision_id(seed, shard_tag.wrapping_add(3), idx_u32),
             predecessor: None,
             scope: scope.clone(),
-            payload: relation_payload(rel_type, from_id, to_id),
+            payload: super::relation_payload(rel_type, from_id, to_id),
         });
     }
     Ok(drafts)
@@ -994,13 +993,13 @@ fn build_shard_drafts(
 /// a single consolidated vault.
 pub fn verify_federation_sharding_invariance(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
-    let scope = scope_label(SCOPE)?;
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
+    let scope = super::scope_label(SCOPE)?;
     let bundle = federated_label_bundle();
 
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(109).wrapping_add(6));
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(109).wrapping_add(6));
         let node_count = rng.range_usize(5, 8);
         let labels: Vec<String> = (0..node_count).map(|i| format!("svc-{i}")).collect();
 
@@ -1021,7 +1020,7 @@ pub fn verify_federation_sharding_invariance(
         all_edges.push(("blocks", labels[node_count - 1].clone(), labels[0].clone()));
 
         // Single consolidated vault holds all logical edges in one vault.
-        let (_tmp_single, mut ws_single) = fresh_workspace()?;
+        let (_tmp_single, mut ws_single) = super::fresh_workspace()?;
         let single_drafts = build_shard_drafts(seed, 0x10, &scope, &all_edges)?;
         commit_records(
             &mut ws_single,
@@ -1033,9 +1032,9 @@ pub fn verify_federation_sharding_invariance(
 
         // Partition logical edges across Primary + Shard-A + Shard-B so the
         // triangle 0->1->2->0 spans all three vaults!
-        let mut primary_edges = Vec::new();
-        let mut shard_a_edges = Vec::new();
-        let mut shard_b_edges = Vec::new();
+        let mut primary_edges = Vec::with_capacity(all_edges.len().div_ceil(3));
+        let mut shard_a_edges = Vec::with_capacity(all_edges.len().div_ceil(3));
+        let mut shard_b_edges = Vec::with_capacity(all_edges.len().div_ceil(3));
         for (idx, edge) in all_edges.into_iter().enumerate() {
             match idx % 3 {
                 0 => primary_edges.push(edge),
@@ -1044,9 +1043,9 @@ pub fn verify_federation_sharding_invariance(
             }
         }
 
-        let (_tmp_p, mut ws_primary) = fresh_workspace()?;
-        let (tmp_s1, mut ws_shard1) = fresh_workspace()?;
-        let (tmp_s2, mut ws_shard2) = fresh_workspace()?;
+        let (_tmp_p, mut ws_primary) = super::fresh_workspace()?;
+        let (tmp_s1, mut ws_shard1) = super::fresh_workspace()?;
+        let (tmp_s2, mut ws_shard2) = super::fresh_workspace()?;
 
         let primary_drafts = build_shard_drafts(seed, 0x20, &scope, &primary_edges)?;
         let shard1_drafts = build_shard_drafts(seed, 0x30, &scope, &shard_a_edges)?;
@@ -1071,7 +1070,7 @@ pub fn verify_federation_sharding_invariance(
             root: tmp_s1.path().to_path_buf(),
             revision: None,
         }];
-        if fault != FaultInjection::FederationShardDrop {
+        if fault != super::FaultInjection::FederationShardDrop {
             attachments.push(mneme_datalog::VaultAttachment {
                 alias: "shard-b".to_owned(),
                 root: tmp_s2.path().to_path_buf(),
@@ -1086,7 +1085,7 @@ pub fn verify_federation_sharding_invariance(
                     scope: scope.clone(),
                     revision: primary_rev,
                     bundle: bundle.clone(),
-                    limits: datalog_limits(),
+                    limits: limits(),
                     publish: false,
                     incomplete_extents: std::collections::BTreeSet::new(),
                     cancellation: None,
@@ -1095,13 +1094,13 @@ pub fn verify_federation_sharding_invariance(
                 },
                 attachments,
             })
-            .map_err(format_datalog_error)?;
+            .map_err(format_error)?;
 
         for pred in ["label_edge", "label_path", "label_tri", "open_label"] {
             let (s_res, s_set) = query_tuples(&mut ws_single, &single_build, pred)?;
             let f_res = fed_service
                 .query_build(&fed_build, mneme_datalog::Query::all(pred, QUERY_LIMIT))
-                .map_err(format_datalog_error)?;
+                .map_err(format_error)?;
             let f_set: std::collections::BTreeSet<Vec<mneme_core::Value>> =
                 f_res.rows.iter().map(|row| row.values.clone()).collect();
 
@@ -1127,7 +1126,7 @@ pub fn verify_federation_sharding_invariance(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "datalog/federation-sharding-invariance",
         seeds_run: seeds,
     })

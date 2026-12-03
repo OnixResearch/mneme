@@ -1106,9 +1106,9 @@ fn select_clusters_or_proposals(
                 .unwrap_or(0)
                 .saturating_add(
                     degree_map
-                    .get(&left.to_id.unwrap_or(left.record_id))
-                    .copied()
-                    .unwrap_or(0),
+                        .get(&left.to_id.unwrap_or(left.record_id))
+                        .copied()
+                        .unwrap_or(0),
                 );
             let right_deg = degree_map
                 .get(&right.from_id.unwrap_or(right.record_id))
@@ -1116,9 +1116,9 @@ fn select_clusters_or_proposals(
                 .unwrap_or(0)
                 .saturating_add(
                     degree_map
-                    .get(&right.to_id.unwrap_or(right.record_id))
-                    .copied()
-                    .unwrap_or(0),
+                        .get(&right.to_id.unwrap_or(right.record_id))
+                        .copied()
+                        .unwrap_or(0),
                 );
             right_deg
                 .cmp(&left_deg)
@@ -1132,10 +1132,8 @@ fn select_clusters_or_proposals(
         query.epistemic
     };
 
-    let mut nodes: std::collections::BTreeMap<
-        mneme_core::RecordId,
-        mneme_store::EntityMetadata,
-    > = std::collections::BTreeMap::new();
+    let mut nodes: std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata> =
+        std::collections::BTreeMap::new();
     let mut edges: Vec<CandidateEdge> = Vec::with_capacity(max_edges_usize);
     let mut is_node_limit_reached = false;
     let mut is_edge_limit_reached = false;
@@ -1354,7 +1352,9 @@ fn assign_clusters(
                     let short_anchor: String =
                         anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
                     let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
-                    members.into_iter().map(move |member| (member, name.clone()))
+                    members
+                        .into_iter()
+                        .map(move |member| (member, name.clone()))
                 })
                 .collect()
         }
@@ -1446,8 +1446,8 @@ fn finalize_graph(
 ) -> Result<ClusterGraph, super::UiError> {
     let (max_nodes, max_edges, max_depth) = bounds;
 
-    let mut degree = std::collections::BTreeMap::new();
-    let mut proposed_degree = std::collections::BTreeMap::new();
+    let mut degree = std::collections::BTreeMap::<_, u32>::new();
+    let mut proposed_degree = std::collections::BTreeMap::<_, u32>::new();
     for edge in &selection.edges {
         degree
             .entry(edge.from)
@@ -1568,8 +1568,7 @@ fn summarize_clusters(
     edges: &[ClusterEdge],
     epistemic: EpistemicFilter,
 ) -> Vec<ClusterGroupSummary> {
-    let mut node_counts: std::collections::BTreeMap<&str, u32> =
-        std::collections::BTreeMap::new();
+    let mut node_counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
     for node in nodes {
         node_counts
             .entry(node.cluster.as_str())
@@ -1582,8 +1581,10 @@ fn summarize_clusters(
         std::collections::BTreeMap::new();
     let mut proposed_bridges: std::collections::BTreeMap<&str, u32> =
         std::collections::BTreeMap::new();
-    let mut internal_pairs: std::collections::BTreeMap<&str, std::collections::BTreeSet<(u32, u32)>> =
-        std::collections::BTreeMap::new();
+    let mut internal_pairs: std::collections::BTreeMap<
+        &str,
+        std::collections::BTreeSet<(u32, u32)>,
+    > = std::collections::BTreeMap::new();
     for edge in edges {
         let (Ok(from_idx), Ok(to_idx)) = (
             usize::try_from(edge.from_index),
@@ -1665,11 +1666,7 @@ fn summarize_clusters(
 }
 
 /// Deterministic seeded force + cluster layout returning normalized `(x, y)` in `[0, 1]^2`.
-fn layout_graph(
-    count: usize,
-    clusters: &[String],
-    edges: &[ClusterEdge],
-) -> Vec<(f32, f32)> {
+fn layout_graph(count: usize, clusters: &[String], edges: &[ClusterEdge]) -> Vec<(f32, f32)> {
     if count == 0 {
         return Vec::new();
     }
@@ -2113,8 +2110,7 @@ fn read_retained_span_excerpt(
         {
             (retained.digest(), retained.byte_length())
         }
-        mneme_core::SourceContent::Retained(_)
-        | mneme_core::SourceContent::Unavailable { .. } => {
+        mneme_core::SourceContent::Retained(_) | mneme_core::SourceContent::Unavailable { .. } => {
             return Ok((
                 None,
                 format!("source availability: {:?}", source.availability),
@@ -2267,10 +2263,7 @@ fn decide_edge_in(
         if request.decision == EdgeDecisionKind::Reject
             && let Some(blocker) = blocker_value.as_ref()
         {
-            proposal_payload.insert(
-                mneme_core::Symbol::from("blocker-id"),
-                blocker.clone(),
-            );
+            proposal_payload.insert(mneme_core::Symbol::from("blocker-id"), blocker.clone());
         }
         let proposal_seed = format!(
             "proposal-decision:{action_name}:{}:{}:{actor}",
@@ -2328,10 +2321,7 @@ fn decide_edge_in(
     })
 }
 
-fn is_proposed_proposal(
-    record: &mneme_core::RecordEnvelope,
-    scope: &mneme_core::ScopeId,
-) -> bool {
+fn is_proposed_proposal(record: &mneme_core::RecordEnvelope, scope: &mneme_core::ScopeId) -> bool {
     if record.scope != *scope || record.kind != mneme_core::RecordKind::Proposal {
         return false;
     }

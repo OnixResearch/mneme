@@ -381,8 +381,7 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
             *entry += weight;
         }
         let weight_to_cur = neighbor_weights.get(&cur_comm).copied().unwrap_or(0.0);
-        let remove_gain =
-            -weight_to_cur + gamma * (node_weight as f64) * (weight_without as f64);
+        let remove_gain = -weight_to_cur + gamma * (node_weight as f64) * (weight_without as f64);
 
         let mut best_target: Option<MoveTarget> = None;
         let mut best_delta = 0.0;
@@ -565,10 +564,9 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
                 continue;
             };
             let old_sub = refined[node];
-            let target_ext = ext_weight.get(&target_sub).copied().unwrap_or(0.0);
-            ext_weight[&target_sub] =
-                (target_ext + node_ext - PAIR_DIVISOR * weight_to_target).max(0.0);
-            ext_weight[&old_sub] = 0.0;
+            let target_ext = ext_weight.entry(target_sub).or_insert(0.0);
+            *target_ext = (*target_ext + node_ext - PAIR_DIVISOR * weight_to_target).max(0.0);
+            ext_weight.insert(old_sub, 0.0);
             sub_size[target_sub] = sub_size[target_sub].saturating_add(node_weight);
             sub_size[old_sub] = 0;
             sub_members[old_sub].remove(&node);

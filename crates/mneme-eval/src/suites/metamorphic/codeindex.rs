@@ -2,8 +2,6 @@
 //! 7. Incremental `git diff` vs `--full` Confluence
 //! 8. Trivia (whitespace/comment) Invariance
 
-use super::{FIXED_TIME_NANOS, FaultInjection, RelationReport, SeededRng};
-
 const CODE_SCOPE: &str = "project:code";
 const REPO_NAME: &str = "meta-repo";
 
@@ -30,11 +28,23 @@ static MNEME_BINARY: std::sync::OnceLock<Result<std::path::PathBuf, String>> =
     std::sync::OnceLock::new();
 
 /// Locate (or build once if running `cargo test -p mneme-eval` standalone) the `mneme` CLI binary.
-pub(crate) fn mneme_binary() -> Result<std::path::PathBuf, String> {
-    MNEME_BINARY.get_or_init(resolve_mneme_binary).clone()
+pub(crate) fn cli_binary() -> Result<std::path::PathBuf, String> {
+    MNEME_BINARY.get_or_init(resolve_cli_binary).clone()
 }
 
-fn resolve_mneme_binary() -> Result<std::path::PathBuf, String> {
+/// Find the CLI binary beside a `target/<profile>/deps/<test-bin>` executable.
+fn sibling_binary(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let deps_dir = exe.parent()?;
+    let direct = deps_dir.join("mneme");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let profile_dir = deps_dir.parent()?;
+    let sibling = profile_dir.join("mneme");
+    sibling.is_file().then_some(sibling)
+}
+
+fn resolve_cli_binary() -> Result<std::path::PathBuf, String> {
     if let Ok(explicit) = std::env::var("MNEME_BIN") {
         let path = std::path::PathBuf::from(explicit);
         if path.is_file() {
@@ -46,17 +56,8 @@ fn resolve_mneme_binary() -> Result<std::path::PathBuf, String> {
             return Ok(exe);
         }
         // When invoked as `target/<profile>/deps/<test-bin>`, check `target/<profile>/mneme`.
-        if let Some(deps_dir) = exe.parent() {
-            let direct = deps_dir.join("mneme");
-            if direct.is_file() {
-                return Ok(direct);
-            }
-            if let Some(profile_dir) = deps_dir.parent() {
-                let sibling = profile_dir.join("mneme");
-                if sibling.is_file() {
-                    return Ok(sibling);
-                }
-            }
+        if let Some(found) = sibling_binary(&exe) {
+            return Ok(found);
         }
     }
 
@@ -94,8 +95,8 @@ fn resolve_mneme_binary() -> Result<std::path::PathBuf, String> {
     Err("could not locate built mneme binary".to_owned())
 }
 
-fn run_mneme(args: &[&str]) -> Result<serde_json::Value, String> {
-    let bin = mneme_binary()?;
+fn run_cli(args: &[&str]) -> Result<serde_json::Value, String> {
+    let bin = cli_binary()?;
     let output = std::process::Command::new(bin)
         .args(args)
         .output()
@@ -156,7 +157,7 @@ fn init_vault(vault: &std::path::Path) -> Result<(), String> {
     let vault_str = vault
         .to_str()
         .ok_or_else(|| "non-utf8 vault path".to_owned())?;
-    let _ = run_mneme(&["workspace", "init", vault_str])?;
+    let _ = run_cli(&["workspace", "init", vault_str])?;
     Ok(())
 }
 
@@ -177,7 +178,7 @@ fn index_repo(
     if mode == IndexMode::Full {
         args.push("--full");
     }
-    run_mneme(&args)
+    run_cli(&args)
 }
 
 fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String> {
@@ -185,7 +186,7 @@ fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String>
         vault,
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
+                mneme_core::Timestamp::from_nanos(super::FIXED_TIME_NANOS),
             )),
             Box::new(mneme_store::NoFaults),
         ),
@@ -373,10 +374,10 @@ fn render_rust_module(fn_names: &[String], callee: Option<&str>, trivia: TriviaS
 /// index on HEAD.
 pub fn verify_incremental_full_confluence(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(173).wrapping_add(7));
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(173).wrapping_add(7));
         let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let repo = tmp.path().join("repo");
         let inc_vault = tmp.path().join("vault-inc");
@@ -430,7 +431,7 @@ pub fn verify_incremental_full_confluence(
             ),
         )?;
         let _ = commit_repo(&repo, "commit-2")?;
-        if fault != FaultInjection::TombstoneBypass {
+        if fault != super::FaultInjection::TombstoneBypass {
             let _ = index_repo(&inc_vault, &repo, IndexMode::Incremental)?;
         }
 
@@ -448,7 +449,7 @@ pub fn verify_incremental_full_confluence(
             ),
         )?;
         let _ = commit_repo(&repo, "commit-3")?;
-        if fault != FaultInjection::TombstoneBypass {
+        if fault != super::FaultInjection::TombstoneBypass {
             let _ = index_repo(&inc_vault, &repo, IndexMode::Incremental)?;
         }
 
@@ -474,7 +475,7 @@ pub fn verify_incremental_full_confluence(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "code-index/incremental-full-confluence",
         seeds_run: seeds,
     })
@@ -484,10 +485,10 @@ pub fn verify_incremental_full_confluence(
 /// extracted symbol set and call/import structural graph.
 pub fn verify_trivia_invariance(
     seeds: u64,
-    fault: FaultInjection,
-) -> Result<RelationReport, String> {
+    fault: super::FaultInjection,
+) -> Result<super::RelationReport, String> {
     for seed in 0..seeds {
-        let mut rng = SeededRng::new(seed.wrapping_mul(199).wrapping_add(8));
+        let mut rng = super::SeededRng::new(seed.wrapping_mul(199).wrapping_add(8));
         let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let repo_clean = tmp.path().join("repo-clean");
         let repo_trivia = tmp.path().join("repo-trivia");
@@ -508,7 +509,7 @@ pub fn verify_trivia_invariance(
 
         let lib_clean =
             format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{ mod_a::work_{seed}_0(); }}\n");
-        let lib_trivia = if fault == FaultInjection::BatchDrop {
+        let lib_trivia = if fault == super::FaultInjection::BatchDrop {
             format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{}}\n")
         } else {
             format!(
@@ -560,7 +561,7 @@ pub fn verify_trivia_invariance(
         }
     }
 
-    Ok(RelationReport {
+    Ok(super::RelationReport {
         relation: "code-index/trivia-invariance",
         seeds_run: seeds,
     })

@@ -1,5 +1,6 @@
 //! Integration tests for the SQLite-backed graph & cluster explorer model (#108).
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by assertion, not a production path
+#![allow(unknown_lints, no_unwrap)]
+// test/fixture code fails by assertion, not a production path
 // Fixtures use expect to fail at the assertion point instead of threading test setup errors.
 #![allow(clippy::expect_used)]
 
@@ -608,10 +609,7 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
         let mut records = Vec::with_capacity(usize::try_from(batch_count).expect("batch"));
         for i in start..end {
             let from = id_u32(0xA1, i % 100);
-            let to = id_u32(
-                0xA1,
-                i.saturating_add(1).rem_euclid(entity_total),
-            );
+            let to = id_u32(0xA1, i.saturating_add(1).rem_euclid(entity_total));
             records.push(relation_draft(
                 id_u32(0xB2, i),
                 rev_u32(0xB2, i),
@@ -1055,19 +1053,14 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
         let resolution = resolutions[usize::try_from(graph_idx)
             .expect("idx")
             .rem_euclid(resolutions.len())];
-        let result =
-            mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
+        let result = mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         let total_members: usize = result.communities.iter().map(Vec::len).sum();
         assert_eq!(total_members, node_count);
         assert_eq!(result.membership.len(), node_count);
         assert!(result.iterations <= mneme_desktop::model::leiden::MAX_LEIDEN_ITERS);
         for community in &result.communities {
             assert!(
-                mneme_desktop::model::leiden::is_community_connected(
-                    &nodes,
-                    &edges,
-                    community,
-                ),
+                mneme_desktop::model::leiden::is_community_connected(&nodes, &edges, community,),
                 "graph {graph_idx} ({resolution:?}) produced disconnected community: {community:?}"
             );
         }
@@ -1112,8 +1105,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         mneme_desktop::model::leiden::LeidenResolution::Balanced,
         mneme_desktop::model::leiden::LeidenResolution::Fine,
     ] {
-        let result =
-            mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
+        let result = mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         assert_eq!(result.communities.len(), 2, "resolution {resolution:?}");
         assert_eq!(result.communities[0].len(), 10);
         assert_eq!(result.communities[1].len(), 10);
@@ -1121,9 +1113,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         assert!(q > 0.35, "expected Q > 0.35, got {q}");
         for community in &result.communities {
             assert!(mneme_desktop::model::leiden::is_community_connected(
-                &nodes,
-                &edges,
-                community
+                &nodes, &edges, community
             ));
         }
     }
