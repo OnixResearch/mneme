@@ -1,11 +1,10 @@
 //! End-to-end CLI tests for inline `[mneme-query]` Datalog blocks in `mneme document preview`.
 #![allow(clippy::expect_used)] // fixtures fail at the assertion point, not a production path
 
-fn run_mneme(args: &[&str]) -> std::process::Output {
+fn run_mneme(args: &[&str]) -> std::io::Result<std::process::Output> {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
-        .expect("run mneme binary")
 }
 
 struct EntityRecord<'a> {
@@ -83,12 +82,13 @@ fn relation_record_json(record: RelationRecord<'_>, ts: i64) -> serde_json::Valu
 }
 
 #[test]
-fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() {
+fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds()
+-> std::io::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let root_str = root.to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str])?;
     assert!(
         init.status.success(),
         "init failed: {}",
@@ -162,7 +162,7 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
         "commit",
         root_str,
         records_path.to_str().expect("path"),
-    ]);
+    ])?;
     assert!(
         commit1.status.success(),
         "commit1 failed: {}",
@@ -188,7 +188,7 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
         "import-moc",
         root_str,
         "moc.adoc",
-    ]);
+    ])?;
     assert!(
         import.status.success(),
         "import failed: {}",
@@ -234,7 +234,7 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
         "commit",
         root_str,
         records2_path.to_str().expect("path"),
-    ]);
+    ])?;
     assert!(
         commit2.status.success(),
         "commit2 failed: {}",
@@ -245,7 +245,7 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
     let rev2 = commit2_json["revision"].as_str().expect("rev2");
 
     // Preview at rev1: sees Alpha Note, does NOT see Beta Note, and surfaces non-fatal budget diagnostic.
-    let prev1 = run_mneme(&["document", "preview", root_str, doc_id, "--revision", &rev1]);
+    let prev1 = run_mneme(&["document", "preview", root_str, doc_id, "--revision", &rev1])?;
     assert!(
         prev1.status.success(),
         "preview1 failed: {}",
@@ -259,7 +259,7 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
     assert!(html1.contains("After."), "{html1}");
 
     // Preview at head (rev2): sees Beta Note too, and workspace revision stays at rev2 (read-only).
-    let prev2 = run_mneme(&["document", "preview", root_str, doc_id]);
+    let prev2 = run_mneme(&["document", "preview", root_str, doc_id])?;
     assert!(
         prev2.status.success(),
         "preview2 failed: {}",
@@ -270,15 +270,16 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
     assert!(html2.contains("Alpha Note"), "{html2}");
     assert!(html2.contains("Beta Note"), "{html2}");
     assert_eq!(prev2_json["workspaceRevision"].as_str(), Some(rev2));
+    Ok(())
 }
 
 #[test]
-fn document_preview_renders_code_analysis_standing_bundle() {
+fn document_preview_renders_code_analysis_standing_bundle() -> std::io::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let root_str = root.to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str])?;
     assert!(
         init.status.success(),
         "init failed: {}",
@@ -372,7 +373,7 @@ fn document_preview_renders_code_analysis_standing_bundle() {
         "commit",
         root_str,
         records_path.to_str().expect("path"),
-    ]);
+    ])?;
     assert!(
         commit.status.success(),
         "commit failed: {}",
@@ -396,7 +397,7 @@ fn document_preview_renders_code_analysis_standing_bundle() {
         "import-code-report",
         root_str,
         "code_report.adoc",
-    ]);
+    ])?;
     assert!(
         import.status.success(),
         "import failed: {}",
@@ -406,7 +407,7 @@ fn document_preview_renders_code_analysis_standing_bundle() {
         serde_json::from_slice(&import.stdout).expect("import json");
     let doc_id = import_json["documentId"].as_str().expect("doc id");
 
-    let preview = run_mneme(&["document", "preview", root_str, doc_id]);
+    let preview = run_mneme(&["document", "preview", root_str, doc_id])?;
     assert!(
         preview.status.success(),
         "preview failed: {}",
@@ -418,4 +419,5 @@ fn document_preview_renders_code_analysis_standing_bundle() {
     assert!(html.contains("public_handler"), "{html}");
     assert!(html.contains("crate::alpha"), "{html}");
     assert!(html.contains("crate::beta"), "{html}");
+    Ok(())
 }
