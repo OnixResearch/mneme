@@ -95,11 +95,13 @@ fn prop_str<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a st
 
 struct IndexedEntity<'a> {
     record: &'a mneme_core::RecordEnvelope,
-    etype: String,
-    label: String,
+    etype: &'a str,
+    label: &'a str,
 }
 
-fn entity_facts<'a>(records: &'a [mneme_core::RecordEnvelope]) -> Vec<IndexedEntity<'a>> {
+fn entity_facts(
+    records: &[mneme_core::RecordEnvelope],
+) -> Result<Vec<IndexedEntity<'_>>, &'static str> {
     records
         .iter()
         .filter(|record| record.kind == mneme_core::RecordKind::Entity)
@@ -108,25 +110,23 @@ fn entity_facts<'a>(records: &'a [mneme_core::RecordEnvelope]) -> Vec<IndexedEnt
                 .payload
                 .get("entity-type")
                 .and_then(mneme_core::Value::as_symbol)
-                .expect("etype")
-                .as_str()
-                .to_owned();
+                .ok_or("indexed entity has no entity-type symbol")?
+                .as_str();
             let label = record
                 .payload
                 .get("label")
                 .and_then(mneme_core::Value::as_string)
-                .expect("label")
-                .to_owned();
+                .ok_or("indexed entity has no label text")?;
             assert_ne!(label, "ignored.rs", ".gitignore file must not be indexed");
             assert_ne!(
                 label, "must_not_be_indexed",
                 ".gitignore symbol must not be indexed"
             );
-            IndexedEntity {
+            Ok(IndexedEntity {
                 record,
                 etype,
                 label,
-            }
+            })
         })
         .collect()
 }
@@ -138,7 +138,9 @@ fn indexed_symbol_kind(etype: &str) -> bool {
     )
 }
 
-fn relation_types(records: &[mneme_core::RecordEnvelope]) -> std::collections::BTreeSet<String> {
+fn relation_types(
+    records: &[mneme_core::RecordEnvelope],
+) -> Result<std::collections::BTreeSet<&str>, &'static str> {
     records
         .iter()
         .filter(|record| record.kind == mneme_core::RecordKind::Relation)
@@ -147,9 +149,8 @@ fn relation_types(records: &[mneme_core::RecordEnvelope]) -> std::collections::B
                 .payload
                 .get("relation-type")
                 .and_then(mneme_core::Value::as_symbol)
-                .expect("rtype")
-                .as_str()
-                .to_owned()
+                .map(mneme_core::Symbol::as_str)
+                .ok_or("indexed relation has no relation-type symbol")
         })
         .collect()
 }
@@ -386,23 +387,23 @@ def test_public_py():
         })
         .collect();
 
-    let entities = entity_facts(&snap1.records);
-    let entity_kinds: std::collections::BTreeSet<String> =
-        entities.iter().map(|entity| entity.etype.clone()).collect();
-    let file_ids_by_path: std::collections::BTreeMap<String, String> = entities
+    let entities = entity_facts(&snap1.records).expect("indexed entity metadata");
+    let entity_kinds: std::collections::BTreeSet<&str> =
+        entities.iter().map(|entity| entity.etype).collect();
+    let file_ids_by_path: std::collections::BTreeMap<&str, String> = entities
         .iter()
         .filter(|entity| entity.etype == "file")
-        .map(|entity| (entity.label.clone(), entity.record.record_id.to_hex()))
+        .map(|entity| (entity.label, entity.record.record_id.to_hex()))
         .collect();
-    let symbol_ids_by_label: std::collections::BTreeMap<String, String> = entities
+    let symbol_ids_by_label: std::collections::BTreeMap<&str, String> = entities
         .iter()
-        .filter(|entity| indexed_symbol_kind(&entity.etype))
-        .map(|entity| (entity.label.clone(), entity.record.record_id.to_hex()))
+        .filter(|entity| indexed_symbol_kind(entity.etype))
+        .map(|entity| (entity.label, entity.record.record_id.to_hex()))
         .collect();
-    let relation_types = relation_types(&snap1.records);
+    let relation_types = relation_types(&snap1.records).expect("indexed relation metadata");
 
     for entity in &entities {
-        if indexed_symbol_kind(&entity.etype) {
+        if indexed_symbol_kind(entity.etype) {
             let rec = entity.record;
             let span_val = rec
                 .payload

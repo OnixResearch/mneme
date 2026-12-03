@@ -583,7 +583,13 @@ impl Server<'_> {
             return Some(image_tool(self, params.get("arguments")));
         }
         if typed::is_tool(name) {
-            return Some(typed::call(self, raw, name));
+            return Some(typed::call(
+                self,
+                typed::CallInput {
+                    raw,
+                    tool_name: name,
+                },
+            ));
         }
         None
     }

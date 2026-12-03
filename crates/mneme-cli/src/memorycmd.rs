@@ -236,16 +236,7 @@ fn run_beliefs(args: BeliefArgs) -> Result<std::process::ExitCode, crate::CliErr
         .map_err(memory_error)?;
     let belief_items: Vec<serde_json::Value> = beliefs
         .iter()
-        .map(|(assertion, item_layer)| {
-            let mut val = assertion_json(assertion);
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert(
-                    "layer".to_owned(),
-                    serde_json::Value::String(item_layer.name().to_owned()),
-                );
-            }
-            val
-        })
+        .map(|(assertion, item_layer)| layered_assertion_json(assertion, item_layer.name()))
         .collect();
     print(&serde_json::json!({
         "revision": view.revision().to_hex(),
@@ -254,6 +245,20 @@ fn run_beliefs(args: BeliefArgs) -> Result<std::process::ExitCode, crate::CliErr
         "layer": args.layer.name(),
         "beliefs": belief_items,
     }))
+}
+
+fn layered_assertion_json(
+    assertion: &mneme_memory::AssertionView,
+    layer: &str,
+) -> serde_json::Value {
+    let mut value = assertion_json(assertion);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "layer".to_owned(),
+            serde_json::Value::String(layer.to_owned()),
+        );
+    }
+    value
 }
 
 struct DiffArgs {
@@ -268,9 +273,36 @@ struct DiffArgs {
     slots: Vec<String>,
 }
 
+struct HistoryWindow {
+    before: mneme_core::WorkspaceRevisionId,
+    after: mneme_core::WorkspaceRevisionId,
+    valid_time: mneme_kernel::temporal::Period,
+}
+
 fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let workspace = mneme_store::Workspace::open_read_only(
-        &args.root,
+    let workspace = open_diff_workspace(&args.root)?;
+    let scope = parse_scope(&args.scope)?;
+    let at = parse_diff_time(&args.at)?;
+    let window = history_window(&workspace, &args)?;
+    let request = mneme_memory::SlotDiffRequest {
+        scope,
+        at,
+        layer: args.layer,
+        slots: parse_slot_specs(args.slots)?,
+    };
+    let before = load_view_at(&workspace, window.before)?;
+    let after = load_view_at(&workspace, window.after)?;
+    print(&diff_document(
+        &before,
+        &after,
+        window.valid_time,
+        &request,
+    )?)
+}
+
+fn open_diff_workspace(path: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(
+        path,
         mneme_store::WorkspaceConfig {
             clock: Box::new(mneme_store::FixedClock::new(
                 mneme_core::Timestamp::from_nanos(0),
@@ -278,66 +310,68 @@ fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
             faults: Box::new(mneme_store::NoFaults),
         },
     )
-    .map_err(store_error)?;
-    let scope = parse_scope(&args.scope)?;
-    let at = mneme_core::Timestamp::parse(&args.at)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    .map_err(store_error)
+}
+
+fn history_window(
+    workspace: &mneme_store::Workspace,
+    args: &DiffArgs,
+) -> Result<HistoryWindow, crate::CliError> {
     let head = workspace.current_revision().map_err(store_error)?;
-    let rev_a_id = match args.from.as_deref() {
+    Ok(HistoryWindow {
+        before: revision_or_head(args.from.as_deref(), head)?,
+        after: revision_or_head(args.to.as_deref(), head)?,
+        valid_time: mneme_kernel::temporal::Period {
+            start: optional_time_bound(args.start.as_deref(), mneme_kernel::temporal::NEG_INF)?,
+            stop: optional_time_bound(args.end.as_deref(), mneme_kernel::temporal::POS_INF)?,
+        },
+    })
+}
+
+fn revision_or_head(
+    revision: Option<&str>,
+    head: mneme_core::WorkspaceRevisionId,
+) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
+    match revision {
         Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
-            .map_err(|message| crate::CliError::Message(message.to_owned()))?,
-        None => head,
-    };
-    let rev_b_id = match args.to.as_deref() {
-        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
-            .map_err(|message| crate::CliError::Message(message.to_owned()))?,
-        None => head,
-    };
-    let start_bound = match args.start.as_deref() {
-        Some(text) => i128::from(
-            mneme_core::Timestamp::parse(text)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?
-                .nanos(),
-        ),
-        None => mneme_kernel::temporal::NEG_INF,
-    };
-    let end_bound = match args.end.as_deref() {
-        Some(text) => i128::from(
-            mneme_core::Timestamp::parse(text)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?
-                .nanos(),
-        ),
-        None => mneme_kernel::temporal::POS_INF,
-    };
-    let valid_window = mneme_kernel::temporal::Period {
-        start: start_bound,
-        stop: end_bound,
-    };
-    let parsed_slots = parse_slot_specs(args.slots)?;
-    let view_a = load_view_at(&workspace, rev_a_id)?;
-    let view_b = load_view_at(&workspace, rev_b_id)?;
+            .map_err(|message| crate::CliError::Message(message.to_owned())),
+        None => Ok(head),
+    }
+}
+
+fn parse_diff_time(value: &str) -> Result<mneme_core::Timestamp, crate::CliError> {
+    mneme_core::Timestamp::parse(value)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
+}
+
+fn optional_time_bound(value: Option<&str>, unbounded: i128) -> Result<i128, crate::CliError> {
+    match value {
+        Some(text) => Ok(i128::from(parse_diff_time(text)?.nanos())),
+        None => Ok(unbounded),
+    }
+}
+
+fn diff_document(
+    before: &mneme_memory::View,
+    after: &mneme_memory::View,
+    valid_time: mneme_kernel::temporal::Period,
+    request: &mneme_memory::SlotDiffRequest,
+) -> Result<serde_json::Value, crate::CliError> {
     let diff =
-        mneme_memory::View::bitemporal_diff_in_layer(&view_a, &view_b, valid_window, args.layer)
+        mneme_memory::View::bitemporal_diff_in_layer(before, after, valid_time, request.layer)
             .map_err(memory_error)?;
-    let filtered_slots = if parsed_slots.is_empty() {
+    let filtered_slots = if request.slots.is_empty() {
         None
     } else {
-        Some(
-            mneme_memory::View::slot_diff(
-                &view_a,
-                &view_b,
-                &mneme_memory::SlotDiffRequest {
-                    scope: scope.clone(),
-                    at,
-                    layer: args.layer,
-                    slots: parsed_slots,
-                },
-            )
-            .map_err(memory_error)?,
-        )
+        Some(mneme_memory::View::slot_diff(before, after, request).map_err(memory_error)?)
     };
     let queried_slots = filtered_slots.as_deref().unwrap_or(diff.slots.as_slice());
-    print(&bitemporal_diff_json(&diff, &scope, at, queried_slots))
+    Ok(bitemporal_diff_json(
+        &diff,
+        &request.scope,
+        request.at,
+        queried_slots,
+    ))
 }
 
 pub(crate) fn load_view_at(
