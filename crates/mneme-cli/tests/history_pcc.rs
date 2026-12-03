@@ -32,63 +32,71 @@ fn six_bit_index(bits: u32) -> usize {
     usize::from(bits.to_le_bytes()[0] & 0x3f)
 }
 
-fn encode_base64(input: &[u8]) -> String {
+fn base64_digit(shifted: u32) -> char {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char::from(TABLE[six_bit_index(shifted)])
+}
+
+fn base64_triple(chunk: &[u8]) -> u32 {
+    let b0 = u32::from(chunk[0]);
+    let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+    let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+    (b0 << 16) | (b1 << 8) | b2
+}
+
+fn push_base64_chunk(out: &mut String, chunk: &[u8]) {
+    let triple = base64_triple(chunk);
+    out.push(base64_digit(triple >> 18));
+    out.push(base64_digit(triple >> 12));
+    out.push(if chunk.len() > 1 {
+        base64_digit(triple >> 6)
+    } else {
+        '='
+    });
+    out.push(if chunk.len() > 2 {
+        base64_digit(triple)
+    } else {
+        '='
+    });
+}
+
+fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3).saturating_mul(4));
     for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 {
-            u32::from(chunk[1])
-        } else {
-            0
-        };
-        let b2 = if chunk.len() > 2 {
-            u32::from(chunk[2])
-        } else {
-            0
-        };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(char::from(TABLE[six_bit_index(triple >> 18)]));
-        out.push(char::from(TABLE[six_bit_index(triple >> 12)]));
-        if chunk.len() > 1 {
-            out.push(char::from(TABLE[six_bit_index(triple >> 6)]));
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(char::from(TABLE[six_bit_index(triple)]));
-        } else {
-            out.push('=');
-        }
+        push_base64_chunk(&mut out, chunk);
     }
     out
 }
 
+const KERNEL_FIXTURE_FILES: [(&str, &[u8]); 4] = [
+    (
+        "crates/mneme-kernel/src/lib.rs",
+        b"#![no_std]\npub mod historytree;\n",
+    ),
+    (
+        "crates/mneme-kernel/src/historytree.rs",
+        b"pub fn verify_consistency_proof() -> bool { true }\n",
+    ),
+    (
+        "proofs/kernel/MnemeKernel.lean",
+        b"namespace mneme_kernel\nend mneme_kernel\n",
+    ),
+    (
+        "proofs/kernel/inventory.json",
+        br#"{"format":"mneme-kernel-proof-inventory","version":1,"theorems":[]}"#,
+    ),
+];
+
 fn create_synthetic_kernel_tree(
     root: &std::path::Path,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let src_dir = root.join("crates").join("mneme-kernel").join("src");
-    let proof_dir = root.join("proofs").join("kernel");
-    std::fs::create_dir_all(&src_dir)?;
-    std::fs::create_dir_all(&proof_dir)?;
-
-    let lib_rs = b"#![no_std]\npub mod historytree;\n";
-    let ht_rs = b"pub fn verify_consistency_proof() -> bool { true }\n";
-    let lean = b"namespace mneme_kernel\nend mneme_kernel\n";
-    let inv = br#"{"format":"mneme-kernel-proof-inventory","version":1,"theorems":[]}"#;
-
-    std::fs::write(src_dir.join("lib.rs"), lib_rs)?;
-    std::fs::write(src_dir.join("historytree.rs"), ht_rs)?;
-    std::fs::write(proof_dir.join("MnemeKernel.lean"), lean)?;
-    std::fs::write(proof_dir.join("inventory.json"), inv)?;
-
-    let root_bytes = mneme_core::compute_source_tree_merkle_root(&[
-        ("crates/mneme-kernel/src/lib.rs", lib_rs.as_slice()),
-        ("crates/mneme-kernel/src/historytree.rs", ht_rs.as_slice()),
-        ("proofs/kernel/MnemeKernel.lean", lean.as_slice()),
-        ("proofs/kernel/inventory.json", inv.as_slice()),
-    ]);
-    Ok(mneme_core::encode_hex_bytes(&root_bytes))
+    std::fs::create_dir_all(root.join("crates/mneme-kernel/src"))?;
+    std::fs::create_dir_all(root.join("proofs/kernel"))?;
+    for (relative, bytes) in KERNEL_FIXTURE_FILES {
+        std::fs::write(root.join(relative), bytes)?;
+    }
+    let digest = mneme_core::compute_source_tree_merkle_root(&KERNEL_FIXTURE_FILES);
+    Ok(mneme_core::encode_hex_bytes(&digest))
 }
 
 struct ProofArtifact {
@@ -120,7 +128,7 @@ fn build_proof_artifact(
 
 struct ReceiptFacts<'a> {
     source_tree_blake3: &'a str,
-    translation_sha256: &'a str,
+    translation_sha256: String,
     lean_version: &'a str,
     checker: &'a str,
     constants: u64,
@@ -182,7 +190,7 @@ fn canonical_receipt_value(facts: &ReceiptFacts<'_>) -> mneme_core::Value {
             ),
             (
                 mneme_core::Symbol::from("translation-sha256"),
-                mneme_core::Value::string(facts.translation_sha256),
+                mneme_core::Value::string(facts.translation_sha256.as_str()),
             ),
             (
                 mneme_core::Symbol::from("verdict"),
@@ -196,63 +204,106 @@ fn canonical_receipt_value(facts: &ReceiptFacts<'_>) -> mneme_core::Value {
     )
 }
 
-fn build_signed_v2_receipt(
-    source_tree_blake3: &str,
-    signing_key: &iroh::SecretKey,
-) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let translation_sha256 = "11".repeat(32);
-    let lean_version = "Lean (version 4.35.0, x86_64-unknown-linux-gnu)";
-    let checker = "lean-kernel-replay";
-    let constants = 42_u64;
-    let theorems = 2_u64;
-    let kernel_functions = 1_u64;
-    let artifact = build_proof_artifact((constants, theorems))?;
-    let facts = ReceiptFacts {
+struct SignedReceiptMaterial {
+    canonical_payload_base64: String,
+    public_key_hex: String,
+    signature_hex: String,
+}
+
+const FIXTURE_CONSTANTS: u64 = 42;
+const FIXTURE_THEOREMS: u64 = 2;
+
+fn receipt_facts<'a>(
+    (source_tree_blake3, artifact_digest): (&'a str, &'a str),
+) -> ReceiptFacts<'a> {
+    ReceiptFacts {
         source_tree_blake3,
-        translation_sha256: &translation_sha256,
-        lean_version,
-        checker,
-        constants,
-        theorems,
-        kernel_functions,
-        artifact_digest: &artifact.artifact_digest,
+        translation_sha256: "11".repeat(32),
+        lean_version: "Lean (version 4.35.0, x86_64-unknown-linux-gnu)",
+        checker: "lean-kernel-replay",
+        constants: FIXTURE_CONSTANTS,
+        theorems: FIXTURE_THEOREMS,
+        kernel_functions: 1,
+        artifact_digest,
         axioms: vec![
             "Classical.choice".to_owned(),
             "Quot.sound".to_owned(),
             "propext".to_owned(),
         ],
-    };
-    let preserves_val = canonical_receipt_value(&facts);
-    let canonical_payload = mneme_core::binary::encode(&preserves_val);
-    let signature = signing_key.sign(&canonical_payload);
-    let pubkey_hex = mneme_core::encode_hex_bytes(signing_key.public().as_bytes());
-    let sig_hex = mneme_core::encode_hex_bytes(&signature.to_bytes());
+    }
+}
 
-    Ok(serde_json::json!({
+fn sign_canonical_payload(
+    signing_key: &iroh::SecretKey,
+    canonical_payload: &[u8],
+) -> SignedReceiptMaterial {
+    let signature = signing_key.sign(canonical_payload);
+    SignedReceiptMaterial {
+        canonical_payload_base64: encode_base64(canonical_payload),
+        public_key_hex: mneme_core::encode_hex_bytes(signing_key.public().as_bytes()),
+        signature_hex: mneme_core::encode_hex_bytes(&signature.to_bytes()),
+    }
+}
+
+fn v2_receipt_json(
+    facts: &ReceiptFacts<'_>,
+    artifact: &ProofArtifact,
+    signed: &SignedReceiptMaterial,
+) -> serde_json::Value {
+    serde_json::json!({
         "format": mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT,
         "version": 2,
         "verdict": "passed",
-        "lean": lean_version,
-        "translationSha256": &translation_sha256,
-        "sourceTreeBlake3": source_tree_blake3,
-        "theorems": theorems,
-        "kernelFunctions": kernel_functions,
+        "lean": facts.lean_version,
+        "translationSha256": &facts.translation_sha256,
+        "sourceTreeBlake3": facts.source_tree_blake3,
+        "theorems": facts.theorems,
+        "kernelFunctions": facts.kernel_functions,
         "axioms": &facts.axioms,
         "proofArtifact": {
-            "checker": checker,
-            "constants": constants,
-            "replayedTheorems": theorems,
+            "checker": facts.checker,
+            "constants": facts.constants,
+            "replayedTheorems": facts.theorems,
             "artifactDigestBlake3": &artifact.artifact_digest,
             "compressedExportBase64": &artifact.compressed_b64
         },
-        "canonicalPayloadBase64": encode_base64(&canonical_payload),
+        "canonicalPayloadBase64": &signed.canonical_payload_base64,
         "signature": {
             "algorithm": "ed25519",
-            "publicKeyHex": pubkey_hex,
-            "signatureHex": sig_hex,
+            "publicKeyHex": &signed.public_key_hex,
+            "signatureHex": &signed.signature_hex,
             "keySource": "test"
         }
-    }))
+    })
+}
+
+fn build_signed_v2_receipt(
+    source_tree_blake3: &str,
+    signing_key: &iroh::SecretKey,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let artifact = build_proof_artifact((FIXTURE_CONSTANTS, FIXTURE_THEOREMS))?;
+    let facts = receipt_facts((source_tree_blake3, artifact.artifact_digest.as_str()));
+    let canonical_payload = mneme_core::binary::encode(&canonical_receipt_value(&facts));
+    let signed = sign_canonical_payload(signing_key, &canonical_payload);
+    Ok(v2_receipt_json(&facts, &artifact, &signed))
+}
+
+fn ingest_oracle_command(
+    vault: &std::path::Path,
+    (scope, git_rev): (&str, &str),
+    envs: &[(&str, &str)],
+) -> Result<std::process::Command, Box<dyn std::error::Error>> {
+    let vault_str = vault.to_str().ok_or("non-utf8 vault path")?;
+    let mut cmd = std::process::Command::new(mneme_bin());
+    cmd.args(["code", "ingest-oracle", vault_str, "-", "--kind"])
+        .args(["just-proofs", "--scope", scope, "--git-rev", git_rev])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    Ok(cmd)
 }
 
 fn run_ingest_oracle_stdin(
@@ -261,26 +312,7 @@ fn run_ingest_oracle_stdin(
     stdin_bytes: &[u8],
     envs: &[(&str, &str)],
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
-    let vault_str = vault.to_str().ok_or("non-utf8 vault path")?;
-    let mut cmd = std::process::Command::new(mneme_bin());
-    cmd.args([
-        "code",
-        "ingest-oracle",
-        vault_str,
-        "-",
-        "--kind",
-        "just-proofs",
-        "--scope",
-        scope,
-        "--git-rev",
-        git_rev,
-    ])
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped());
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
+    let mut cmd = ingest_oracle_command(vault, (scope, git_rev), envs)?;
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         std::io::Write::write_all(&mut stdin, stdin_bytes)?;
@@ -567,6 +599,13 @@ fn entity_draft(
     }
 }
 
+fn local_entity_ref(record: mneme_core::RecordId) -> mneme_core::Value {
+    mneme_core::Value::record_named(
+        "local-ref",
+        vec![record.to_value(), mneme_core::Value::symbol("entity")],
+    )
+}
+
 fn relation_draft(
     id_byte: u8,
     rel_type: &str,
@@ -574,14 +613,6 @@ fn relation_draft(
     to: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
 ) -> mneme_store::RecordDraft {
-    let from_ref = mneme_core::Value::record_named(
-        "local-ref",
-        vec![from.to_value(), mneme_core::Value::symbol("entity")],
-    );
-    let to_ref = mneme_core::Value::record_named(
-        "local-ref",
-        vec![to.to_value(), mneme_core::Value::symbol("entity")],
-    );
     mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Relation,
@@ -594,8 +625,8 @@ fn relation_draft(
                 mneme_core::Symbol::from("relation-type"),
                 mneme_core::Value::symbol(rel_type),
             ),
-            (mneme_core::Symbol::from("from"), from_ref),
-            (mneme_core::Symbol::from("to"), to_ref),
+            (mneme_core::Symbol::from("from"), local_entity_ref(from)),
+            (mneme_core::Symbol::from("to"), local_entity_ref(to)),
             (
                 mneme_core::Symbol::from("properties"),
                 mneme_core::Value::dictionary([]),
@@ -604,19 +635,16 @@ fn relation_draft(
     }
 }
 
+fn fixed_occurred_value() -> mneme_core::Value {
+    mneme_core::ValidTime::instant(mneme_core::Timestamp::from_nanos(FIXED_CLOCK_NANOS)).to_value()
+}
+
 fn verdict_episode_draft(
     id_byte: u8,
     target: mneme_core::RecordId,
     verdict: &mneme_core::OracleVerdict,
     scope: &mneme_core::ScopeId,
 ) -> mneme_store::RecordDraft {
-    let occurred =
-        mneme_core::ValidTime::instant(mneme_core::Timestamp::from_nanos(FIXED_CLOCK_NANOS))
-            .to_value();
-    let target_ref = mneme_core::Value::record_named(
-        "local-ref",
-        vec![target.to_value(), mneme_core::Value::symbol("entity")],
-    );
     mneme_store::RecordDraft {
         schema_version: 2,
         kind: mneme_core::RecordKind::Episode,
@@ -633,7 +661,7 @@ fn verdict_episode_draft(
                 mneme_core::Symbol::from("episode-type"),
                 mneme_core::Value::symbol("oracle_verdict"),
             ),
-            (mneme_core::Symbol::from("occurred"), occurred),
+            (mneme_core::Symbol::from("occurred"), fixed_occurred_value()),
             (
                 mneme_core::Symbol::from("summary"),
                 mneme_core::Value::string(format!("{}: {}", verdict.tool, verdict.outcome)),
@@ -646,7 +674,10 @@ fn verdict_episode_draft(
                 mneme_core::Symbol::from("verdict"),
                 mneme_core::Value::symbol(verdict.outcome.clone()),
             ),
-            (mneme_core::Symbol::from("target-entity"), target_ref),
+            (
+                mneme_core::Symbol::from("target-entity"),
+                local_entity_ref(target),
+            ),
             (
                 mneme_core::Symbol::from("oracle-verdict"),
                 verdict.to_value(),
