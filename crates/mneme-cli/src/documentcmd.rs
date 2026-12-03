@@ -6,7 +6,7 @@ mod pathpattern;
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        command @ crate::DocumentCmd::Import { .. } => run_import(command),
+        crate::DocumentCmd::Import(args) => run_import(args),
         command @ crate::DocumentCmd::ImportBatch { .. } => run_import_batch(command),
         command @ crate::DocumentCmd::Move { .. } => run_move(command),
         command @ crate::DocumentCmd::Bind { .. } => run_bind(command),
@@ -73,53 +73,67 @@ fn invalid_document_command() -> crate::CliError {
     crate::CliError::Message("invalid document command dispatch".to_owned())
 }
 
-fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
-    let crate::DocumentCmd::Import {
-        root,
-        path,
-        scope,
-        actor,
-        idempotency_key,
-        document,
-        title,
-        dry_run,
-    } = command
-    else {
-        return Err(invalid_document_command());
-    };
-    let mut workspace = if dry_run {
-        open_read_only(&root)?
+#[derive(clap::Args)]
+pub(crate) struct ImportArgs {
+    root: std::path::PathBuf,
+    path: String,
+    #[arg(long)]
+    scope: String,
+    #[arg(long)]
+    actor: String,
+    #[arg(long)]
+    idempotency_key: String,
+    #[arg(long)]
+    document: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl ImportArgs {
+    fn into_request(
+        self,
+        workspace: &mneme_store::Workspace,
+    ) -> Result<mneme_doc::ImportRequest, crate::CliError> {
+        let scope = parse_scope(&self.scope)?;
+        let base_revision = workspace.current_revision().map_err(store_error)?;
+        let document_id = self.document.as_deref().map(parse_record).transpose()?;
+        Ok(mneme_doc::ImportRequest {
+            actor: self.actor,
+            scope,
+            base_revision,
+            idempotency_key: self.idempotency_key,
+            document_id,
+            path: self.path,
+            title: self.title,
+            policy: import_policy(),
+            render_config: render_config(),
+        })
+    }
+}
+
+fn run_import(args: ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let is_dry_run = args.dry_run;
+    let mut workspace = if is_dry_run {
+        open_read_only(&args.root)?
     } else {
-        open(&root)?
+        open(&args.root)?
     };
-    let scope = parse_scope(&scope)?;
-    let base_revision = workspace.current_revision().map_err(store_error)?;
-    let document_id = document.as_deref().map(parse_record).transpose()?;
-    let request = mneme_doc::ImportRequest {
-        actor,
-        scope,
-        base_revision,
-        idempotency_key,
-        document_id,
-        path,
-        title,
-        policy: import_policy(),
-        render_config: render_config(),
-    };
+    let request = args.into_request(&workspace)?;
     let mut documents = mneme_doc::Documents::new(&mut workspace);
-    if dry_run {
+    if is_dry_run {
         let validated = documents
             .validate_working_file(request)
             .map_err(document_error)?;
         // A dry run of a document the real import would reject must not exit
         // successfully, or an operator reads "validation succeeded".
-        print_invalid(&validated)
-    } else {
-        let revision = documents
-            .import_working_file(request)
-            .map_err(document_error)?;
-        print(&revision_json(&revision))
+        return print_invalid(&validated);
     }
+    let revision = documents
+        .import_working_file(request)
+        .map_err(document_error)?;
+    print(&revision_json(&revision))
 }
 
 fn run_import_batch(
@@ -291,16 +305,26 @@ fn list_working_files(directory: &std::path::Path) -> Result<Vec<String>, crate:
         let Some(relative) = working_relative_path(&entry, &current.prefix) else {
             continue;
         };
-        let kind = entry.file_type().map_err(io_error)?;
-        if kind.is_dir() {
-            pending.reserve(1);
-            pending.push(Directory::open(&entry.path(), relative)?);
-        } else if kind.is_file() {
-            files.reserve(1);
-            files.push(relative);
-        }
+        collect_entry(&entry, relative, &mut pending, &mut files)?;
     }
     Ok(files)
+}
+
+fn collect_entry(
+    entry: &std::fs::DirEntry,
+    relative: String,
+    pending: &mut Vec<Directory>,
+    files: &mut Vec<String>,
+) -> Result<(), crate::CliError> {
+    let kind = entry.file_type().map_err(io_error)?;
+    if kind.is_dir() {
+        pending.reserve(1);
+        pending.push(Directory::open(&entry.path(), relative)?);
+    } else if kind.is_file() {
+        files.reserve(1);
+        files.push(relative);
+    }
+    Ok(())
 }
 
 fn read_entries(directory: &std::path::Path) -> Result<std::fs::ReadDir, crate::CliError> {

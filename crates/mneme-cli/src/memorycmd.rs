@@ -546,48 +546,52 @@ pub(crate) struct RetentionArgs {
 }
 
 fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let RetentionArgs {
-        root,
-        operation,
-        scope,
-        actor,
-        idempotency_key,
-        selector,
-        effective,
-        dry_run,
-    } = args;
-    let mut workspace = open(&root)?;
-    let operation = parse_operation(&operation)?;
-    let scope = parse_scope(&scope)?;
-    let selector = parse_selector(
-        operation,
-        selector.source,
-        selector.assertion,
-        selector.digest,
-    )?;
-    let effective = parse_effective(operation, effective)?;
-    let request = mneme_retention::Request {
-        actor,
-        scope,
-        base_revision: workspace.current_revision().map_err(store_error)?,
-        idempotency_key,
-        operation,
-        selector,
-        effective,
-        policy: mneme_retention::Policy {
-            version: mneme_retention::POLICY_VERSION.to_owned(),
-            retain_assertion_after_prune: true,
-            block_content_replay: true,
-            retain_withdrawn_evidence_metadata: true,
-        },
-    };
+    let mut workspace = open(&args.root)?;
+    let is_dry_run = args.dry_run;
+    let request = args.into_request(&workspace)?;
     let mut retention = mneme_retention::Engine::new(&mut workspace);
-    if dry_run {
+    if is_dry_run {
         let plan = retention.plan(request).map_err(retention_error)?;
         print(&plan_json(&plan))
     } else {
         let result = retention.execute(request).map_err(retention_error)?;
         print(&result_json(&result))
+    }
+}
+
+impl RetentionArgs {
+    fn into_request(
+        self,
+        workspace: &mneme_store::Workspace,
+    ) -> Result<mneme_retention::Request, crate::CliError> {
+        let operation = parse_operation(&self.operation)?;
+        let scope = parse_scope(&self.scope)?;
+        let selector = parse_selector(
+            operation,
+            self.selector.source,
+            self.selector.assertion,
+            self.selector.digest,
+        )?;
+        let effective = parse_effective(operation, self.effective)?;
+        Ok(mneme_retention::Request {
+            actor: self.actor,
+            scope,
+            base_revision: workspace.current_revision().map_err(store_error)?,
+            idempotency_key: self.idempotency_key,
+            operation,
+            selector,
+            effective,
+            policy: retention_policy(),
+        })
+    }
+}
+
+pub(crate) fn retention_policy() -> mneme_retention::Policy {
+    mneme_retention::Policy {
+        version: mneme_retention::POLICY_VERSION.to_owned(),
+        retain_assertion_after_prune: true,
+        block_content_replay: true,
+        retain_withdrawn_evidence_metadata: true,
     }
 }
 
@@ -670,6 +674,13 @@ fn parse_selector(
     // Every selector the chosen operation does not read is refused rather than
     // dropped, so an operator never believes content was erased that was not.
     let choice = SelectorChoice::parse(source, assertion, digest)?;
+    bind_selector(operation, choice)
+}
+
+fn bind_selector(
+    operation: mneme_retention::OperationKind,
+    choice: SelectorChoice,
+) -> Result<mneme_retention::Selector, crate::CliError> {
     match (operation, choice) {
         (mneme_retention::OperationKind::ValidTimeExpiry, SelectorChoice::Assertion(text))
         | (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Assertion(text))
@@ -686,15 +697,20 @@ fn parse_selector(
         (
             mneme_retention::OperationKind::SourcePruning | mneme_retention::OperationKind::Forget,
             SelectorChoice::Digest(text),
-        ) => Ok(mneme_retention::Selector::Content(parse_content_digest(
-            &text,
-        )?)),
-        (other, choice) => Err(crate::CliError::Message(format!(
-            "{} does not read {}; see --help for the selector it accepts",
-            other.name(),
-            choice.name()
-        ))),
+        ) => parse_content_digest(&text).map(mneme_retention::Selector::Content),
+        (other, choice) => Err(unsupported_selector(other, &choice)),
     }
+}
+
+fn unsupported_selector(
+    operation: mneme_retention::OperationKind,
+    choice: &SelectorChoice,
+) -> crate::CliError {
+    crate::CliError::Message(format!(
+        "{} does not read {}; see --help for the selector it accepts",
+        operation.name(),
+        choice.name()
+    ))
 }
 
 /// The single selector an operator supplied.

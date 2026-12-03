@@ -880,22 +880,7 @@ pub(crate) struct BenchmarkArgs {
 #[derive(Subcommand)]
 pub(crate) enum DocumentCmd {
     /// Validate or import the exact current working file.
-    Import {
-        root: std::path::PathBuf,
-        path: String,
-        #[arg(long)]
-        scope: String,
-        #[arg(long)]
-        actor: String,
-        #[arg(long)]
-        idempotency_key: String,
-        #[arg(long)]
-        document: Option<String>,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Import(documentcmd::ImportArgs),
     /// Import many working files as one atomic workspace revision.
     ///
     /// Each argument is a path relative to `<ROOT>/working/` or a glob with
@@ -1415,23 +1400,7 @@ fn describe(envelope: &mneme_core::RecordEnvelope) -> String {
         .assertion_lifecycle()
         .map(|lifecycle| format!(" lifecycle={}", lifecycle.symbol()))
         .unwrap_or_default();
-    let acquisition = if envelope.kind == mneme_core::RecordKind::SourceRevision {
-        mneme_memory::SourceView::parse(envelope.clone())
-            .ok()
-            .map(|source| match &source.derivation {
-                Some(derivation) => format!(
-                    " acquisition=derived(source={}@{}, backend={}, backend-version={})",
-                    derivation.source().source(),
-                    derivation.source().revision(),
-                    derivation.backend().as_str(),
-                    derivation.backend_version()
-                ),
-                None => format!(" acquisition={}", source.acquisition.symbol()),
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let acquisition = describe_acquisition(envelope).unwrap_or_default();
     format!(
         "valid {} {}@{} schema={} scope={}{}{}",
         envelope.kind.symbol(),
@@ -1444,6 +1413,23 @@ fn describe(envelope: &mneme_core::RecordEnvelope) -> String {
     )
 }
 
+fn describe_acquisition(envelope: &mneme_core::RecordEnvelope) -> Option<String> {
+    if envelope.kind != mneme_core::RecordKind::SourceRevision {
+        return None;
+    }
+    let source = mneme_memory::SourceView::parse(envelope.clone()).ok()?;
+    Some(match source.derivation {
+        Some(derivation) => format!(
+            " acquisition=derived(source={}@{}, backend={}, backend-version={})",
+            derivation.source().source(),
+            derivation.source().revision(),
+            derivation.backend().as_str(),
+            derivation.backend_version()
+        ),
+        None => format!(" acquisition={}", source.acquisition.symbol()),
+    })
+}
+
 fn show_json(envelope: &mneme_core::RecordEnvelope) -> Result<serde_json::Value, CliError> {
     let mut entry = serde_json::json!({
         "recordId": envelope.record_id.to_hex(),
@@ -1454,45 +1440,60 @@ fn show_json(envelope: &mneme_core::RecordEnvelope) -> Result<serde_json::Value,
         "lifecycle": envelope.assertion_lifecycle().map(|lifecycle| lifecycle.symbol()),
     });
     if envelope.kind == mneme_core::RecordKind::SourceRevision {
-        let source = mneme_memory::SourceView::parse(envelope.clone())
-            .map_err(|error| CliError::Message(error.to_string()))?;
-        let derivation = source.derivation.as_ref().map(|d| {
-            serde_json::json!({
-                "source": format!("{}@{}", d.source().source(), d.source().revision()),
-                "backend": d.backend().as_str(),
-                "backendVersion": d.backend_version(),
-            })
-        });
-        let obj = entry.as_object_mut().ok_or_else(|| {
-            CliError::Message("internal error: record summary is not a JSON object".to_owned())
-        })?;
-        obj.insert(
-            "acquisition".to_owned(),
-            serde_json::Value::String(source.acquisition.symbol().to_owned()),
-        );
-        obj.insert(
-            "reproducible".to_owned(),
-            serde_json::Value::Bool(source.acquisition.is_reproducible()),
-        );
-        obj.insert(
-            "derivation".to_owned(),
-            derivation.unwrap_or(serde_json::Value::Null),
-        );
-        obj.insert(
-            "derivedFrom".to_owned(),
-            source
-                .derived_from
-                .map(|pin| {
-                    serde_json::Value::String(format!("{}@{}", pin.source(), pin.revision()))
-                })
-                .unwrap_or(serde_json::Value::Null),
-        );
-        obj.insert(
-            "availability".to_owned(),
-            serde_json::Value::String(source.availability.name().to_owned()),
-        );
+        extend_source_summary(envelope, &mut entry)?;
     }
     Ok(entry)
+}
+
+fn extend_source_summary(
+    envelope: &mneme_core::RecordEnvelope,
+    entry: &mut serde_json::Value,
+) -> Result<(), CliError> {
+    let source = mneme_memory::SourceView::parse(envelope.clone())
+        .map_err(|error| CliError::Message(error.to_string()))?;
+    let derivation = source.derivation.as_ref().map(|d| {
+        serde_json::json!({
+            "source": format!("{}@{}", d.source().source(), d.source().revision()),
+            "backend": d.backend().as_str(),
+            "backendVersion": d.backend_version(),
+        })
+    });
+    let obj = entry.as_object_mut().ok_or_else(|| {
+        CliError::Message("internal error: record summary is not a JSON object".to_owned())
+    })?;
+    obj.extend(
+        source_summary_fields(&source, derivation).map(|(key, value)| (key.to_owned(), value)),
+    );
+    Ok(())
+}
+
+fn source_summary_fields(
+    source: &mneme_memory::SourceView,
+    derivation: Option<serde_json::Value>,
+) -> [(&'static str, serde_json::Value); 5] {
+    let derived_from = source
+        .derived_from
+        .as_ref()
+        .map(|pin| format!("{}@{}", pin.source(), pin.revision()));
+    [
+        (
+            "acquisition",
+            serde_json::Value::from(source.acquisition.symbol()),
+        ),
+        (
+            "reproducible",
+            serde_json::Value::Bool(source.acquisition.is_reproducible()),
+        ),
+        ("derivation", derivation.unwrap_or(serde_json::Value::Null)),
+        (
+            "derivedFrom",
+            derived_from.map_or(serde_json::Value::Null, serde_json::Value::String),
+        ),
+        (
+            "availability",
+            serde_json::Value::from(source.availability.name()),
+        ),
+    ]
 }
 
 fn digest_json(envelope: &mneme_core::RecordEnvelope) -> serde_json::Value {

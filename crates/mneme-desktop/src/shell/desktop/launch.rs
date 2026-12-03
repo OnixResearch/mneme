@@ -80,66 +80,101 @@ pub(super) fn parse_args() -> Result<Startup, String> {
 }
 
 /// Parse the launcher arguments after the program name.
-pub(super) fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, String> {
-    let mut workspace: Option<std::path::PathBuf> = None;
-    let mut scope = "user:default".to_owned();
-    let mut document: Option<String> = None;
-    let mut is_render_shell = false;
-    let mut is_folder = false;
-    let mut arguments = arguments;
+pub(super) fn parse_arguments(
+    mut arguments: impl Iterator<Item = String>,
+) -> Result<Startup, String> {
+    let mut parsed = Arguments::empty();
     while let Some(argument) = arguments.next() {
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_owned())),
-            None => (argument.as_str(), None),
-        };
-        let mut take_value = |flag: &str| -> Result<String, String> {
-            if let Some(value) = inline.clone() {
-                return accept_value(flag, value);
-            }
-            let value = arguments
-                .next()
-                .ok_or_else(|| format!("{flag} requires a value"))?;
-            accept_value(flag, value)
-        };
+        let (name, inline) = argument
+            .split_once('=')
+            .map_or((argument.as_str(), None), |pair| (pair.0, Some(pair.1)));
         match name {
             "-h" | "--help" => return Ok(Startup::Help),
             "-V" | "--version" => return Ok(Startup::Version),
-            "--workspace" => workspace = Some(std::path::PathBuf::from(take_value("--workspace")?)),
-            "--folder" => {
-                workspace = Some(std::path::PathBuf::from(take_value("--folder")?));
-                is_folder = true;
-            }
-            "--scope" => scope = take_value("--scope")?,
-            "--document" => document = Some(take_value("--document")?),
-            "--render-shell" => {
-                workspace = Some(std::path::PathBuf::from(take_value("--render-shell")?));
-                is_render_shell = true;
-            }
-            other => return Err(format!("unknown argument {other:?}")),
+            _ => parsed.apply(name, inline, &mut arguments)?,
         }
     }
-    let scope = super::parse_scope(&scope)?;
-    let document = match document {
-        Some(document) => Some(super::parse_document(&document)?),
-        None => None,
-    };
-    let choice = if workspace.is_none() {
-        WorkspaceChoice::DefaultPath
-    } else {
-        WorkspaceChoice::ExplicitPath
-    };
-    let config = Config {
-        workspace: workspace.unwrap_or_else(mneme_desktop::notes::default_workspace_path),
-        scope,
-        document,
-        is_folder,
-        settings: None,
-    };
-    Ok(if is_render_shell {
-        Startup::RenderShell(config)
-    } else {
-        Startup::Run(config, choice)
-    })
+    parsed.finish()
+}
+
+struct Arguments {
+    workspace: Option<std::path::PathBuf>,
+    scope: Option<String>,
+    document: Option<String>,
+    is_folder: bool,
+    is_render_shell: bool,
+}
+
+impl Arguments {
+    const fn empty() -> Self {
+        Self {
+            workspace: None,
+            scope: None,
+            document: None,
+            is_folder: false,
+            is_render_shell: false,
+        }
+    }
+
+    fn apply(
+        &mut self,
+        name: &str,
+        inline: Option<&str>,
+        arguments: &mut impl Iterator<Item = String>,
+    ) -> Result<(), String> {
+        let mut take_value = || {
+            let value = inline
+                .map(str::to_owned)
+                .or_else(|| arguments.next())
+                .ok_or_else(|| format!("{name} requires a value"))?;
+            accept_value(name, value)
+        };
+        match name {
+            "--workspace" | "--folder" | "--render-shell" => {
+                self.set_workspace(name, take_value()?)
+            }
+            "--scope" => self.scope = Some(take_value()?),
+            "--document" => self.document = Some(take_value()?),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+        Ok(())
+    }
+
+    fn set_workspace(&mut self, name: &str, path: String) {
+        self.workspace = Some(path.into());
+        self.is_folder |= name == "--folder";
+        self.is_render_shell |= name == "--render-shell";
+    }
+
+    fn finish(self) -> Result<Startup, String> {
+        let scope = super::parse_scope(self.scope.as_deref().unwrap_or("user:default"))?;
+        let document = self
+            .document
+            .as_deref()
+            .map(super::parse_document)
+            .transpose()?;
+        let (workspace, choice) = self.workspace.map_or_else(
+            || {
+                (
+                    mneme_desktop::notes::default_workspace_path(),
+                    WorkspaceChoice::DefaultPath,
+                )
+            },
+            |path| (path, WorkspaceChoice::ExplicitPath),
+        );
+        let config = Config {
+            workspace,
+            scope,
+            document,
+            is_folder: self.is_folder,
+            settings: None,
+        };
+        Ok(if self.is_render_shell {
+            Startup::RenderShell(config)
+        } else {
+            Startup::Run(config, choice)
+        })
+    }
 }
 
 /// Validate one flag value.
@@ -171,6 +206,16 @@ pub(super) fn canvas_directory(config: &Config) -> Option<std::path::PathBuf> {
 struct Opened {
     vault: mneme_desktop::notes::Vault,
     index: Result<mneme_notes::vault::NoteIndex, String>,
+    synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
+    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
+}
+
+impl Opened {
+    fn pristine_revision(&self) -> Option<mneme_core::WorkspaceRevisionId> {
+        let index = self.index.as_ref().ok()?;
+        super::onboarding::pristine_revision(&self.vault)
+            .filter(|revision| *revision == index.key().revision)
+    }
 }
 
 /// Outcome of opening the workspace at startup.
@@ -182,11 +227,6 @@ pub(super) struct BootResult {
     was_missing: bool,
     initial_revision: Option<mneme_core::WorkspaceRevisionId>,
     opened: Result<Opened, String>,
-    /// The first sync of a folder vault, when the vault keeps its notes in a
-    /// folder.
-    synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
-    /// The vault's settings, when there is a configuration directory.
-    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 }
 
 /// Open or create the workspace and index its notes.
@@ -194,53 +234,80 @@ pub(super) struct BootResult {
 /// This may run recovery over the whole workspace, so the running window calls
 /// it off the UI thread.
 pub(super) fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
-    let is_folder = config.is_folder;
     let canvas_directory = canvas_directory(&config);
-    let root = config.workspace;
-    let ledger = if config.is_folder {
-        root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
-    } else {
-        root.clone()
-    };
-    let was_missing = !ledger.join(mneme_store::LEDGER_FILE).exists();
-    let vault = if is_folder {
-        mneme_desktop::notes::Vault::ensure_folder(&root, super::DESKTOP_ACTOR, config.scope)
-    } else {
-        mneme_desktop::notes::Vault::ensure(&root, super::DESKTOP_ACTOR, config.scope)
-    };
-    let mut synced = None;
-    let mut prefs = None;
-    let mut initial_revision = None;
-    let opened = vault.map_err(|error| error.to_string()).map(|vault| {
-        let vault = match canvas_directory.as_deref() {
-            Some(directory) if !is_folder => vault.with_canvas_directory(directory),
-            Some(_) | None => vault,
-        };
-        prefs = config
-            .settings
-            .as_deref()
-            .map(|directory| mneme_desktop::notes::prefs::Store::open(directory, vault.root()));
-        if is_folder {
-            let scan = mneme_desktop::notes::folder::Scan::empty();
-            synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
-        }
-        let index = vault.index().map_err(|error| error.to_string());
-        let is_first_default_open = choice == WorkspaceChoice::DefaultPath
-            && was_missing
-            && !is_folder
-            && config.document.is_none();
-        if is_first_default_open && let Ok(index) = &index {
-            initial_revision = super::onboarding::pristine_revision(&vault)
-                .filter(|revision| *revision == index.key().revision);
-        }
-        Opened { vault, index }
+    let was_missing = ledger_missing(&config);
+    let vault = ensure_vault(&config.workspace, config.scope, config.is_folder);
+    let opened = vault.map(|vault| {
+        read_initial_state(
+            vault,
+            config.is_folder,
+            canvas_directory.as_deref(),
+            config.settings.as_deref(),
+        )
     });
+    let is_first_default_open = choice == WorkspaceChoice::DefaultPath
+        && was_missing
+        && !config.is_folder
+        && config.document.is_none();
+    let initial_revision = opened
+        .as_ref()
+        .ok()
+        .filter(|_| is_first_default_open)
+        .and_then(Opened::pristine_revision);
     BootResult {
-        root,
+        root: config.workspace,
         requested: config.document,
         was_missing,
         initial_revision,
         opened,
+    }
+}
+
+fn ledger_missing(config: &Config) -> bool {
+    let ledger = if config.is_folder {
+        config
+            .workspace
+            .join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
+            .join(mneme_store::LEDGER_FILE)
+    } else {
+        config.workspace.join(mneme_store::LEDGER_FILE)
+    };
+    !ledger.exists()
+}
+
+fn ensure_vault(
+    root: &std::path::Path,
+    scope: mneme_core::ScopeId,
+    is_folder: bool,
+) -> Result<mneme_desktop::notes::Vault, String> {
+    let result = if is_folder {
+        mneme_desktop::notes::Vault::ensure_folder(root, super::DESKTOP_ACTOR, scope)
+    } else {
+        mneme_desktop::notes::Vault::ensure(root, super::DESKTOP_ACTOR, scope)
+    };
+    result.map_err(|error| error.to_string())
+}
+
+fn read_initial_state(
+    mut vault: mneme_desktop::notes::Vault,
+    is_folder: bool,
+    canvas: Option<&std::path::Path>,
+    settings: Option<&std::path::Path>,
+) -> Opened {
+    if !is_folder && let Some(directory) = canvas {
+        vault = vault.with_canvas_directory(directory);
+    }
+    let prefs =
+        settings.map(|directory| mneme_desktop::notes::prefs::Store::open(directory, vault.root()));
+    let synced = is_folder.then(|| {
+        vault
+            .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+            .map_err(|error| error.to_string())
+    });
+    let index = vault.index().map_err(|error| error.to_string());
+    Opened {
+        vault,
+        index,
         synced,
         prefs,
     }
@@ -251,67 +318,75 @@ pub(super) fn apply_boot(
     state: &mut super::State,
     result: BootResult,
 ) -> iced::Task<super::Message> {
-    let root = result.root;
-    let Opened { vault, index } = match result.opened {
+    let opened = match result.opened {
         Ok(opened) => opened,
         Err(error) => {
-            state.message = format!("workspace {}: {error}", root.display());
+            state.message = format!("workspace {}: {error}", result.root.display());
             return iced::Task::none();
         }
     };
     state.folder_open.complete_startup(result.initial_revision);
+    state.vault_created = result.was_missing;
+    let (first, inbox, messages) = adopt_opened(state, opened);
+    if let Some(document) = result.requested.or(first) {
+        return open_first_note(state, document, inbox, messages);
+    }
+    let headline = if result.was_missing {
+        format!("workspace created at {}", result.root.display())
+    } else {
+        "no notes yet".to_owned()
+    };
+    apply_empty_boot(state, headline, messages);
+    inbox
+}
+
+fn adopt_opened(
+    state: &mut super::State,
+    opened: Opened,
+) -> (
+    Option<mneme_core::RecordId>,
+    iced::Task<super::Message>,
+    StartupMessages,
+) {
+    let Opened {
+        vault,
+        index,
+        synced,
+        prefs,
+    } = opened;
     super::adopt_vault_paths(state, &vault);
     state.message.clear();
-    state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
-    let synced = result
-        .synced
-        .map(|synced| super::apply_folder_report(state, synced));
-    if let Some(Some(summary)) = synced.as_ref() {
+    let synced = synced.and_then(|synced| super::apply_folder_report(state, synced));
+    if let Some(summary) = synced.as_ref() {
         state.folder_status = summary.clone();
     }
-    let settings_problem = super::navigation::remembered::adopt_prefs(state, result.prefs);
+    let settings_problem = super::navigation::remembered::adopt_prefs(state, prefs);
     super::plugins::load(state);
     let (spell_problem, inbox, first) = super::adopt_vault(state, vault, index);
-    let Some(document) = result.requested.or(first) else {
-        let headline = if result.was_missing {
-            format!("workspace created at {}", root.display())
-        } else if first.is_none() {
-            "no notes yet".to_owned()
-        } else {
-            state.notes_message.clone()
-        };
-        apply_empty_boot(
-            state,
-            headline,
-            StartupMessages {
-                synced: synced.flatten(),
-                settings_problem,
-                spell_problem,
-            },
-        );
-        return inbox;
-    };
+    (
+        first,
+        inbox,
+        StartupMessages {
+            synced,
+            settings_problem,
+            spell_problem,
+        },
+    )
+}
+
+fn open_first_note(
+    state: &mut super::State,
+    document: mneme_core::RecordId,
+    inbox: iced::Task<super::Message>,
+    messages: StartupMessages,
+) -> iced::Task<super::Message> {
     // The startup recovery failure and the first folder sync survive the load
     // result, which owns the header message from here on.
-    let suffix = [
-        state
-            .recovery
-            .as_ref()
-            .map(|recovery| format!("recovery: {recovery}")),
-        synced.flatten(),
-        settings_problem,
-        spell_problem,
-        (!state.keymap_problem.is_empty()).then(|| state.keymap_problem.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
     let announcement = super::NoteAnnouncement {
         message: None,
         settings: None,
-        suffix: (!suffix.is_empty()).then_some(suffix),
+        suffix: messages.load_suffix(state),
         is_focus_requested: false,
     };
     iced::Task::batch([super::begin_note_load(state, document, announcement), inbox])
@@ -332,19 +407,48 @@ struct StartupMessages {
     spell_problem: Option<String>,
 }
 
+impl StartupMessages {
+    fn into_clauses(self) -> [Option<String>; 3] {
+        [self.synced, self.settings_problem, self.spell_problem]
+    }
+
+    fn load_suffix(self, state: &super::State) -> Option<String> {
+        let keymap = (!state.keymap_problem.is_empty()).then_some(state.keymap_problem.as_str());
+        let mut clauses = recovery_clause(state)
+            .into_iter()
+            .chain(self.into_clauses().into_iter().flatten());
+        let Some(mut suffix) = clauses.next() else {
+            return keymap.map(str::to_owned);
+        };
+        for clause in clauses {
+            append_clause(&mut suffix, &clause);
+        }
+        if let Some(clause) = keymap {
+            append_clause(&mut suffix, clause);
+        }
+        (!suffix.is_empty()).then_some(suffix)
+    }
+}
+
+fn append_clause(message: &mut String, clause: &str) {
+    message.push_str(" · ");
+    message.push_str(clause);
+}
+
+fn recovery_clause(state: &super::State) -> Option<String> {
+    state
+        .recovery
+        .as_ref()
+        .map(|recovery| format!("recovery: {recovery}"))
+}
+
 /// Report a boot that opened no note: why, plus every startup message.
 fn apply_empty_boot(state: &mut super::State, headline: String, messages: StartupMessages) {
     state.message = headline;
-    if let Some(recovery) = state.recovery.clone() {
-        state.append_message(&format!("recovery: {recovery}"));
+    if let Some(clause) = recovery_clause(state) {
+        state.append_message(&clause);
     }
-    if let Some(synced) = messages.synced {
-        state.append_message(&synced);
-    }
-    if let Some(problem) = messages.settings_problem {
-        state.append_message(&problem);
-    }
-    if let Some(problem) = messages.spell_problem {
+    for problem in messages.into_clauses().into_iter().flatten() {
         state.append_message(&problem);
     }
     if !state.keymap_problem.is_empty() {

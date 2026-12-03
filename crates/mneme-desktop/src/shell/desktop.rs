@@ -153,37 +153,39 @@ enum PreviewImage {
 }
 
 pub fn run() -> iced::Result {
-    let (config, workspace_choice) = match launch::parse_args() {
-        Ok(Startup::Run(config, choice)) => (
-            Config {
-                settings: mneme_desktop::notes::prefs::Store::directory(),
-                ..config
-            },
-            choice,
-        ),
+    match launch::parse_args() {
+        Ok(Startup::Run(config, choice)) => run_application(config, choice),
         Ok(Startup::RenderShell(config)) => {
-            match render_headless_report(&config) {
-                Ok(report) => println!("{report}"),
-                Err(error) => {
-                    eprintln!("mneme-desktop: shell render failed: {error}");
-                    std::process::exit(1);
-                }
-            }
-            return Ok(());
+            print_shell_render(&config);
+            Ok(())
         }
         Ok(Startup::Help) => {
             print!("{USAGE}");
-            return Ok(());
+            Ok(())
         }
         Ok(Startup::Version) => {
             println!("mneme-desktop {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            Ok(())
         }
         Err(error) => {
             eprintln!("mneme-desktop: {error}\n\n{USAGE}");
             std::process::exit(2);
         }
-    };
+    }
+}
+
+fn print_shell_render(config: &Config) {
+    match render_headless_report(config) {
+        Ok(report) => println!("{report}"),
+        Err(error) => {
+            eprintln!("mneme-desktop: shell render failed: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_application(mut config: Config, workspace_choice: WorkspaceChoice) -> iced::Result {
+    config.settings = mneme_desktop::notes::prefs::Store::directory();
     iced::application(
         move || State::start(config.clone(), workspace_choice),
         update,
@@ -2791,33 +2793,38 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::InitialVaultReply(message) => *message,
         message => message,
     };
-    let task = update_message(state, message);
-    let fence = editing::dictating::guard(state);
-    let task = iced::Task::batch([task, fence]);
-    let task = match plugins::due(state) {
+    let task = update_with_background(state, message);
+    if !state.folder_open.is_initial() {
+        return task;
+    }
+    task.map(|message| match message {
+        Message::InitialVaultReply(_) => message,
+        message => Message::InitialVaultReply(Box::new(message)),
+    })
+}
+
+fn update_with_background(state: &mut State, message: Message) -> iced::Task<Message> {
+    let task = iced::Task::batch([
+        update_message(state, message),
+        editing::dictating::guard(state),
+    ]);
+    match plugins::due(state) {
         Some(layouts) => iced::Task::batch([task, layouts]),
         None => task,
-    };
-    if state.folder_open.is_initial() {
-        task.map(|message| match message {
-            Message::InitialVaultReply(_) => message,
-            message => Message::InitialVaultReply(Box::new(message)),
-        })
-    } else {
-        task
     }
 }
 
 fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
-    match message {
-        Message::FolderOpen(action) => return onboarding::update(state, action),
-        Message::Escape if state.folder_open.has_dialog() => {
-            return onboarding::update(state, onboarding::Action::Cancel);
-        }
-        Message::WindowResized(_) | Message::ReadFinished { .. } => {}
-        _ if state.folder_open.has_dialog() => return iced::Task::none(),
-        _ => onboarding::observe(state, &message),
+    if let Message::FolderOpen(action) = message {
+        return onboarding::update(state, action);
     }
+    if let Some(task) = folder_open_event(state, &message) {
+        return task;
+    }
+    update_unblocked(state, message)
+}
+
+fn update_unblocked(state: &mut State, message: Message) -> iced::Task<Message> {
     if let Message::Research(event) = message {
         return research::update(state, event);
     }
@@ -2831,10 +2838,19 @@ fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
         commands::finish_export(state, result);
         return iced::Task::none();
     }
-    if let Some(task) = update_export_or_background(state, &message) {
-        return task;
+    update_export_or_background(state, &message).unwrap_or_else(|| update_other(state, message))
+}
+
+fn folder_open_event(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
+    match message {
+        Message::Escape if state.folder_open.has_dialog() => {
+            return Some(onboarding::update(state, onboarding::Action::Cancel));
+        }
+        Message::WindowResized(_) | Message::ReadFinished { .. } => {}
+        _ if state.folder_open.has_dialog() => return Some(iced::Task::none()),
+        _ => onboarding::observe(state, message),
     }
-    update_other(state, message)
+    None
 }
 
 /// Claim a message that belongs to the export form or to a background task.
@@ -2872,31 +2888,35 @@ fn update_export_form(state: &mut State, message: &Message) -> Option<iced::Task
 }
 
 fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
+    update_loaded(state, message).or_else(|| update_finished(state, message))
+}
+
+fn update_loaded(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
     if let Message::Booted { result } = message {
-        return Some(match result.take() {
-            Some(result) if state.vault.is_none() => launch::apply_boot(state, result),
-            Some(_) | None => iced::Task::none(),
-        });
+        let result = result.take().filter(|_| state.vault.is_none());
+        return Some(
+            result.map_or_else(iced::Task::none, |result| launch::apply_boot(state, result)),
+        );
     }
     if let Message::NoteLoaded {
         result,
         announcement,
     } = message
     {
-        return Some(match result.take() {
-            Some(result) => apply_note_load(state, result, announcement),
-            None => iced::Task::none(),
-        });
+        return Some(result.take().map_or_else(iced::Task::none, |result| {
+            apply_note_load(state, result, announcement)
+        }));
     }
     if let Message::PanelsLoaded { result } = message {
-        return Some(match result.take() {
-            Some(result) => {
-                apply_panel_load(state, result);
-                iced::Task::none()
-            }
-            None => iced::Task::none(),
-        });
+        if let Some(result) = result.take() {
+            apply_panel_load(state, result);
+        }
+        return Some(iced::Task::none());
     }
+    None
+}
+
+fn update_finished(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
     if let Message::ReadFinished { result } = message {
         return Some(match result.take() {
             Some(result) => reads::apply_read(state, result),
@@ -3809,11 +3829,21 @@ fn proposal_decision_without_inspector(state: &State, shortcut: &Message) -> boo
 
 /// The focusable controls the current tab actually renders.
 fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
-    let mut targets = vec![FocusTarget::NoteFilter, FocusTarget::NewNote];
+    const MAX_FOCUS_TARGETS: usize = 6; // sidebar, largest panel, and cluster filter
+    let mut targets = Vec::with_capacity(MAX_FOCUS_TARGETS);
     let has_note = state
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
+    append_main_targets(state, has_note, &mut targets);
+    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+        targets.push(FocusTarget::ClusterFilter);
+    }
+    targets
+}
+
+fn append_main_targets(state: &State, has_note: bool, targets: &mut Vec<FocusTarget>) {
+    const SIDEBAR: [FocusTarget; 2] = [FocusTarget::NoteFilter, FocusTarget::NewNote];
     match state.context_tab {
         ContextTab::Links
         | ContextTab::Outline
@@ -3821,32 +3851,35 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         | ContextTab::Comments
         | ContextTab::Media
         | ContextTab::Direction => {
-            if has_note {
-                targets.insert(0, FocusTarget::Editor);
-            }
+            targets.extend(has_note.then_some(FocusTarget::Editor));
+            targets.extend(SIDEBAR);
         }
         ContextTab::Properties => {
-            if has_note {
-                targets.insert(0, FocusTarget::Editor);
-                targets.push(FocusTarget::PropertyName);
-                if !state.property_read_only {
-                    targets.push(FocusTarget::PropertyValue);
-                }
-            }
+            targets.extend(has_note.then_some(FocusTarget::Editor));
+            targets.extend(SIDEBAR);
+            append_property_targets(state, has_note, targets);
         }
         ContextTab::Engine => {
-            targets.push(FocusTarget::TableFilter);
-            if state.graph.is_some() {
-                targets.push(FocusTarget::GraphFilter);
-            }
-            targets.push(FocusTarget::RecallQuery);
+            targets.extend(SIDEBAR);
+            append_engine_targets(state, targets);
         }
-        ContextTab::Assistant => targets.push(FocusTarget::AssistantQuery),
+        ContextTab::Assistant => {
+            targets.extend([SIDEBAR[0], SIDEBAR[1], FocusTarget::AssistantQuery])
+        }
     }
-    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
-        targets.push(FocusTarget::ClusterFilter);
+}
+
+fn append_property_targets(state: &State, has_note: bool, targets: &mut Vec<FocusTarget>) {
+    if has_note {
+        targets.push(FocusTarget::PropertyName);
+        targets.extend((!state.property_read_only).then_some(FocusTarget::PropertyValue));
     }
-    targets
+}
+
+fn append_engine_targets(state: &State, targets: &mut Vec<FocusTarget>) {
+    targets.push(FocusTarget::TableFilter);
+    targets.extend(state.graph.is_some().then_some(FocusTarget::GraphFilter));
+    targets.push(FocusTarget::RecallQuery);
 }
 
 fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<iced::Task<Message>> {
@@ -4816,9 +4849,13 @@ fn view(state: &State) -> iced::Element<'_, Message> {
     if let Some(dialog) = onboarding::view(state) {
         return dialog;
     }
+    with_key_routing(state, dialog_stack(state, responsive_shell(state)))
+}
+
+fn responsive_shell(state: &State) -> iced::Element<'_, Message> {
     // The pane arrangement follows the width the compositor actually gives the
     // window, not the width it asked for.
-    let shell = iced::widget::responsive(move |size| {
+    iced::widget::responsive(move |size| {
         let layout = mneme_desktop::design::ShellLayout::for_width(size.width);
         mneme_desktop::design::shell_frame(
             layout,
@@ -4827,25 +4864,29 @@ fn view(state: &State) -> iced::Element<'_, Message> {
             views::main_pane(state, layout),
             views::context_pane(state, layout),
         )
-    });
+    })
+    .into()
+}
+
+fn dialog_stack<'a>(
+    state: &'a State,
+    shell: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
+    match (navigation::picker_view(state), views::export_dialog(state)) {
+        (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
+        (Some(picker), None) => iced::widget::stack![shell, picker].into(),
+        (None, Some(export)) => iced::widget::stack![shell, export].into(),
+        (None, None) => shell,
+    }
+}
+
+fn with_key_routing<'a>(
+    state: &State,
+    content: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
     let is_picker_open = state.navigation.picker.is_some();
     let keymap = state.keymap.clone();
-    let vim_routing = VimKeyRouting {
-        is_insert: state.editing.vim.is_enabled()
-            && state.editing.vim.mode() == mneme_notes::editing::VimMode::Insert
-            && state.editing.is_editor_focused
-            && !is_picker_open,
-        is_normal: state.editing.vim.is_enabled()
-            && state.editing.vim.mode() != mneme_notes::editing::VimMode::Insert
-            && state.editing.is_editor_focused,
-    };
-    let content: iced::Element<'_, Message> =
-        match (navigation::picker_view(state), views::export_dialog(state)) {
-            (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
-            (Some(picker), None) => iced::widget::stack![shell, picker].into(),
-            (None, Some(export)) => iced::widget::stack![shell, export].into(),
-            (None, None) => shell.into(),
-        };
+    let vim_routing = VimKeyRouting::from_state(state);
     mneme_desktop::keys::KeyLayer::new(content, move |event| {
         if is_picker_open && let Some(message) = navigation::picker_key(event) {
             return Some(mneme_desktop::keys::Claim::Take(message));
@@ -4859,6 +4900,17 @@ fn view(state: &State) -> iced::Element<'_, Message> {
 struct VimKeyRouting {
     is_insert: bool,
     is_normal: bool,
+}
+
+impl VimKeyRouting {
+    fn from_state(state: &State) -> Self {
+        let is_active = state.editing.vim.is_enabled() && state.editing.is_editor_focused;
+        let is_insert = state.editing.vim.mode() == mneme_notes::editing::VimMode::Insert;
+        Self {
+            is_insert: is_active && is_insert && state.navigation.picker.is_none(),
+            is_normal: is_active && !is_insert,
+        }
+    }
 }
 
 /// Width of the shell render evidence surface.

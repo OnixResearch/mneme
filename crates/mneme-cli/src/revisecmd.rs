@@ -53,33 +53,36 @@ pub(crate) fn run(args: ReviseArgs) -> Result<std::process::ExitCode, crate::Cli
         ));
     }
     let mut workspace = crate::open_workspace(&args.root)?;
-    let scope = crate::parse_scope_id(&args.scope)?;
-    let contract_targets = parse_contract_targets(&args.contract)?;
-    let proposed = parse_proposed_assertion(&args)?;
-    let base_revision = workspace
-        .current_revision()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let request = mneme_retention::contraction::RevisionRequest {
-        actor: args.actor,
-        scope,
-        base_revision,
-        idempotency_key: args.idempotency_key,
-        contract_targets,
-        proposed,
-        policy: mneme_retention::Policy {
-            version: mneme_retention::POLICY_VERSION.to_owned(),
-            retain_assertion_after_prune: true,
-            block_content_replay: true,
-            retain_withdrawn_evidence_metadata: true,
-        },
-        max_ancestry_nodes: args.max_ancestry_nodes,
-    };
+    let request = args.into_request(&workspace)?;
     let mut retention = mneme_retention::Engine::new(&mut workspace);
     let rev_plan = retention
         .plan_revision(request)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     crate::print_json(&revision_plan_json(&rev_plan))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+impl ReviseArgs {
+    fn into_request(
+        self,
+        workspace: &mneme_store::Workspace,
+    ) -> Result<mneme_retention::contraction::RevisionRequest, crate::CliError> {
+        let scope = crate::parse_scope_id(&self.scope)?;
+        let contract_targets = parse_contract_targets(&self.contract)?;
+        let proposed = parse_proposed_assertion(&self)?;
+        Ok(mneme_retention::contraction::RevisionRequest {
+            actor: self.actor,
+            scope,
+            base_revision: workspace
+                .current_revision()
+                .map_err(|error| crate::CliError::Message(error.to_string()))?,
+            idempotency_key: self.idempotency_key,
+            contract_targets,
+            proposed,
+            policy: crate::memorycmd::retention_policy(),
+            max_ancestry_nodes: self.max_ancestry_nodes,
+        })
+    }
 }
 
 fn parse_contract_targets(

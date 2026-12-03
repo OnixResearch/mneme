@@ -55,17 +55,24 @@ pub(crate) fn parse_attachments(
     let mut parsed = Vec::with_capacity(specs.len());
     let mut seen_aliases = std::collections::BTreeSet::new();
     for spec in specs {
-        let attachment = mneme_api::federation::parse_attachment_spec(spec)
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        if !seen_aliases.insert(attachment.alias.clone()) {
-            return Err(crate::CliError::Message(format!(
-                "duplicate --attach alias {:?}",
-                attachment.alias
-            )));
-        }
-        parsed.push(attachment);
+        parsed.push(parse_unique_attachment(spec, &mut seen_aliases)?);
     }
     Ok(parsed)
+}
+
+fn parse_unique_attachment(
+    spec: &str,
+    seen_aliases: &mut std::collections::BTreeSet<String>,
+) -> Result<mneme_api::federation::ParsedAttachment, crate::CliError> {
+    let attachment = mneme_api::federation::parse_attachment_spec(spec)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    if !seen_aliases.insert(attachment.alias.clone()) {
+        return Err(crate::CliError::Message(format!(
+            "duplicate --attach alias {:?}",
+            attachment.alias
+        )));
+    }
+    Ok(attachment)
 }
 
 fn resolve_local_attachment_revision(
@@ -95,9 +102,6 @@ pub(crate) fn resolve_datalog_sources(
     limits: &mneme_datalog::Limits,
     read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
 ) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
-    if attachments.is_empty() {
-        return Ok(Vec::new());
-    }
     let has_remote = attachments.iter().any(|item| {
         matches!(
             item.target,
@@ -105,24 +109,38 @@ pub(crate) fn resolve_datalog_sources(
         )
     });
     if !has_remote {
-        let mut sources = Vec::with_capacity(attachments.len());
-        for item in attachments {
-            if let mneme_api::federation::AttachmentTarget::Local(root) = item.target {
-                sources.push(local_source(item.alias, root, item.revision, read_hlc)?);
-            }
-        }
-        return Ok(sources);
+        return resolve_local_sources(attachments, read_hlc);
     }
+    resolve_remote_sources(attachments, remote, scope, limits, read_hlc)
+}
+
+fn resolve_local_sources(
+    attachments: Vec<mneme_api::federation::ParsedAttachment>,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
+) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
+    let mut sources = Vec::with_capacity(attachments.len());
+    for item in attachments {
+        let mneme_api::federation::AttachmentTarget::Local(root) = item.target else {
+            return Err(crate::CliError::Message(
+                "remote attachment requires the federation resolver".to_owned(),
+            ));
+        };
+        sources.push(local_source(item.alias, root, item.revision, read_hlc)?);
+    }
+    Ok(sources)
+}
+
+fn resolve_remote_sources(
+    attachments: Vec<mneme_api::federation::ParsedAttachment>,
+    remote: &RemoteAttachOptions,
+    scope: &mneme_core::ScopeId,
+    limits: &mneme_datalog::Limits,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
+) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
     let peer_addrs = parse_peer_addrs(&remote.peer_addr)?;
     let secret_key = load_optional_secret_key(remote.iroh_identity.as_deref())?;
     let fed_limits = datalog_to_federation_limits(limits)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            crate::CliError::Message(format!("cannot start async runtime: {error}"))
-        })?;
-    runtime.block_on(async move {
+    attachment_runtime()?.block_on(async move {
         let endpoint = bind_iroh_endpoint(secret_key, remote.iroh_no_relay).await?;
         let resolver = RemoteResolver {
             endpoint,
@@ -135,6 +153,13 @@ pub(crate) fn resolve_datalog_sources(
         resolver.endpoint.close().await;
         sources
     })
+}
+
+fn attachment_runtime() -> Result<tokio::runtime::Runtime, crate::CliError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| crate::CliError::Message(format!("cannot start async runtime: {error}")))
 }
 
 fn local_source(
@@ -168,28 +193,34 @@ impl RemoteResolver<'_> {
     ) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
         let mut sources = Vec::with_capacity(attachments.len());
         for item in attachments {
-            let source = match item.target {
-                mneme_api::federation::AttachmentTarget::Local(root) => {
-                    local_source(item.alias, root, item.revision, self.read_hlc)?
-                }
-                mneme_api::federation::AttachmentTarget::Iroh {
-                    node_id,
-                    canonical_uri,
-                } => {
-                    self.fetch(
-                        node_id,
-                        RemoteBinding {
-                            alias: &item.alias,
-                            locator: &canonical_uri,
-                            revision: item.revision,
-                        },
-                    )
-                    .await?
-                }
-            };
-            sources.push(source);
+            sources.push(self.resolve_one(item).await?);
         }
         Ok(sources)
+    }
+
+    async fn resolve_one(
+        &self,
+        item: mneme_api::federation::ParsedAttachment,
+    ) -> Result<mneme_datalog::FederatedVaultSource, crate::CliError> {
+        match item.target {
+            mneme_api::federation::AttachmentTarget::Local(root) => {
+                local_source(item.alias, root, item.revision, self.read_hlc)
+            }
+            mneme_api::federation::AttachmentTarget::Iroh {
+                node_id,
+                canonical_uri,
+            } => {
+                self.fetch(
+                    node_id,
+                    RemoteBinding {
+                        alias: &item.alias,
+                        locator: &canonical_uri,
+                        revision: item.revision,
+                    },
+                )
+                .await
+            }
+        }
     }
 
     async fn fetch(
@@ -201,24 +232,31 @@ impl RemoteResolver<'_> {
         let client =
             mneme_api::federation::VaultFederationClient::connect_iroh(self.endpoint.clone(), addr);
         let external = client
-            .fetch_external_vault_view(mneme_api::federation::RemoteViewFetchOptions {
-                alias: binding.alias,
-                locator: binding.locator,
-                scope: self.scope,
-                revision: binding.revision,
-                read_hlc: if binding.revision.is_some() {
-                    None
-                } else {
-                    self.read_hlc
-                },
-                limits: self.limits,
-                access: &mneme_memory::Access::Operator,
-            })
+            .fetch_external_vault_view(self.view_options(binding))
             .await
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
         Ok(mneme_datalog::FederatedVaultSource::External(Box::new(
             external,
         )))
+    }
+
+    fn view_options<'a>(
+        &'a self,
+        binding: RemoteBinding<'a>,
+    ) -> mneme_api::federation::RemoteViewFetchOptions<'a> {
+        mneme_api::federation::RemoteViewFetchOptions {
+            alias: binding.alias,
+            locator: binding.locator,
+            scope: self.scope,
+            revision: binding.revision,
+            read_hlc: if binding.revision.is_some() {
+                None
+            } else {
+                self.read_hlc
+            },
+            limits: self.limits,
+            access: &mneme_memory::Access::Operator,
+        }
     }
 }
 
@@ -242,26 +280,34 @@ pub(crate) fn resolve_reason_sources(
         max_supports_per_fact: 8,
         max_recursion_depth: 32,
     };
-    let read_hlc = if attachments.iter().any(|item| item.revision.is_none()) {
-        Some(mneme_kernel::hlc::HybridTimestamp {
-            physical_ns: crate::now_timestamp()?.nanos(),
-            logical: 0,
-        })
-    } else {
-        None
-    };
+    let read_hlc = reason_read_hlc(&attachments)?;
     let resolved = resolve_datalog_sources(attachments, remote, scope, &datalog_limits, read_hlc)?;
-    Ok(resolved
-        .into_iter()
-        .map(|source| match source {
-            mneme_datalog::FederatedVaultSource::Local(local) => {
-                mneme_api::FederatedReasonSource::Local(local)
-            }
-            mneme_datalog::FederatedVaultSource::External(external) => {
-                mneme_api::FederatedReasonSource::External(external)
-            }
-        })
-        .collect())
+    Ok(resolved.into_iter().map(into_reason_source).collect())
+}
+
+fn into_reason_source(
+    source: mneme_datalog::FederatedVaultSource,
+) -> mneme_api::FederatedReasonSource {
+    match source {
+        mneme_datalog::FederatedVaultSource::Local(local) => {
+            mneme_api::FederatedReasonSource::Local(local)
+        }
+        mneme_datalog::FederatedVaultSource::External(external) => {
+            mneme_api::FederatedReasonSource::External(external)
+        }
+    }
+}
+
+fn reason_read_hlc(
+    attachments: &[mneme_api::federation::ParsedAttachment],
+) -> Result<Option<mneme_kernel::hlc::HybridTimestamp>, crate::CliError> {
+    if attachments.iter().all(|item| item.revision.is_some()) {
+        return Ok(None);
+    }
+    Ok(Some(mneme_kernel::hlc::HybridTimestamp {
+        physical_ns: crate::now_timestamp()?.nanos(),
+        logical: 0,
+    }))
 }
 
 /// Run `mneme memory serve`: serve one vault strictly read-only over `irpc`.
@@ -321,12 +367,19 @@ async fn serve(
     secret_key: Option<iroh::SecretKey>,
     args: &ServeArgs,
 ) -> Result<std::process::ExitCode, crate::CliError> {
+    let (router, quinn) = start_server(config, secret_key, args).await?;
+    stop_server(router, quinn).await?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+async fn start_server(
+    config: mneme_api::federation::ServerConfig,
+    secret_key: Option<iroh::SecretKey>,
+    args: &ServeArgs,
+) -> Result<(iroh::protocol::Router, Option<QuinnListener>), crate::CliError> {
     let server = mneme_api::federation::VaultFederationServer::spawn(config)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let identity = match secret_key {
-        Some(key) => key,
-        None => iroh::SecretKey::from_bytes(&random_seed_bytes()?),
-    };
+    let identity = server_identity(secret_key)?;
     let endpoint = bind_iroh_endpoint(Some(identity.clone()), args.no_relay).await?;
     let router = server.serve_iroh(endpoint.clone());
     let quinn = args
@@ -338,7 +391,22 @@ async fn serve(
         quinn.as_ref().map(|listener| listener.address),
         server.allowlist().len(),
     )?;
+    Ok((router, quinn))
+}
 
+fn server_identity(
+    secret_key: Option<iroh::SecretKey>,
+) -> Result<iroh::SecretKey, crate::CliError> {
+    if let Some(key) = secret_key {
+        return Ok(key);
+    }
+    Ok(iroh::SecretKey::from_bytes(&random_seed_bytes()?))
+}
+
+async fn stop_server(
+    router: iroh::protocol::Router,
+    quinn: Option<QuinnListener>,
+) -> Result<(), crate::CliError> {
     let signal = wait_for_shutdown_signal().await;
     if let Some(listener) = quinn {
         listener.task.abort();
@@ -348,8 +416,7 @@ async fn serve(
     })?;
     signal.map_err(|error| {
         crate::CliError::Message(format!("federation shutdown signal failed: {error}"))
-    })?;
-    Ok(std::process::ExitCode::SUCCESS)
+    })
 }
 
 struct QuinnListener {

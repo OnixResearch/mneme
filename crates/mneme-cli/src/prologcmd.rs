@@ -59,26 +59,16 @@ struct PreparedProof {
     request: mneme_api::FederatedReasonWithSourcesRequest,
 }
 
-fn prepare(command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
+fn prepare(mut command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
     let attachments = crate::federationcmd::parse_attachments(&command.attach)?;
-    let primary_revision = command
-        .at
-        .as_deref()
-        .map(mneme_core::WorkspaceRevisionId::from_hex)
-        .transpose()
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let primary_revision = parse_revision(command.at.as_deref())?;
     let engine = configured_engine()?;
-    let program = read_program(&command.rules)?;
-    let goal = parse_goal(&command.goal)?;
-    let request_limits = command.limits.limits();
-    let scope = crate::parse_scope_id(&command.scope)?;
-    let metadata = capability_metadata(&engine, &program, &goal, &request_limits)?;
-    let variables = classify_variables(&goal, command.local)?;
+    let (scope, metadata, query) = command.prepare_goal(&engine)?;
     let sources = crate::federationcmd::resolve_reason_sources(
         attachments,
         &command.remote_attach,
         &scope,
-        &request_limits,
+        &query.limits,
     )?;
     Ok(PreparedProof {
         root: command.root,
@@ -89,17 +79,48 @@ fn prepare(command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
             scope,
             primary_revision,
             sources,
-            query: mneme_api::ReasonQuery {
-                mode: command.mode.query_mode(),
-                goal,
-                variables,
-                rules: program.rules,
-                assumptions: Vec::new(),
-                features: program.features,
-                limits: request_limits,
-            },
+            query,
         },
     })
+}
+
+fn parse_revision(
+    text: Option<&str>,
+) -> Result<Option<mneme_core::WorkspaceRevisionId>, crate::CliError> {
+    text.map(mneme_core::WorkspaceRevisionId::from_hex)
+        .transpose()
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
+}
+
+impl ProveCommand {
+    fn prepare_goal(
+        &mut self,
+        engine: &std::path::Path,
+    ) -> Result<
+        (
+            mneme_core::ScopeId,
+            mneme_prolog::CapabilityMetadata,
+            mneme_api::ReasonQuery,
+        ),
+        crate::CliError,
+    > {
+        let program = read_program(&self.rules)?;
+        let goal = parse_goal(&self.goal)?;
+        let limits = self.limits.limits();
+        let scope = crate::parse_scope_id(&self.scope)?;
+        let metadata = capability_metadata(engine, &program, &goal, &limits)?;
+        let variables = classify_variables(&goal, std::mem::take(&mut self.local))?;
+        let query = mneme_api::ReasonQuery {
+            mode: self.mode.query_mode(),
+            goal,
+            variables,
+            rules: program.rules,
+            assumptions: Vec::new(),
+            features: program.features,
+            limits,
+        };
+        Ok((scope, metadata, query))
+    }
 }
 
 fn classify_variables(
