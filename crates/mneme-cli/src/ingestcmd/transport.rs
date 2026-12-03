@@ -5,6 +5,17 @@ pub(crate) const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum retained PDF size (256 MiB, matching `mneme pages`).
 pub(crate) const MAX_PDF_BYTES: usize = 256 * 1024 * 1024;
 
+// The per-request byte limit follows the fixed curl options.
+const CURL_REQUEST_FLAGS: [&str; 7] = [
+    "--fail-with-body",
+    "--silent",
+    "--show-error",
+    "--location",
+    "--max-time",
+    "30",
+    "--max-filesize",
+];
+
 /// Resource, accepted media type, and response budget for one fetch.
 pub(crate) struct GetRequest<'a> {
     pub(crate) url: &'a str,
@@ -48,17 +59,10 @@ fn curl_output(request: &GetRequest<'_>) -> Result<std::process::Output, String>
 }
 
 fn curl_command(request: &GetRequest<'_>) -> std::process::Command {
-    const FLAGS: [&str; 7] = [
-        "--fail-with-body",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--max-time",
-        "30",
-        "--max-filesize",
-    ];
     let mut command = std::process::Command::new("curl");
-    command.args(FLAGS).arg(request.max_bytes.to_string());
+    command
+        .args(CURL_REQUEST_FLAGS)
+        .arg(request.max_bytes.to_string());
     command.arg("-H").arg(format!("Accept: {}", request.accept));
     command.args([
         "-H",

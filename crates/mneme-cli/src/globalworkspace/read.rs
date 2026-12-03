@@ -1636,11 +1636,13 @@ fn push_retracted_claim_flags(
             continue;
         }
         flags.push(retraction_flag(
-            meta.kind,
-            Some(meta.claim_id.clone()),
-            None,
-            meta.recorded_at.as_str(),
             tag,
+            RetractionPayload {
+                kind: meta.kind,
+                claim_id: Some(meta.claim_id.clone()),
+                source_id: None,
+                recorded_at: &meta.recorded_at,
+            },
         ));
     }
 }
@@ -1652,13 +1654,7 @@ fn push_withdrawn_claim_source_flags(
     recorded_at: &str,
 ) {
     for source_id in withdrawn_claim_sources {
-        flags.push(retraction_flag(
-            "related_source_retracted",
-            None,
-            Some(source_id.to_hex()),
-            recorded_at,
-            tag,
-        ));
+        flags.push(source_retraction(tag, source_id.to_hex(), recorded_at));
     }
 }
 
@@ -1673,31 +1669,49 @@ fn push_withdrawn_source_ref_flags(
         if let Ok(source_id) = mneme_core::RecordId::from_hex(&source_ref.source_id)
             && withdrawn_sources.contains(&source_id)
         {
-            flags.push(retraction_flag(
-                "related_source_retracted",
-                None,
-                Some(source_ref.source_id.clone()),
-                recorded_at,
+            flags.push(source_retraction(
                 tag,
+                source_ref.source_id.clone(),
+                recorded_at,
             ));
         }
     }
 }
 
-fn retraction_flag(
+struct RetractionPayload<'a> {
     kind: &'static str,
-    retracted_claim_id: Option<String>,
-    retracted_source_id: Option<String>,
-    recorded_at: &str,
+    claim_id: Option<String>,
+    source_id: Option<String>,
+    recorded_at: &'a str,
+}
+
+fn source_retraction(
     tag: &RetractionFlagTag<'_>,
+    source_id: String,
+    recorded_at: &str,
+) -> RecentRetractionFlag {
+    retraction_flag(
+        tag,
+        RetractionPayload {
+            kind: "related_source_retracted",
+            claim_id: None,
+            source_id: Some(source_id),
+            recorded_at,
+        },
+    )
+}
+
+fn retraction_flag(
+    tag: &RetractionFlagTag<'_>,
+    payload: RetractionPayload<'_>,
 ) -> RecentRetractionFlag {
     RecentRetractionFlag {
-        kind: flag_kind_text(kind),
-        retracted_claim_id,
-        retracted_source_id,
+        kind: flag_kind_text(payload.kind),
+        retracted_claim_id: payload.claim_id,
+        retracted_source_id: payload.source_id,
         subject_id: tag.subject_id.to_owned(),
         predicate: tag.predicate.to_owned(),
-        recorded_at: recorded_at.to_owned(),
+        recorded_at: payload.recorded_at.to_owned(),
     }
 }
 
