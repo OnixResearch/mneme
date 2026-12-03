@@ -310,11 +310,11 @@ pub fn is_community_connected(
             }
         }
     }
-    let connected = visited.len() == member_indices.len();
+    let is_connected = visited.len() == member_indices.len();
     // The walk stays inside the member set and never sees more nodes than it.
     debug_assert!(visited.len() <= member_indices.len());
     debug_assert!(visited.iter().all(|idx| member_indices.contains(idx)));
-    connected
+    is_connected
 }
 
 #[derive(Clone)]

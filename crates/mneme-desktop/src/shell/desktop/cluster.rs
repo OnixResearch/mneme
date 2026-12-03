@@ -361,6 +361,22 @@ fn next_commit_serial(panel: &mut Panel) -> u64 {
     panel.commit_serial
 }
 
+/// Run `inline` or `background` for `dispatch`: both receive the same state and
+/// owned argument, so the mode changes only where the work runs, never what the
+/// operation returns.
+fn dispatch_mode<T, A>(
+    dispatch: LoadDispatch,
+    state: &mut State,
+    argument: A,
+    inline: impl FnOnce(&mut State, A) -> T,
+    background: impl FnOnce(&mut State, A) -> T,
+) -> T {
+    match dispatch {
+        LoadDispatch::Inline => inline(state, argument),
+        LoadDispatch::Background => background(state, argument),
+    }
+}
+
 fn load_graph(state: &mut State) -> iced::Task<Message> {
     state.cluster.filter_pending = None;
     if state.vault.is_none() {
@@ -369,10 +385,13 @@ fn load_graph(state: &mut State) -> iced::Task<Message> {
     }
     let serial = next_graph_serial(&mut state.cluster);
     state.cluster.graph_loading = true;
-    match state.work.dispatch {
-        LoadDispatch::Inline => load_graph_inline(state, serial),
-        LoadDispatch::Background => load_graph_background(state, serial),
-    }
+    dispatch_mode(
+        state.work.dispatch,
+        state,
+        serial,
+        load_graph_inline,
+        load_graph_background,
+    )
 }
 
 fn load_graph_inline(state: &mut State, serial: u64) -> iced::Task<Message> {
@@ -410,10 +429,13 @@ fn inspect_node(
     serial: u64,
     node_id: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    match state.work.dispatch {
-        LoadDispatch::Inline => inspect_node_inline(state, serial, node_id),
-        LoadDispatch::Background => inspect_node_background(state, serial, node_id),
-    }
+    dispatch_mode(
+        state.work.dispatch,
+        state,
+        (serial, node_id),
+        |state, capture| inspect_node_inline(state, capture.0, capture.1),
+        |state, capture| inspect_node_background(state, capture.0, capture.1),
+    )
 }
 
 fn inspect_node_inline(
@@ -468,10 +490,13 @@ fn inspect_edge(
     serial: u64,
     edge_id: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    match state.work.dispatch {
-        LoadDispatch::Inline => inspect_edge_inline(state, serial, edge_id),
-        LoadDispatch::Background => inspect_edge_background(state, serial, edge_id),
-    }
+    dispatch_mode(
+        state.work.dispatch,
+        state,
+        (serial, edge_id),
+        |state, capture| inspect_edge_inline(state, capture.0, capture.1),
+        |state, capture| inspect_edge_background(state, capture.0, capture.1),
+    )
 }
 
 fn inspect_edge_inline(
@@ -564,22 +589,25 @@ fn dispatch_decision(
     serial: u64,
     request: mneme_desktop::model::cluster::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
-    match state.work.dispatch {
-        LoadDispatch::Inline => commit_decision_inline(state, serial, &request),
-        LoadDispatch::Background => commit_decision_background(state, serial, request),
-    }
+    dispatch_mode(
+        state.work.dispatch,
+        state,
+        request,
+        |state, request| commit_decision_inline(state, serial, request),
+        |state, request| commit_decision_background(state, serial, request),
+    )
 }
 
 fn commit_decision_inline(
     state: &mut State,
     serial: u64,
-    request: &mneme_desktop::model::cluster::EdgeDecisionRequest,
+    request: mneme_desktop::model::cluster::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
     let Some(vault) = state.vault.as_ref() else {
         return iced::Task::none();
     };
     let outcome = vault
-        .decide_cluster_edge(request)
+        .decide_cluster_edge(&request)
         .map_err(|err| err.to_string());
     update(
         state,

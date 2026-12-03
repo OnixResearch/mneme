@@ -255,19 +255,6 @@ pub struct ExplorerGraph {
 impl ExplorerGraph {
     /// Human-readable coverage line including epistemic & non-absence disclaimer.
     pub fn coverage_label(&self) -> String {
-        let mut reasons = Vec::with_capacity(4);
-        if self.coverage.node_limit_reached {
-            reasons.push("node cap reached");
-        }
-        if self.coverage.edge_limit_reached {
-            reasons.push("edge cap reached");
-        }
-        if self.coverage.depth_limit_reached {
-            reasons.push("depth cap reached");
-        }
-        if reasons.is_empty() {
-            reasons.push("within declared caps");
-        }
         let proposed_count = self
             .edges
             .iter()
@@ -282,8 +269,31 @@ impl ExplorerGraph {
             self.clusters.len(),
             self.max_nodes,
             self.max_edges,
-            reasons.join(", ")
+            CapLabels(&self.coverage)
         )
+    }
+}
+
+struct CapLabels<'a>(&'a ExplorerCoverage);
+
+impl std::fmt::Display for CapLabels<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut labels = [
+            self.0.node_limit_reached.then_some("node cap reached"),
+            self.0.edge_limit_reached.then_some("edge cap reached"),
+            self.0.depth_limit_reached.then_some("depth cap reached"),
+        ]
+        .into_iter()
+        .flatten();
+        let Some(first) = labels.next() else {
+            return out.write_str("within declared caps");
+        };
+        out.write_str(first)?;
+        for label in labels {
+            out.write_str(", ")?;
+            out.write_str(label)?;
+        }
+        Ok(())
     }
 }
 

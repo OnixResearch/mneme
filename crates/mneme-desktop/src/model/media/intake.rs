@@ -243,7 +243,7 @@ impl crate::notes::Vault {
             )?,
         };
         Ok(AudioDrafts {
-            pin: mneme_core::SourcePin::new(record, revision),
+            pin: mneme_core::SourcePin::new(draft.record_id, draft.revision_id),
             seed,
             draft,
             blob,
