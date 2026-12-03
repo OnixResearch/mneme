@@ -96,27 +96,36 @@ impl PushTally {
     }
 }
 
+/// Named inputs for one signed-bundle push over an Aspen Unix socket.
+pub(crate) struct PushOptions<'a> {
+    pub(crate) config: &'a std::path::Path,
+    pub(crate) root: &'a std::path::Path,
+    pub(crate) socket: &'a std::path::Path,
+    pub(crate) device: &'a str,
+    pub(crate) scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
+    pub(crate) authority_refs: &'a [String],
+}
+
 /// Export signed Mneme bundles + asset chunks into a staging dir and push them
 /// over an Aspen Unix socket with SHA-256 verification.
-pub(crate) fn push(
-    config: &std::path::Path,
-    root: &std::path::Path,
-    socket: &std::path::Path,
-    device: &str,
-    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
-    authority_refs: &[String],
-) -> Result<serde_json::Value, crate::CliError> {
-    validate_segment(device, "device")?;
-    let (staging, export_report) = stage_export(config, root, device, scopes)?;
-    let device_dir = staging.path().join(device);
+pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
+    validate_segment(options.device, SegmentLabel::DEVICE)?;
+    let (staging, export_report) =
+        stage_export(options.config, options.root, options.device, options.scopes)?;
+    let device_dir = staging.path().join(options.device);
     let context = PushContext {
-        socket,
-        device,
+        socket: options.socket,
+        device: options.device,
         device_dir: &device_dir,
-        authority_refs,
+        authority_refs: options.authority_refs,
     };
     let tally = push_staged(&context)?;
-    Ok(push_report(socket, device, tally, export_report))
+    Ok(push_report(
+        options.socket,
+        options.device,
+        tally,
+        export_report,
+    ))
 }
 
 fn stage_export(
@@ -275,30 +284,43 @@ impl PullTally {
     }
 }
 
+/// Named inputs for one signed-bundle pull over an Aspen Unix socket.
+pub(crate) struct PullOptions<'a> {
+    pub(crate) config: &'a std::path::Path,
+    pub(crate) root: &'a std::path::Path,
+    pub(crate) socket: &'a std::path::Path,
+    pub(crate) device: &'a str,
+    pub(crate) actor: &'a str,
+    pub(crate) authority_refs: &'a [String],
+}
+
 /// Pull peer signed bundles + asset chunks from an Aspen Unix socket, verify
 /// SHA-256 digests and relative paths, and import via Mneme's trusted exchange path.
-pub(crate) fn pull(
-    config: &std::path::Path,
-    root: &std::path::Path,
-    socket: &std::path::Path,
-    device: &str,
-    actor: &str,
-    authority_refs: &[String],
-) -> Result<serde_json::Value, crate::CliError> {
-    validate_segment(device, "device")?;
-    let entries = list_peer_entries(socket, device, authority_refs)?;
+pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
+    validate_segment(options.device, SegmentLabel::DEVICE)?;
+    let entries = list_peer_entries(options.socket, options.device, options.authority_refs)?;
     let staging = staging_directory()?;
     let context = FetchContext {
-        socket,
-        device,
-        authority_refs,
+        socket: options.socket,
+        device: options.device,
+        authority_refs: options.authority_refs,
         staging: staging.path(),
     };
     let tally = fetch_entries(&context, &entries)?;
-    let import_report =
-        mneme_desktop::notes::exchange::import(config, root, staging.path(), device, actor)
-            .map_err(exchange_failure)?;
-    Ok(pull_report(socket, device, tally, import_report))
+    let import_report = mneme_desktop::notes::exchange::import(
+        options.config,
+        options.root,
+        staging.path(),
+        options.device,
+        options.actor,
+    )
+    .map_err(exchange_failure)?;
+    Ok(pull_report(
+        options.socket,
+        options.device,
+        tally,
+        import_report,
+    ))
 }
 
 fn list_request(device: &str, authority_refs: &[String]) -> ExchangeRequest {
@@ -359,7 +381,7 @@ fn fetch_entry(
     if entry.device == context.device {
         return Ok(());
     }
-    validate_segment(&entry.device, "peer device")?;
+    validate_segment(&entry.device, SegmentLabel::PEER_DEVICE)?;
     validate_rel_path(&entry.rel_path)?;
     let bytes = fetched_bytes(context, entry)?;
     verify_digest(entry, &bytes)?;
@@ -671,7 +693,7 @@ fn required_payload(req: &ExchangeRequest) -> Result<(&str, &str), String> {
 fn put_input(req: &ExchangeRequest) -> Result<PutInput<'_>, String> {
     let (device, rel_path) = required_paths(req)?;
     let (expected_sha, encoded) = required_payload(req)?;
-    validate_segment(device, "device").map_err(|error| error.to_string())?;
+    validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
     validate_rel_path(rel_path).map_err(|error| error.to_string())?;
     Ok(PutInput {
         device,
@@ -746,7 +768,7 @@ fn collect_device_entries(
     device: &str,
     entries: &mut Vec<BundleEntry>,
 ) {
-    if validate_segment(device, "device").is_err() {
+    if validate_segment(device, SegmentLabel::DEVICE).is_err() {
         return;
     }
     let device_dir = store_dir.join(device);
@@ -814,7 +836,7 @@ fn accept_get(input: &GetInput<'_>, bytes: Vec<u8>) -> ExchangeResponse {
 
 fn get_input(req: &ExchangeRequest) -> Result<GetInput<'_>, String> {
     let (device, rel_path) = required_paths(req)?;
-    validate_segment(device, "device").map_err(|error| error.to_string())?;
+    validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
     validate_rel_path(rel_path).map_err(|error| error.to_string())?;
     Ok(GetInput {
         device,
@@ -932,27 +954,58 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn validate_segment(seg: &str, label: &str) -> Result<(), crate::CliError> {
-    if seg.is_empty()
-        || seg.len() > 128
-        || seg == "."
-        || seg == ".."
-        || !seg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(crate::CliError::Message(format!(
-            "invalid {label} identifier {seg:?}"
-        )));
+/// The diagnostic label attached to one kind of validated path segment.
+#[derive(Clone, Copy)]
+struct SegmentLabel(&'static str);
+
+impl SegmentLabel {
+    const DEVICE: Self = Self("device");
+    const PEER_DEVICE: Self = Self("peer device");
+    const PATH_SEGMENT: Self = Self("path segment");
+
+    fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+fn validate_segment(seg: &str, label: SegmentLabel) -> Result<(), crate::CliError> {
+    if seg.is_empty() || seg.len() > 128 {
+        return Err(invalid_segment(seg, label));
+    }
+    if segment_is_reserved(seg) || !segment_characters_are_valid(seg) {
+        return Err(invalid_segment(seg, label));
     }
     Ok(())
 }
 
+fn segment_is_reserved(seg: &str) -> bool {
+    matches!(seg, "." | "..")
+}
+
+fn segment_characters_are_valid(seg: &str) -> bool {
+    seg.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn invalid_segment(seg: &str, label: SegmentLabel) -> crate::CliError {
+    crate::CliError::Message(format!("invalid {} identifier {seg:?}", label.text()))
+}
+
+fn rel_path_is_empty_or_contains_nul(rel: &str) -> bool {
+    rel.is_empty() || rel.contains('\0')
+}
+
+fn rel_path_is_rooted(rel: &str) -> bool {
+    rel.starts_with('/') || rel.starts_with('\\')
+}
+
+fn invalid_relative_path(rel: &str) -> crate::CliError {
+    crate::CliError::Message(format!("invalid relative path {rel:?}"))
+}
+
 fn validate_rel_path(rel: &str) -> Result<(), crate::CliError> {
-    if rel.is_empty() || rel.contains('\0') || rel.starts_with('/') || rel.starts_with('\\') {
-        return Err(crate::CliError::Message(format!(
-            "invalid relative path {rel:?}"
-        )));
+    if rel_path_is_empty_or_contains_nul(rel) || rel_path_is_rooted(rel) {
+        return Err(invalid_relative_path(rel));
     }
     let path = std::path::Path::new(rel);
     let mut depth = 0_usize;
@@ -979,7 +1032,7 @@ fn component_depth(
     let segment = part
         .to_str()
         .ok_or_else(|| crate::CliError::Message(format!("non-utf8 path segment in {rel:?}")))?;
-    validate_segment(segment, "path segment")?;
+    validate_segment(segment, SegmentLabel::PATH_SEGMENT)?;
     Ok(1)
 }
 

@@ -883,20 +883,25 @@ fn push_parsed_symbols(
 ) {
     for (path, parsed) in parsed_files {
         for sym in &parsed.symbols {
-            all_symbols.push(indexed_parsed_symbol(repo_name, path, parsed, sym));
+            all_symbols.push(indexed_parsed_symbol(
+                repo_name,
+                git::RepoPath(path.as_str()),
+                parsed,
+                sym,
+            ));
         }
     }
 }
 
 fn indexed_parsed_symbol(
     repo_name: &str,
-    path: &str,
+    path: git::RepoPath<'_>,
     parsed: &treesitter::ParsedFile,
     sym: &treesitter::ParsedSymbol,
 ) -> treesitter::IndexedSymbolRef {
     treesitter::IndexedSymbolRef {
         record_id: symbol_record_id(repo_name, parsed, sym),
-        file_path: path.to_owned(),
+        file_path: path.0.to_owned(),
         kind: sym.kind,
         name: sym.name.clone(),
         qualified_name: sym.qualified_name.clone(),
@@ -1148,13 +1153,7 @@ fn emit_file_entity(
 ) -> Result<EmittedFile, crate::CliError> {
     let (src_pin, src_rev, digest) = emit_source_revision(plan, path, parsed, bytes, acc)?;
     let file_id = file_record_id(plan, path);
-    let payload = build_file_payload(
-        plan.repo_name,
-        parsed,
-        git::Rev(plan.new_rev),
-        src_pin,
-        digest,
-    );
+    let payload = file_payload(plan, parsed, src_pin, digest);
     stage_file_record(
         plan,
         path,
@@ -1166,6 +1165,21 @@ fn emit_file_entity(
         acc,
     );
     Ok(EmittedFile { file_id, src_pin })
+}
+
+fn file_payload(
+    plan: &IndexPlan<'_>,
+    parsed: &treesitter::ParsedFile,
+    src_pin: mneme_core::SourcePin,
+    digest: mneme_core::ContentDigest,
+) -> mneme_core::Payload {
+    build_file_payload(
+        plan.repo_name,
+        parsed,
+        git::Rev(plan.new_rev),
+        src_pin,
+        digest,
+    )
 }
 
 fn file_record_id(plan: &IndexPlan<'_>, path: &str) -> mneme_core::RecordId {
@@ -1193,6 +1207,13 @@ fn stage_file_record(plan: &IndexPlan<'_>, path: &str, record: FileRecord, acc: 
 }
 
 fn emit_file_relations(plan: &IndexPlan<'_>, file: &FileEmit<'_>, acc: &mut IndexAccum) {
+    insert_in_repo_relation(plan, file, acc);
+    for edge in plan.sym_table.resolve_file_references(file.parsed) {
+        insert_edge_relation(plan, &edge, &mut acc.desired_relations);
+    }
+}
+
+fn insert_in_repo_relation(plan: &IndexPlan<'_>, file: &FileEmit<'_>, acc: &mut IndexAccum) {
     insert_code_relation(
         &mut acc.desired_relations,
         "in_repo",
@@ -1200,18 +1221,23 @@ fn emit_file_relations(plan: &IndexPlan<'_>, file: &FileEmit<'_>, acc: &mut Inde
         plan.repo_entity_id,
         relation_origin(plan, file.path),
     );
-    for edge in plan.sym_table.resolve_file_references(file.parsed) {
-        insert_code_relation(
-            &mut acc.desired_relations,
-            edge.relation_type,
-            edge.from,
-            edge.to,
-            RelationOrigin {
-                repo_name: plan.repo_name,
-                origin_file: &edge.origin_file,
-            },
-        );
-    }
+}
+
+fn insert_edge_relation(
+    plan: &IndexPlan<'_>,
+    edge: &treesitter::ResolvedEdge,
+    out: &mut std::collections::BTreeMap<mneme_core::RecordId, mneme_core::Payload>,
+) {
+    insert_code_relation(
+        out,
+        edge.relation_type,
+        edge.from,
+        edge.to,
+        RelationOrigin {
+            repo_name: plan.repo_name,
+            origin_file: &edge.origin_file,
+        },
+    );
 }
 
 struct StagedSource {
@@ -1355,13 +1381,16 @@ fn stage_source_revision(
         media,
         payload,
     } = staged;
-    acc.drafts.push(source_revision_draft(
-        record_id,
-        revision_id,
-        existing,
-        payload,
-        scope,
-    ));
+    acc.drafts.push(source_revision_draft(record_id, revision_id, existing, payload, scope));
+    stage_source_blob(digest, bytes, media, acc);
+}
+
+fn stage_source_blob(
+    digest: mneme_core::ContentDigest,
+    bytes: &[u8],
+    media: mneme_core::Symbol,
+    acc: &mut IndexAccum,
+) {
     if acc.staged_digests.insert(digest) {
         acc.source_blobs
             .push(mneme_store::SourceBlobDraft::inline(bytes.to_vec(), media));
@@ -2174,15 +2203,7 @@ impl CloneImportWork {
     ) -> Result<CloneImportOutcome, crate::CliError> {
         let records_written = self.drafts.len();
         let scope_text = self.scope.to_string();
-        let commit = CloneImportCommit {
-            base: self.status.revision,
-            scope: &self.scope,
-            raw,
-            actor,
-            idempotency_key,
-            drafts: self.drafts,
-        };
-        let revision = commit_clone_import(&mut self.workspace, commit)?;
+        let revision = self.apply_commit(raw, actor, idempotency_key)?;
         Ok(clone_import_outcome(
             scope_text,
             true,
@@ -2190,6 +2211,23 @@ impl CloneImportWork {
             records_written,
             self.stats,
         ))
+    }
+
+    fn apply_commit(
+        &mut self,
+        raw: &str,
+        actor: String,
+        idempotency_key: Option<String>,
+    ) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
+        let commit = CloneImportCommit {
+            base: self.status.revision,
+            scope: &self.scope,
+            raw,
+            actor,
+            idempotency_key,
+            drafts: std::mem::take(&mut self.drafts),
+        };
+        commit_clone_import(&mut self.workspace, commit)
     }
 }
 
@@ -2399,16 +2437,7 @@ fn commit_oracle_ingest(
     let records_written = drafts.len();
     let is_committed = records_written != 0;
     let scope_text = session.scope.to_string();
-    let revision = if is_committed {
-        let key = oracle_ingest_key(req.idempotency_key, &session.scope, raw);
-        let identity = OracleCommitIdentity {
-            actor: req.actor,
-            idempotency_key: key,
-        };
-        apply_oracle_commit(session, drafts, identity)?
-    } else {
-        session.status.revision
-    };
+    let revision = commit_oracle_if_ingested(session, drafts, raw, req)?;
     Ok(oracle_ingest_outcome(
         scope_text,
         is_committed,
@@ -2416,6 +2445,23 @@ fn commit_oracle_ingest(
         verdict_count,
         records_written,
     ))
+}
+
+fn commit_oracle_if_ingested(
+    session: OracleSession,
+    drafts: Vec<mneme_store::RecordDraft>,
+    raw: &str,
+    req: OracleRequest,
+) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
+    if drafts.is_empty() {
+        return Ok(session.status.revision);
+    }
+    let key = oracle_ingest_key(req.idempotency_key, &session.scope, raw);
+    let identity = OracleCommitIdentity {
+        actor: req.actor,
+        idempotency_key: key,
+    };
+    apply_oracle_commit(session, drafts, identity)
 }
 
 fn oracle_ingest_outcome(
@@ -3390,16 +3436,30 @@ fn file_properties(
     src_pin: mneme_core::SourcePin,
     digest: mneme_core::ContentDigest,
 ) -> mneme_core::Value {
-    let path = parsed.path.as_str();
-    let language = parsed.language;
-    mneme_core::Value::symbol_dictionary([
+    mneme_core::Value::symbol_dictionary(
+        file_identity_properties(repo_name, parsed, git_rev, digest)
+            .into_iter()
+            .chain(file_source_properties(src_pin)),
+    )
+}
+
+fn file_identity_properties(
+    repo_name: &str,
+    parsed: &treesitter::ParsedFile,
+    git_rev: git::Rev<'_>,
+    digest: mneme_core::ContentDigest,
+) -> [(mneme_core::Symbol, mneme_core::Value); 6] {
+    [
         (
             mneme_core::Symbol::from("content-digest"),
             mneme_core::Value::string(digest.to_hex()),
         ),
         (
             mneme_core::Symbol::from("external-id"),
-            mneme_core::Value::string(format!("code:file:{repo_name}:{path}")),
+            mneme_core::Value::string(format!(
+                "code:file:{repo_name}:{}",
+                parsed.path.as_str()
+            )),
         ),
         (
             mneme_core::Symbol::from("git-rev"),
@@ -3407,18 +3467,23 @@ fn file_properties(
         ),
         (
             mneme_core::Symbol::from("language"),
-            mneme_core::Value::string(language.as_str().to_owned()),
+            mneme_core::Value::string(parsed.language.as_str().to_owned()),
         ),
         (
             mneme_core::Symbol::from("path"),
-            mneme_core::Value::string(path.to_owned()),
+            mneme_core::Value::string(parsed.path.as_str().to_owned()),
         ),
         (
             mneme_core::Symbol::from("repo"),
             mneme_core::Value::string(repo_name.to_owned()),
         ),
-        (mneme_core::Symbol::from("source"), src_pin.to_value()),
-    ])
+    ]
+}
+
+fn file_source_properties(
+    src_pin: mneme_core::SourcePin,
+) -> [(mneme_core::Symbol, mneme_core::Value); 1] {
+    [(mneme_core::Symbol::from("source"), src_pin.to_value())]
 }
 
 struct SymbolBounds {
@@ -3441,14 +3506,7 @@ fn build_symbol_payload(
     src_pin: mneme_core::SourcePin,
     sym: &treesitter::ParsedSymbol,
 ) -> Result<mneme_core::Payload, crate::CliError> {
-    let bounds = symbol_bounds(sym)?;
-    let props = symbol_properties(
-        repo_name,
-        SymbolLocation { path, git_rev },
-        src_pin,
-        sym,
-        &bounds,
-    );
+    let props = symbol_payload_properties(repo_name, path, git_rev, src_pin, sym)?;
     Ok(mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
@@ -3460,6 +3518,23 @@ fn build_symbol_payload(
         ),
         (mneme_core::Symbol::from("properties"), props),
     ]))
+}
+
+fn symbol_payload_properties(
+    repo_name: &str,
+    path: git::RepoPath<'_>,
+    git_rev: git::Rev<'_>,
+    src_pin: mneme_core::SourcePin,
+    sym: &treesitter::ParsedSymbol,
+) -> Result<mneme_core::Value, crate::CliError> {
+    let bounds = symbol_bounds(sym)?;
+    Ok(symbol_properties(
+        repo_name,
+        SymbolLocation { path, git_rev },
+        src_pin,
+        sym,
+        &bounds,
+    ))
 }
 
 fn symbol_bounds(sym: &treesitter::ParsedSymbol) -> Result<SymbolBounds, crate::CliError> {
@@ -3507,9 +3582,6 @@ fn symbol_identity_properties(
     sym: &treesitter::ParsedSymbol,
     bounds: &SymbolBounds,
 ) -> [(mneme_core::Symbol, mneme_core::Value); 7] {
-    let external_id = symbol_external_id(repo_name, location.path, sym);
-    let git_rev = location.git_rev.0.to_owned();
-    let qualified_name = sym.qualified_name.clone();
     [
         (
             mneme_core::Symbol::from("end-byte"),
@@ -3521,7 +3593,7 @@ fn symbol_identity_properties(
         ),
         (
             mneme_core::Symbol::from("external-id"),
-            mneme_core::Value::string(external_id),
+            mneme_core::Value::string(symbol_external_id(repo_name, location.path, sym)),
         ),
         (
             mneme_core::Symbol::from("file"),
@@ -3529,7 +3601,7 @@ fn symbol_identity_properties(
         ),
         (
             mneme_core::Symbol::from("git-rev"),
-            mneme_core::Value::string(git_rev),
+            mneme_core::Value::string(location.git_rev.0.to_owned()),
         ),
         (
             mneme_core::Symbol::from("name"),
@@ -3537,7 +3609,7 @@ fn symbol_identity_properties(
         ),
         (
             mneme_core::Symbol::from("qualified-name"),
-            mneme_core::Value::string(qualified_name),
+            mneme_core::Value::string(sym.qualified_name.clone()),
         ),
     ]
 }
@@ -3548,7 +3620,6 @@ fn symbol_value_properties(
     sym: &treesitter::ParsedSymbol,
     bounds: &SymbolBounds,
 ) -> [(mneme_core::Symbol, mneme_core::Value); 6] {
-    let visibility = sym.visibility.as_str();
     [
         (
             mneme_core::Symbol::from("repo"),
@@ -3566,7 +3637,7 @@ fn symbol_value_properties(
         ),
         (
             mneme_core::Symbol::from("visibility"),
-            mneme_core::Value::symbol(visibility),
+            mneme_core::Value::symbol(sym.visibility.as_str()),
         ),
     ]
 }

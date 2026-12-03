@@ -618,7 +618,7 @@ fn miner_stderr_text(stderr: (Option<std::io::Error>, Vec<u8>)) -> String {
 }
 
 enum ResolvedBlob {
-    Inline(Vec<u8>),
+    Inline,
     FilePath(std::path::PathBuf),
 }
 
@@ -798,74 +798,115 @@ fn build_blob_drafts(
 ) -> Result<(Vec<mneme_store::SourceBlobDraft>, Vec<ResolvedBlob>), crate::CliError> {
     let mut drafts = Vec::with_capacity(blobs.len());
     let mut resolved = Vec::with_capacity(blobs.len());
-    let mut total_bytes: u64 = 0;
+    let mut budget = BlobBudget {
+        used_bytes: 0,
+        max_bytes,
+    };
     for blob in blobs {
-        match blob {
+        let (draft, origin) = match blob {
             mneme_core::miner::ValidatedBlob::Inline { bytes, media_type } => {
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > max_bytes {
-                    return Err(crate::CliError::Message(format!(
-                        "total sourceBlobs ({total_bytes} bytes) exceed maxBytes ({max_bytes})"
-                    )));
-                }
-                drafts.push(mneme_store::SourceBlobDraft::inline(
-                    bytes.clone(),
-                    media_type.clone(),
-                ));
-                resolved.push(ResolvedBlob::Inline(bytes.clone()));
+                budget.account_inline(bytes.len() as u64)?;
+                let draft = mneme_store::SourceBlobDraft::inline(bytes.clone(), media_type.clone());
+                (draft, ResolvedBlob::Inline)
             }
             mneme_core::miner::ValidatedBlob::FilePath { path, media_type } => {
-                let canonical = resolve_contained_regular_file(path, allowed_roots)?;
-                let mut file = open_regular_nofollow_nonblock(&canonical)?;
-                let metadata = file.metadata().map_err(|error| {
-                    crate::CliError::Message(format!(
-                        "failed to stat miner filePath {}: {error}",
-                        canonical.display()
-                    ))
-                })?;
-                let remaining = max_bytes.saturating_sub(total_bytes);
-                if metadata.len() > remaining {
-                    return Err(crate::CliError::Message(format!(
-                        "miner filePath {} ({} bytes) exceeds remaining maxBytes budget ({remaining} bytes)",
-                        canonical.display(),
-                        metadata.len()
-                    )));
-                }
-                let mut bounded = (&mut file).take(remaining.saturating_add(1));
-                let (streamed_digest, streamed_bytes) =
-                    mneme_core::ContentDigest::of_source_reader(&mut bounded).map_err(|error| {
-                        crate::CliError::Message(format!(
-                            "failed hashing miner filePath {}: {error}",
-                            canonical.display()
-                        ))
-                    })?;
-                if streamed_bytes > remaining {
-                    return Err(crate::CliError::Message(format!(
-                        "miner filePath {} exceeded maxBytes ({max_bytes}) while streaming",
-                        canonical.display()
-                    )));
-                }
-                if streamed_bytes != metadata.len() {
-                    return Err(crate::CliError::Message(format!(
-                        "miner filePath {} changed concurrently while reading",
-                        canonical.display()
-                    )));
-                }
-                total_bytes = total_bytes.saturating_add(streamed_bytes);
-                let draft = mneme_store::SourceBlobDraft::from_file(&canonical, media_type.clone())
-                    .map_err(store_error)?;
-                if draft.digest() != streamed_digest || draft.byte_length() != streamed_bytes {
-                    return Err(crate::CliError::Message(format!(
-                        "miner filePath {} changed concurrently before staging",
-                        canonical.display()
-                    )));
-                }
-                drafts.push(draft);
-                resolved.push(ResolvedBlob::FilePath(canonical));
+                stage_file_blob(path, media_type, allowed_roots, &mut budget)?
             }
-        }
+        };
+        drafts.push(draft);
+        resolved.push(origin);
     }
+    debug_assert_eq!(drafts.len(), resolved.len());
+    debug_assert!(budget.used_bytes <= budget.max_bytes);
     Ok((drafts, resolved))
+}
+
+struct BlobBudget {
+    used_bytes: u64,
+    max_bytes: u64,
+}
+
+impl BlobBudget {
+    fn remaining_bytes(&self) -> u64 {
+        self.max_bytes.saturating_sub(self.used_bytes)
+    }
+
+    fn account_inline(&mut self, bytes: u64) -> Result<(), crate::CliError> {
+        let total_bytes = self.used_bytes.saturating_add(bytes);
+        let max_bytes = self.max_bytes;
+        if total_bytes > max_bytes {
+            return Err(crate::CliError::Message(format!(
+                "total sourceBlobs ({total_bytes} bytes) exceed maxBytes ({max_bytes})"
+            )));
+        }
+        self.used_bytes = total_bytes;
+        Ok(())
+    }
+}
+
+fn stage_file_blob(
+    path: &str,
+    media_type: &mneme_core::Symbol,
+    allowed_roots: &[std::path::PathBuf],
+    budget: &mut BlobBudget,
+) -> Result<(mneme_store::SourceBlobDraft, ResolvedBlob), crate::CliError> {
+    let canonical = resolve_contained_regular_file(path, allowed_roots)?;
+    let (streamed_digest, streamed_bytes) = stream_file_identity(&canonical, budget)?;
+    let draft = mneme_store::SourceBlobDraft::from_file(&canonical, media_type.clone())
+        .map_err(store_error)?;
+    if draft.digest() != streamed_digest || draft.byte_length() != streamed_bytes {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} changed concurrently before staging",
+            canonical.display()
+        )));
+    }
+    budget.used_bytes = budget.used_bytes.saturating_add(streamed_bytes);
+    Ok((draft, ResolvedBlob::FilePath(canonical)))
+}
+
+fn stream_file_identity(
+    canonical: &std::path::Path,
+    budget: &BlobBudget,
+) -> Result<(mneme_core::ContentDigest, u64), crate::CliError> {
+    let file = open_regular_nofollow_nonblock(canonical)?;
+    let initial_bytes = file
+        .metadata()
+        .map_err(|error| {
+            crate::CliError::Message(format!(
+                "failed to stat miner filePath {}: {error}",
+                canonical.display()
+            ))
+        })?
+        .len();
+    let remaining = budget.remaining_bytes();
+    if initial_bytes > remaining {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} ({initial_bytes} bytes) exceeds remaining maxBytes budget ({remaining} bytes)",
+            canonical.display()
+        )));
+    }
+    let mut bounded = file.take(remaining.saturating_add(1));
+    let (digest, streamed_bytes) = mneme_core::ContentDigest::of_source_reader(&mut bounded)
+        .map_err(|error| {
+            crate::CliError::Message(format!(
+                "failed hashing miner filePath {}: {error}",
+                canonical.display()
+            ))
+        })?;
+    if streamed_bytes > remaining {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} exceeded maxBytes ({}) while streaming",
+            canonical.display(),
+            budget.max_bytes
+        )));
+    }
+    if streamed_bytes != initial_bytes {
+        return Err(crate::CliError::Message(format!(
+            "miner filePath {} changed concurrently while reading",
+            canonical.display()
+        )));
+    }
+    Ok((digest, streamed_bytes))
 }
 
 fn verify_verbatim_spans(
@@ -998,7 +1039,7 @@ fn verify_span_against_digest(
         }
         if let Some(expected_quote) = quote {
             match resolved {
-                ResolvedBlob::Inline(bytes) => verify_quote_slice(bytes, span, expected_quote)?,
+                ResolvedBlob::Inline => verify_quote_slice(&draft.bytes, span, expected_quote)?,
                 ResolvedBlob::FilePath(path) => {
                     verify_quote_from_file(path, span, expected_quote)?;
                 }
