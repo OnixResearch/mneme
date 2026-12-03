@@ -87,12 +87,14 @@ struct AttachedVault {
     documents: CollectedDocuments,
 }
 
+type BridgeProperties = BTreeMap<&'static str, String>;
+
 struct CrossVaultEntity {
     record_id: mneme_core::RecordId,
     revision_id: mneme_core::RevisionId,
     entity_type: String,
     label: String,
-    properties: BTreeMap<String, String>,
+    properties: BridgeProperties,
 }
 
 struct CrossVaultRelation {
@@ -102,7 +104,7 @@ struct CrossVaultRelation {
     from: mneme_core::RecordId,
     from_kind: mneme_core::RecordKind,
     to: mneme_core::RecordId,
-    properties: BTreeMap<String, String>,
+    properties: BridgeProperties,
 }
 
 #[derive(Default)]
@@ -118,11 +120,32 @@ struct DocIdentifiers {
     repos: BTreeSet<String>,
 }
 
-struct AttachedTarget {
+#[derive(Clone, Copy)]
+struct AttachedTarget<'a> {
     record_id: mneme_core::RecordId,
     entity_type: &'static str,
-    label: String,
+    label: &'a str,
     document_id: Option<mneme_core::RecordId>,
+}
+
+impl<'a> AttachedTarget<'a> {
+    fn document(doc: &'a extract::DocumentInput) -> Self {
+        Self {
+            record_id: doc.entity_id,
+            entity_type: "external_document",
+            label: &doc.title,
+            document_id: Some(doc.document_id),
+        }
+    }
+
+    fn entity(entity: &'a extract::EntityInput) -> Self {
+        Self {
+            record_id: entity.entity_id,
+            entity_type: "external_entity",
+            label: &entity.label,
+            document_id: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -164,23 +187,17 @@ pub(crate) fn run(
     let cross_vault =
         discover_cross_vault_relations(&documents, &existing_entities, &attached_vaults, &config);
 
-    let new_entities = filter_new_entities(&workspace, &plan.entities)?;
-    let new_relations = filter_new_relations(&workspace, &plan.relations)?;
-    let new_cross_vault_entities =
-        filter_new_cross_vault_entities(&workspace, &cross_vault.entities)?;
-    let new_cross_vault = filter_new_cross_vault(&workspace, &cross_vault.relations)?;
-
+    let pending = PendingDiscoveries::collect(&workspace, &plan, &cross_vault)?;
     let (committed_revision, committed) = maybe_commit_discoveries(
         &mut workspace,
-        &scope,
-        base_revision,
         &options,
-        &documents.document_endpoint_ids,
-        &attached_vaults,
-        &new_entities,
-        &new_relations,
-        &new_cross_vault_entities,
-        &new_cross_vault,
+        &pending,
+        CommitContext {
+            scope: &scope,
+            base_revision,
+            document_endpoint_ids: &documents.document_endpoint_ids,
+            attached_vaults: &attached_vaults,
+        },
     )?;
 
     let datalog_summary = if options.run_datalog {
@@ -204,10 +221,7 @@ pub(crate) fn run(
         plan: &plan,
         attached_vaults: &attached_vaults,
         cross_vault: &cross_vault,
-        new_entities: &new_entities,
-        new_relations: &new_relations,
-        new_cross_vault_entities: &new_cross_vault_entities,
-        new_cross_vault: &new_cross_vault,
+        pending: &pending,
         datalog_summary,
     });
     crate::print_json(&output)?;
@@ -233,61 +247,100 @@ struct ReportInputs<'a> {
     plan: &'a extract::DiscoveryPlan,
     attached_vaults: &'a [AttachedVault],
     cross_vault: &'a CrossVaultPlan,
-    new_entities: &'a [&'a extract::ProposedEntity],
-    new_relations: &'a [&'a extract::ProposedRelation],
-    new_cross_vault_entities: &'a [&'a CrossVaultEntity],
-    new_cross_vault: &'a [&'a CrossVaultRelation],
+    pending: &'a PendingDiscoveries<'a>,
     datalog_summary: Option<serde_json::Value>,
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CommitContext<'a> {
+    scope: &'a mneme_core::ScopeId,
+    base_revision: mneme_core::WorkspaceRevisionId,
+    document_endpoint_ids: &'a BTreeSet<mneme_core::RecordId>,
+    attached_vaults: &'a [AttachedVault],
+}
+
+struct PendingDiscoveries<'a> {
+    entities: Vec<&'a extract::ProposedEntity>,
+    relations: Vec<&'a extract::ProposedRelation>,
+    external_entities: Vec<&'a CrossVaultEntity>,
+    external_relations: Vec<&'a CrossVaultRelation>,
+}
+
+impl<'a> PendingDiscoveries<'a> {
+    fn collect(
+        workspace: &mneme_store::Workspace,
+        local: &'a extract::DiscoveryPlan,
+        external: &'a CrossVaultPlan,
+    ) -> Result<Self, crate::CliError> {
+        Ok(Self {
+            entities: filter_fresh(workspace, &local.entities, |entry| entry.record_id)?,
+            relations: filter_fresh(workspace, &local.relations, |entry| entry.record_id)?,
+            external_entities: filter_fresh(workspace, &external.entities, |entry| {
+                entry.record_id
+            })?,
+            external_relations: filter_fresh(workspace, &external.relations, |entry| {
+                entry.record_id
+            })?,
+        })
+    }
+
+    fn entity_count(&self) -> usize {
+        self.entities
+            .len()
+            .saturating_add(self.external_entities.len())
+    }
+
+    fn relation_count(&self) -> usize {
+        self.relations
+            .len()
+            .saturating_add(self.external_relations.len())
+    }
+
+    fn drafts(&self, context: &CommitContext<'_>) -> Vec<mneme_store::RecordDraft> {
+        let scope = context.scope;
+        self.entities
+            .iter()
+            .map(|entry| build_entity_draft(entry, scope))
+            .chain(
+                self.external_entities
+                    .iter()
+                    .map(|entry| build_cross_vault_entity_draft(entry, scope)),
+            )
+            .chain(
+                self.relations
+                    .iter()
+                    .map(|entry| build_relation_draft(entry, scope, context.document_endpoint_ids)),
+            )
+            .chain(
+                self.external_relations
+                    .iter()
+                    .map(|entry| build_cross_vault_relation_draft(entry, scope)),
+            )
+            .collect()
+    }
+}
+
 fn maybe_commit_discoveries(
     workspace: &mut mneme_store::Workspace,
-    scope: &mneme_core::ScopeId,
-    base_revision: mneme_core::WorkspaceRevisionId,
     options: &DiscoverOptions,
-    document_endpoint_ids: &BTreeSet<mneme_core::RecordId>,
-    attached_vaults: &[AttachedVault],
-    new_entities: &[&extract::ProposedEntity],
-    new_relations: &[&extract::ProposedRelation],
-    new_cross_vault_entities: &[&CrossVaultEntity],
-    new_cross_vault: &[&CrossVaultRelation],
+    pending: &PendingDiscoveries<'_>,
+    context: CommitContext<'_>,
 ) -> Result<(mneme_core::WorkspaceRevisionId, bool), crate::CliError> {
-    if options.dry_run
-        || (new_entities.is_empty()
-            && new_relations.is_empty()
-            && new_cross_vault_entities.is_empty()
-            && new_cross_vault.is_empty())
-    {
-        return Ok((base_revision, false));
+    if options.dry_run || (pending.entity_count() == 0 && pending.relation_count() == 0) {
+        return Ok((context.base_revision, false));
     }
-    let mut drafts = Vec::with_capacity(
-        new_entities.len()
-            + new_relations.len()
-            + new_cross_vault_entities.len()
-            + new_cross_vault.len(),
-    );
-    for entity in new_entities {
-        drafts.push(build_entity_draft(entity, scope));
-    }
-    for entity in new_cross_vault_entities {
-        drafts.push(build_cross_vault_entity_draft(entity, scope));
-    }
-    for relation in new_relations {
-        drafts.push(build_relation_draft(relation, scope, document_endpoint_ids));
-    }
-    for relation in new_cross_vault {
-        drafts.push(build_cross_vault_relation_draft(relation, scope));
-    }
-    let key = options
-        .idempotency_key
-        .clone()
-        .unwrap_or_else(|| default_idempotency_key(scope, base_revision, attached_vaults));
+    let drafts = pending.drafts(&context);
+    let key = options.idempotency_key.clone().unwrap_or_else(|| {
+        default_idempotency_key(
+            context.scope,
+            context.base_revision,
+            context.attached_vaults,
+        )
+    });
     let outcome = workspace
         .commit(mneme_store::CommitCommand {
-            base: base_revision,
+            base: context.base_revision,
             actor: options.actor.clone(),
-            scope: scope.clone(),
+            scope: context.scope.clone(),
             idempotency_key: key,
             records: drafts,
             source_blobs: Vec::new(),
@@ -322,16 +375,21 @@ fn default_idempotency_key(
 }
 
 fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
-    let mut counts_by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for relation in inputs.new_relations {
-        *counts_by_type
-            .entry(relation.relation_type.as_str())
-            .or_insert(0) += 1;
-    }
-    for relation in inputs.new_cross_vault {
-        *counts_by_type
-            .entry(relation.relation_type.as_str())
-            .or_insert(0) += 1;
+    let relation_types = inputs
+        .pending
+        .relations
+        .iter()
+        .map(|entry| entry.relation_type.as_str())
+        .chain(
+            inputs
+                .pending
+                .external_relations
+                .iter()
+                .map(|entry| entry.relation_type.as_str()),
+        );
+    let mut counts_by_type = BTreeMap::new();
+    for relation_type in relation_types {
+        increment(&mut counts_by_type, relation_type);
     }
     let attached_json: Vec<serde_json::Value> = inputs
         .attached_vaults
@@ -354,65 +412,32 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
         "committed": inputs.committed,
         "documentsScanned": inputs.documents.inputs.len(),
         "fallbackEntityDocuments": inputs.documents.fallback_entity_documents,
-        "discoveredEntities": inputs.plan.entities.len() + inputs.cross_vault.entities.len(),
-        "discoveredRelations": inputs.plan.relations.len() + inputs.cross_vault.relations.len(),
-        "newEntities": inputs.new_entities.len() + inputs.new_cross_vault_entities.len(),
-        "newRelations": inputs.new_relations.len() + inputs.new_cross_vault.len(),
+        "discoveredEntities": inputs.plan.entities.len().saturating_add(inputs.cross_vault.entities.len()),
+        "discoveredRelations": inputs.plan.relations.len().saturating_add(inputs.cross_vault.relations.len()),
+        "newEntities": inputs.pending.entity_count(),
+        "newRelations": inputs.pending.relation_count(),
         "newRelationsByType": counts_by_type,
         "attachedVaults": attached_json,
         "crossVaultRelations": inputs.cross_vault.relations.len(),
-        "newCrossVaultRelations": inputs.new_cross_vault.len(),
+        "newCrossVaultRelations": inputs.pending.external_relations.len(),
         "datalog": inputs.datalog_summary,
     })
 }
 
-fn filter_new_entities<'a>(
-    workspace: &mneme_store::Workspace,
-    entities: &'a [extract::ProposedEntity],
-) -> Result<Vec<&'a extract::ProposedEntity>, crate::CliError> {
-    let mut fresh = Vec::with_capacity(entities.len());
-    for entity in entities {
-        if !record_exists_or_suppressed(workspace, entity.record_id)? {
-            fresh.push(entity);
-        }
-    }
-    Ok(fresh)
+fn increment<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
+    let count = counts.entry(key).or_insert(0);
+    *count = count.saturating_add(1);
 }
 
-fn filter_new_cross_vault_entities<'a>(
+fn filter_fresh<'a, T>(
     workspace: &mneme_store::Workspace,
-    entities: &'a [CrossVaultEntity],
-) -> Result<Vec<&'a CrossVaultEntity>, crate::CliError> {
-    let mut fresh = Vec::new();
-    for entity in entities {
-        if !record_exists_or_suppressed(workspace, entity.record_id)? {
-            fresh.push(entity);
-        }
-    }
-    Ok(fresh)
-}
-
-fn filter_new_relations<'a>(
-    workspace: &mneme_store::Workspace,
-    relations: &'a [extract::ProposedRelation],
-) -> Result<Vec<&'a extract::ProposedRelation>, crate::CliError> {
-    let mut fresh = Vec::with_capacity(relations.len());
-    for relation in relations {
-        if !record_exists_or_suppressed(workspace, relation.record_id)? {
-            fresh.push(relation);
-        }
-    }
-    Ok(fresh)
-}
-
-fn filter_new_cross_vault<'a>(
-    workspace: &mneme_store::Workspace,
-    relations: &'a [CrossVaultRelation],
-) -> Result<Vec<&'a CrossVaultRelation>, crate::CliError> {
-    let mut fresh = Vec::new();
-    for relation in relations {
-        if !record_exists_or_suppressed(workspace, relation.record_id)? {
-            fresh.push(relation);
+    candidates: &'a [T],
+    identify: impl Fn(&T) -> mneme_core::RecordId,
+) -> Result<Vec<&'a T>, crate::CliError> {
+    let mut fresh = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if !record_exists_or_suppressed(workspace, identify(candidate))? {
+            fresh.push(candidate);
         }
     }
     Ok(fresh)
@@ -492,6 +517,7 @@ fn collect_entities_indexed(
                 limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
             })
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        inputs.reserve(page.items.len());
         for row in page.items {
             if let Some(ext) = row
                 .external_id
@@ -531,7 +557,7 @@ fn collect_documents_indexed(
     entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Result<CollectedDocuments, crate::CliError> {
     let mut inputs = Vec::new();
-    let mut fallback_entity_documents = 0;
+    let mut fallback_entity_documents = 0_usize;
     let mut document_endpoint_ids = BTreeSet::new();
     let mut after = None;
     loop {
@@ -543,6 +569,7 @@ fn collect_documents_indexed(
                 limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
             })
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        inputs.reserve(page.items.len());
         for doc in page.items {
             let Ok(Some(record)) = workspace.current_record(doc.record_id) else {
                 continue;
@@ -553,7 +580,7 @@ fn collect_documents_indexed(
             let (entity_id, used_fallback) =
                 resolve_document_entity(&doc, &record, entities_by_external_id);
             if used_fallback {
-                fallback_entity_documents += 1;
+                fallback_entity_documents = fallback_entity_documents.saturating_add(1);
                 document_endpoint_ids.insert(entity_id);
             }
             inputs.push(extract::DocumentInput {
@@ -715,7 +742,7 @@ fn attached_locator(attached: &AttachedVault, target_id: mneme_core::RecordId) -
 fn ensure_cross_vault_entity(
     entities: &mut BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
     attached: &AttachedVault,
-    target: &AttachedTarget,
+    target: &AttachedTarget<'_>,
 ) -> mneme_core::RecordId {
     let external_id = format!(
         "mneme-vault:{}:{}",
@@ -731,15 +758,8 @@ fn ensure_cross_vault_entity(
             target.label.chars().take(200).collect()
         };
         let mut properties = BTreeMap::new();
-        properties.insert("external-id".to_owned(), external_id);
-        properties.insert("status".to_owned(), "proposed".to_owned());
-        properties.insert("attached-vault".to_owned(), attached.root_display.clone());
-        properties.insert("attached-scope".to_owned(), attached.scope.to_string());
-        properties.insert("attached-revision".to_owned(), attached.revision.to_hex());
-        properties.insert("attached-record".to_owned(), target.record_id.to_hex());
-        if let Some(doc_id) = target.document_id {
-            properties.insert("attached-document".to_owned(), doc_id.to_hex());
-        }
+        properties.insert("external-id", external_id);
+        set_bridge_provenance(&mut properties, attached, target);
         CrossVaultEntity {
             record_id,
             revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
@@ -751,48 +771,61 @@ fn ensure_cross_vault_entity(
     record_id
 }
 
-#[allow(clippy::too_many_arguments)]
-fn insert_cross_vault_relation(
-    acc: &mut CrossVaultAccumulator,
-    relation_type: &str,
-    bridge_key: &str,
+struct Bridge<'a> {
+    relation_type: &'static str,
+    key: &'a str,
     from: mneme_core::RecordId,
     from_kind: mneme_core::RecordKind,
+}
+
+fn set_bridge_provenance(
+    properties: &mut BridgeProperties,
     attached: &AttachedVault,
-    target: &AttachedTarget,
-    mut properties: BTreeMap<String, String>,
+    target: &AttachedTarget<'_>,
+) {
+    properties.insert("status", "proposed".to_owned());
+    properties.insert("attached-vault", attached.root_display.clone());
+    properties.insert("attached-scope", attached.scope.to_string());
+    properties.insert("attached-revision", attached.revision.to_hex());
+    properties.insert("attached-record", target.record_id.to_hex());
+    if let Some(doc_id) = target.document_id {
+        properties.insert("attached-document", doc_id.to_hex());
+    }
+}
+
+fn insert_cross_vault_relation(
+    acc: &mut CrossVaultAccumulator,
+    attached: &AttachedVault,
+    target: &AttachedTarget<'_>,
+    bridge: Bridge<'_>,
+    mut properties: BridgeProperties,
 ) {
     let stub_id = ensure_cross_vault_entity(&mut acc.entities, attached, target);
     let key = format!(
-        "auto-xrel:{relation_type}:{}:{}:{}:{bridge_key}",
-        from.to_hex(),
+        "auto-xrel:{}:{}:{}:{}:{}",
+        bridge.relation_type,
+        bridge.from.to_hex(),
         attached.scope,
-        target.record_id.to_hex()
+        target.record_id.to_hex(),
+        bridge.key,
     );
     let record_id = extract::deterministic_record_id(&key);
-    properties.insert("status".to_owned(), "proposed".to_owned());
-    properties.insert("attached-vault".to_owned(), attached.root_display.clone());
-    properties.insert("attached-scope".to_owned(), attached.scope.to_string());
-    properties.insert("attached-revision".to_owned(), attached.revision.to_hex());
-    properties.insert("attached-record".to_owned(), target.record_id.to_hex());
-    properties.insert(
-        "attached-locator".to_owned(),
-        attached_locator(attached, target.record_id),
-    );
-    if let Some(doc_id) = target.document_id {
-        properties.insert("attached-document".to_owned(), doc_id.to_hex());
-    }
-    acc.relations
-        .entry(record_id)
-        .or_insert_with(|| CrossVaultRelation {
+    acc.relations.entry(record_id).or_insert_with(|| {
+        set_bridge_provenance(&mut properties, attached, target);
+        properties.insert(
+            "attached-locator",
+            attached_locator(attached, target.record_id),
+        );
+        CrossVaultRelation {
             record_id,
             revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
-            relation_type: relation_type.to_owned(),
-            from,
-            from_kind,
+            relation_type: bridge.relation_type.to_owned(),
+            from: bridge.from,
+            from_kind: bridge.from_kind,
             to: stub_id,
             properties,
-        });
+        }
+    });
 }
 
 fn discover_attached_identifier_bridges(
@@ -803,156 +836,118 @@ fn discover_attached_identifier_bridges(
     attached_docs: &[extract::DocumentInput],
     acc: &mut CrossVaultAccumulator,
 ) {
-    let (arxiv_idx, doi_idx, repo_idx) = index_attached_identifiers(attached, attached_docs);
+    let index = index_attached_identifiers(attached, attached_docs);
 
     for (doc, ids) in primary_docs.iter().zip(primary_ids.iter()) {
         let from_kind = endpoint_kind(doc.entity_id, primary_doc_endpoints);
-        emit_identifier_matches(
-            doc,
-            from_kind,
-            &ids.arxiv,
-            &arxiv_idx,
-            "cross_vault_cites_arxiv",
-            "arXiv:",
-            attached,
-            acc,
-        );
-        emit_identifier_matches(
-            doc,
-            from_kind,
-            &ids.doi,
-            &doi_idx,
-            "cross_vault_cites_doi",
-            "doi:",
-            attached,
-            acc,
-        );
-        emit_identifier_matches(
-            doc,
-            from_kind,
-            &ids.repos,
-            &repo_idx,
-            "cross_vault_links_repo",
-            "github.com/",
-            attached,
-            acc,
-        );
+        for matches in index.matches(ids) {
+            emit_identifier_matches(doc, from_kind, attached, matches, acc);
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct IdentifierMatch<'a> {
+    ids: &'a BTreeSet<String>,
+    index: &'a IdentifierPostings<'a>,
+    relation_type: &'static str,
+    display_prefix: &'static str,
+}
+
 fn emit_identifier_matches(
     primary_doc: &extract::DocumentInput,
     from_kind: mneme_core::RecordKind,
-    ids: &BTreeSet<String>,
-    index: &BTreeMap<String, Vec<AttachedTarget>>,
-    relation_type: &str,
-    display_prefix: &str,
     attached: &AttachedVault,
+    matches: IdentifierMatch<'_>,
     acc: &mut CrossVaultAccumulator,
 ) {
-    for id in ids {
-        let Some(targets) = index.get(id) else {
+    for id in matches.ids {
+        let Some(targets) = matches.index.get(id) else {
             continue;
         };
         for target in targets {
             let mut props = BTreeMap::new();
+            props.insert("source-document", primary_doc.document_id.to_hex());
             props.insert(
-                "source-document".to_owned(),
-                primary_doc.document_id.to_hex(),
-            );
-            props.insert(
-                "shared-identifier".to_owned(),
-                format!("{display_prefix}{id}"),
+                "shared-identifier",
+                format!("{}{id}", matches.display_prefix),
             );
             insert_cross_vault_relation(
                 acc,
-                relation_type,
-                id,
-                primary_doc.entity_id,
-                from_kind,
                 attached,
                 target,
+                Bridge {
+                    relation_type: matches.relation_type,
+                    key: id,
+                    from: primary_doc.entity_id,
+                    from_kind,
+                },
                 props,
             );
         }
     }
 }
 
-type IdentifierIndex = (
-    BTreeMap<String, Vec<AttachedTarget>>,
-    BTreeMap<String, Vec<AttachedTarget>>,
-    BTreeMap<String, Vec<AttachedTarget>>,
-);
+type IdentifierPostings<'a> = BTreeMap<String, Vec<AttachedTarget<'a>>>;
 
-fn index_attached_identifiers(
-    attached: &AttachedVault,
-    attached_docs: &[extract::DocumentInput],
-) -> IdentifierIndex {
-    let mut by_arxiv: BTreeMap<String, Vec<AttachedTarget>> = BTreeMap::new();
-    let mut by_doi: BTreeMap<String, Vec<AttachedTarget>> = BTreeMap::new();
-    let mut by_repo: BTreeMap<String, Vec<AttachedTarget>> = BTreeMap::new();
+#[derive(Default)]
+struct IdentifierIndex<'a> {
+    arxiv: IdentifierPostings<'a>,
+    doi: IdentifierPostings<'a>,
+    repos: IdentifierPostings<'a>,
+}
 
+impl<'a> IdentifierIndex<'a> {
+    fn insert(&mut self, ids: DocIdentifiers, target: AttachedTarget<'a>) {
+        for (keys, index) in [
+            (ids.arxiv, &mut self.arxiv),
+            (ids.doi, &mut self.doi),
+            (ids.repos, &mut self.repos),
+        ] {
+            for key in keys {
+                index.entry(key).or_default().push(target);
+            }
+        }
+    }
+
+    fn matches<'b>(&'b self, ids: &'b DocIdentifiers) -> [IdentifierMatch<'b>; 3] {
+        [
+            IdentifierMatch {
+                ids: &ids.arxiv,
+                index: &self.arxiv,
+                relation_type: "cross_vault_cites_arxiv",
+                display_prefix: "arXiv:",
+            },
+            IdentifierMatch {
+                ids: &ids.doi,
+                index: &self.doi,
+                relation_type: "cross_vault_cites_doi",
+                display_prefix: "doi:",
+            },
+            IdentifierMatch {
+                ids: &ids.repos,
+                index: &self.repos,
+                relation_type: "cross_vault_links_repo",
+                display_prefix: "github.com/",
+            },
+        ]
+    }
+}
+
+fn index_attached_identifiers<'a>(
+    attached: &'a AttachedVault,
+    attached_docs: &'a [extract::DocumentInput],
+) -> IdentifierIndex<'a> {
+    let mut index = IdentifierIndex::default();
     for doc in attached_docs {
-        let ids = extract_doc_identifiers(doc);
-        for arxiv in ids.arxiv {
-            by_arxiv.entry(arxiv).or_default().push(AttachedTarget {
-                record_id: doc.entity_id,
-                entity_type: "external_document",
-                label: doc.title.clone(),
-                document_id: Some(doc.document_id),
-            });
-        }
-        for doi in ids.doi {
-            by_doi.entry(doi).or_default().push(AttachedTarget {
-                record_id: doc.entity_id,
-                entity_type: "external_document",
-                label: doc.title.clone(),
-                document_id: Some(doc.document_id),
-            });
-        }
-        for repo in ids.repos {
-            by_repo.entry(repo).or_default().push(AttachedTarget {
-                record_id: doc.entity_id,
-                entity_type: "external_document",
-                label: doc.title.clone(),
-                document_id: Some(doc.document_id),
-            });
-        }
+        index.insert(extract_doc_identifiers(doc), AttachedTarget::document(doc));
     }
 
     for entity in &attached.entities.inputs {
-        let lower = entity.label.to_ascii_lowercase();
         let mut ids = DocIdentifiers::default();
-        extract_arxiv_ids(&lower, &mut ids.arxiv);
-        extract_doi_ids(&lower, &mut ids.doi);
-        extract_github_repos(&lower, &mut ids.repos);
-        for arxiv in ids.arxiv {
-            by_arxiv.entry(arxiv).or_default().push(AttachedTarget {
-                record_id: entity.entity_id,
-                entity_type: "external_entity",
-                label: entity.label.clone(),
-                document_id: None,
-            });
-        }
-        for doi in ids.doi {
-            by_doi.entry(doi).or_default().push(AttachedTarget {
-                record_id: entity.entity_id,
-                entity_type: "external_entity",
-                label: entity.label.clone(),
-                document_id: None,
-            });
-        }
-        for repo in ids.repos {
-            by_repo.entry(repo).or_default().push(AttachedTarget {
-                record_id: entity.entity_id,
-                entity_type: "external_entity",
-                label: entity.label.clone(),
-                document_id: None,
-            });
-        }
+        collect_identifiers(&entity.label.to_ascii_lowercase(), &mut ids);
+        index.insert(ids, AttachedTarget::entity(entity));
     }
-    (by_arxiv, by_doi, by_repo)
+    index
 }
 
 fn discover_attached_entity_bridges(
@@ -970,24 +965,21 @@ fn discover_attached_entity_bridges(
         for (entity, needle) in &attached_candidates {
             if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
                 let mut props = BTreeMap::new();
-                props.insert("source-document".to_owned(), doc.document_id.to_hex());
-                props.insert("span-start".to_owned(), start.to_string());
-                props.insert("span-end".to_owned(), end.to_string());
-                props.insert("matched-label".to_owned(), entity.label.clone());
-                let target = AttachedTarget {
-                    record_id: entity.entity_id,
-                    entity_type: "external_entity",
-                    label: entity.label.clone(),
-                    document_id: None,
-                };
+                props.insert("source-document", doc.document_id.to_hex());
+                props.insert("span-start", start.to_string());
+                props.insert("span-end", end.to_string());
+                props.insert("matched-label", entity.label.clone());
+                let target = AttachedTarget::entity(entity);
                 insert_cross_vault_relation(
                     acc,
-                    "cross_vault_mentions",
-                    needle,
-                    doc.entity_id,
-                    from_kind,
                     attached,
                     &target,
+                    Bridge {
+                        relation_type: "cross_vault_mentions",
+                        key: needle,
+                        from: doc.entity_id,
+                        from_kind,
+                    },
                     props,
                 );
             }
@@ -997,26 +989,23 @@ fn discover_attached_entity_bridges(
     let primary_candidates = eligible_mention_entities(primary_entities);
     for attached_doc in attached_docs {
         let lower = attached_doc.text.to_ascii_lowercase();
-        let target = AttachedTarget {
-            record_id: attached_doc.entity_id,
-            entity_type: "external_document",
-            label: attached_doc.title.clone(),
-            document_id: Some(attached_doc.document_id),
-        };
+        let target = AttachedTarget::document(attached_doc);
         for (entity, needle) in &primary_candidates {
             if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
                 let mut props = BTreeMap::new();
-                props.insert("matched-label".to_owned(), entity.label.clone());
-                props.insert("attached-span-start".to_owned(), start.to_string());
-                props.insert("attached-span-end".to_owned(), end.to_string());
+                props.insert("matched-label", entity.label.clone());
+                props.insert("attached-span-start", start.to_string());
+                props.insert("attached-span-end", end.to_string());
                 insert_cross_vault_relation(
                     acc,
-                    "cross_vault_mentioned_by",
-                    needle,
-                    entity.entity_id,
-                    mneme_core::RecordKind::Entity,
                     attached,
                     &target,
+                    Bridge {
+                        relation_type: "cross_vault_mentioned_by",
+                        key: needle,
+                        from: entity.entity_id,
+                        from_kind: mneme_core::RecordKind::Entity,
+                    },
                     props,
                 );
             }
@@ -1058,12 +1047,14 @@ fn discover_attached_lexical_bridges(
         return;
     }
     let primary_count = primary_docs.len();
-    let total_docs = primary_count + attached_docs.len();
-    let (vectors, norms, attached_inverted) =
-        build_cross_vault_tfidf(primary_docs, attached_docs, total_docs);
+    let (vectors, norms, attached_inverted) = build_cross_vault_tfidf(primary_docs, attached_docs);
+    let (primary_vectors, attached_vectors) = vectors.split_at(primary_count);
+    let (primary_norms, attached_norms) = norms.split_at(primary_count);
 
-    for (primary_idx, primary_vec) in vectors[..primary_count].iter().enumerate() {
-        if norms[primary_idx] == 0.0 {
+    for ((primary_doc, primary_vec), &primary_norm) in
+        primary_docs.iter().zip(primary_vectors).zip(primary_norms)
+    {
+        if primary_norm == 0.0 {
             continue;
         }
         let mut dots: BTreeMap<usize, f64> = BTreeMap::new();
@@ -1077,7 +1068,7 @@ fn discover_attached_lexical_bridges(
         let mut scored: Vec<(f64, usize)> = dots
             .into_iter()
             .filter_map(|(attached_idx, dot)| {
-                let denom = norms[primary_idx] * norms[primary_count + attached_idx];
+                let denom = primary_norm * attached_norms[attached_idx];
                 if denom <= 0.0 {
                     return None;
                 }
@@ -1092,32 +1083,25 @@ fn discover_attached_lexical_bridges(
                 .then_with(|| left.1.cmp(&right.1))
         });
 
-        let primary_doc = &primary_docs[primary_idx];
         let from_kind = endpoint_kind(primary_doc.entity_id, primary_doc_endpoints);
         for (cosine, attached_idx) in scored.into_iter().take(config.top_k) {
             let attached_doc = &attached_docs[attached_idx];
-            let shared = top_shared_terms(primary_vec, &vectors[primary_count + attached_idx]);
+            let shared = top_shared_terms(primary_vec, &attached_vectors[attached_idx]);
             let mut props = BTreeMap::new();
-            props.insert(
-                "source-document".to_owned(),
-                primary_doc.document_id.to_hex(),
-            );
-            props.insert("cosine".to_owned(), format!("{cosine:.3}"));
-            props.insert("shared-terms".to_owned(), shared.join(", "));
-            let target = AttachedTarget {
-                record_id: attached_doc.entity_id,
-                entity_type: "external_document",
-                label: attached_doc.title.clone(),
-                document_id: Some(attached_doc.document_id),
-            };
+            props.insert("source-document", primary_doc.document_id.to_hex());
+            props.insert("cosine", format!("{cosine:.3}"));
+            props.insert("shared-terms", shared.join(", "));
+            let target = AttachedTarget::document(attached_doc);
             insert_cross_vault_relation(
                 acc,
-                "cross_vault_lexically_similar",
-                "lexical",
-                primary_doc.entity_id,
-                from_kind,
                 attached,
                 &target,
+                Bridge {
+                    relation_type: "cross_vault_lexically_similar",
+                    key: "lexical",
+                    from: primary_doc.entity_id,
+                    from_kind,
+                },
                 props,
             );
         }
@@ -1133,26 +1117,22 @@ type TfidfIndex = (
 fn build_cross_vault_tfidf(
     primary_docs: &[extract::DocumentInput],
     attached_docs: &[extract::DocumentInput],
-    total_docs: usize,
 ) -> TfidfIndex {
-    let mut term_freqs: Vec<BTreeMap<String, usize>> = Vec::with_capacity(total_docs);
-    let mut doc_freq: BTreeMap<String, usize> = BTreeMap::new();
-    for doc in primary_docs.iter().chain(attached_docs.iter()) {
-        let mut tf: BTreeMap<String, usize> = BTreeMap::new();
-        for token in tokenize_text(&doc.title)
-            .into_iter()
-            .chain(tokenize_text(&doc.text))
-        {
-            *tf.entry(token).or_insert(0) += 1;
-        }
+    let term_freqs: Vec<_> = primary_docs
+        .iter()
+        .chain(attached_docs)
+        .map(term_frequencies)
+        .collect();
+    let mut doc_freq = BTreeMap::new();
+    for tf in &term_freqs {
         for term in tf.keys() {
-            *doc_freq.entry(term.clone()).or_insert(0) += 1;
+            increment(&mut doc_freq, term.as_str());
         }
-        term_freqs.push(tf);
     }
 
+    let total_docs = term_freqs.len();
     let primary_count = primary_docs.len();
-    let max_df = ((total_docs as f64) * 0.50).ceil() as usize;
+    let max_df = total_docs.div_ceil(2);
     let n_f64 = total_docs as f64;
     let mut vectors: Vec<BTreeMap<String, f64>> = Vec::with_capacity(total_docs);
     let mut norms: Vec<f64> = Vec::with_capacity(total_docs);
@@ -1162,7 +1142,7 @@ fn build_cross_vault_tfidf(
         let mut vec_map = BTreeMap::new();
         let mut norm_sq = 0.0_f64;
         for (term, &count) in tf {
-            let df = doc_freq.get(term).copied().unwrap_or(0);
+            let df = doc_freq.get(term.as_str()).copied().unwrap_or(0);
             if df >= 2 && (total_docs <= 4 || df <= max_df) {
                 let idf = 1.0 + ((n_f64 + 1.0) / (df as f64 + 1.0)).ln();
                 let weight = (1.0 + (count as f64).ln()) * idf;
@@ -1173,8 +1153,7 @@ fn build_cross_vault_tfidf(
             }
         }
         let norm = norm_sq.sqrt();
-        if norm > 0.0 && idx >= primary_count {
-            let attached_idx = idx - primary_count;
+        if let Some(attached_idx) = idx.checked_sub(primary_count).filter(|_| norm > 0.0) {
             for (term, &weight) in &vec_map {
                 attached_inverted
                     .entry(term.clone())
@@ -1189,57 +1168,84 @@ fn build_cross_vault_tfidf(
 }
 
 fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> Vec<String> {
-    let mut pairs: Vec<(f64, String)> = left
+    let mut pairs: Vec<(f64, &str)> = left
         .iter()
-        .filter_map(|(term, &lw)| right.get(term).map(|&rw| (lw * rw, term.clone())))
+        .filter_map(|(term, &lw)| right.get(term).map(|&rw| (lw * rw, term.as_str())))
         .collect();
-    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     pairs
         .into_iter()
         .take(MAX_SHARED_TERMS)
-        .map(|(_, term)| term)
+        .map(|(_, term)| term.to_owned())
         .collect()
 }
 
-fn tokenize_text(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    for ch in text.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() || matches!(lower, '_' | '-') {
-            current.push(lower);
+fn term_frequencies(doc: &extract::DocumentInput) -> BTreeMap<String, usize> {
+    let words = words_in(&doc.title).chain(words_in(&doc.text));
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut lowercase = String::new();
+    for word in words {
+        let term = if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            lowercase.clear();
+            lowercase.extend(word.chars().map(|ch| ch.to_ascii_lowercase()));
+            lowercase.as_str()
         } else {
-            flush_token(&mut current, &mut tokens);
+            word
+        };
+        if CROSS_VAULT_STOP_WORDS.binary_search(&term).is_ok() {
+            continue;
+        }
+        if let Some(count) = counts.get_mut(term) {
+            *count = count.saturating_add(1);
+        } else {
+            counts.insert(term.to_owned(), 1);
         }
     }
-    flush_token(&mut current, &mut tokens);
-    tokens
+    counts
 }
 
-fn flush_token(current: &mut String, tokens: &mut Vec<String>) {
-    if current.is_empty() {
-        return;
-    }
-    let trimmed = current.trim_matches(['-', '_']);
-    if trimmed.len() >= 3
-        && trimmed
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic())
-        && CROSS_VAULT_STOP_WORDS.binary_search(&trimmed).is_err()
-    {
-        tokens.push(trimmed.to_owned());
-    }
-    current.clear();
+fn words_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '-'))
+        .map(|word| word.trim_matches(['-', '_']))
+        .filter(|word| {
+            word.len() >= 3 && word.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        })
 }
 
 fn extract_doc_identifiers(doc: &extract::DocumentInput) -> DocIdentifiers {
     let mut ids = DocIdentifiers::default();
-    let combined = format!("{}\n{}", doc.title, doc.text).to_ascii_lowercase();
-    extract_arxiv_ids(&combined, &mut ids.arxiv);
-    extract_doi_ids(&combined, &mut ids.doi);
-    extract_github_repos(&combined, &mut ids.repos);
+    for text in [&doc.title, &doc.text] {
+        collect_identifiers(&text.to_ascii_lowercase(), &mut ids);
+    }
     ids
+}
+
+fn collect_identifiers(lower: &str, ids: &mut DocIdentifiers) {
+    extract_arxiv_ids(lower, &mut ids.arxiv);
+    extract_doi_ids(lower, &mut ids.doi);
+    extract_github_repos(lower, &mut ids.repos);
+}
+
+fn follows_ascii_boundary(head: &str) -> bool {
+    head.as_bytes()
+        .last()
+        .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+}
+
+// The literal identifier markers cannot overlap another occurrence of themselves.
+fn tails_after<'a>(
+    text: &'a str,
+    prefix: &'static str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    text.match_indices(prefix).map(move |(start, matched)| {
+        let (head, rest) = text.split_at(start);
+        (head, &rest[matched.len()..])
+    })
+}
+
+fn identifier_tails<'a>(text: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
+    tails_after(text, prefix)
+        .filter_map(|(head, tail)| follows_ascii_boundary(head).then_some(tail))
 }
 
 fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
@@ -1252,35 +1258,13 @@ fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
         "arxivb.org/pdf/",
     ];
     for prefix in url_prefixes {
-        let mut offset_bytes = 0;
-        while let Some(pos) = lower[offset_bytes..].find(prefix) {
-            let start = offset_bytes + pos + prefix.len();
-            if let Some(id) = parse_arxiv_digits(&lower[start..]) {
-                out.insert(id);
-            }
-            offset_bytes = start;
-        }
+        out.extend(tails_after(lower, prefix).filter_map(|(_, tail)| parse_arxiv_digits(tail)));
     }
-    let bytes = lower.as_bytes();
-    for prefix in ["arxiv:", "arxiv-"] {
-        let mut offset_bytes = 0;
-        while let Some(pos) = lower[offset_bytes..].find(prefix) {
-            let abs_pos = offset_bytes + pos;
-            let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
-            let after_prefix = abs_pos + prefix.len();
-            if is_boundary_ok {
-                let tail = if prefix == "arxiv:" {
-                    lower[after_prefix..].trim_start_matches(' ')
-                } else {
-                    &lower[after_prefix..]
-                };
-                if let Some(id) = parse_arxiv_digits(tail) {
-                    out.insert(id);
-                }
-            }
-            offset_bytes = after_prefix;
-        }
-    }
+    out.extend(
+        identifier_tails(lower, "arxiv:")
+            .filter_map(|tail| parse_arxiv_digits(tail.trim_start_matches(' '))),
+    );
+    out.extend(identifier_tails(lower, "arxiv-").filter_map(parse_arxiv_digits));
 }
 
 fn parse_arxiv_digits(tail: &str) -> Option<String> {
@@ -1295,71 +1279,42 @@ fn parse_arxiv_digits(tail: &str) -> Option<String> {
     if !(4..=5).contains(&suffix_len) {
         return None;
     }
-    Some(tail[..5 + suffix_len].to_owned())
+    tail.get(..5_usize.checked_add(suffix_len)?)
+        .map(str::to_owned)
 }
 
 fn extract_doi_ids(lower: &str, out: &mut BTreeSet<String>) {
-    let bytes = lower.as_bytes();
-    for prefix in ["doi.org/", "dx.doi.org/", "doi:"] {
-        let mut offset_bytes = 0;
-        while let Some(pos) = lower[offset_bytes..].find(prefix) {
-            let abs_pos = offset_bytes + pos;
-            let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
-            let after_prefix = abs_pos + prefix.len();
-            if is_boundary_ok {
-                let tail = if prefix == "doi:" {
-                    lower[after_prefix..].trim_start_matches(' ')
-                } else {
-                    &lower[after_prefix..]
-                };
-                if let Some(doi) = parse_doi_token(tail) {
-                    out.insert(doi);
-                }
-            }
-            offset_bytes = after_prefix;
-        }
+    for prefix in ["doi.org/", "dx.doi.org/"] {
+        out.extend(identifier_tails(lower, prefix).filter_map(parse_doi_token));
     }
+    out.extend(
+        identifier_tails(lower, "doi:")
+            .filter_map(|tail| parse_doi_token(tail.trim_start_matches(' '))),
+    );
 }
 
 fn parse_doi_token(tail: &str) -> Option<String> {
-    let rest = tail.strip_prefix("10.")?;
+    let token = link_token(tail.strip_prefix("10.")?);
+    let (registrant, suffix) = token.split_once('/')?;
+    let is_registrant_valid =
+        (4..=9).contains(&registrant.len()) && registrant.bytes().all(|byte| byte.is_ascii_digit());
+    (is_registrant_valid && !suffix.is_empty()).then(|| format!("10.{token}"))
+}
+
+fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
+    out.extend(
+        identifier_tails(lower, "github.com/")
+            .filter_map(|tail| parse_github_owner_repo(link_token(tail))),
+    );
+}
+
+fn link_token(tail: &str) -> &str {
     let end = tail
         .find(|ch: char| {
             ch.is_whitespace() || matches!(ch, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
         })
         .unwrap_or(tail.len());
-    let candidate = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-    let slash_pos = rest.find('/')?;
-    if !(4..=9).contains(&slash_pos) || !rest[..slash_pos].bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let min_len = 3 + slash_pos + 2;
-    (candidate.len() >= min_len).then(|| candidate.to_owned())
-}
-
-fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
-    let prefix = "github.com/";
-    let bytes = lower.as_bytes();
-    let mut offset_bytes = 0;
-    while let Some(pos) = lower[offset_bytes..].find(prefix) {
-        let abs_pos = offset_bytes + pos;
-        let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
-        let after_prefix = abs_pos + prefix.len();
-        if is_boundary_ok {
-            let tail = &lower[after_prefix..];
-            let end = tail
-                .find(|ch: char| {
-                    ch.is_whitespace()
-                        || matches!(ch, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`')
-                })
-                .unwrap_or(tail.len());
-            let path = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-            if let Some(repo) = parse_github_owner_repo(path) {
-                out.insert(repo);
-            }
-        }
-        offset_bytes = after_prefix;
-    }
+    tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?'])
 }
 
 fn parse_github_owner_repo(path: &str) -> Option<String> {
@@ -1386,17 +1341,19 @@ fn parse_github_owner_repo(path: &str) -> Option<String> {
 }
 
 fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
-    let mut offset_bytes = 0;
-    let bytes = haystack.as_bytes();
-    while let Some(pos) = haystack[offset_bytes..].find(needle) {
-        let start = offset_bytes + pos;
-        let end = start + needle.len();
-        let is_before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let is_after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if is_before_ok && is_after_ok {
+    let mut offset_bytes = 0_usize;
+    while let Some(pos) = haystack.get(offset_bytes..)?.find(needle) {
+        let start = offset_bytes.checked_add(pos)?;
+        let end = start.checked_add(needle.len())?;
+        let is_boundary_after = haystack
+            .as_bytes()
+            .get(end)
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric());
+        if follows_ascii_boundary(haystack.get(..start)?) && is_boundary_after {
             return Some((start, end));
         }
-        offset_bytes = start + 1;
+        // Keep overlapping matches eligible when this ASCII needle is embedded in a word.
+        offset_bytes = start.checked_add(1)?;
     }
     None
 }
@@ -1431,14 +1388,15 @@ fn build_entity_draft(
     }
 }
 
-fn relation_properties_value(properties: &BTreeMap<String, String>) -> mneme_core::Value {
+fn relation_properties_value<K: AsRef<str>>(properties: &BTreeMap<K, String>) -> mneme_core::Value {
     mneme_core::Value::symbol_dictionary(properties.iter().map(|(k, v)| {
-        let val = if k == "status" {
+        let key = k.as_ref();
+        let val = if key == "status" {
             mneme_core::Value::symbol(v.clone())
         } else {
             mneme_core::Value::string(v.clone())
         };
-        (mneme_core::Symbol::from(k.as_str()), val)
+        (mneme_core::Symbol::from(key), val)
     }))
 }
 
@@ -1566,148 +1524,205 @@ fn run_builtin_datalog(
 }
 
 fn builtin_closure_bundle() -> Result<mneme_datalog::RuleBundle, crate::CliError> {
-    let var = |name: &str| {
-        mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("kind"),
-                mneme_core::Value::symbol("variable"),
-            ),
-            (
-                mneme_core::Symbol::from("name"),
-                mneme_core::Value::string(name),
-            ),
-        ])
-    };
-    let const_sym = |val: &str| {
-        mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("kind"),
-                mneme_core::Value::symbol("constant"),
-            ),
-            (
-                mneme_core::Symbol::from("value"),
-                mneme_core::Value::symbol(val),
-            ),
-        ])
-    };
-    let atom = |pred: &str, terms: Vec<mneme_core::Value>| {
-        mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("predicate"),
-                mneme_core::Value::string(pred),
-            ),
-            (
-                mneme_core::Symbol::from("terms"),
-                mneme_core::Value::sequence(terms),
-            ),
-        ])
-    };
-    let pos = |a: mneme_core::Value| {
-        mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("kind"),
-                mneme_core::Value::symbol("positive"),
-            ),
-            (mneme_core::Symbol::from("atom"), a),
-        ])
-    };
-    let rule = |id: &str, head: mneme_core::Value, body: Vec<mneme_core::Value>| {
-        mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("id"),
-                mneme_core::Value::string(id),
-            ),
-            (mneme_core::Symbol::from("head"), head),
-            (
-                mneme_core::Symbol::from("body"),
-                mneme_core::Value::sequence(body),
-            ),
-        ])
-    };
-
-    let bundle_val = mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("id"),
-            mneme_core::Value::string("builtin-auto-relations"),
-        ),
-        (
-            mneme_core::Symbol::from("version"),
-            mneme_core::Value::string("1"),
-        ),
-        (
-            mneme_core::Symbol::from("schema-version"),
-            mneme_core::Value::integer(3),
-        ),
-        (
-            mneme_core::Symbol::from("base-predicates"),
-            mneme_core::Value::symbol_dictionary([
-                (
-                    mneme_core::Symbol::from("entity"),
-                    mneme_core::Value::integer(3),
-                ),
-                (
-                    mneme_core::Symbol::from("relation"),
-                    mneme_core::Value::integer(3),
-                ),
-            ]),
-        ),
-        (
-            mneme_core::Symbol::from("complete-predicates"),
-            mneme_core::Value::sequence(vec![
-                mneme_core::Value::string("entity"),
-                mneme_core::Value::string("relation"),
-            ]),
-        ),
-        (
-            mneme_core::Symbol::from("rules"),
-            mneme_core::Value::sequence(vec![
-                rule(
-                    "shared-repo",
-                    atom("shared_artifact", vec![var("A"), var("B"), var("Target")]),
-                    vec![
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("links_repo"), var("A"), var("Target")],
-                        )),
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("links_repo"), var("B"), var("Target")],
-                        )),
-                    ],
-                ),
-                rule(
-                    "shared-paper",
-                    atom("shared_artifact", vec![var("A"), var("B"), var("Target")]),
-                    vec![
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("cites_arxiv"), var("A"), var("Target")],
-                        )),
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("cites_arxiv"), var("B"), var("Target")],
-                        )),
-                    ],
-                ),
-                rule(
-                    "co-author",
-                    atom("co_author", vec![var("A"), var("B"), var("Author")]),
-                    vec![
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("authored_by"), var("A"), var("Author")],
-                        )),
-                        pos(atom(
-                            "relation",
-                            vec![const_sym("authored_by"), var("B"), var("Author")],
-                        )),
-                    ],
-                ),
-            ]),
-        ),
-    ]);
+    let bundle_val = builtin_bundle_value();
     mneme_api::parse_bundle(&bundle_val, &mneme_core::Path::root())
         .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))
+}
+
+fn builtin_bundle_value() -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        symbol_entry("id", mneme_core::Value::string("builtin-auto-relations")),
+        symbol_entry("version", mneme_core::Value::string("1")),
+        symbol_entry("schema-version", mneme_core::Value::integer(3)),
+        symbol_entry("base-predicates", builtin_base_predicates()),
+        symbol_entry("complete-predicates", builtin_complete_predicates()),
+        symbol_entry("rules", mneme_core::Value::sequence(builtin_rules())),
+    ])
+}
+
+fn symbol_entry(key: &str, value: mneme_core::Value) -> (mneme_core::Symbol, mneme_core::Value) {
+    (mneme_core::Symbol::from(key), value)
+}
+
+fn builtin_base_predicates() -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        symbol_entry("entity", mneme_core::Value::integer(3)),
+        symbol_entry("relation", mneme_core::Value::integer(3)),
+    ])
+}
+
+fn builtin_complete_predicates() -> mneme_core::Value {
+    mneme_core::Value::sequence(vec![
+        mneme_core::Value::string("entity"),
+        mneme_core::Value::string("relation"),
+    ])
+}
+
+fn builtin_rules() -> Vec<mneme_core::Value> {
+    vec![shared_repo_rule(), shared_paper_rule(), co_author_rule()]
+}
+
+fn shared_repo_rule() -> mneme_core::Value {
+    datalog_rule(
+        "shared-repo",
+        datalog_atom(
+            "shared_artifact",
+            vec![
+                datalog_variable("A"),
+                datalog_variable("B"),
+                datalog_variable("Target"),
+            ],
+        ),
+        vec![
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("links_repo"),
+                    datalog_variable("A"),
+                    datalog_variable("Target"),
+                ],
+            )),
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("links_repo"),
+                    datalog_variable("B"),
+                    datalog_variable("Target"),
+                ],
+            )),
+        ],
+    )
+}
+
+fn shared_paper_rule() -> mneme_core::Value {
+    datalog_rule(
+        "shared-paper",
+        datalog_atom(
+            "shared_artifact",
+            vec![
+                datalog_variable("A"),
+                datalog_variable("B"),
+                datalog_variable("Target"),
+            ],
+        ),
+        vec![
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("cites_arxiv"),
+                    datalog_variable("A"),
+                    datalog_variable("Target"),
+                ],
+            )),
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("cites_arxiv"),
+                    datalog_variable("B"),
+                    datalog_variable("Target"),
+                ],
+            )),
+        ],
+    )
+}
+
+fn co_author_rule() -> mneme_core::Value {
+    datalog_rule(
+        "co-author",
+        datalog_atom(
+            "co_author",
+            vec![
+                datalog_variable("A"),
+                datalog_variable("B"),
+                datalog_variable("Author"),
+            ],
+        ),
+        vec![
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("authored_by"),
+                    datalog_variable("A"),
+                    datalog_variable("Author"),
+                ],
+            )),
+            datalog_positive(datalog_atom(
+                "relation",
+                vec![
+                    datalog_constant("authored_by"),
+                    datalog_variable("B"),
+                    datalog_variable("Author"),
+                ],
+            )),
+        ],
+    )
+}
+
+fn datalog_variable(name: &str) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("kind"),
+            mneme_core::Value::symbol("variable"),
+        ),
+        (
+            mneme_core::Symbol::from("name"),
+            mneme_core::Value::string(name),
+        ),
+    ])
+}
+
+fn datalog_constant(value: &str) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("kind"),
+            mneme_core::Value::symbol("constant"),
+        ),
+        (
+            mneme_core::Symbol::from("value"),
+            mneme_core::Value::symbol(value),
+        ),
+    ])
+}
+
+fn datalog_atom(predicate: &str, terms: Vec<mneme_core::Value>) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("predicate"),
+            mneme_core::Value::string(predicate),
+        ),
+        (
+            mneme_core::Symbol::from("terms"),
+            mneme_core::Value::sequence(terms),
+        ),
+    ])
+}
+
+fn datalog_positive(atom: mneme_core::Value) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("kind"),
+            mneme_core::Value::symbol("positive"),
+        ),
+        (mneme_core::Symbol::from("atom"), atom),
+    ])
+}
+
+fn datalog_rule(
+    id: &str,
+    head: mneme_core::Value,
+    body: Vec<mneme_core::Value>,
+) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("id"),
+            mneme_core::Value::string(id),
+        ),
+        (mneme_core::Symbol::from("head"), head),
+        (
+            mneme_core::Symbol::from("body"),
+            mneme_core::Value::sequence(body),
+        ),
+    ])
 }
 
 #[cfg(test)]

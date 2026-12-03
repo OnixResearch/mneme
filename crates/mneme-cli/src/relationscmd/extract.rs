@@ -213,7 +213,7 @@ fn canonical_links(
 ) {
     let mut offset_bytes = 0;
     while let Some(pos) = find_http_start(&doc.text[offset_bytes..]) {
-        let start = offset_bytes + pos;
+        let start = offset_bytes.saturating_add(pos);
         let tail = &doc.text[start..];
         let end_rel = tail
             .find(|ch: char| {
@@ -221,26 +221,44 @@ fn canonical_links(
             })
             .unwrap_or(tail.len());
         let url = tail[..end_rel].trim_end_matches(['.', ',', ';', ':']);
-        offset_bytes = start + end_rel.max(1);
-
-        if let Some(repo) = parse_github_repo(url) {
-            let ext = format!("repo-{}", repo.replace('/', "__"));
-            let target = ensure_entity(entities, &ext, "repo", &format!("github.com/{repo}"));
-            let mut props = std::collections::BTreeMap::new();
-            props.insert("source-document".to_owned(), doc.document_id.to_hex());
-            props.insert("span-start".to_owned(), start.to_string());
-            props.insert("span-end".to_owned(), (start + url.len()).to_string());
-            insert_relation(relations, "links_repo", doc.entity_id, target, props);
-        } else if let Some(arxiv_id) = parse_arxiv_id(url) {
-            let ext = format!("arxiv-{arxiv_id}");
-            let target = ensure_entity(entities, &ext, "paper", &format!("arXiv:{arxiv_id}"));
-            let mut props = std::collections::BTreeMap::new();
-            props.insert("source-document".to_owned(), doc.document_id.to_hex());
-            props.insert("span-start".to_owned(), start.to_string());
-            props.insert("span-end".to_owned(), (start + url.len()).to_string());
-            insert_relation(relations, "cites_arxiv", doc.entity_id, target, props);
-        }
+        offset_bytes = start.saturating_add(end_rel.max(1));
+        record_link(doc, entities, relations, start, url);
     }
+}
+
+fn record_link(
+    doc: &DocumentInput,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    start: usize,
+    url: &str,
+) {
+    if let Some(repo) = parse_github_repo(url) {
+        let ext = format!("repo-{}", repo.replace('/', "__"));
+        let target = ensure_entity(entities, &ext, "repo", &format!("github.com/{repo}"));
+        let props = link_properties(doc, start, url);
+        insert_relation(relations, "links_repo", doc.entity_id, target, props);
+    } else if let Some(arxiv_id) = parse_arxiv_id(url) {
+        let ext = format!("arxiv-{arxiv_id}");
+        let target = ensure_entity(entities, &ext, "paper", &format!("arXiv:{arxiv_id}"));
+        let props = link_properties(doc, start, url);
+        insert_relation(relations, "cites_arxiv", doc.entity_id, target, props);
+    }
+}
+
+fn link_properties(
+    doc: &DocumentInput,
+    start: usize,
+    url: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut props = std::collections::BTreeMap::new();
+    props.insert("source-document".to_owned(), doc.document_id.to_hex());
+    props.insert("span-start".to_owned(), start.to_string());
+    props.insert(
+        "span-end".to_owned(),
+        start.saturating_add(url.len()).to_string(),
+    );
+    props
 }
 
 fn unlinked_mentions(
@@ -289,6 +307,139 @@ fn unlinked_mentions(
     }
 }
 
+fn document_term_frequencies(
+    documents: &[DocumentInput],
+) -> (
+    Vec<std::collections::BTreeMap<String, usize>>,
+    std::collections::BTreeMap<String, usize>,
+) {
+    let mut term_freqs = Vec::with_capacity(documents.len());
+    let mut doc_freq = std::collections::BTreeMap::new();
+    for doc in documents {
+        let mut tf = std::collections::BTreeMap::new();
+        for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
+            *tf.entry(token).or_insert(0) += 1;
+        }
+        for term in tf.keys() {
+            *doc_freq.entry(term.clone()).or_insert(0) += 1;
+        }
+        term_freqs.push(tf);
+    }
+    (term_freqs, doc_freq)
+}
+
+#[derive(Clone, Copy)]
+struct TfidfBounds {
+    doc_count: usize,
+    max_df: usize,
+    n_f64: f64,
+}
+
+fn tfidf_vector(
+    tf: &std::collections::BTreeMap<String, usize>,
+    doc_freq: &std::collections::BTreeMap<String, usize>,
+    bounds: TfidfBounds,
+) -> (std::collections::BTreeMap<String, f64>, f64) {
+    let mut vec_map = std::collections::BTreeMap::new();
+    for (term, &count) in tf {
+        let df = doc_freq.get(term).copied().unwrap_or(0);
+        if df >= 2 && (bounds.doc_count <= 4 || df <= bounds.max_df) {
+            let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
+            let weight = (1.0 + (count as f64).ln()) * idf;
+            if weight > 0.0 {
+                vec_map.insert(term.clone(), weight);
+            }
+        }
+    }
+    let norm = vec_map
+        .values()
+        .map(|weight| weight * weight)
+        .sum::<f64>()
+        .sqrt();
+    (vec_map, norm)
+}
+
+fn tfidf_vectors(
+    term_freqs: &[std::collections::BTreeMap<String, usize>],
+    doc_freq: &std::collections::BTreeMap<String, usize>,
+    doc_count: usize,
+) -> (Vec<std::collections::BTreeMap<String, f64>>, Vec<f64>) {
+    let bounds = TfidfBounds {
+        doc_count,
+        max_df: ((doc_count as f64) * 0.50).ceil() as usize,
+        n_f64: doc_count as f64,
+    };
+    let mut vectors = Vec::with_capacity(doc_count);
+    let mut norms = Vec::with_capacity(doc_count);
+    for tf in term_freqs {
+        let (vec_map, norm) = tfidf_vector(tf, doc_freq, bounds);
+        vectors.push(vec_map);
+        norms.push(norm);
+    }
+    (vectors, norms)
+}
+
+fn invert_vectors(
+    vectors: &[std::collections::BTreeMap<String, f64>],
+) -> std::collections::BTreeMap<String, Vec<(usize, f64)>> {
+    let mut inverted = std::collections::BTreeMap::new();
+    for (idx, vec_map) in vectors.iter().enumerate() {
+        for (term, &weight) in vec_map {
+            inverted
+                .entry(term.clone())
+                .or_default()
+                .push((idx, weight));
+        }
+    }
+    inverted
+}
+
+fn neighbor_dots(
+    idx: usize,
+    vec_map: &std::collections::BTreeMap<String, f64>,
+    inverted: &std::collections::BTreeMap<String, Vec<(usize, f64)>>,
+) -> std::collections::BTreeMap<usize, f64> {
+    let mut dots = std::collections::BTreeMap::new();
+    for (term, &weight) in vec_map {
+        if let Some(postings) = inverted.get(term) {
+            for &(other, other_weight) in postings {
+                if other != idx {
+                    *dots.entry(other).or_insert(0.0) += weight * other_weight;
+                }
+            }
+        }
+    }
+    dots
+}
+
+fn ranked_neighbors(
+    idx: usize,
+    dots: std::collections::BTreeMap<usize, f64>,
+    norms: &[f64],
+    min_cosine: f64,
+) -> Vec<(f64, usize)> {
+    let mut scored: Vec<(f64, usize)> = dots
+        .into_iter()
+        .filter_map(|(other, dot)| {
+            let denom = norms[idx] * norms[other];
+            if denom <= 0.0 {
+                return None;
+            }
+            let cosine = dot / denom;
+            (cosine >= min_cosine).then_some((cosine, other))
+        })
+        .collect();
+    scored.sort_by(cosine_order);
+    scored
+}
+
+fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering {
+    right
+        .0
+        .total_cmp(&left.0)
+        .then_with(|| left.1.cmp(&right.1))
+}
+
 fn lexical_neighbors(
     documents: &[DocumentInput],
     config: &DiscoveryConfig,
@@ -299,91 +450,20 @@ fn lexical_neighbors(
         return;
     }
 
-    let mut term_freqs: Vec<std::collections::BTreeMap<String, usize>> =
-        Vec::with_capacity(doc_count);
-    let mut doc_freq: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for doc in documents {
-        let mut tf: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
-            *tf.entry(token).or_insert(0) += 1;
-        }
-        for term in tf.keys() {
-            *doc_freq.entry(term.clone()).or_insert(0) += 1;
-        }
-        term_freqs.push(tf);
-    }
-
-    let max_df = ((doc_count as f64) * 0.50).ceil() as usize;
-    let n_f64 = doc_count as f64;
-    let mut vectors: Vec<std::collections::BTreeMap<String, f64>> = Vec::with_capacity(doc_count);
-    let mut norms: Vec<f64> = Vec::with_capacity(doc_count);
-    let mut inverted: std::collections::BTreeMap<String, Vec<(usize, f64)>> =
-        std::collections::BTreeMap::new();
-
-    for (idx, tf) in term_freqs.iter().enumerate() {
-        let mut vec_map = std::collections::BTreeMap::new();
-        let mut norm_sq = 0.0_f64;
-        for (term, &count) in tf {
-            let df = doc_freq.get(term).copied().unwrap_or(0);
-            if df >= 2 && (doc_count <= 4 || df <= max_df) {
-                let idf = 1.0 + ((n_f64 + 1.0) / (df as f64 + 1.0)).ln();
-                let weight = (1.0 + (count as f64).ln()) * idf;
-                if weight > 0.0 {
-                    norm_sq += weight * weight;
-                    vec_map.insert(term.clone(), weight);
-                }
-            }
-        }
-        let norm = norm_sq.sqrt();
-        if norm > 0.0 {
-            for (term, &weight) in &vec_map {
-                inverted
-                    .entry(term.clone())
-                    .or_default()
-                    .push((idx, weight));
-            }
-        }
-        vectors.push(vec_map);
-        norms.push(norm);
-    }
+    let (term_freqs, doc_freq) = document_term_frequencies(documents);
+    let (vectors, norms) = tfidf_vectors(&term_freqs, &doc_freq, doc_count);
+    debug_assert_eq!(vectors.len(), doc_count);
+    debug_assert_eq!(norms.len(), doc_count);
+    let inverted = invert_vectors(&vectors);
 
     for (idx, vec_map) in vectors.iter().enumerate() {
         if norms[idx] == 0.0 {
             continue;
         }
-        let mut dots: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
-        for (term, &weight) in vec_map {
-            if let Some(postings) = inverted.get(term) {
-                for &(other, other_weight) in postings {
-                    if other != idx {
-                        *dots.entry(other).or_insert(0.0) += weight * other_weight;
-                    }
-                }
-            }
-        }
-        let mut scored: Vec<(f64, usize)> = dots
-            .into_iter()
-            .filter_map(|(other, dot)| {
-                let denom = norms[idx] * norms[other];
-                if denom <= 0.0 {
-                    return None;
-                }
-                let cosine = dot / denom;
-                if cosine >= config.min_cosine {
-                    Some((cosine, other))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        scored.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
+        let dots = neighbor_dots(idx, vec_map, &inverted);
+        let ranked = ranked_neighbors(idx, dots, &norms, config.min_cosine);
 
-        for (cosine, other) in scored.into_iter().take(config.top_k) {
+        for (cosine, other) in ranked.into_iter().take(config.top_k) {
             let left_id = documents[idx].entity_id;
             let right_id = documents[other].entity_id;
             let (from, to) = if left_id.to_hex() <= right_id.to_hex() {
@@ -502,7 +582,7 @@ fn parse_arxiv_id(url: &str) -> Option<String> {
 
 fn handle(raw: &str) -> Option<String> {
     let at = raw.find('@')?;
-    let handle: String = raw[at + 1..]
+    let handle: String = raw[at.saturating_add(1)..]
         .chars()
         .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
         .map(|ch| ch.to_ascii_lowercase())
