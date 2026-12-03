@@ -1,75 +1,29 @@
 //! Recovery custody for the default sync directory during a first pull.
 
-use std::path::{Path, PathBuf};
-
 const SAVED_SYNC: &str = ".saved-sync";
 
 pub(super) struct PullCustody {
-    destination: PathBuf,
-    parent: PathBuf,
-    stage: PathBuf,
+    destination: std::path::PathBuf,
+    parent: std::path::PathBuf,
+    stage: std::path::PathBuf,
     // Keep the stable lock inode; an interrupted pull releases the lock, not the stage.
     lock: std::fs::File,
 }
 
 impl PullCustody {
-    pub(super) fn open(destination: &Path) -> Result<Option<Self>, crate::CliError> {
-        let context = |error| {
-            crate::CliError::Message(format!(
-                "prepare sync pull at {}: {error}",
-                destination.display()
-            ))
-        };
-        let canonical;
-        let destination = if destination.file_name().is_none()
-            && destination
-                .join(mneme_store::LEDGER_FILE)
-                .try_exists()
-                .map_err(context)?
-        {
-            canonical = std::fs::canonicalize(destination).map_err(context)?;
-            canonical.as_path()
-        } else {
-            destination
-        };
-        let name = destination.file_name().ok_or_else(|| {
-            crate::CliError::Message("sync pull destination must have a directory name".to_owned())
-        })?;
-        let parent = destination
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent).map_err(context)?;
-        let parent = std::fs::canonicalize(parent).map_err(context)?;
+    pub(super) fn open(requested: &std::path::Path) -> Result<Option<Self>, crate::CliError> {
+        let context = |error| prepare_problem(requested, error);
+        let named = nameable_destination(requested).map_err(context)?;
+        let name = named.file_name().ok_or_else(missing_directory_name)?;
+        let parent = canonical_parent(&named).map_err(context)?;
         let destination = parent.join(name);
-        let mut stage_name = std::ffi::OsString::from(".mneme-sync-stage-");
-        stage_name.push(name);
-        let stage = parent.join(stage_name);
-        // Ordinary pulls into an initialized workspace need no write access
-        // to its parent. An interrupted restore still has a sibling stage.
-        if destination
-            .join(mneme_store::LEDGER_FILE)
-            .try_exists()
-            .map_err(context)?
-            && inspect(&stage).map_err(context)?.is_none()
-        {
+        let stage = sibling(&parent, ".mneme-sync-stage-", name);
+        if !needs_custody(&destination, &stage).map_err(context)? {
             return Ok(None);
         }
-        let mut lock_name = std::ffi::OsString::from(".mneme-sync-pull-");
-        lock_name.push(name);
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(parent.join(lock_name))
-            .map_err(context)?;
-        lock.try_lock().map_err(|error| {
-            crate::CliError::Message(format!(
-                "lock sync pull at {}: {error}",
-                destination.display()
-            ))
-        })?;
+        let lock_path = sibling(&parent, ".mneme-sync-pull-", name);
+        let lock = open_lock(&lock_path).map_err(context)?;
+        acquire_lock(&lock, &destination)?;
         let staging = Self {
             destination,
             stage,
@@ -81,36 +35,15 @@ impl PullCustody {
         Ok(Some(staging))
     }
 
-    pub(super) fn prepare(&self) -> Result<Option<PathBuf>, crate::CliError> {
+    pub(super) fn prepare(&self) -> Result<Option<std::path::PathBuf>, crate::CliError> {
         self.prepare_inner().map_err(|error| self.problem(&error))
     }
 
-    fn prepare_inner(&self) -> std::io::Result<Option<PathBuf>> {
-        if let Some(metadata) = inspect(&self.destination)? {
-            // Leave initialized workspaces and nonempty non-workspaces to normal engine handling.
-            if !metadata.is_dir()
-                || self
-                    .destination
-                    .join(mneme_store::LEDGER_FILE)
-                    .try_exists()?
-            {
-                return Ok(None);
-            }
-            for entry in std::fs::read_dir(&self.destination)? {
-                let entry = entry?;
-                if entry.file_name() != "sync" || !entry.file_type()?.is_dir() {
-                    return Ok(None);
-                }
-            }
+    fn prepare_inner(&self) -> std::io::Result<Option<std::path::PathBuf>> {
+        if !is_stageable(&self.destination)? {
+            return Ok(None);
         }
-        // The recovery directory must never be an auto-deleting TempDir.
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&self.stage)?;
+        create_recovery_directory(&self.stage)?;
         if let Err(error) = self.move_to_stage() {
             return match self.restore_inner() {
                 Ok(()) => Err(error),
@@ -173,21 +106,25 @@ impl PullCustody {
         let saved_sync = self.stage.join(SAVED_SYNC);
         if let Some(metadata) = inspect(&saved_sync)? {
             require_directory(&metadata)?;
-            match std::fs::create_dir(&self.destination) {
-                Ok(()) => sync_dir(&self.parent)?,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    require_directory(&std::fs::symlink_metadata(&self.destination)?)?;
-                }
-                Err(error) => return Err(error),
-            }
-            // No check-then-rename: even an empty concurrently created sync directory wins.
-            rename_noreplace(&saved_sync, &self.destination.join("sync"))?;
-            sync_dir(&self.destination)?;
-            sync_dir(&self.stage)?;
+            self.restore_saved_directory(&saved_sync)?;
         }
         // Never recurse, even for a stage left behind by an interrupted pull.
         std::fs::remove_dir(&self.stage)?;
         sync_dir(&self.parent)
+    }
+
+    fn restore_saved_directory(&self, saved_sync: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::create_dir(&self.destination) {
+            Ok(()) => sync_dir(&self.parent)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                require_directory(&std::fs::symlink_metadata(&self.destination)?)?;
+            }
+            Err(error) => return Err(error),
+        }
+        // No check-then-rename: even an empty concurrently created sync directory wins.
+        rename_noreplace(saved_sync, &self.destination.join("sync"))?;
+        sync_dir(&self.destination)?;
+        sync_dir(&self.stage)
     }
 
     fn problem(&self, error: &std::io::Error) -> crate::CliError {
@@ -212,7 +149,98 @@ impl Drop for PullCustody {
     }
 }
 
-fn inspect(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+fn nameable_destination(
+    path: &std::path::Path,
+) -> std::io::Result<std::borrow::Cow<'_, std::path::Path>> {
+    if path.file_name().is_none() && has_ledger(path)? {
+        return std::fs::canonicalize(path).map(std::borrow::Cow::Owned);
+    }
+    Ok(std::borrow::Cow::Borrowed(path))
+}
+
+fn canonical_parent(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    std::fs::canonicalize(parent)
+}
+
+fn sibling(parent: &std::path::Path, prefix: &str, name: &std::ffi::OsStr) -> std::path::PathBuf {
+    let mut path = parent.join(prefix).into_os_string();
+    path.push(name);
+    path.into()
+}
+
+fn has_ledger(destination: &std::path::Path) -> std::io::Result<bool> {
+    destination.join(mneme_store::LEDGER_FILE).try_exists()
+}
+
+fn needs_custody(destination: &std::path::Path, stage: &std::path::Path) -> std::io::Result<bool> {
+    // Ordinary pulls into an initialized workspace need no write access to its parent.
+    // An interrupted restore still has a sibling stage that must be recovered first.
+    Ok(!has_ledger(destination)? || inspect(stage)?.is_some())
+}
+
+fn open_lock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+fn acquire_lock(
+    lock: &std::fs::File,
+    destination: &std::path::Path,
+) -> Result<(), crate::CliError> {
+    lock.try_lock().map_err(|error| {
+        crate::CliError::Message(format!(
+            "lock sync pull at {}: {error}",
+            destination.display()
+        ))
+    })
+}
+
+fn missing_directory_name() -> crate::CliError {
+    crate::CliError::Message("sync pull destination must have a directory name".to_owned())
+}
+
+fn prepare_problem(path: &std::path::Path, error: std::io::Error) -> crate::CliError {
+    crate::CliError::Message(format!("prepare sync pull at {}: {error}", path.display()))
+}
+
+fn is_stageable(destination: &std::path::Path) -> std::io::Result<bool> {
+    let Some(metadata) = inspect(destination)? else {
+        return Ok(true);
+    };
+    // Leave initialized workspaces and nonempty non-workspaces to the engine.
+    if !metadata.is_dir() || has_ledger(destination)? {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(destination)? {
+        let entry = entry?;
+        if entry.file_name() != "sync" || !entry.file_type()?.is_dir() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn create_recovery_directory(path: &std::path::Path) -> std::io::Result<()> {
+    // The recovery directory must never be an auto-deleting TempDir.
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn inspect(path: &std::path::Path) -> std::io::Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -228,17 +256,20 @@ fn require_directory(metadata: &std::fs::Metadata) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn sync_dir(path: &Path) -> std::io::Result<()> {
+fn sync_dir(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_path: &Path) -> std::io::Result<()> {
+fn sync_dir(_path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn rename_noreplace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<()> {
     rustix::fs::renameat_with(
         rustix::fs::CWD,
         source,
@@ -250,7 +281,10 @@ fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-fn rename_noreplace(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+fn rename_noreplace(
+    _source: &std::path::Path,
+    _destination: &std::path::Path,
+) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "atomic sync state moves are not supported on this platform",
