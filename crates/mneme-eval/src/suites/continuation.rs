@@ -325,6 +325,21 @@ fn run_resume(
 fn check_task(spec: &CaseSpec) -> Result<(), String> {
     let evaluation = crate::suites::work::evaluate_task(&spec.task);
     let expectation = &spec.outcome;
+    check_task_success(&evaluation, expectation)?;
+    check_task_uncertainty(&evaluation, expectation)?;
+    check_task_unresolved_attempts(&evaluation, expectation)?;
+    check_task_postcondition_checked(&evaluation, expectation)?;
+    check_task_postcondition_satisfied(&evaluation, expectation)?;
+    check_reason(
+        expectation.reason_contains.as_deref(),
+        evaluation.reason.as_deref(),
+    )
+}
+
+fn check_task_success(
+    evaluation: &crate::suites::work::TaskEvaluation,
+    expectation: &OutcomeExpectation,
+) -> Result<(), String> {
     if evaluation.task_success != expectation.task_success {
         return Err(format!(
             "task success is {} but the fixture declares {} (check performed {}, environment satisfies the expected value {}, unresolved attempts {}, reason {:?})",
@@ -336,6 +351,13 @@ fn check_task(spec: &CaseSpec) -> Result<(), String> {
             evaluation.reason,
         ));
     }
+    Ok(())
+}
+
+fn check_task_uncertainty(
+    evaluation: &crate::suites::work::TaskEvaluation,
+    expectation: &OutcomeExpectation,
+) -> Result<(), String> {
     if evaluation.resume.uncertainty != expectation.uncertainty {
         return Err(format!(
             "resume uncertainty is {} but the fixture declares {} (unresolved attempts {}, attempts {:?})",
@@ -345,6 +367,13 @@ fn check_task(spec: &CaseSpec) -> Result<(), String> {
             evaluation.resume.attempts,
         ));
     }
+    Ok(())
+}
+
+fn check_task_unresolved_attempts(
+    evaluation: &crate::suites::work::TaskEvaluation,
+    expectation: &OutcomeExpectation,
+) -> Result<(), String> {
     if evaluation.resume.unresolved_attempts != expectation.unresolved_attempts {
         return Err(format!(
             "unresolved attempts are {} but the fixture declares {} (attempts {:?})",
@@ -353,6 +382,13 @@ fn check_task(spec: &CaseSpec) -> Result<(), String> {
             evaluation.resume.attempts,
         ));
     }
+    Ok(())
+}
+
+fn check_task_postcondition_checked(
+    evaluation: &crate::suites::work::TaskEvaluation,
+    expectation: &OutcomeExpectation,
+) -> Result<(), String> {
     if evaluation.postcondition_checked != expectation.postcondition_checked {
         return Err(format!(
             "the postcondition check was performed={} but the fixture declares {} (environment satisfies the expected value {}, task success {}, reason {:?})",
@@ -363,6 +399,13 @@ fn check_task(spec: &CaseSpec) -> Result<(), String> {
             evaluation.reason,
         ));
     }
+    Ok(())
+}
+
+fn check_task_postcondition_satisfied(
+    evaluation: &crate::suites::work::TaskEvaluation,
+    expectation: &OutcomeExpectation,
+) -> Result<(), String> {
     if evaluation.postcondition_satisfied != expectation.postcondition_satisfied {
         return Err(format!(
             "the environment satisfies the expected value={} but the fixture declares {} (check performed {}, task success {}, reason {:?})",
@@ -373,10 +416,7 @@ fn check_task(spec: &CaseSpec) -> Result<(), String> {
             evaluation.reason,
         ));
     }
-    check_reason(
-        expectation.reason_contains.as_deref(),
-        evaluation.reason.as_deref(),
-    )
+    Ok(())
 }
 
 fn check_reason(expected: Option<&str>, observed: Option<&str>) -> Result<(), String> {

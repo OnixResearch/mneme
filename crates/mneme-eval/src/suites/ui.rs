@@ -1072,19 +1072,21 @@ fn launcher_path_case(case: &crate::cases::Case) -> Result<(), String> {
     if expectation.cases.is_empty() {
         return Err("the fixture declares no workspace path cases".to_owned());
     }
-    for declared in &expectation.cases {
-        let resolved = mneme_desktop::notes::creation::workspace_path_for(
-            declared.explicit.clone().map(std::path::PathBuf::from),
-            declared.xdg_data_home.clone().map(std::path::PathBuf::from),
-            declared.home.clone().map(std::path::PathBuf::from),
-        );
-        if resolved.as_path() != std::path::Path::new(&declared.expected) {
-            return Err(format!(
-                "the workspace resolved to {} instead of {:?}",
-                resolved.display(),
-                declared.expected
-            ));
-        }
+    expectation.cases.iter().try_for_each(check_launcher_path)
+}
+
+fn check_launcher_path(declared: &LauncherPath) -> Result<(), String> {
+    let resolved = mneme_desktop::notes::creation::workspace_path_for(
+        declared.explicit.clone().map(std::path::PathBuf::from),
+        declared.xdg_data_home.clone().map(std::path::PathBuf::from),
+        declared.home.clone().map(std::path::PathBuf::from),
+    );
+    if resolved.as_path() != std::path::Path::new(&declared.expected) {
+        return Err(format!(
+            "the workspace resolved to {} instead of {:?}",
+            resolved.display(),
+            declared.expected
+        ));
     }
     Ok(())
 }

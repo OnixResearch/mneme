@@ -118,7 +118,18 @@ fn run_case_transfer(seconds: u32) -> Result<(), String> {
         return Err("large exchange control must be 90..120 seconds, exceeding both old source and bundle bounds".to_owned());
     }
     let directory = tempfile::tempdir().map_err(crate::capture::err)?;
-    let path = directory.path().join("transfer.json");
+    let fixture = transfer_fixture(directory.path(), seconds)?;
+    let outcome = crate::suites::mediaexchange::execute(directory.path(), &[fixture])
+        .map_err(crate::capture::err)?;
+    require_transfer_passed(&outcome)
+}
+
+/// Write the large-original fixture for the requested exchange bound.
+fn transfer_fixture(
+    root: &std::path::Path,
+    seconds: u32,
+) -> Result<crate::cases::ResolvedFixture, String> {
+    let path = root.join("transfer.json");
     let cases:Vec<_>=["a-recording-larger-than-a-bundle-arrives-and-its-passages-play",
         "an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported",
         "forgetting-during-a-transfer-keeps-the-recording-and-its-text-away",
@@ -127,7 +138,12 @@ fn run_case_transfer(seconds: u32) -> Result<(), String> {
         &path,
         &serde_json::json!({"format":"mneme.fixture-file","version":1,"suite":"ui/media-exchange","cases":cases}),
     )?;
-    let fixture = crate::cases::ResolvedFixture {
+    Ok(transfer_entry(path))
+}
+
+/// The manifest entry the transfer fixture is registered under.
+fn transfer_entry(path: std::path::PathBuf) -> crate::cases::ResolvedFixture {
+    crate::cases::ResolvedFixture {
         path,
         entry: crate::cases::FixtureEntry {
             id: "large-capture-transfer".to_owned(),
@@ -136,15 +152,16 @@ fn run_case_transfer(seconds: u32) -> Result<(), String> {
             description: "production signed-folder lifecycle on originals larger than 2 MiB"
                 .to_owned(),
         },
-    };
-    let outcome = crate::suites::mediaexchange::execute(directory.path(), &[fixture])
-        .map_err(crate::capture::err)?;
-    if outcome.cases.len() != 4
-        || outcome
-            .cases
-            .iter()
-            .any(|case| case.status != crate::summary::Status::Passed)
-    {
+    }
+}
+
+/// Refuse a transfer lifecycle that lost or failed one of its four cases.
+fn require_transfer_passed(outcome: &crate::summary::SuiteOutcome) -> Result<(), String> {
+    let is_failed = outcome
+        .cases
+        .iter()
+        .any(|case| case.status != crate::summary::Status::Passed);
+    if outcome.cases.len() != 4 || is_failed {
         return Err(format!(
             "large transfer lifecycle failed: {:?}",
             outcome.cases

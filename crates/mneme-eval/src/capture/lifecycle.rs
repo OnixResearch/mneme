@@ -644,65 +644,140 @@ pub fn run_suites(
 ) -> Result<serde_json::Value, String> {
     std::fs::create_dir(directory).map_err(crate::capture::err)?;
     let manifest = crate::entry::load_manifest(fixtures).map_err(crate::capture::err)?;
-    let mut files = std::collections::BTreeMap::new();
-    let executors: [(&str, crate::suites::Executor); 4] = [
+    let executors = suite_executors();
+    let mut report = SuiteReport::new(executors.len());
+    let build = crate::capture::protocol::build(source)?;
+    report.write(directory, &build, false)?;
+    for (suite, execute) in executors {
+        if run_suite(fixtures, &manifest, suite, execute, &mut report)? {
+            report.write(directory, &build, false)?;
+        }
+    }
+    let has_passed = all_checks_passed(&report.checks);
+    let value = report_value(&build, &report, has_passed);
+    crate::capture::corpus::atomic_json(&directory.join("report.json"), &value)?;
+    Ok(value)
+}
+
+/// Digest set and checks accumulated across lifecycle suites.
+struct SuiteReport {
+    files: std::collections::BTreeMap<String, String>,
+    checks: Vec<super::Check>,
+}
+
+impl SuiteReport {
+    fn new(slots: usize) -> Self {
+        Self {
+            files: std::collections::BTreeMap::new(),
+            checks: Vec::with_capacity(slots),
+        }
+    }
+
+    /// Publish the in-progress report as each suite completes.
+    fn write(
+        &self,
+        directory: &std::path::Path,
+        build: &serde_json::Value,
+        complete: bool,
+    ) -> Result<(), String> {
+        crate::capture::corpus::atomic_json(
+            &directory.join("report.json"),
+            &serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":self.files,"checks":self.checks,"complete":complete}),
+        )
+    }
+}
+
+/// The suites the lifecycle lane reuses, in stable order.
+fn suite_executors() -> [(&'static str, crate::suites::Executor); 4] {
+    [
         ("ui/voice-notes", crate::suites::voicenotes::execute),
         ("ui/recognized-text", crate::suites::recognition::execute),
         ("ui/media-exchange", crate::suites::mediaexchange::execute),
         ("evaluation/capture", super::acceptance),
-    ];
-    let mut checks = Vec::with_capacity(executors.len());
-    let build = crate::capture::protocol::build(source)?;
-    crate::capture::corpus::atomic_json(
-        &directory.join("report.json"),
-        &serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":files,"checks":checks,"complete":false}),
-    )?;
-    for (suite, execute) in executors {
-        let resolved: Vec<_> = manifest
-            .fixtures
-            .iter()
-            .filter(|entry| entry.suite == suite)
-            .map(|entry| crate::cases::ResolvedFixture {
-                path: fixtures.join(&entry.path),
-                entry: entry.clone(),
-            })
-            .collect();
-        if resolved.is_empty() {
-            checks.push(crate::capture::protocol::check(
-                suite,
-                None,
-                "required lifecycle fixtures are absent",
-            ));
-            continue;
-        }
-        let digests = resolved
-            .iter()
-            .map(|fixture| {
-                crate::capture::corpus::file_digest(&fixture.path)
-                    .map(|digest| (fixture.entry.path.clone(), digest))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        retain_digests(&mut files, digests);
-        match execute(fixtures, &resolved) {
-            Ok(outcome) => {
-                record_suite_cases(&mut checks, suite, outcome);
-            }
-            Err(error) => checks.push(crate::capture::protocol::check(
-                suite,
-                Some(false),
-                error.to_string(),
-            )),
-        }
-        crate::capture::corpus::atomic_json(
-            &directory.join("report.json"),
-            &serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":files,"checks":checks,"complete":false}),
-        )?;
+    ]
+}
+
+/// Run one suite, retaining digests and checks; false when its fixtures are absent.
+fn run_suite(
+    fixtures: &std::path::Path,
+    manifest: &crate::cases::FixtureManifest,
+    suite: &str,
+    execute: crate::suites::Executor,
+    report: &mut SuiteReport,
+) -> Result<bool, String> {
+    let resolved = resolve_suite(fixtures, manifest, suite);
+    if resolved.is_empty() {
+        report.checks.push(crate::capture::protocol::check(
+            suite,
+            None,
+            "required lifecycle fixtures are absent",
+        ));
+        return Ok(false);
     }
-    let has_passed = !checks.is_empty() && checks.iter().all(|check| check.passed == Some(true));
-    let value = serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":files,"checks":checks,"complete":has_passed,
-        "non-claims":["no model quality or physical playback/stylus result follows from these deterministic controls","jobs and storage and signed folder transfers execute production code; SQLite is never a transported artifact"]});
-    crate::capture::corpus::atomic_json(&directory.join("report.json"), &value)?;
-    Ok(value)
+    retain_digests(&mut report.files, suite_digests(&resolved)?);
+    record_suite(report, suite, execute(fixtures, &resolved));
+    Ok(true)
+}
+
+/// The manifest entries for one suite, resolved against the fixtures root.
+fn resolve_suite(
+    fixtures: &std::path::Path,
+    manifest: &crate::cases::FixtureManifest,
+    suite: &str,
+) -> Vec<crate::cases::ResolvedFixture> {
+    manifest
+        .fixtures
+        .iter()
+        .filter(|entry| entry.suite == suite)
+        .map(|entry| crate::cases::ResolvedFixture {
+            path: fixtures.join(&entry.path),
+            entry: entry.clone(),
+        })
+        .collect()
+}
+
+/// One digest per fixture file, keyed by the entry's recorded path.
+fn suite_digests(
+    resolved: &[crate::cases::ResolvedFixture],
+) -> Result<Vec<(String, String)>, String> {
+    resolved
+        .iter()
+        .map(|fixture| {
+            crate::capture::corpus::file_digest(&fixture.path)
+                .map(|digest| (fixture.entry.path.clone(), digest))
+        })
+        .collect()
+}
+
+/// Record a suite's verdict, or the executor's refusal, as one or more checks.
+fn record_suite(
+    report: &mut SuiteReport,
+    suite: &str,
+    result: Result<crate::summary::SuiteOutcome, crate::HarnessError>,
+) {
+    match result {
+        Ok(outcome) => record_suite_cases(&mut report.checks, suite, outcome),
+        Err(error) => report.checks.push(crate::capture::protocol::check(
+            suite,
+            Some(false),
+            error.to_string(),
+        )),
+    }
+}
+
+/// Whether every retained check passed; an empty lane is never complete.
+fn all_checks_passed(checks: &[super::Check]) -> bool {
+    !checks.is_empty() && checks.iter().all(|check| check.passed == Some(true))
+}
+
+/// The final report, including the lane's own non-claims.
+fn report_value(
+    build: &serde_json::Value,
+    report: &SuiteReport,
+    complete: bool,
+) -> serde_json::Value {
+    serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":report.files,"checks":report.checks,"complete":complete,
+        "non-claims":["no model quality or physical playback/stylus result follows from these deterministic controls","jobs and storage and signed folder transfers execute production code; SQLite is never a transported artifact"]})
 }
 
 /// One check per case of a suite, or a failed check when it observed none.

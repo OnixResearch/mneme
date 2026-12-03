@@ -4543,6 +4543,22 @@ cases. The pinned `6917da342c` proof check replayed 416 theorems. The keyless
 lane passed after changing the signal-test readiness line to plain bytes:
 forced terminal colors no longer interfere with the PID assertion.
 
+### First-journey Octet closeout
+
+The release keeps both Octet profiles and the 4,745-identity baseline from
+`340863c5` unchanged. The pinned full-catalog scan measured 2,100 unaccepted
+identities there. The cleanup works in source: scoped read results carry named
+revision fields, draft persistence separates enumeration, recovery and
+publication, and note review and evaluator stages have distinct entry points.
+The baseline is a ceiling on accepted identities, not a claim that the
+full catalog has no findings.
+
+At checkpoint `4429580f`, the pinned sandbox ran the draft-cleanup regression
+against real temporary artifacts. Successful cleanup preserved the publication
+error; a refused unlink reported both failures and left the directory intact.
+The release checks use a clean committed app revision, the exact published
+engine pin, and the installed CLI and desktop binaries from the same package.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

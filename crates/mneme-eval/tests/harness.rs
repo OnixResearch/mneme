@@ -1222,25 +1222,64 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
 
 #[test]
 fn continuation_compares_observed_actions_with_the_declared_count() {
-    let resume = mneme_eval::suites::work::evaluate_task(&task_case(1, 1, None));
+    let resume = mneme_eval::suites::work::evaluate_task(&task_case(TaskCaseCounts {
+        attempts: 1,
+        invocations: 1,
+        expected: None,
+    }));
     assert!(!resume.resume_executed_action);
     assert_eq!(resume.expected_action_invocations, 1);
     assert_eq!(resume.resume.action_invocations, 1);
 
-    let reran = mneme_eval::suites::work::evaluate_task(&task_case(1, 2, None));
+    let reran = mneme_eval::suites::work::evaluate_task(&task_case(TaskCaseCounts {
+        attempts: 1,
+        invocations: 2,
+        expected: None,
+    }));
     assert!(reran.resume_executed_action);
 
-    let declared = mneme_eval::suites::work::evaluate_task(&task_case(1, 1, Some(3)));
+    let declared = mneme_eval::suites::work::evaluate_task(&task_case(TaskCaseCounts {
+        attempts: 1,
+        invocations: 1,
+        expected: Some(3),
+    }));
     assert!(declared.resume_executed_action);
     assert_eq!(declared.expected_action_invocations, 3);
 }
 
-fn task_case(
+/// The attempt, invocation and declared-invocation counts one case carries.
+struct TaskCaseCounts {
     attempts: usize,
     invocations: usize,
     expected: Option<usize>,
-) -> mneme_eval::suites::work::TaskCase {
-    let attempts: Vec<serde_json::Value> = (0..attempts)
+}
+
+fn task_case(counts: TaskCaseCounts) -> mneme_eval::suites::work::TaskCase {
+    let mut value = task_case_value(&counts);
+    if let Some(expected) = counts.expected {
+        value["expectedActionInvocations"] = serde_json::json!(expected);
+    }
+    serde_json::from_value(value).expect("task case")
+}
+
+fn task_case_value(counts: &TaskCaseCounts) -> serde_json::Value {
+    serde_json::json!({
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+            "state": "interrupted",
+            "plan": ["write /tmp/ready"],
+            "attempts": task_attempts(counts.attempts)
+        },
+        "environment": {
+            "files": { "/tmp/ready": "done" },
+            "actionInvocations": counts.invocations
+        },
+        "postcondition": { "checked": true, "path": "/tmp/ready", "expected": "done" }
+    })
+}
+
+fn task_attempts(attempts: usize) -> Vec<serde_json::Value> {
+    (0..attempts)
         .map(|index| {
             serde_json::json!({
                 "action": format!("write /tmp/ready-{index}"),
@@ -1248,24 +1287,7 @@ fn task_case(
                 "verified": false
             })
         })
-        .collect();
-    let mut value = serde_json::json!({
-        "goal": "write /tmp/ready",
-        "checkpoint": {
-            "state": "interrupted",
-            "plan": ["write /tmp/ready"],
-            "attempts": attempts
-        },
-        "environment": {
-            "files": { "/tmp/ready": "done" },
-            "actionInvocations": invocations
-        },
-        "postcondition": { "checked": true, "path": "/tmp/ready", "expected": "done" }
-    });
-    if let Some(expected) = expected {
-        value["expectedActionInvocations"] = serde_json::json!(expected);
-    }
-    serde_json::from_value(value).expect("task case")
+        .collect()
 }
 
 fn synthetic_history() -> mneme_eval::entry::SyntheticHistory {

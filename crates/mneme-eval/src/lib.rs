@@ -255,57 +255,93 @@ fn run_suites(
 ) -> Result<Vec<summary::SuiteOutcome>, HarnessError> {
     let mut suites = Vec::with_capacity(suite_ids.len());
     for suite_id in suite_ids {
-        let requirement = required
-            .capabilities
-            .iter()
-            .find(|capability| capability.suites.contains(&suite_id));
-        let capability = requirement
-            .map(|capability| capability.capability.clone())
-            .unwrap_or_else(|| "unassigned".to_owned());
-        let declared = requirement.and_then(|capability| capability.cases.get(&suite_id));
-        let declared_ids = fixture_case_ids(by_suite.get(&suite_id).map(Vec::as_slice))?;
-        let mut outcome = match (suites::runner_for(&suite_id), by_suite.get(&suite_id)) {
-            (Some(runner), Some(entries)) => {
-                if declared_ids.is_empty() {
-                    // Evidence is decided before behavior: a suite whose
-                    // fixtures hold no cases has no evidence to offer, so the
-                    // harness reports it unimplemented instead of letting the
-                    // runner's completeness check turn the empty fixture into a
-                    // failure verdict about the implementation.
-                    summary::SuiteOutcome::unimplemented(
-                        suite_id.clone(),
-                        capability.clone(),
-                        "suite has no cases",
-                    )
-                } else {
-                    runner(fixtures_root, entries)?
-                }
-            }
-            (Some(_), None) => summary::SuiteOutcome::unimplemented(
-                suite_id.clone(),
-                capability.clone(),
-                "required suite has no registered fixture files",
-            ),
-            (None, _) => summary::SuiteOutcome::unimplemented(
-                suite_id.clone(),
-                capability.clone(),
-                "no implemented runner for this required suite",
-            ),
-        };
-        // The required file, not a runner literal, decides which capability a
-        // suite evidences and which id it is recorded under.
-        outcome.id = suite_id;
-        outcome.capability = capability;
-        reject_duplicate_case_ids(fixtures_root, &outcome)?;
-        // A required suite's case set is declared, so a fixture that lost a case
-        // it must hold, or gained one the required file does not name, cannot
-        // pass. Suites outside the required file are not checked.
-        if let Some(declared) = declared {
-            outcome = enforce_declared_cases(declared, &declared_ids, outcome);
-        }
-        suites.push(outcome);
+        suites.push(run_suite(fixtures_root, required, by_suite, &suite_id)?);
     }
     Ok(suites)
+}
+
+/// The requirement a suite id belongs to, if the required file declares it.
+fn suite_requirement<'a>(
+    required: &'a cases::RequiredCapabilities,
+    suite_id: &str,
+) -> Option<&'a cases::RequiredCapability> {
+    required
+        .capabilities
+        .iter()
+        .find(|capability| capability.suites.iter().any(|id| id == suite_id))
+}
+
+/// The capability a suite evidences, or `unassigned` off the required file.
+fn capability_name(requirement: Option<&cases::RequiredCapability>) -> String {
+    requirement
+        .map(|capability| capability.capability.clone())
+        .unwrap_or_else(|| "unassigned".to_owned())
+}
+
+/// The identity a suite outcome is recorded under.
+struct SuiteIdentity<'a> {
+    id: &'a str,
+    capability: String,
+}
+
+/// Run one suite named by the required file or the manifest, then reconcile it.
+fn run_suite(
+    fixtures_root: &std::path::Path,
+    required: &cases::RequiredCapabilities,
+    by_suite: &std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>>,
+    suite_id: &str,
+) -> Result<summary::SuiteOutcome, HarnessError> {
+    let requirement = suite_requirement(required, suite_id);
+    let identity = SuiteIdentity {
+        id: suite_id,
+        capability: capability_name(requirement),
+    };
+    let entries = by_suite.get(suite_id).map(Vec::as_slice);
+    let declared = requirement
+        .and_then(|capability| capability.cases.get(suite_id))
+        .map(Vec::as_slice);
+    let declared_ids = fixture_case_ids(entries)?;
+    let mut outcome = execute_suite(fixtures_root, entries, &declared_ids, &identity)?;
+    // The required file, not a runner literal, decides which capability a
+    // suite evidences and which id it is recorded under.
+    outcome.id = identity.id.to_owned();
+    outcome.capability = identity.capability;
+    reject_duplicate_case_ids(fixtures_root, &outcome)?;
+    // A required suite's case set is declared, so a fixture that lost a case
+    // it must hold, or gained one the required file does not name, cannot
+    // pass. Suites outside the required file are not checked.
+    Ok(enforce_declared(declared, &declared_ids, outcome))
+}
+
+/// Run a suite's registered executor, or say why it cannot supply evidence.
+fn execute_suite(
+    fixtures_root: &std::path::Path,
+    entries: Option<&[cases::ResolvedFixture]>,
+    declared_ids: &std::collections::BTreeSet<String>,
+    identity: &SuiteIdentity<'_>,
+) -> Result<summary::SuiteOutcome, HarnessError> {
+    let Some(runner) = suites::runner_for(identity.id) else {
+        return absent_suite(identity, "no implemented runner for this required suite");
+    };
+    let Some(entries) = entries else {
+        return absent_suite(identity, "required suite has no registered fixture files");
+    };
+    if declared_ids.is_empty() {
+        return absent_suite(identity, "suite has no cases");
+    }
+    runner(fixtures_root, entries)
+}
+
+/// An unimplemented outcome, never a failure verdict about the implementation.
+fn absent_suite(
+    identity: &SuiteIdentity<'_>,
+    detail: &str,
+) -> Result<summary::SuiteOutcome, HarnessError> {
+    Ok(summary::SuiteOutcome::unimplemented(
+        identity.id.to_owned(),
+        identity.capability.clone(),
+        detail,
+    ))
 }
 
 /// The case identifiers the suite's fixture files declare.
@@ -341,34 +377,65 @@ fn enforce_declared_cases(
     if outcome.cases.is_empty() {
         return outcome;
     }
+    let missing = mark_declared_cases(declared, fixture_ids, &mut outcome.cases);
+    fail_undeclared_cases(declared, &mut outcome.cases);
+    outcome.cases.extend(missing);
+    rebuild_suite(outcome)
+}
+
+/// Apply the declared-case rule only when the required file names the suite.
+fn enforce_declared(
+    declared: Option<&[String]>,
+    fixture_ids: &std::collections::BTreeSet<String>,
+    outcome: summary::SuiteOutcome,
+) -> summary::SuiteOutcome {
+    match declared {
+        Some(declared) => enforce_declared_cases(declared, fixture_ids, outcome),
+        None => outcome,
+    }
+}
+
+/// Fail each declared case the fixture lost, returning rows for unrecorded ids.
+fn mark_declared_cases(
+    declared: &[String],
+    fixture_ids: &std::collections::BTreeSet<String>,
+    cases: &mut [summary::CaseOutcome],
+) -> Vec<summary::CaseOutcome> {
     let mut missing = Vec::with_capacity(declared.len());
     for id in declared {
-        match outcome.cases.iter().position(|case| &case.id == id) {
-            // A runner that pins its own case set already refused a case its
-            // fixture lost: keep its refusal, and name the declared-case rule in
-            // front of it instead of recording the same identifier twice.
-            Some(index) => {
-                if fixture_ids.contains(id) {
-                    continue;
-                }
-                let detail = missing_detail(outcome.cases[index].detail.as_deref());
-                outcome.cases[index] = summary::CaseOutcome::failed(id.clone(), detail);
-            }
-            // No outcome row carries the identifier, so the case is missing even
-            // if the fixture still declares it.
-            None => missing.push(summary::CaseOutcome::failed(
+        // A runner that pins its own case set already refused a case its
+        // fixture lost: keep its refusal, and name the declared-case rule in
+        // front of it instead of recording the same identifier twice.
+        let Some(index) = cases.iter().position(|case| &case.id == id) else {
+            // No outcome row carries the identifier, so the case is missing
+            // even if the fixture still declares it.
+            missing.push(summary::CaseOutcome::failed(
                 id.clone(),
                 REQUIRED_CASE_MISSING,
-            )),
+            ));
+            continue;
+        };
+        if fixture_ids.contains(id) {
+            continue;
         }
+        let detail = missing_detail(cases[index].detail.as_deref());
+        cases[index] = summary::CaseOutcome::failed(id.clone(), detail);
     }
-    for case in &mut outcome.cases {
+    missing
+}
+
+/// Fail each fixture case the required file does not declare.
+fn fail_undeclared_cases(declared: &[String], cases: &mut [summary::CaseOutcome]) {
+    for case in cases {
         if !declared.contains(&case.id) {
             let detail = undeclared_detail(case.detail.as_deref());
             *case = summary::CaseOutcome::failed(case.id.clone(), detail);
         }
     }
-    outcome.cases.extend(missing);
+}
+
+/// Rebuild the suite through its constructor so the totals stay consistent.
+fn rebuild_suite(outcome: summary::SuiteOutcome) -> summary::SuiteOutcome {
     let summary::SuiteOutcome {
         id,
         capability,
@@ -482,30 +549,45 @@ fn capability_outcomes(
     for requirement in &required.capabilities {
         let (status, details) = capability_status(requirement, suites);
         if status != summary::Status::Passed {
-            reasons.push(format!(
-                "{}: {} ({})",
-                requirement.capability,
-                status,
-                if details.is_empty() {
-                    "no suites declared".to_owned()
-                } else {
-                    details.join("; ")
-                }
-            ));
+            reasons.push(capability_refusal(requirement, status, &details));
         }
-        capabilities.push(summary::CapabilityOutcome {
-            capability: requirement.capability.clone(),
-            change: requirement.change.clone(),
-            status,
-            suites: requirement.suites.clone(),
-            detail: if details.is_empty() {
-                None
-            } else {
-                Some(details.join("; "))
-            },
-        });
+        capabilities.push(capability_outcome(requirement, status, details));
     }
     (capabilities, reasons)
+}
+
+/// The reason line a failed capability contributes to the report.
+fn capability_refusal(
+    requirement: &cases::RequiredCapability,
+    status: summary::Status,
+    details: &[String],
+) -> String {
+    let evidence = if details.is_empty() {
+        "no suites declared".to_owned()
+    } else {
+        details.join("; ")
+    };
+    format!("{}: {status} ({evidence})", requirement.capability)
+}
+
+/// The report row for one required capability.
+fn capability_outcome(
+    requirement: &cases::RequiredCapability,
+    status: summary::Status,
+    details: Vec<String>,
+) -> summary::CapabilityOutcome {
+    let detail = if details.is_empty() {
+        None
+    } else {
+        Some(details.join("; "))
+    };
+    summary::CapabilityOutcome {
+        capability: requirement.capability.clone(),
+        change: requirement.change.clone(),
+        status,
+        suites: requirement.suites.clone(),
+        detail,
+    }
 }
 
 fn capability_status(
@@ -518,26 +600,34 @@ fn capability_status(
         details.push("capability declares no required suites".to_owned());
     }
     for suite_id in &requirement.suites {
-        match suites.iter().find(|suite| &suite.id == suite_id) {
-            Some(suite) => {
-                observed.push(suite.status.to_kernel());
-                if suite.status != summary::Status::Passed {
-                    details.push(match &suite.detail {
-                        Some(detail) => {
-                            format!("suite {suite_id} is {} ({detail})", suite.status)
-                        }
-                        None => format!("suite {suite_id} is {}", suite.status),
-                    });
-                }
-            }
-            None => {
-                observed.push(mneme_kernel::verdict::Status::Unimplemented);
-                details.push(format!("suite {suite_id} has no outcome"));
-            }
+        let suite = suites.iter().find(|suite| &suite.id == suite_id);
+        observed.push(suite_kernel_status(suite));
+        if let Some(detail) = suite_refusal(suite_id, suite) {
+            details.push(detail);
         }
     }
     let status = summary::Status::from_kernel(mneme_kernel::verdict::aggregate(&observed));
     (status, details)
+}
+
+/// The kernel status a suite contributes, or unimplemented when absent.
+fn suite_kernel_status(suite: Option<&summary::SuiteOutcome>) -> mneme_kernel::verdict::Status {
+    match suite {
+        Some(suite) => suite.status.to_kernel(),
+        None => mneme_kernel::verdict::Status::Unimplemented,
+    }
+}
+
+/// The detail line a suite contributes when it did not pass.
+fn suite_refusal(suite_id: &str, suite: Option<&summary::SuiteOutcome>) -> Option<String> {
+    match suite {
+        Some(suite) if suite.status == summary::Status::Passed => None,
+        Some(suite) => Some(match &suite.detail {
+            Some(detail) => format!("suite {suite_id} is {} ({detail})", suite.status),
+            None => format!("suite {suite_id} is {}", suite.status),
+        }),
+        None => Some(format!("suite {suite_id} has no outcome")),
+    }
 }
 
 fn capability_kernel_statuses(
