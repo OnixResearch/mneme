@@ -63,7 +63,7 @@ fn review_via_cli(
     at: impl AsRef<str>,
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
     let at = at.as_ref();
-    Ok(run_mneme(&[
+    run_mneme(&[
         "memory",
         "review-consolidation",
         root.to_str().ok_or("utf8 root")?,
@@ -73,7 +73,7 @@ fn review_via_cli(
         action.0,
         "--at",
         at,
-    ])?)
+    ])
 }
 
 #[test]

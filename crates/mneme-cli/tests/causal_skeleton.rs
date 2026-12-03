@@ -133,7 +133,7 @@ fn sorted_rows(result: &serde_json::Value) -> Result<Vec<Vec<String>>, Box<dyn s
     let mut rows: Vec<Vec<String>> = row_values
         .iter()
         .map(|row| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-            Ok(row["values"]
+            row["values"]
                 .as_array()
                 .ok_or("values")?
                 .iter()
@@ -144,7 +144,7 @@ fn sorted_rows(result: &serde_json::Value) -> Result<Vec<Vec<String>>, Box<dyn s
                         Ok(value["fields"][0]["v"].as_str().ok_or("id")?.to_owned())
                     }
                 })
-                .collect::<Result<Vec<String>, Box<dyn std::error::Error>>>()?)
+                .collect()
         })
         .collect::<Result<Vec<Vec<String>>, Box<dyn std::error::Error>>>()?;
     rows.sort();

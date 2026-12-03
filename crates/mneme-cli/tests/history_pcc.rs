@@ -29,7 +29,7 @@ fn blake3_hex(bytes: &[u8]) -> String {
 }
 
 fn six_bit_index(bits: u32) -> usize {
-    usize::try_from(bits & 0x3f).expect("a six-bit mask always fits usize")
+    usize::from(bits.to_le_bytes()[0] & 0x3f)
 }
 
 fn encode_base64(input: &[u8]) -> String {

@@ -584,7 +584,7 @@ fn read_request(
 ) -> Option<ExchangeResponse> {
     let mut line = String::new();
     let read_result = {
-        let mut reader = std::io::BufReader::new(stream.by_ref().take(MAX_FRAME_BYTES));
+        let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
         reader.read_line(&mut line)
     };
     match read_result {
@@ -870,7 +870,7 @@ fn read_response(
     stream: &mut std::os::unix::net::UnixStream,
 ) -> Result<ExchangeResponse, crate::CliError> {
     let mut line = String::new();
-    let mut reader = std::io::BufReader::new(stream.by_ref().take(MAX_FRAME_BYTES));
+    let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
     let n = reader
         .read_line(&mut line)
         .map_err(|error| crate::CliError::Message(format!("read aspen socket: {error}")))?;

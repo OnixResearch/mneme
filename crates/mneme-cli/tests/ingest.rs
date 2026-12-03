@@ -94,13 +94,11 @@ fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
 fn shutdown_mock_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
     if let Some(host_port) = base_url.strip_prefix("http://")
         && let Ok(mut stream) = std::net::TcpStream::connect(host_port)
-    {
-        if stream
+        && stream
             .write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .is_err()
-        {
-            // The server may already have exited; cleanup is best-effort.
-        }
+    {
+        // The server may already have exited; cleanup is best-effort.
     }
     if handle.join().is_err() {
         // A panicking mock server thread is reported by the test body's assertions.
