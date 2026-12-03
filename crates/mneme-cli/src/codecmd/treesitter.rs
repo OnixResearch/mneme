@@ -15,6 +15,11 @@ pub(crate) enum LanguageKind {
     Other,
 }
 
+struct LanguageLabels {
+    tag: &'static str,
+    media_type: &'static str,
+}
+
 impl LanguageKind {
     const EXTENSIONS: [(&'static str, LanguageKind); 11] = [
         ("rs", LanguageKind::Rust),
@@ -47,27 +52,25 @@ impl LanguageKind {
 
     /// Stable lowercase language tag.
     pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Rust => "rust",
-            Self::TypeScript => "typescript",
-            Self::Tsx => "tsx",
-            Self::JavaScript => "javascript",
-            Self::Python => "python",
-            Self::Nix => "nix",
-            Self::Other => "other",
-        }
+        self.labels().tag
     }
 
     /// Canonical media type for the retained source blob.
     pub(crate) const fn media_type(self) -> &'static str {
-        match self {
-            Self::Rust => "text/rust",
-            Self::TypeScript | Self::Tsx => "text/typescript",
-            Self::JavaScript => "text/javascript",
-            Self::Python => "text/x-python",
-            Self::Nix => "text/x-nix",
-            Self::Other => "text/plain",
-        }
+        self.labels().media_type
+    }
+
+    const fn labels(self) -> LanguageLabels {
+        let (tag, media_type) = match self {
+            Self::Rust => ("rust", "text/rust"),
+            Self::TypeScript => ("typescript", "text/typescript"),
+            Self::Tsx => ("tsx", "text/typescript"),
+            Self::JavaScript => ("javascript", "text/javascript"),
+            Self::Python => ("python", "text/x-python"),
+            Self::Nix => ("nix", "text/x-nix"),
+            Self::Other => ("other", "text/plain"),
+        };
+        LanguageLabels { tag, media_type }
     }
 }
 
@@ -2057,24 +2060,24 @@ fn resolve_rust_mod_import(
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let (importer_path, mod_name) = field;
-    let dir = parent_dir(importer_path);
-    let stem = importer_path
-        .rsplit_once('/')
-        .map_or(importer_path, |(_, file)| file);
-    let mod_base = if stem == "lib.rs" || stem == "main.rs" || stem == "mod.rs" {
-        dir.to_owned()
-    } else {
-        importer_path
-            .strip_suffix(".rs")
-            .unwrap_or(importer_path)
-            .to_owned()
-    };
-    let direct = join_rel(&mod_base, RelPath(&format!("{mod_name}.rs")));
+    let mod_base = rust_module_dir(importer_path);
+    let direct = join_rel(mod_base, RelPath(&format!("{mod_name}.rs")));
     if files.contains_key(&direct) {
         return Some(direct);
     }
-    let nested = join_rel(&mod_base, RelPath(&format!("{mod_name}/mod.rs")));
+    let nested = join_rel(mod_base, RelPath(&format!("{mod_name}/mod.rs")));
     files.contains_key(&nested).then_some(nested)
+}
+
+fn rust_module_dir(importer_path: &str) -> &str {
+    let stem = importer_path
+        .rsplit_once('/')
+        .map_or(importer_path, |(_, file)| file);
+    if matches!(stem, "lib.rs" | "main.rs" | "mod.rs") {
+        parent_dir(importer_path)
+    } else {
+        importer_path.strip_suffix(".rs").unwrap_or(importer_path)
+    }
 }
 
 fn rust_import_base<'a>(
