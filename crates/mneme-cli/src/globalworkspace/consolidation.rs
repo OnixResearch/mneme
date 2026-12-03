@@ -71,6 +71,11 @@ pub struct ProvisionalConsolidationReceipt {
 }
 
 /// Explicit review action over a provisional consolidation proposal.
+///
+/// This is a closed set: `validate`, `promote`, and `reject` are the complete
+/// action policy. Every match over it is deliberately exhaustive so a new
+/// action cannot be added without updating each dispatch site; there is no
+/// wildcard default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewAction {
     Validate,
@@ -78,13 +83,36 @@ pub enum ReviewAction {
     Reject,
 }
 
+struct ReviewLabels {
+    name: &'static str,
+    rationale: &'static str,
+}
+
 impl ReviewAction {
     /// Stable lower-case action name.
     pub const fn name(self) -> &'static str {
+        self.labels().name
+    }
+
+    /// Rationale recorded when an adapter accepts a request without one.
+    pub const fn default_rationale(self) -> &'static str {
+        self.labels().rationale
+    }
+
+    const fn labels(self) -> ReviewLabels {
         match self {
-            ReviewAction::Validate => "validate",
-            ReviewAction::Promote => "promote",
-            ReviewAction::Reject => "reject",
+            Self::Validate => ReviewLabels {
+                name: "validate",
+                rationale: "read-only provisional consolidation validation",
+            },
+            Self::Promote => ReviewLabels {
+                name: "promote",
+                rationale: "explicit operator promotion of validated provisional consolidation proposal",
+            },
+            Self::Reject => ReviewLabels {
+                name: "reject",
+                rationale: "explicit operator rejection of provisional consolidation proposal",
+            },
         }
     }
 }
@@ -148,10 +176,34 @@ pub fn propose_consolidation(
     request: &ProposeConsolidationRequest,
 ) -> Result<ProvisionalConsolidationReceipt, crate::globalworkspace::WorkspaceError> {
     validate_proposal_input(&request.input, &request.actor)?;
+    let target = ProposalTarget::parse(&request.input)?;
+    let validity = ProposalValidity::parse(&request.input, request.at)?;
+    let plan = ProposalPlan::prepare(workspace, request, target, validity)?;
+    let (records, source_blobs) = plan.record_batch(request)?;
+    let (revision, is_replayed) = plan.commit(workspace, request, records, source_blobs)?;
+    Ok(plan.receipt(request, revision, is_replayed))
+}
 
-    let scope = crate::globalworkspace::parse_scope_id(&request.input.scope)?;
-    let predicate = request
-        .input
+/// Scope and predicate identity for one proposal.
+struct ProposalTarget {
+    scope: mneme_core::ScopeId,
+    predicate: String,
+}
+
+impl ProposalTarget {
+    fn parse(
+        input: &ProvisionalConsolidationInput,
+    ) -> Result<Self, crate::globalworkspace::WorkspaceError> {
+        let scope = crate::globalworkspace::parse_scope_id(&input.scope)?;
+        let predicate = proposal_predicate(input)?;
+        Ok(ProposalTarget { scope, predicate })
+    }
+}
+
+fn proposal_predicate(
+    input: &ProvisionalConsolidationInput,
+) -> Result<String, crate::globalworkspace::WorkspaceError> {
+    let predicate = input
         .predicate
         .as_deref()
         .map(str::trim)
@@ -159,209 +211,445 @@ pub fn propose_consolidation(
         .unwrap_or(crate::globalworkspace::DEFAULT_PREDICATE)
         .to_owned();
     validate_predicate(&predicate)?;
+    Ok(predicate)
+}
 
-    let valid_time = parse_valid_time(&request.input, request.at)?;
-    let (valid_from_canonical, valid_until_canonical) = match valid_time {
-        mneme_core::ValidTime::Bounded { start, end } => (
-            start.map(mneme_core::Timestamp::to_rfc3339),
-            end.map(mneme_core::Timestamp::to_rfc3339),
-        ),
-        mneme_core::ValidTime::Unknown => (None, None),
-    };
+/// Parsed valid-time interval together with its canonical retained string bounds.
+struct ProposalValidity {
+    valid_time: mneme_core::ValidTime,
+    valid_from: Option<String>,
+    valid_until: Option<String>,
+}
 
-    let view = {
-        let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-        memory.view().map_err(memory_error)?
-    };
-    let snapshot = view.snapshot();
+impl ProposalValidity {
+    fn parse(
+        input: &ProvisionalConsolidationInput,
+        at: mneme_core::Timestamp,
+    ) -> Result<Self, crate::globalworkspace::WorkspaceError> {
+        let valid_time = parse_valid_time(input, at)?;
+        let (valid_from, valid_until) = match valid_time {
+            mneme_core::ValidTime::Bounded { start, end } => (
+                start.map(mneme_core::Timestamp::to_rfc3339),
+                end.map(mneme_core::Timestamp::to_rfc3339),
+            ),
+            mneme_core::ValidTime::Unknown => (None, None),
+        };
+        Ok(ProposalValidity {
+            valid_time,
+            valid_from,
+            valid_until,
+        })
+    }
+}
 
-    // Run ancestry checks completely BEFORE building or committing any records,
-    // guaranteeing zero partial mutations when an upstream reference is refused.
-    let ancestry = collect_in_scope_ancestry(&view, &scope, &request.input)?;
+/// The resolved subject entity for one proposal.
+struct ProposalSubject {
+    id: mneme_core::RecordId,
+    label: String,
+    needs_entity_draft: bool,
+}
 
-    let (subject_id, subject_label, needs_entity_draft) =
-        resolve_subject(snapshot, &scope, &request.input)?;
+/// Deterministic record and revision identity for one proposal record.
+struct RecordIdentity {
+    record_id: mneme_core::RecordId,
+    revision_id: mneme_core::RevisionId,
+}
 
-    // Build deterministic canonical provenance source bytes, binding canonical
-    // `valid_from` / `valid_until` into proposal identity and default idempotency key.
-    let provenance_doc = ProvenanceSourceDocument {
+/// Suffix policy for one deterministic proposal record identity.
+struct IdentitySeed {
+    record_suffix: &'static str,
+    revision_suffix: &'static str,
+}
+
+const ASSERTION_SEED: IdentitySeed = IdentitySeed {
+    record_suffix: "assertion",
+    revision_suffix: "assertion-rev-1",
+};
+
+const SOURCE_SEED: IdentitySeed = IdentitySeed {
+    record_suffix: "source",
+    revision_suffix: "source-rev-1",
+};
+
+const EVIDENCE_SEED: IdentitySeed = IdentitySeed {
+    record_suffix: "evidence",
+    revision_suffix: "evidence-rev-1",
+};
+
+impl RecordIdentity {
+    fn derive(proposal_key: &str, seed: IdentitySeed) -> Self {
+        let record_id = crate::globalworkspace::deterministic_record_id(&format!(
+            "{proposal_key}:{}",
+            seed.record_suffix
+        ));
+        let revision_id = crate::globalworkspace::deterministic_revision_id(&format!(
+            "{proposal_key}:{}",
+            seed.revision_suffix
+        ));
+        RecordIdentity {
+            record_id,
+            revision_id,
+        }
+    }
+}
+
+/// Deterministic identities for the assertion, source, and evidence of one proposal.
+struct ProposalIdentifiers {
+    assertion: RecordIdentity,
+    source: RecordIdentity,
+    evidence: RecordIdentity,
+}
+
+impl ProposalIdentifiers {
+    fn derive(scope: &mneme_core::ScopeId, provenance_hex: &str) -> Self {
+        let proposal_key = format!("mneme-gw-proposal-v1:{scope}:{provenance_hex}");
+        let assertion = RecordIdentity::derive(&proposal_key, ASSERTION_SEED);
+        let source = RecordIdentity::derive(&proposal_key, SOURCE_SEED);
+        let evidence = RecordIdentity::derive(&proposal_key, EVIDENCE_SEED);
+        ProposalIdentifiers {
+            assertion,
+            source,
+            evidence,
+        }
+    }
+}
+
+/// Canonical provenance bytes and their digest for one proposal.
+struct ProposalProvenance {
+    bytes: Vec<u8>,
+    hex: String,
+}
+
+impl ProposalProvenance {
+    fn build(
+        request: &ProposeConsolidationRequest,
+        target: &ProposalTarget,
+        subject: &ProposalSubject,
+        validity: &ProposalValidity,
+    ) -> Result<Self, crate::globalworkspace::WorkspaceError> {
+        let scope_text = target.scope.to_string();
+        let document = provenance_document(request, target, &scope_text, subject, validity);
+        let bytes = serde_json::to_vec(&document).map_err(serialization_error)?;
+        let hex = hex_sha256(&bytes);
+        Ok(ProposalProvenance { bytes, hex })
+    }
+}
+
+fn provenance_document<'a>(
+    request: &'a ProposeConsolidationRequest,
+    target: &'a ProposalTarget,
+    scope_text: &'a str,
+    subject: &'a ProposalSubject,
+    validity: &'a ProposalValidity,
+) -> ProvenanceSourceDocument<'a> {
+    ProvenanceSourceDocument {
         schema: crate::globalworkspace::PROVISIONAL_SOURCE_SCHEMA,
         session_id: request.input.session_id.trim(),
         source_digest: request.input.source_digest.trim(),
         surprise_score: request.input.surprise_score,
-        scope: &scope.to_string(),
-        subject: &subject_label,
-        predicate: &predicate,
+        scope: scope_text,
+        subject: &subject.label,
+        predicate: &target.predicate,
         claim_text: request.input.claim_text.trim(),
         evidence_refs: &request.input.evidence_refs,
-        valid_from: valid_from_canonical.as_deref(),
-        valid_until: valid_until_canonical.as_deref(),
-    };
-    let provenance_bytes = serde_json::to_vec(&provenance_doc).map_err(serialization_error)?;
-    let provenance_hex = hex_sha256(&provenance_bytes);
+        valid_from: validity.valid_from.as_deref(),
+        valid_until: validity.valid_until.as_deref(),
+    }
+}
 
-    let proposal_key = format!("mneme-gw-proposal-v1:{scope}:{provenance_hex}");
-    let proposal_id =
-        crate::globalworkspace::deterministic_record_id(&format!("{proposal_key}:assertion"));
-    let proposal_rev = crate::globalworkspace::deterministic_revision_id(&format!(
-        "{proposal_key}:assertion-rev-1"
-    ));
-    let source_id =
-        crate::globalworkspace::deterministic_record_id(&format!("{proposal_key}:source"));
-    let source_rev =
-        crate::globalworkspace::deterministic_revision_id(&format!("{proposal_key}:source-rev-1"));
-    let evidence_id =
-        crate::globalworkspace::deterministic_record_id(&format!("{proposal_key}:evidence"));
-    let evidence_rev = crate::globalworkspace::deterministic_revision_id(&format!(
-        "{proposal_key}:evidence-rev-1"
-    ));
+/// Snapshot facts needed to preserve the atomic batch shape on idempotent replay.
+struct SnapshotFacts {
+    prior_sequence: u64,
+    is_initial_source_commit: bool,
+}
 
-    // Preserve identical atomic batch shape on idempotent replay when the
-    // subject Entity was created in the exact same commit as this proposal's Source.
-    let is_replaying_initial_entity_commit = !needs_entity_draft
+impl SnapshotFacts {
+    fn capture(
+        snapshot: &mneme_store::Snapshot,
+        subject: &ProposalSubject,
+        source_id: mneme_core::RecordId,
+    ) -> Self {
+        let is_initial_source_commit = source_committed_with_subject(snapshot, subject, source_id);
+        SnapshotFacts {
+            prior_sequence: snapshot.sequence,
+            is_initial_source_commit,
+        }
+    }
+}
+
+fn source_committed_with_subject(
+    snapshot: &mneme_store::Snapshot,
+    subject: &ProposalSubject,
+    source_id: mneme_core::RecordId,
+) -> bool {
+    !subject.needs_entity_draft
         && snapshot
             .records
             .iter()
-            .find(|record| record.record_id == subject_id)
+            .find(|record| record.record_id.eq(&subject.id))
             .zip(
                 snapshot
                     .records
                     .iter()
-                    .find(|record| record.record_id == source_id),
+                    .find(|record| record.record_id.eq(&source_id)),
             )
             .is_some_and(|(entity, source)| {
-                entity.recorded.revision_order() == source.recorded.revision_order()
-            });
+                entity
+                    .recorded
+                    .revision_order()
+                    .eq(&source.recorded.revision_order())
+            })
+}
 
-    let mut records = Vec::new();
-    let mut source_blobs = Vec::new();
+/// Prepared deterministic inputs for one provisional proposal commit.
+struct ProposalPlan {
+    target: ProposalTarget,
+    validity: ProposalValidity,
+    subject: ProposalSubject,
+    provenance: ProposalProvenance,
+    ids: ProposalIdentifiers,
+    ancestry: Vec<mneme_core::Reference>,
+    facts: SnapshotFacts,
+}
 
-    if needs_entity_draft || is_replaying_initial_entity_commit {
-        let entity_rev = crate::globalworkspace::deterministic_revision_id(&format!(
-            "mneme-gw-entity-v1:{scope}:{subject_label}:rev-1"
-        ));
-        records.push(build_subject_entity_draft(
-            subject_id,
-            entity_rev,
-            &scope,
-            &subject_label,
-        ));
+impl ProposalPlan {
+    fn prepare(
+        workspace: &mut mneme_store::Workspace,
+        request: &ProposeConsolidationRequest,
+        target: ProposalTarget,
+        validity: ProposalValidity,
+    ) -> Result<Self, crate::globalworkspace::WorkspaceError> {
+        let view = proposal_view(workspace)?;
+        let snapshot = view.snapshot();
+        // Run ancestry checks completely BEFORE building or committing any records,
+        // guaranteeing zero partial mutations when an upstream reference is refused.
+        let ancestry = collect_in_scope_ancestry(&view, &target.scope, &request.input)?;
+        let subject = resolve_subject(snapshot, &target.scope, &request.input)?;
+        let provenance = ProposalProvenance::build(request, &target, &subject, &validity)?;
+        let ids = ProposalIdentifiers::derive(&target.scope, &provenance.hex);
+        let facts = SnapshotFacts::capture(snapshot, &subject, ids.source.record_id);
+        Ok(ProposalPlan {
+            target,
+            validity,
+            subject,
+            provenance,
+            ids,
+            ancestry,
+            facts,
+        })
     }
 
-    let path_hint = format!("gw/proposals/{}.json", proposal_id.to_hex());
-    let (source_draft, blob_draft) = mneme_memory::build_source(
-        source_id,
-        source_rev,
-        &scope,
-        mneme_memory::SourceOptions {
-            bytes: &provenance_bytes,
-            media_type: "application/json",
-            entity: Some(subject_id),
-            path_hint: Some(&path_hint),
-        },
-    )
-    .map_err(memory_error)?;
-    records.push(source_draft);
-    source_blobs.push(blob_draft);
+    fn record_batch(
+        &self,
+        request: &ProposeConsolidationRequest,
+    ) -> Result<
+        (
+            Vec<mneme_store::RecordDraft>,
+            Vec<mneme_store::SourceBlobDraft>,
+        ),
+        crate::globalworkspace::WorkspaceError,
+    > {
+        let mut records = Vec::new();
+        let mut source_blobs = Vec::new();
+        if let Some(entity) = self.entity_draft() {
+            records.push(entity);
+        }
+        let (source, blob) = self.source_draft()?;
+        records.push(source);
+        source_blobs.push(blob);
+        records.push(self.evidence_draft()?);
+        records.push(self.assertion_draft(request));
+        Ok((records, source_blobs))
+    }
 
-    let end_offset_bytes = crate::globalworkspace::usize_to_u64(provenance_bytes.len())?
+    fn entity_draft(&self) -> Option<mneme_store::RecordDraft> {
+        if !self.subject.needs_entity_draft && !self.facts.is_initial_source_commit {
+            return None;
+        }
+        let entity_rev = crate::globalworkspace::deterministic_revision_id(&format!(
+            "mneme-gw-entity-v1:{}:{}:rev-1",
+            self.target.scope, self.subject.label
+        ));
+        Some(build_subject_entity_draft(
+            self.subject.id,
+            entity_rev,
+            &self.target.scope,
+            &self.subject.label,
+        ))
+    }
+
+    fn source_draft(
+        &self,
+    ) -> Result<
+        (mneme_store::RecordDraft, mneme_store::SourceBlobDraft),
+        crate::globalworkspace::WorkspaceError,
+    > {
+        let path_hint = format!(
+            "gw/proposals/{}.json",
+            self.ids.assertion.record_id.to_hex()
+        );
+        mneme_memory::build_source(
+            self.ids.source.record_id,
+            self.ids.source.revision_id,
+            &self.target.scope,
+            mneme_memory::SourceOptions {
+                bytes: &self.provenance.bytes,
+                media_type: "application/json",
+                entity: Some(self.subject.id),
+                path_hint: Some(&path_hint),
+            },
+        )
+        .map_err(memory_error)
+    }
+
+    fn evidence_draft(
+        &self,
+    ) -> Result<mneme_store::RecordDraft, crate::globalworkspace::WorkspaceError> {
+        let span = evidence_span(self.provenance.bytes.len())?;
+        Ok(mneme_memory::build_evidence(
+            self.ids.evidence.record_id,
+            self.ids.evidence.revision_id,
+            &self.target.scope,
+            mneme_memory::EvidenceOptions {
+                assertion: self.ids.assertion.record_id,
+                source: self.ids.source.record_id,
+                source_revision: self.ids.source.revision_id,
+                span: Some(span),
+                anchor: Some("provisional-consolidation"),
+                relation: mneme_memory::SupportRelation::Supports,
+                origin: mneme_core::Origin::ModelExtraction,
+                ancestry: &self.ancestry,
+            },
+        ))
+    }
+
+    fn assertion_draft(&self, request: &ProposeConsolidationRequest) -> mneme_store::RecordDraft {
+        let model_tag = format!("fast-loop:{}", request.input.session_id.trim());
+        let prompt_tag = format!(
+            "source_digest={},surprise_score={:.6}",
+            request.input.source_digest.trim(),
+            request.input.surprise_score
+        );
+        let evidence_ref = mneme_core::Reference::local(
+            self.ids.evidence.record_id,
+            mneme_core::RecordKind::Evidence,
+        );
+        self.build_assertion(
+            request,
+            evidence_ref,
+            (model_tag.as_str(), prompt_tag.as_str()),
+        )
+    }
+
+    fn build_assertion(
+        &self,
+        request: &ProposeConsolidationRequest,
+        evidence_ref: mneme_core::Reference,
+        tags: (&str, &str),
+    ) -> mneme_store::RecordDraft {
+        // `build_proposed_assertion` always sets `lifecycle = proposed`; automatic promotion
+        // is structurally impossible on this path (#71).
+        mneme_memory::build_proposed_assertion(
+            self.ids.assertion.record_id,
+            self.ids.assertion.revision_id,
+            &self.target.scope,
+            mneme_memory::ProposedAssertionOptions {
+                subject: self.subject.id,
+                predicate: &self.target.predicate,
+                value: mneme_core::Value::string(request.input.claim_text.trim()),
+                stance: mneme_memory::Stance::Affirm,
+                origin: mneme_core::Origin::ModelExtraction,
+                asserted_by: request.actor.trim(),
+                valid_time: self.validity.valid_time,
+                evidence: &[evidence_ref],
+                extraction: Some(tags),
+                superseded_by: None,
+            },
+        )
+    }
+
+    fn commit(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        request: &ProposeConsolidationRequest,
+        records: Vec<mneme_store::RecordDraft>,
+        source_blobs: Vec<mneme_store::SourceBlobDraft>,
+    ) -> Result<(mneme_core::WorkspaceRevisionId, bool), crate::globalworkspace::WorkspaceError>
+    {
+        let idempotency_key = proposal_idempotency_key(request, &self.provenance.hex);
+        let mut memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+        let outcome = memory
+            .commit(mneme_memory::Batch {
+                actor: request.actor.trim().to_owned(),
+                scope: self.target.scope.clone(),
+                idempotency_key,
+                records,
+                source_blobs,
+                publications: Vec::new(),
+            })
+            .map_err(memory_error)?;
+        let is_replayed = outcome.sequence <= self.facts.prior_sequence;
+        Ok((outcome.revision, is_replayed))
+    }
+
+    fn receipt(
+        self,
+        request: &ProposeConsolidationRequest,
+        revision: mneme_core::WorkspaceRevisionId,
+        is_replayed: bool,
+    ) -> ProvisionalConsolidationReceipt {
+        ProvisionalConsolidationReceipt {
+            schema: crate::globalworkspace::PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA.to_owned(),
+            status: "provisional".to_owned(),
+            lifecycle: mneme_core::Lifecycle::Proposed.symbol().to_owned(),
+            promoted: false,
+            proposal_id: self.ids.assertion.record_id.to_hex(),
+            revision_id: self.ids.assertion.revision_id.to_hex(),
+            subject_id: self.subject.id.to_hex(),
+            predicate: self.target.predicate,
+            source_id: self.ids.source.record_id.to_hex(),
+            source_revision_id: self.ids.source.revision_id.to_hex(),
+            evidence_id: self.ids.evidence.record_id.to_hex(),
+            scope: self.target.scope.to_string(),
+            session_id: request.input.session_id.trim().to_owned(),
+            source_digest: request.input.source_digest.trim().to_owned(),
+            surprise_score: request.input.surprise_score,
+            evidence_refs: request.input.evidence_refs.clone(),
+            workspace_revision: revision.to_hex(),
+            replayed: is_replayed,
+        }
+    }
+}
+
+fn proposal_view(
+    workspace: &mut mneme_store::Workspace,
+) -> Result<mneme_memory::View, crate::globalworkspace::WorkspaceError> {
+    let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+    memory.view().map_err(memory_error)
+}
+
+fn evidence_span(
+    document_bytes: usize,
+) -> Result<mneme_core::SourceSpan, crate::globalworkspace::WorkspaceError> {
+    let end_offset_bytes = crate::globalworkspace::usize_to_u64(document_bytes)?
         .checked_sub(1)
         .ok_or_else(|| {
             crate::globalworkspace::WorkspaceError::InvalidInput(
                 "provenance document must be non-empty".to_owned(),
             )
         })?;
-    let span = mneme_core::SourceSpan::new(0, end_offset_bytes).map_err(|message| {
-        crate::globalworkspace::WorkspaceError::InvalidInput(message.to_owned())
-    })?;
+    mneme_core::SourceSpan::new(0, end_offset_bytes)
+        .map_err(|message| crate::globalworkspace::WorkspaceError::InvalidInput(message.to_owned()))
+}
 
-    let evidence_draft = mneme_memory::build_evidence(
-        evidence_id,
-        evidence_rev,
-        &scope,
-        mneme_memory::EvidenceOptions {
-            assertion: proposal_id,
-            source: source_id,
-            source_revision: source_rev,
-            span: Some(span),
-            anchor: Some("provisional-consolidation"),
-            relation: mneme_memory::SupportRelation::Supports,
-            origin: mneme_core::Origin::ModelExtraction,
-            ancestry: &ancestry,
-        },
-    );
-    records.push(evidence_draft);
-
-    let evidence_ref = mneme_core::Reference::local(evidence_id, mneme_core::RecordKind::Evidence);
-    let model_tag = format!("fast-loop:{}", request.input.session_id.trim());
-    let prompt_tag = format!(
-        "source_digest={},surprise_score={:.6}",
-        request.input.source_digest.trim(),
-        request.input.surprise_score
-    );
-    // `build_proposed_assertion` always sets `lifecycle = proposed`; automatic promotion
-    // is structurally impossible on this path (#71).
-    let assertion_draft = mneme_memory::build_proposed_assertion(
-        proposal_id,
-        proposal_rev,
-        &scope,
-        mneme_memory::ProposedAssertionOptions {
-            subject: subject_id,
-            predicate: &predicate,
-            value: mneme_core::Value::string(request.input.claim_text.trim()),
-            stance: mneme_memory::Stance::Affirm,
-            origin: mneme_core::Origin::ModelExtraction,
-            asserted_by: request.actor.trim(),
-            valid_time,
-            evidence: &[evidence_ref],
-            extraction: Some((&model_tag, &prompt_tag)),
-            superseded_by: None,
-        },
-    );
-    records.push(assertion_draft);
-
-    let idempotency_key = request
+fn proposal_idempotency_key(request: &ProposeConsolidationRequest, provenance_hex: &str) -> String {
+    request
         .idempotency_key
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("gw-propose-{}", &provenance_hex[..24]));
-
-    let prior_sequence = snapshot.sequence;
-    let mut memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-    let outcome = memory
-        .commit(mneme_memory::Batch {
-            actor: request.actor.trim().to_owned(),
-            scope: scope.clone(),
-            idempotency_key,
-            records,
-            source_blobs,
-            publications: Vec::new(),
-        })
-        .map_err(memory_error)?;
-    let is_replayed = outcome.sequence <= prior_sequence;
-
-    Ok(ProvisionalConsolidationReceipt {
-        schema: crate::globalworkspace::PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA.to_owned(),
-        status: "provisional".to_owned(),
-        lifecycle: mneme_core::Lifecycle::Proposed.symbol().to_owned(),
-        promoted: false,
-        proposal_id: proposal_id.to_hex(),
-        revision_id: proposal_rev.to_hex(),
-        subject_id: subject_id.to_hex(),
-        predicate,
-        source_id: source_id.to_hex(),
-        source_revision_id: source_rev.to_hex(),
-        evidence_id: evidence_id.to_hex(),
-        scope: scope.to_string(),
-        session_id: request.input.session_id.trim().to_owned(),
-        source_digest: request.input.source_digest.trim().to_owned(),
-        surprise_score: request.input.surprise_score,
-        evidence_refs: request.input.evidence_refs.clone(),
-        workspace_revision: outcome.revision.to_hex(),
-        replayed: is_replayed,
-    })
+        .unwrap_or_else(|| format!("gw-propose-{}", &provenance_hex[..24]))
 }
 
 /// Explicitly validate, promote, or reject a provisional consolidation proposal.
@@ -1025,22 +1313,40 @@ fn resolve_subject(
     snapshot: &mneme_store::Snapshot,
     scope: &mneme_core::ScopeId,
     input: &ProvisionalConsolidationInput,
-) -> Result<(mneme_core::RecordId, String, bool), crate::globalworkspace::WorkspaceError> {
-    let raw_subject = input
+) -> Result<ProposalSubject, crate::globalworkspace::WorkspaceError> {
+    let raw_subject = raw_subject_label(input);
+    if let Some((id, label)) = existing_subject(snapshot, scope, &raw_subject) {
+        return Ok(ProposalSubject {
+            id,
+            label,
+            needs_entity_draft: false,
+        });
+    }
+    Ok(derived_proposal_subject(snapshot, scope, raw_subject))
+}
+
+fn raw_subject_label(input: &ProvisionalConsolidationInput) -> String {
+    input
         .subject
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("session:{}", input.session_id.trim()));
+        .unwrap_or_else(|| format!("session:{}", input.session_id.trim()))
+}
 
-    if let Some((explicit_id, label)) = existing_subject(snapshot, scope, &raw_subject) {
-        return Ok((explicit_id, label, false));
-    }
-
+fn derived_proposal_subject(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    raw_subject: String,
+) -> ProposalSubject {
     let derived_id = derived_subject_id(scope, &raw_subject);
     let is_already_present = subject_present(snapshot, scope, derived_id);
-    Ok((derived_id, raw_subject, !is_already_present))
+    ProposalSubject {
+        id: derived_id,
+        label: raw_subject,
+        needs_entity_draft: !is_already_present,
+    }
 }
 
 fn existing_subject(

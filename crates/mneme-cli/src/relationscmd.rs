@@ -1584,10 +1584,7 @@ fn follows_ascii_boundary(head: &str) -> bool {
 }
 
 // The literal identifier markers cannot overlap another occurrence of themselves.
-fn tails_after<'a>(
-    text: &'a str,
-    marker: IdentifierMarker,
-) -> impl Iterator<Item = (&'a str, &'a str)> {
+fn tails_after(text: &str, marker: IdentifierMarker) -> impl Iterator<Item = (&str, &str)> {
     let prefix = marker.0;
     text.match_indices(prefix).map(move |(start, matched)| {
         let (head, rest) = text.split_at(start);
@@ -1599,7 +1596,7 @@ fn tails_after<'a>(
 #[derive(Clone, Copy)]
 struct IdentifierMarker(&'static str);
 
-fn identifier_tails<'a>(text: &'a str, marker: IdentifierMarker) -> impl Iterator<Item = &'a str> {
+fn identifier_tails(text: &str, marker: IdentifierMarker) -> impl Iterator<Item = &str> {
     tails_after(text, marker)
         .filter_map(|(head, tail)| follows_ascii_boundary(head).then_some(tail))
 }

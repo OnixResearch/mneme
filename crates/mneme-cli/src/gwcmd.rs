@@ -177,7 +177,7 @@ fn review_request(
     let action = options.action.into_action();
     let rationale = options
         .rationale
-        .unwrap_or_else(|| review_rationale(action).to_owned());
+        .unwrap_or_else(|| action.default_rationale().to_owned());
     Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
         proposal_id,
         action,
@@ -187,20 +187,6 @@ fn review_request(
         at,
         idempotency_key: options.idempotency_key,
     })
-}
-
-fn review_rationale(action: mneme_cli::globalworkspace::ReviewAction) -> &'static str {
-    match action {
-        mneme_cli::globalworkspace::ReviewAction::Validate => {
-            "read-only provisional consolidation validation"
-        }
-        mneme_cli::globalworkspace::ReviewAction::Promote => {
-            "explicit operator promotion of validated provisional consolidation proposal"
-        }
-        mneme_cli::globalworkspace::ReviewAction::Reject => {
-            "explicit operator rejection of provisional consolidation proposal"
-        }
-    }
 }
 
 fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {

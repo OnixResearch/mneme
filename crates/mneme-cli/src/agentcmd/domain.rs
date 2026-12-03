@@ -379,22 +379,9 @@ fn review_rationale(
     object: &serde_json::Map<String, serde_json::Value>,
     action: mneme_cli::globalworkspace::ReviewAction,
 ) -> Result<String, mneme_api::ApiError> {
-    let rationale = match optional_non_empty_str(object, "rationale")? {
-        Some(text) => text.to_owned(),
-        None => match action {
-            mneme_cli::globalworkspace::ReviewAction::Validate => {
-                "read-only provisional consolidation validation".to_owned()
-            }
-            mneme_cli::globalworkspace::ReviewAction::Promote => {
-                "explicit operator promotion of validated provisional consolidation proposal"
-                    .to_owned()
-            }
-            mneme_cli::globalworkspace::ReviewAction::Reject => {
-                "explicit operator rejection of provisional consolidation proposal".to_owned()
-            }
-        },
-    };
-    Ok(rationale)
+    Ok(optional_non_empty_str(object, "rationale")?
+        .unwrap_or_else(|| action.default_rationale())
+        .to_owned())
 }
 
 fn parse_record_id(text: &str) -> Result<mneme_core::RecordId, mneme_api::ApiError> {

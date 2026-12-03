@@ -1742,7 +1742,7 @@ fn build_repo_update(
     plan: &IndexPlan<'_>,
     total_tracked: usize,
 ) -> Option<mneme_store::RecordDraft> {
-    if !repo_needs_update(&plan.state, plan.new_rev) {
+    if !repo_needs_update(plan.state, plan.new_rev) {
         return None;
     }
     let repo_payload = build_repo_payload(

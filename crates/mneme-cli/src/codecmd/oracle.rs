@@ -1289,9 +1289,9 @@ fn property_string<'a>(
         .and_then(mneme_core::Value::as_string)
 }
 
-fn vein_symbol_aliases<'a>(
-    keys: VeinSymbolKeys<'a>,
-) -> [Option<((&'a str, &'a str, &'a str), mneme_core::RecordId)>; 2] {
+type SymbolAlias<'a> = ((&'a str, &'a str, &'a str), mneme_core::RecordId);
+
+fn vein_symbol_aliases(keys: VeinSymbolKeys<'_>) -> [Option<SymbolAlias<'_>>; 2] {
     [
         keys.name
             .map(|name| ((keys.repo, keys.file, name), keys.record_id)),

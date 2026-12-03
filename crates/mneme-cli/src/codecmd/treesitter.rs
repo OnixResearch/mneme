@@ -2118,11 +2118,11 @@ fn resolve_rust_joined(
 ) -> Option<String> {
     for prefix_len in (1..=rest.len()).rev() {
         let joined = rest[..prefix_len].join("/");
-        let as_file = join_rel(&base_dir, RelPath(&format!("{joined}.rs")));
+        let as_file = join_rel(base_dir, RelPath(&format!("{joined}.rs")));
         if files.contains_key(&as_file) {
             return Some(as_file);
         }
-        let as_mod = join_rel(&base_dir, RelPath(&format!("{joined}/mod.rs")));
+        let as_mod = join_rel(base_dir, RelPath(&format!("{joined}/mod.rs")));
         if files.contains_key(&as_mod) {
             return Some(as_mod);
         }

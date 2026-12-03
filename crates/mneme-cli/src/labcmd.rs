@@ -594,49 +594,54 @@ fn add_target_entity(
     prepared: &PreparedIngest,
     lab_id: mneme_core::RecordId,
 ) -> mneme_core::RecordId {
-    let target_id = det_record_id(&format!(
-        "lab:target:{}:{}",
-        prepared.lab_name, prepared.suite
-    ));
+    let external_id = format!("lab:target:{}:{}", prepared.lab_name, prepared.suite);
+    let target_id = det_record_id(&external_id);
     let target_label = match &prepared.target_repo {
         Some(repo) => format!("{}/{} ({repo})", prepared.lab_name, prepared.suite),
         None => format!("{}/{}", prepared.lab_name, prepared.suite),
     };
-    let mut prop_entries = Vec::with_capacity(4);
-    prop_entries.push((
-        mneme_core::Symbol::from("external-id"),
-        mneme_core::Value::string(format!(
-            "lab:target:{}:{}",
-            prepared.lab_name, prepared.suite
-        )),
-    ));
-    prop_entries.push((
-        mneme_core::Symbol::from("lab"),
-        mneme_core::Value::string(prepared.lab_name.clone()),
-    ));
-    prop_entries.push((
-        mneme_core::Symbol::from("suite"),
-        mneme_core::Value::string(prepared.suite.clone()),
-    ));
-    if let Some(repo) = &prepared.target_repo {
-        prop_entries.push((
-            mneme_core::Symbol::from("target-repo"),
-            mneme_core::Value::string(repo.clone()),
-        ));
-    }
-    debug_assert!(target_label.starts_with(prepared.lab_name.as_str()));
-    debug_assert_eq!(
-        prop_entries.len() + usize::from(prepared.target_repo.is_none()),
-        4
-    );
     builder.add_entity(
         draft_header(target_id, &prepared.scope),
         EntityDescriptor {
             entity_type: "lab_target",
             label: target_label.as_str(),
         },
-        mneme_core::Value::symbol_dictionary(prop_entries),
+        target_properties(prepared, external_id),
     );
+    add_target_owner(builder, prepared, target_id, lab_id);
+    target_id
+}
+
+fn target_properties(prepared: &PreparedIngest, external_id: String) -> mneme_core::Value {
+    let required = [
+        (
+            mneme_core::Symbol::from("external-id"),
+            mneme_core::Value::string(external_id),
+        ),
+        (
+            mneme_core::Symbol::from("lab"),
+            mneme_core::Value::string(prepared.lab_name.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("suite"),
+            mneme_core::Value::string(prepared.suite.clone()),
+        ),
+    ];
+    let repo = prepared.target_repo.as_ref().map(|repo| {
+        (
+            mneme_core::Symbol::from("target-repo"),
+            mneme_core::Value::string(repo.clone()),
+        )
+    });
+    mneme_core::Value::symbol_dictionary(required.into_iter().chain(repo))
+}
+
+fn add_target_owner(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    target_id: mneme_core::RecordId,
+    lab_id: mneme_core::RecordId,
+) {
     let owned_rel_id = det_record_id(&format!("lab:rel:owned_by_lab:{target_id}:{lab_id}"));
     builder.add_relation(
         draft_header(owned_rel_id, &prepared.scope),
@@ -645,7 +650,6 @@ fn add_target_entity(
         lab_id,
         mneme_core::Value::symbol_dictionary([]),
     );
-    target_id
 }
 
 fn add_repo_entity(
