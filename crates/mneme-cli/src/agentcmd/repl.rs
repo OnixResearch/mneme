@@ -207,18 +207,17 @@ fn insert_extract_properties(properties: &mut serde_json::Map<String, serde_json
 
 /// Handle one `mneme_datalog_repl` MCP tool call.
 pub(super) fn call(
-    session_path: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
+    server: &super::Server<'_>,
     registry: &mut Registry,
     raw: &str,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = match parse_arguments(raw) {
         Ok(arguments) => arguments,
-        Err(error) => return error_result(error),
+        Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
-    match execute_call(session_path, cache, registry, &arguments) {
+    match execute_call(server.session, server.cache, registry, &arguments) {
         Ok(payload) => encode_payload(payload),
-        Err(error) => error_result(error),
+        Err(error) => super::structured_tool_error(error, server.diagnostics),
     }
 }
 
@@ -240,14 +239,6 @@ fn encode_payload(payload: serde_json::Value) -> Result<serde_json::Value, (i64,
     serde_json::to_string(&payload)
         .map(|text| super::tool_result(&text, false))
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))
-}
-
-fn error_result(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &'static str)> {
-    let value = mneme_api::error_document_for(&error);
-    super::report_error_document(&value);
-    let text = serde_json::to_string(&mneme_core::encode_document(&value))
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode error result"))?;
-    Ok(super::tool_result(&text, true))
 }
 
 /// One validated REPL action under an authorized scope.

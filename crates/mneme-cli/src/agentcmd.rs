@@ -571,14 +571,10 @@ impl Server<'_> {
         name: &str,
     ) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
         if name == repl::TOOL_NAME {
-            return Some(repl::call(self.session, self.cache, repl_registry, raw));
+            return Some(repl::call(self, repl_registry, raw));
         }
         if domain::is_tool(name) {
-            return Some(domain::call(
-                self.session,
-                self.cache,
-                domain::ToolRequest { raw, name },
-            ));
+            return Some(domain::call(self, domain::ToolRequest { raw, name }));
         }
         if name == "mneme_direction_context" {
             return Some(crate::directioncmd::mcp(self.session, self.cache, raw));
@@ -587,13 +583,7 @@ impl Server<'_> {
             return Some(image_tool(self, params.get("arguments")));
         }
         if typed::is_tool(name) {
-            return Some(typed::call(
-                self.session,
-                self.cache,
-                self.semantic,
-                raw,
-                name,
-            ));
+            return Some(typed::call(self, raw, name));
         }
         None
     }
@@ -656,6 +646,17 @@ fn tool_error_document(
     let value = mneme_core::encode_document(&mneme_api::error_document(error.code, &error.message));
     let text =
         serde_json::to_string(&value).map_err(|_| (INTERNAL_ERROR, "cannot encode result"))?;
+    Ok(tool_result(&text, true))
+}
+
+fn structured_tool_error(
+    error: mneme_api::ApiError,
+    diagnostics: &DiagnosticOutput,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    let value = mneme_api::error_document_for(&error);
+    report_error_document(&value, diagnostics);
+    let text = serde_json::to_string(&mneme_core::encode_document(&value))
+        .map_err(|_| (INTERNAL_ERROR, "cannot encode error result"))?;
     Ok(tool_result(&text, true))
 }
 

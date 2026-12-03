@@ -52,17 +52,16 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
 
 /// Execute one Global-Workspace or indexed metadata MCP tool call.
 pub(super) fn call(
-    session_path: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
+    server: &super::Server<'_>,
     request: ToolRequest<'_>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = match parse_arguments(request.raw) {
         Ok(arguments) => arguments,
-        Err(error) => return error_result(error),
+        Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
-    match execute_call(session_path, cache, request.name, &arguments) {
+    match execute_call(server.session, server.cache, request.name, &arguments) {
         Ok(payload) => encode_payload(payload),
-        Err(error) => error_result(error),
+        Err(error) => super::structured_tool_error(error, server.diagnostics),
     }
 }
 
@@ -84,14 +83,6 @@ fn encode_payload(payload: serde_json::Value) -> Result<serde_json::Value, (i64,
     serde_json::to_string(&payload)
         .map(|text| super::tool_result(&text, false))
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))
-}
-
-fn error_result(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &'static str)> {
-    let value = mneme_api::error_document_for(&error);
-    super::report_error_document(&value);
-    let text = serde_json::to_string(&mneme_core::encode_document(&value))
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode error result"))?;
-    Ok(super::tool_result(&text, true))
 }
 
 struct AuthorizedRequest<'a> {

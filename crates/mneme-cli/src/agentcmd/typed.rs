@@ -25,9 +25,7 @@ pub(super) fn is_tool(name: &str) -> bool {
 
 /// Lower one MCP call and execute it through the regular service.
 pub(super) fn call(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+    server: &super::Server<'_>,
     raw: &str,
     name: &str,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
@@ -35,24 +33,25 @@ pub(super) fn call(
         Some(text) => match serde_json::from_str::<UniqueJson>(text) {
             Ok(UniqueJson(value)) => value,
             Err(_) => {
-                return structured_error(malformed_arguments(
+                let error = malformed_arguments(
                     "typed tool arguments must be valid JSON without duplicate members",
-                ));
+                );
+                return super::structured_tool_error(error, server.diagnostics);
             }
         },
         None => {
-            return structured_error(malformed_arguments(
-                "typed tool arguments must be one unambiguous JSON object",
-            ));
+            let error =
+                malformed_arguments("typed tool arguments must be one unambiguous JSON object");
+            return super::structured_tool_error(error, server.diagnostics);
         }
     };
     let command = match lower(name, &arguments) {
         Ok(command) => command,
-        Err(error) => return structured_error(error),
+        Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
-    let response = super::service(session, cache, semantic)?.execute(&command);
+    let response = server.execute(&command)?;
     if !response.ok {
-        super::report_error_document(&response.value);
+        super::report_error_document(&response.value, server.diagnostics);
     }
     let document = mneme_core::encode_document(&response.value);
     let text = serde_json::to_string(&document)
@@ -74,14 +73,6 @@ fn malformed_arguments(message: &str) -> mneme_api::ApiError {
         mneme_core::Path::root().named("arguments"),
         message,
     )
-}
-
-fn structured_error(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &'static str)> {
-    let value = mneme_api::error_document_for(&error);
-    super::report_error_document(&value);
-    let text = serde_json::to_string(&mneme_core::encode_document(&value))
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode error result"))?;
-    Ok(super::tool_result(&text, true))
 }
 
 fn lower(
