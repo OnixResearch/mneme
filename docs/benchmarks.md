@@ -341,6 +341,24 @@ more than 10%, and neither endpoint's p95 rises by more than 10% at either
 size. Otherwise do not adopt this candidate on these measurements. This
 does not qualify the separate frozen #17 retained-workload gate.
 
+**Instrument amendment.** With the shipping timers enabled, the first run
+stopped in the 10,000-note control session: sample 5 was dispatched by
+autosave, not by the injected Ctrl+S. Its partial receipt is retained and
+unscored (`raw.jsonl` SHA-256
+`a456525b669f0a214e81ab69b28822593ae747a95b53a5a00a958873cbfa71f7`).
+The trace proves the accepted origin but does not say why the manual command
+was not accepted. The shipped app can use the same command slot for periodic
+folder sync, refresh and autosave.
+
+Run one new **single-writer** comparison. Both instrumented packages pause
+the periodic autosave and revalidation subscriptions during the timed sessions
+only. Keep real editor input, Ctrl+S, controller reads, commit, file publication
+and result adoption. Before timing, each bench arm must hold an idle draft for
+at least three seconds and then publish it via Ctrl+S. Keep the original paired
+fixture sizes, order, sample counts, load limit, endpoints and scoring rule.
+No row from the first run is reused. The new results isolate manual-save cost;
+they do not price saves contending with folder sync or measure pixel paint.
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
