@@ -804,9 +804,9 @@ impl Vault {
     ) -> Result<creation::NoteChange, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let state: NoteState = self.current_note_state(&mut workspace, document)?.into();
-        let mut plan = self.prepare_move(path, title.clone(), state)?;
+        let mut plan = self.prepare_move(path, title, state)?;
         let committed = self.commit_move(&mut workspace, document, &mut plan, path)?;
-        self.finish_move(document, path, title, plan, committed)
+        self.finish_move(document, path, plan, committed)
     }
 
     /// Check one requested move and plan the work that must commit with it.
@@ -823,6 +823,7 @@ impl Vault {
         Ok(MovePlan {
             current_path: state.path,
             current_title: state.title,
+            title,
             source: state.source,
             working_root,
             canvas_rewrite,
@@ -855,11 +856,8 @@ impl Vault {
         path: &str,
     ) -> Result<CommittedMove, crate::model::UiError> {
         let request = self.move_request(workspace, document, plan, path)?;
-        let target = plan
-            .title
-            .clone()
-            .unwrap_or_else(|| plan.current_title.clone());
-        let updates = self.link_updates(document, &target)?;
+        let target = plan.title.as_deref().unwrap_or(plan.current_title.as_str());
+        let updates = self.link_updates(document, target)?;
         let relinked = updates.documents.len();
         let revision = mneme_doc::Documents::new(workspace).move_with_updates(request, updates)?;
         ensure_move_reached(&revision, path)?;
@@ -901,7 +899,6 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
         path: &str,
-        title: Option<String>,
         plan: MovePlan,
         committed: CommittedMove,
     ) -> Result<creation::NoteChange, crate::model::UiError> {
@@ -914,7 +911,7 @@ impl Vault {
         let mut change = note_change(
             document,
             path,
-            title,
+            plan.title,
             plan.current_title,
             committed.revision,
         )?;
@@ -2231,6 +2228,7 @@ fn history_commit_page(
     history
         .workspace
         .record_revision_commits(history.current.record.record_id, cursor)
+        .map_err(crate::model::UiError::from)
 }
 
 fn history_page_cursor(
@@ -2635,6 +2633,7 @@ impl From<(String, String, Vec<u8>)> for NoteState {
 struct MovePlan {
     current_path: String,
     current_title: String,
+    title: Option<String>,
     source: Vec<u8>,
     working_root: std::path::PathBuf,
     canvas_rewrite: Option<crate::model::canvas::RewritePlan>,
