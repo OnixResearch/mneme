@@ -95,7 +95,7 @@ pub struct CalibrationProfile {
     pub index_version: String,
     pub dataset_digest: String,
     pub recall_coverage: RecallCoverageCalibration,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub abstention: Option<AbstentionCalibration>,
 }
 
@@ -820,6 +820,7 @@ impl SplitMix64 {
 }
 
 #[cfg(test)]
+// Calibration fixtures fail at the setup operation if an expected profile or value is missing.
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;

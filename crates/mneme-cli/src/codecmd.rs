@@ -412,7 +412,7 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
     );
     let has_changes = !acc.drafts.is_empty() || retention.is_some();
     let records_written = acc.drafts.len();
-    let dry_run = req.commit_mode == CommitMode::DryRun;
+    let is_dry_run = req.commit_mode == CommitMode::DryRun;
     let (is_committed, final_revision) = if req.commit_mode == CommitMode::Apply && has_changes {
         let revision = commit_index(
             &mut opened.workspace,
@@ -440,7 +440,7 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
         prev_rev: opened.prev_rev.as_deref(),
         new_rev: &inputs.new_rev,
         incremental: loaded.incremental,
-        dry_run,
+        dry_run: is_dry_run,
         committed: is_committed,
         base_revision: opened.ws_status.revision,
         revision: final_revision,

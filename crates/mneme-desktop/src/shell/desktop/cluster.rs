@@ -1493,8 +1493,8 @@ fn availability_line(
 fn edge_quote_section<'a>(
     insp: &'a mneme_desktop::model::cluster::ClusterEdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
-    let empty = insp.quote.is_none() && insp.cosine.is_none() && insp.shared_terms.is_empty();
-    if empty {
+    let is_empty = insp.quote.is_none() && insp.cosine.is_none() && insp.shared_terms.is_empty();
+    if is_empty {
         return None;
     }
     let mut col = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);

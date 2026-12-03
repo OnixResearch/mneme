@@ -2,11 +2,12 @@
 //! and multi-vault `--attach` HLC causal cuts.
 #![allow(clippy::expect_used)] // test fixtures fail at the assertion point, not a production path
 
-fn run_mneme(args: &[&str]) -> std::process::Output {
+type FixtureResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn run_mneme(args: &[&str]) -> std::io::Result<std::process::Output> {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
-        .expect("run mneme binary")
 }
 
 fn value_dict(entries: Vec<(&str, mneme_core::Value)>) -> mneme_core::Value {
@@ -28,7 +29,7 @@ fn seed_entity(
     scope: &mneme_core::ScopeId,
     seed: EntitySeed<'_>,
     id_byte: u8,
-) -> mneme_core::WorkspaceRevisionId {
+) -> FixtureResult<mneme_core::WorkspaceRevisionId> {
     let config = || {
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
@@ -36,11 +37,11 @@ fn seed_entity(
         )
     };
     let mut ws = if root.exists() {
-        mneme_store::Workspace::open(root, config()).expect("open workspace")
+        mneme_store::Workspace::open(root, config())?
     } else {
-        mneme_store::Workspace::create(root, config()).expect("create workspace")
+        mneme_store::Workspace::create(root, config())?
     };
-    let base = ws.current_revision().expect("base rev");
+    let base = ws.current_revision()?;
     ws.commit(mneme_store::CommitCommand {
         base,
         actor: "calm-hlc-cli-test".to_owned(),
@@ -72,9 +73,8 @@ fn seed_entity(
         publications: Vec::new(),
         import_candidates: Vec::new(),
         retention: None,
-    })
-    .expect("commit entity");
-    ws.current_revision().expect("current rev")
+    })?;
+    ws.current_revision().map_err(Into::into)
 }
 
 fn value_variable(name: &str) -> mneme_core::Value {
@@ -161,7 +161,7 @@ fn negated_rule_bundle() -> mneme_core::Value {
 }
 
 #[test]
-fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
+fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() -> FixtureResult<()> {
     let temp = tempfile::tempdir().expect("tempdir");
     let primary = temp.path().join("primary");
     let attached = temp.path().join("attached");
@@ -176,7 +176,7 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
             label: "calm-paper",
         },
         0x11,
-    );
+    )?;
     let attached_rev = seed_entity(
         &attached,
         &scope,
@@ -186,7 +186,7 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
             label: "attached-paper",
         },
         0x21,
-    );
+    )?;
 
     let rules_path = temp.path().join("negated-rules.json");
     std::fs::write(
@@ -207,7 +207,7 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
         rules_path.to_str().expect("rules utf8"),
         "--relation",
         "unmatched_paper",
-    ]);
+    ])?;
     assert!(
         single.status.success(),
         "single-vault query failed: {}",
@@ -233,7 +233,7 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
         "unmatched_paper",
         "--attach",
         &attach_arg,
-    ]);
+    ])?;
     assert!(
         federated.status.success(),
         "federated query failed: {}",
@@ -253,11 +253,12 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
         fed_json["vaults"][1]["servedRevision"],
         attached_rev.to_hex()
     );
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
+fn memory_query_and_explain_missing_work_on_strict_read_only_vault() -> FixtureResult<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -272,7 +273,7 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
             label: "immutable-paper",
         },
         0x31,
-    );
+    )?;
 
     let rules_path = temp.path().join("ro-rules.json");
     std::fs::write(
@@ -306,7 +307,7 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
 
     set_readonly_tree(&vault, (0o555, 0o444));
 
-    let query_out = run_mneme(&[
+    let outcomes = run_mneme(&[
         "memory",
         "query",
         vault.to_str().expect("vault utf8"),
@@ -316,21 +317,25 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
         rules_path.to_str().expect("rules utf8"),
         "--relation",
         "unmatched_paper",
-    ]);
-    let explain_out = run_mneme(&[
-        "memory",
-        "explain-missing",
-        vault.to_str().expect("vault utf8"),
-        "--scope",
-        "project:cedar",
-        "--rules",
-        rules_path.to_str().expect("rules utf8"),
-        "--atom",
-        "unmatched_paper(\"immutable-paper\")",
-    ]);
+    ])
+    .and_then(|query_out| {
+        run_mneme(&[
+            "memory",
+            "explain-missing",
+            vault.to_str().expect("vault utf8"),
+            "--scope",
+            "project:cedar",
+            "--rules",
+            rules_path.to_str().expect("rules utf8"),
+            "--atom",
+            "unmatched_paper(\"immutable-paper\")",
+        ])
+        .map(|explain_out| (query_out, explain_out))
+    });
 
-    // Restore writable permissions so tempdir cleanup succeeds even if assertions fail.
+    // Restore writable permissions before reporting command or assertion failures.
     set_readonly_tree(&vault, (0o755, 0o644));
+    let (query_out, explain_out) = outcomes?;
 
     assert!(
         query_out.status.success(),
@@ -345,10 +350,11 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
     let explain_json: serde_json::Value =
         serde_json::from_slice(&explain_out.stdout).expect("explain json");
     assert_eq!(explain_json["status"], "missing");
+    Ok(())
 }
 
 #[test]
-fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
+fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() -> FixtureResult<()> {
     let temp = tempfile::tempdir().expect("tempdir");
     let primary = temp.path().join("primary");
     let remote = temp.path().join("remote");
@@ -363,7 +369,7 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
             label: "hlc-primary",
         },
         0x41,
-    );
+    )?;
     let remote_rev1 = seed_entity(
         &remote,
         &scope,
@@ -373,7 +379,7 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
             label: "hlc-remote-v1",
         },
         0x42,
-    );
+    )?;
     let remote_rev2 = seed_entity(
         &remote,
         &scope,
@@ -383,7 +389,7 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
             label: "hlc-remote-v2",
         },
         0x43,
-    );
+    )?;
 
     let rules_path = temp.path().join("pos-rules.json");
     let pos_bundle = value_dict(vec![
@@ -445,7 +451,7 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
         "remote_paper",
         "--attach",
         &attach_unpinned,
-    ]);
+    ])?;
     assert!(
         unpinned_out.status.success(),
         "unpinned attach query failed: {}",
@@ -477,7 +483,7 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
         "remote_paper",
         "--attach",
         &attach_pinned,
-    ]);
+    ])?;
     assert!(
         pinned_out.status.success(),
         "pinned attach query failed: {}",
@@ -490,4 +496,5 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
         remote_rev1.to_hex()
     );
     assert_eq!(pinned_json["rows"].as_array().expect("rows").len(), 1);
+    Ok(())
 }
