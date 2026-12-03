@@ -1533,7 +1533,11 @@ fn preview_replace_command(
     replacement: String,
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
-        .preview_replace(&query, &find, &replacement)
+        .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+            query: &query,
+            find: &find,
+            replacement: &replacement,
+        })
         .map(|preview| CommandOutcome::ReplacementPreview(Box::new(preview)))
         .map_err(|error| failure(error.to_string(), false))
 }
@@ -1729,7 +1733,10 @@ fn rename_note_command(
     move_command(
         document,
         "renamed",
-        vault.rename_note(document, title, path),
+        vault.rename_note(
+            document,
+            mneme_desktop::notes::creation::RenameRequest { title, path },
+        ),
     )
 }
 

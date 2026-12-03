@@ -184,7 +184,13 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, root, vault, documents) = vault_with(&expectation.notes)?;
     let renamed = document_of(&documents, &expectation.renamed)?;
     let change = vault
-        .rename_note(renamed, &expectation.title, &expectation.path)
+        .rename_note(
+            renamed,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.title,
+                path: &expectation.path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     if change.relinked != expectation.relinked {
         return Err(format!("the rename relinked {} notes", change.relinked));

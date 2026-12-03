@@ -1,5 +1,15 @@
 //! Reviewed literal source replacement across the vault.
 
+/// Borrowed inputs for previewing a literal replacement.
+pub struct PreviewRequest<'a> {
+    /// Exhaustive query selecting the notes to review.
+    pub query: &'a str,
+    /// Nonempty single-line literal to find.
+    pub find: &'a str,
+    /// Single-line literal that replaces each match.
+    pub replacement: &'a str,
+}
+
 /// One changed line shown before a vault-wide replacement is committed.
 #[allow(unknown_lints, usize_in_public_api)] // source line numbers match search results
 #[derive(Clone, Debug, PartialEq, Eq)]

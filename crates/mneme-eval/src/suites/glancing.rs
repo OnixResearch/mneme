@@ -92,7 +92,10 @@ fn indexed(
         controller.save_draft().map_err(|error| error.to_string())?;
         if let Some((title, path)) = &note.renamed {
             vault
-                .rename_note(document, title, path)
+                .rename_note(
+                    document,
+                    mneme_desktop::notes::creation::RenameRequest { title, path },
+                )
                 .map_err(|error| error.to_string())?;
         }
         documents.push(document);

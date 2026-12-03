@@ -126,7 +126,13 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     document.add_file(&old_path)?;
     mneme_desktop::model::canvas::Store::create(folder.path(), &expected.canvas_path, &document)?;
     let change = vault
-        .rename_note(document_id, &expected.title, &expected.new_path)
+        .rename_note(
+            document_id,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expected.title,
+                path: &expected.new_path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     let saved = mneme_desktop::model::canvas::Store::read(folder.path(), &expected.canvas_path)?;
     if change.path != expected.new_path

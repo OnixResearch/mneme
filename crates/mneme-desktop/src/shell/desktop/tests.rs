@@ -3092,7 +3092,13 @@ fn folders_and_tags_narrow_the_sidebar() {
     assert_eq!(names(&state), vec!["Alpha", "Beta", "Plan", "Seeds"]);
     let vault = state.vault.clone().expect("vault");
     vault
-        .rename_note(seeds, "Seeds", "garden/seeds.md")
+        .rename_note(
+            seeds,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Seeds",
+                path: "garden/seeds.md",
+            },
+        )
         .expect("move into a folder");
     let mut controller = vault.open_note(plan).expect("plan");
     controller

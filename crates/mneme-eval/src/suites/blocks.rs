@@ -291,7 +291,13 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let target = document_of(&documents, &expectation.target)?;
     let source = document_of(&documents, &expectation.source_note)?;
     vault
-        .rename_note(target, &expectation.new_title, &expectation.new_path)
+        .rename_note(
+            target,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.new_title,
+                path: &expectation.new_path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let actual = index.source(source).unwrap_or_default();

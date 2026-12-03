@@ -506,7 +506,7 @@ impl Vault {
             .any(references_media)
             .then(|| crate::model::media::recognition_view(&mut workspace, &reads))
             .transpose()?;
-        let notes = catalog_notes(sources, &suppressions, &drafts, view.as_ref(), &self.scope);
+        let notes = catalog_entries(sources, &suppressions, &drafts, view.as_ref(), &self.scope);
         Ok(mneme_notes::ports::Catalog {
             key: catalog_key(&reads, &self.scope),
             notes,
@@ -725,9 +725,9 @@ impl Vault {
     pub fn rename_note(
         &self,
         document: mneme_core::RecordId,
-        title: &str,
-        path: &str,
+        request: creation::RenameRequest<'_>,
     ) -> Result<creation::NoteChange, crate::model::UiError> {
+        let creation::RenameRequest { title, path } = request;
         let title = validate_title(title)?;
         let path = validate_note_path(path)?;
         // The source bytes move unchanged, so the path must keep naming the
@@ -803,44 +803,84 @@ impl Vault {
         title: Option<String>,
     ) -> Result<creation::NoteChange, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        let (current_path, current_title, source) =
-            self.current_note_state(&mut workspace, document)?;
-        let is_title_changed = title.as_deref().is_some_and(|title| title != current_title);
-        if path == current_path && !is_title_changed {
-            return Err(crate::model::UiError::State(
-                "title and path are unchanged".to_owned(),
-            ));
-        }
+        let state: NoteState = self.current_note_state(&mut workspace, document)?.into();
+        let mut plan = self.prepare_move(path, title.clone(), state)?;
+        let committed = self.commit_move(&mut workspace, document, &mut plan, path)?;
+        self.finish_move(document, path, title, plan, committed)
+    }
+
+    /// Check one requested move and plan the work that must commit with it.
+    fn prepare_move(
+        &self,
+        path: &str,
+        title: Option<String>,
+        state: NoteState,
+    ) -> Result<MovePlan, crate::model::UiError> {
+        ensure_move_is_changed(path, &state, title.as_deref())?;
         let working_root = mneme_store::payload::working_directory(&self.root)?;
-        let destination = working_root.join(path);
-        if destination.exists() {
-            let existing = std::fs::read(&destination)
-                .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
-            if existing != source {
-                return Err(crate::model::UiError::Conflict(format!(
-                    "a working file already exists at {path}"
-                )));
-            }
-        }
-        let canvas_rewrite = match (self.canvas_directory.as_deref(), path != current_path) {
-            (Some(directory), true) => Some(
-                crate::model::canvas::Store::plan_rewrite(directory, &current_path, path)
-                    .map_err(crate::model::UiError::State)?,
-            ),
-            (Some(_), false) | (None, _) => None,
+        ensure_move_destination(&working_root, path, &state.source)?;
+        let canvas_rewrite = self.canvas_rewrite_for(path, &state)?;
+        Ok(MovePlan {
+            current_path: state.path,
+            current_title: state.title,
+            source: state.source,
+            working_root,
+            canvas_rewrite,
+        })
+    }
+
+    /// Plan the canvas reference rewrite a committed move needs, if any.
+    fn canvas_rewrite_for(
+        &self,
+        path: &str,
+        state: &NoteState,
+    ) -> Result<Option<crate::model::canvas::RewritePlan>, crate::model::UiError> {
+        let Some(directory) = self.canvas_directory.as_deref() else {
+            return Ok(None);
         };
+        if path == state.path {
+            return Ok(None);
+        }
+        crate::model::canvas::Store::plan_rewrite(directory, &state.path, path)
+            .map(Some)
+            .map_err(crate::model::UiError::State)
+    }
+
+    /// Commit the planned move and apply its canvas rewrite.
+    fn commit_move(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        document: mneme_core::RecordId,
+        plan: &mut MovePlan,
+        path: &str,
+    ) -> Result<CommittedMove, crate::model::UiError> {
+        let request = self.move_request(workspace, document, plan, path)?;
+        let target = plan
+            .title
+            .clone()
+            .unwrap_or_else(|| plan.current_title.clone());
+        let updates = self.link_updates(document, &target)?;
+        let relinked = updates.documents.len();
+        let revision = mneme_doc::Documents::new(workspace).move_with_updates(request, updates)?;
+        ensure_move_reached(&revision, path)?;
+        apply_canvas_rewrite(plan.canvas_rewrite.take(), path)?;
+        Ok(CommittedMove { revision, relinked })
+    }
+
+    /// The move command for this view's intended destination and title.
+    fn move_request(
+        &self,
+        workspace: &mneme_store::Workspace,
+        document: mneme_core::RecordId,
+        plan: &MovePlan,
+        path: &str,
+    ) -> Result<mneme_doc::MoveRequest, crate::model::UiError> {
         // The command identity names the move this view intended, so archiving,
         // restoring and archiving again are three distinct commands instead of
         // a replay of the first one.
         let base = workspace.current_revision()?;
-        let digest = mneme_core::ContentDigest::of_source_bytes(
-            format!(
-                "{current_path}\u{0}{}\u{0}{path}",
-                title.clone().unwrap_or_default()
-            )
-            .as_bytes(),
-        );
-        let request = mneme_doc::MoveRequest {
+        let digest = move_digest(plan, path);
+        Ok(mneme_doc::MoveRequest {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             base_revision: base,
@@ -852,28 +892,33 @@ impl Vault {
             ),
             document_id: document,
             path: path.to_owned(),
-            title: title.clone(),
-        };
-        let target = title.clone().unwrap_or_else(|| current_title.clone());
-        let updates = self.link_updates(document, &target)?;
-        let relinked = updates.documents.len();
-        let revision =
-            mneme_doc::Documents::new(&mut workspace).move_with_updates(request, updates)?;
-        if revision.path != path {
-            return Err(crate::model::UiError::Conflict(
-                "the committed move did not reach the requested path".to_owned(),
-            ));
-        }
-        if let Some(rewrite) = canvas_rewrite
-            && let Err(error) = crate::model::canvas::Store::apply_rewrite(rewrite)
-        {
-            return Err(crate::model::UiError::State(format!(
-                "the move to {path} was committed but canvas references were not fully updated: {error}"
-            )));
-        }
-        self.publish_moved_working_file(&working_root, path, &current_path, &source)?;
-        let mut change = note_change(document, path, title, current_title, revision)?;
-        change.relinked = relinked;
+            title: plan.title.clone(),
+        })
+    }
+
+    /// Publish the committed move's working file and report the change.
+    fn finish_move(
+        &self,
+        document: mneme_core::RecordId,
+        path: &str,
+        title: Option<String>,
+        plan: MovePlan,
+        committed: CommittedMove,
+    ) -> Result<creation::NoteChange, crate::model::UiError> {
+        self.publish_moved_working_file(
+            &plan.working_root,
+            path,
+            &plan.current_path,
+            &plan.source,
+        )?;
+        let mut change = note_change(
+            document,
+            path,
+            title,
+            plan.current_title,
+            committed.revision,
+        )?;
+        change.relinked = committed.relinked;
         Ok(change)
     }
 
@@ -1095,10 +1140,13 @@ impl Vault {
     /// Preview a literal replacement in every note matched by an exhaustive query.
     pub fn preview_replace(
         &self,
-        query: &str,
-        find: &str,
-        replacement: &str,
+        request: replace::PreviewRequest<'_>,
     ) -> Result<replace::ReplacementPreview, crate::model::UiError> {
+        let replace::PreviewRequest {
+            query,
+            find,
+            replacement,
+        } = request;
         validate_replacement_text(find, replacement)?;
         let index = self.index()?;
         let report =
@@ -1380,21 +1428,34 @@ fn validate_replacement_text(find: &str, replacement: &str) -> Result<(), crate:
 impl ReplacementReviewBuilder<'_> {
     fn append_hit(&mut self, hit: mneme_notes::search::Hit) -> Result<(), crate::model::UiError> {
         let note = hit.note;
-        let source = self.index.source(note.document).ok_or_else(|| {
-            crate::model::UiError::State(format!(
-                "replace preview could not read {}'s committed source",
-                note.title
-            ))
-        })?;
+        let source = replacement_hit_source(self.index, &note)?;
         let after = source.replace(self.find, self.replacement);
         if after == source {
             return Ok(());
         }
         ensure_replacement_note_is_clean(self.drafts, &note)?;
+        self.reserve_source_bytes((source.len(), after.len()))?;
+        self.collect_changes(&note, (source, &after))?;
+        self.sources.push(replace::ReplacementSource {
+            document: note.document,
+            title: note.title,
+            path: note.path,
+            before: source.to_owned(),
+            after,
+        });
+        Ok(())
+    }
+
+    fn reserve_source_bytes(&mut self, sizes: (usize, usize)) -> Result<(), crate::model::UiError> {
+        let (before, after) = sizes;
         self.source_bytes = self
             .source_bytes
-            .saturating_add(source.len())
-            .saturating_add(after.len());
+            .saturating_add(before)
+            .saturating_add(after);
+        self.ensure_replacement_capacity()
+    }
+
+    fn ensure_replacement_capacity(&self) -> Result<(), crate::model::UiError> {
         if self.source_bytes > REPLACEMENT_SOURCE_BYTE_LIMIT {
             return Err(crate::model::UiError::State(
                 "replace preview exceeds its 8 MiB source bound".to_owned(),
@@ -1406,6 +1467,15 @@ impl ReplacementReviewBuilder<'_> {
                 mneme_doc::MAX_BATCH_DOCUMENTS
             )));
         }
+        Ok(())
+    }
+
+    fn collect_changes(
+        &mut self,
+        note: &mneme_notes::vault::NoteSummary,
+        texts: (&str, &str),
+    ) -> Result<(), crate::model::UiError> {
+        let (source, after) = texts;
         // A literal replacement cannot introduce or remove line separators.
         // `lines` keeps LF/CRLF handling, but omits an empty final segment:
         // put it back so deleting the last line's text still gets reviewed.
@@ -1414,29 +1484,44 @@ impl ReplacementReviewBuilder<'_> {
             if before == after {
                 continue;
             }
-            if self.changes.len() >= REPLACEMENT_LINE_LIMIT {
-                return Err(crate::model::UiError::State(format!(
-                    "replace preview exceeds its {REPLACEMENT_LINE_LIMIT}-line review bound"
-                )));
-            }
-            self.changes.push(replace::ReplacementChange {
-                document: note.document,
-                title: note.title.clone(),
-                path: note.path.clone(),
-                line: line.saturating_add(1),
-                before: before.to_owned(),
-                after: after.to_owned(),
-            });
+            self.push_change(note, (line, before, after))?;
         }
-        self.sources.push(replace::ReplacementSource {
+        Ok(())
+    }
+
+    fn push_change(
+        &mut self,
+        note: &mneme_notes::vault::NoteSummary,
+        change: (usize, &str, &str),
+    ) -> Result<(), crate::model::UiError> {
+        let (line, before, after) = change;
+        if self.changes.len() >= REPLACEMENT_LINE_LIMIT {
+            return Err(crate::model::UiError::State(format!(
+                "replace preview exceeds its {REPLACEMENT_LINE_LIMIT}-line review bound"
+            )));
+        }
+        self.changes.push(replace::ReplacementChange {
             document: note.document,
             title: note.title.clone(),
             path: note.path.clone(),
-            before: source.to_owned(),
-            after,
+            line: line.saturating_add(1),
+            before: before.to_owned(),
+            after: after.to_owned(),
         });
         Ok(())
     }
+}
+
+fn replacement_hit_source<'a>(
+    index: &'a mneme_notes::vault::NoteIndex,
+    note: &mneme_notes::vault::NoteSummary,
+) -> Result<&'a str, crate::model::UiError> {
+    index.source(note.document).ok_or_else(|| {
+        crate::model::UiError::State(format!(
+            "replace preview could not read {}'s committed source",
+            note.title
+        ))
+    })
 }
 
 fn require_exhaustive_replacement_search(
@@ -1497,11 +1582,25 @@ fn pending_mentions(
 fn validate_replacement_preview(
     preview: &replace::ReplacementPreview,
 ) -> Result<(), crate::model::UiError> {
+    ensure_replacement_review_present(preview)?;
+    ensure_replacement_review_bounded(preview)?;
+    Ok(())
+}
+
+fn ensure_replacement_review_present(
+    preview: &replace::ReplacementPreview,
+) -> Result<(), crate::model::UiError> {
     if preview.sources.is_empty() || preview.changes.is_empty() {
         return Err(crate::model::UiError::State(
             "replace review has no changes".to_owned(),
         ));
     }
+    Ok(())
+}
+
+fn ensure_replacement_review_bounded(
+    preview: &replace::ReplacementPreview,
+) -> Result<(), crate::model::UiError> {
     if preview.sources.len() > mneme_doc::MAX_BATCH_DOCUMENTS
         || preview.changes.len() > REPLACEMENT_LINE_LIMIT
     {
@@ -1509,17 +1608,20 @@ fn validate_replacement_preview(
             "replace review exceeds its committed bounds".to_owned(),
         ));
     }
-    let source_bytes = preview.sources.iter().fold(0_usize, |total, source| {
-        total
-            .saturating_add(source.before.len())
-            .saturating_add(source.after.len())
-    });
-    if source_bytes > REPLACEMENT_SOURCE_BYTE_LIMIT {
+    if replacement_source_bytes(preview) > REPLACEMENT_SOURCE_BYTE_LIMIT {
         return Err(crate::model::UiError::State(
             "replace review exceeds its committed source bound".to_owned(),
         ));
     }
     Ok(())
+}
+
+fn replacement_source_bytes(preview: &replace::ReplacementPreview) -> usize {
+    preview.sources.iter().fold(0_usize, |total, source| {
+        total
+            .saturating_add(source.before.len())
+            .saturating_add(source.after.len())
+    })
 }
 
 fn verify_replacement_revision(
@@ -1932,7 +2034,7 @@ fn references_media(source: &mneme_doc::DocumentSource) -> bool {
         .is_some_and(|text| !mneme_notes::linking::media::references(text).is_empty())
 }
 
-fn catalog_notes(
+fn catalog_entries(
     sources: Vec<mneme_doc::DocumentSource>,
     suppressions: &[mneme_store::RetentionSuppression],
     drafts: &crate::model::views::persistence::DraftStore,
@@ -2029,24 +2131,9 @@ fn read_history_page(
     let workspace = vault.open_workspace_handle()?;
     let snapshot = workspace.snapshot()?;
     let suppressions = workspace.active_suppressions()?;
-    if is_forgotten(&suppressions, document) {
-        return Ok(empty_history_page(&snapshot));
-    }
-    let Some(record) = snapshot
-        .records
-        .iter()
-        .find(|record| record.record_id == document)
-        .cloned()
-    else {
+    let Some(current) = history_current_document(vault, &snapshot, &suppressions, document)? else {
         return Ok(empty_history_page(&snapshot));
     };
-    if record.scope != vault.scope {
-        return Err(crate::model::UiError::Denied);
-    }
-    let current = mneme_doc::DocumentView::parse(record)?;
-    if is_history_revision_forgotten(&suppressions, &current.record) {
-        return Ok(empty_history_page(&snapshot));
-    }
     read_history_page_entries(
         vault,
         HistorySnapshot {
@@ -2059,42 +2146,142 @@ fn read_history_page(
     )
 }
 
+/// The current document view history reads from, unless it is forgotten.
+fn history_current_document(
+    vault: &Vault,
+    snapshot: &mneme_store::Snapshot,
+    suppressions: &[mneme_store::RetentionSuppression],
+    document: mneme_core::RecordId,
+) -> Result<Option<mneme_doc::DocumentView>, crate::model::UiError> {
+    if is_forgotten(suppressions, document) {
+        return Ok(None);
+    }
+    let Some(record) = history_record(snapshot, document) else {
+        return Ok(None);
+    };
+    if record.scope != vault.scope {
+        return Err(crate::model::UiError::Denied);
+    }
+    let current = mneme_doc::DocumentView::parse(record)?;
+    if is_history_revision_forgotten(suppressions, &current.record) {
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
+/// The snapshot record naming one document, if it is present.
+fn history_record(
+    snapshot: &mneme_store::Snapshot,
+    document: mneme_core::RecordId,
+) -> Option<mneme_core::RecordEnvelope> {
+    snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == document)
+        .cloned()
+}
+
 fn read_history_page_entries(
     vault: &Vault,
     history: HistorySnapshot,
     before_sequence: Option<u64>,
 ) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
-    let HistorySnapshot {
+    let page = history_commit_page(&history, before_sequence)?;
+    history_page_result(
+        vault,
+        &history.workspace,
+        &history.snapshot,
+        history.suppressions,
+        &history.current,
+        page,
+    )
+}
+
+/// One history page result for a revision page read at this snapshot.
+fn history_page_result(
+    vault: &Vault,
+    workspace: &mneme_store::Workspace,
+    snapshot: &mneme_store::Snapshot,
+    suppressions: Vec<mneme_store::RetentionSuppression>,
+    current: &mneme_doc::DocumentView,
+    page: mneme_store::RecordRevisionCommitPage,
+) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
+    let Some(entries) = history_page_entries(
+        vault,
         workspace,
         snapshot,
         suppressions,
         current,
-    } = history;
-    let cursor = before_sequence.or_else(|| snapshot.sequence.checked_add(1));
-    let page = workspace.record_revision_commits(current.record.record_id, cursor)?;
-    let mut retained =
-        history_documents(page.entries, snapshot.sequence, &vault.scope, &suppressions)?;
+        page.entries,
+    )?
+    else {
+        return Ok(empty_history_page(snapshot));
+    };
+    let page_fields = (page.has_more, page.next_before_sequence);
+    check_history_snapshot(workspace, snapshot)?;
+    Ok(history_page(page_fields, entries, snapshot))
+}
+
+/// The committed revisions of one note at this read's snapshot.
+fn history_commit_page(
+    history: &HistorySnapshot,
+    before_sequence: Option<u64>,
+) -> Result<mneme_store::RecordRevisionCommitPage, crate::model::UiError> {
+    let cursor = history_page_cursor(&history.snapshot, before_sequence);
+    history
+        .workspace
+        .record_revision_commits(history.current.record.record_id, cursor)
+}
+
+fn history_page_cursor(
+    snapshot: &mneme_store::Snapshot,
+    before_sequence: Option<u64>,
+) -> Option<u64> {
+    before_sequence.or_else(|| snapshot.sequence.checked_add(1))
+}
+
+/// Retained revisions, their sources, and the current source's size.
+fn history_page_entries(
+    vault: &Vault,
+    workspace: &mneme_store::Workspace,
+    snapshot: &mneme_store::Snapshot,
+    suppressions: Vec<mneme_store::RetentionSuppression>,
+    current: &mneme_doc::DocumentView,
+    records: Vec<mneme_store::RecordRevisionCommit>,
+) -> Result<Option<Vec<revisions::NoteHistoryEntry>>, crate::model::UiError> {
+    let mut retained = history_documents(records, snapshot.sequence, &vault.scope, &suppressions)?;
     retained.pins.push((current.source, snapshot.sequence));
     let reader = HistorySourceReader::open(
-        &workspace,
-        &snapshot,
+        workspace,
+        snapshot,
         &vault.scope,
         &retained.pins,
         suppressions,
     )?;
     let Some(current_bytes) = reader.source_bytes(current.source)? else {
-        return Ok(empty_history_page(&snapshot));
+        return Ok(None);
     };
-    let current_size = history_byte_size(current_bytes.len())?;
-    let entries = history_entries(retained.documents, &reader, current_size)?;
-    check_history_snapshot(&workspace, &snapshot)?;
-    Ok(revisions::NoteHistoryPage {
+    Ok(Some(history_entries(
+        retained.documents,
+        &reader,
+        history_byte_size(current_bytes.len())?,
+    )?))
+}
+
+/// One history page DTO for a revision page and its retained entries.
+fn history_page(
+    fields: (bool, Option<u64>),
+    entries: Vec<revisions::NoteHistoryEntry>,
+    snapshot: &mneme_store::Snapshot,
+) -> revisions::NoteHistoryPage {
+    let (has_more, next_before_sequence) = fields;
+    revisions::NoteHistoryPage {
         entries,
-        has_more: page.has_more,
-        next_before_sequence: page.next_before_sequence,
+        has_more,
+        next_before_sequence,
         revision: snapshot.revision,
         generation: snapshot.eligibility_generation,
-    })
+    }
 }
 
 fn history_documents(
@@ -2128,25 +2315,37 @@ fn history_entries(
 ) -> Result<Vec<revisions::NoteHistoryEntry>, crate::model::UiError> {
     let mut entries = Vec::with_capacity(documents.len());
     for (entry, document) in documents {
-        if reader.is_forgotten(&entry.record) {
-            continue;
+        if let Some(retained) = history_entry(entry, document, reader, current_size)? {
+            entries.push(retained);
         }
-        let Some(source) = reader.source_bytes(document.source)? else {
-            continue;
-        };
-        let size = history_byte_size(source.len())?;
-        let current_minus_revision_bytes = current_size.checked_sub(size).ok_or_else(|| {
-            crate::model::UiError::State("history source size change overflows".to_owned())
-        })?;
-        entries.push(revisions::NoteHistoryEntry {
-            revision: entry.commit.revision,
-            sequence: entry.commit.sequence,
-            actor: entry.commit.actor,
-            committed_at_ns: entry.commit.committed_at_ns,
-            current_minus_revision_bytes,
-        });
     }
     Ok(entries)
+}
+
+/// One retained history entry, unless its revision is forgotten or unreadable.
+fn history_entry(
+    entry: mneme_store::RecordRevisionCommit,
+    document: mneme_doc::DocumentView,
+    reader: &HistorySourceReader,
+    current_size: i64,
+) -> Result<Option<revisions::NoteHistoryEntry>, crate::model::UiError> {
+    if reader.is_forgotten(&entry.record) {
+        return Ok(None);
+    }
+    let Some(source) = reader.source_bytes(document.source)? else {
+        return Ok(None);
+    };
+    let size = history_byte_size(source.len())?;
+    let current_minus_revision_bytes = current_size.checked_sub(size).ok_or_else(|| {
+        crate::model::UiError::State("history source size change overflows".to_owned())
+    })?;
+    Ok(Some(revisions::NoteHistoryEntry {
+        revision: entry.commit.revision,
+        sequence: entry.commit.sequence,
+        actor: entry.commit.actor,
+        committed_at_ns: entry.commit.committed_at_ns,
+        current_minus_revision_bytes,
+    }))
 }
 
 fn read_history_source(
@@ -2415,6 +2614,113 @@ fn created_document(
     }
 }
 
+/// The current committed path, title, and source of a note being moved.
+struct NoteState {
+    path: String,
+    title: String,
+    source: Vec<u8>,
+}
+
+impl From<(String, String, Vec<u8>)> for NoteState {
+    fn from((path, title, source): (String, String, Vec<u8>)) -> Self {
+        Self {
+            path,
+            title,
+            source,
+        }
+    }
+}
+
+/// One planned note move and the work that must commit with it.
+struct MovePlan {
+    current_path: String,
+    current_title: String,
+    source: Vec<u8>,
+    working_root: std::path::PathBuf,
+    canvas_rewrite: Option<crate::model::canvas::RewritePlan>,
+}
+
+/// The committed revision and relink count of one note move.
+struct CommittedMove {
+    revision: mneme_doc::DocumentRevision,
+    relinked: usize,
+}
+
+/// Refuse a move that would leave both the title and path unchanged.
+fn ensure_move_is_changed(
+    path: &str,
+    state: &NoteState,
+    title: Option<&str>,
+) -> Result<(), crate::model::UiError> {
+    let is_title_changed = title.is_some_and(|title| title != state.title);
+    if path == state.path && !is_title_changed {
+        return Err(crate::model::UiError::State(
+            "title and path are unchanged".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse to overwrite a working file whose bytes differ from the source.
+fn ensure_move_destination(
+    working_root: &std::path::Path,
+    path: &str,
+    source: &[u8],
+) -> Result<(), crate::model::UiError> {
+    let destination = working_root.join(path);
+    if !destination.exists() {
+        return Ok(());
+    }
+    let existing = std::fs::read(&destination)
+        .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
+    if existing == source {
+        return Ok(());
+    }
+    Err(crate::model::UiError::Conflict(format!(
+        "a working file already exists at {path}"
+    )))
+}
+
+/// The command identity digest for one intended move.
+fn move_digest(plan: &MovePlan, path: &str) -> mneme_core::ContentDigest {
+    mneme_core::ContentDigest::of_source_bytes(
+        format!(
+            "{}\u{0}{}\u{0}{path}",
+            plan.current_path,
+            plan.title.as_deref().unwrap_or_default()
+        )
+        .as_bytes(),
+    )
+}
+
+/// Refuse a committed move that did not reach the requested path.
+fn ensure_move_reached(
+    revision: &mneme_doc::DocumentRevision,
+    path: &str,
+) -> Result<(), crate::model::UiError> {
+    if revision.path == path {
+        return Ok(());
+    }
+    Err(crate::model::UiError::Conflict(
+        "the committed move did not reach the requested path".to_owned(),
+    ))
+}
+
+/// Apply a planned canvas rewrite, reporting a committed-but-unpublished move.
+fn apply_canvas_rewrite(
+    rewrite: Option<crate::model::canvas::RewritePlan>,
+    path: &str,
+) -> Result<(), crate::model::UiError> {
+    let Some(rewrite) = rewrite else {
+        return Ok(());
+    };
+    crate::model::canvas::Store::apply_rewrite(rewrite).map_err(|error| {
+        crate::model::UiError::State(format!(
+            "the move to {path} was committed but canvas references were not fully updated: {error}"
+        ))
+    })
+}
+
 fn note_change(
     document: mneme_core::RecordId,
     path: &str,
@@ -2451,11 +2757,21 @@ fn validate_note_path(path: &str) -> Result<String, crate::model::UiError> {
 
 pub(crate) fn validate_title(title: &str) -> Result<String, crate::model::UiError> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure_title_present(&title)?;
+    ensure_title_well_formed(&title)?;
+    Ok(title)
+}
+
+fn ensure_title_present(title: &str) -> Result<(), crate::model::UiError> {
     if title.is_empty() {
         return Err(crate::model::UiError::State(
             "note title is required".to_owned(),
         ));
     }
+    Ok(())
+}
+
+fn ensure_title_well_formed(title: &str) -> Result<(), crate::model::UiError> {
     if title.chars().count() > creation::NOTE_TITLE_LIMIT {
         return Err(crate::model::UiError::State(format!(
             "note title exceeds {} characters",
@@ -2467,7 +2783,7 @@ pub(crate) fn validate_title(title: &str) -> Result<String, crate::model::UiErro
             "note title cannot contain control characters".to_owned(),
         ));
     }
-    Ok(title)
+    Ok(())
 }
 
 #[cfg(test)]

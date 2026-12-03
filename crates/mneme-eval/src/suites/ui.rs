@@ -1633,7 +1633,13 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
         .source
         .clone();
     let change = vault
-        .rename_note(alpha, &expectation.new_title, &expectation.new_path)
+        .rename_note(
+            alpha,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.new_title,
+                path: &expectation.new_path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     if change.document != alpha
         || change.title != expectation.new_title
@@ -1661,7 +1667,13 @@ fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
         .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     if vault
-        .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
+        .rename_note(
+            beta,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.beta_title,
+                path: &expectation.occupied_path,
+            },
+        )
         .is_ok()
     {
         return Err("the rename accepted an occupied path".to_owned());
@@ -1734,7 +1746,13 @@ fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
         .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     vault
-        .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
+        .rename_note(
+            beta,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.beta_title,
+                path: &expectation.occupied_path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     if vault.archive_note(alpha).is_ok() {
         return Err("the archive overwrote an occupied destination".to_owned());
@@ -2298,7 +2316,13 @@ fn search_operator_notes(
         "# Alpha Garden\n\nTopic #garden\n\ncedar\nsprout\nred fox\nquick brown fox\n\n- [ ] open item\n- [x] done item\n",
     )?;
     vault
-        .rename_note(alpha, "Alpha Garden", "projects/alpha-garden.md")
+        .rename_note(
+            alpha,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Alpha Garden",
+                path: "projects/alpha-garden.md",
+            },
+        )
         .map_err(|error| error.to_string())?;
 
     let beta = vault
@@ -2310,7 +2334,13 @@ fn search_operator_notes(
         "# Beta Tasks\n\nTopic #kitchen\nbirch sprout\nred quick fox\nquick\nfox\n- [x] done item\n",
     )?;
     vault
-        .rename_note(beta, "Beta Tasks", "misc/beta-tasks.md")
+        .rename_note(
+            beta,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Beta Tasks",
+                path: "misc/beta-tasks.md",
+            },
+        )
         .map_err(|error| error.to_string())?;
 
     let gamma = vault
@@ -2440,11 +2470,11 @@ fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Resu
         .current_revision()
         .map_err(|error| error.to_string())?;
     let preview = vault
-        .preview_replace(
-            &expectation.find,
-            &expectation.find,
-            &expectation.replacement,
-        )
+        .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+            query: &expectation.find,
+            find: &expectation.find,
+            replacement: &expectation.replacement,
+        })
         .map_err(|error| error.to_string())?;
     verify_replace_review(&preview, &expectation)?;
     let revision = vault
@@ -2562,11 +2592,11 @@ fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String>
             expectation.title
         ))
         .map_err(|error| error.to_string())?;
-    let error = match vault.preview_replace(
-        &expectation.find,
-        &expectation.find,
-        &expectation.replacement,
-    ) {
+    let error = match vault.preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+        query: &expectation.find,
+        find: &expectation.find,
+        replacement: &expectation.replacement,
+    }) {
         Ok(_) => return Err("replace preview accepted a note with an unsaved draft".to_owned()),
         Err(error) => error.to_string(),
     };

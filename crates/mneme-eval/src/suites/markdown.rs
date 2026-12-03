@@ -380,7 +380,13 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
         .create_note(&expectation.title, mneme_notes::Format::Markdown)
         .map_err(|error| error.to_string())?;
     if vault
-        .rename_note(note, &expectation.title, &expectation.refused_path)
+        .rename_note(
+            note,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.title,
+                path: &expectation.refused_path,
+            },
+        )
         .is_ok()
     {
         return Err(format!(
@@ -389,7 +395,13 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
         ));
     }
     vault
-        .rename_note(note, &expectation.title, &expectation.accepted_path)
+        .rename_note(
+            note,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.title,
+                path: &expectation.accepted_path,
+            },
+        )
         .map_err(|error| error.to_string())?;
     let path = vault
         .open_note(note)

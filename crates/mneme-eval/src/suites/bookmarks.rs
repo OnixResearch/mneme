@@ -121,7 +121,13 @@ fn rename_following(case: &crate::cases::Case) -> Result<(), String> {
         .create_note("Alpha", mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     vault
-        .rename_note(document, &expectation.renamed_title, "renamed-alpha.adoc")
+        .rename_note(
+            document,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.renamed_title,
+                path: "renamed-alpha.adoc",
+            },
+        )
         .map_err(|error| error.to_string())?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let target = mneme_desktop::notes::pins::Target::document(document);

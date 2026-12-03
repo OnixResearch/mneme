@@ -162,13 +162,25 @@ fn markdown_notes_are_created_linked_and_renamed_within_their_format() {
         vec![("Seed list", Some(seeds)), ("Paris, France", None)],
         "a comma belongs to a Markdown target and fenced code holds no links"
     );
-    let refused = vault.rename_note(garden, "Garden plan", "garden-plan.adoc");
+    let refused = vault.rename_note(
+        garden,
+        mneme_desktop::notes::creation::RenameRequest {
+            title: "Garden plan",
+            path: "garden-plan.adoc",
+        },
+    );
     assert!(
         matches!(&refused, Err(mneme_desktop::model::UiError::State(message)) if message.contains("Markdown")),
         "{refused:?}"
     );
     vault
-        .rename_note(garden, "Garden", "plans/garden.md")
+        .rename_note(
+            garden,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Garden",
+                path: "plans/garden.md",
+            },
+        )
         .expect("rename within Markdown");
     assert_eq!(
         vault.index().expect("index").preferred_format(),
@@ -522,7 +534,13 @@ fn rename_preserves_identity_source_and_working_file() {
         .expect("alpha");
     let original = vault.open_note(alpha).expect("open").state().source.clone();
     let change = vault
-        .rename_note(alpha, "Renamed note", "notes/renamed.adoc")
+        .rename_note(
+            alpha,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Renamed note",
+                path: "notes/renamed.adoc",
+            },
+        )
         .expect("rename");
     assert_eq!(change.document, alpha);
     assert_eq!(change.title, "Renamed note");
@@ -539,11 +557,23 @@ fn rename_preserves_identity_source_and_working_file() {
 
     // Unchanged title and path is not a new revision.
     assert!(matches!(
-        vault.rename_note(alpha, "Renamed note", "notes/renamed.adoc"),
+        vault.rename_note(
+            alpha,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Renamed note",
+                path: "notes/renamed.adoc",
+            },
+        ),
         Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
-        vault.rename_note(alpha, "   ", "notes/renamed.adoc"),
+        vault.rename_note(
+            alpha,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "   ",
+                path: "notes/renamed.adoc",
+            },
+        ),
         Err(mneme_desktop::model::UiError::State(_))
     ));
 }
@@ -594,7 +624,13 @@ fn archive_collision_is_refused_without_overwriting() {
         .create_note("Beta", mneme_notes::Format::AsciiDoc)
         .expect("beta");
     vault
-        .rename_note(beta, "Beta", "archive/alpha.adoc")
+        .rename_note(
+            beta,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Beta",
+                path: "archive/alpha.adoc",
+            },
+        )
         .expect("beta occupies archive path");
     assert!(matches!(
         vault.archive_note(alpha),
@@ -872,7 +908,13 @@ fn renaming_a_note_points_every_link_at_its_new_title_in_one_revision() {
         "# Seed list\n\nSee [[Seed list#Peas]] here.\n",
     );
     let change = vault
-        .rename_note(seeds, "Seeds", "seeds.md")
+        .rename_note(
+            seeds,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Seeds",
+                path: "seeds.md",
+            },
+        )
         .expect("rename");
     assert_eq!(change.relinked, 2, "the two other notes that link to it");
     assert_eq!(
@@ -1203,7 +1245,11 @@ fn assert_terminal_replacement(
     expected: &[(&str, usize, &str, &str)],
 ) {
     let preview = vault
-        .preview_replace("obsolete", "obsolete", "")
+        .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+            query: "obsolete",
+            find: "obsolete",
+            replacement: "",
+        })
         .expect("preview");
     assert_eq!(preview.changes.len(), expected.len());
     for (path, line, after, _) in expected {

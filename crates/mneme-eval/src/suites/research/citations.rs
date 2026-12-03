@@ -88,7 +88,13 @@ pub(super) fn restart(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(text)?;
     controller.save_draft().map_err(text)?;
     vault
-        .rename_note(doc, "Renamed capture", "renamed-capture.md")
+        .rename_note(
+            doc,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: "Renamed capture",
+                path: "renamed-capture.md",
+            },
+        )
         .map_err(text)?;
     drop(controller);
     drop(vault);

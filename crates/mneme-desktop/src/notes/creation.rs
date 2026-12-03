@@ -20,6 +20,14 @@ pub struct SourceAtPath<'a> {
     pub text: &'a str,
 }
 
+/// Borrowed note inputs for renaming a note's title and logical path.
+pub struct RenameRequest<'a> {
+    /// New human-readable note title.
+    pub title: &'a str,
+    /// New vault-relative logical path.
+    pub path: &'a str,
+}
+
 /// A committed note after a rename, archive, or restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteChange {
