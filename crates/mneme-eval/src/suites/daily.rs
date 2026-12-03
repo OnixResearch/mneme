@@ -381,10 +381,10 @@ fn link_case(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-fn outgoing_title<'a>(
-    index: &'a mneme_notes::vault::NoteIndex,
+fn outgoing_title(
+    index: &mneme_notes::vault::NoteIndex,
     source: mneme_core::RecordId,
-) -> Option<&'a str> {
+) -> Option<&str> {
     index
         .links(source)
         .and_then(|report| report.outgoing.first().and_then(|link| link.resolved))

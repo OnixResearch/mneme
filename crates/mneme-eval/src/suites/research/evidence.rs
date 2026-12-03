@@ -131,7 +131,7 @@ fn seed_observations(
         .iter()
         .map(|b| mneme_core::Reference::local(rid(*b), mneme_core::RecordKind::Evidence))
         .collect();
-    let records = seed_steps(vault, support, &pins, &references)?;
+    let records = seed_steps(vault, support, pins, &references)?;
     commit(vault, "research-observations", records)?;
     decide(
         vault,
