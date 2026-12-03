@@ -805,41 +805,46 @@ fn split_disconnected_communities(graph: &WeightedGraph, comm: &[usize]) -> Vec<
     let groups = canonical_groups(comm);
     let mut result = Vec::with_capacity(groups.len());
     let mut visited = vec![false; graph.len()];
-    let mut queue = std::collections::VecDeque::new();
 
     for members in groups {
         if members.len() <= 1 {
             result.push(members);
             continue;
         }
-        let target_comm = comm[members[0]];
         for &seed in &members {
-            if visited[seed] {
-                continue;
+            if !visited[seed] {
+                result.push(connected_component(graph, comm, &mut visited, seed));
             }
-            visited[seed] = true;
-            queue.push_back(seed);
-            // A component never exceeds its community's size: reserve that
-            // explicit bound before filling the buffer.
-            let mut component = Vec::new();
-            component.reserve(members.len());
-            while let Some(curr) = queue.pop_front() {
-                component.push(curr);
-                for &(neighbor, weight) in &graph.adj[curr] {
-                    if weight > 0.0 && comm[neighbor] == target_comm && !visited[neighbor] {
-                        visited[neighbor] = true;
-                        queue.push_back(neighbor);
-                    }
-                }
-            }
-            component.sort_unstable();
-            result.push(component);
         }
     }
     // Every node belongs to exactly one returned component.
     debug_assert_eq!(result.iter().map(Vec::len).sum::<usize>(), graph.len());
     debug_assert!(result.iter().all(|component| !component.is_empty()));
     result
+}
+
+fn connected_component(
+    graph: &WeightedGraph,
+    comm: &[usize],
+    visited: &mut [bool],
+    seed: usize,
+) -> Vec<usize> {
+    let target_comm = comm[seed];
+    // Discovery order doubles as the queue. Each node is enqueued at most once.
+    let mut component = vec![seed];
+    visited[seed] = true;
+    let mut head = 0_usize;
+    while let Some(&node) = component.get(head) {
+        for &(neighbor, weight) in &graph.adj[node] {
+            if weight > 0.0 && comm[neighbor] == target_comm && !visited[neighbor] {
+                visited[neighbor] = true;
+                component.push(neighbor);
+            }
+        }
+        head = head.saturating_add(1);
+    }
+    component.sort_unstable();
+    component
 }
 
 fn compute_cpm(
