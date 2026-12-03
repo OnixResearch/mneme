@@ -158,7 +158,7 @@ fn deterministic_bytes(len: usize, salt: u64) -> Vec<u8> {
         mixed = (mixed ^ (mixed >> SPLITMIX_SHIFT_A)).wrapping_mul(SPLITMIX_MUL_A);
         mixed = (mixed ^ (mixed >> SPLITMIX_SHIFT_B)).wrapping_mul(SPLITMIX_MUL_B);
         mixed ^= mixed >> SPLITMIX_SHIFT_C;
-        let remaining = len - bytes.len();
+        let remaining = len.saturating_sub(bytes.len());
         let chunk = mixed.to_le_bytes();
         let take = remaining.min(chunk.len());
         bytes.extend_from_slice(&chunk[..take]);
@@ -242,16 +242,54 @@ fn blake3_default_and_sha256_compat() -> Result<(), String> {
     Ok(())
 }
 
-fn bao_tree_verified_span_and_bitflip() -> Result<(), String> {
-    let (_temp, mut workspace) = fresh_workspace()?;
-    let scope = scope()?;
-    let payload = deterministic_bytes(LARGE_BLOB_REPEAT_BYTES, 7);
-    let digest = mneme_core::ContentDigest::of_source_bytes(&payload);
+fn commit_large_source(
+    workspace: &mut mneme_store::Workspace,
+    base: mneme_core::WorkspaceRevisionId,
+    scope: mneme_core::ScopeId,
+    record: mneme_store::RecordDraft,
+    payload: &[u8],
+) -> Result<(), String> {
+    workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "storage-eval".to_owned(),
+            scope,
+            idempotency_key: "storage-bao-tree-blob".to_owned(),
+            records: vec![record],
+            source_blobs: vec![mneme_store::SourceBlobDraft::inline(
+                payload.to_vec(),
+                mneme_core::Symbol::from("application/octet-stream"),
+            )],
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn span_bounds() -> Result<(usize, usize), String> {
+    let start = usize::try_from(SPAN_START_OFFSET)
+        .map_err(|_| "span start conversion overflow".to_owned())?;
+    let end =
+        usize::try_from(SPAN_END_OFFSET).map_err(|_| "span end conversion overflow".to_owned())?;
+    Ok((start, end))
+}
+
+fn large_blob_len(payload: &[u8]) -> Result<u64, String> {
     let payload_len =
         u64::try_from(payload.len()).map_err(|_| "payload length overflow".to_owned())?;
     if payload_len < mneme_store::outboard::THRESHOLD_BYTES {
         return Err("synthetic blob must exceed bao-tree outboard threshold".to_owned());
     }
+    Ok(payload_len)
+}
+
+fn bao_tree_verified_span_and_bitflip() -> Result<(), String> {
+    let (_temp, mut workspace) = fresh_workspace()?;
+    let scope = scope()?;
+    let payload = deterministic_bytes(LARGE_BLOB_REPEAT_BYTES, 7);
+    let digest = mneme_core::ContentDigest::of_source_bytes(&payload);
+    let payload_len = large_blob_len(&payload)?;
 
     let base = workspace
         .current_revision()
@@ -263,22 +301,7 @@ fn bao_tree_verified_span_and_bitflip() -> Result<(), String> {
         payload_len,
         "application/octet-stream",
     )?;
-    workspace
-        .commit(mneme_store::CommitCommand {
-            base,
-            actor: "storage-eval".to_owned(),
-            scope,
-            idempotency_key: "storage-bao-tree-blob".to_owned(),
-            records: vec![record],
-            source_blobs: vec![mneme_store::SourceBlobDraft::inline(
-                payload.clone(),
-                mneme_core::Symbol::from("application/octet-stream"),
-            )],
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
-        .map_err(|error| error.to_string())?;
+    commit_large_source(&mut workspace, base, scope, record, &payload)?;
 
     let _created = mneme_store::ensure_outboard(workspace.root(), digest)
         .map_err(|error| error.to_string())?;
@@ -287,10 +310,7 @@ fn bao_tree_verified_span_and_bitflip() -> Result<(), String> {
         return Err("expected .obao4 outboard sidecar to be staged for large blob".to_owned());
     }
 
-    let start_idx = usize::try_from(SPAN_START_OFFSET)
-        .map_err(|_| "span start conversion overflow".to_owned())?;
-    let end_idx =
-        usize::try_from(SPAN_END_OFFSET).map_err(|_| "span end conversion overflow".to_owned())?;
+    let (start_idx, end_idx) = span_bounds()?;
     let verified = workspace
         .verify_span_range(digest, SPAN_START_OFFSET..SPAN_END_OFFSET)
         .map_err(|error| error.to_string())?;
@@ -584,26 +604,62 @@ fn zstd_and_fastcdc_roundtrip_dedup() -> Result<(), String> {
     Ok(())
 }
 
-fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
-    let (_temp, mut workspace) = fresh_workspace()?;
-    let scope = scope()?;
-    let owned_samples: Vec<Vec<u8>> = (0..DICT_SAMPLE_COUNT)
+fn dictionary_samples() -> Vec<Vec<u8>> {
+    (0..DICT_SAMPLE_COUNT)
         .map(|idx| {
             format!(
                 "record-kind: source-revision; scope: project:storage-eval; topic: telemetry-entry-{idx:03}; status: active; detail: deterministic repeated dictionary corpus segment.\n"
             )
             .into_bytes()
         })
-        .collect();
-    let sample_refs: Vec<&[u8]> = owned_samples.iter().map(Vec::as_slice).collect();
+        .collect()
+}
+
+fn install_dictionary(
+    workspace: &mut mneme_store::Workspace,
+    samples: &[Vec<u8>],
+) -> Result<(), String> {
+    let sample_refs: Vec<&[u8]> = samples.iter().map(Vec::as_slice).collect();
     let dict_bytes = mneme_store::dedup::train_zstd_dictionary(&sample_refs, DICT_MAX_BYTES)
         .map_err(|error| error.to_string())?;
-    let dict_digest = workspace
+    let digest = workspace
         .stage_zstd_dictionary(&dict_bytes)
         .map_err(|error| error.to_string())?;
-    workspace.set_blob_compression(mneme_store::BlobCompression::ZstdDictionary {
-        dictionary: dict_digest,
-    });
+    workspace
+        .set_blob_compression(mneme_store::BlobCompression::ZstdDictionary { dictionary: digest });
+    Ok(())
+}
+
+fn commit_dictionary_source(
+    workspace: &mut mneme_store::Workspace,
+    base: mneme_core::WorkspaceRevisionId,
+    scope: &mneme_core::ScopeId,
+    record: mneme_store::RecordDraft,
+    target_bytes: &[u8],
+) -> Result<(), String> {
+    workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "storage-eval".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: "storage-dict-seed".to_owned(),
+            records: vec![record],
+            source_blobs: vec![mneme_store::SourceBlobDraft::inline(
+                target_bytes.to_vec(),
+                mneme_core::Symbol::from("text/plain"),
+            )],
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
+    let (_temp, mut workspace) = fresh_workspace()?;
+    let scope = scope()?;
+    let samples = dictionary_samples();
+    install_dictionary(&mut workspace, &samples)?;
 
     let target_text =
         "record-kind: source-revision; scope: project:storage-eval; topic: telemetry-entry-999; status: active; detail: deterministic repeated dictionary corpus segment.\n"
@@ -624,22 +680,7 @@ fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
     let base = workspace
         .current_revision()
         .map_err(|error| error.to_string())?;
-    workspace
-        .commit(mneme_store::CommitCommand {
-            base,
-            actor: "storage-eval".to_owned(),
-            scope: scope.clone(),
-            idempotency_key: "storage-dict-seed".to_owned(),
-            records: vec![record],
-            source_blobs: vec![mneme_store::SourceBlobDraft::inline(
-                target_bytes.to_vec(),
-                mneme_core::Symbol::from("text/plain"),
-            )],
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
-        .map_err(|error| error.to_string())?;
+    commit_dictionary_source(&mut workspace, base, &scope, record, target_bytes)?;
 
     let read_back = mneme_store::payload::read(workspace.root(), target_digest)
         .map_err(|error| error.to_string())?;
@@ -661,7 +702,12 @@ fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
             operation: mneme_retention::OperationKind::Forget,
             selector: mneme_retention::Selector::Source(source_record_id),
             effective: None,
-            policy: mneme_retention::Policy::default(),
+            policy: mneme_retention::Policy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
         .map_err(|error| error.to_string())?;
 

@@ -191,6 +191,22 @@ fn run_git(repo: &std::path::Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn cluster_query_default() -> mneme_desktop::model::cluster::ClusterQuery {
+    mneme_desktop::model::cluster::ClusterQuery {
+        mode: mneme_desktop::model::cluster::ClusterMode::Clusters,
+        center: None,
+        depth: mneme_desktop::model::cluster::CLUSTER_DEFAULT_DEPTH,
+        max_nodes: mneme_desktop::model::cluster::CLUSTER_DEFAULT_NODES,
+        max_edges: mneme_desktop::model::cluster::CLUSTER_DEFAULT_EDGES,
+        filter_text: String::new(),
+        relation_type: None,
+        cluster_filter: None,
+        grouping: mneme_desktop::model::cluster::ClusterGrouping::Component,
+        epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
+        leiden_resolution: mneme_desktop::model::leiden::LeidenResolution::Balanced,
+    }
+}
+
 fn init_populated_workspace(
     root: &std::path::Path,
     temp_parent: &std::path::Path,
@@ -419,8 +435,16 @@ fn spawn_offline_sync_server(
         }
         std::thread::sleep(std::time::Duration::from_millis(READY_POLL_SLEEP_MS));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    if let Err(error) = child.kill() {
+        return Err(format!(
+            "sync serve did not write ready file within timeout; failed to stop server: {error}"
+        ));
+    }
+    if let Err(error) = child.wait() {
+        return Err(format!(
+            "sync serve did not write ready file within timeout; failed to reap server: {error}"
+        ));
+    }
     Err("sync serve did not write ready file within timeout".to_owned())
 }
 
@@ -518,8 +542,12 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
         "--discovery",
         "offline",
     ]);
-    let _ = serve_1.kill();
-    let _ = serve_1.wait();
+    serve_1
+        .kill()
+        .map_err(|error| format!("failed to stop first sync server: {error}"))?;
+    serve_1
+        .wait()
+        .map_err(|error| format!("failed to reap first sync server: {error}"))?;
 
     let pull_1_json = pull_1?;
     if pull_1_json["verifyHealthy"] != serde_json::Value::Bool(true) {
@@ -563,13 +591,33 @@ fn iroh_loopback_sync_and_rbsr() -> Result<(), String> {
         "--discovery",
         "offline",
     ]);
-    let _ = serve_2.kill();
-    let _ = serve_2.wait();
+    serve_2
+        .kill()
+        .map_err(|error| format!("failed to stop second sync server: {error}"))?;
+    serve_2
+        .wait()
+        .map_err(|error| format!("failed to reap second sync server: {error}"))?;
     let blocked_out = blocked?;
     if blocked_out.status.success() {
         return Err("revoked capability token must be rejected during sync pull".to_owned());
     }
     Ok(())
+}
+
+fn run_code_index(
+    vault: &std::path::Path,
+    repo: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    run_cli_json(&[
+        "code",
+        "index",
+        path_str(vault)?,
+        path_str(repo)?,
+        "--scope",
+        "project:code",
+        "--repo",
+        "eval-code-repo",
+    ])
 }
 
 fn code_index_symbols_and_incremental() -> Result<(), String> {
@@ -591,18 +639,8 @@ fn code_index_symbols_and_incremental() -> Result<(), String> {
     let _ = run_git(&repo, &["commit", "-q", "-m", "initial"])?;
 
     let vault_str = path_str(&vault)?;
-    let repo_str = path_str(&repo)?;
     let _ = run_cli_json(&["workspace", "init", vault_str])?;
-    let _idx1 = run_cli_json(&[
-        "code",
-        "index",
-        vault_str,
-        repo_str,
-        "--scope",
-        "project:code",
-        "--repo",
-        "eval-code-repo",
-    ])?;
+    let _idx1 = run_code_index(&vault, &repo)?;
 
     // Modify file: remove beta_helper, add gamma_helper, commit, and run incremental index.
     std::fs::write(
@@ -613,16 +651,7 @@ fn code_index_symbols_and_incremental() -> Result<(), String> {
     let _ = run_git(&repo, &["add", "."])?;
     let _ = run_git(&repo, &["commit", "-q", "-m", "replace helper"])?;
 
-    let _idx2 = run_cli_json(&[
-        "code",
-        "index",
-        vault_str,
-        repo_str,
-        "--scope",
-        "project:code",
-        "--repo",
-        "eval-code-repo",
-    ])?;
+    let _idx2 = run_code_index(&vault, &repo)?;
 
     let ws = mneme_store::Workspace::open(
         &vault,
@@ -679,7 +708,11 @@ fn spawn_local_ingest_fixture_server() -> Result<(String, std::thread::JoinHandl
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or("/");
             if req_path == "/shutdown" {
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                // The request itself is the shutdown signal; a client that
+                // closed early simply sees the connection end.
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .ok();
                 break;
             }
             let (status, content_type, body): (&str, &str, &[u8]) = match req_path {
@@ -695,20 +728,83 @@ fn spawn_local_ingest_fixture_server() -> Result<(String, std::thread::JoinHandl
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body);
+            if stream.write_all(header.as_bytes()).is_err() {
+                continue;
+            }
+            if stream.write_all(body).is_err() {
+                continue;
+            }
         }
     });
     Ok((base_url, handle))
 }
 
-fn shutdown_local_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
+fn shutdown_local_server(
+    base_url: &str,
+    handle: std::thread::JoinHandle<()>,
+) -> Result<(), String> {
     if let Some(host_port) = base_url.strip_prefix("http://")
         && let Ok(mut stream) = std::net::TcpStream::connect(host_port)
     {
-        let _ = stream.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        // The shutdown request is best effort; the join below still waits for
+        // the listener thread if the client side could not be reached.
+        stream
+            .write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .ok();
     }
-    let _ = handle.join();
+    handle
+        .join()
+        .map_err(|_| "local ingest fixture server thread panicked".to_owned())
+}
+
+fn ingest_arxiv_pdf(root: &std::path::Path, base_url: &str) -> Result<serde_json::Value, String> {
+    let (api, pdf) = (format!("{base_url}/api/query"), format!("{base_url}/pdf"));
+    run_cli_json(&[
+        "ingest",
+        path_str(root)?,
+        "--arxiv",
+        "2611.18859",
+        "--scope",
+        "user:papers",
+        "--retain-pdf",
+        "--arxiv-api-base",
+        &api,
+        "--arxiv-pdf-base",
+        &pdf,
+    ])
+}
+
+fn assert_derived_source(
+    workspace: &mut mneme_store::Workspace,
+    derived: &mneme_doc::DocumentRevision,
+    origin: mneme_core::SourcePin,
+) -> Result<(), String> {
+    let view = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator)
+        .view()
+        .map_err(|error| error.to_string())?;
+    let source = view
+        .source_at(derived.source.source, derived.source.revision)
+        .map_err(|error| error.to_string())?;
+    if source.acquisition != mneme_core::Acquisition::Derived || source.derived_from != Some(origin)
+    {
+        return Err("derived source did not record Derived acquisition and origin pin".to_owned());
+    }
+    Ok(())
+}
+
+fn ingested_source_pin(
+    workspace: &mneme_store::Workspace,
+) -> Result<mneme_core::SourcePin, String> {
+    let snap = workspace.snapshot().map_err(|error| error.to_string())?;
+    let pdf_rec = snap
+        .records
+        .iter()
+        .find(|rec| rec.kind == mneme_core::RecordKind::SourceRevision)
+        .ok_or_else(|| "expected ingested SourceRevision in workspace".to_owned())?;
+    Ok(mneme_core::SourcePin::new(
+        pdf_rec.record_id,
+        pdf_rec.revision_id,
+    ))
 }
 
 fn identifier_ingest_and_derived_source() -> Result<(), String> {
@@ -718,36 +814,9 @@ fn identifier_ingest_and_derived_source() -> Result<(), String> {
     let _ = run_cli_json(&["workspace", "init", root_str])?;
 
     let (base_url, handle) = spawn_local_ingest_fixture_server()?;
-    let arxiv_api = format!("{base_url}/api/query");
-    let pdf_base = format!("{base_url}/pdf");
-
-    let first = run_cli_json(&[
-        "ingest",
-        root_str,
-        "--arxiv",
-        "2611.18859",
-        "--scope",
-        "user:papers",
-        "--retain-pdf",
-        "--arxiv-api-base",
-        &arxiv_api,
-        "--arxiv-pdf-base",
-        &pdf_base,
-    ]);
-    let second = run_cli_json(&[
-        "ingest",
-        root_str,
-        "--arxiv",
-        "2611.18859",
-        "--scope",
-        "user:papers",
-        "--retain-pdf",
-        "--arxiv-api-base",
-        &arxiv_api,
-        "--arxiv-pdf-base",
-        &pdf_base,
-    ]);
-    shutdown_local_server(&base_url, handle);
+    let first = ingest_arxiv_pdf(&root, &base_url);
+    let second = ingest_arxiv_pdf(&root, &base_url);
+    shutdown_local_server(&base_url, handle)?;
 
     let first_json = first?;
     if first_json["committed"] != serde_json::Value::Bool(true)
@@ -772,13 +841,7 @@ fn identifier_ingest_and_derived_source() -> Result<(), String> {
         ),
     )
     .map_err(|error| error.to_string())?;
-    let snap = ws.snapshot().map_err(|error| error.to_string())?;
-    let pdf_rec = snap
-        .records
-        .iter()
-        .find(|rec| rec.kind == mneme_core::RecordKind::SourceRevision)
-        .ok_or_else(|| "expected ingested SourceRevision in workspace".to_owned())?;
-    let origin_pin = mneme_core::SourcePin::new(pdf_rec.record_id, pdf_rec.revision_id);
+    let origin_pin = ingested_source_pin(&ws)?;
     let derivation = mneme_core::DerivedAcquisition::new(origin_pin, "eval-converter", "1.0.0")
         .map_err(|error| error.to_owned())?;
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "papers")
@@ -795,26 +858,27 @@ fn identifier_ingest_and_derived_source() -> Result<(), String> {
                 document_id: None,
                 path: "derived/memo.adoc".to_owned(),
                 title: Some("Derived Memo".to_owned()),
-                policy: mneme_doc::DocumentPolicy::default(),
-                render_config: mneme_doc::RenderConfig::default(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             },
             b"= Derived Memo\n\nDerived from captured PDF.\n",
             &derivation,
         )
         .map_err(|error| error.to_string())?;
 
-    let view = mneme_memory::Engine::new(&mut ws, mneme_memory::Access::Operator)
-        .view()
-        .map_err(|error| error.to_string())?;
-    let derived_src = view
-        .source_at(derived_rev.source.source, derived_rev.source.revision)
-        .map_err(|error| error.to_string())?;
-    if derived_src.acquisition != mneme_core::Acquisition::Derived
-        || derived_src.derived_from != Some(origin_pin)
-    {
-        return Err("derived source did not record Derived acquisition and origin pin".to_owned());
-    }
-    Ok(())
+    assert_derived_source(&mut ws, &derived_rev, origin_pin)
 }
 
 fn build_synthetic_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
@@ -853,8 +917,10 @@ fn build_synthetic_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
         offsets.push(pdf.len());
         pdf.extend_from_slice(obj.as_bytes());
     }
+    let object_count = objects.len();
+    let table_count = object_count.saturating_add(1);
     let xref_offset_bytes = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    pdf.extend_from_slice(format!("xref\n0 {table_count}\n").as_bytes());
     pdf.extend_from_slice(b"0000000000 65535 f \n");
     for offset in offsets {
         pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
@@ -862,11 +928,105 @@ fn build_synthetic_pdf(title: &str, lines: &[&str]) -> Vec<u8> {
     pdf.extend_from_slice(
         format!(
             "trailer\n<< /Size {} /Info 6 0 R /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
-            objects.len() + 1
+            table_count
         )
         .as_bytes(),
     );
     pdf
+}
+
+fn fixed_clock_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::FixedClock::new(
+            mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
+        )),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+fn captured_pdf_source(
+    scope: &mneme_core::ScopeId,
+    pdf_bytes: &[u8],
+    pdf_pin: mneme_core::SourcePin,
+) -> Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft), String> {
+    mneme_memory::build_captured_source(
+        pdf_pin.source(),
+        pdf_pin.revision(),
+        scope,
+        mneme_memory::SourceOptions {
+            bytes: pdf_bytes,
+            media_type: "application/pdf",
+            entity: None,
+            path_hint: Some("synthetic.pdf"),
+        },
+        mneme_core::MediaExtent::Pages { page_count: 1 },
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn commit_pdf_seed(
+    workspace: &mut mneme_store::Workspace,
+    base: mneme_core::WorkspaceRevisionId,
+    scope: &mneme_core::ScopeId,
+    record: mneme_store::RecordDraft,
+    blob: mneme_store::SourceBlobDraft,
+) -> Result<(), String> {
+    workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "eval-pages".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: "pdf-seed".to_owned(),
+            records: vec![record],
+            source_blobs: vec![blob],
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn assert_preserved_original(converted: &serde_json::Value) -> Result<(), String> {
+    if converted["original-preserved"] != serde_json::Value::Bool(true) {
+        return Err(format!(
+            "pages convert did not preserve original: {converted}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_converted_outputs(converted: &serde_json::Value) -> Result<(), String> {
+    let adoc_path = converted["adoc"]["out-path"]
+        .as_str()
+        .ok_or_else(|| "missing adoc out-path".to_owned())?;
+    let adoc_text = std::fs::read_to_string(adoc_path).map_err(|error| error.to_string())?;
+    if !adoc_text.contains("Mneme preserves immutable originals") {
+        return Err("converted AsciiDoc missing expected PDF text".to_owned());
+    }
+    let epub_path = converted["epub"]["out-path"]
+        .as_str()
+        .ok_or_else(|| "missing epub out-path".to_owned())?;
+    let epub_bytes = std::fs::read(epub_path).map_err(|error| error.to_string())?;
+    if epub_bytes.len() < ZIP_MAGIC_PREFIX.len()
+        || &epub_bytes[0..ZIP_MAGIC_PREFIX.len()] != ZIP_MAGIC_PREFIX
+    {
+        return Err("converted EPUB3 missing ZIP magic header".to_owned());
+    }
+    Ok(())
+}
+
+fn derived_source_pin(
+    converted: &serde_json::Value,
+) -> Result<(mneme_core::RecordId, mneme_core::RevisionId), String> {
+    let derived_pin = converted["adoc"]["source"]
+        .as_str()
+        .ok_or_else(|| "missing derived adoc source pin".to_owned())?;
+    let (id_hex, rev_hex) = derived_pin
+        .split_once('/')
+        .ok_or_else(|| format!("malformed derived source pin {derived_pin}"))?;
+    let id = mneme_core::RecordId::from_hex(id_hex).map_err(|error| error.to_string())?;
+    let rev = mneme_core::RevisionId::from_hex(rev_hex).map_err(|error| error.to_string())?;
+    Ok((id, rev))
 }
 
 fn pages_convert_synthetic_pdf() -> Result<(), String> {
@@ -884,47 +1044,16 @@ fn pages_convert_synthetic_pdf() -> Result<(), String> {
             "Mneme preserves immutable originals during deterministic PDF conversion.",
         ],
     );
-    let mut ws = mneme_store::Workspace::create(
-        &root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
-            )),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    let mut ws = mneme_store::Workspace::create(&root, fixed_clock_config())
+        .map_err(|error| error.to_string())?;
 
     let pdf_pin = mneme_core::SourcePin::new(
         mneme_core::RecordId::from_bytes([PDF_SOURCE_SEED; 16]),
         mneme_core::RevisionId::from_bytes([PDF_SOURCE_SEED.wrapping_add(1); 16]),
     );
-    let (record, blob) = mneme_memory::build_captured_source(
-        pdf_pin.source(),
-        pdf_pin.revision(),
-        &scope,
-        mneme_memory::SourceOptions {
-            bytes: &pdf_bytes,
-            media_type: "application/pdf",
-            entity: None,
-            path_hint: Some("synthetic.pdf"),
-        },
-        mneme_core::MediaExtent::Pages { page_count: 1 },
-    )
-    .map_err(|error| error.to_string())?;
+    let (record, blob) = captured_pdf_source(&scope, &pdf_bytes, pdf_pin)?;
     let base = ws.current_revision().map_err(|error| error.to_string())?;
-    ws.commit(mneme_store::CommitCommand {
-        base,
-        actor: "eval-pages".to_owned(),
-        scope,
-        idempotency_key: "pdf-seed".to_owned(),
-        records: vec![record],
-        source_blobs: vec![blob],
-        publications: Vec::new(),
-        import_candidates: Vec::new(),
-        retention: None,
-    })
-    .map_err(|error| error.to_string())?;
+    commit_pdf_seed(&mut ws, base, &scope, record, blob)?;
     drop(ws);
 
     let source_arg = format!(
@@ -947,47 +1076,13 @@ fn pages_convert_synthetic_pdf() -> Result<(), String> {
         "--out",
         path_str(&out_dir)?,
     ])?;
-    if converted["original-preserved"] != serde_json::Value::Bool(true) {
-        return Err(format!(
-            "pages convert did not preserve original: {converted}"
-        ));
-    }
-    let adoc_path = converted["adoc"]["out-path"]
-        .as_str()
-        .ok_or_else(|| "missing adoc out-path".to_owned())?;
-    let adoc_text = std::fs::read_to_string(adoc_path).map_err(|error| error.to_string())?;
-    if !adoc_text.contains("Mneme preserves immutable originals") {
-        return Err("converted AsciiDoc missing expected PDF text".to_owned());
-    }
-    let epub_path = converted["epub"]["out-path"]
-        .as_str()
-        .ok_or_else(|| "missing epub out-path".to_owned())?;
-    let epub_bytes = std::fs::read(epub_path).map_err(|error| error.to_string())?;
-    if epub_bytes.len() < ZIP_MAGIC_PREFIX.len()
-        || &epub_bytes[0..ZIP_MAGIC_PREFIX.len()] != ZIP_MAGIC_PREFIX
-    {
-        return Err("converted EPUB3 missing ZIP magic header".to_owned());
-    }
+    assert_preserved_original(&converted)?;
+    assert_converted_outputs(&converted)?;
 
-    let derived_pin = converted["adoc"]["source"]
-        .as_str()
-        .ok_or_else(|| "missing derived adoc source pin".to_owned())?;
-    let (ds_id_hex, ds_rev_hex) = derived_pin
-        .split_once('/')
-        .ok_or_else(|| format!("malformed derived source pin {derived_pin}"))?;
-    let ds_id = mneme_core::RecordId::from_hex(ds_id_hex).map_err(|error| error.to_string())?;
-    let ds_rev = mneme_core::RevisionId::from_hex(ds_rev_hex).map_err(|error| error.to_string())?;
+    let (ds_id, ds_rev) = derived_source_pin(&converted)?;
 
-    let mut reopened = mneme_store::Workspace::open(
-        &root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
-            )),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    let mut reopened = mneme_store::Workspace::open(&root, fixed_clock_config())
+        .map_err(|error| error.to_string())?;
     let view = mneme_memory::Engine::new(&mut reopened, mneme_memory::Access::Operator)
         .view()
         .map_err(|error| error.to_string())?;
@@ -1546,8 +1641,11 @@ fn cluster_graph_bounds_and_inspection() -> Result<(), String> {
                 ),
                 (
                     mneme_core::Symbol::from("to"),
-                    mneme_core::Reference::local(ids[idx + 1], mneme_core::RecordKind::Entity)
-                        .to_value(),
+                    mneme_core::Reference::local(
+                        ids[idx.saturating_add(1)],
+                        mneme_core::RecordKind::Entity,
+                    )
+                    .to_value(),
                 ),
                 (
                     mneme_core::Symbol::from("properties"),
@@ -1577,7 +1675,7 @@ fn cluster_graph_bounds_and_inspection() -> Result<(), String> {
         .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
             max_nodes: CLUSTER_CAP_NODES,
             max_edges: CLUSTER_CAP_EDGES,
-            ..mneme_desktop::model::cluster::ClusterQuery::default()
+            ..cluster_query_default()
         })
         .map_err(|error| error.to_string())?;
     let cap_nodes_usize =
@@ -1608,7 +1706,7 @@ fn cluster_graph_bounds_and_inspection() -> Result<(), String> {
         .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
             max_nodes: CLUSTER_FULL_NODES,
             max_edges: CLUSTER_FULL_EDGES,
-            ..mneme_desktop::model::cluster::ClusterQuery::default()
+            ..cluster_query_default()
         })
         .map_err(|error| error.to_string())?;
     if full.nodes.len() < CLUSTER_ENTITY_COUNT || full.edges.len() < CLUSTER_ENTITY_COUNT - 1 {

@@ -15,15 +15,16 @@ fn shortcut_for_key(
     key: iced::keyboard::Key<&str>,
     modifiers: iced::keyboard::Modifiers,
 ) -> Option<Message> {
-    if modifiers.control() && modifiers.alt() {
-        if let Some(message) = control_alt_shortcut(&key) {
-            return Some(message);
-        }
+    if modifiers.control()
+        && modifiers.alt()
+        && let Some(message) = control_alt_shortcut(&key)
+    {
+        return Some(message);
     }
-    if modifiers.alt() {
-        if let Some(message) = alt_shortcut(&key) {
-            return Some(message);
-        }
+    if modifiers.alt()
+        && let Some(message) = alt_shortcut(&key)
+    {
+        return Some(message);
     }
     if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
         return Some(Message::Escape);

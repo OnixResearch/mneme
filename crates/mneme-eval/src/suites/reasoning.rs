@@ -117,18 +117,19 @@ fn scope() -> Result<mneme_core::ScopeId, String> {
         .map_err(|error| error.to_string())
 }
 
+fn fixed_clock_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::FixedClock::new(
+            mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
+        )),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
 fn fresh_workspace() -> Result<(tempfile::TempDir, mneme_store::Workspace), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let workspace = mneme_store::Workspace::create(
-        temp.path(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
-            )),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    let workspace = mneme_store::Workspace::create(temp.path(), fixed_clock_config())
+        .map_err(|error| error.to_string())?;
     Ok((temp, workspace))
 }
 
@@ -403,7 +404,7 @@ fn cyclic_four_clique_and_bounds() -> Result<(), String> {
     // Complete ordered 4-clique: every pair (i < j) has directed edge e_i -> e_j.
     let mut rel_seed = REL_BASE;
     for i in 0..CLIQUE_FOUR_SIZE {
-        for j in (i + 1)..CLIQUE_FOUR_SIZE {
+        for j in i.saturating_add(1)..CLIQUE_FOUR_SIZE {
             records.push(relation_draft(
                 rel_seed,
                 &scope,
@@ -850,6 +851,20 @@ fn has_reason_kind(
     false
 }
 
+fn run_cli_command(bin: &std::path::Path, args: &[&str], label: &str) -> Result<(), String> {
+    let output = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|error| format!("failed to run {label}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
+
 fn oracle_verdicts_stay_proposed() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let vault = temp.path().join("vault");
@@ -858,16 +873,7 @@ fn oracle_verdicts_stay_proposed() -> Result<(), String> {
         .ok_or_else(|| "non-utf8 vault path".to_owned())?;
     let bin = super::metamorphic::codeindex::cli_binary()?;
 
-    let init = std::process::Command::new(&bin)
-        .args(["workspace", "init", vault_str])
-        .output()
-        .map_err(|error| format!("failed to run workspace init: {error}"))?;
-    if !init.status.success() {
-        return Err(format!(
-            "workspace init failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        ));
-    }
+    run_cli_command(&bin, &["workspace", "init", vault_str], "workspace init")?;
 
     let cargo_path = temp.path().join("cargo-test.ndjson");
     let cargo_ndjson = concat!(
@@ -879,8 +885,9 @@ fn oracle_verdicts_stay_proposed() -> Result<(), String> {
         .to_str()
         .ok_or_else(|| "non-utf8 oracle file path".to_owned())?;
 
-    let ingest = std::process::Command::new(&bin)
-        .args([
+    run_cli_command(
+        &bin,
+        &[
             "code",
             "ingest-oracle",
             vault_str,
@@ -891,26 +898,12 @@ fn oracle_verdicts_stay_proposed() -> Result<(), String> {
             "eval-repo",
             "--git-rev",
             "deadbeef00000000000000000000000000000001",
-        ])
-        .output()
-        .map_err(|error| format!("failed to run code ingest-oracle: {error}"))?;
-    if !ingest.status.success() {
-        return Err(format!(
-            "code ingest-oracle failed: {}",
-            String::from_utf8_lossy(&ingest.stderr)
-        ));
-    }
+        ],
+        "code ingest-oracle",
+    )?;
 
-    let ws = mneme_store::Workspace::open(
-        &vault,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(FIXED_TIME_NANOS),
-            )),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    let ws = mneme_store::Workspace::open(&vault, fixed_clock_config())
+        .map_err(|error| error.to_string())?;
     let snap = ws.snapshot().map_err(|error| error.to_string())?;
 
     let mut verdict_entities = 0_usize;
@@ -995,7 +988,18 @@ fn repl_advance_matches_full_rebuild() -> Result<(), String> {
             actor: "reasoning-eval".to_owned(),
             scope: scope.clone(),
             revision: Some(rev1),
-            limits: mneme_datalog::ReplLimits::default(),
+            limits: mneme_datalog::ReplLimits {
+                per_step: mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
+                max_total_work: 500_000,
+                max_rules: 64,
+                max_total_rows: 10_000,
+            },
             incomplete_extents: std::collections::BTreeSet::new(),
             complete_predicates: std::collections::BTreeSet::from(["relation".to_owned()]),
             access: mneme_memory::Access::Operator,
@@ -1154,6 +1158,21 @@ fn assert_repl_matches_fresh_build(
     Ok(())
 }
 
+fn add_chain_rule(
+    session: &mut mneme_datalog::ReplSession,
+    name: &str,
+    head: mneme_datalog::Atom,
+    body: mneme_datalog::Atom,
+) -> Result<(), String> {
+    session
+        .add_rule(mneme_datalog::Rule::new(
+            name,
+            head,
+            vec![mneme_datalog::Literal::Positive(body)],
+        ))
+        .map_err(format_dl_err)
+}
+
 fn repl_retract_rule_and_limits() -> Result<(), String> {
     let (_temp, mut workspace) = fresh_workspace()?;
     let scope = scope()?;
@@ -1190,26 +1209,18 @@ fn repl_retract_rule_and_limits() -> Result<(), String> {
     )
     .map_err(format_dl_err)?;
 
-    session
-        .add_rule(mneme_datalog::Rule::new(
-            "r_one",
-            atom("p1", vec![var("x"), var("y")]),
-            vec![mneme_datalog::Literal::Positive(atom(
-                "relation",
-                vec![sym("links"), var("x"), var("y")],
-            ))],
-        ))
-        .map_err(format_dl_err)?;
-    session
-        .add_rule(mneme_datalog::Rule::new(
-            "r_two",
-            atom("p2", vec![var("x"), var("y")]),
-            vec![mneme_datalog::Literal::Positive(atom(
-                "p1",
-                vec![var("x"), var("y")],
-            ))],
-        ))
-        .map_err(format_dl_err)?;
+    add_chain_rule(
+        &mut session,
+        "r_one",
+        atom("p1", vec![var("x"), var("y")]),
+        atom("relation", vec![sym("links"), var("x"), var("y")]),
+    )?;
+    add_chain_rule(
+        &mut session,
+        "r_two",
+        atom("p2", vec![var("x"), var("y")]),
+        atom("p1", vec![var("x"), var("y")]),
+    )?;
 
     // Adding a 3rd rule when max_rules == 2 must be refused cleanly.
     let overflow = session.add_rule(mneme_datalog::Rule::new(

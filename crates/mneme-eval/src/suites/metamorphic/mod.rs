@@ -74,19 +74,16 @@ impl SeededRng {
             return low;
         }
         let span = high_exclusive.abs_diff(low);
-        let position = self.next_u64() % span;
+        let Some(position) = self.next_u64().checked_rem(span) else {
+            return low;
+        };
         low.wrapping_add_unsigned(position)
     }
 
     pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
-        if items.len() < 2 {
-            return;
-        }
-        let mut index = items.len();
-        while index > 1 {
-            index -= 1;
-            let swap_idx = self.range_usize(0, index + 1);
-            items.swap(index, swap_idx);
+        for remaining in (2..=items.len()).rev() {
+            let swap_idx = self.range_usize(0, remaining);
+            items.swap(remaining.saturating_sub(1), swap_idx);
         }
     }
 
