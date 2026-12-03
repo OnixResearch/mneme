@@ -676,8 +676,7 @@ fn parse_pdfinfo_metadata(info: &str) -> (Option<String>, Vec<String>) {
         .lines()
         .filter_map(|line| line.strip_prefix("Title:"))
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .next_back()
+        .rfind(|value| !value.is_empty())
         .map(str::to_owned);
     let authors = info
         .lines()

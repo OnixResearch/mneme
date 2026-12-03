@@ -465,7 +465,7 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
         })
         .map(|(path, env)| (path.clone(), env.record_id))
         .collect();
-    all_files.extend(parsed_files.iter().map(|(path, _)| {
+    all_files.extend(parsed_files.keys().map(|path| {
         (
             path.clone(),
             oracle::det_record_id(&format!("code:file:{repo_name}:{path}")),

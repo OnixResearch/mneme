@@ -911,44 +911,63 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
     } else {
         StalenessPolicy::RejectStale
     };
-    let stale_result = query_relation(
-        &mut service,
-        &build,
-        "stale_lab_verdict",
-        args.limit,
-        staleness,
-    )?;
-    let unblocked_result = query_relation(
-        &mut service,
-        &build,
-        "unblocked_lab_retest",
-        args.limit,
-        staleness,
-    )?;
-    let blockers_result = query_relation(
-        &mut service,
-        &build,
-        "lab_no_go_blocker",
-        args.limit,
-        staleness,
-    )?;
-    let open_retests_result = query_relation(
-        &mut service,
-        &build,
-        "open_lab_target_retest",
-        args.limit,
-        staleness,
-    )?;
-
-    let served_revision = stale_result.served_revision;
+    let relations = read_frontier_relations(&mut service, &build, args.limit, staleness)?;
     let snapshot = workspace
-        .snapshot_at(served_revision, None)
+        .snapshot_at(relations.stale_result.served_revision, None)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let entity_index = index_scope_entities(&snapshot.records, &scope);
+    crate::print_json(&frontier_json(&scope, &build, relations, &entity_index))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
 
-    let stale_rows = format_stale_verdicts(&stale_result, &entity_index);
-    let unblocked_rows = format_unblocked_retests(&unblocked_result, &entity_index);
-    let blocker_rows = format_active_blockers(&blockers_result, &entity_index);
+struct FrontierRelations {
+    stale_result: mneme_datalog::QueryResult,
+    unblocked_result: mneme_datalog::QueryResult,
+    blockers_result: mneme_datalog::QueryResult,
+    open_retests_result: mneme_datalog::QueryResult,
+}
+
+fn read_frontier_relations(
+    service: &mut mneme_datalog::Service<'_>,
+    build: &mneme_datalog::Build,
+    max_rows: usize,
+    staleness: StalenessPolicy,
+) -> Result<FrontierRelations, crate::CliError> {
+    Ok(FrontierRelations {
+        stale_result: query_relation(service, build, "stale_lab_verdict", max_rows, staleness)?,
+        unblocked_result: query_relation(
+            service,
+            build,
+            "unblocked_lab_retest",
+            max_rows,
+            staleness,
+        )?,
+        blockers_result: query_relation(service, build, "lab_no_go_blocker", max_rows, staleness)?,
+        open_retests_result: query_relation(
+            service,
+            build,
+            "open_lab_target_retest",
+            max_rows,
+            staleness,
+        )?,
+    })
+}
+
+fn frontier_json(
+    scope: &mneme_core::ScopeId,
+    build: &mneme_datalog::Build,
+    relations: FrontierRelations,
+    entity_index: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+) -> serde_json::Value {
+    let FrontierRelations {
+        stale_result,
+        unblocked_result,
+        blockers_result,
+        open_retests_result,
+    } = relations;
+    let stale_rows = format_stale_verdicts(&stale_result, entity_index);
+    let unblocked_rows = format_unblocked_retests(&unblocked_result, entity_index);
+    let blocker_rows = format_active_blockers(&blockers_result, entity_index);
     let open_retest_targets = collect_open_retest_pairs(&open_retests_result);
 
     let campaign_candidates = build_campaign_candidates(
@@ -956,7 +975,7 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
         &unblocked_rows,
         &blocker_rows,
         &open_retest_targets,
-        &entity_index,
+        entity_index,
     );
 
     let is_exhaustive = stale_result.exhaustive
@@ -980,11 +999,11 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
         .saturating_add(blockers_result.work)
         .saturating_add(open_retests_result.work);
 
-    let output = serde_json::json!({
+    serde_json::json!({
         "schema": LAB_FRONTIER_SCHEMA,
         "scope": scope.to_string(),
         "requestedRevision": stale_result.requested_revision.to_hex(),
-        "servedRevision": served_revision.to_hex(),
+        "servedRevision": stale_result.served_revision.to_hex(),
         "stale": stale_result.stale,
         "generation": stale_result.context.eligibility_generation,
         "ruleBundle": {
@@ -1015,9 +1034,7 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
         "unblockedLabRetests": unblocked_rows,
         "activeNoGoBlockers": blocker_rows,
         "campaignCandidates": campaign_candidates,
-    });
-    crate::print_json(&output)?;
-    Ok(std::process::ExitCode::SUCCESS)
+    })
 }
 
 fn query_relation(
