@@ -186,17 +186,11 @@ fn parse_block(
     let mut idx: usize = 0;
 
     while idx < lines.len() {
-        let line_no = base_line.saturating_add(idx as u64);
         let raw = strip_line_comment(lines[idx]).trim();
         if raw.is_empty() {
             idx = idx.saturating_add(1);
             continue;
         }
-        let loc = SourceLoc {
-            file: file.to_owned(),
-            line: line_no,
-            col: 1,
-        };
         if raw.starts_with("event ") || raw == "event" {
             match parse_event_statement(&lines, idx, base_line, file) {
                 Ok((stmt, next_idx)) => {
@@ -210,6 +204,11 @@ fn parse_block(
             }
             continue;
         }
+        let loc = SourceLoc {
+            file: file.to_owned(),
+            line: base_line.saturating_add(idx as u64),
+            col: 1,
+        };
         match parse_single_line_statement(raw, &loc) {
             Ok(stmt) => statements.push(stmt),
             Err(diag) => errors.push(*diag),

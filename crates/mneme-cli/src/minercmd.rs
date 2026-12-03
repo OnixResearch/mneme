@@ -239,11 +239,11 @@ fn execute_miner(
         });
     }
 
-    let stdout_limit = limits.max_bytes.saturating_add(1);
+    let stdout_limit_bytes = limits.max_bytes.saturating_add(1);
     let stdout_handle = child.stdout.take().map(|pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let res = pipe.take(stdout_limit).read_to_end(&mut buf);
+            let res = pipe.take(stdout_limit_bytes).read_to_end(&mut buf);
             (res, buf)
         })
     });
@@ -322,7 +322,12 @@ fn resolve_allowed_file_roots(
     attachments: &[std::path::PathBuf],
     explicit_roots: &[std::path::PathBuf],
 ) -> Result<Vec<std::path::PathBuf>, crate::CliError> {
-    let mut roots = Vec::with_capacity(explicit_roots.len().saturating_add(attachments.len()) + 1);
+    let mut roots = Vec::with_capacity(
+        explicit_roots
+            .len()
+            .saturating_add(attachments.len())
+            .saturating_add(1),
+    );
     let working_dir = workspace_root.join("working");
     if working_dir.is_dir()
         && let Ok(canonical) = working_dir.canonicalize()

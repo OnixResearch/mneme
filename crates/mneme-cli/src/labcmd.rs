@@ -2091,36 +2091,30 @@ fn choose_outcome(
         .and_then(serde_json::Value::as_str)
         .and_then(parse_outcome_str);
 
-    let has_blocker_veto = blockers
-        .iter()
-        .any(|blocker| blocker.severity == BlockerSeverity::NoGo);
     if let Some(top) = explicit_top {
-        top
-    } else if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
-        if passed {
-            if has_blocker_veto {
-                LabOutcome::NoGo
-            } else {
-                LabOutcome::Verified
-            }
-        } else if has_blocker_veto {
-            LabOutcome::NoGo
-        } else {
-            LabOutcome::Falsified
-        }
-    } else if arms.has_explicit_no_go
-        || (arms.total > 0 && arms.failed == arms.total && has_blocker_veto)
-    {
+        return top;
+    }
+    let has_blocker_veto = || {
+        blockers
+            .iter()
+            .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
+    };
+    if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
+        return match (has_blocker_veto(), passed) {
+            (true, _) => LabOutcome::NoGo,
+            (false, true) => LabOutcome::Verified,
+            (false, false) => LabOutcome::Falsified,
+        };
+    }
+    let has_failed_all = arms.total > 0 && arms.failed == arms.total;
+    if arms.has_explicit_no_go || (has_failed_all && has_blocker_veto()) {
         LabOutcome::NoGo
-    } else if arms.total > 0 && arms.failed == arms.total {
+    } else if has_failed_all {
         LabOutcome::Falsified
-    } else if blockers.is_empty() {
+    } else if blockers.is_empty() || (arms.total > 1 && arms.failed < arms.total) {
+        // A clean candidate can still pass when a comparative control recorded a blocker.
         LabOutcome::Verified
-    } else if arms.total > 1 && arms.failed < arms.total {
-        // Multi-arm comparative run where at least one candidate arm passed cleanly
-        // while a baseline control arm recorded a proposed blocker.
-        LabOutcome::Verified
-    } else if has_blocker_veto {
+    } else if has_blocker_veto() {
         LabOutcome::NoGo
     } else {
         LabOutcome::Falsified

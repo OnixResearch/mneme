@@ -146,6 +146,11 @@ fn is_source_eligible(view: &mneme_memory::View, source: &mneme_memory::SourceVi
             .is_ok()
 }
 
+enum EvidenceEligibility {
+    Eligible(SourceRef),
+    Withdrawn(Vec<mneme_core::RecordId>),
+}
+
 /// Collect active, non-withdrawn source attribution references for one assertion.
 ///
 /// Evidence whose backing source OR any transitive `ancestry` record is
@@ -158,45 +163,74 @@ pub(crate) fn collect_eligible_source_refs(
     let mut refs = Vec::with_capacity(assertion.evidence.len());
     let mut withdrawn_sources = Vec::with_capacity(assertion.evidence.len());
     for evidence_id in &assertion.evidence {
-        let Ok(evidence) = view.evidence(*evidence_id) else {
-            continue;
-        };
-        if evidence.relation != mneme_memory::SupportRelation::Supports {
-            continue;
+        match evidence_eligibility(view, *evidence_id) {
+            Some(EvidenceEligibility::Eligible(source_ref)) => refs.push(source_ref),
+            Some(EvidenceEligibility::Withdrawn(record_ids)) => {
+                withdrawn_sources.extend(record_ids)
+            }
+            None => {}
         }
-        if view.is_withdrawn(*evidence_id) || view.suppression_for(&evidence.record).is_some() {
-            withdrawn_sources.push(evidence.source);
-            continue;
-        }
-        let Ok(source) = view.evidence_source(&evidence) else {
-            withdrawn_sources.push(evidence.source);
-            continue;
-        };
-        if !is_source_eligible(view, &source) {
-            withdrawn_sources.push(source.record.record_id);
-            continue;
-        }
-        let ancestry_check = check_ancestry_eligible(view, &evidence.ancestry);
-        if !ancestry_check.eligible {
-            withdrawn_sources.extend(ancestry_check.withdrawn_sources);
-            continue;
-        }
-        refs.push(SourceRef {
-            evidence_id: evidence.record.record_id.to_hex(),
-            source_id: source.record.record_id.to_hex(),
-            source_revision: source.record.revision_id.to_hex(),
-            availability: source.availability.name().to_owned(),
-            content_digest: source.digest().map(|digest| digest.to_hex()),
-        });
     }
+    sort_source_refs(&mut refs);
+    sort_record_ids(&mut withdrawn_sources);
+    (refs, withdrawn_sources)
+}
+
+fn sort_source_refs(refs: &mut [SourceRef]) {
     refs.sort_by(|left, right| {
         left.source_id
             .cmp(&right.source_id)
             .then_with(|| left.evidence_id.cmp(&right.evidence_id))
     });
-    withdrawn_sources.sort();
-    withdrawn_sources.dedup();
-    (refs, withdrawn_sources)
+}
+
+fn sort_record_ids(ids: &mut Vec<mneme_core::RecordId>) {
+    ids.sort();
+    ids.dedup();
+}
+
+fn evidence_eligibility(
+    view: &mneme_memory::View,
+    evidence_id: mneme_core::RecordId,
+) -> Option<EvidenceEligibility> {
+    let evidence = view.evidence(evidence_id).ok()?;
+    if evidence.relation != mneme_memory::SupportRelation::Supports {
+        return None;
+    }
+    if view.is_withdrawn(evidence_id) || view.suppression_for(&evidence.record).is_some() {
+        return Some(EvidenceEligibility::Withdrawn(vec![evidence.source]));
+    }
+    Some(source_eligibility(view, &evidence))
+}
+
+fn source_eligibility(
+    view: &mneme_memory::View,
+    evidence: &mneme_memory::EvidenceView,
+) -> EvidenceEligibility {
+    let Ok(source) = view.evidence_source(evidence) else {
+        return EvidenceEligibility::Withdrawn(vec![evidence.source]);
+    };
+    if !is_source_eligible(view, &source) {
+        return EvidenceEligibility::Withdrawn(vec![source.record.record_id]);
+    }
+    let ancestry = check_ancestry_eligible(view, &evidence.ancestry);
+    if !ancestry.eligible {
+        return EvidenceEligibility::Withdrawn(ancestry.withdrawn_sources);
+    }
+    EvidenceEligibility::Eligible(evidence_source_ref(evidence, &source))
+}
+
+fn evidence_source_ref(
+    evidence: &mneme_memory::EvidenceView,
+    source: &mneme_memory::SourceView,
+) -> SourceRef {
+    SourceRef {
+        evidence_id: evidence.record.record_id.to_hex(),
+        source_id: source.record.record_id.to_hex(),
+        source_revision: source.record.revision_id.to_hex(),
+        availability: source.availability.name().to_owned(),
+        content_digest: source.digest().map(|digest| digest.to_hex()),
+    }
 }
 
 /// Result of transitively checking an evidence record's declared `ancestry`.

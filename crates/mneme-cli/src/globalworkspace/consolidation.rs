@@ -7,6 +7,22 @@
 
 use sha2::Digest as _;
 
+fn memory_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
+    crate::globalworkspace::WorkspaceError::Memory(error.to_string())
+}
+
+fn serialization_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
+    crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
+}
+
+fn not_found_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
+    crate::globalworkspace::WorkspaceError::NotFound(error.to_string())
+}
+
+fn store_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
+    crate::globalworkspace::WorkspaceError::Store(error.to_string())
+}
+
 /// External fast-loop candidate discovery payload submitted to the provisional write port.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProvisionalConsolidationInput {
@@ -155,9 +171,7 @@ pub fn propose_consolidation(
 
     let view = {
         let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-        memory
-            .view()
-            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?
+        memory.view().map_err(memory_error)?
     };
     let snapshot = view.snapshot();
 
@@ -183,9 +197,7 @@ pub fn propose_consolidation(
         valid_from: valid_from_canonical.as_deref(),
         valid_until: valid_until_canonical.as_deref(),
     };
-    let provenance_bytes = serde_json::to_vec(&provenance_doc).map_err(|error| {
-        crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
-    })?;
+    let provenance_bytes = serde_json::to_vec(&provenance_doc).map_err(serialization_error)?;
     let provenance_hex = hex_sha256(&provenance_bytes);
 
     let proposal_key = format!("mneme-gw-proposal-v1:{scope}:{provenance_hex}");
@@ -248,7 +260,7 @@ pub fn propose_consolidation(
             path_hint: Some(&path_hint),
         },
     )
-    .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
+    .map_err(memory_error)?;
     records.push(source_draft);
     source_blobs.push(blob_draft);
 
@@ -327,7 +339,7 @@ pub fn propose_consolidation(
             source_blobs,
             publications: Vec::new(),
         })
-        .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
+        .map_err(memory_error)?;
     let is_replayed = outcome.sequence <= prior_sequence;
 
     Ok(ProvisionalConsolidationReceipt {
@@ -358,75 +370,111 @@ pub fn review_consolidation(
     request: &ReviewConsolidationRequest,
 ) -> Result<ConsolidationReviewReceipt, crate::globalworkspace::WorkspaceError> {
     validate_review_request(request)?;
+    let (view, assertion) = review_target(workspace, request.proposal_id)?;
+    let base_revision = view.revision();
+    let report = evaluate_proposal(&view, &assertion, request.at)?;
+    let change = ReviewChange {
+        assertion: &assertion,
+        request,
+        base_revision,
+        report,
+    };
+    apply_review_action(workspace, change)
+}
 
+fn review_target(
+    workspace: &mut mneme_store::Workspace,
+    proposal_id: mneme_core::RecordId,
+) -> Result<(mneme_memory::View, mneme_memory::AssertionView), crate::globalworkspace::WorkspaceError>
+{
     let view = {
         let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-        memory
-            .view()
-            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?
+        memory.view().map_err(memory_error)?
     };
+    let assertion = view.assertion(proposal_id).map_err(not_found_error)?;
+    Ok((view, assertion))
+}
 
-    let assertion = view
-        .assertion(request.proposal_id)
-        .map_err(|error| crate::globalworkspace::WorkspaceError::NotFound(error.to_string()))?;
-    let base_revision = view.revision();
+struct ReviewChange<'a> {
+    assertion: &'a mneme_memory::AssertionView,
+    request: &'a ReviewConsolidationRequest,
+    base_revision: mneme_core::WorkspaceRevisionId,
+    report: ValidationReport,
+}
 
-    let report = evaluate_proposal(&view, &assertion, request.at)?;
-
-    match request.action {
+fn apply_review_action(
+    workspace: &mut mneme_store::Workspace,
+    change: ReviewChange<'_>,
+) -> Result<ConsolidationReviewReceipt, crate::globalworkspace::WorkspaceError> {
+    match change.request.action {
         ReviewAction::Validate => Ok(build_validation_receipt(
-            &assertion,
-            report,
-            base_revision,
-            request.action.name(),
+            change.assertion,
+            change.report,
+            change.base_revision,
+            change.request.action.name(),
         )),
-        ReviewAction::Promote => {
-            if !report.promotable {
-                return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                    format!(
-                        "proposal {} cannot be promoted: {}",
-                        assertion.record.record_id.to_hex(),
-                        report.issues.join("; ")
-                    ),
-                ));
-            }
-            commit_review_transition(
-                workspace,
-                ReviewTransition {
-                    assertion: &assertion,
-                    base_revision,
-                    request,
-                    decision_kind: mneme_memory::DecisionKind::Acceptance,
-                    next_lifecycle: mneme_core::Lifecycle::Accepted,
-                    outcome_word: "accepted",
-                    report,
-                },
-            )
-        }
-        ReviewAction::Reject => {
-            if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
-                return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                    format!(
-                        "proposal {} is in lifecycle '{}' and cannot be rejected as provisional; use `mneme memory retain retract` for accepted beliefs",
-                        assertion.record.record_id.to_hex(),
-                        assertion.lifecycle.symbol()
-                    ),
-                ));
-            }
-            commit_review_transition(
-                workspace,
-                ReviewTransition {
-                    assertion: &assertion,
-                    base_revision,
-                    request,
-                    decision_kind: mneme_memory::DecisionKind::Retraction,
-                    next_lifecycle: mneme_core::Lifecycle::Retracted,
-                    outcome_word: "retracted",
-                    report,
-                },
-            )
-        }
+        ReviewAction::Promote => promote_review(workspace, change),
+        ReviewAction::Reject => reject_review(workspace, change),
     }
+}
+
+fn promote_review(
+    workspace: &mut mneme_store::Workspace,
+    change: ReviewChange<'_>,
+) -> Result<ConsolidationReviewReceipt, crate::globalworkspace::WorkspaceError> {
+    ensure_promotable(change.assertion, &change.report)?;
+    let transition = ReviewTransition::accept(
+        change.assertion,
+        change.base_revision,
+        change.request,
+        change.report,
+    );
+    commit_review_transition(workspace, transition)
+}
+
+fn ensure_promotable(
+    assertion: &mneme_memory::AssertionView,
+    report: &ValidationReport,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if !report.promotable {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "proposal {} cannot be promoted: {}",
+                assertion.record.record_id.to_hex(),
+                report.issues.join("; ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_review(
+    workspace: &mut mneme_store::Workspace,
+    change: ReviewChange<'_>,
+) -> Result<ConsolidationReviewReceipt, crate::globalworkspace::WorkspaceError> {
+    ensure_rejectable(change.assertion)?;
+    let transition = ReviewTransition::reject(
+        change.assertion,
+        change.base_revision,
+        change.request,
+        change.report,
+    );
+    commit_review_transition(workspace, transition)
+}
+
+fn ensure_rejectable(
+    assertion: &mneme_memory::AssertionView,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "proposal {} is in lifecycle '{}' and cannot be rejected as provisional; use `mneme memory retain retract` for accepted beliefs",
+                assertion.record.record_id.to_hex(),
+                assertion.lifecycle.symbol()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_review_request(
@@ -489,23 +537,67 @@ fn evaluate_proposal(
     assertion: &mneme_memory::AssertionView,
     at: mneme_core::Timestamp,
 ) -> Result<ValidationReport, crate::globalworkspace::WorkspaceError> {
-    let mut issues = Vec::new();
+    let (issues, source_refs) = collect_validation_issues(view, assertion);
+    let conflicting_claim_ids = collect_conflicting_claim_ids(view, assertion, at)?;
+    let is_valid = issues.is_empty();
+    let is_promotable = is_valid && assertion.lifecycle == mneme_core::Lifecycle::Proposed;
+    Ok(ValidationReport {
+        valid: is_valid,
+        promotable: is_promotable,
+        conflicting_claim_ids,
+        issues,
+        source_refs,
+    })
+}
 
+fn collect_validation_issues(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> (Vec<String>, Vec<crate::globalworkspace::SourceRef>) {
+    let mut issues = Vec::new();
+    if let Some(issue) = lifecycle_issue(assertion) {
+        issues.push(issue);
+    }
+    if let Some(issue) = suppression_issue(view, assertion) {
+        issues.push(issue);
+    }
+    let (source_refs, withdrawn_sources) =
+        crate::globalworkspace::collect_eligible_source_refs(view, assertion);
+    issues.extend(evidence_issues(assertion, &source_refs, &withdrawn_sources));
+    if let Some(issue) = retained_source_issue(&source_refs) {
+        issues.push(issue);
+    }
+    (issues, source_refs)
+}
+
+fn lifecycle_issue(assertion: &mneme_memory::AssertionView) -> Option<String> {
     if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
-        issues.push(format!(
+        return Some(format!(
             "assertion lifecycle is '{}', expected 'proposed'",
             assertion.lifecycle.symbol()
         ));
     }
+    None
+}
 
+fn suppression_issue(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> Option<String> {
     if view.suppression_for(&assertion.record).is_some()
         || view.is_withdrawn(assertion.record.record_id)
     {
-        issues.push("assertion has an active retention suppression".to_owned());
+        return Some("assertion has an active retention suppression".to_owned());
     }
+    None
+}
 
-    let (source_refs, withdrawn_sources) =
-        crate::globalworkspace::collect_eligible_source_refs(view, assertion);
+fn evidence_issues(
+    assertion: &mneme_memory::AssertionView,
+    source_refs: &[crate::globalworkspace::SourceRef],
+    withdrawn_sources: &[mneme_core::RecordId],
+) -> Vec<String> {
+    let mut issues = Vec::new();
     if assertion.evidence.is_empty() {
         issues.push("proposal has no evidence records".to_owned());
     } else if source_refs.is_empty() {
@@ -517,58 +609,76 @@ fn evaluate_proposal(
             withdrawn_sources.len()
         ));
     }
+    issues
+}
 
+fn retained_source_issue(source_refs: &[crate::globalworkspace::SourceRef]) -> Option<String> {
     // Verify at least one eligible source currently has retained bytes.
     let has_retained_source = source_refs
         .iter()
         .any(|source_ref| source_ref.availability == "retained");
     if !source_refs.is_empty() && !has_retained_source {
-        issues.push("no retained backing source remains available".to_owned());
+        return Some("no retained backing source remains available".to_owned());
     }
+    None
+}
 
+fn collect_conflicting_claim_ids(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    at: mneme_core::Timestamp,
+) -> Result<Vec<String>, crate::globalworkspace::WorkspaceError> {
     // Check conflicts against currently active beliefs in the same scope at `at`.
-    let belief_view = mneme_memory::BeliefView {
-        scope: assertion.record.scope.clone(),
-        at,
-        include_hypothetical: false,
-        include_disputed: true,
-    };
-    let active_beliefs = view
-        .current_beliefs(&belief_view)
-        .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
-
+    let belief_view = proposal_conflict_view(assertion, at);
+    let active_beliefs = view.current_beliefs(&belief_view).map_err(memory_error)?;
     let mut conflicting_claim_ids = Vec::with_capacity(active_beliefs.len());
     for existing in active_beliefs {
-        if existing.record.record_id == assertion.record.record_id {
-            continue;
-        }
-        if existing.subject != assertion.subject || existing.predicate != assertion.predicate {
-            continue;
-        }
-        let has_conflict = match (existing.stance, assertion.stance) {
-            (mneme_memory::Stance::Affirm, mneme_memory::Stance::Deny)
-            | (mneme_memory::Stance::Deny, mneme_memory::Stance::Affirm) => true,
-            (mneme_memory::Stance::Affirm, mneme_memory::Stance::Affirm) => {
-                existing.value != assertion.value
-            }
-            _ => false,
-        };
-        if has_conflict {
+        if is_conflicting_belief(&existing, assertion) {
             conflicting_claim_ids.push(existing.record.record_id.to_hex());
         }
     }
     conflicting_claim_ids.sort();
     conflicting_claim_ids.dedup();
+    Ok(conflicting_claim_ids)
+}
 
-    let is_valid = issues.is_empty();
-    let is_promotable = is_valid && assertion.lifecycle == mneme_core::Lifecycle::Proposed;
-    Ok(ValidationReport {
-        valid: is_valid,
-        promotable: is_promotable,
-        conflicting_claim_ids,
-        issues,
-        source_refs,
-    })
+fn proposal_conflict_view(
+    assertion: &mneme_memory::AssertionView,
+    at: mneme_core::Timestamp,
+) -> mneme_memory::BeliefView {
+    mneme_memory::BeliefView {
+        scope: assertion.record.scope.clone(),
+        at,
+        include_hypothetical: false,
+        include_disputed: true,
+    }
+}
+
+fn is_conflicting_belief(
+    existing: &mneme_memory::AssertionView,
+    assertion: &mneme_memory::AssertionView,
+) -> bool {
+    if existing.record.record_id == assertion.record.record_id {
+        return false;
+    }
+    if existing.subject != assertion.subject || existing.predicate != assertion.predicate {
+        return false;
+    }
+    has_active_conflict(existing, assertion)
+}
+
+fn has_active_conflict(
+    existing: &mneme_memory::AssertionView,
+    assertion: &mneme_memory::AssertionView,
+) -> bool {
+    match (existing.stance, assertion.stance) {
+        (mneme_memory::Stance::Affirm, mneme_memory::Stance::Deny)
+        | (mneme_memory::Stance::Deny, mneme_memory::Stance::Affirm) => true,
+        (mneme_memory::Stance::Affirm, mneme_memory::Stance::Affirm) => {
+            existing.value != assertion.value
+        }
+        _ => false,
+    }
 }
 
 struct ReviewTransition<'a> {
@@ -581,6 +691,42 @@ struct ReviewTransition<'a> {
     report: ValidationReport,
 }
 
+impl<'a> ReviewTransition<'a> {
+    fn accept(
+        assertion: &'a mneme_memory::AssertionView,
+        base_revision: mneme_core::WorkspaceRevisionId,
+        request: &'a ReviewConsolidationRequest,
+        report: ValidationReport,
+    ) -> Self {
+        ReviewTransition {
+            assertion,
+            base_revision,
+            request,
+            decision_kind: mneme_memory::DecisionKind::Acceptance,
+            next_lifecycle: mneme_core::Lifecycle::Accepted,
+            outcome_word: "accepted",
+            report,
+        }
+    }
+
+    fn reject(
+        assertion: &'a mneme_memory::AssertionView,
+        base_revision: mneme_core::WorkspaceRevisionId,
+        request: &'a ReviewConsolidationRequest,
+        report: ValidationReport,
+    ) -> Self {
+        ReviewTransition {
+            assertion,
+            base_revision,
+            request,
+            decision_kind: mneme_memory::DecisionKind::Retraction,
+            next_lifecycle: mneme_core::Lifecycle::Retracted,
+            outcome_word: "retracted",
+            report,
+        }
+    }
+}
+
 struct ReviewCommitPlan {
     decision_id: mneme_core::RecordId,
     idempotency_key: String,
@@ -588,64 +734,15 @@ struct ReviewCommitPlan {
 }
 
 fn plan_review_commit(transition: &ReviewTransition<'_>) -> ReviewCommitPlan {
-    let assertion = transition.assertion;
-    let request = transition.request;
-    let transition_tag = format!(
-        "mneme-gw-review-v1:{}:{}:{}:{}:{}",
-        assertion.record.record_id.to_hex(),
-        assertion.record.revision_id.to_hex(),
-        transition.base_revision.to_hex(),
-        request.action.name(),
-        request.actor.trim()
-    );
-    let decision_id =
-        crate::globalworkspace::deterministic_record_id(&format!("{transition_tag}:decision"));
-    let decision_rev = crate::globalworkspace::deterministic_revision_id(&format!(
-        "{transition_tag}:decision-rev"
-    ));
-    let next_assertion_rev = crate::globalworkspace::deterministic_revision_id(&format!(
-        "{transition_tag}:assertion-rev"
-    ));
-
-    let evidence_refs: Vec<mneme_core::Reference> = assertion
-        .evidence
-        .iter()
-        .map(|ev_id| mneme_core::Reference::local(*ev_id, mneme_core::RecordKind::Evidence))
-        .collect();
-
-    let decision_draft = mneme_memory::build_decision(
-        decision_id,
-        decision_rev,
-        &assertion.record.scope,
-        mneme_memory::DecisionOptions {
-            kind: transition.decision_kind.clone(),
-            target: assertion.record.record_id,
-            actor: request.actor.trim(),
-            policy: request.policy.trim(),
-            input_revision: transition.base_revision,
-            outcome: transition.outcome_word,
-            rationale: request.rationale.trim(),
-            evidence: &evidence_refs,
-            related: &[],
-        },
-    );
+    let transition_tag = review_transition_tag(transition);
+    let (decision_id, decision_rev, next_assertion_rev) = review_decision_ids(&transition_tag);
+    let evidence_refs = review_evidence_refs(transition.assertion);
+    let decision_draft =
+        review_decision_draft(transition, decision_id, decision_rev, &evidence_refs);
     let decision_ref = mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision);
-    let assertion_revision_draft = mneme_memory::build_assertion_revision(
-        &assertion.record,
-        next_assertion_rev,
-        transition.next_lifecycle,
-        decision_ref,
-        None,
-    );
-
-    let idempotency_key = request
-        .idempotency_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("gw-review-{}", hex_sha256(transition_tag.as_bytes())));
-
+    let assertion_revision_draft =
+        review_assertion_revision_draft(transition, next_assertion_rev, decision_ref);
+    let idempotency_key = review_idempotency_key(transition.request, &transition_tag);
     ReviewCommitPlan {
         decision_id,
         idempotency_key,
@@ -653,32 +750,145 @@ fn plan_review_commit(transition: &ReviewTransition<'_>) -> ReviewCommitPlan {
     }
 }
 
+fn review_transition_tag(transition: &ReviewTransition<'_>) -> String {
+    format!(
+        "mneme-gw-review-v1:{}:{}:{}:{}:{}",
+        transition.assertion.record.record_id.to_hex(),
+        transition.assertion.record.revision_id.to_hex(),
+        transition.base_revision.to_hex(),
+        transition.request.action.name(),
+        transition.request.actor.trim()
+    )
+}
+
+fn review_decision_ids(
+    tag: &str,
+) -> (
+    mneme_core::RecordId,
+    mneme_core::RevisionId,
+    mneme_core::RevisionId,
+) {
+    let decision_id = crate::globalworkspace::deterministic_record_id(&format!("{tag}:decision"));
+    let decision_rev =
+        crate::globalworkspace::deterministic_revision_id(&format!("{tag}:decision-rev"));
+    let next_assertion_rev =
+        crate::globalworkspace::deterministic_revision_id(&format!("{tag}:assertion-rev"));
+    (decision_id, decision_rev, next_assertion_rev)
+}
+
+fn review_evidence_refs(assertion: &mneme_memory::AssertionView) -> Vec<mneme_core::Reference> {
+    assertion
+        .evidence
+        .iter()
+        .map(|ev_id| mneme_core::Reference::local(*ev_id, mneme_core::RecordKind::Evidence))
+        .collect()
+}
+
+fn review_decision_draft(
+    transition: &ReviewTransition<'_>,
+    decision_id: mneme_core::RecordId,
+    decision_rev: mneme_core::RevisionId,
+    evidence_refs: &[mneme_core::Reference],
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_decision(
+        decision_id,
+        decision_rev,
+        &transition.assertion.record.scope,
+        mneme_memory::DecisionOptions {
+            kind: transition.decision_kind.clone(),
+            target: transition.assertion.record.record_id,
+            actor: transition.request.actor.trim(),
+            policy: transition.request.policy.trim(),
+            input_revision: transition.base_revision,
+            outcome: transition.outcome_word,
+            rationale: transition.request.rationale.trim(),
+            evidence: evidence_refs,
+            related: &[],
+        },
+    )
+}
+
+fn review_assertion_revision_draft(
+    transition: &ReviewTransition<'_>,
+    next_assertion_rev: mneme_core::RevisionId,
+    decision_ref: mneme_core::Reference,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_assertion_revision(
+        &transition.assertion.record,
+        next_assertion_rev,
+        transition.next_lifecycle,
+        decision_ref,
+        None,
+    )
+}
+
+fn review_idempotency_key(request: &ReviewConsolidationRequest, tag: &str) -> String {
+    request
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("gw-review-{}", hex_sha256(tag.as_bytes())))
+}
+
 fn commit_review_transition(
     workspace: &mut mneme_store::Workspace,
     transition: ReviewTransition<'_>,
 ) -> Result<ConsolidationReviewReceipt, crate::globalworkspace::WorkspaceError> {
     let plan = plan_review_commit(&transition);
-    let prior_sequence = workspace
-        .snapshot()
-        .map_err(|error| crate::globalworkspace::WorkspaceError::Store(error.to_string()))?
-        .sequence;
+    let (decision_id, revision, is_replayed) = commit_review_batch(workspace, &transition, plan)?;
+    Ok(commit_receipt(
+        transition,
+        decision_id,
+        revision,
+        is_replayed,
+    ))
+}
+
+fn commit_review_batch(
+    workspace: &mut mneme_store::Workspace,
+    transition: &ReviewTransition<'_>,
+    plan: ReviewCommitPlan,
+) -> Result<
+    (mneme_core::RecordId, mneme_core::WorkspaceRevisionId, bool),
+    crate::globalworkspace::WorkspaceError,
+> {
+    let prior_sequence = workspace.snapshot().map_err(store_error)?.sequence;
+    let decision_id = plan.decision_id;
+    let batch = review_transition_batch(transition, plan);
     let mut memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
     let commit_outcome = memory
-        .commit_at_base(
-            mneme_memory::Batch {
-                actor: transition.request.actor.trim().to_owned(),
-                scope: transition.assertion.record.scope.clone(),
-                idempotency_key: plan.idempotency_key,
-                records: plan.records,
-                source_blobs: Vec::new(),
-                publications: Vec::new(),
-            },
-            transition.base_revision,
-        )
-        .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
-    let is_replayed = commit_outcome.sequence <= prior_sequence;
+        .commit_at_base(batch, transition.base_revision)
+        .map_err(memory_error)?;
+    Ok((
+        decision_id,
+        commit_outcome.revision,
+        commit_outcome.sequence <= prior_sequence,
+    ))
+}
 
-    Ok(ConsolidationReviewReceipt {
+fn review_transition_batch(
+    transition: &ReviewTransition<'_>,
+    plan: ReviewCommitPlan,
+) -> mneme_memory::Batch {
+    mneme_memory::Batch {
+        actor: transition.request.actor.trim().to_owned(),
+        scope: transition.assertion.record.scope.clone(),
+        idempotency_key: plan.idempotency_key,
+        records: plan.records,
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+    }
+}
+
+fn commit_receipt(
+    transition: ReviewTransition<'_>,
+    decision_id: mneme_core::RecordId,
+    revision: mneme_core::WorkspaceRevisionId,
+    is_replayed: bool,
+) -> ConsolidationReviewReceipt {
+    ConsolidationReviewReceipt {
         schema: crate::globalworkspace::CONSOLIDATION_REVIEW_RECEIPT_SCHEMA.to_owned(),
         action: transition.request.action.name().to_owned(),
         proposal_id: transition.assertion.record.record_id.to_hex(),
@@ -691,46 +901,49 @@ fn commit_review_transition(
         conflicting_claim_ids: transition.report.conflicting_claim_ids,
         issues: transition.report.issues,
         source_refs: transition.report.source_refs,
-        decision_id: Some(plan.decision_id.to_hex()),
-        workspace_revision: commit_outcome.revision.to_hex(),
+        decision_id: Some(decision_id.to_hex()),
+        workspace_revision: revision.to_hex(),
         mutated: true,
         replayed: is_replayed,
-    })
+    }
 }
 
 fn validate_proposal_input(
     input: &ProvisionalConsolidationInput,
     actor: &str,
 ) -> Result<(), crate::globalworkspace::WorkspaceError> {
-    if actor.trim().is_empty() {
+    require_non_empty((actor, "actor"))?;
+    require_non_empty((&input.source_digest, "source_digest"))?;
+    require_non_empty((&input.session_id, "session_id"))?;
+    validate_surprise_score(input.surprise_score)?;
+    validate_claim_text(&input.claim_text)?;
+    validate_evidence_refs(&input.evidence_refs)
+}
+
+fn require_non_empty(
+    (value, field): (&str, &str),
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if value.trim().is_empty() {
         return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
-            "actor must be non-empty".to_owned(),
+            format!("{field} must be non-empty"),
         ));
     }
-    if input.source_digest.trim().is_empty() {
-        return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
-            "source_digest must be non-empty".to_owned(),
-        ));
-    }
-    if input.session_id.trim().is_empty() {
-        return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
-            "session_id must be non-empty".to_owned(),
-        ));
-    }
-    if !input.surprise_score.is_finite() || input.surprise_score < 0.0 {
+    Ok(())
+}
+
+fn validate_surprise_score(score: f64) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if !score.is_finite() || score < 0.0 {
         return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
             "surprise_score must be a finite non-negative number".to_owned(),
         ));
     }
-    let claim_trimmed = input.claim_text.trim();
-    if claim_trimmed.is_empty() {
-        return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
-            "claim_text must be non-empty".to_owned(),
-        ));
-    }
-    if crate::globalworkspace::usize_to_u64(claim_trimmed.len())?
-        > crate::globalworkspace::MAX_CLAIM_TEXT_BYTES
-    {
+    Ok(())
+}
+
+fn validate_claim_text(text: &str) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    require_non_empty((text, "claim_text"))?;
+    let claim_bytes = crate::globalworkspace::usize_to_u64(text.trim().len())?;
+    if claim_bytes > crate::globalworkspace::MAX_CLAIM_TEXT_BYTES {
         return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
             format!(
                 "claim_text exceeds maximum length of {} bytes",
@@ -738,13 +951,18 @@ fn validate_proposal_input(
             ),
         ));
     }
-    if input.evidence_refs.is_empty() {
+    Ok(())
+}
+
+fn validate_evidence_refs(
+    evidence_refs: &[String],
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if evidence_refs.is_empty() {
         return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
             "evidence_refs must contain at least one provenance reference".to_owned(),
         ));
     }
-    if input
-        .evidence_refs
+    if evidence_refs
         .iter()
         .any(|reference| reference.trim().is_empty())
     {
@@ -773,25 +991,34 @@ fn parse_valid_time(
     input: &ProvisionalConsolidationInput,
     default_at: mneme_core::Timestamp,
 ) -> Result<mneme_core::ValidTime, crate::globalworkspace::WorkspaceError> {
-    let start = match input.valid_from.as_deref() {
-        Some(text) => mneme_core::Timestamp::parse(text).map_err(|message| {
-            crate::globalworkspace::WorkspaceError::InvalidInput(format!("valid_from: {message}"))
-        })?,
-        None => default_at,
-    };
+    let start = parse_valid_from(input.valid_from.as_deref(), default_at)?;
     match input.valid_until.as_deref() {
-        Some(text) => {
-            let end = mneme_core::Timestamp::parse(text).map_err(|message| {
-                crate::globalworkspace::WorkspaceError::InvalidInput(format!(
-                    "valid_until: {message}"
-                ))
-            })?;
-            mneme_core::ValidTime::between(start, end).map_err(|message| {
-                crate::globalworkspace::WorkspaceError::InvalidInput(message.to_owned())
-            })
-        }
+        Some(text) => parse_valid_until(start, text),
         None => Ok(mneme_core::ValidTime::since(start)),
     }
+}
+
+fn parse_valid_from(
+    text: Option<&str>,
+    default_at: mneme_core::Timestamp,
+) -> Result<mneme_core::Timestamp, crate::globalworkspace::WorkspaceError> {
+    match text {
+        Some(text) => mneme_core::Timestamp::parse(text).map_err(|message| {
+            crate::globalworkspace::WorkspaceError::InvalidInput(format!("valid_from: {message}"))
+        }),
+        None => Ok(default_at),
+    }
+}
+
+fn parse_valid_until(
+    start: mneme_core::Timestamp,
+    text: &str,
+) -> Result<mneme_core::ValidTime, crate::globalworkspace::WorkspaceError> {
+    let end = mneme_core::Timestamp::parse(text).map_err(|message| {
+        crate::globalworkspace::WorkspaceError::InvalidInput(format!("valid_until: {message}"))
+    })?;
+    mneme_core::ValidTime::between(start, end)
+        .map_err(|message| crate::globalworkspace::WorkspaceError::InvalidInput(message.to_owned()))
 }
 
 fn resolve_subject(
@@ -807,31 +1034,51 @@ fn resolve_subject(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("session:{}", input.session_id.trim()));
 
-    if let Ok(explicit_id) = mneme_core::RecordId::from_hex(&raw_subject)
-        && let Some(existing) = snapshot.records.iter().find(|record| {
-            record.record_id == explicit_id
-                && record.scope == *scope
-                && record.kind == mneme_core::RecordKind::Entity
-        })
-    {
-        let label = existing
-            .payload
-            .get("label")
-            .and_then(mneme_core::Value::as_string)
-            .unwrap_or(&raw_subject)
-            .to_owned();
+    if let Some((explicit_id, label)) = existing_subject(snapshot, scope, &raw_subject) {
         return Ok((explicit_id, label, false));
     }
 
-    let derived_id = crate::globalworkspace::deterministic_record_id(&format!(
-        "mneme-gw-entity-v1:{scope}:{raw_subject}"
-    ));
-    let is_already_present = snapshot.records.iter().any(|record| {
-        record.record_id == derived_id
+    let derived_id = derived_subject_id(scope, &raw_subject);
+    let is_already_present = subject_present(snapshot, scope, derived_id);
+    Ok((derived_id, raw_subject, !is_already_present))
+}
+
+fn existing_subject(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    raw_subject: &str,
+) -> Option<(mneme_core::RecordId, String)> {
+    let explicit_id = mneme_core::RecordId::from_hex(raw_subject).ok()?;
+    let existing = snapshot.records.iter().find(|record| {
+        record.record_id == explicit_id
             && record.scope == *scope
             && record.kind == mneme_core::RecordKind::Entity
-    });
-    Ok((derived_id, raw_subject, !is_already_present))
+    })?;
+    let label = existing
+        .payload
+        .get("label")
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or(raw_subject)
+        .to_owned();
+    Some((explicit_id, label))
+}
+
+fn derived_subject_id(scope: &mneme_core::ScopeId, raw_subject: &str) -> mneme_core::RecordId {
+    crate::globalworkspace::deterministic_record_id(&format!(
+        "mneme-gw-entity-v1:{scope}:{raw_subject}"
+    ))
+}
+
+fn subject_present(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    record_id: mneme_core::RecordId,
+) -> bool {
+    snapshot.records.iter().any(|record| {
+        record.record_id == record_id
+            && record.scope == *scope
+            && record.kind == mneme_core::RecordKind::Entity
+    })
 }
 
 fn build_subject_entity_draft(
@@ -840,11 +1087,23 @@ fn build_subject_entity_draft(
     scope: &mneme_core::ScopeId,
     label: &str,
 ) -> mneme_store::RecordDraft {
+    mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id,
+        revision_id,
+        predecessor: None,
+        scope: scope.clone(),
+        payload: subject_payload(label),
+    }
+}
+
+fn subject_payload(label: &str) -> mneme_core::Payload {
     let props = mneme_core::Value::symbol_dictionary([(
         mneme_core::Symbol::from("subject-key"),
         mneme_core::Value::string(label),
     )]);
-    let payload = mneme_core::Payload::new([
+    mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
             mneme_core::Value::symbol("workspace-subject"),
@@ -854,16 +1113,7 @@ fn build_subject_entity_draft(
             mneme_core::Value::string(label),
         ),
         (mneme_core::Symbol::from("properties"), props),
-    ]);
-    mneme_store::RecordDraft {
-        schema_version: 1,
-        kind: mneme_core::RecordKind::Entity,
-        record_id,
-        revision_id,
-        predecessor: None,
-        scope: scope.clone(),
-        payload,
-    }
+    ])
 }
 
 fn collect_in_scope_ancestry(
@@ -874,83 +1124,141 @@ fn collect_in_scope_ancestry(
     let snapshot = view.snapshot();
     let mut ancestry = Vec::with_capacity(input.evidence_refs.len());
     for reference_text in &input.evidence_refs {
-        let Ok(candidate_id) = mneme_core::RecordId::from_hex(reference_text.trim()) else {
-            continue;
-        };
-        let Some(record) = snapshot
-            .records
-            .iter()
-            .find(|record| record.record_id == candidate_id && record.scope == *scope)
-        else {
-            continue;
-        };
-        if view.is_withdrawn(candidate_id) || view.suppression_for(record).is_some() {
-            return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                format!(
-                    "evidence_ref {} references a withdrawn or forgotten record",
-                    candidate_id.to_hex()
-                ),
-            ));
-        }
-        match record.kind {
-            mneme_core::RecordKind::SourceRevision => {
-                let source = mneme_memory::SourceView::parse(record.clone()).map_err(|error| {
-                    crate::globalworkspace::WorkspaceError::Memory(error.to_string())
-                })?;
-                if source.availability == mneme_memory::SourceAvailability::Erased
-                    || view
-                        .source_roots(mneme_core::SourcePin::new(
-                            source.record.record_id,
-                            source.record.revision_id,
-                        ))
-                        .is_err()
-                {
-                    return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                        format!(
-                            "evidence_ref {} references an erased or unavailable source",
-                            candidate_id.to_hex()
-                        ),
-                    ));
-                }
-                ancestry.push(mneme_core::Reference::local(record.record_id, record.kind));
-            }
-            mneme_core::RecordKind::Assertion => {
-                let ancestor =
-                    mneme_memory::AssertionView::parse(record.clone()).map_err(|error| {
-                        crate::globalworkspace::WorkspaceError::Memory(error.to_string())
-                    })?;
-                if matches!(
-                    ancestor.lifecycle,
-                    mneme_core::Lifecycle::Retracted | mneme_core::Lifecycle::Superseded
-                ) || ancestor.superseded_by.is_some()
-                {
-                    return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                        format!(
-                            "evidence_ref {} references a {} assertion",
-                            candidate_id.to_hex(),
-                            ancestor.lifecycle.symbol()
-                        ),
-                    ));
-                }
-                let (eligible_refs, _) =
-                    crate::globalworkspace::collect_eligible_source_refs(view, &ancestor);
-                if !ancestor.evidence.is_empty() && eligible_refs.is_empty() {
-                    return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
-                        format!(
-                            "evidence_ref {} references an assertion with withdrawn or ineligible support",
-                            candidate_id.to_hex()
-                        ),
-                    ));
-                }
-                ancestry.push(mneme_core::Reference::local(record.record_id, record.kind));
-            }
-            mneme_core::RecordKind::Episode => {
-                ancestry.push(mneme_core::Reference::local(record.record_id, record.kind));
-            }
-            _ => {}
+        if let Some(reference) = in_scope_ancestry(view, snapshot, scope, reference_text)? {
+            ancestry.push(reference);
         }
     }
     Ok(ancestry)
+}
+
+fn in_scope_ancestry(
+    view: &mneme_memory::View,
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    reference_text: &str,
+) -> Result<Option<mneme_core::Reference>, crate::globalworkspace::WorkspaceError> {
+    let Some(record) = scoped_record(snapshot, scope, reference_text) else {
+        return Ok(None);
+    };
+    if view.is_withdrawn(record.record_id) || view.suppression_for(record).is_some() {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "evidence_ref {} references a withdrawn or forgotten record",
+                record.record_id.to_hex()
+            ),
+        ));
+    }
+    ancestry_reference(view, record)
+}
+
+fn scoped_record<'a>(
+    snapshot: &'a mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    reference_text: &str,
+) -> Option<&'a mneme_core::RecordEnvelope> {
+    let candidate_id = mneme_core::RecordId::from_hex(reference_text.trim()).ok()?;
+    snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == candidate_id && record.scope == *scope)
+}
+
+fn ancestry_reference(
+    view: &mneme_memory::View,
+    record: &mneme_core::RecordEnvelope,
+) -> Result<Option<mneme_core::Reference>, crate::globalworkspace::WorkspaceError> {
+    if record.kind == mneme_core::RecordKind::SourceRevision {
+        return source_ancestry_reference(view, record);
+    }
+    if record.kind == mneme_core::RecordKind::Assertion {
+        return assertion_ancestry_reference(view, record);
+    }
+    if record.kind == mneme_core::RecordKind::Episode {
+        return Ok(Some(mneme_core::Reference::local(
+            record.record_id,
+            record.kind,
+        )));
+    }
+    Ok(None)
+}
+
+fn source_ancestry_reference(
+    view: &mneme_memory::View,
+    record: &mneme_core::RecordEnvelope,
+) -> Result<Option<mneme_core::Reference>, crate::globalworkspace::WorkspaceError> {
+    let source = mneme_memory::SourceView::parse(record.clone()).map_err(memory_error)?;
+    if source_roots_unavailable(view, &source) {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "evidence_ref {} references an erased or unavailable source",
+                record.record_id.to_hex()
+            ),
+        ));
+    }
+    Ok(Some(mneme_core::Reference::local(
+        record.record_id,
+        record.kind,
+    )))
+}
+
+fn source_roots_unavailable(view: &mneme_memory::View, source: &mneme_memory::SourceView) -> bool {
+    source.availability == mneme_memory::SourceAvailability::Erased
+        || view
+            .source_roots(mneme_core::SourcePin::new(
+                source.record.record_id,
+                source.record.revision_id,
+            ))
+            .is_err()
+}
+
+fn assertion_ancestry_reference(
+    view: &mneme_memory::View,
+    record: &mneme_core::RecordEnvelope,
+) -> Result<Option<mneme_core::Reference>, crate::globalworkspace::WorkspaceError> {
+    let ancestor = mneme_memory::AssertionView::parse(record.clone()).map_err(memory_error)?;
+    ensure_active_assertion(&ancestor, record.record_id)?;
+    ensure_eligible_support(view, &ancestor, record.record_id)?;
+    Ok(Some(mneme_core::Reference::local(
+        record.record_id,
+        record.kind,
+    )))
+}
+
+fn ensure_active_assertion(
+    ancestor: &mneme_memory::AssertionView,
+    record_id: mneme_core::RecordId,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if matches!(
+        ancestor.lifecycle,
+        mneme_core::Lifecycle::Retracted | mneme_core::Lifecycle::Superseded
+    ) || ancestor.superseded_by.is_some()
+    {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "evidence_ref {} references a {} assertion",
+                record_id.to_hex(),
+                ancestor.lifecycle.symbol()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_eligible_support(
+    view: &mneme_memory::View,
+    ancestor: &mneme_memory::AssertionView,
+    record_id: mneme_core::RecordId,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    let (eligible_refs, _) = crate::globalworkspace::collect_eligible_source_refs(view, ancestor);
+    if !ancestor.evidence.is_empty() && eligible_refs.is_empty() {
+        return Err(crate::globalworkspace::WorkspaceError::PolicyRefused(
+            format!(
+                "evidence_ref {} references an assertion with withdrawn or ineligible support",
+                record_id.to_hex()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn lifecycle_status_label(lifecycle: mneme_core::Lifecycle) -> &'static str {
@@ -965,7 +1273,7 @@ fn lifecycle_status_label(lifecycle: mneme_core::Lifecycle) -> &'static str {
 
 fn hex_sha256(bytes: &[u8]) -> String {
     let digest = sha2::Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
+    let mut out = String::with_capacity(digest.len().saturating_mul(2));
     for byte in digest {
         out.push_str(&format!("{byte:02x}"));
     }
