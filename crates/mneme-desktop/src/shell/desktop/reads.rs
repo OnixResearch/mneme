@@ -748,6 +748,80 @@ pub(super) fn clear_history_comparison(state: &mut State) {
         "the note changed; select the version again to compare current text".to_owned();
 }
 
+/// Derive links only from the open note's revision, erasure generation and scope.
+pub(super) fn refresh_links(state: &mut State) {
+    match read_links(state) {
+        Ok(links) => {
+            state.links = links;
+            state.links_message.clear();
+        }
+        Err(message) => {
+            state.links = None;
+            state.links_message = message.to_owned();
+        }
+    }
+}
+
+fn read_links(
+    state: &State,
+) -> Result<Option<mneme_desktop::notes::query::NoteLinks>, &'static str> {
+    let Some(controller) = state.controller.as_ref() else {
+        return Ok(None);
+    };
+    let document = controller.state();
+    let index = state
+        .index
+        .as_deref()
+        .ok_or("links load with the note index …")?;
+    if !links_key_matches(document, index.key()) {
+        return Err("updating links for this revision …");
+    }
+    let report = index
+        .links(document.document)
+        .ok_or("this note is not in the authorized note index")?;
+    Ok(Some(link_report(state, index, document.document, report)))
+}
+
+fn links_key_matches(
+    document: &mneme_desktop::model::views::runtime::DocumentState,
+    key: &mneme_notes::ports::CatalogKey,
+) -> bool {
+    key.revision == document.revision
+        && key.generation == document.generation
+        && key.scope == document.scope
+}
+
+fn link_report(
+    state: &State,
+    index: &mneme_notes::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    report: mneme_notes::vault::LinkReport,
+) -> mneme_desktop::notes::query::NoteLinks {
+    let mentions = matching_mentions(state, index.key(), document);
+    let mut links = mneme_desktop::notes::query::NoteLinks::from_report(index, document, report);
+    if let Some(mentions) = mentions {
+        links.mentions = mentions;
+    }
+    links
+}
+
+fn matching_mentions(
+    state: &State,
+    key: &mneme_notes::ports::CatalogKey,
+    document: mneme_core::RecordId,
+) -> Option<mneme_notes::linking::mentions::ScanReport> {
+    state
+        .links
+        .as_ref()
+        .filter(|links| {
+            links.metadata.revision == key.revision
+                && links.metadata.generation == key.generation
+                && links.metadata.scope == key.scope
+                && links.mentions.target == document
+        })
+        .map(|links| links.mentions.clone())
+}
+
 /// Apply one completed read, unless a newer request superseded it.
 pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Message> {
     if !state.work.reads.is_current(result.kind, result.generation) {
@@ -1439,7 +1513,7 @@ fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteInde
             state.navigation.listing_generation =
                 state.navigation.listing_generation.wrapping_add(1);
             state.refresh_embeds();
-            super::refresh_links(state);
+            refresh_links(state);
             if state
                 .controller
                 .as_ref()

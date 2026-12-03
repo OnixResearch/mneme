@@ -439,44 +439,53 @@ fn graph_edge_detail(
 pub(in crate::shell::desktop) fn inspector_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![inspector_heading()].spacing(6);
     let Some(inspector) = state.claim_inspector.as_ref() else {
-        if !state.claim_message.is_empty() {
-            section = section.push(iced::widget::text(&state.claim_message));
-        }
-        if !state.proposal_message.is_empty() {
-            section = section.push(iced::widget::text(&state.proposal_message));
-        }
-        return section.into();
+        return push_inspector_messages(state, section).into();
     };
-    section = section.push(
-        iced::widget::row![
-            iced::widget::button("Return to result (Alt+Left)")
-                .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::ReturnToResult),
-            iced::widget::text(
-                "Alt+Left or Esc closes this inspector; the graph selection that opened it stays selected.",
-            ),
-        ]
-        .spacing(8),
-    );
+    section = section.push(inspector_return_row());
+    section = section.push(inspector_detail(state, inspector));
+    push_inspector_messages(state, section).into()
+}
+
+/// The control and hint that leave the inspector.
+fn inspector_return_row() -> iced::widget::Row<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Return to result (Alt+Left)")
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::ReturnToResult),
+        iced::widget::text(
+            "Alt+Left or Esc closes this inspector; the graph selection that opened it stays selected.",
+        ),
+    ]
+    .spacing(8)
+}
+
+/// The inspected claim, or the reason its target is unavailable.
+fn inspector_detail<'a>(
+    state: &'a State,
+    inspector: &'a mneme_desktop::model::views::audit::ClaimInspector,
+) -> iced::Element<'a, Message> {
     match inspector {
         mneme_desktop::model::views::audit::ClaimInspector::Unavailable {
             target, reason, ..
-        } => {
-            section = section.push(iced::widget::text(format!(
-                "Unavailable target {target}: {reason}"
-            )));
-        }
+        } => iced::widget::text(format!("Unavailable target {target}: {reason}")).into(),
         mneme_desktop::model::views::audit::ClaimInspector::Available { .. } => {
-            section = section.push(inspector_available_content(state, inspector));
+            inspector_available_content(state, inspector)
         }
     }
+}
+
+/// The last claim and proposal messages, when either is set.
+fn push_inspector_messages<'a>(
+    state: &'a State,
+    mut section: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
     if !state.claim_message.is_empty() {
         section = section.push(iced::widget::text(&state.claim_message));
     }
     if !state.proposal_message.is_empty() {
         section = section.push(iced::widget::text(&state.proposal_message));
     }
-    section.into()
+    section
 }
 
 fn inspector_heading() -> iced::Element<'static, Message> {
@@ -520,43 +529,74 @@ fn inspector_claim_summary(
         return iced::widget::column![].into();
     };
     let assertion = &explanation.assertion;
-    let stance = match assertion.stance {
-        mneme_memory::Stance::Affirm => "affirm",
-        mneme_memory::Stance::Deny => "deny",
-        mneme_memory::Stance::Hypothesis => "hypothesis",
-    };
     let mut summary = iced::widget::column![
-        iced::widget::text(format!(
-            "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
-            assertion.record.record_id,
-            assertion.record.revision_id,
-            assertion.lifecycle.symbol(),
-            stance,
-            assertion.origin.symbol()
-        )),
-        iced::widget::text(format!(
-            "Subject {} · predicate {} · value {}",
-            assertion.subject,
-            assertion.predicate,
-            mneme_core::text::render(&assertion.value)
-        )),
-        iced::widget::text(format!(
-            "Valid time: {} · Recorded time: {} order {} · asserted by {}",
-            valid_time_label(&assertion.valid_time),
-            assertion.record.recorded.at(),
-            assertion.record.recorded.revision_order(),
-            assertion.asserted_by
-        )),
+        claim_identity_line(assertion),
+        claim_subject_line(assertion),
+        claim_time_line(assertion),
     ]
     .spacing(6);
     if let Some(superseded_by) = assertion.superseded_by {
         summary = summary.push(iced::widget::text(format!("Superseded by {superseded_by}")));
     }
+    push_decisions(&explanation.decisions, summary).into()
+}
+
+/// The claim's identity, lifecycle, stance and origin.
+fn claim_identity_line(assertion: &mneme_memory::AssertionView) -> iced::Element<'_, Message> {
+    let stance = stance_label(assertion.stance);
+    iced::widget::text(format!(
+        "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
+        assertion.record.record_id,
+        assertion.record.revision_id,
+        assertion.lifecycle.symbol(),
+        stance,
+        assertion.origin.symbol()
+    ))
+    .into()
+}
+
+/// The claim's subject, predicate and rendered value.
+fn claim_subject_line(assertion: &mneme_memory::AssertionView) -> iced::Element<'_, Message> {
+    iced::widget::text(format!(
+        "Subject {} · predicate {} · value {}",
+        assertion.subject,
+        assertion.predicate,
+        mneme_core::text::render(&assertion.value)
+    ))
+    .into()
+}
+
+/// The claim's valid time, recorded time and author.
+fn claim_time_line(assertion: &mneme_memory::AssertionView) -> iced::Element<'_, Message> {
+    iced::widget::text(format!(
+        "Valid time: {} · Recorded time: {} order {} · asserted by {}",
+        valid_time_label(&assertion.valid_time),
+        assertion.record.recorded.at(),
+        assertion.record.recorded.revision_order(),
+        assertion.asserted_by
+    ))
+    .into()
+}
+
+/// The stance as the inspector spells it.
+fn stance_label(stance: mneme_memory::Stance) -> &'static str {
+    match stance {
+        mneme_memory::Stance::Affirm => "affirm",
+        mneme_memory::Stance::Deny => "deny",
+        mneme_memory::Stance::Hypothesis => "hypothesis",
+    }
+}
+
+/// The decisions recorded for the claim.
+fn push_decisions<'a>(
+    decisions: &[mneme_memory::DecisionView],
+    mut summary: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
     summary = summary.push(iced::widget::text("Decisions"));
-    if explanation.decisions.is_empty() {
+    if decisions.is_empty() {
         summary = summary.push(iced::widget::text("none recorded"));
     }
-    for decision in &explanation.decisions {
+    for decision in decisions {
         summary = summary.push(iced::widget::text(format!(
             "{} · {} · by {} · {}",
             decision.decision_kind.name(),
@@ -565,12 +605,12 @@ fn inspector_claim_summary(
             decision.rationale
         )));
     }
-    summary.into()
+    summary
 }
 
 fn inspector_proposal_controls<'a>(
     state: &'a State,
-    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
+    inspector: &'a mneme_desktop::model::views::audit::ClaimInspector,
 ) -> Option<iced::Element<'a, Message>> {
     let mneme_desktop::model::views::audit::ClaimInspector::Available {
         metadata,
@@ -584,30 +624,45 @@ fn inspector_proposal_controls<'a>(
     if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
         return None;
     }
-    Some(
-        iced::widget::column![
-            iced::widget::text(format!(
-                "Proposal base revision {} · affected entity {}",
-                metadata.revision, assertion.subject
-            )),
-            iced::widget::text(inspector_proposal_validation(inspector)),
-            iced::widget::text_input("decision rationale", &state.proposal_rationale)
-                .on_input(Message::ProposalRationale)
-                .style(mneme_desktop::design::text_input_style)
-                .width(iced::Length::Fill),
-            iced::widget::row![
-                iced::widget::button("Accept proposal")
-                    .style(mneme_desktop::design::primary_button)
-                    .on_press(Message::AcceptProposal),
-                iced::widget::button("Reject proposal")
-                    .style(mneme_desktop::design::secondary_button)
-                    .on_press(Message::RejectProposal),
-            ]
-            .spacing(8),
-        ]
-        .spacing(6)
-        .into(),
-    )
+    Some(proposal_controls_content(
+        state, inspector, metadata, assertion,
+    ))
+}
+
+/// The proposal's base, validation, rationale input and decisions.
+fn proposal_controls_content<'a>(
+    state: &'a State,
+    inspector: &'a mneme_desktop::model::views::audit::ClaimInspector,
+    metadata: &'a mneme_desktop::model::views::ViewMetadata,
+    assertion: &'a mneme_memory::AssertionView,
+) -> iced::Element<'a, Message> {
+    iced::widget::column![
+        iced::widget::text(format!(
+            "Proposal base revision {} · affected entity {}",
+            metadata.revision, assertion.subject
+        )),
+        iced::widget::text(inspector_proposal_validation(inspector)),
+        iced::widget::text_input("decision rationale", &state.proposal_rationale)
+            .on_input(Message::ProposalRationale)
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fill),
+        proposal_decision_row(),
+    ]
+    .spacing(6)
+    .into()
+}
+
+/// The accept and reject controls for the proposal.
+fn proposal_decision_row() -> iced::widget::Row<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Accept proposal")
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::AcceptProposal),
+        iced::widget::button("Reject proposal")
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::RejectProposal),
+    ]
+    .spacing(8)
 }
 
 fn inspector_proposal_validation(
@@ -621,28 +676,49 @@ fn inspector_proposal_validation(
     else {
         return String::new();
     };
+    let mut validation = evidence_validation_issues(evidence);
+    if explanation.truncated {
+        validation.push("explanation is truncated; validation context is incomplete".to_owned());
+    }
+    validation_summary(&validation)
+}
+
+/// The bounded evidence issues that block a proposal.
+fn evidence_validation_issues(
+    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
+) -> Vec<String> {
     let mut validation = Vec::with_capacity(evidence.len());
     if evidence.is_empty() {
         validation.push("no supporting evidence records".to_owned());
     }
     for item in evidence {
-        if !item.explanation.eligible || item.explanation.withdrawn {
-            validation.push(format!(
-                "evidence {} is not eligible to support the proposal",
-                item.evidence
-            ));
-        }
-        if item.explanation.availability.name() != "retained" {
-            validation.push(format!(
-                "source {} is {}",
-                item.explanation.source,
-                item.explanation.availability.name()
-            ));
-        }
+        push_evidence_issues(item, &mut validation);
     }
-    if explanation.truncated {
-        validation.push("explanation is truncated; validation context is incomplete".to_owned());
+    validation
+}
+
+/// The eligibility and availability issues of one evidence record.
+fn push_evidence_issues(
+    item: &mneme_desktop::model::views::audit::ClaimEvidence,
+    validation: &mut Vec<String>,
+) {
+    if !item.explanation.eligible || item.explanation.withdrawn {
+        validation.push(format!(
+            "evidence {} is not eligible to support the proposal",
+            item.evidence
+        ));
     }
+    if item.explanation.availability.name() != "retained" {
+        validation.push(format!(
+            "source {} is {}",
+            item.explanation.source,
+            item.explanation.availability.name()
+        ));
+    }
+}
+
+/// The validation result the inspector shows.
+fn validation_summary(validation: &[String]) -> String {
     if validation.is_empty() {
         "Validation: no issues detected in the bounded proposal context".to_owned()
     } else {
@@ -663,50 +739,89 @@ fn inspector_evidence_section(
         section = section.push(iced::widget::text("no evidence records in the explanation"));
     }
     for item in evidence {
-        let detail = &item.explanation;
-        section = section.push(iced::widget::text(format!(
-            "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
-            item.evidence,
-            item.relation,
-            item.origin,
-            detail.source,
-            detail.source_revision,
-            detail.availability.name()
-        )));
-        section = section.push(match (detail.span_start, detail.span_end) {
-            (Some(start), Some(end)) => {
-                iced::widget::text(format!("Exact span: bytes {start}..={end}"))
-            }
-            _ => iced::widget::text("Exact span: not recorded"),
-        });
-        if let Some(excerpt) = &detail.excerpt {
-            let text_value = String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
-                format!(
-                    "[{} exact bytes; the excerpt is not valid UTF-8]",
-                    excerpt.bytes.len()
-                )
-            });
-            section = section.push(iced::widget::text(format!(
-                "Exact excerpt{}:\n{text_value}",
-                if excerpt.truncated {
-                    " (truncated)"
-                } else {
-                    ""
-                }
-            )));
-        } else {
-            section = section.push(iced::widget::text(
-                "No exact excerpt is available for this evidence state.",
-            ));
-        }
-        section = section.push(iced::widget::text(format!(
-            "withdrawn {} · eligible {} · ancestry roots {}",
-            detail.withdrawn,
-            detail.eligible,
-            detail.ancestry_roots.len()
-        )));
+        section = push_evidence_item(section, item);
     }
     section.into()
+}
+
+/// The identity, span, excerpt and eligibility lines of one evidence record.
+fn push_evidence_item<'a>(
+    mut section: iced::widget::Column<'a, Message>,
+    item: &'a mneme_desktop::model::views::audit::ClaimEvidence,
+) -> iced::widget::Column<'a, Message> {
+    let detail = &item.explanation;
+    section = section.push(evidence_identity_line(item));
+    section = section.push(evidence_span_line(detail));
+    section = section.push(evidence_excerpt_line(detail));
+    section = section.push(evidence_eligibility_line(detail));
+    section
+}
+
+/// The evidence record's identity, origin and availability.
+fn evidence_identity_line<'a>(
+    item: &'a mneme_desktop::model::views::audit::ClaimEvidence,
+) -> iced::Element<'a, Message> {
+    let detail = &item.explanation;
+    iced::widget::text(format!(
+        "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
+        item.evidence,
+        item.relation,
+        item.origin,
+        detail.source,
+        detail.source_revision,
+        detail.availability.name()
+    ))
+    .into()
+}
+
+/// The exact span of the evidence, when one was recorded.
+fn evidence_span_line(detail: &mneme_memory::EvidenceExplanation) -> iced::Element<'_, Message> {
+    match (detail.span_start, detail.span_end) {
+        (Some(start), Some(end)) => {
+            iced::widget::text(format!("Exact span: bytes {start}..={end}")).into()
+        }
+        _ => iced::widget::text("Exact span: not recorded").into(),
+    }
+}
+
+/// The exact excerpt of the evidence, when one was retained.
+fn evidence_excerpt_line(detail: &mneme_memory::EvidenceExplanation) -> iced::Element<'_, Message> {
+    let Some(excerpt) = &detail.excerpt else {
+        return iced::widget::text("No exact excerpt is available for this evidence state.").into();
+    };
+    let text_value = String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
+        format!(
+            "[{} exact bytes; the excerpt is not valid UTF-8]",
+            excerpt.bytes.len()
+        )
+    });
+    iced::widget::text(format!(
+        "Exact excerpt{}:\n{text_value}",
+        truncated_suffix(excerpt)
+    ))
+    .into()
+}
+
+/// The marker that says the excerpt is shorter than the cited span.
+fn truncated_suffix(excerpt: &mneme_memory::SourceExcerpt) -> &'static str {
+    if excerpt.truncated {
+        " (truncated)"
+    } else {
+        ""
+    }
+}
+
+/// Whether the evidence is withdrawn and eligible, and its ancestry count.
+fn evidence_eligibility_line(
+    detail: &mneme_memory::EvidenceExplanation,
+) -> iced::Element<'_, Message> {
+    iced::widget::text(format!(
+        "withdrawn {} · eligible {} · ancestry roots {}",
+        detail.withdrawn,
+        detail.eligible,
+        detail.ancestry_roots.len()
+    ))
+    .into()
 }
 
 fn inspector_ancestry_section(
@@ -722,12 +837,29 @@ fn inspector_ancestry_section(
     };
     let mut section =
         iced::widget::column![iced::widget::text("Deduplicated ancestry roots")].spacing(6);
+    section = push_ancestry_roots(section, ancestry_roots);
+    push_corroboration(explanation, section).into()
+}
+
+/// The deduplicated source-revision roots.
+fn push_ancestry_roots<'a>(
+    mut section: iced::widget::Column<'a, Message>,
+    ancestry_roots: &[(mneme_core::RecordId, mneme_core::RevisionId)],
+) -> iced::widget::Column<'a, Message> {
     if ancestry_roots.is_empty() {
         section = section.push(iced::widget::text("none recorded"));
     }
     for (source, revision) in ancestry_roots {
         section = section.push(iced::widget::text(format!("{source}@{revision}")));
     }
+    section
+}
+
+/// The corroboration counts and their shared roots.
+fn push_corroboration<'a>(
+    explanation: &mneme_memory::Explanation,
+    mut section: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
     section = section.push(iced::widget::text(format!(
         "Corroboration: {} independent supports · shared ancestry {}",
         explanation.corroboration.independent_supports, explanation.corroboration.shared_ancestry
@@ -735,7 +867,7 @@ fn inspector_ancestry_section(
     for (source, revision) in &explanation.corroboration.roots {
         section = section.push(iced::widget::text(format!("root {source}@{revision}")));
     }
-    section.into()
+    section
 }
 
 fn inspector_derivation_section(
@@ -747,10 +879,24 @@ fn inspector_derivation_section(
         return iced::widget::column![].into();
     };
     let mut section = iced::widget::column![iced::widget::text("Derivation support")].spacing(6);
-    if explanation.derivations.is_empty() {
+    section = push_derivations(section, &explanation.derivations);
+    if explanation.truncated {
+        section = section.push(iced::widget::text(
+            "Explanation is truncated at the configured node/excerpt limit.",
+        ));
+    }
+    section.into()
+}
+
+/// The alternative derivations and whether they support the claim.
+fn push_derivations<'a>(
+    mut section: iced::widget::Column<'a, Message>,
+    derivations: &[mneme_memory::DerivationAlternative],
+) -> iced::widget::Column<'a, Message> {
+    if derivations.is_empty() {
         section = section.push(iced::widget::text("none recorded"));
     }
-    for derivation in &explanation.derivations {
+    for derivation in derivations {
         section = section.push(iced::widget::text(format!(
             "rule {} version {} · eligible {} · {}",
             derivation.rule_id,
@@ -759,12 +905,7 @@ fn inspector_derivation_section(
             derivation.reasons.join("; ")
         )));
     }
-    if explanation.truncated {
-        section = section.push(iced::widget::text(
-            "Explanation is truncated at the configured node/excerpt limit.",
-        ));
-    }
-    section.into()
+    section
 }
 
 fn valid_time_label(valid: &mneme_core::ValidTime) -> String {
@@ -963,6 +1104,101 @@ fn checkpoint_outcomes(
         }
     ))
     .into()
+}
+
+/// The Memory view: the engine workbench header and its panels.
+pub(super) fn memory_pane(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::container(
+        iced::widget::column![
+            iced::widget::row![
+                iced::widget::column![
+                    iced::widget::text("Engine workbench")
+                        .size(mneme_desktop::design::TEXT_XL)
+                        .font(bold_font()),
+                    iced::widget::text("Bounded tables, graphs, evidence, checkpoints, and recall")
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::muted_text),
+                ]
+                .spacing(2)
+                .width(iced::Length::Fill),
+                iced::widget::button("Back to note")
+                    .padding([5, 10])
+                    .style(mneme_desktop::design::secondary_button)
+                    .on_press(Message::SetContextTab(ContextTab::Links)),
+            ]
+            .spacing(mneme_desktop::design::SPACE_MD)
+            .align_y(iced::Alignment::Center),
+            iced::widget::scrollable(memory_section(state))
+                .style(mneme_desktop::design::scrollable_style)
+                .height(iced::Length::Fill),
+        ]
+        .spacing(mneme_desktop::design::SPACE_MD)
+        .padding(mneme_desktop::design::SPACE_LG),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
+    .into()
+}
+
+/// The engine panels, in reading order.
+fn memory_section(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        table_section(state),
+        graph_section(state),
+        inspector_section(state),
+        checkpoint_section(state),
+        recall_section(state),
+    ]
+    .spacing(16)
+    .into()
+}
+
+/// One page of table rows, so offset and limit cannot be swapped.
+pub(in crate::shell::desktop) struct TablePage {
+    first_row: usize,
+    row_count: usize,
+}
+
+/// The table request the shell would send for one filter, sort and page.
+pub(in crate::shell::desktop) fn table_query(
+    filter: &str,
+    sort: Option<mneme_desktop::model::views::tables::TableSort>,
+    page: TablePage,
+) -> mneme_desktop::model::views::tables::TableQuery {
+    let filter = if filter.trim().is_empty() {
+        None
+    } else {
+        Some(mneme_desktop::model::views::tables::TableFilter {
+            text: filter.to_owned(),
+        })
+    };
+    mneme_desktop::model::views::tables::TableQuery {
+        offset: page.first_row,
+        limit: page.row_count,
+        filter,
+        sort,
+    }
+}
+
+/// The table page the shell currently asks for.
+pub(in crate::shell::desktop) fn table_page(state: &State) -> TablePage {
+    TablePage {
+        first_row: state.table_offset,
+        row_count: state.table_limit,
+    }
+}
+
+/// The bounded graph query for one entity root.
+pub(in crate::shell::desktop) fn graph_query(
+    root: mneme_core::RecordId,
+) -> mneme_desktop::model::views::relations::GraphQuery {
+    mneme_desktop::model::views::relations::GraphQuery::new(
+        root,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_NODES,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_EDGES,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_DEPTH,
+    )
 }
 
 pub(in crate::shell::desktop) fn recall_section(state: &State) -> iced::Element<'_, Message> {

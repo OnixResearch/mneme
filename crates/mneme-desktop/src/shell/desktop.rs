@@ -1533,38 +1533,6 @@ impl<T> std::fmt::Debug for Delivery<T> {
     }
 }
 
-/// The table request the shell would send for one filter, sort and page.
-fn table_query(
-    filter: &str,
-    sort: Option<mneme_desktop::model::views::tables::TableSort>,
-    offset: usize,
-    limit: usize,
-) -> mneme_desktop::model::views::tables::TableQuery {
-    let filter = if filter.trim().is_empty() {
-        None
-    } else {
-        Some(mneme_desktop::model::views::tables::TableFilter {
-            text: filter.to_owned(),
-        })
-    };
-    mneme_desktop::model::views::tables::TableQuery {
-        offset,
-        limit,
-        filter,
-        sort,
-    }
-}
-
-/// The bounded graph query for one entity root.
-fn graph_query(root: mneme_core::RecordId) -> mneme_desktop::model::views::relations::GraphQuery {
-    mneme_desktop::model::views::relations::GraphQuery::new(
-        root,
-        mneme_desktop::model::views::limits::GRAPH_DEFAULT_NODES,
-        mneme_desktop::model::views::limits::GRAPH_DEFAULT_EDGES,
-        mneme_desktop::model::views::limits::GRAPH_DEFAULT_DEPTH,
-    )
-}
-
 /// Capture the projection selection for the document's bound entity from the
 /// rows the open document was loaded with, without reading another snapshot.
 fn capture_selection_from(
@@ -1875,7 +1843,7 @@ fn read_panels(input: &PanelLoad) -> PanelData {
             graph: Some(match input.entity {
                 Some(root) => input
                     .reader
-                    .graph(&graph_query(root))
+                    .graph(&views::engine::graph_query(root))
                     .map(Some)
                     .map_err(|error| error.to_string()),
                 None => Ok(None),
@@ -1926,7 +1894,7 @@ fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
         // The engine panels describe an older revision now; the Engine tab
         // reloads them when it is shown. Links follow the index read above.
         state.panels_loaded = false;
-        refresh_links(state);
+        reads::refresh_links(state);
         let history = reload_visible_history(state);
         return iced::Task::batch([notes, images, history]);
     }
@@ -2020,11 +1988,10 @@ fn note_load_input(
         vault: state.vault.clone()?,
         document,
         panels: engine_panels(state),
-        table: table_query(
+        table: views::engine::table_query(
             &state.table_filter,
             state.table_sort.clone(),
-            state.table_offset,
-            state.table_limit,
+            views::engine::table_page(state),
         ),
         checkpoint: state
             .checkpoint
@@ -2100,11 +2067,10 @@ fn panel_load_input(state: &State, scope: PanelScope, generation: u64) -> Option
         reader: controller.reader(),
         document: controller.state().document,
         entity: controller.state().entity,
-        table: table_query(
+        table: views::engine::table_query(
             &state.table_filter,
             state.table_sort.clone(),
-            state.table_offset,
-            state.table_limit,
+            views::engine::table_page(state),
         ),
         checkpoint: state
             .checkpoint
@@ -2194,11 +2160,27 @@ fn apply_loaded_note(
     let title = loaded.controller.state().title.clone();
     let opened = loaded.controller.state().document;
     let generation = loaded.controller.state().generation;
+    reads::clear_history(state);
+    clear_erased_caches(state, generation);
+    let panels = install_loaded_note(state, loaded);
+    let pending_line = pending_search_line(state, opened);
+    if let Some(line) = pending_line {
+        move_to_pending_line(state, line);
+    }
+    apply_panels(state, panels);
+    let scan_dictation = editing::dictating::opened(state);
+    iced::Task::batch([
+        scan_dictation,
+        finish_note_load(state, announcement, title, opened, pending_line.is_some()),
+    ])
+}
+
+/// Drop caches that were read before the erasure generation changed.
+fn clear_erased_caches(state: &mut State, generation: u64) {
     let is_generation_changed = state
         .controller
         .as_ref()
         .is_some_and(|previous| previous.state().generation != generation);
-    reads::clear_history(state);
     if is_generation_changed {
         // Every other pane is replaced below. Recall responses are the one
         // cache a note load keeps, and these were read before the erasure
@@ -2217,6 +2199,10 @@ fn apply_loaded_note(
         state.search = None;
         state.search_message = "search results cleared: erasure generation changed".to_owned();
     }
+}
+
+/// Install the loaded controller and return its panels for the caller to apply.
+fn install_loaded_note(state: &mut State, loaded: LoadedNote) -> PanelData {
     editing::load_source(state, loaded.controller.draft_source());
     clear_attachment_preview(state);
     state.preview_source.clear();
@@ -2228,27 +2214,28 @@ fn apply_loaded_note(
     state.load_property_form_from(loaded.selection);
     state.settings_message.clear();
     state.refresh_preview();
-    let pending_line = state
+    loaded.panels
+}
+
+/// Take the pending search line for this document from the load request.
+fn pending_search_line(state: &mut State, opened: mneme_core::RecordId) -> Option<usize> {
+    state
         .pending_search_line
         .take()
         .filter(|(document, _)| *document == opened)
-        .map(|(_, line)| line);
-    if let Some(line) = pending_line {
-        let line = line
-            .saturating_sub(1)
-            .min(state.editor.line_count().saturating_sub(1));
-        state.editor.move_to(iced::widget::text_editor::Cursor {
-            position: iced::widget::text_editor::Position { line, column: 0 },
-            selection: None,
-        });
-        open_rendered_part(state);
-    }
-    apply_panels(state, loaded.panels);
-    let scan_dictation = editing::dictating::opened(state);
-    iced::Task::batch([
-        scan_dictation,
-        finish_note_load(state, announcement, title, opened, pending_line.is_some()),
-    ])
+        .map(|(_, line)| line)
+}
+
+/// Move the caret to the pending search line and reveal its rendered part.
+fn move_to_pending_line(state: &mut State, line: usize) {
+    let line = line
+        .saturating_sub(1)
+        .min(state.editor.line_count().saturating_sub(1));
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line, column: 0 },
+        selection: None,
+    });
+    open_rendered_part(state);
 }
 
 fn finish_note_load(
@@ -2496,68 +2483,9 @@ fn apply_panels(state: &mut State, panels: PanelData) {
     }
     if panels.scope == PanelScope::All {
         state.panels_loaded = is_full_read;
-        refresh_links(state);
+        reads::refresh_links(state);
         state.claim_inspector = None;
         state.claim_message.clear();
-    }
-}
-
-/// Derive the open note's links and backlinks from the note index.
-///
-/// Links are shown only from an index of exactly the open note's revision,
-/// erasure generation and scope; any other index leaves the panel waiting for
-/// the catalog read that the same change dispatched.
-fn refresh_links(state: &mut State) {
-    let Some(document) = state
-        .controller
-        .as_ref()
-        .map(|controller| controller.state())
-    else {
-        state.links = None;
-        state.links_message.clear();
-        return;
-    };
-    let Some(index) = state.index.as_ref() else {
-        state.links = None;
-        state.links_message = "links load with the note index …".to_owned();
-        return;
-    };
-    let key = index.key();
-    if key.revision != document.revision
-        || key.generation != document.generation
-        || key.scope != document.scope
-    {
-        state.links = None;
-        state.links_message = "updating links for this revision …".to_owned();
-        return;
-    }
-    match index.links(document.document) {
-        Some(report) => {
-            let mentions = state
-                .links
-                .as_ref()
-                .filter(|links| {
-                    links.metadata.revision == key.revision
-                        && links.metadata.generation == key.generation
-                        && links.metadata.scope == key.scope
-                        && links.mentions.target == document.document
-                })
-                .map(|links| links.mentions.clone());
-            let mut links = mneme_desktop::notes::query::NoteLinks::from_report(
-                index,
-                document.document,
-                report,
-            );
-            if let Some(mentions) = mentions {
-                links.mentions = mentions;
-            }
-            state.links = Some(links);
-            state.links_message.clear();
-        }
-        None => {
-            state.links = None;
-            state.links_message = "this note is not in the authorized note index".to_owned();
-        }
     }
 }
 

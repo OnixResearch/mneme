@@ -1031,12 +1031,10 @@ fn rebase_after_image_import(
     mut controller: mneme_desktop::model::WorkspaceController,
 ) -> Result<CommandOutcome, CommandFailure> {
     if let Err(error) = controller.refresh() {
-        let mut failure = command_failure(controller, &error);
-        failure.message = format!(
-            "the image is in the unsaved draft, but the draft could not be refreshed: {}",
-            failure.message
-        );
-        return Err(failure);
+        return Err(image_draft_failure(
+            command_failure(controller, &error),
+            "refreshed",
+        ));
     }
     match controller.apply(mneme_desktop::model::views::runtime::UiIntent::RebaseDraft) {
         Ok(_) => Ok(changed(
@@ -1044,15 +1042,20 @@ fn rebase_after_image_import(
             "image inserted · draft rebased to the current revision · note not saved".to_owned(),
             CommitEffect::Draft,
         )),
-        Err(error) => {
-            let mut failure = command_failure(controller, &error);
-            failure.message = format!(
-                "the image is in the unsaved draft, but the draft could not be rebased: {}",
-                failure.message
-            );
-            Err(failure)
-        }
+        Err(error) => Err(image_draft_failure(
+            command_failure(controller, &error),
+            "rebased",
+        )),
     }
+}
+
+/// Report an image-import failure, keeping the imported draft.
+fn image_draft_failure(mut failure: CommandFailure, action: &str) -> CommandFailure {
+    failure.message = format!(
+        "the image is in the unsaved draft, but the draft could not be {action}: {}",
+        failure.message
+    );
+    failure
 }
 
 /// Commit the draft as a new note.

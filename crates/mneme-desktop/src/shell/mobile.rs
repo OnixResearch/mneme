@@ -1242,60 +1242,14 @@ impl State {
         };
         match inspector {
             crate::model::views::audit::ClaimInspector::Unavailable { target, reason, .. } => {
-                iced::widget::column![
-                    iced::widget::text(format!("Claim {target} is unavailable.")),
-                    iced::widget::text(reason.clone()).style(crate::design::muted_text),
-                ]
-                .spacing(crate::design::SPACE_SM)
-                .into()
+                proposal_unavailable(target, reason)
             }
             crate::model::views::audit::ClaimInspector::Available {
                 metadata,
                 explanation,
                 evidence,
                 ..
-            } => {
-                let claim = &explanation.assertion;
-                let mut content = iced::widget::column![
-                    iced::widget::text(format!("{} · {}", claim.subject, claim.predicate))
-                        .size(crate::design::TEXT_LG),
-                    iced::widget::text(format!(
-                        "Value: {}",
-                        mneme_core::text::render(&claim.value)
-                    )),
-                    iced::widget::text(format!(
-                        "Proposed by {} · {} · evidence {}",
-                        claim.asserted_by,
-                        claim.lifecycle.symbol(),
-                        evidence.len()
-                    )),
-                    iced::widget::text(format!(
-                        "Base revision {} · generation {}",
-                        metadata.revision, metadata.generation
-                    ))
-                    .size(crate::design::TEXT_SM)
-                    .style(crate::design::muted_text),
-                ]
-                .spacing(crate::design::SPACE_SM);
-                if claim.lifecycle == mneme_core::Lifecycle::Proposed {
-                    content = content.push(
-                        iced::widget::row![
-                            iced::widget::button("Accept")
-                                .style(crate::design::primary_button)
-                                .on_press(Message::DecideProposal {
-                                    should_accept: true
-                                }),
-                            iced::widget::button("Reject")
-                                .style(crate::design::secondary_button)
-                                .on_press(Message::DecideProposal {
-                                    should_accept: false
-                                }),
-                        ]
-                        .spacing(crate::design::SPACE_SM),
-                    );
-                }
-                content.into()
-            }
+            } => proposal_available(explanation, evidence, metadata),
         }
     }
 
@@ -1573,6 +1527,90 @@ impl State {
             self.media.image = None;
         }
     }
+}
+
+/// The reason an inspected claim cannot be shown.
+fn proposal_unavailable<'a>(
+    target: &'a mneme_core::RecordId,
+    reason: &'a str,
+) -> iced::Element<'a, Message> {
+    iced::widget::column![
+        iced::widget::text(format!("Claim {target} is unavailable.")),
+        iced::widget::text(reason).style(crate::design::muted_text),
+    ]
+    .spacing(crate::design::SPACE_SM)
+    .into()
+}
+
+/// The proposal's claim, origin, base and decision controls.
+fn proposal_available<'a>(
+    explanation: &'a mneme_memory::Explanation,
+    evidence: &'a [crate::model::views::audit::ClaimEvidence],
+    metadata: &'a crate::model::views::ViewMetadata,
+) -> iced::Element<'a, Message> {
+    let claim = &explanation.assertion;
+    let mut content = iced::widget::column![
+        proposal_claim_heading(claim),
+        iced::widget::text(format!("Value: {}", mneme_core::text::render(&claim.value))),
+        proposal_origin_line(claim, evidence),
+        proposal_metadata_line(metadata),
+    ]
+    .spacing(crate::design::SPACE_SM);
+    if claim.lifecycle == mneme_core::Lifecycle::Proposed {
+        content = content.push(proposal_decision_row());
+    }
+    content.into()
+}
+
+/// The claim's subject and predicate.
+fn proposal_claim_heading(claim: &mneme_memory::AssertionView) -> iced::Element<'_, Message> {
+    iced::widget::text(format!("{} · {}", claim.subject, claim.predicate))
+        .size(crate::design::TEXT_LG)
+        .into()
+}
+
+/// Who proposed the claim, its lifecycle and evidence count.
+fn proposal_origin_line<'a>(
+    claim: &'a mneme_memory::AssertionView,
+    evidence: &'a [crate::model::views::audit::ClaimEvidence],
+) -> iced::Element<'a, Message> {
+    iced::widget::text(format!(
+        "Proposed by {} · {} · evidence {}",
+        claim.asserted_by,
+        claim.lifecycle.symbol(),
+        evidence.len()
+    ))
+    .into()
+}
+
+/// The proposal's base revision and generation.
+fn proposal_metadata_line(
+    metadata: &crate::model::views::ViewMetadata,
+) -> iced::Element<'_, Message> {
+    iced::widget::text(format!(
+        "Base revision {} · generation {}",
+        metadata.revision, metadata.generation
+    ))
+    .size(crate::design::TEXT_SM)
+    .style(crate::design::muted_text)
+    .into()
+}
+
+/// The accept and reject controls for the proposal.
+fn proposal_decision_row() -> iced::widget::Row<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Accept")
+            .style(crate::design::primary_button)
+            .on_press(Message::DecideProposal {
+                should_accept: true
+            }),
+        iced::widget::button("Reject")
+            .style(crate::design::secondary_button)
+            .on_press(Message::DecideProposal {
+                should_accept: false
+            }),
+    ]
+    .spacing(crate::design::SPACE_SM)
 }
 
 /// A one-line muted note for content the phone view does not render.

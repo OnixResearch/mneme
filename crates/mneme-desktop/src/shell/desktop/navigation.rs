@@ -2189,33 +2189,53 @@ fn change(state: &mut State, edit: impl FnOnce(&mut Navigator)) -> iced::Task<Me
 /// Remember what the inbox reports when the decision about the inspected
 /// claim is committed.
 pub(super) fn before_decision(state: &mut State, is_accepted: bool) {
-    let claim = state.claim_inspector.as_ref().and_then(|inspector| {
-        let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
-            inspector
-        else {
-            return None;
-        };
-        let assertion = &explanation.assertion;
-        let listed = state.inbox.as_ref().and_then(|inbox| {
-            inbox
-                .proposals
-                .items
-                .iter()
-                .find(|proposal| proposal.claim == assertion.record.record_id)
-        });
-        Some(listed.map_or_else(
-            || {
-                format!(
-                    "{}: {}",
-                    assertion.predicate,
-                    mneme_core::text::render(&assertion.value)
-                )
-            },
-            mneme_notes::listing::inbox::claim_text,
-        ))
-    });
+    let claim = state
+        .claim_inspector
+        .as_ref()
+        .and_then(|inspector| decided_claim(state, inspector));
     let verb = if is_accepted { "Accepted" } else { "Rejected" };
     state.navigation.decided = claim.map(|claim| format!("{verb}: {claim}"));
+}
+
+/// The label a committed decision reports for the inspected claim.
+fn decided_claim(
+    state: &State,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
+) -> Option<String> {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
+        inspector
+    else {
+        return None;
+    };
+    let assertion = &explanation.assertion;
+    Some(claim_label(assertion, state.inbox.as_ref()))
+}
+
+/// The inbox's label for the assertion, or its predicate and value.
+fn claim_label(
+    assertion: &mneme_memory::AssertionView,
+    inbox: Option<&mneme_desktop::model::review::Inbox>,
+) -> String {
+    let listed = inbox.and_then(|inbox| {
+        inbox
+            .proposals
+            .items
+            .iter()
+            .find(|proposal| proposal.claim == assertion.record.record_id)
+    });
+    listed.map_or_else(
+        || assertion_label(assertion),
+        mneme_notes::listing::inbox::claim_text,
+    )
+}
+
+/// The fallback label when the inbox does not list the claim.
+fn assertion_label(assertion: &mneme_memory::AssertionView) -> String {
+    format!(
+        "{}: {}",
+        assertion.predicate,
+        mneme_core::text::render(&assertion.value)
+    )
 }
 
 /// Close the inbox's review card once its decision is committed, and say

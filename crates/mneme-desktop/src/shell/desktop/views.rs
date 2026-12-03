@@ -1030,7 +1030,7 @@ pub(super) fn main_pane(
         return inbox_pane(state);
     }
     if state.context_tab == ContextTab::Engine {
-        return memory_pane(state);
+        return engine::memory_pane(state);
     }
     note_pane(state, layout)
 }
@@ -1378,29 +1378,60 @@ fn inbox_review_card<'a>(
     };
     let assertion = &explanation.assertion;
     let is_proposed = assertion.lifecycle == mneme_core::Lifecycle::Proposed;
-    let mut card = review_card_claim(assertion, inbox, evidence);
+    let card = review_card_claim(assertion, inbox, evidence);
+    Some(review_card_container(review_card_body(
+        state,
+        card,
+        is_proposed,
+    )))
+}
+
+/// The rationale input, actions and message that follow the claim.
+fn review_card_body<'a>(
+    state: &'a State,
+    mut card: iced::widget::Column<'a, Message>,
+    is_proposed: bool,
+) -> iced::widget::Column<'a, Message> {
     if is_proposed {
-        card = card.push(
-            iced::widget::text_input("Why (optional)", &state.proposal_rationale)
-                .on_input(Message::ProposalRationale)
-                .style(mneme_desktop::design::text_input_style),
-        );
+        card = card.push(review_rationale_input(state));
     }
     card = card.push(review_card_actions(state, is_proposed));
-    if !state.proposal_message.is_empty() {
-        card = card.push(
-            iced::widget::text(state.proposal_message.as_str())
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::muted_text),
-        );
+    if let Some(message) = review_card_message(state) {
+        card = card.push(message);
+    }
+    card
+}
+
+/// The optional rationale the reviewer types with the decision.
+fn review_rationale_input(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::text_input("Why (optional)", &state.proposal_rationale)
+        .on_input(Message::ProposalRationale)
+        .style(mneme_desktop::design::text_input_style)
+        .into()
+}
+
+/// The last decision's message, when there is one.
+fn review_card_message(state: &State) -> Option<iced::Element<'_, Message>> {
+    if state.proposal_message.is_empty() {
+        return None;
     }
     Some(
-        iced::widget::container(card)
-            .padding(mneme_desktop::design::SPACE_MD)
-            .width(iced::Length::Fill)
-            .style(mneme_desktop::design::raised_surface)
+        iced::widget::text(state.proposal_message.as_str())
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
             .into(),
     )
+}
+
+/// Frame the review card as the raised surface of the inbox pane.
+fn review_card_container<'a>(
+    card: iced::widget::Column<'a, Message>,
+) -> iced::Element<'a, Message> {
+    iced::widget::container(card)
+        .padding(mneme_desktop::design::SPACE_MD)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
 }
 
 /// The claim under review, who proposed it, and up to three quoted excerpts
@@ -1962,40 +1993,6 @@ fn inbox_activity(
         );
     }
     section.into()
-}
-
-fn memory_pane(state: &State) -> iced::Element<'_, Message> {
-    iced::widget::container(
-        iced::widget::column![
-            iced::widget::row![
-                iced::widget::column![
-                    iced::widget::text("Engine workbench")
-                        .size(mneme_desktop::design::TEXT_XL)
-                        .font(bold_font()),
-                    iced::widget::text("Bounded tables, graphs, evidence, checkpoints, and recall")
-                        .size(mneme_desktop::design::TEXT_SM)
-                        .style(mneme_desktop::design::muted_text),
-                ]
-                .spacing(2)
-                .width(iced::Length::Fill),
-                iced::widget::button("Back to note")
-                    .padding([5, 10])
-                    .style(mneme_desktop::design::secondary_button)
-                    .on_press(Message::SetContextTab(ContextTab::Links)),
-            ]
-            .spacing(mneme_desktop::design::SPACE_MD)
-            .align_y(iced::Alignment::Center),
-            iced::widget::scrollable(memory_section(state))
-                .style(mneme_desktop::design::scrollable_style)
-                .height(iced::Length::Fill),
-        ]
-        .spacing(mneme_desktop::design::SPACE_MD)
-        .padding(mneme_desktop::design::SPACE_LG),
-    )
-    .width(iced::Length::Fill)
-    .height(iced::Length::Fill)
-    .style(mneme_desktop::design::card)
-    .into()
 }
 
 fn note_pane(
@@ -2649,7 +2646,37 @@ fn draft_candidate_row(
     candidate: &mneme_desktop::model::views::persistence::DraftCandidate,
 ) -> iced::Element<'_, Message> {
     let preview = candidate.draft.source.chars().take(160).collect::<String>();
-    let identity = format!(
+    let mut row = draft_row_body(candidate, &preview);
+    if candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final {
+        row = row.push(
+            iced::widget::button("Recover this exact version")
+                .padding([4, 9])
+                .style(mneme_desktop::design::primary_button)
+                .on_press(Message::RecoverDraft(candidate.clone())),
+        );
+    }
+    row.into()
+}
+
+/// The identity and preview line of one draft candidate.
+fn draft_row_body<'a>(
+    candidate: &'a mneme_desktop::model::views::persistence::DraftCandidate,
+    preview: &str,
+) -> iced::widget::Column<'a, Message> {
+    iced::widget::column![
+        iced::widget::text(draft_identity(candidate))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(format!("Preview: {preview}"))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(2)
+}
+
+/// The document, session, version and artifact kind of one candidate.
+fn draft_identity(candidate: &mneme_desktop::model::views::persistence::DraftCandidate) -> String {
+    format!(
         "document {} · session {} · version {} · {}",
         candidate.draft.document,
         candidate.session_id.as_deref().unwrap_or("legacy"),
@@ -2660,25 +2687,7 @@ fn draft_candidate_row(
                 "interrupted temporary",
             mneme_desktop::model::views::persistence::DraftArtifact::Quarantined => "quarantined",
         }
-    );
-    let mut row = iced::widget::column![
-        iced::widget::text(identity)
-            .size(mneme_desktop::design::TEXT_XS)
-            .style(mneme_desktop::design::faint_text),
-        iced::widget::text(format!("Preview: {preview}"))
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text),
-    ]
-    .spacing(2);
-    if candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final {
-        row = row.push(
-            iced::widget::button("Recover this exact version")
-                .padding([4, 9])
-                .style(mneme_desktop::design::primary_button)
-                .on_press(Message::RecoverDraft(candidate.clone())),
-        );
-    }
-    row.into()
+    )
 }
 
 fn empty_note_content(state: &State) -> iced::Element<'_, Message> {
@@ -4090,48 +4099,45 @@ fn property_selection_label(state: &State) -> Option<iced::Element<'_, Message>>
 fn draft_controls(
     document: &mneme_desktop::model::views::runtime::DocumentState,
 ) -> iced::Element<'_, Message> {
-    let behind = if document.draft_base_is_behind() {
+    iced::widget::column![
+        iced::widget::text(draft_behind_message(document))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        draft_action_row(),
+    ]
+    .spacing(4)
+    .into()
+}
+
+/// Say whether the draft is behind the committed revision.
+fn draft_behind_message(document: &mneme_desktop::model::views::runtime::DocumentState) -> String {
+    if document.draft_base_is_behind() {
         format!(
             " The draft is behind revision {}; rebase it, save it as a copy, or discard it.",
             document.revision
         )
     } else {
         " The draft is based on the current committed revision.".to_owned()
-    };
-    iced::widget::column![
-        iced::widget::text(behind)
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text),
-        iced::widget::row![
-            iced::widget::button("Rebase draft")
-                .padding([5, 10])
-                .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::RebaseDraft),
-            iced::widget::button("Save as copy")
-                .padding([5, 10])
-                .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::SaveAsCopy),
-            iced::widget::button("Discard draft")
-                .padding([5, 10])
-                .style(mneme_desktop::design::primary_button)
-                .on_press(Message::DiscardDraft),
-        ]
-        .spacing(mneme_desktop::design::SPACE_XS),
-    ]
-    .spacing(4)
-    .into()
+    }
 }
 
-fn memory_section(state: &State) -> iced::Element<'_, Message> {
-    iced::widget::column![
-        engine::table_section(state),
-        engine::graph_section(state),
-        engine::inspector_section(state),
-        engine::checkpoint_section(state),
-        engine::recall_section(state),
+/// The three explicit draft reconciliation actions.
+fn draft_action_row() -> iced::widget::Row<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Rebase draft")
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::RebaseDraft),
+        iced::widget::button("Save as copy")
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::SaveAsCopy),
+        iced::widget::button("Discard draft")
+            .padding([5, 10])
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::DiscardDraft),
     ]
-    .spacing(16)
-    .into()
+    .spacing(mneme_desktop::design::SPACE_XS)
 }
 
 /// The widest a hover card grows, in logical pixels.
