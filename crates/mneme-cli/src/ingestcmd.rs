@@ -9,8 +9,6 @@ pub(crate) mod identifier;
 pub(crate) mod metadata;
 pub(crate) mod transport;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use sha2::Digest;
 
 use transport::HttpTransport;
@@ -327,7 +325,7 @@ fn resolve_paper_identity(
 fn new_paper_identity(
     scope: &mneme_core::ScopeId,
     meta: &metadata::Paper,
-    used_citekeys: &BTreeSet<String>,
+    used_citekeys: &std::collections::BTreeSet<String>,
 ) -> PaperIdentity {
     let citekey = disambiguate_citekey(&meta.citekey, used_citekeys);
     let paper_key = format!("mneme-paper-v1:{scope}:{}", meta.canonical_id);
@@ -987,9 +985,9 @@ struct ExistingPaperEntity {
 fn query_paper_entities(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-) -> Result<(Vec<ExistingPaperEntity>, BTreeSet<String>), crate::CliError> {
+) -> Result<(Vec<ExistingPaperEntity>, std::collections::BTreeSet<String>), crate::CliError> {
     let mut papers = Vec::new();
-    let mut citekeys = BTreeSet::new();
+    let mut citekeys = std::collections::BTreeSet::new();
     let mut query = paper_entity_query(scope);
     loop {
         let page = query_entity_page(workspace, &query)?;
@@ -1026,7 +1024,7 @@ fn record_paper_entity_page(
     scope: &mneme_core::ScopeId,
     page: &mneme_store::MetadataPage<mneme_store::EntityMetadata>,
     papers: &mut Vec<ExistingPaperEntity>,
-    citekeys: &mut BTreeSet<String>,
+    citekeys: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), crate::CliError> {
     for row in &page.items {
         let Some(record) = lookup_record(workspace, row.record_id)? else {
@@ -1091,7 +1089,7 @@ fn document_for_entity_in_page(
 }
 
 fn property_string<'a>(
-    props: &'a BTreeMap<mneme_core::Value, mneme_core::Value>,
+    props: &'a std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     name: &str,
 ) -> Option<&'a str> {
     let key = mneme_core::Value::symbol(name);
@@ -1099,14 +1097,16 @@ fn property_string<'a>(
 }
 
 fn property_sequence<'a>(
-    props: &'a BTreeMap<mneme_core::Value, mneme_core::Value>,
+    props: &'a std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     name: &str,
 ) -> Option<&'a [mneme_core::Value]> {
     let key = mneme_core::Value::symbol(name);
     props.get(&key).and_then(mneme_core::Value::as_sequence)
 }
 
-fn paper_entity_ids(props: &BTreeMap<mneme_core::Value, mneme_core::Value>) -> Vec<String> {
+fn paper_entity_ids(
+    props: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+) -> Vec<String> {
     let mut ext_ids = Vec::new();
     if let Some(ext) = property_string(props, "external-id") {
         push_unique_id(&mut ext_ids, ext);
@@ -1122,7 +1122,7 @@ fn paper_entity_ids(props: &BTreeMap<mneme_core::Value, mneme_core::Value>) -> V
 }
 
 fn paper_entity_labels(
-    props: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    props: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     scope: &mneme_core::ScopeId,
     ext_ids: &[String],
 ) -> (String, String) {
@@ -1159,7 +1159,7 @@ fn paper_entity_from_record(
 /// Record the paper entity a stored record projects, when it projects one.
 fn record_paper_entity(
     papers: &mut Vec<ExistingPaperEntity>,
-    citekeys: &mut BTreeSet<String>,
+    citekeys: &mut std::collections::BTreeSet<String>,
     record: &mneme_core::RecordEnvelope,
     scope: &mneme_core::ScopeId,
 ) {
@@ -1195,7 +1195,7 @@ fn collect_external_ids(meta: &metadata::Paper) -> Vec<String> {
     ids
 }
 
-fn disambiguate_citekey(base: &str, used: &BTreeSet<String>) -> String {
+fn disambiguate_citekey(base: &str, used: &std::collections::BTreeSet<String>) -> String {
     if !used.contains(base) {
         return base.to_owned();
     }
@@ -1253,7 +1253,7 @@ fn build_paper_entity_draft(input: EntityDraftInput<'_>) -> mneme_store::RecordD
 
 fn entity_properties(
     input: &EntityDraftInput<'_>,
-) -> BTreeMap<mneme_core::Symbol, mneme_core::Value> {
+) -> std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value> {
     let mut properties = entity_id_properties(input);
     properties.extend(paper_label_properties(input));
     properties.extend(entity_bibliographic_properties(input.meta));
@@ -1262,8 +1262,8 @@ fn entity_properties(
 
 fn entity_id_properties(
     input: &EntityDraftInput<'_>,
-) -> BTreeMap<mneme_core::Symbol, mneme_core::Value> {
-    let mut properties = BTreeMap::new();
+) -> std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value> {
+    let mut properties = std::collections::BTreeMap::new();
     properties.insert(
         mneme_core::Symbol::from("external-id"),
         mneme_core::Value::string(input.meta.canonical_id.clone()),
@@ -1286,8 +1286,8 @@ fn external_id_values(input: &EntityDraftInput<'_>) -> Vec<mneme_core::Value> {
 
 fn paper_label_properties(
     input: &EntityDraftInput<'_>,
-) -> BTreeMap<mneme_core::Symbol, mneme_core::Value> {
-    let mut properties = BTreeMap::new();
+) -> std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value> {
+    let mut properties = std::collections::BTreeMap::new();
     properties.insert(
         mneme_core::Symbol::from("citekey"),
         mneme_core::Value::string(input.citekey.to_owned()),
@@ -1301,7 +1301,7 @@ fn paper_label_properties(
 
 fn entity_bibliographic_properties(
     meta: &metadata::Paper,
-) -> BTreeMap<mneme_core::Symbol, mneme_core::Value> {
+) -> std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value> {
     let mut properties = entity_author_properties(meta);
     if let Some(published) = &meta.published_date {
         properties.insert(
@@ -1318,8 +1318,8 @@ fn entity_bibliographic_properties(
 
 fn entity_author_properties(
     meta: &metadata::Paper,
-) -> BTreeMap<mneme_core::Symbol, mneme_core::Value> {
-    let mut properties = BTreeMap::new();
+) -> std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value> {
+    let mut properties = std::collections::BTreeMap::new();
     properties.insert(
         mneme_core::Symbol::from("authors"),
         mneme_core::Value::sequence(
@@ -1335,7 +1335,7 @@ fn entity_author_properties(
 
 fn paper_entity_payload(
     meta: &metadata::Paper,
-    properties: BTreeMap<mneme_core::Symbol, mneme_core::Value>,
+    properties: std::collections::BTreeMap<mneme_core::Symbol, mneme_core::Value>,
 ) -> mneme_core::Payload {
     mneme_core::Payload::new([
         (
