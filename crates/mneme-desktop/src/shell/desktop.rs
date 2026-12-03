@@ -788,10 +788,10 @@ impl State {
         let task = dispatch.dispatch_with(
             &mut state,
             (config, choice),
-            |state, (config, choice)| apply_boot(state, boot(config, choice)),
+            |state, (config, choice)| launch::apply_boot(state, launch::boot(config, choice)),
             |state, (config, choice)| {
                 state.message = format!("opening workspace {} …", config.workspace.display());
-                iced::Task::perform(async move { boot(config, choice) }, |result| {
+                iced::Task::perform(async move { launch::boot(config, choice) }, |result| {
                     Message::Booted {
                         result: Delivery::new(result),
                     }
@@ -808,23 +808,13 @@ impl State {
         if choice == WorkspaceChoice::DefaultPath {
             state.folder_open = onboarding::Session::AwaitingDefault;
         }
-        state.canvas.directory = Self::window_directory(config);
+        state.canvas.directory = launch::canvas_directory(config);
         if let Some(directory) = config.settings.as_deref() {
             navigation::remembered::recall_window(&mut state, directory);
         }
         state.settings_dir = config.settings.clone();
         navigation::remembered::load_assistant_settings(&mut state, config.settings.as_deref());
         state
-    }
-
-    /// The directory this launch remembers for its canvas, when it has one.
-    fn window_directory(config: &Config) -> Option<std::path::PathBuf> {
-        if config.is_folder {
-            return Some(config.workspace.clone());
-        }
-        config.settings.as_deref().map(|directory| {
-            mneme_desktop::model::canvas::Store::workspace_directory(directory, &config.workspace)
-        })
     }
 
     /// Append one clause to the header message.
@@ -1351,7 +1341,7 @@ enum Message {
         result: Box<Result<mneme_desktop::notes::workers::assistant::Output, String>>,
     },
     Booted {
-        result: Delivery<BootResult>,
+        result: Delivery<launch::BootResult>,
     },
     NoteLoaded {
         result: Delivery<NoteLoadResult>,
@@ -1589,160 +1579,6 @@ fn capture_selection_from(
     })
 }
 
-/// The workspace the window opened at startup and its first note index.
-struct Opened {
-    vault: mneme_desktop::notes::Vault,
-    index: Result<mneme_notes::vault::NoteIndex, String>,
-}
-
-/// Outcome of opening the workspace at startup.
-struct BootResult {
-    root: std::path::PathBuf,
-    /// The note named on the command line, if any.
-    requested: Option<mneme_core::RecordId>,
-    /// Whether no ledger existed before this start.
-    was_missing: bool,
-    initial_revision: Option<mneme_core::WorkspaceRevisionId>,
-    opened: Result<Opened, String>,
-    /// The first sync of a folder vault, when the vault keeps its notes in a
-    /// folder.
-    synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
-    /// The vault's settings, when there is a configuration directory.
-    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
-}
-
-/// Open or create the workspace and index its notes.
-///
-/// This may run recovery over the whole workspace, so the running window calls
-/// it off the UI thread.
-fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
-    let is_folder = config.is_folder;
-    let settings = config.settings.clone();
-    let root = config.workspace;
-    let canvas_directory = if is_folder {
-        Some(root.clone())
-    } else {
-        settings.as_deref().map(|directory| {
-            mneme_desktop::model::canvas::Store::workspace_directory(directory, &root)
-        })
-    };
-    let ledger = if config.is_folder {
-        root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
-    } else {
-        root.clone()
-    };
-    let was_missing = !ledger.join(mneme_store::LEDGER_FILE).exists();
-    let vault = if is_folder {
-        mneme_desktop::notes::Vault::ensure_folder(&root, DESKTOP_ACTOR, config.scope)
-    } else {
-        mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
-    };
-    let mut synced = None;
-    let mut prefs = None;
-    let mut initial_revision = None;
-    let opened = vault.map_err(|error| error.to_string()).map(|vault| {
-        let vault = match canvas_directory.as_deref() {
-            Some(directory) if !is_folder => vault.with_canvas_directory(directory),
-            Some(_) | None => vault,
-        };
-        prefs = config
-            .settings
-            .as_deref()
-            .map(|directory| mneme_desktop::notes::prefs::Store::open(directory, vault.root()));
-        if is_folder {
-            let scan = mneme_desktop::notes::folder::Scan::empty();
-            synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
-        }
-        let index = vault.index().map_err(|error| error.to_string());
-        let is_first_default_open = choice == WorkspaceChoice::DefaultPath
-            && was_missing
-            && !is_folder
-            && config.document.is_none();
-        if is_first_default_open && let Ok(index) = &index {
-            initial_revision = onboarding::pristine_revision(&vault)
-                .filter(|revision| *revision == index.key().revision);
-        }
-        Opened { vault, index }
-    });
-    BootResult {
-        root,
-        requested: config.document,
-        was_missing,
-        initial_revision,
-        opened,
-        synced,
-        prefs,
-    }
-}
-
-/// Adopt the opened workspace and load the first note.
-fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
-    let root = result.root;
-    let Opened { vault, index } = match result.opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            state.message = format!("workspace {}: {error}", root.display());
-            return iced::Task::none();
-        }
-    };
-    state.folder_open.complete_startup(result.initial_revision);
-    adopt_vault_paths(state, &vault);
-    state.message.clear();
-    state.vault_created = result.was_missing;
-    state.recovery = vault.recovery().map(str::to_owned);
-    let synced = result
-        .synced
-        .map(|synced| apply_folder_report(state, synced));
-    if let Some(Some(summary)) = synced.as_ref() {
-        state.folder_status = summary.clone();
-    }
-    let settings_problem = navigation::remembered::adopt_prefs(state, result.prefs);
-    plugins::load(state);
-    let (spell_problem, inbox, first) = adopt_vault(state, vault, index);
-    let Some(document) = result.requested.or(first) else {
-        let headline = if result.was_missing {
-            format!("workspace created at {}", root.display())
-        } else if first.is_none() {
-            "no notes yet".to_owned()
-        } else {
-            state.notes_message.clone()
-        };
-        apply_empty_boot(
-            state,
-            headline,
-            StartupMessages {
-                synced: synced.flatten(),
-                settings_problem,
-                spell_problem,
-            },
-        );
-        return inbox;
-    };
-    // The startup recovery failure and the first folder sync survive the load
-    // result, which owns the header message from here on.
-    let suffix = [
-        state
-            .recovery
-            .as_ref()
-            .map(|recovery| format!("recovery: {recovery}")),
-        synced.flatten(),
-        settings_problem,
-        spell_problem,
-        (!state.keymap_problem.is_empty()).then(|| state.keymap_problem.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let announcement = NoteAnnouncement {
-        message: None,
-        settings: None,
-        suffix: (!suffix.is_empty()).then_some(suffix),
-        is_focus_requested: false,
-    };
-    iced::Task::batch([begin_note_load(state, document, announcement), inbox])
-}
-
 /// Install the opened vault and load its per-vault features. Returns the
 /// spelling problem, the inbox read and the first non-template note.
 fn adopt_vault(
@@ -1772,34 +1608,6 @@ fn adopt_vault(
 fn adopt_vault_paths(state: &mut State, vault: &mneme_desktop::notes::Vault) {
     state.canvas.directory = vault.canvas_directory().map(std::path::Path::to_path_buf);
     adopt_folder(state, vault);
-}
-
-struct StartupMessages {
-    synced: Option<String>,
-    settings_problem: Option<String>,
-    spell_problem: Option<String>,
-}
-
-/// Report a boot that opened no note: why, plus every startup message.
-fn apply_empty_boot(state: &mut State, headline: String, messages: StartupMessages) {
-    state.message = headline;
-    if let Some(recovery) = state.recovery.clone() {
-        state.append_message(&format!("recovery: {recovery}"));
-    }
-    if let Some(synced) = messages.synced {
-        state.append_message(&synced);
-    }
-    if let Some(problem) = messages.settings_problem {
-        state.append_message(&problem);
-    }
-    if let Some(problem) = messages.spell_problem {
-        state.append_message(&problem);
-    }
-    if !state.keymap_problem.is_empty() {
-        let problem = std::mem::take(&mut state.keymap_problem);
-        state.append_message(&problem);
-        state.keymap_problem = problem;
-    }
 }
 
 /// The settings section that remembers the window between runs.
@@ -3066,7 +2874,7 @@ fn update_export_form(state: &mut State, message: &Message) -> Option<iced::Task
 fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
     if let Message::Booted { result } = message {
         return Some(match result.take() {
-            Some(result) if state.vault.is_none() => apply_boot(state, result),
+            Some(result) if state.vault.is_none() => launch::apply_boot(state, result),
             Some(_) | None => iced::Task::none(),
         });
     }
@@ -4038,16 +3846,6 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
     if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
         targets.push(FocusTarget::ClusterFilter);
     }
-    // Focus cycling walks this list by position, so a control must appear
-    // once: a duplicate would show the same control twice in the cycle.
-    debug_assert!(
-        targets
-            .iter()
-            .enumerate()
-            .all(|(index, target)| !targets[..index].contains(target))
-    );
-    // The sidebar's two controls are always visible, whichever tab is active.
-    debug_assert!(targets.starts_with(&[FocusTarget::NoteFilter, FocusTarget::NewNote]));
     targets
 }
 

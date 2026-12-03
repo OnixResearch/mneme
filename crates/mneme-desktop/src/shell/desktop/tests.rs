@@ -4344,7 +4344,7 @@ fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
 /// Run the startup read a background dispatch would run and deliver its message.
 fn deliver_boot(state: &mut State, config: Config) {
     let message = Message::Booted {
-        result: Delivery::new(boot(config, WorkspaceChoice::ExplicitPath)),
+        result: Delivery::new(super::launch::boot(config, WorkspaceChoice::ExplicitPath)),
     };
     let clone = message.clone();
     let _ = update(state, clone);

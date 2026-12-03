@@ -63,7 +63,7 @@ pub(super) enum Action {
     Path(String),
     Submit,
     Cancel,
-    Finished(Delivery<Result<BootResult, Refusal>>),
+    Finished(Delivery<Result<super::launch::BootResult, Refusal>>),
 }
 
 pub(super) enum Refusal {
@@ -323,7 +323,7 @@ fn open(
     mut config: Config,
     source: &mneme_desktop::notes::Vault,
     revision: mneme_core::WorkspaceRevisionId,
-) -> Result<BootResult, Refusal> {
+) -> Result<super::launch::BootResult, Refusal> {
     if pristine_revision(source) != Some(revision) {
         return Err(Refusal::DefaultChanged);
     }
@@ -360,18 +360,18 @@ fn refuse_overlap(folder: &std::path::Path, root: &std::path::Path) -> Result<()
 }
 
 /// Boot the validated folder and report the folder that opened.
-fn open_folder(config: Config) -> Result<BootResult, Refusal> {
-    let result = boot(config, WorkspaceChoice::ExplicitPath);
-    if let Err(error) = &result.opened {
-        return Err(Refusal::Folder(format!(
-            "{}: {error}",
-            result.root.display()
-        )));
+fn open_folder(config: Config) -> Result<super::launch::BootResult, Refusal> {
+    let result = super::launch::boot(config, WorkspaceChoice::ExplicitPath);
+    if let Some(error) = result.folder_error() {
+        return Err(Refusal::Folder(error));
     }
     Ok(result)
 }
 
-fn finish(state: &mut State, result: Result<BootResult, Refusal>) -> iced::Task<Message> {
+fn finish(
+    state: &mut State,
+    result: Result<super::launch::BootResult, Refusal>,
+) -> iced::Task<Message> {
     let Session::Initial {
         revision,
         dialog: Some(Dialog::Opening { .. }),
@@ -386,11 +386,14 @@ fn finish(state: &mut State, result: Result<BootResult, Refusal>) -> iced::Task<
 }
 
 /// Apply one folder-open result to the shell.
-fn finish_result(state: &mut State, result: Result<BootResult, Refusal>) -> iced::Task<Message> {
+fn finish_result(
+    state: &mut State,
+    result: Result<super::launch::BootResult, Refusal>,
+) -> iced::Task<Message> {
     match result {
         Ok(result) => {
             reset_vault_state(state);
-            apply_boot(state, result)
+            super::launch::apply_boot(state, result)
         }
         Err(Refusal::DefaultChanged) => refuse_default(state),
         Err(Refusal::Folder(error)) => reopen_entry(state, error),
