@@ -109,15 +109,24 @@ fn run_miner(
     let command = miner_command(&args.exec, &args.args, operator_path);
     let stdout_text = execute_miner(command, &args.exec, request_json, &session.limits)?;
     let validated = validate_miner_proposal(&session, &stdout_text)?;
-    let (blob_drafts, resolved_blobs) = build_blob_drafts(
-        &validated.source_blobs,
-        &allowed_roots,
-        session.limits.max_bytes,
-    )?;
-    verify_miner_spans(&session, &validated, &resolved_blobs, &blob_drafts)?;
+    let blob_drafts = verified_blob_drafts(&session, &validated, &allowed_roots)?;
     let commit = commit_miner_proposal(session, args.actor, args.dry_run, &validated, blob_drafts)?;
     print_miner_report(&validated, &commit)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn verified_blob_drafts(
+    session: &MinerSession,
+    validated: &mneme_core::miner::ValidatedProposal,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<Vec<mneme_store::SourceBlobDraft>, crate::CliError> {
+    let (blob_drafts, resolved_blobs) = build_blob_drafts(
+        &validated.source_blobs,
+        allowed_roots,
+        session.limits.max_bytes,
+    )?;
+    verify_miner_spans(session, validated, &resolved_blobs, &blob_drafts)?;
+    Ok(blob_drafts)
 }
 
 /// Workspace handle, miner cursor, and resource bounds for one miner run.

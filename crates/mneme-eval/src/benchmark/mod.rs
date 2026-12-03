@@ -405,17 +405,13 @@ fn summarize_samples(
 ) -> report::RetrieverSummary {
     let metrics = means(samples.counted.iter().map(|(_, result)| *result));
     let subsets = subset_summaries(&samples.counted);
-    let returned: usize = samples
-        .counted
-        .iter()
-        .map(|(_, result)| result.returned)
-        .sum();
+    let mean_returned = samples.mean_returned();
     report::RetrieverSummary {
         id: id.to_owned(),
         configuration: retriever.configuration(),
         averaged: samples.counted.len(),
         statuses: samples.statuses,
-        mean_returned: mean(metrics::count(returned), samples.counted.len()),
+        mean_returned,
         subset_mean: subset_means(&subsets),
         metrics,
         subsets,
@@ -427,6 +423,13 @@ struct Samples<'a> {
     statuses: std::collections::BTreeMap<String, usize>,
     micros: Vec<u64>,
     counted: Vec<(&'a str, &'a report::QueryResult)>,
+}
+
+impl Samples<'_> {
+    fn mean_returned(&self) -> f64 {
+        let total: usize = self.counted.iter().map(|(_, result)| result.returned).sum();
+        mean(metrics::count(total), self.counted.len())
+    }
 }
 
 fn collect_results<'a>(rows: &'a [report::QueryRow], id: &str) -> Samples<'a> {

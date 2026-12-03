@@ -561,6 +561,7 @@ fn mirror_note(
         format: mneme_notes::Format::Markdown,
         source: &source,
     })
+    .map(|_| ())
     .map_err(err)
 }
 

@@ -683,19 +683,33 @@ fn is_engine_pin(line: &str) -> bool {
 }
 
 fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
-    let lines = flake.lines().collect::<Vec<_>>();
-    let starts = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.contains("url = \"ssh://git@github.com/brittonr/rats.git\""))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if starts.len() != 1 {
-        return Err("flake.nix must declare exactly one pinned Rats source".to_owned());
+    let mut lines = flake.lines();
+    let start = lines
+        .find(|line| is_rats_input(line))
+        .ok_or_else(|| RATS_PIN_COUNT.to_owned())?;
+    if lines.clone().any(is_rats_input) {
+        return Err(RATS_PIN_COUNT.to_owned());
     }
+    let (revision, nar_hash) = rats_pin_fields(std::iter::once(start).chain(lines).take(12))?;
+    if !super::source::is_hex_digest(revision, 40)
+        || !nar_hash.starts_with("sha256-")
+        || nar_hash.len() > 128
+    {
+        return Err("flake.nix Rats revision or NAR hash is invalid".to_owned());
+    }
+    Ok((revision.to_owned(), nar_hash.to_owned()))
+}
+
+const RATS_PIN_COUNT: &str = "flake.nix must declare exactly one pinned Rats source";
+
+fn is_rats_input(line: &str) -> bool {
+    line.contains("url = \"ssh://git@github.com/brittonr/rats.git\"")
+}
+
+fn rats_pin_fields<'a>(lines: impl Iterator<Item = &'a str>) -> Result<(&'a str, &'a str), String> {
     let mut revision = None;
     let mut nar_hash = None;
-    for line in lines.iter().skip(starts[0]).take(12) {
+    for line in lines {
         if line.contains("rev = ") {
             revision = Some(PinField::REVISION.read(line)?);
         }
@@ -708,13 +722,7 @@ fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
     }
     let revision = revision.ok_or_else(|| "flake.nix Rats pin has no revision".to_owned())?;
     let nar_hash = nar_hash.ok_or_else(|| "flake.nix Rats pin has no NAR hash".to_owned())?;
-    if !super::source::is_hex_digest(revision, 40)
-        || !nar_hash.starts_with("sha256-")
-        || nar_hash.len() > 128
-    {
-        return Err("flake.nix Rats revision or NAR hash is invalid".to_owned());
-    }
-    Ok((revision.to_owned(), nar_hash.to_owned()))
+    Ok((revision, nar_hash))
 }
 
 fn parse_iced_revision(cargo_lock: &str) -> Result<String, String> {

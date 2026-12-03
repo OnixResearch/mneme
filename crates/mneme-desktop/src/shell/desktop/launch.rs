@@ -389,19 +389,13 @@ fn adopt_opened(
     iced::Task<super::Message>,
     StartupMessages,
 ) {
-    let Opened {
-        vault,
-        index,
-        synced,
-        prefs,
-    } = opened;
-    super::adopt_vault_paths(state, &vault);
+    super::adopt_vault_paths(state, &opened.vault);
     state.message.clear();
-    state.recovery = vault.recovery().map(str::to_owned);
-    let synced = adopt_folder_sync(state, synced);
-    let settings_problem = super::navigation::remembered::adopt_prefs(state, prefs);
+    state.recovery = opened.vault.recovery().map(str::to_owned);
+    let synced = adopt_folder_sync(state, opened.synced);
+    let settings_problem = super::navigation::remembered::adopt_prefs(state, opened.prefs);
     super::plugins::load(state);
-    let (spell_problem, inbox, first) = super::adopt_vault(state, vault, index);
+    let (spell_problem, inbox, first) = super::adopt_vault(state, opened.vault, opened.index);
     (
         first,
         inbox,

@@ -713,6 +713,11 @@ enum SelectorChoice {
     Digest(String),
 }
 
+const MISSING_SELECTOR: &str =
+    "a retention operation requires exactly one of --source, --assertion or --digest";
+const MULTIPLE_SELECTORS: &str =
+    "a retention operation takes exactly one selector, but more than one was given";
+
 impl SelectorChoice {
     /// Take exactly one selector from the three flags.
     fn parse(selector: crate::RetentionSelector) -> Result<SelectorChoice, crate::CliError> {
@@ -725,14 +730,8 @@ impl SelectorChoice {
             (Some(source), None, None) => Ok(SelectorChoice::Source(source)),
             (None, Some(assertion), None) => Ok(SelectorChoice::Assertion(assertion)),
             (None, None, Some(digest)) => Ok(SelectorChoice::Digest(digest)),
-            (None, None, None) => Err(crate::CliError::Message(
-                "a retention operation requires exactly one of --source, --assertion or --digest"
-                    .to_owned(),
-            )),
-            _ => Err(crate::CliError::Message(
-                "a retention operation takes exactly one selector, but more than one was given"
-                    .to_owned(),
-            )),
+            (None, None, None) => Err(crate::CliError::Message(MISSING_SELECTOR.to_owned())),
+            _ => Err(crate::CliError::Message(MULTIPLE_SELECTORS.to_owned())),
         }
     }
 

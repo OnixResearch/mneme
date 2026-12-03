@@ -189,17 +189,16 @@ fn review_request(
     let rationale = options
         .rationale
         .unwrap_or_else(|| action.default_rationale().to_owned());
-    Ok(
-        mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
-            proposal_id,
-            action,
-            actor: options.actor.trim().to_owned(),
-            policy: options.policy,
-            rationale,
-            at,
-            idempotency_key: options.idempotency_key,
-        },
-    )
+    let request = mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
+        proposal_id,
+        action,
+        actor: options.actor.trim().to_owned(),
+        policy: options.policy,
+        rationale,
+        at,
+        idempotency_key: options.idempotency_key,
+    };
+    Ok(request)
 }
 
 fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {

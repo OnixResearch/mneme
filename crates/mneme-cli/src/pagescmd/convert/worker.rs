@@ -14,23 +14,27 @@ pub(super) struct TextMaterials {
     pub(super) authors: Vec<String>,
 }
 
-pub(super) fn pdftotext_materials(pdf_bytes: &[u8]) -> Result<TextMaterials, crate::CliError> {
-    let pdftotext = find_executable("pdftotext").ok_or_else(|| {
+pub(super) fn pdftotext_materials(
+    pdf_bytes: &[u8],
+    tools: &ToolSearch,
+) -> Result<TextMaterials, crate::CliError> {
+    let pdftotext = tools.find("pdftotext").ok_or_else(|| {
         crate::CliError::Message(
             "pdftotext executable not found in PATH; cannot extract local PDF text".to_owned(),
         )
     })?;
     let input = stage_pdf("mneme-pages-convert-", pdf_bytes)?;
-    extract_text_materials(&pdftotext, &input)
+    extract_text_materials(&pdftotext, &input, tools)
 }
 
 fn extract_text_materials(
     pdftotext: &std::path::Path,
     input: &StagedPdf,
+    tools: &ToolSearch,
 ) -> Result<TextMaterials, crate::CliError> {
     let version =
         tool_version(pdftotext, input.scratch.path()).unwrap_or_else(|| "unknown".to_owned());
-    let (meta_title, authors) = pdf_metadata(find_executable("pdfinfo").as_deref(), input);
+    let (meta_title, authors) = pdf_metadata(tools.find("pdfinfo").as_deref(), input);
     let raw_bytes = run_pdftotext(pdftotext, input)?;
     Ok(TextMaterials {
         raw_bytes,
@@ -86,8 +90,8 @@ fn run_pdftotext(
         .map_err(crate::CliError::Message)
 }
 
-pub(super) fn fetch_arxiv_html(url: &str) -> Result<Vec<u8>, crate::CliError> {
-    let curl = find_executable("curl").ok_or_else(|| {
+pub(super) fn fetch_arxiv_html(url: &str, tools: &ToolSearch) -> Result<Vec<u8>, crate::CliError> {
+    let curl = tools.find("curl").ok_or_else(|| {
         crate::CliError::Message("curl executable not found in PATH for arxiv-html".to_owned())
     })?;
     let scratch = scratch_dir("mneme-arxiv-html-")?;
@@ -109,20 +113,22 @@ fn curl_args(url: &str) -> [std::ffi::OsString; 9] {
     ]
 }
 
-fn find_executable(name: &str) -> Option<std::path::PathBuf> {
-    let path_var = process_path()?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
+/// The operator's executable search path, captured once by the converter shell.
+pub(super) struct ToolSearch(Option<std::ffi::OsString>);
 
-/// The process `PATH` this converter resolves external tools against.
-fn process_path() -> Option<std::ffi::OsString> {
-    std::env::var_os("PATH")
+impl ToolSearch {
+    pub(super) fn capture(
+        read_env: impl FnOnce(&'static str) -> Option<std::ffi::OsString>,
+    ) -> Self {
+        Self(read_env("PATH"))
+    }
+
+    fn find(&self, name: &str) -> Option<std::path::PathBuf> {
+        let path = self.0.as_deref()?;
+        std::env::split_paths(path)
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file())
+    }
 }
 
 fn tool_version(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> {
@@ -262,8 +268,8 @@ fn read_bounded<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Result<Vec
     Ok(buf)
 }
 
-fn run_pdfinfo(pdf_bytes: &[u8]) -> Option<String> {
-    let pdfinfo_path = find_executable("pdfinfo")?;
+fn run_pdfinfo(pdf_bytes: &[u8], tools: &ToolSearch) -> Option<String> {
+    let pdfinfo_path = tools.find("pdfinfo")?;
     let input = stage_pdf("mneme-pdf-info-", pdf_bytes).ok()?;
     let out = read_pdfinfo(&pdfinfo_path, &input).ok()?;
     Some(String::from_utf8_lossy(&out).into_owned())
@@ -277,8 +283,11 @@ fn read_pdfinfo(exe: &std::path::Path, input: &StagedPdf) -> Result<Vec<u8>, Str
     run_bounded_tool(exe, &args, input.scratch.path(), MAX_INFO_BYTES)
 }
 
-pub(super) fn probe_page_count(pdf_bytes: &[u8]) -> Result<Option<u32>, String> {
-    let Some(info) = run_pdfinfo(pdf_bytes) else {
+pub(super) fn probe_page_count(
+    pdf_bytes: &[u8],
+    tools: &ToolSearch,
+) -> Result<Option<u32>, String> {
+    let Some(info) = run_pdfinfo(pdf_bytes, tools) else {
         return Ok(None);
     };
     super::pdf::parse_page_count(&info)

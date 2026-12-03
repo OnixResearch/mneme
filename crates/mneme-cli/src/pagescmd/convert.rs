@@ -405,7 +405,8 @@ fn extract_via_pdftotext(
     source_url: Option<&str>,
     title_override: Option<&str>,
 ) -> Result<Extracted, crate::CliError> {
-    let materials = worker::pdftotext_materials(pdf_bytes)?;
+    let tools = worker::ToolSearch::capture(std::env::var_os);
+    let materials = worker::pdftotext_materials(pdf_bytes, &tools)?;
     let raw_text = pdf::decode_text(&materials.raw_bytes)?;
     let ir = pdf::parse_text_to_ir(
         &raw_text,
@@ -426,7 +427,8 @@ fn extract_via_arxiv_html(
     title_override: Option<&str>,
 ) -> Result<Extracted, crate::CliError> {
     let url = format!("https://arxiv.org/html/{arxiv_id}");
-    let html_bytes = worker::fetch_arxiv_html(&url)?;
+    let tools = worker::ToolSearch::capture(std::env::var_os);
+    let html_bytes = worker::fetch_arxiv_html(&url, &tools)?;
     let html = String::from_utf8_lossy(&html_bytes);
     let source = identity::ArxivSource {
         id: arxiv_id,
@@ -450,7 +452,8 @@ pub(crate) fn pdf_page_count(pdf_bytes: &[u8]) -> Result<u32, String> {
     if !pdf_bytes.starts_with(b"%PDF-") {
         return Err("input is not a valid PDF (missing %PDF- header)".to_owned());
     }
-    if let Some(pages) = worker::probe_page_count(pdf_bytes)? {
+    let tools = worker::ToolSearch::capture(std::env::var_os);
+    if let Some(pages) = worker::probe_page_count(pdf_bytes, &tools)? {
         return Ok(pages);
     }
     Ok(pdf::estimate_page_count(pdf_bytes))

@@ -507,7 +507,7 @@ mod tests {
     ) -> (tempfile::TempDir, State, Vec<mneme_core::RecordId>) {
         let (temp, vault, scope) = noted_vault();
         let documents = noted_documents(&vault, notes);
-        let state = noted_state(&temp, scope, documents.first().copied(), settings);
+        let state = noted_state(temp.path(), scope, documents.first().copied(), settings);
         (temp, state, documents)
     }
 
