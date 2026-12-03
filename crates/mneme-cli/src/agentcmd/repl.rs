@@ -30,14 +30,14 @@ pub(super) fn tool() -> serde_json::Value {
         "description": "Contract version 1: bounded, deterministic, read-only session-scoped Dynamic Datalog & Egglog REPL pinned to one workspace revision. Supports open, add_rule (including e-graph actions and lattice_merge), retract_rule, query_relation, explain_missing, eclasses, extract, advance, status, and close without mutating committed records.",
         "inputSchema": {
             "type": "object",
-            "properties": serde_json::Value::Object(repl_properties()),
+            "properties": serde_json::Value::Object(input_properties()),
             "required": ["contract_version", "request_id", "scope", "action"],
             "additionalProperties": false
         }
     })
 }
 
-fn repl_properties() -> serde_json::Map<String, serde_json::Value> {
+fn input_properties() -> serde_json::Map<String, serde_json::Value> {
     let mut properties = serde_json::Map::new();
     insert_envelope_properties(&mut properties);
     insert_action_properties(&mut properties);
@@ -371,7 +371,7 @@ fn open_session(
     }
     let open = parse_open_request(request.object, request.scope.clone())?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let session = open_repl(local_session, &mut workspace, open)?;
+    let session = open_session(local_session, &mut workspace, open)?;
     let summary = session
         .summary()
         .map_err(mneme_api::ApiError::from_datalog)?;
@@ -410,7 +410,7 @@ fn parse_open_request(
     })
 }
 
-fn open_repl(
+fn open_session(
     local_session: &mneme_api::LocalSession,
     workspace: &mut mneme_store::Workspace,
     request: OpenRequest,
@@ -709,57 +709,7 @@ fn decode_json_value(value: &serde_json::Value) -> Result<mneme_core::Value, mne
             ))
         });
     }
-    json_to_mneme_value(value)
-}
-
-fn json_to_mneme_value(
-    value: &serde_json::Value,
-) -> Result<mneme_core::Value, mneme_api::ApiError> {
-    match value {
-        serde_json::Value::Null => Err(mneme_api::ApiError::invalid(
-            "null is only valid as a free position in constants",
-        )),
-        serde_json::Value::Bool(flag) => Ok(mneme_core::Value::Boolean(*flag)),
-        serde_json::Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                Ok(mneme_core::Value::integer(int))
-            } else {
-                Err(mneme_api::ApiError::invalid(
-                    "only exact integer numbers are supported",
-                ))
-            }
-        }
-        serde_json::Value::String(text) => Ok(mneme_core::Value::string(text.clone())),
-        serde_json::Value::Array(items) => {
-            let mut decoded = Vec::with_capacity(items.len());
-            for item in items {
-                decoded.push(json_to_mneme_value(item)?);
-            }
-            Ok(mneme_core::Value::sequence(decoded))
-        }
-        serde_json::Value::Object(map) => {
-            if map.len() == 1
-                && let Some(sym) = map.get("$symbol").and_then(serde_json::Value::as_str)
-            {
-                return Ok(mneme_core::Value::symbol(sym));
-            }
-            if map.len() == 1
-                && let Some(id_hex) = map.get("$record-id").and_then(serde_json::Value::as_str)
-            {
-                let id = mneme_core::RecordId::from_hex(id_hex)
-                    .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
-                return Ok(id.to_value());
-            }
-            let mut entries = Vec::with_capacity(map.len());
-            for (key, val) in map {
-                entries.push((
-                    mneme_core::Symbol::from(key.as_str()),
-                    json_to_mneme_value(val)?,
-                ));
-            }
-            Ok(mneme_core::Value::symbol_dictionary(entries))
-        }
-    }
+    crate::datalogcmd::valuejson::lower(value, crate::datalogcmd::valuejson::QUERY_INPUT)
 }
 
 fn parse_constants(
@@ -807,7 +757,7 @@ const LIMIT_FIELDS: [&str; 6] = [
     "max_total_rows",
 ];
 
-fn repl_limits_defaults() -> mneme_datalog::ReplLimits {
+fn default_limits() -> mneme_datalog::ReplLimits {
     mneme_datalog::ReplLimits {
         per_step: mneme_datalog::Limits {
             max_work: 100_000,
@@ -825,7 +775,7 @@ fn repl_limits_defaults() -> mneme_datalog::ReplLimits {
 fn parse_limits(
     value: Option<&serde_json::Value>,
 ) -> Result<mneme_datalog::ReplLimits, mneme_api::ApiError> {
-    let defaults = repl_limits_defaults();
+    let defaults = default_limits();
     let Some(value) = value else {
         return Ok(defaults);
     };
