@@ -893,33 +893,12 @@ fn verify_verbatim_spans(
     resolved_blobs: &[ResolvedBlob],
     blob_drafts: &[mneme_store::SourceBlobDraft],
 ) -> Result<(), crate::CliError> {
-    let mut has_spans = false;
-    for record in records {
-        if record.payload.get("span").is_some()
-            && matches!(
-                record.kind,
-                mneme_core::RecordKind::Evidence | mneme_core::RecordKind::DocumentAnchor
-            )
-        {
-            has_spans = true;
-            break;
-        }
-    }
-    if !has_spans {
+    if !records.iter().any(has_verbatim_span) {
         return Ok(());
     }
 
     let snapshot = workspace.snapshot().map_err(store_error)?;
-    let mut source_digests = std::collections::BTreeMap::new();
-    for record in snapshot.records.iter().chain(records.iter()) {
-        if record.kind == mneme_core::RecordKind::SourceRevision
-            && let Some(content_val) = record.payload.get("content")
-            && let Ok(mneme_core::SourceContent::Retained(retained)) =
-                mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root())
-        {
-            source_digests.insert(record.record_id, retained.digest());
-        }
-    }
+    let source_digests = index_source_digests(snapshot.records.iter().chain(records));
 
     let mut staged_blobs = std::collections::BTreeMap::new();
     for (resolved, draft) in resolved_blobs.iter().zip(blob_drafts.iter()) {
@@ -927,47 +906,94 @@ fn verify_verbatim_spans(
     }
 
     for record in records {
-        if !matches!(
-            record.kind,
-            mneme_core::RecordKind::Evidence | mneme_core::RecordKind::DocumentAnchor
-        ) {
-            continue;
-        }
-        let Some(span_val) = record.payload.get("span") else {
+        let Some(span) = parse_verbatim_span(record)? else {
             continue;
         };
-        let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
-            .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?;
-        let source_field = if record.kind == mneme_core::RecordKind::Evidence {
-            "source"
-        } else {
-            "source-revision"
-        };
-        let Some(source_ref_val) = record.payload.get(source_field) else {
-            continue;
-        };
-        let source_ref =
-            mneme_core::Reference::from_value(source_ref_val, &mneme_core::Path::root())
-                .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?;
-        let source_id = match source_ref {
-            mneme_core::Reference::Local { target: id, .. } => id,
-            mneme_core::Reference::Pinned { .. }
-            | mneme_core::Reference::External { .. }
-            | mneme_core::Reference::Unresolved { .. } => continue,
-        };
-        let digest = source_digests.get(&source_id).ok_or_else(|| {
+        let digest = source_digests.get(&span.source).ok_or_else(|| {
             crate::CliError::Message(format!(
                 "verbatim span references unknown source-revision {}",
-                source_id.to_hex()
+                span.source.to_hex()
             ))
         })?;
-        let quote = record
-            .payload
-            .get("quote")
-            .and_then(mneme_core::Value::as_string);
-        verify_span_against_digest(workspace, *digest, span, quote, &staged_blobs)?;
+        verify_span_against_digest(workspace, *digest, span.range, span.quote, &staged_blobs)?;
     }
     Ok(())
+}
+
+fn span_source_field(kind: mneme_core::RecordKind) -> Option<&'static str> {
+    if kind == mneme_core::RecordKind::Evidence {
+        Some("source")
+    } else if kind == mneme_core::RecordKind::DocumentAnchor {
+        Some("source-revision")
+    } else {
+        None
+    }
+}
+
+fn has_verbatim_span(record: &mneme_core::RecordEnvelope) -> bool {
+    span_source_field(record.kind).is_some() && record.payload.get("span").is_some()
+}
+
+fn index_source_digests<'a>(
+    records: impl Iterator<Item = &'a mneme_core::RecordEnvelope>,
+) -> std::collections::BTreeMap<mneme_core::RecordId, mneme_core::ContentDigest> {
+    let mut digests = std::collections::BTreeMap::new();
+    for record in records {
+        if record.kind == mneme_core::RecordKind::SourceRevision
+            && let Some(content) = record.payload.get("content")
+            && let Ok(mneme_core::SourceContent::Retained(retained)) =
+                mneme_core::SourceContent::from_value(content, &mneme_core::Path::root())
+        {
+            digests.insert(record.record_id, retained.digest());
+        }
+    }
+    digests
+}
+
+struct VerbatimSpan<'a> {
+    source: mneme_core::RecordId,
+    range: mneme_core::SourceSpan,
+    quote: Option<&'a str>,
+}
+
+fn parse_verbatim_span(
+    record: &mneme_core::RecordEnvelope,
+) -> Result<Option<VerbatimSpan<'_>>, crate::CliError> {
+    let Some(field) = span_source_field(record.kind) else {
+        return Ok(None);
+    };
+    let Some(span) = record.payload.get("span") else {
+        return Ok(None);
+    };
+    let range = mneme_core::SourceSpan::from_value(span, &mneme_core::Path::root())
+        .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?;
+    let Some(source) = local_span_source(record.payload.get(field))? else {
+        return Ok(None);
+    };
+    Ok(Some(VerbatimSpan {
+        source,
+        range,
+        quote: record
+            .payload
+            .get("quote")
+            .and_then(mneme_core::Value::as_string),
+    }))
+}
+
+fn local_span_source(
+    value: Option<&mneme_core::Value>,
+) -> Result<Option<mneme_core::RecordId>, crate::CliError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match mneme_core::Reference::from_value(value, &mneme_core::Path::root())
+        .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?
+    {
+        mneme_core::Reference::Local { target, .. } => Ok(Some(target)),
+        mneme_core::Reference::Pinned { .. }
+        | mneme_core::Reference::External { .. }
+        | mneme_core::Reference::Unresolved { .. } => Ok(None),
+    }
 }
 
 fn verify_span_against_digest(
