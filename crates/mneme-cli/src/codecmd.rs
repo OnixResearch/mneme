@@ -546,8 +546,10 @@ fn load_index_changes(
         &inputs.new_rev,
         &opened.state,
     )?;
-    let (file_bytes, parsed_files) =
-        load_changed_files(&inputs.canonical_repo, &inputs.new_rev, &changed_files)?;
+    let ChangedFileData {
+        file_bytes,
+        parsed_files,
+    } = load_changed_files(&inputs.canonical_repo, &inputs.new_rev, &changed_files)?;
     Ok(LoadedIndex {
         incremental,
         deleted_files,
@@ -556,42 +558,29 @@ fn load_index_changes(
     })
 }
 
+struct ChangedFileData {
+    file_bytes: BTreeMap<String, Vec<u8>>,
+    parsed_files: BTreeMap<String, treesitter::ParsedFile>,
+}
+
 fn load_changed_files(
     canonical_repo: &std::path::Path,
     new_rev: &str,
     changed_files: &[String],
-) -> Result<
-    (
-        BTreeMap<String, Vec<u8>>,
-        BTreeMap<String, treesitter::ParsedFile>,
-    ),
-    crate::CliError,
-> {
-    let loaded = changed_files
-        .iter()
-        .map(|rel_path| {
-            let bytes = git::read_blob_at_rev(
-                canonical_repo,
-                git::Rev(new_rev),
-                git::RepoPath(rel_path.as_str()),
-            )
-            .map_err(crate::CliError::Message)?;
-            let parsed =
-                treesitter::parse_file(rel_path, &bytes).map_err(crate::CliError::Message)?;
-            Ok::<_, crate::CliError>((rel_path.clone(), bytes, parsed))
-        })
-        .collect::<Result<Vec<_>, crate::CliError>>()?;
-    let (byte_pairs, parsed_pairs): (
-        Vec<(String, Vec<u8>)>,
-        Vec<(String, treesitter::ParsedFile)>,
-    ) = loaded
-        .into_iter()
-        .map(|(path, bytes, parsed)| ((path.clone(), bytes), (path, parsed)))
-        .unzip();
-    Ok((
-        byte_pairs.into_iter().collect(),
-        parsed_pairs.into_iter().collect(),
-    ))
+) -> Result<ChangedFileData, crate::CliError> {
+    let mut loaded = ChangedFileData {
+        file_bytes: BTreeMap::new(),
+        parsed_files: BTreeMap::new(),
+    };
+    for rel_path in changed_files {
+        let bytes =
+            git::read_blob_at_rev(canonical_repo, git::Rev(new_rev), git::RepoPath(rel_path))
+                .map_err(crate::CliError::Message)?;
+        let parsed = treesitter::parse_file(rel_path, &bytes).map_err(crate::CliError::Message)?;
+        loaded.file_bytes.insert(rel_path.clone(), bytes);
+        loaded.parsed_files.insert(rel_path.clone(), parsed);
+    }
+    Ok(loaded)
 }
 
 fn build_repo_symbol_table(
@@ -1150,13 +1139,13 @@ fn tombstone_stale_relations(plan: &IndexPlan<'_>, acc: &mut IndexAccum) {
         plan.state
             .relations_by_id
             .iter()
-            .filter(|(_, rel_env)| prop_string(*rel_env, "repo") == Some(plan.repo_name))
+            .filter(|(_, rel_env)| prop_string(rel_env, "repo") == Some(plan.repo_name))
             .filter(|(rel_id, rel_env)| {
-                let is_from_tomb = extract_ref_target(*rel_env, "from")
+                let is_from_tomb = extract_ref_target(rel_env, "from")
                     .is_some_and(|id| tombstoned_entities.contains(&id));
-                let is_to_tomb = extract_ref_target(*rel_env, "to")
+                let is_to_tomb = extract_ref_target(rel_env, "to")
                     .is_some_and(|id| tombstoned_entities.contains(&id));
-                let is_origin_replaced = prop_string(*rel_env, "origin-file")
+                let is_origin_replaced = prop_string(rel_env, "origin-file")
                     .is_some_and(|origin| replaced_file_origins.contains(origin));
                 is_from_tomb
                     || is_to_tomb

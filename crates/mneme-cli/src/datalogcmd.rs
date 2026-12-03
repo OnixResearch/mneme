@@ -202,7 +202,7 @@ struct ProjectionOptions {
     at: Option<String>,
     actor: String,
     attach: Vec<String>,
-    remote_attach: Vec<String>,
+    remote_attach: crate::federationcmd::RemoteAttachOptions,
 }
 
 struct PreparedProjection {
