@@ -1,5 +1,7 @@
 //! Source-first document commands.
 
+mod pathpattern;
+
 /// Execute one document command.
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
@@ -241,10 +243,7 @@ fn ensure_listing(
     if listing.is_some() {
         return Ok(());
     }
-    let mut files = Vec::new();
-    let mut visits = 0_usize;
-    list_working_files(working, "", &mut files, &mut visits)?;
-    *listing = Some(files);
+    *listing = Some(list_working_files(working)?);
     Ok(())
 }
 
@@ -253,37 +252,56 @@ fn collect_matches(
     listing: &Option<Vec<String>>,
     found: &mut std::collections::BTreeSet<String>,
 ) {
-    let segments: Vec<&str> = pattern.split('/').collect();
+    let pattern = pathpattern::Pattern::new(pattern);
     for file in listing.iter().flatten() {
-        let parts: Vec<&str> = file.split('/').collect();
-        if glob_match(&segments, &parts) {
+        if pattern.matches(file) && !found.contains(file) {
             found.insert(file.clone());
         }
     }
 }
 
+struct Directory {
+    entries: std::fs::ReadDir,
+    prefix: String,
+}
+
+impl Directory {
+    fn open(path: &std::path::Path, prefix: String) -> Result<Self, crate::CliError> {
+        Ok(Self {
+            entries: read_entries(path)?,
+            prefix,
+        })
+    }
+}
+
 /// Collect regular files below `directory` as `/`-separated relative paths.
 /// Symbolic links are never followed.
-fn list_working_files(
-    directory: &std::path::Path,
-    prefix: &str,
-    files: &mut Vec<String>,
-    visits: &mut usize,
-) -> Result<(), crate::CliError> {
-    for entry in read_entries(directory)? {
-        let entry = entry.map_err(|error| crate::CliError::Message(error.to_string()))?;
-        record_visit(visits)?;
-        let Some(relative) = working_relative_path(&entry, prefix) else {
+fn list_working_files(directory: &std::path::Path) -> Result<Vec<String>, crate::CliError> {
+    let mut visits = 0;
+    let mut files = Vec::new();
+    let mut pending = vec![Directory::open(directory, String::new())?];
+    while let Some(current) = pending.last_mut() {
+        let Some(entry) = current.entries.next() else {
+            drop(pending.pop());
             continue;
         };
-        let (is_dir, is_file) = working_entry_kind(&entry)?;
-        if is_dir {
-            list_working_files(&entry.path(), &relative, files, visits)?;
-        } else if is_file {
+        let entry = entry.map_err(|error| crate::CliError::Message(error.to_string()))?;
+        record_visit(&mut visits)?;
+        let Some(relative) = working_relative_path(&entry, &current.prefix) else {
+            continue;
+        };
+        let kind = entry
+            .file_type()
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        if kind.is_dir() {
+            pending.reserve(1);
+            pending.push(Directory::open(&entry.path(), relative)?);
+        } else if kind.is_file() {
+            files.reserve(1);
             files.push(relative);
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 fn read_entries(directory: &std::path::Path) -> Result<std::fs::ReadDir, crate::CliError> {
@@ -301,58 +319,13 @@ fn record_visit(visits: &mut usize) -> Result<(), crate::CliError> {
     Ok(())
 }
 
-fn working_entry_kind(entry: &std::fs::DirEntry) -> Result<(bool, bool), crate::CliError> {
-    let kind = entry
-        .file_type()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    Ok((kind.is_dir(), kind.is_file()))
-}
-
 fn working_relative_path(entry: &std::fs::DirEntry, prefix: &str) -> Option<String> {
-    let name = entry.file_name().to_str().map(str::to_owned)?;
+    let leaf = entry.file_name();
     if prefix.is_empty() {
-        return Some(name);
+        return leaf.into_string().ok();
     }
+    let name = leaf.to_str()?;
     Some(format!("{prefix}/{name}"))
-}
-
-/// Match path `parts` against glob `segments`; `**` spans zero or more segments.
-fn glob_match(segments: &[&str], parts: &[&str]) -> bool {
-    match segments.split_first() {
-        None => parts.is_empty(),
-        Some((&"**", rest)) => (0..=parts.len()).any(|skip| glob_match(rest, &parts[skip..])),
-        Some((segment, rest)) => parts
-            .split_first()
-            .is_some_and(|(part, tail)| segment_match(segment, part) && glob_match(rest, tail)),
-    }
-}
-
-/// Match one path segment against `*` and `?` wildcards.
-fn segment_match(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
-    let (mut p, mut t) = (0_usize, 0_usize);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        // The cursor never leaves the pattern, and a remembered star position
-        // never runs ahead of the text cursor it can backtrack to.
-        debug_assert!(p <= pattern.len());
-        debug_assert!(star.is_none_or(|(_, star_t)| star_t <= t));
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
-            p = p.saturating_add(1);
-            t = t.saturating_add(1);
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some((p, t));
-            p = p.saturating_add(1);
-        } else if let Some((star_p, star_t)) = star {
-            p = star_p.saturating_add(1);
-            t = star_t.saturating_add(1);
-            star = Some((star_p, star_t.saturating_add(1)));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
 }
 
 fn run_move(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
