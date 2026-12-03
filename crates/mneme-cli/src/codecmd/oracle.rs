@@ -1402,7 +1402,7 @@ pub(crate) fn build_verdict_drafts(
         let mut ep_entries = episode_base_entries(v, ctx);
         let linked_target =
             extend_episode_provenance(&mut ep_entries, v, ctx, &source_pins, &file_entities);
-        let (typed_verdict, typed_receipt) = typed_oracle_verdict(v, ctx, linked_target);
+        let (typed_verdict, typed_receipt) = prepare_typed_verdict(v, ctx, linked_target);
         ep_entries.push((
             mneme_core::Symbol::from("oracle-verdict"),
             typed_verdict.to_value(),
@@ -1587,7 +1587,7 @@ fn extend_episode_provenance(
     linked_target
 }
 
-fn typed_oracle_verdict(
+fn prepare_typed_verdict(
     v: &ParsedVerdict,
     ctx: &VerdictContext<'_>,
     linked_target: Option<mneme_core::RecordId>,

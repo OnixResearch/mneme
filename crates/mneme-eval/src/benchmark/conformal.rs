@@ -825,7 +825,7 @@ impl SplitMix64 {
 mod tests {
     use super::*;
 
-    fn synthetic_benchmark_samples() -> Vec<CalibrationSample> {
+    fn synthetic_samples() -> Vec<CalibrationSample> {
         let mut samples = Vec::with_capacity(150);
         // 120 answerable queries (BEIR / LMEB / LongMemEval_S style):
         // each has 1-2 gold items with strong pre-RRF scores [0.42, 0.95]
@@ -888,7 +888,7 @@ mod tests {
 
     #[test]
     fn repeated_100_splits_respect_conformal_risk_bounds_and_reduce_context_bytes() {
-        let samples = synthetic_benchmark_samples();
+        let samples = synthetic_samples();
         let recall_alpha = 0.10;
         let abstention_alpha = 0.15;
         let report = run_repeated_splits(
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn calibration_profile_is_content_addressed_and_deterministic() {
-        let samples = synthetic_benchmark_samples();
+        let samples = synthetic_samples();
         let inputs = ProfileInputs {
             score_mode: "lexical".to_owned(),
             index_version: mneme_recall::LEXICAL_INDEX_VERSION.to_owned(),

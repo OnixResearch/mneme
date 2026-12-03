@@ -34,13 +34,13 @@ pub(crate) fn build_epub3(doc: &IrDocument, identifier: &str) -> Result<Vec<u8>,
     write_deterministic_zip(&entries)
 }
 
-struct EpubEntry {
+struct ArchiveEntry {
     name: String,
     data: Vec<u8>,
     compress: bool,
 }
 
-impl EpubEntry {
+impl ArchiveEntry {
     fn new(name: &str, data: Vec<u8>, compress: bool) -> Self {
         Self {
             name: name.to_owned(),
@@ -60,14 +60,14 @@ const FIXED_ENTRIES: [(&str, &[u8], bool); 3] = [
     ("OEBPS/style.css", STYLE_CSS.as_bytes(), true),
 ];
 
-fn fixed_entries() -> Vec<EpubEntry> {
+fn fixed_entries() -> Vec<ArchiveEntry> {
     FIXED_ENTRIES
         .iter()
-        .map(|&(name, data, compress)| EpubEntry::new(name, data.to_vec(), compress))
+        .map(|&(name, data, compress)| ArchiveEntry::new(name, data.to_vec(), compress))
         .collect()
 }
 
-fn layout_entries(doc: &IrDocument, identifier: &str) -> Vec<EpubEntry> {
+fn layout_entries(doc: &IrDocument, identifier: &str) -> Vec<ArchiveEntry> {
     let mut entries = fixed_entries();
     let (chapters, manifest) = layout_chapters(doc);
     entries.extend(chapters);
@@ -100,7 +100,7 @@ impl ChapterManifest {
         }
     }
 
-    fn admit(&mut self, index: usize, chapter: Chapter) -> EpubEntry {
+    fn admit(&mut self, index: usize, chapter: Chapter) -> ArchiveEntry {
         let num = index.saturating_add(1);
         let filename = format!("chapter-{num:03}.xhtml");
         let item_id = format!("chap-{num:03}");
@@ -113,11 +113,11 @@ impl ChapterManifest {
             r#"        <li><a href="{filename}">{}</a></li>"#,
             escape_xml(&chapter.title)
         ));
-        EpubEntry::compressed(&format!("OEBPS/{filename}"), chapter.xhtml.into_bytes())
+        ArchiveEntry::compressed(&format!("OEBPS/{filename}"), chapter.xhtml.into_bytes())
     }
 }
 
-fn layout_chapters(doc: &IrDocument) -> (Vec<EpubEntry>, ChapterManifest) {
+fn layout_chapters(doc: &IrDocument) -> (Vec<ArchiveEntry>, ChapterManifest) {
     let chapters = build_chapters(doc);
     let mut manifest = ChapterManifest::new(chapters.len());
     let entries = chapters
@@ -128,7 +128,7 @@ fn layout_chapters(doc: &IrDocument) -> (Vec<EpubEntry>, ChapterManifest) {
     (entries, manifest)
 }
 
-fn nav_entry(doc: &IrDocument, nav_links: &[String]) -> EpubEntry {
+fn nav_entry(doc: &IrDocument, nav_links: &[String]) -> ArchiveEntry {
     let mut xhtml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\"/>\n",
     );
@@ -136,7 +136,7 @@ fn nav_entry(doc: &IrDocument, nav_links: &[String]) -> EpubEntry {
     xhtml.push_str("  <link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n</head>\n<body>\n  <nav epub:type=\"toc\" id=\"toc\">\n    <h1>Table of Contents</h1>\n    <ol>\n");
     xhtml.push_str(&nav_links.join("\n"));
     xhtml.push_str("\n    </ol>\n  </nav>\n</body>\n</html>\n");
-    EpubEntry::compressed("OEBPS/nav.xhtml", xhtml.into_bytes())
+    ArchiveEntry::compressed("OEBPS/nav.xhtml", xhtml.into_bytes())
 }
 
 fn content_opf_entry(
@@ -144,7 +144,7 @@ fn content_opf_entry(
     identifier: &str,
     manifest: &[String],
     spine: &[String],
-) -> EpubEntry {
+) -> ArchiveEntry {
     let mut opf = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\">\n",
     );
@@ -154,7 +154,7 @@ fn content_opf_entry(
     opf.push_str("\n  </manifest>\n  <spine>\n");
     opf.push_str(&spine.join("\n"));
     opf.push_str("\n  </spine>\n</package>\n");
-    EpubEntry::compressed("OEBPS/content.opf", opf.into_bytes())
+    ArchiveEntry::compressed("OEBPS/content.opf", opf.into_bytes())
 }
 
 fn push_opf_metadata(opf: &mut String, doc: &IrDocument, identifier: &str) {
@@ -377,7 +377,7 @@ struct ZipEntryPlan {
     crc: u32,
 }
 
-fn write_deterministic_zip(entries: &[EpubEntry]) -> Result<Vec<u8>, String> {
+fn write_deterministic_zip(entries: &[ArchiveEntry]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut records = Vec::with_capacity(entries.len());
 
@@ -392,7 +392,7 @@ fn write_deterministic_zip(entries: &[EpubEntry]) -> Result<Vec<u8>, String> {
 fn write_zip_entry(
     out: &mut Vec<u8>,
     records: &mut Vec<ZipRecord>,
-    entry: &EpubEntry,
+    entry: &ArchiveEntry,
 ) -> Result<(), String> {
     let (record, payload) =
         zip_entry_record(entry.name.as_str(), &entry.data, entry.compress, out.len())?;

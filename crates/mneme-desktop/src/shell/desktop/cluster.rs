@@ -94,7 +94,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         Action::RelationType(relation) => reload_query(state, |query| {
             query.relation_type = relation;
         }),
-        Action::ToggleClusterFilter(name) => toggle_cluster_filter(state, name),
+        Action::ToggleClusterFilter(name) => toggle_group_filter(state, name),
         Action::ClearFilters => clear_filters(state),
         Action::SelectNode(node_id) => select_node(state, node_id),
         Action::SelectEdge(edge_id) => select_edge(state, edge_id),
@@ -174,7 +174,7 @@ fn filter_tick(state: &mut State, now: std::time::Instant) -> iced::Task<Message
     load_graph(state)
 }
 
-fn toggle_cluster_filter(state: &mut State, name: String) -> iced::Task<Message> {
+fn toggle_group_filter(state: &mut State, name: String) -> iced::Task<Message> {
     if state.cluster.query.cluster_filter.as_deref() == Some(name.as_str()) {
         state.cluster.query.cluster_filter = None;
     } else {
@@ -620,23 +620,64 @@ fn stepped_proposed_edge(
     selection: Option<mneme_desktop::notes::cluster::CanvasTarget>,
     forward: bool,
 ) -> Option<mneme_core::RecordId> {
-    let proposed: Vec<mneme_core::RecordId> = graph
-        .edges
-        .iter()
-        .filter(|edge| edge.status == mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed)
-        .map(|edge| edge.canonical)
-        .collect();
-    if proposed.is_empty() {
-        return None;
-    }
     let current = match selection {
-        Some(mneme_desktop::notes::cluster::CanvasTarget::Edge(id)) => {
-            proposed.iter().position(|candidate| *candidate == id)
-        }
+        Some(mneme_desktop::notes::cluster::CanvasTarget::Edge(id)) => Some(id),
         _ => None,
     };
-    let next = stepped_index(current, proposed.len(), forward)?;
-    proposed.get(next).copied()
+    step_proposal(
+        proposed_edges(graph).map(|edge| edge.canonical),
+        current,
+        forward,
+    )
+}
+
+fn step_proposal(
+    mut ids: impl Iterator<Item = mneme_core::RecordId>,
+    current: Option<mneme_core::RecordId>,
+    forward: bool,
+) -> Option<mneme_core::RecordId> {
+    let first = ids.next()?;
+    if forward {
+        if current.is_some_and(|selected| first == selected || ids.any(|id| id == selected)) {
+            return ids.next().or(Some(first));
+        }
+        return Some(first);
+    }
+    // A selection of the first proposal wraps to the last, even if its ID recurs.
+    let current = current.filter(|id| *id != first);
+    let mut previous = first;
+    for id in ids {
+        if Some(id) == current {
+            break;
+        }
+        previous = id;
+    }
+    Some(previous)
+}
+
+#[cfg(test)]
+#[test]
+fn proposal_step_preserves_wraparound_and_first_matching_id() {
+    let first = mneme_core::RecordId::from_bytes([1; 16]);
+    let second = mneme_core::RecordId::from_bytes([2; 16]);
+    let third = mneme_core::RecordId::from_bytes([3; 16]);
+    let missing = mneme_core::RecordId::from_bytes([4; 16]);
+    let ids = [first, second, first, third];
+    for (cursor, next, previous) in [
+        (None, first, third),
+        (Some(missing), first, third),
+        (Some(first), second, third),
+        (Some(second), first, first),
+        (Some(third), first, first),
+    ] {
+        assert_eq!(step_proposal(ids.into_iter(), cursor, true), Some(next));
+        assert_eq!(
+            step_proposal(ids.into_iter(), cursor, false),
+            Some(previous)
+        );
+    }
+    assert_eq!(step_proposal(std::iter::empty(), None, true), None);
+    assert_eq!(step_proposal(std::iter::empty(), None, false), None);
 }
 
 fn stepped_node(
