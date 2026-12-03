@@ -808,7 +808,7 @@ impl State {
         if choice == WorkspaceChoice::DefaultPath {
             state.folder_open = onboarding::Session::AwaitingDefault;
         }
-        state.canvas.directory = window_directory(config);
+        state.canvas.directory = Self::window_directory(config);
         if let Some(directory) = config.settings.as_deref() {
             navigation::remembered::recall_window(&mut state, directory);
         }

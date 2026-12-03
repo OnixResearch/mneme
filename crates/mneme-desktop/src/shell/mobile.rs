@@ -1036,13 +1036,13 @@ impl State {
     fn rendered_view(&self) -> iced::Element<'_, Message> {
         let mut column = iced::widget::column![].spacing(crate::design::SPACE_SM);
         for block in &self.rendered {
-            column = column.push(self.rendered_block(block));
+            column = column.push(Self::rendered_block(block));
         }
         column.into()
     }
 
     /// One rendered block, naming the media the phone cannot show inline.
-    fn rendered_block(&self, block: &crate::preview::Block) -> iced::Element<'_, Message> {
+    fn rendered_block(block: &crate::preview::Block) -> iced::Element<'_, Message> {
         match crate::preview::view::block(block) {
             Ok(element) => element,
             Err(crate::preview::view::ShellBlock::Image {
