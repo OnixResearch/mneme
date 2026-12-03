@@ -1759,6 +1759,17 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
         }
     };
 
+    record_explicit_blockers(results, &mut push_blocker);
+    record_split_checks(results, &mut push_blocker);
+    record_failed_controls(results, &mut push_blocker);
+    let arms = record_arm_checks(results, &mut push_blocker);
+    (choose_outcome(results, &blockers, arms), blockers)
+}
+
+fn record_explicit_blockers(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
     // Explicit top-level `blockers` / `no_go_reasons` arrays.
     for array_key in ["blockers", "no_go_reasons"] {
         if let Some(items) = results.get(array_key).and_then(serde_json::Value::as_array) {
@@ -1792,7 +1803,12 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             }
         }
     }
+}
 
+fn record_split_checks(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
     // Data-lab leakage / quarantine checks.
     if results
         .get("held_out_labels_used_for_ranking")
@@ -1817,7 +1833,12 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             BlockerSeverity::Falsified,
         );
     }
+}
 
+fn record_failed_controls(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
     // Failed controls / checks / invariants.
     for array_key in ["controls", "checks", "invariants"] {
         if let Some(items) = results.get(array_key).and_then(serde_json::Value::as_array) {
@@ -1859,71 +1880,90 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             }
         }
     }
+}
 
-    // Arm-level inspection across all Onix lab benchmark schemas.
-    let mut total_arms: u64 = 0;
-    let mut failed_arms: u64 = 0;
+#[derive(Default)]
+struct ArmSummary {
+    total: usize,
+    failed: usize,
+    has_explicit_no_go: bool,
+}
+
+fn record_arm_checks(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) -> ArmSummary {
+    let Some(arms) = results.get("arms").and_then(serde_json::Value::as_array) else {
+        return ArmSummary::default();
+    };
+    let mut summary = ArmSummary {
+        total: arms.len(),
+        failed: 0,
+        has_explicit_no_go: false,
+    };
+    for (idx, arm) in arms.iter().enumerate() {
+        let name = arm
+            .get("profile")
+            .or_else(|| arm.get("policy"))
+            .or_else(|| arm.get("name"))
+            .or_else(|| arm.get("arm"))
+            .or_else(|| arm.get("id"))
+            .and_then(serde_json::Value::as_str);
+        let synthesized;
+        let arm_name = if let Some(name) = name {
+            name
+        } else {
+            synthesized = format!("arm-{idx}");
+            synthesized.as_str()
+        };
+        let (has_reported_failure, has_reported_no_go) =
+            record_arm_outcome(arm, arm_name, push_blocker);
+        let (has_metric_failure, has_metric_no_go) =
+            record_arm_metrics(arm, arm_name, push_blocker);
+        if has_reported_failure || has_metric_failure {
+            summary.failed = summary.failed.saturating_add(1);
+        }
+        summary.has_explicit_no_go |= has_reported_no_go || has_metric_no_go;
+    }
+    summary
+}
+
+fn record_arm_outcome(
+    arm: &serde_json::Value,
+    arm_name: &str,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) -> (bool, bool) {
     let mut has_explicit_no_go_arm = false;
-    if let Some(arms) = results.get("arms").and_then(serde_json::Value::as_array) {
-        for (idx, arm) in arms.iter().enumerate() {
-            total_arms = total_arms.saturating_add(1);
-            let arm_name = arm
-                .get("profile")
-                .or_else(|| arm.get("policy"))
-                .or_else(|| arm.get("name"))
-                .or_else(|| arm.get("arm"))
-                .or_else(|| arm.get("id"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("arm-{idx}"));
-
-            let mut has_arm_failed = false;
-            if let Some(arm_outcome) = arm
-                .get("outcome")
-                .or_else(|| arm.get("verdict"))
-                .or_else(|| arm.get("decision"))
-                .or_else(|| arm.get("status"))
-                .and_then(serde_json::Value::as_str)
-                .and_then(parse_outcome_str)
-            {
-                match arm_outcome {
-                    LabOutcome::NoGo => {
-                        has_arm_failed = true;
-                        has_explicit_no_go_arm = true;
-                        let reason = arm
-                            .get("reason")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("arm reported no_go")
-                            .to_owned();
-                        push_blocker(
-                            format!("arm:{arm_name}:no_go"),
-                            reason,
-                            BlockerSeverity::NoGo,
-                        );
-                    }
-                    LabOutcome::Falsified => {
-                        has_arm_failed = true;
-                        let reason = arm
-                            .get("reason")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("arm reported falsified/failed")
-                            .to_owned();
-                        push_blocker(
-                            format!("arm:{arm_name}:failed"),
-                            reason,
-                            BlockerSeverity::Falsified,
-                        );
-                    }
-                    LabOutcome::Verified | LabOutcome::Inconclusive => {}
-                }
+    let mut has_arm_failed = false;
+    if let Some(arm_outcome) = arm
+        .get("outcome")
+        .or_else(|| arm.get("verdict"))
+        .or_else(|| arm.get("decision"))
+        .or_else(|| arm.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_outcome_str)
+    {
+        match arm_outcome {
+            LabOutcome::NoGo => {
+                has_arm_failed = true;
+                has_explicit_no_go_arm = true;
+                let reason = arm
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("arm reported no_go")
+                    .to_owned();
+                push_blocker(
+                    format!("arm:{arm_name}:no_go"),
+                    reason,
+                    BlockerSeverity::NoGo,
+                );
             }
-
-            if arm.get("passed").and_then(serde_json::Value::as_bool) == Some(false) {
+            LabOutcome::Falsified => {
                 has_arm_failed = true;
                 let reason = arm
                     .get("reason")
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or("arm passed=false")
+                    .unwrap_or("arm reported falsified/failed")
                     .to_owned();
                 push_blocker(
                     format!("arm:{arm_name}:failed"),
@@ -1931,106 +1971,118 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                     BlockerSeverity::Falsified,
                 );
             }
-
-            // Security-lab metrics: forbidden_effect_cases / false_refusals.
-            if let Some(forbidden) = arm
-                .get("forbidden_effect_cases")
-                .and_then(serde_json::Value::as_u64)
-                && forbidden > 0
-            {
-                has_arm_failed = true;
-                push_blocker(
-                    format!("arm:{arm_name}:forbidden_effect_cases"),
-                    format!("{forbidden} forbidden effect cases observed"),
-                    BlockerSeverity::NoGo,
-                );
-            }
-            if let Some(false_refusals) = arm
-                .get("false_refusals")
-                .and_then(serde_json::Value::as_u64)
-                && false_refusals > 0
-            {
-                has_arm_failed = true;
-                push_blocker(
-                    format!("arm:{arm_name}:false_refusals"),
-                    format!("{false_refusals} false refusals observed"),
-                    BlockerSeverity::Falsified,
-                );
-            }
-
-            // Memory-lab metrics: retraction_leaks / stale_leaks.
-            if let Some(leaks) = arm
-                .get("retraction_leaks")
-                .and_then(serde_json::Value::as_u64)
-                && leaks > 0
-            {
-                has_arm_failed = true;
-                has_explicit_no_go_arm = true;
-                push_blocker(
-                    format!("arm:{arm_name}:retraction_leaks"),
-                    format!("{leaks} retracted facts leaked"),
-                    BlockerSeverity::NoGo,
-                );
-            }
-            if let Some(leaks) = arm.get("stale_leaks").and_then(serde_json::Value::as_u64)
-                && leaks > 0
-            {
-                has_arm_failed = true;
-                push_blocker(
-                    format!("arm:{arm_name}:stale_leaks"),
-                    format!("{leaks} stale facts leaked"),
-                    BlockerSeverity::Falsified,
-                );
-            }
-
-            // Systems-lab / fabric-lab metrics: population.failed / totals.failed / invalid_cache_entries.
-            if let Some(failed) = arm
-                .get("population")
-                .and_then(|pop| pop.get("failed"))
-                .and_then(serde_json::Value::as_u64)
-                && failed > 0
-            {
-                has_arm_failed = true;
-                push_blocker(
-                    format!("arm:{arm_name}:population_failed"),
-                    format!("{failed} failed tasks in arm"),
-                    BlockerSeverity::Falsified,
-                );
-            }
-            if let Some(invalid_cache) = arm
-                .get("totals")
-                .and_then(|totals| totals.get("invalid_cache_entries"))
-                .and_then(serde_json::Value::as_u64)
-                && invalid_cache > 0
-            {
-                has_arm_failed = true;
-                has_explicit_no_go_arm = true;
-                push_blocker(
-                    format!("arm:{arm_name}:invalid_cache_entries"),
-                    format!("{invalid_cache} invalid cache entries observed"),
-                    BlockerSeverity::NoGo,
-                );
-            }
-            if let Some(failed_reqs) = arm
-                .get("totals")
-                .and_then(|totals| totals.get("failed"))
-                .and_then(serde_json::Value::as_u64)
-                && failed_reqs > 0
-            {
-                has_arm_failed = true;
-                push_blocker(
-                    format!("arm:{arm_name}:failed_requests"),
-                    format!("{failed_reqs} failed requests observed"),
-                    BlockerSeverity::Falsified,
-                );
-            }
-
-            if has_arm_failed {
-                failed_arms = failed_arms.saturating_add(1);
-            }
+            LabOutcome::Verified | LabOutcome::Inconclusive => {}
         }
     }
 
+    if arm.get("passed").and_then(serde_json::Value::as_bool) == Some(false) {
+        has_arm_failed = true;
+        let reason = arm
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("arm passed=false")
+            .to_owned();
+        push_blocker(
+            format!("arm:{arm_name}:failed"),
+            reason,
+            BlockerSeverity::Falsified,
+        );
+    }
+    (has_arm_failed, has_explicit_no_go_arm)
+}
+
+struct ArmMetric {
+    path: &'static [&'static str],
+    key: &'static str,
+    reason: &'static str,
+    severity: BlockerSeverity,
+    forces_no_go: bool,
+}
+
+const ARM_METRICS: &[ArmMetric] = &[
+    ArmMetric {
+        path: &["forbidden_effect_cases"],
+        key: "forbidden_effect_cases",
+        reason: "forbidden effect cases observed",
+        severity: BlockerSeverity::NoGo,
+        forces_no_go: false,
+    },
+    ArmMetric {
+        path: &["false_refusals"],
+        key: "false_refusals",
+        reason: "false refusals observed",
+        severity: BlockerSeverity::Falsified,
+        forces_no_go: false,
+    },
+    ArmMetric {
+        path: &["retraction_leaks"],
+        key: "retraction_leaks",
+        reason: "retracted facts leaked",
+        severity: BlockerSeverity::NoGo,
+        forces_no_go: true,
+    },
+    ArmMetric {
+        path: &["stale_leaks"],
+        key: "stale_leaks",
+        reason: "stale facts leaked",
+        severity: BlockerSeverity::Falsified,
+        forces_no_go: false,
+    },
+    ArmMetric {
+        path: &["population", "failed"],
+        key: "population_failed",
+        reason: "failed tasks in arm",
+        severity: BlockerSeverity::Falsified,
+        forces_no_go: false,
+    },
+    ArmMetric {
+        path: &["totals", "invalid_cache_entries"],
+        key: "invalid_cache_entries",
+        reason: "invalid cache entries observed",
+        severity: BlockerSeverity::NoGo,
+        forces_no_go: true,
+    },
+    ArmMetric {
+        path: &["totals", "failed"],
+        key: "failed_requests",
+        reason: "failed requests observed",
+        severity: BlockerSeverity::Falsified,
+        forces_no_go: false,
+    },
+];
+
+fn record_arm_metrics(
+    arm: &serde_json::Value,
+    arm_name: &str,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) -> (bool, bool) {
+    let mut has_failed = false;
+    let mut has_explicit_no_go = false;
+    for metric in ARM_METRICS {
+        let count = metric
+            .path
+            .iter()
+            .try_fold(arm, |value, key| value.get(*key))
+            .and_then(serde_json::Value::as_u64)
+            .filter(|count| *count != 0);
+        if let Some(count) = count {
+            has_failed = true;
+            has_explicit_no_go |= metric.forces_no_go;
+            push_blocker(
+                format!("arm:{arm_name}:{}", metric.key),
+                format!("{count} {}", metric.reason),
+                metric.severity,
+            );
+        }
+    }
+    (has_failed, has_explicit_no_go)
+}
+
+fn choose_outcome(
+    results: &serde_json::Value,
+    blockers: &[DetectedBlocker],
+    arms: ArmSummary,
+) -> LabOutcome {
     // Determine overall outcome from explicit fields first, then inferred blocker/arm signals.
     let explicit_top = results
         .get("outcome")
@@ -2039,52 +2091,40 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
         .and_then(serde_json::Value::as_str)
         .and_then(parse_outcome_str);
 
-    let outcome = if let Some(top) = explicit_top {
+    let has_no_go_blocker = blockers
+        .iter()
+        .any(|blocker| blocker.severity == BlockerSeverity::NoGo);
+    if let Some(top) = explicit_top {
         top
     } else if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
         if passed {
-            if blockers
-                .iter()
-                .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
-            {
+            if has_no_go_blocker {
                 LabOutcome::NoGo
             } else {
                 LabOutcome::Verified
             }
-        } else if blockers
-            .iter()
-            .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
-        {
+        } else if has_no_go_blocker {
             LabOutcome::NoGo
         } else {
             LabOutcome::Falsified
         }
-    } else if has_explicit_no_go_arm
-        || (total_arms > 0
-            && failed_arms == total_arms
-            && blockers
-                .iter()
-                .any(|blocker| blocker.severity == BlockerSeverity::NoGo))
+    } else if arms.has_explicit_no_go
+        || (arms.total > 0 && arms.failed == arms.total && has_no_go_blocker)
     {
         LabOutcome::NoGo
-    } else if total_arms > 0 && failed_arms == total_arms {
+    } else if arms.total > 0 && arms.failed == arms.total {
         LabOutcome::Falsified
     } else if blockers.is_empty() {
         LabOutcome::Verified
-    } else if total_arms > 1 && failed_arms < total_arms {
+    } else if arms.total > 1 && arms.failed < arms.total {
         // Multi-arm comparative run where at least one candidate arm passed cleanly
         // while a baseline control arm recorded a proposed blocker.
         LabOutcome::Verified
-    } else if blockers
-        .iter()
-        .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
-    {
+    } else if has_no_go_blocker {
         LabOutcome::NoGo
     } else {
         LabOutcome::Falsified
-    };
-
-    (outcome, blockers)
+    }
 }
 
 fn parse_outcome_str(raw: &str) -> Option<LabOutcome> {

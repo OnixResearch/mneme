@@ -794,7 +794,7 @@ fn handle_get(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeRes
         Err(detail) => return refused(detail),
     };
     match read_artifact(store_dir, &input) {
-        Err(detail) => return refused(detail),
+        Err(detail) => refused(detail),
         Ok(bytes) => accept_get(&input, bytes),
     }
 }
