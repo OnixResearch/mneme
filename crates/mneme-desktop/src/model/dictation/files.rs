@@ -24,6 +24,18 @@ pub struct Recovered {
     pub journal: crate::model::dictation::Journal,
 }
 
+struct NewSession {
+    session: String,
+    directory: std::path::PathBuf,
+    owner: std::fs::File,
+}
+
+struct ClaimedSession {
+    directory: std::path::PathBuf,
+    owner: std::fs::File,
+    version: u64,
+}
+
 fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -35,48 +47,36 @@ impl Store {
         retention: crate::model::dictation::Retention,
         selection: String,
     ) -> Result<(Self, crate::model::dictation::Journal), String> {
-        if controller.state().unavailable.is_some() {
-            return Err("the dictation target is unavailable".to_owned());
-        }
+        ensure_target_available(controller)?;
         let document = controller.state().document;
         vault.scoped_document(document).map_err(error)?;
-        if discover(vault, document)?.len() >= super::MAX_SESSIONS {
-            return Err("dictation session inventory reached its bound".to_owned());
-        }
+        ensure_capacity(vault, document)?;
         let generation = controller.state().generation;
         let workspace = vault.open_workspace_handle().map_err(error)?;
         let _guard = workspace.eligibility_guard(generation).map_err(error)?;
-        let session = mneme_store::payload::random_hex(16).map_err(error)?;
-        let directory = session_directory(vault, document, &session, true)?;
-        let owner =
-            crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
-                .map_err(error)?;
-        owner.try_lock().map_err(error)?;
-        let mut journal = crate::model::dictation::Journal::new(super::Start {
-            session_id: session.clone(),
-            target_document: document.to_hex(),
-            target_scope: vault.scope().to_string(),
-            retention,
-            anchor: super::anchor_marker(&session),
-            selection,
-            audio_path: directory.join(AUDIO).to_string_lossy().into_owned(),
-            sample_rate: 16_000,
-            channels: 1,
-        })?;
+        let session = begin_session(vault, document)?;
+        let mut journal = build_journal(vault, controller, &session, retention, selection)?;
         journal.generation = generation;
-        journal.asciidoc = !controller.state().path.ends_with(".md");
-        journal.expected_source_digest = super::source_digest(controller.draft_source());
-        let mut store = Self {
+        let mut store = Self::from_session(vault, document, generation, session);
+        store.save(&journal)?;
+        Ok((store, journal))
+    }
+
+    fn from_session(
+        vault: &crate::notes::Vault,
+        document: mneme_core::RecordId,
+        generation: u64,
+        session: NewSession,
+    ) -> Self {
+        Self {
             vault: vault.clone(),
             document,
             generation,
-            session,
-            directory,
+            session: session.session,
+            directory: session.directory,
             version: 0,
-            _owner: owner,
-        };
-        store.save(&journal)?;
-        Ok((store, journal))
+            _owner: session.owner,
+        }
     }
 
     /// Reopen an explicitly chosen abandoned session. Listening never resumes
@@ -87,53 +87,36 @@ impl Store {
         session: &str,
     ) -> Result<(Self, crate::model::dictation::Journal), String> {
         vault.scoped_document(document).map_err(error)?;
-        let directory = session_directory(vault, document, session, false)?;
-        let owner =
-            crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
-                .map_err(error)?;
-        owner
-            .try_lock()
-            .map_err(|e| format!("dictation is owned by another process: {e}"))?;
-        let (version, mut journal) = latest(&directory)?;
-        if journal.target_document != document.to_hex()
-            || journal.target_scope != vault.scope().to_string()
-            || journal.session_id != session
-        {
-            return Err("dictation journal belongs to another target or scope".to_owned());
-        }
+        let (claimed, mut journal) = claim_session(vault, document, session)?;
         let workspace = vault.open_workspace_handle().map_err(error)?;
         let _guard = workspace
             .eligibility_guard(journal.generation)
             .map_err(error)?;
-        journal.audio_path = directory.join(AUDIO).to_string_lossy().into_owned();
-        if matches!(
-            journal.lifecycle,
-            crate::model::dictation::Lifecycle::Starting
-                | crate::model::dictation::Lifecycle::Listening
-                | crate::model::dictation::Lifecycle::Stopping
-        ) {
-            journal.fence(
-                crate::model::dictation::Lifecycle::Interrupted,
-                "process/connection interrupted; only durable endpoint finals may be recovered",
-            );
+        recover_journal_audio(&mut journal, &claimed.directory);
+        let mut store = Self::reopened(vault, document, session, claimed, &journal);
+        if journal.retention == crate::model::dictation::Retention::NonRetained {
+            discard_unretained(&mut store, &mut journal)?;
         }
-        let mut store = Self {
+        store.save(&journal)?;
+        Ok((store, journal))
+    }
+
+    fn reopened(
+        vault: &crate::notes::Vault,
+        document: mneme_core::RecordId,
+        session: &str,
+        claimed: ClaimedSession,
+        journal: &crate::model::dictation::Journal,
+    ) -> Self {
+        Self {
             vault: vault.clone(),
             document,
             generation: journal.generation,
             session: session.to_owned(),
-            directory,
-            version,
-            _owner: owner,
-        };
-        if journal.retention == crate::model::dictation::Retention::NonRetained {
-            store.discard_audio()?;
-            journal.original_available = false;
-            journal.original_unavailable_reason =
-                Some("non-retained dictation: audio discarded".to_owned());
+            directory: claimed.directory,
+            version: claimed.version,
+            _owner: claimed.owner,
         }
-        store.save(&journal)?;
-        Ok((store, journal))
     }
 
     pub fn audio_path(&self) -> std::path::PathBuf {
@@ -305,40 +288,211 @@ impl Store {
     }
 }
 
+fn ensure_target_available(controller: &crate::model::WorkspaceController) -> Result<(), String> {
+    if controller.state().unavailable.is_some() {
+        return Err("the dictation target is unavailable".to_owned());
+    }
+    Ok(())
+}
+
+fn ensure_capacity(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+) -> Result<(), String> {
+    if discover(vault, document)?.len() >= super::MAX_SESSIONS {
+        return Err("dictation session inventory reached its bound".to_owned());
+    }
+    Ok(())
+}
+
+fn begin_session(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+) -> Result<NewSession, String> {
+    let session = mneme_store::payload::random_hex(16).map_err(error)?;
+    let directory = session_directory(vault, document, &session, true)?;
+    let owner = crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
+        .map_err(error)?;
+    owner.try_lock().map_err(error)?;
+    Ok(NewSession {
+        session,
+        directory,
+        owner,
+    })
+}
+
+fn build_journal(
+    vault: &crate::notes::Vault,
+    controller: &crate::model::WorkspaceController,
+    session: &NewSession,
+    retention: crate::model::dictation::Retention,
+    selection: String,
+) -> Result<crate::model::dictation::Journal, String> {
+    let mut journal = crate::model::dictation::Journal::new(start_marker(
+        vault, controller, session, retention, selection,
+    ))?;
+    journal.asciidoc = !controller.state().path.ends_with(".md");
+    journal.expected_source_digest = super::source_digest(controller.draft_source());
+    Ok(journal)
+}
+
+fn start_marker(
+    vault: &crate::notes::Vault,
+    controller: &crate::model::WorkspaceController,
+    session: &NewSession,
+    retention: crate::model::dictation::Retention,
+    selection: String,
+) -> super::Start {
+    super::Start {
+        session_id: session.session.clone(),
+        target_document: controller.state().document.to_hex(),
+        target_scope: vault.scope().to_string(),
+        retention,
+        anchor: super::anchor_marker(&session.session),
+        selection,
+        audio_path: session.directory.join(AUDIO).to_string_lossy().into_owned(),
+        sample_rate: 16_000,
+        channels: 1,
+    }
+}
+
+fn claim_session(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+    session: &str,
+) -> Result<(ClaimedSession, crate::model::dictation::Journal), String> {
+    let directory = session_directory(vault, document, session, false)?;
+    let owner = claim_session_owner(&directory)?;
+    let (version, journal) = latest(&directory)?;
+    ensure_journal_target(&journal, vault, document, session)?;
+    Ok((
+        ClaimedSession {
+            directory,
+            owner,
+            version,
+        },
+        journal,
+    ))
+}
+
+fn claim_session_owner(directory: &std::path::Path) -> Result<std::fs::File, String> {
+    let owner = crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
+        .map_err(error)?;
+    owner
+        .try_lock()
+        .map_err(|e| format!("dictation is owned by another process: {e}"))?;
+    Ok(owner)
+}
+
+fn ensure_journal_target(
+    journal: &crate::model::dictation::Journal,
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+    session: &str,
+) -> Result<(), String> {
+    if journal.target_document != document.to_hex()
+        || journal.target_scope != vault.scope().to_string()
+        || journal.session_id != session
+    {
+        return Err("dictation journal belongs to another target or scope".to_owned());
+    }
+    Ok(())
+}
+
+fn recover_journal_audio(
+    journal: &mut crate::model::dictation::Journal,
+    directory: &std::path::Path,
+) {
+    journal.audio_path = directory.join(AUDIO).to_string_lossy().into_owned();
+    if matches!(
+        journal.lifecycle,
+        crate::model::dictation::Lifecycle::Starting
+            | crate::model::dictation::Lifecycle::Listening
+            | crate::model::dictation::Lifecycle::Stopping
+    ) {
+        journal.fence(
+            crate::model::dictation::Lifecycle::Interrupted,
+            "process/connection interrupted; only durable endpoint finals may be recovered",
+        );
+    }
+}
+
+fn discard_unretained(
+    store: &mut Store,
+    journal: &mut crate::model::dictation::Journal,
+) -> Result<(), String> {
+    store.discard_audio()?;
+    journal.original_available = false;
+    journal.original_unavailable_reason =
+        Some("non-retained dictation: audio discarded".to_owned());
+    Ok(())
+}
+
 pub fn discover(
     vault: &crate::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<Vec<Recovered>, String> {
     vault.scoped_document(document).map_err(error)?;
-    let path = vault.root().join(DIRECTORY).join(document.to_hex());
-    let safe = crate::model::views::persistence::DraftStore::new(vault.root());
-    let Some(path) = safe.safe_directory(&path, false).map_err(error)? else {
+    let Some(path) = session_inventory_path(vault, document)? else {
         return Ok(Vec::new());
     };
     let workspace = vault.open_workspace_handle().map_err(error)?;
     let generation = workspace.eligibility_generation().map_err(error)?;
     let _guard = workspace.eligibility_guard(generation).map_err(error)?;
-    let mut found = Vec::with_capacity(super::MAX_SESSIONS);
-    for (count, entry) in std::fs::read_dir(path).map_err(error)?.enumerate() {
-        if count >= super::MAX_SESSIONS {
-            return Err("dictation session inventory exceeds its bound".to_owned());
-        }
-        let entry = entry.map_err(error)?;
-        let session = entry.file_name().to_string_lossy().into_owned();
-        let directory = session_directory(vault, document, &session, false)?;
-        let (_, journal) = latest(&directory)?;
-        if journal.target_scope != vault.scope().to_string()
-            || journal.target_document != document.to_hex()
-            || journal.session_id != session
-        {
-            return Err("dictation journal target mismatch".to_owned());
-        }
-        if journal.generation == generation {
-            found.push(Recovered { session, journal });
-        }
-    }
+    let mut found = collect_sessions(vault, document, generation, path)?;
     found.sort_by(|a, b| a.session.cmp(&b.session));
     Ok(found)
+}
+
+fn collect_sessions(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+    generation: u64,
+    path: std::path::PathBuf,
+) -> Result<Vec<Recovered>, String> {
+    let mut found = Vec::with_capacity(super::MAX_SESSIONS);
+    for (count, entry) in std::fs::read_dir(path).map_err(error)?.enumerate() {
+        within_inventory_bound(count)?;
+        if let Some(recovered) = recover_session_entry(vault, document, generation, entry)? {
+            found.push(recovered);
+        }
+    }
+    Ok(found)
+}
+
+fn session_inventory_path(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let path = vault.root().join(DIRECTORY).join(document.to_hex());
+    let safe = crate::model::views::persistence::DraftStore::new(vault.root());
+    safe.safe_directory(&path, false).map_err(error)
+}
+
+fn within_inventory_bound(count: usize) -> Result<(), String> {
+    if count >= super::MAX_SESSIONS {
+        return Err("dictation session inventory exceeds its bound".to_owned());
+    }
+    Ok(())
+}
+
+fn recover_session_entry(
+    vault: &crate::notes::Vault,
+    document: mneme_core::RecordId,
+    generation: u64,
+    entry: std::io::Result<std::fs::DirEntry>,
+) -> Result<Option<Recovered>, String> {
+    let entry = entry.map_err(error)?;
+    let session = entry.file_name().to_string_lossy().into_owned();
+    let directory = session_directory(vault, document, &session, false)?;
+    let (_, journal) = latest(&directory)?;
+    if journal.target_scope != vault.scope().to_string()
+        || journal.target_document != document.to_hex()
+        || journal.session_id != session
+    {
+        return Err("dictation journal target mismatch".to_owned());
+    }
+    Ok((journal.generation == generation).then_some(Recovered { session, journal }))
 }
 
 fn session_directory(
@@ -381,29 +535,48 @@ pub fn bounded_file(path: &std::path::Path, bound: u64) -> Result<Vec<u8>, Strin
 fn latest(directory: &std::path::Path) -> Result<(u64, crate::model::dictation::Journal), String> {
     let mut latest = None;
     for (count, entry) in std::fs::read_dir(directory).map_err(error)?.enumerate() {
-        if count > 256 {
-            return Err("dictation journal inventory exceeds its bound".to_owned());
-        }
+        check_journal_bound(count)?;
         let entry = entry.map_err(error)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((version, kind)) = crate::model::drafts::parse_session_artifact(&name) else {
-            if name == ".owner.lock" {
-                continue;
-            }
-            return Err("unknown dictation session artifact".to_owned());
-        };
-        if kind != crate::model::views::persistence::DraftArtifact::Final {
+        let Some(version) = final_journal_version(&entry)? else {
             continue;
-        }
-        if latest.as_ref().is_none_or(|(old, _)| version > *old) {
-            let bytes = bounded_file(&entry.path(), super::MAX_JOURNAL_BYTES as u64)?;
-            let journal: crate::model::dictation::Journal =
-                serde_json::from_slice(&bytes).map_err(error)?;
-            journal.validate()?;
-            latest = Some((version, journal));
+        };
+        if is_newer(latest.as_ref(), version) {
+            latest = Some((version, read_journal(&entry)?));
         }
     }
-    latest.ok_or("dictation has no durable journal; interrupted temporary is preserved".to_owned())
+    latest.ok_or_else(|| {
+        "dictation has no durable journal; interrupted temporary is preserved".to_owned()
+    })
+}
+
+fn check_journal_bound(count: usize) -> Result<(), String> {
+    if count > 256 {
+        return Err("dictation journal inventory exceeds its bound".to_owned());
+    }
+    Ok(())
+}
+
+fn final_journal_version(entry: &std::fs::DirEntry) -> Result<Option<u64>, String> {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    let Some((version, kind)) = crate::model::drafts::parse_session_artifact(&name) else {
+        if name == ".owner.lock" {
+            return Ok(None);
+        }
+        return Err("unknown dictation session artifact".to_owned());
+    };
+    Ok((kind == crate::model::views::persistence::DraftArtifact::Final).then_some(version))
+}
+
+fn read_journal(entry: &std::fs::DirEntry) -> Result<crate::model::dictation::Journal, String> {
+    let bytes = bounded_file(&entry.path(), super::MAX_JOURNAL_BYTES as u64)?;
+    let journal: crate::model::dictation::Journal =
+        serde_json::from_slice(&bytes).map_err(error)?;
+    journal.validate()?;
+    Ok(journal)
+}
+
+fn is_newer(latest: Option<&(u64, crate::model::dictation::Journal)>, version: u64) -> bool {
+    latest.is_none_or(|(old, _)| version > *old)
 }
 
 fn next_version(directory: &std::path::Path) -> Result<u64, String> {

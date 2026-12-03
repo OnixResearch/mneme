@@ -63,19 +63,17 @@ impl Session {
     ) -> Result<Self, crate::model::UiError> {
         let drawing = vault.ink_document(pin)?;
         let controller = vault.open_note(note)?;
-        if controller.state().unavailable.is_some() || controller.state().draft.is_some() {
-            return Err(crate::model::UiError::Conflict(
-                "save or discard the note's draft before editing its ink".to_owned(),
-            ));
-        }
-        if !mneme_notes::linking::media::references(&controller.state().source)
-            .iter()
-            .any(|reference| reference.source == pin.source())
-        {
-            return Err(crate::model::UiError::Conflict(
-                "the note does not reference this ink source".to_owned(),
-            ));
-        }
+        ensure_note_editable(&controller, pin)?;
+        Self::assemble(vault, note, pin, drawing, &controller)
+    }
+
+    fn assemble(
+        vault: &crate::notes::Vault,
+        note: mneme_core::RecordId,
+        pin: mneme_core::SourcePin,
+        drawing: mneme_notes::ink::Document,
+        controller: &crate::model::WorkspaceController,
+    ) -> Result<Self, crate::model::UiError> {
         Ok(Self {
             note,
             pin,
@@ -368,46 +366,73 @@ impl Session {
         workspace: &mneme_store::Workspace,
         view: &mneme_memory::View,
     ) -> Result<Pending, crate::model::UiError> {
+        let seed = self.stage_seed(bytes);
+        let next = self.stage_next_pin(&seed)?;
+        let stored = self.stage_ref();
+        let draft = self.stage_draft(&seed, view, &stored)?;
+        self.staged = Some(self.drafts.save(workspace, generation, &draft)?);
+        let current = self.ensure_stage_current(view, next)?;
+        Ok(Pending {
+            seed,
+            next,
+            current,
+        })
+    }
+
+    fn stage_seed(&self, bytes: &[u8]) -> String {
         let digest = mneme_core::ContentDigest::of_source_bytes(bytes);
-        let seed = format!(
+        format!(
             "ink-edit:{}:{}:{}",
             self.pin.source().to_hex(),
             self.pin.revision().to_hex(),
             digest.to_hex()
-        );
-        let next = mneme_core::SourcePin::new(
+        )
+    }
+
+    fn stage_next_pin(&self, seed: &str) -> Result<mneme_core::SourcePin, crate::model::UiError> {
+        Ok(mneme_core::SourcePin::new(
             self.pin.source(),
-            crate::model::derived_revision_id(&seed)?,
-        );
-        let stored = StageRef {
+            crate::model::derived_revision_id(seed)?,
+        ))
+    }
+
+    fn stage_ref(&self) -> StageRef<'_> {
+        StageRef {
             version: 1,
             note: self.note.to_hex(),
             base: target(self.pin),
             embedded: target(self.embedded),
             note_digest: self.note_digest.to_hex(),
             drawing: self.editor.document(),
-        };
-        self.staged = Some(self.drafts.save(
-            workspace,
-            generation,
-            &crate::model::views::persistence::Draft {
-                document: self.pin.source(),
-                path: format!("{}.ink", self.pin.source().to_hex()),
-                title: None,
-                base_revision: view.revision(),
-                source: serde_json::to_string(&stored)?,
-                idempotency_key: seed.clone(),
-            },
-        )?);
+        }
+    }
+
+    fn stage_draft(
+        &self,
+        seed: &str,
+        view: &mneme_memory::View,
+        stored: &StageRef<'_>,
+    ) -> Result<crate::model::views::persistence::Draft, crate::model::UiError> {
+        Ok(crate::model::views::persistence::Draft {
+            document: self.pin.source(),
+            path: format!("{}.ink", self.pin.source().to_hex()),
+            title: None,
+            base_revision: view.revision(),
+            source: serde_json::to_string(stored)?,
+            idempotency_key: seed.to_owned(),
+        })
+    }
+
+    fn ensure_stage_current(
+        &self,
+        view: &mneme_memory::View,
+        next: mneme_core::SourcePin,
+    ) -> Result<mneme_core::RevisionId, crate::model::UiError> {
         let current = view.current_source_revision(self.pin.source())?;
         if current != self.pin.revision() && current != next.revision() {
             return Err(crate::model::UiError::Conflict("another editor saved this ink; finalized gestures are staged for explicit recovery, not merged over it".to_owned()));
         }
-        Ok(Pending {
-            seed,
-            next,
-            current,
-        })
+        Ok(current)
     }
 
     /// Release the recovery draft once the source and the note link both
@@ -483,6 +508,27 @@ impl Session {
             mneme_core::ContentDigest::of_source_bytes(controller.state().source.as_bytes());
         Ok(())
     }
+}
+
+fn ensure_note_editable(
+    controller: &crate::model::WorkspaceController,
+    pin: mneme_core::SourcePin,
+) -> Result<(), crate::model::UiError> {
+    if controller.state().unavailable.is_some() || controller.state().draft.is_some() {
+        return Err(crate::model::UiError::Conflict(
+            "save or discard the note's draft before editing its ink".to_owned(),
+        ));
+    }
+    let references = mneme_notes::linking::media::references(&controller.state().source);
+    if !references
+        .iter()
+        .any(|reference| reference.source == pin.source())
+    {
+        return Err(crate::model::UiError::Conflict(
+            "the note does not reference this ink source".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Bytes in a SHA-256 digest.
