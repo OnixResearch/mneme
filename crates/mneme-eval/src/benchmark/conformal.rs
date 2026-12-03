@@ -208,8 +208,8 @@ pub fn sample_from_recall_response(
 }
 
 /// Calibrate recall-coverage CRC (`lambda_hat`) over answerable calibration samples.
-pub fn calibrate_recall_coverage(
-    samples: &[CalibrationSample],
+pub fn calibrate_recall_coverage<'a>(
+    samples: impl IntoIterator<Item = &'a CalibrationSample>,
     alpha: f64,
 ) -> Result<RecallCoverageCalibration, String> {
     validate_alpha(alpha, "recall_alpha")?;
@@ -226,12 +226,12 @@ pub fn calibrate_recall_coverage(
     })
 }
 
-fn answerable_population(
-    samples: &[CalibrationSample],
-) -> Result<(Vec<&CalibrationSample>, u64), String> {
+fn answerable_population<'a>(
+    samples: impl IntoIterator<Item = &'a CalibrationSample>,
+) -> Result<(Vec<&'a CalibrationSample>, u64), String> {
     let answerable: Vec<&CalibrationSample> = samples
-        .iter()
-        .filter(|sample| !sample.is_abstention && !sample.gold_ids.is_empty())
+        .into_iter()
+        .filter(|sample| is_answerable(sample))
         .collect();
     let n = u64::try_from(answerable.len())
         .map_err(|_| "calibration sample count exceeds u64".to_owned())?;
@@ -274,21 +274,16 @@ fn select_recall_lambda(
     n: u64,
     alpha: f64,
 ) -> RecallThresholdChoice {
-    for &lambda in grid {
-        let threshold = clamp_unit(1.0 - lambda);
-        let emp_risk = mean_recall_loss(answerable, threshold);
-        let upper = upper_risk_bound(emp_risk, n);
-        if upper <= alpha {
-            return RecallThresholdChoice {
-                lambda,
-                empirical_risk: emp_risk,
-                upper,
-            };
-        }
-    }
-    let empirical_risk = mean_recall_loss(answerable, 0.0);
+    grid.iter()
+        .map(|&lambda| recall_choice(answerable, n, lambda))
+        .find(|choice| choice.upper <= alpha)
+        .unwrap_or_else(|| recall_choice(answerable, n, 1.0))
+}
+
+fn recall_choice(answerable: &[&CalibrationSample], n: u64, lambda: f64) -> RecallThresholdChoice {
+    let empirical_risk = mean_recall_loss(answerable, clamp_unit(1.0 - lambda));
     RecallThresholdChoice {
-        lambda: 1.0,
+        lambda,
         empirical_risk,
         upper: upper_risk_bound(empirical_risk, n),
     }
@@ -302,16 +297,12 @@ const fn upper_risk_bound(empirical_risk: f64, n: u64) -> f64 {
 
 /// Calibrate unanswerable-abstention CRC over abstention calibration samples
 /// (such as LongMemEval_S `_abs` queries).
-pub fn calibrate_abstention(
-    samples: &[CalibrationSample],
+pub fn calibrate_abstention<'a>(
+    samples: impl IntoIterator<Item = &'a CalibrationSample>,
     alpha: f64,
 ) -> Result<AbstentionCalibration, String> {
     validate_alpha(alpha, "abstention_alpha")?;
-    let (abstentions, n) = abstention_population(samples)?;
-    let max_scores: Vec<f64> = abstentions
-        .iter()
-        .map(|sample| max_candidate_score(sample))
-        .collect();
+    let (max_scores, n) = abstention_scores(samples)?;
     let thresholds = abstention_thresholds(&max_scores);
     let choice = select_abstention_threshold(&thresholds, &max_scores, n, alpha);
     Ok(AbstentionCalibration {
@@ -324,19 +315,20 @@ pub fn calibrate_abstention(
     })
 }
 
-fn abstention_population(
-    samples: &[CalibrationSample],
-) -> Result<(Vec<&CalibrationSample>, u64), String> {
-    let abstentions: Vec<&CalibrationSample> = samples
-        .iter()
-        .filter(|sample| sample.is_abstention || sample.gold_ids.is_empty())
+fn abstention_scores<'a>(
+    samples: impl IntoIterator<Item = &'a CalibrationSample>,
+) -> Result<(Vec<f64>, u64), String> {
+    let max_scores: Vec<f64> = samples
+        .into_iter()
+        .filter(|sample| !is_answerable(sample))
+        .map(max_candidate_score)
         .collect();
-    let n = u64::try_from(abstentions.len())
+    let n = u64::try_from(max_scores.len())
         .map_err(|_| "abstention sample count exceeds u64".to_owned())?;
     if n == 0 {
         return Err("at least one abstention calibration sample is required".to_owned());
     }
-    Ok((abstentions, n))
+    Ok((max_scores, n))
 }
 
 fn abstention_thresholds(max_scores: &[f64]) -> Vec<f64> {
@@ -437,7 +429,10 @@ fn profile_digest_body<'a>(
 }
 
 /// Evaluate a calibrated threshold on a held-out test set.
-pub fn evaluate_split(samples: &[CalibrationSample], score_threshold: f64) -> SplitMetrics {
+pub fn evaluate_split<'a>(
+    samples: impl IntoIterator<Item = &'a CalibrationSample>,
+    score_threshold: f64,
+) -> SplitMetrics {
     let threshold = clamp_unit(score_threshold);
     let mut totals = SplitTotals::zero();
     for sample in samples {
@@ -474,7 +469,7 @@ impl SplitTotals {
                 self.filtered_bytes = self.filtered_bytes.saturating_add(candidate.bytes);
             }
         }
-        if sample.is_abstention || sample.gold_ids.is_empty() {
+        if !is_answerable(sample) {
             self.abstention_queries = self.abstention_queries.saturating_add(1);
             if max_candidate_score(sample) >= threshold {
                 self.abstention_loss_sum += 1.0;
@@ -522,9 +517,9 @@ pub fn run_repeated_splits(
         abstention_alpha,
     };
     validate_split_request(splits, &request)?;
-    let (answerable, abstentions) = split_population(samples);
-    validate_split_population(&answerable, &abstentions, &request)?;
-    let sums = accumulate_splits(&answerable, &abstentions, &request, splits, seed)?;
+    let population = SplitPopulation::new(samples);
+    population.validate(&request)?;
+    let sums = accumulate_splits(population, &request, splits, seed)?;
     Ok(repeated_split_report(splits, &request, sums))
 }
 
@@ -544,56 +539,47 @@ fn validate_split_request(splits: u32, request: &SplitRequest) -> Result<(), Str
     Ok(())
 }
 
-fn split_population(
-    samples: &[CalibrationSample],
-) -> (Vec<CalibrationSample>, Vec<CalibrationSample>) {
-    let answerable: Vec<CalibrationSample> = samples
-        .iter()
-        .filter(|s| !s.is_abstention && !s.gold_ids.is_empty())
-        .cloned()
-        .collect();
-    let abstentions: Vec<CalibrationSample> = samples
-        .iter()
-        .filter(|s| s.is_abstention || s.gold_ids.is_empty())
-        .cloned()
-        .collect();
-    (answerable, abstentions)
+fn is_answerable(sample: &CalibrationSample) -> bool {
+    !sample.is_abstention && !sample.gold_ids.is_empty()
 }
 
-fn validate_split_population(
-    answerable: &[CalibrationSample],
-    abstentions: &[CalibrationSample],
-    request: &SplitRequest,
-) -> Result<(), String> {
-    if answerable.len() < 2 {
-        return Err("at least 2 answerable samples are required for 50/50 splits".to_owned());
+struct SplitPopulation<'a> {
+    answerable: Vec<&'a CalibrationSample>,
+    abstentions: Vec<&'a CalibrationSample>,
+}
+
+impl<'a> SplitPopulation<'a> {
+    fn new(samples: &'a [CalibrationSample]) -> Self {
+        let (answerable, abstentions) = samples.iter().partition(|sample| is_answerable(sample));
+        Self {
+            answerable,
+            abstentions,
+        }
     }
-    if request.abstention_alpha.is_some() && abstentions.len() < 2 {
-        return Err("at least 2 abstention samples are required for 50/50 splits".to_owned());
+
+    fn validate(&self, request: &SplitRequest) -> Result<(), String> {
+        if self.answerable.len() < 2 {
+            return Err("at least 2 answerable samples are required for 50/50 splits".to_owned());
+        }
+        if request.abstention_alpha.is_some() && self.abstentions.len() < 2 {
+            return Err("at least 2 abstention samples are required for 50/50 splits".to_owned());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn accumulate_splits(
-    answerable: &[CalibrationSample],
-    abstentions: &[CalibrationSample],
+    mut population: SplitPopulation<'_>,
     request: &SplitRequest,
     splits: u32,
     seed: u64,
 ) -> Result<SplitSums, String> {
     let mut rng = SplitMix64::new(seed);
     let mut sums = SplitSums::zero();
-    let mut ans_indices: Vec<usize> = (0..answerable.len()).collect();
-    let mut abs_indices: Vec<usize> = (0..abstentions.len()).collect();
-
     for _ in 0..splits {
-        rng.shuffle(&mut ans_indices)?;
-        rng.shuffle(&mut abs_indices)?;
-
-        let (cal, test) = build_repeated_split(answerable, abstentions, &ans_indices, &abs_indices);
-        let measured =
-            measure_repeated_split(&cal, &test, request.recall_alpha, request.abstention_alpha)?;
-        sums.record(measured);
+        rng.shuffle(&mut population.answerable)?;
+        rng.shuffle(&mut population.abstentions)?;
+        sums.record(measure_repeated_split(&population, request)?);
     }
     Ok(sums)
 }
@@ -648,37 +634,6 @@ fn repeated_split_report(
     }
 }
 
-/// Split the shuffled index orders into the first-half calibration set and the
-/// second-half held-out test set.
-fn build_repeated_split(
-    answerable: &[CalibrationSample],
-    abstentions: &[CalibrationSample],
-    ans_indices: &[usize],
-    abs_indices: &[usize],
-) -> (Vec<CalibrationSample>, Vec<CalibrationSample>) {
-    let ans_mid = answerable.len() / 2;
-    let abs_mid = abstentions.len() / 2;
-    let cal: Vec<CalibrationSample> = ans_indices[..ans_mid]
-        .iter()
-        .map(|&idx| answerable[idx].clone())
-        .chain(
-            abs_indices[..abs_mid]
-                .iter()
-                .map(|&idx| abstentions[idx].clone()),
-        )
-        .collect();
-    let test: Vec<CalibrationSample> = ans_indices[ans_mid..]
-        .iter()
-        .map(|&idx| answerable[idx].clone())
-        .chain(
-            abs_indices[abs_mid..]
-                .iter()
-                .map(|&idx| abstentions[idx].clone()),
-        )
-        .collect();
-    (cal, test)
-}
-
 struct RepeatedSplitMeasurement {
     recall_risk: f64,
     byte_reduction_fraction: f64,
@@ -689,26 +644,44 @@ struct RepeatedSplitMeasurement {
 /// Calibrate on the split's calibration half, then measure held-out risk and
 /// context-byte reduction on its test half.
 fn measure_repeated_split(
-    cal: &[CalibrationSample],
-    test: &[CalibrationSample],
-    recall_alpha: f64,
-    abstention_alpha: Option<f64>,
+    population: &SplitPopulation<'_>,
+    request: &SplitRequest,
 ) -> Result<RepeatedSplitMeasurement, String> {
-    let recall_cal = calibrate_recall_coverage(cal, recall_alpha)?;
+    let (ans_cal, ans_test) = population
+        .answerable
+        .split_at(population.answerable.len() / 2);
+    let (abs_cal, abs_test) = population
+        .abstentions
+        .split_at(population.abstentions.len() / 2);
+    let test = ans_test.iter().chain(abs_test).copied();
+    let recall_cal = calibrate_recall_coverage(ans_cal.iter().copied(), request.recall_alpha)?;
     let recall_eval = evaluate_split(test, recall_cal.score_threshold);
-    let abstention_risk = match abstention_alpha {
-        Some(abs_alpha) => {
-            let abs_cal = calibrate_abstention(cal, abs_alpha)?;
-            Some(evaluate_split(test, abs_cal.score_threshold).empirical_abstention_risk)
-        }
-        None => None,
-    };
+    let abstention_risk = request
+        .abstention_alpha
+        .map(|alpha| held_out_abstention_risk(abs_cal, abs_test, alpha))
+        .transpose()?;
     Ok(RepeatedSplitMeasurement {
         recall_risk: recall_eval.empirical_recall_risk,
         byte_reduction_fraction: recall_eval.byte_reduction_fraction,
         threshold: recall_cal.score_threshold,
         abstention_risk,
     })
+}
+
+fn held_out_abstention_risk(
+    calibration: &[&CalibrationSample],
+    held_out: &[&CalibrationSample],
+    alpha: f64,
+) -> Result<f64, String> {
+    let calibrated = calibrate_abstention(calibration.iter().copied(), alpha)?;
+    let threshold = calibrated.score_threshold;
+    let failures = held_out
+        .iter()
+        .filter(|sample| max_candidate_score(sample) >= threshold)
+        .count();
+    let count = u64::try_from(held_out.len())
+        .map_err(|_| "held-out abstention sample count exceeds u64".to_owned())?;
+    Ok(ratio(failures as f64, count))
 }
 
 fn validate_alpha(alpha: f64, label: &str) -> Result<(), String> {
@@ -803,7 +776,7 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    fn shuffle(&mut self, values: &mut [usize]) -> Result<(), &'static str> {
+    fn shuffle<T>(&mut self, values: &mut [T]) -> Result<(), &'static str> {
         for idx in (1..values.len()).rev() {
             let bound = u64::try_from(idx.saturating_add(1))
                 .map_err(|_| "calibration shuffle bound exceeds u64")?;
