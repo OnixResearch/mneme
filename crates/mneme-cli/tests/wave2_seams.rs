@@ -44,20 +44,33 @@ fn ws_config() -> mneme_store::WorkspaceConfig {
     )
 }
 
-fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
+fn append_pdf_literal(out: &mut String, text: &str) {
+    out.push('(');
+    let mut start = 0;
+    for (index, escaped) in text.match_indices(['\\', '(', ')']) {
+        out.push_str(&text[start..index]);
+        out.push('\\');
+        out.push_str(escaped);
+        start = index.saturating_add(escaped.len());
+    }
+    out.push_str(&text[start..]);
+    out.push(')');
+}
+
+fn fixture_content(lines: &[&str]) -> String {
     let mut stream = String::from("BT\n/F1 12 Tf\n72 720 Td\n");
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
             stream.push_str("0 -18 Td\n");
         }
-        let escaped = line
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
-        stream.push_str(&format!("({escaped}) Tj\n"));
+        append_pdf_literal(&mut stream, line);
+        stream.push_str(" Tj\n");
     }
     stream.push_str("ET\n");
+    stream
+}
 
+fn fixture_objects(title: Option<&str>, stream: &str) -> Vec<String> {
     let mut objects: Vec<String> = vec![
         "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
         "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
@@ -70,15 +83,16 @@ fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
         ),
     ];
     if let Some(title) = title {
-        let escaped = title
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
-        objects.push(format!(
-            "6 0 obj\n<< /Title ({escaped}) /Author (Alice Quek) >>\nendobj\n"
-        ));
+        let mut info = String::from("6 0 obj\n<< /Title ");
+        append_pdf_literal(&mut info, title);
+        info.push_str(" /Author (Alice Quek) >>\nendobj\n");
+        objects.push(info);
     }
+    objects
+}
 
+fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> std::io::Result<Vec<u8>> {
+    let objects = fixture_objects(title, &fixture_content(lines));
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = Vec::with_capacity(objects.len());
@@ -86,22 +100,28 @@ fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
         offsets.push(pdf.len());
         pdf.extend_from_slice(obj.as_bytes());
     }
+    append_cross_reference(&mut pdf, &offsets, title)?;
+    Ok(pdf)
+}
+
+fn append_cross_reference(
+    pdf: &mut Vec<u8>,
+    offsets: &[usize],
+    title: Option<&str>,
+) -> std::io::Result<()> {
     let xref_offset_bytes = pdf.len();
     // Include the free object at index zero in both xref and trailer counts.
-    let object_count = objects.len().saturating_add(1);
-    pdf.extend_from_slice(format!("xref\n0 {object_count}\n").as_bytes());
+    let object_count = offsets.len().saturating_add(1);
+    write!(pdf, "xref\n0 {object_count}\n")?;
     pdf.extend_from_slice(b"0000000000 65535 f \n");
-    for offset in offsets {
-        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    for offset_bytes in offsets {
+        writeln!(pdf, "{offset_bytes:010} 00000 n ")?;
     }
     let info_ref = if title.is_some() { " /Info 6 0 R" } else { "" };
-    pdf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {object_count}{info_ref} /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
-        )
-        .as_bytes(),
-    );
-    pdf
+    write!(
+        pdf,
+        "trailer\n<< /Size {object_count}{info_ref} /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
+    )
 }
 
 const ARXIV_ATOM_ONE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -128,60 +148,62 @@ const ARXIV_ATOM_TWO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </entry>
 </feed>"#;
 
-fn spawn_pdf_server(pdf_bytes: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-    let addr = listener.local_addr().expect("local addr");
+fn spawn_pdf_server(
+    pdf_bytes: std::sync::Arc<Vec<u8>>,
+) -> std::io::Result<(String, std::thread::JoinHandle<()>)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
     let base_url = format!("http://{addr}");
+    let handle = std::thread::Builder::new().spawn(move || serve_pdf(&listener, &pdf_bytes))?;
+    Ok((base_url, handle))
+}
 
-    let handle = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                break;
-            };
-            let mut buf = [0_u8; 4096];
-            let Ok(n) = stream.read(&mut buf) else {
-                continue;
-            };
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
-            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-
-            if path == "/shutdown" {
-                // This fixture control connection is a one-way stop request.
-                break;
-            }
-
-            let (status, content_type, body): (&str, &str, &[u8]) = match path {
-                "/api/query?id_list=2611.18859" => {
-                    ("200 OK", "application/atom+xml", ARXIV_ATOM_ONE.as_bytes())
-                }
-                "/api/query?id_list=2611.19999" => {
-                    ("200 OK", "application/atom+xml", ARXIV_ATOM_TWO.as_bytes())
-                }
-                "/pdf/2611.18859.pdf" | "/pdf/2611.19999.pdf" => {
-                    ("200 OK", "application/pdf", &pdf_bytes)
-                }
-                _ => ("404 Not Found", "text/plain", b"not found"),
-            };
-
-            let header = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            if let Err(error) = stream
-                .write_all(header.as_bytes())
-                .and_then(|()| stream.write_all(body))
-                && !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-                )
-            {
-                eprintln!("PDF fixture reply failed: {error}");
-            }
+fn serve_pdf(listener: &std::net::TcpListener, pdf: &[u8]) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else {
+            break;
+        };
+        let mut buf = [0_u8; 4096];
+        let message = stream.read(&mut buf);
+        let Ok(n) = message else { continue };
+        let request = String::from_utf8_lossy(&buf[..n]);
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1));
+        // This fixture control connection is a one-way stop request.
+        if path == Some("/shutdown") {
+            break;
         }
-    });
+        send_pdf_response(&mut stream, path, pdf);
+    }
+}
 
-    (base_url, handle)
+fn pdf_response<'a>(path: Option<&str>, pdf: &'a [u8]) -> (&'static str, &'static str, &'a [u8]) {
+    match path {
+        Some("/api/query?id_list=2611.18859") => {
+            ("200 OK", "application/atom+xml", ARXIV_ATOM_ONE.as_bytes())
+        }
+        Some("/api/query?id_list=2611.19999") => {
+            ("200 OK", "application/atom+xml", ARXIV_ATOM_TWO.as_bytes())
+        }
+        Some("/pdf/2611.18859.pdf" | "/pdf/2611.19999.pdf") => ("200 OK", "application/pdf", pdf),
+        Some(_) | None => ("404 Not Found", "text/plain", b"not found"),
+    }
+}
+
+fn send_pdf_response(stream: &mut std::net::TcpStream, path: Option<&str>, pdf: &[u8]) {
+    let (status, content_type, body) = pdf_response(path, pdf);
+    if let Err(error) = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .and_then(|()| stream.write_all(body))
+        && !matches!(error.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset)
+    {
+        eprintln!("PDF fixture reply failed: {error}");
+    }
 }
 
 fn shutdown_server(base_url: &str, handle: std::thread::JoinHandle<()>) -> std::io::Result<()> {
@@ -197,8 +219,9 @@ fn shutdown_server(base_url: &str, handle: std::thread::JoinHandle<()>) -> std::
 }
 
 #[test]
-fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source() {
-    let dir = tempfile::tempdir().expect("tempdir");
+fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
     let root = dir.path().join("vault");
     let root_str = root.to_str().expect("utf8 root");
 
@@ -209,14 +232,14 @@ fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source(
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let pdf_bytes = build_fixture_pdf(
+    let pdf_bytes = std::sync::Arc::new(build_fixture_pdf(
         Some("Memo: Deterministic Memory"),
         &[
             "1. Introduction",
             "Mneme ingests open-access PDFs and converts them cleanly.",
         ],
-    );
-    let (base_url, server_handle) = spawn_pdf_server(pdf_bytes.clone());
+    )?);
+    let (base_url, server_handle) = spawn_pdf_server(std::sync::Arc::clone(&pdf_bytes))?;
     let arxiv_api = format!("{base_url}/api/query");
     let pdf_base = format!("{base_url}/pdf");
 
@@ -286,7 +309,7 @@ fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source(
     );
     assert_eq!(
         std::fs::read(&exported_pdf).expect("read exported"),
-        pdf_bytes
+        pdf_bytes.as_slice()
     );
 
     // 3. Metadata-only ingest followed by re-ingest with --retain-pdf updates :pdf-source: deterministically.
@@ -384,7 +407,8 @@ fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source(
         serde_json::from_slice(&verify.stdout).expect("verify json");
     assert_eq!(verify_json["healthy"], true);
 
-    shutdown_server(&base_url, server_handle).expect("stop PDF fixture listener");
+    shutdown_server(&base_url, server_handle)?;
+    Ok(())
 }
 
 fn git_cmd(repo: &std::path::Path, args: &[&str]) {
@@ -713,19 +737,56 @@ fn read_only_vault_commands_and_mcp_repl_succeed_with_zero_writes() {
         file: u32,
     }
 
-    fn set_tree_mode(path: &std::path::Path, mode: Modes) -> std::io::Result<()> {
-        if !std::fs::metadata(path)?.is_dir() {
+    impl Modes {
+        fn is_restoring(self) -> bool {
+            self.directory & 0o200 != 0
+        }
+
+        fn apply_to_directory(self, path: &std::path::Path) -> std::io::Result<()> {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(self.directory))
+        }
+    }
+
+    struct Directory {
+        path: std::path::PathBuf,
+        entries: std::fs::ReadDir,
+    }
+
+    fn visit(
+        path: std::path::PathBuf,
+        mode: Modes,
+        ancestors: &mut Vec<Directory>,
+    ) -> std::io::Result<()> {
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.is_file() {
             return std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.file));
         }
-        let is_restoring = mode.directory & 0o200 != 0;
-        if is_restoring {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.directory))?;
+        if !metadata.is_dir() {
+            return Err(std::io::Error::other(
+                "unexpected file type in scratch vault",
+            ));
         }
-        for entry in std::fs::read_dir(path)? {
-            set_tree_mode(&entry?.path(), mode)?;
+        if mode.is_restoring() {
+            mode.apply_to_directory(&path)?;
         }
-        if !is_restoring {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.directory))?;
+        let entries = std::fs::read_dir(&path)?;
+        ancestors.reserve(1);
+        ancestors.push(Directory { path, entries });
+        Ok(())
+    }
+
+    fn set_tree_mode(path: &std::path::Path, mode: Modes) -> std::io::Result<()> {
+        let mut ancestors = Vec::new();
+        visit(path.to_path_buf(), mode, &mut ancestors)?;
+        // Restore directories before descending; make them read-only after visiting children.
+        while let Some(current) = ancestors.last_mut() {
+            if let Some(entry) = current.entries.next() {
+                visit(entry?.path(), mode, &mut ancestors)?;
+            } else if let Some(done) = ancestors.pop()
+                && !mode.is_restoring()
+            {
+                mode.apply_to_directory(&done.path)?;
+            }
         }
         Ok(())
     }
