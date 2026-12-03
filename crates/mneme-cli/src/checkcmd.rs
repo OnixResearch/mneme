@@ -41,13 +41,13 @@ impl LayerArg {
 /// Execute zero-write `mneme check <path>`, returning exit `0` clean or `1` on
 /// contradictions, functional violations, or stratification/syntax errors.
 pub(crate) fn run(args: CheckArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let options = mneme_cli::dsl::CheckOptions {
+    let options = mneme_cli::dsl::check::Options {
         vault: args.vault,
         layer: args.layer.to_memory_layer(),
         strict: if args.strict {
-            mneme_cli::dsl::StrictMode::Strict
+            mneme_cli::dsl::check::StrictMode::Strict
         } else {
-            mneme_cli::dsl::StrictMode::Normal
+            mneme_cli::dsl::check::StrictMode::Normal
         },
         ratification: if args.accept {
             mneme_cli::dsl::RatificationMode::AcceptAllAsserts
@@ -56,7 +56,7 @@ pub(crate) fn run(args: CheckArgs) -> Result<std::process::ExitCode, crate::CliE
         },
     };
     let report =
-        mneme_cli::dsl::check_path(&args.path, &options).map_err(crate::CliError::Message)?;
+        mneme_cli::dsl::check::eval_path(&args.path, &options).map_err(crate::CliError::Message)?;
 
     if args.json {
         let encoded = serde_json::to_string_pretty(&report)

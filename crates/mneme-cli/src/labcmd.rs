@@ -1023,13 +1023,6 @@ fn add_outcome_relation(
         ),
     ]);
     debug_assert!(!outcome_rel_type.is_empty());
-    debug_assert!(
-        props
-            .get("status")
-            .and_then(mneme_core::Value::as_symbol)
-            .map(mneme_core::Symbol::as_str)
-            == Some("proposed")
-    );
     builder.add_relation(
         draft_header(verdict_rel_id, &prepared.scope),
         outcome_rel_type,
@@ -1172,19 +1165,6 @@ fn add_blocker_entity(
             mneme_core::Value::string(prepared.suite.clone()),
         ),
     ]);
-    debug_assert_eq!(
-        props
-            .get("blocker-key")
-            .and_then(mneme_core::Value::as_string),
-        Some(blocker.key.as_str())
-    );
-    debug_assert_eq!(
-        props
-            .get("status")
-            .and_then(mneme_core::Value::as_symbol)
-            .map(mneme_core::Symbol::as_str),
-        Some("proposed")
-    );
     builder.add_entity(
         draft_header(blocker_ids.entity, &prepared.scope),
         EntityDescriptor {
@@ -1219,22 +1199,9 @@ fn add_blocker_relations(
         ),
         (
             mneme_core::Symbol::from("verdict"),
-            mneme_core::Value::string(verdict_hex.clone()),
+            mneme_core::Value::string(verdict_hex),
         ),
     ]);
-    debug_assert_eq!(
-        denied_props
-            .get("status")
-            .and_then(mneme_core::Value::as_symbol)
-            .map(mneme_core::Symbol::as_str),
-        Some("proposed")
-    );
-    debug_assert_eq!(
-        denied_props
-            .get("verdict")
-            .and_then(mneme_core::Value::as_string),
-        Some(verdict_hex.as_str())
-    );
     builder.add_relation(
         draft_header(blocker_ids.denied_relation, &prepared.scope),
         "denied_because",
@@ -1247,13 +1214,6 @@ fn add_blocker_relations(
         mneme_core::Symbol::from("status"),
         mneme_core::Value::symbol("proposed"),
     )]);
-    debug_assert!(
-        evidenced_props
-            .get("status")
-            .and_then(mneme_core::Value::as_symbol)
-            .map(mneme_core::Symbol::as_str)
-            == Some("proposed")
-    );
     let evidenced_rel_id = det_record_id(&format!(
         "lab:rel:blocker_evidenced_by:{}:{}",
         blocker_ids.entity, ids.verdict
@@ -2070,7 +2030,7 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
     let mut files = read_raw_run_files(&canonical_dir, run_dir)?;
     let selection = select_layout(run_dir, &mut files)?;
 
-    let loaded = build_loaded_run(run_dir, selection, files)?;
+    let loaded = build_loaded_run(selection, files)?;
     debug_assert!(loaded.artifacts.len() >= 2);
     debug_assert!(
         loaded
@@ -2149,7 +2109,6 @@ fn select_layout(
 }
 
 fn build_loaded_run(
-    run_dir: &std::path::Path,
     selection: LayoutSelection,
     mut files: RawRunFiles,
 ) -> Result<LoadedLabRun, crate::CliError> {

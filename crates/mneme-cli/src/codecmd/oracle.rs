@@ -697,7 +697,7 @@ fn verify_receipt_signature(
     verify_canonical_preserves_fields(&canonical_bytes, &canonical_expectation(receipt))
 }
 
-fn canonical_expectation(receipt: &VerifiedReceipt<'_>) -> CanonicalReceiptExpectation<'_> {
+fn canonical_expectation<'a>(receipt: &VerifiedReceipt<'a>) -> CanonicalReceiptExpectation<'a> {
     CanonicalReceiptExpectation {
         source_tree_blake3: receipt.source_tree_blake3,
         translation_sha256: receipt.translation_sha256,
@@ -1248,6 +1248,7 @@ fn index_vein_symbols<'a>(
         .filter(|rec| rec.scope == *scope && rec.kind == mneme_core::RecordKind::Entity)
         .filter_map(vein_symbol_keys)
         .flat_map(vein_symbol_aliases)
+        .flatten()
         .collect()
 }
 

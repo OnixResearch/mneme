@@ -890,7 +890,12 @@ fn run_check_dsl(
     let file = optional_non_empty_str(object, "file")?.unwrap_or("<mcp-inline>.mneme");
     let (options, format) = parse_check_options(object, &local_session.workspace_root)?;
     let scoped_source = scoped_dsl_source(source, format, scope);
-    let report = mneme_cli::dsl::check_text(file, &scoped_source, format, &options)
+    let input = mneme_cli::dsl::SourceInput {
+        file,
+        text: &scoped_source,
+        format,
+    };
+    let report = mneme_cli::dsl::check::eval_text(input, &options)
         .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err))?;
     let report_json = serde_json::to_value(&report)
         .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?;
@@ -903,11 +908,11 @@ fn run_check_dsl(
 fn parse_check_options(
     object: &serde_json::Map<String, serde_json::Value>,
     vault: &std::path::Path,
-) -> Result<(mneme_cli::dsl::CheckOptions, mneme_cli::dsl::SourceFormat), mneme_api::ApiError> {
+) -> Result<(mneme_cli::dsl::check::Options, mneme_cli::dsl::SourceFormat), mneme_api::ApiError> {
     let format = parse_dsl_format(object)?;
     let layer = parse_check_layer(object)?;
     let (strict, ratification) = parse_check_modes(object)?;
-    let options = mneme_cli::dsl::CheckOptions {
+    let options = mneme_cli::dsl::check::Options {
         vault: Some(vault.to_path_buf()),
         layer,
         strict,
@@ -918,13 +923,19 @@ fn parse_check_options(
 
 fn parse_check_modes(
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(mneme_cli::dsl::StrictMode, mneme_cli::dsl::RatificationMode), mneme_api::ApiError> {
+) -> Result<
+    (
+        mneme_cli::dsl::check::StrictMode,
+        mneme_cli::dsl::RatificationMode,
+    ),
+    mneme_api::ApiError,
+> {
     let is_strict = optional_bool(object, "strict")?.unwrap_or(false);
     let is_accept = optional_bool(object, "accept")?.unwrap_or(false);
     let strict = if is_strict {
-        mneme_cli::dsl::StrictMode::Strict
+        mneme_cli::dsl::check::StrictMode::Strict
     } else {
-        mneme_cli::dsl::StrictMode::Normal
+        mneme_cli::dsl::check::StrictMode::Normal
     };
     let ratification = if is_accept {
         mneme_cli::dsl::RatificationMode::AcceptAllAsserts

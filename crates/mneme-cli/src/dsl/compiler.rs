@@ -2,8 +2,6 @@
 //! canonical Mneme `RecordDraft` batches, Event-Calculus clipped inertial
 //! fluents, and validated `mneme-datalog` rule bundles.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 const DEFAULT_ACTOR: &str = "dsl-author";
 const DEFAULT_POLICY: &str = "mneme-dsl-ratify/v1";
 
@@ -17,6 +15,21 @@ pub enum RatificationMode {
     /// Explicit operator `--accept` gate: promotes `assert` statements and
     /// `ratify` targets with attributed `Acceptance` decisions.
     AcceptAllAsserts,
+}
+
+impl RatificationMode {
+    /// Kernel authority for an explicitly `accepted` event declaration.
+    ///
+    /// Both gates accept explicitly `accepted` events; they differ only in
+    /// whether `assert` statements auto-promote. The exhaustive match is the
+    /// deliberate review point for a new ratification policy.
+    const fn accepted_event_authority(self) -> mneme_kernel::argumentation::Authority {
+        match self {
+            Self::ExplicitRatifyOnly | Self::AcceptAllAsserts => {
+                mneme_kernel::argumentation::Authority::Accepted
+            }
+        }
+    }
 }
 
 /// Options governing deterministic DSL compilation.
@@ -36,7 +49,7 @@ pub struct CompileOptions {
 pub struct ExtractRequest {
     pub target: mneme_datalog::TermExpr,
     pub stratum: mneme_datalog::EpistemicStatus,
-    pub weights: BTreeMap<String, u64>,
+    pub weights: std::collections::BTreeMap<String, u64>,
     pub loc: super::parser::SourceLoc,
 }
 
@@ -46,17 +59,23 @@ pub struct CompiledProgram {
     pub scope: mneme_core::ScopeId,
     pub batch: mneme_memory::Batch,
     pub overlay_envelopes: Vec<mneme_core::RecordEnvelope>,
-    pub overlay_revision_sequences: BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
-    pub label_map: BTreeMap<String, mneme_core::RecordId>,
-    pub record_locs: BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
+    pub overlay_revision_sequences:
+        std::collections::BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
+    pub label_map: std::collections::BTreeMap<String, mneme_core::RecordId>,
+    pub record_locs: std::collections::BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
     pub rule_bundle: Option<mneme_datalog::RuleBundle>,
     pub extractions: Vec<ExtractRequest>,
     pub inertial_fluents: Vec<mneme_memory::InertialFluent>,
-    pub diagnostics: Vec<super::parser::DslDiagnostic>,
+    pub diagnostics: Vec<super::parser::Diagnostic>,
 }
 
+/// Canonical key within a deterministic identity domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DomainKey<'a>(pub &'a str);
+
 /// Deterministically derive a `RecordId` from a domain tag and canonical key.
-pub fn deterministic_record_id(tag: &str, key: &str) -> mneme_core::RecordId {
+pub fn deterministic_record_id(tag: &str, key: DomainKey<'_>) -> mneme_core::RecordId {
+    let key = key.0;
     let mut input = Vec::with_capacity(tag.len().saturating_add(key.len()).saturating_add(1));
     input.extend_from_slice(tag.as_bytes());
     input.push(b':');
@@ -68,7 +87,8 @@ pub fn deterministic_record_id(tag: &str, key: &str) -> mneme_core::RecordId {
 }
 
 /// Deterministically derive a `RevisionId` from a domain tag and canonical key.
-pub fn deterministic_revision_id(tag: &str, key: &str) -> mneme_core::RevisionId {
+pub fn deterministic_revision_id(tag: &str, key: DomainKey<'_>) -> mneme_core::RevisionId {
+    let key = key.0;
     let mut input = Vec::with_capacity(tag.len().saturating_add(key.len()).saturating_add(5));
     input.extend_from_slice(b"rev:");
     input.extend_from_slice(tag.as_bytes());
@@ -80,13 +100,30 @@ pub fn deterministic_revision_id(tag: &str, key: &str) -> mneme_core::RevisionId
     mneme_core::RevisionId::from_bytes(bytes)
 }
 
+fn entity_payload(subject_name: &str) -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("entity-type"),
+            mneme_core::Value::symbol("dsl-subject"),
+        ),
+        (
+            mneme_core::Symbol::from("label"),
+            mneme_core::Value::string(subject_name.to_owned()),
+        ),
+        (
+            mneme_core::Symbol::from("properties"),
+            mneme_core::Value::symbol_dictionary([]),
+        ),
+    ])
+}
+
 fn entity_draft(
     scope: &mneme_core::ScopeId,
     subject_name: &str,
 ) -> (mneme_core::RecordId, mneme_store::RecordDraft) {
     let key = format!("{scope}:{subject_name}");
-    let record_id = deterministic_record_id("dsl-entity", &key);
-    let revision_id = deterministic_revision_id("dsl-entity", &key);
+    let record_id = deterministic_record_id("dsl-entity", DomainKey(&key));
+    let revision_id = deterministic_revision_id("dsl-entity", DomainKey(&key));
     let draft = mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Entity,
@@ -94,20 +131,7 @@ fn entity_draft(
         revision_id,
         predecessor: None,
         scope: scope.clone(),
-        payload: mneme_core::Payload::new([
-            (
-                mneme_core::Symbol::from("entity-type"),
-                mneme_core::Value::symbol("dsl-subject"),
-            ),
-            (
-                mneme_core::Symbol::from("label"),
-                mneme_core::Value::string(subject_name.to_owned()),
-            ),
-            (
-                mneme_core::Symbol::from("properties"),
-                mneme_core::Value::symbol_dictionary([]),
-            ),
-        ]),
+        payload: entity_payload(subject_name),
     };
     (record_id, draft)
 }
@@ -115,7 +139,10 @@ fn entity_draft(
 fn resolve_subject_id(
     scope: &mneme_core::ScopeId,
     subject_name: &str,
-    entities: &mut BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
+    entities: &mut std::collections::BTreeMap<
+        String,
+        (mneme_core::RecordId, mneme_store::RecordDraft),
+    >,
 ) -> mneme_core::RecordId {
     if let Ok(existing_id) = mneme_core::RecordId::from_hex(subject_name) {
         return existing_id;
@@ -130,7 +157,7 @@ fn resolve_subject_id(
 
 fn resolve_target_id(
     target: &str,
-    label_map: &BTreeMap<String, mneme_core::RecordId>,
+    label_map: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<mneme_core::RecordId> {
     if let Some(id) = label_map.get(target) {
         return Some(*id);
@@ -149,7 +176,7 @@ struct CompileContext<'a> {
 struct ExtractInput<'a> {
     target: &'a mneme_datalog::TermExpr,
     stratum: mneme_datalog::EpistemicStatus,
-    weights: &'a BTreeMap<String, u64>,
+    weights: &'a std::collections::BTreeMap<String, u64>,
     loc: &'a super::parser::SourceLoc,
 }
 
@@ -158,18 +185,18 @@ struct CompileState<'a> {
     scope: mneme_core::ScopeId,
     source_id: mneme_core::RecordId,
     source_rev: mneme_core::RevisionId,
-    entities: BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
+    entities: std::collections::BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
     records: Vec<mneme_store::RecordDraft>,
-    envelopes: BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
-    label_map: BTreeMap<String, mneme_core::RecordId>,
-    record_locs: BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
-    functional_preds: BTreeSet<String>,
-    inertial_preds: BTreeSet<String>,
+    envelopes: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
+    label_map: std::collections::BTreeMap<String, mneme_core::RecordId>,
+    record_locs: std::collections::BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
+    functional_preds: std::collections::BTreeSet<String>,
+    inertial_preds: std::collections::BTreeSet<String>,
     fluent_events: Vec<mneme_memory::FluentEvent>,
     fluent_event_locs: Vec<&'a super::parser::SourceLoc>,
     rules: Vec<(&'a mneme_datalog::Rule, &'a super::parser::SourceLoc)>,
     extractions: Vec<ExtractInput<'a>>,
-    diagnostics: Vec<super::parser::DslDiagnostic>,
+    diagnostics: Vec<super::parser::Diagnostic>,
     recorded_seq: u64,
 }
 
@@ -184,13 +211,13 @@ impl<'a> CompileState<'a> {
             scope: scope.clone(),
             source_id,
             source_rev,
-            entities: BTreeMap::new(),
+            entities: std::collections::BTreeMap::new(),
             records: Vec::new(),
-            envelopes: BTreeMap::new(),
-            label_map: BTreeMap::new(),
-            record_locs: BTreeMap::new(),
-            functional_preds: BTreeSet::new(),
-            inertial_preds: BTreeSet::new(),
+            envelopes: std::collections::BTreeMap::new(),
+            label_map: std::collections::BTreeMap::new(),
+            record_locs: std::collections::BTreeMap::new(),
+            functional_preds: std::collections::BTreeSet::new(),
+            inertial_preds: std::collections::BTreeSet::new(),
             fluent_events: Vec::new(),
             fluent_event_locs: Vec::new(),
             rules: Vec::new(),
@@ -223,15 +250,7 @@ pub fn compile(
     statements: &[super::parser::Statement],
     options: &CompileOptions,
 ) -> CompiledProgram {
-    let scope = resolve_declared_scope(statements, &options.default_scope);
-    let source_key = format!("{}:{}", scope, options.file);
-    let source_id = deterministic_record_id("dsl-source", &source_key);
-    let source_rev = deterministic_revision_id("dsl-source", &source_key);
-    let source_bytes = effective_source_bytes(options);
-
-    let mut state = CompileState::new(&scope, source_id, source_rev, options.base_sequence);
-    let source_blobs = compile_source(&mut state, options, source_bytes);
-
+    let (scope, mut state, source_blobs) = start_compilation(statements, options);
     let ctx = CompileContext {
         actor: effective_actor(options),
         options,
@@ -245,14 +264,47 @@ pub fn compile(
         state,
         &scope,
         options,
-        FinalizeInputs {
-            actor: ctx.actor,
-            source_bytes,
+        compile_final_inputs(
+            ctx.actor,
+            options,
             source_blobs,
             inertial_fluents,
             rule_bundle,
-        },
+        ),
     )
+}
+
+fn compile_final_inputs<'a>(
+    actor: &'a str,
+    options: &'a CompileOptions,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+    inertial_fluents: Vec<mneme_memory::InertialFluent>,
+    rule_bundle: Option<mneme_datalog::RuleBundle>,
+) -> FinalizeInputs<'a> {
+    FinalizeInputs {
+        actor,
+        source_bytes: effective_source_bytes(options),
+        source_blobs,
+        inertial_fluents,
+        rule_bundle,
+    }
+}
+
+fn start_compilation<'a>(
+    statements: &'a [super::parser::Statement],
+    options: &CompileOptions,
+) -> (
+    mneme_core::ScopeId,
+    CompileState<'a>,
+    Vec<mneme_store::SourceBlobDraft>,
+) {
+    let scope = resolve_declared_scope(statements, &options.default_scope);
+    let source_key = format!("{}:{}", scope, options.file);
+    let source_id = deterministic_record_id("dsl-source", DomainKey(&source_key));
+    let source_rev = deterministic_revision_id("dsl-source", DomainKey(&source_key));
+    let mut state = CompileState::new(&scope, source_id, source_rev, options.base_sequence);
+    let source_blobs = compile_source(&mut state, options, effective_source_bytes(options));
+    (scope, state, source_blobs)
 }
 
 fn effective_source_bytes(options: &CompileOptions) -> &[u8] {
@@ -276,10 +328,7 @@ fn compile_source(
     options: &CompileOptions,
     source_bytes: &[u8],
 ) -> Vec<mneme_store::SourceBlobDraft> {
-    let path_hint = std::path::Path::new(&options.file)
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .filter(|name| !name.is_empty());
+    let path_hint = source_path_hint(&options.file);
     let Ok((src_draft, blob)) = mneme_memory::build_source(
         state.source_id,
         state.source_rev,
@@ -295,6 +344,13 @@ fn compile_source(
     };
     state.push_draft(src_draft, None);
     vec![blob]
+}
+
+fn source_path_hint(file: &str) -> Option<&str> {
+    std::path::Path::new(file)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.is_empty())
 }
 
 /// Pass 1: declarations, claims, events, rules, and extract directives.
@@ -343,7 +399,7 @@ fn compile_claim_statement(
     statement: &super::parser::Statement,
     ctx: CompileContext<'_>,
 ) {
-    let super::parser::Statement::Claim {
+    if let super::parser::Statement::Claim {
         verb,
         label,
         subject,
@@ -353,24 +409,23 @@ fn compile_claim_statement(
         source,
         loc,
     } = statement
-    else {
-        return;
-    };
-    compile_claim(
-        state,
-        ClaimCompileInputs {
-            idx,
-            verb: *verb,
-            label: label.as_deref(),
-            subject: subject.as_str(),
-            predicate: predicate.as_str(),
-            value,
-            valid_time: *valid_time,
-            source: source.as_deref(),
-            loc,
-            ctx,
-        },
-    );
+    {
+        compile_claim(
+            state,
+            ClaimCompileInputs {
+                idx,
+                verb: *verb,
+                label: label.as_deref(),
+                subject: subject.as_str(),
+                predicate: predicate.as_str(),
+                value,
+                valid_time: *valid_time,
+                source: source.as_deref(),
+                loc,
+                ctx,
+            },
+        );
+    }
 }
 
 fn compile_event_statement<'a>(
@@ -378,27 +433,26 @@ fn compile_event_statement<'a>(
     statement: &'a super::parser::Statement,
     ctx: CompileContext<'_>,
 ) {
-    let super::parser::Statement::Event {
+    if let super::parser::Statement::Event {
         id,
         at,
         authority,
         actions,
         loc,
     } = statement
-    else {
-        return;
-    };
-    compile_event_collect(
-        state,
-        EventCompileInputs {
-            id: id.as_str(),
-            at: *at,
-            authority: *authority,
-            actions: actions.as_slice(),
-            loc,
-            options: ctx.options,
-        },
-    );
+    {
+        compile_event_collect(
+            state,
+            EventCompileInputs {
+                id: id.as_str(),
+                at: *at,
+                authority: *authority,
+                actions: actions.as_slice(),
+                loc,
+                ratification: ctx.options.ratification,
+            },
+        );
+    }
 }
 
 /// Clip inertial fluents over half-open `[start, end)` respecting #71 non-promotion.
@@ -406,12 +460,13 @@ fn compile_inertial_fluents(
     state: &mut CompileState<'_>,
     ctx: CompileContext<'_>,
 ) -> Vec<mneme_memory::InertialFluent> {
-    let event_locs: BTreeMap<mneme_core::RecordId, &super::parser::SourceLoc> = state
-        .fluent_events
-        .iter()
-        .zip(state.fluent_event_locs.iter())
-        .map(|(event, loc)| (event.event_id, *loc))
-        .collect();
+    let event_locs: std::collections::BTreeMap<mneme_core::RecordId, &super::parser::SourceLoc> =
+        state
+            .fluent_events
+            .iter()
+            .zip(state.fluent_event_locs.iter())
+            .map(|(event, loc)| (event.event_id, *loc))
+            .collect();
     let inertial_fluents =
         mneme_memory::clip_inertial_fluents(&state.fluent_events, &state.functional_preds);
     for fluent in &inertial_fluents {
@@ -498,23 +553,73 @@ fn finalize_program(
         ..
     } = state;
 
-    let mut ordered_records = Vec::with_capacity(entities.len().saturating_add(records.len()));
-    prepend_entity_records(entities, &mut envelopes, &mut ordered_records, recorded_seq);
-    ordered_records.extend(records);
+    debug_assert!(envelopes.len() <= records.len());
+    debug_assert!(
+        record_locs
+            .keys()
+            .all(|record_id| envelopes.contains_key(record_id))
+    );
+    let ordered_records = assemble_ordered_records(entities, &mut envelopes, records, recorded_seq);
+    let batch = assemble_batch(
+        scope,
+        inputs.actor,
+        inputs.source_bytes,
+        ordered_records,
+        inputs.source_blobs,
+    );
 
+    CompiledProgram {
+        scope: scope.clone(),
+        batch,
+        overlay_envelopes: envelopes.into_values().collect(),
+        overlay_revision_sequences: std::collections::BTreeMap::from([(
+            options.base_revision,
+            options.base_sequence,
+        )]),
+        label_map,
+        record_locs,
+        rule_bundle: inputs.rule_bundle,
+        extractions: finalized_extractions(extractions),
+        inertial_fluents: inputs.inertial_fluents,
+        diagnostics,
+    }
+}
+
+fn assemble_ordered_records(
+    entities: std::collections::BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
+    envelopes: &mut std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
+    records: Vec<mneme_store::RecordDraft>,
+    recorded_seq: u64,
+) -> Vec<mneme_store::RecordDraft> {
+    let mut ordered_records = Vec::with_capacity(entities.len().saturating_add(records.len()));
+    prepend_entity_records(entities, envelopes, &mut ordered_records, recorded_seq);
+    ordered_records.extend(records);
+    ordered_records
+}
+
+fn assemble_batch(
+    scope: &mneme_core::ScopeId,
+    actor: &str,
+    source_bytes: &[u8],
+    records: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+) -> mneme_memory::Batch {
     let idempotency_key = format!(
         "dsl-compile-{}",
-        mneme_core::ContentDigest::of_source_bytes(inputs.source_bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes(source_bytes).to_hex()
     );
-    let batch = mneme_memory::Batch {
-        actor: inputs.actor.to_owned(),
+    mneme_memory::Batch {
+        actor: actor.to_owned(),
         scope: scope.clone(),
         idempotency_key,
-        records: ordered_records,
-        source_blobs: inputs.source_blobs,
+        records,
+        source_blobs,
         publications: Vec::new(),
-    };
-    let extractions = extractions
+    }
+}
+
+fn finalized_extractions(inputs: Vec<ExtractInput<'_>>) -> Vec<ExtractRequest> {
+    inputs
         .into_iter()
         .map(|input| ExtractRequest {
             target: input.target.clone(),
@@ -522,29 +627,13 @@ fn finalize_program(
             weights: input.weights.clone(),
             loc: input.loc.clone(),
         })
-        .collect();
-
-    CompiledProgram {
-        scope: scope.clone(),
-        batch,
-        overlay_envelopes: envelopes.into_values().collect(),
-        overlay_revision_sequences: BTreeMap::from([(
-            options.base_revision,
-            options.base_sequence,
-        )]),
-        label_map,
-        record_locs,
-        rule_bundle: inputs.rule_bundle,
-        extractions,
-        inertial_fluents: inputs.inertial_fluents,
-        diagnostics,
-    }
+        .collect()
 }
 
 /// Prepend synthesized subject entities before assertions in batch order.
 fn prepend_entity_records(
-    entities: BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
-    envelopes: &mut BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
+    entities: std::collections::BTreeMap<String, (mneme_core::RecordId, mneme_store::RecordDraft)>,
+    envelopes: &mut std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
     ordered_records: &mut Vec<mneme_store::RecordDraft>,
     recorded_seq: u64,
 ) {
@@ -572,12 +661,26 @@ fn resolve_declared_scope(
     default_scope.clone()
 }
 
-fn compile_declare_trait(
+struct TraitRecordIds {
+    assertion_id: mneme_core::RecordId,
+    assertion_rev: mneme_core::RevisionId,
+    evidence_id: mneme_core::RecordId,
+    evidence_rev: mneme_core::RevisionId,
+    promotion_key: String,
+}
+
+struct TraitDeclaration<'a> {
+    predicate: &'a str,
+    kind: mneme_memory::PredicateTrait,
+    subject: mneme_core::RecordId,
+    actor: &'a str,
+    ids: TraitRecordIds,
+}
+
+fn declare_trait_predicate(
     state: &mut CompileState<'_>,
     predicate: &str,
     kind: mneme_memory::PredicateTrait,
-    loc: &super::parser::SourceLoc,
-    ctx: CompileContext<'_>,
 ) {
     match kind {
         mneme_memory::PredicateTrait::Functional => {
@@ -587,61 +690,111 @@ fn compile_declare_trait(
             state.inertial_preds.insert(predicate.to_owned());
         }
     }
-    let schema_subject = resolve_subject_id(&state.scope, "mneme:schema", &mut state.entities);
-    let key = format!("{}:{}:{}", state.scope, predicate, kind.name());
-    let assertion_id = deterministic_record_id("dsl-trait", &key);
-    let assertion_rev = deterministic_revision_id("dsl-trait", &key);
-    let ev_id = deterministic_record_id("dsl-trait-ev", &key);
-    let ev_rev = deterministic_revision_id("dsl-trait-ev", &key);
+}
 
-    let ev_draft = mneme_memory::build_evidence(
-        ev_id,
-        ev_rev,
+fn trait_record_ids(
+    state: &CompileState<'_>,
+    predicate: &str,
+    kind: mneme_memory::PredicateTrait,
+) -> TraitRecordIds {
+    let key = format!("{}:{}:{}", state.scope, predicate, kind.name());
+    TraitRecordIds {
+        assertion_id: deterministic_record_id("dsl-trait", DomainKey(&key)),
+        assertion_rev: deterministic_revision_id("dsl-trait", DomainKey(&key)),
+        evidence_id: deterministic_record_id("dsl-trait-ev", DomainKey(&key)),
+        evidence_rev: deterministic_revision_id("dsl-trait-ev", DomainKey(&key)),
+        promotion_key: format!("schema-{key}"),
+    }
+}
+
+fn trait_evidence_draft(
+    state: &CompileState<'_>,
+    declaration: &TraitDeclaration<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_evidence(
+        declaration.ids.evidence_id,
+        declaration.ids.evidence_rev,
         &state.scope,
         mneme_memory::EvidenceOptions {
-            assertion: assertion_id,
+            assertion: declaration.ids.assertion_id,
             source: state.source_id,
             source_revision: state.source_rev,
             span: None,
-            anchor: Some(&format!("declare-{}-{}", kind.name(), predicate)),
+            anchor: Some(&format!(
+                "declare-{}-{}",
+                declaration.kind.name(),
+                declaration.predicate
+            )),
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
         },
-    );
-    let trait_draft = mneme_memory::build_predicate_trait(
-        assertion_id,
-        assertion_rev,
+    )
+}
+
+fn trait_assertion_draft(
+    state: &CompileState<'_>,
+    declaration: &TraitDeclaration<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_predicate_trait(
+        declaration.ids.assertion_id,
+        declaration.ids.assertion_rev,
         &state.scope,
         mneme_memory::PredicateTraitOptions {
-            subject: schema_subject,
-            predicate,
-            kind,
-            asserted_by: ctx.actor,
+            subject: declaration.subject,
+            predicate: declaration.predicate,
+            kind: declaration.kind,
+            asserted_by: declaration.actor,
             valid_time: mneme_core::ValidTime::always(),
             evidence: &[mneme_core::Reference::local(
-                ev_id,
+                declaration.ids.evidence_id,
                 mneme_core::RecordKind::Evidence,
             )],
         },
-    );
-    state.push_draft(ev_draft, Some(loc));
-    state.push_draft(trait_draft, Some(loc));
+    )
+}
 
+fn promote_trait_declaration(
+    state: &mut CompileState<'_>,
+    declaration: &TraitDeclaration<'_>,
+    loc: &super::parser::SourceLoc,
+    ctx: CompileContext<'_>,
+) {
     // Schema declarations in a `.mneme` file are backed by a schema acceptance
     // decision so `--layer certain` enforces declared functional/inertial rules.
-    let promotion_key = format!("schema-{}", key);
     promote_in_state(
         state,
         PromotionInputs {
-            assertion_id,
-            key: &promotion_key,
+            assertion_id: declaration.ids.assertion_id,
+            key: &declaration.ids.promotion_key,
             actor: ctx.actor,
             rationale: "declarative schema trait declaration",
             loc,
             options: ctx.options,
         },
     );
+}
+
+fn compile_declare_trait(
+    state: &mut CompileState<'_>,
+    predicate: &str,
+    kind: mneme_memory::PredicateTrait,
+    loc: &super::parser::SourceLoc,
+    ctx: CompileContext<'_>,
+) {
+    declare_trait_predicate(state, predicate, kind);
+    let declaration = TraitDeclaration {
+        predicate,
+        kind,
+        subject: resolve_subject_id(&state.scope, "mneme:schema", &mut state.entities),
+        actor: ctx.actor,
+        ids: trait_record_ids(state, predicate, kind),
+    };
+    let evidence = trait_evidence_draft(state, &declaration);
+    let assertion = trait_assertion_draft(state, &declaration);
+    state.push_draft(evidence, Some(loc));
+    state.push_draft(assertion, Some(loc));
+    promote_trait_declaration(state, &declaration, loc, ctx);
 }
 
 struct ClaimCompileInputs<'a> {
@@ -674,36 +827,56 @@ fn claim_anchor<'a, 'b: 'a>(inputs: &'a ClaimCompileInputs<'b>) -> std::borrow::
     }
 }
 
-fn compile_claim(state: &mut CompileState<'_>, inputs: ClaimCompileInputs<'_>) {
-    let subject_id = resolve_subject_id(&state.scope, inputs.subject, &mut state.entities);
-    let key = claim_key(&state.scope, &inputs);
-    let assertion_id = deterministic_record_id("dsl-claim", &key);
-    let assertion_rev = deterministic_revision_id("dsl-claim", &key);
-    let ev_id = deterministic_record_id("dsl-claim-ev", &key);
-    let ev_rev = deterministic_revision_id("dsl-claim-ev", &key);
-    let anchor = claim_anchor(&inputs);
+struct ClaimRecordIds {
+    assertion_id: mneme_core::RecordId,
+    assertion_rev: mneme_core::RevisionId,
+    evidence_id: mneme_core::RecordId,
+    evidence_rev: mneme_core::RevisionId,
+}
 
-    let ev_draft = mneme_memory::build_evidence(
-        ev_id,
-        ev_rev,
+fn claim_record_ids(key: &str) -> ClaimRecordIds {
+    ClaimRecordIds {
+        assertion_id: deterministic_record_id("dsl-claim", DomainKey(key)),
+        assertion_rev: deterministic_revision_id("dsl-claim", DomainKey(key)),
+        evidence_id: deterministic_record_id("dsl-claim-ev", DomainKey(key)),
+        evidence_rev: deterministic_revision_id("dsl-claim-ev", DomainKey(key)),
+    }
+}
+
+fn claim_evidence_draft(
+    state: &CompileState<'_>,
+    ids: &ClaimRecordIds,
+    anchor: &str,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_evidence(
+        ids.evidence_id,
+        ids.evidence_rev,
         &state.scope,
         mneme_memory::EvidenceOptions {
-            assertion: assertion_id,
+            assertion: ids.assertion_id,
             source: state.source_id,
             source_revision: state.source_rev,
             span: None,
-            anchor: Some(anchor.as_ref()),
+            anchor: Some(anchor),
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
         },
-    );
-    let assertion_draft = mneme_memory::build_proposed_assertion(
-        assertion_id,
-        assertion_rev,
+    )
+}
+
+fn claim_assertion_draft(
+    state: &CompileState<'_>,
+    inputs: &ClaimCompileInputs<'_>,
+    subject: mneme_core::RecordId,
+    ids: &ClaimRecordIds,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_proposed_assertion(
+        ids.assertion_id,
+        ids.assertion_rev,
         &state.scope,
         mneme_memory::ProposedAssertionOptions {
-            subject: subject_id,
+            subject,
             predicate: inputs.predicate,
             value: inputs.value.clone(),
             stance: mneme_memory::Stance::Affirm,
@@ -711,20 +884,36 @@ fn compile_claim(state: &mut CompileState<'_>, inputs: ClaimCompileInputs<'_>) {
             asserted_by: inputs.ctx.actor,
             valid_time: inputs.valid_time,
             evidence: &[mneme_core::Reference::local(
-                ev_id,
+                ids.evidence_id,
                 mneme_core::RecordKind::Evidence,
             )],
             extraction: None,
             superseded_by: None,
         },
-    );
-    state.push_draft(ev_draft, Some(inputs.loc));
-    state.push_draft(assertion_draft, Some(inputs.loc));
-    if let Some(lbl) = inputs.label {
-        state.label_map.insert(lbl.to_owned(), assertion_id);
-    }
+    )
+}
 
-    maybe_accept_claim(state, &inputs, assertion_id, &key);
+fn compile_claim(state: &mut CompileState<'_>, inputs: ClaimCompileInputs<'_>) {
+    let subject = resolve_subject_id(&state.scope, inputs.subject, &mut state.entities);
+    let key = claim_key(&state.scope, &inputs);
+    let ids = claim_record_ids(&key);
+    let anchor = claim_anchor(&inputs);
+    let evidence = claim_evidence_draft(state, &ids, anchor.as_ref());
+    let assertion = claim_assertion_draft(state, &inputs, subject, &ids);
+    state.push_draft(evidence, Some(inputs.loc));
+    state.push_draft(assertion, Some(inputs.loc));
+    if let Some(label) = inputs.label {
+        state.label_map.insert(label.to_owned(), ids.assertion_id);
+    }
+    maybe_accept_claim(state, &inputs, ids.assertion_id, &key);
+}
+
+fn claim_auto_accepts(inputs: &ClaimCompileInputs<'_>) -> bool {
+    matches!(inputs.verb, super::parser::ClaimVerb::Assert)
+        && matches!(
+            inputs.ctx.options.ratification,
+            RatificationMode::AcceptAllAsserts
+        )
 }
 
 fn maybe_accept_claim(
@@ -735,15 +924,10 @@ fn maybe_accept_claim(
 ) {
     // Strict #71 non-promotion: `assert` compiles to `Proposed` by default;
     // only an explicit `--accept` gate or `ratify` statement promotes it.
-    let should_auto_accept = matches!(inputs.verb, super::parser::ClaimVerb::Assert)
-        && matches!(
-            inputs.ctx.options.ratification,
-            RatificationMode::AcceptAllAsserts
-        );
-    if !should_auto_accept {
+    if !claim_auto_accepts(inputs) {
         return;
     }
-    let promotion_key = format!("accept-{}", key);
+    let promotion_key = format!("accept-{key}");
     promote_in_state(
         state,
         PromotionInputs {
@@ -757,45 +941,64 @@ fn maybe_accept_claim(
     );
 }
 
-struct EventCompileInputs<'a, 'options> {
+struct EventCompileInputs<'a> {
     id: &'a str,
     at: mneme_core::Timestamp,
     authority: super::parser::EventAuthority,
     actions: &'a [super::parser::EventAction],
     loc: &'a super::parser::SourceLoc,
-    options: &'options CompileOptions,
+    ratification: RatificationMode,
 }
 
-fn compile_event_collect<'a>(state: &mut CompileState<'a>, inputs: EventCompileInputs<'a, '_>) {
-    let resolved_authority = match inputs.authority {
+fn resolve_event_authority(
+    authority: super::parser::EventAuthority,
+    ratification: RatificationMode,
+) -> mneme_kernel::argumentation::Authority {
+    match authority {
         super::parser::EventAuthority::Proposed => mneme_kernel::argumentation::Authority::Proposed,
-        super::parser::EventAuthority::Accepted => match inputs.options.ratification {
-            RatificationMode::AcceptAllAsserts | RatificationMode::ExplicitRatifyOnly => {
-                mneme_kernel::argumentation::Authority::Accepted
-            }
-        },
-    };
-    for (action_idx, action) in inputs.actions.iter().enumerate() {
-        let subject_id = resolve_subject_id(&state.scope, &action.subject, &mut state.entities);
-        let key = format!("{}:event:{}:{}", state.scope, inputs.id, action_idx);
-        let event_id = deterministic_record_id("dsl-event", &key);
-        state
-            .label_map
-            .insert(format!("{}#{action_idx}", inputs.id), event_id);
-        if action_idx == 0 {
-            state.label_map.insert(inputs.id.to_owned(), event_id);
-        }
-        state.fluent_events.push(mneme_memory::FluentEvent {
-            event_id,
-            subject: subject_id,
-            predicate: action.predicate.clone(),
-            value: action.value.clone(),
-            kind: action.kind,
-            at: inputs.at,
-            authority: resolved_authority,
-        });
-        state.fluent_event_locs.push(inputs.loc);
+        super::parser::EventAuthority::Accepted => ratification.accepted_event_authority(),
     }
+}
+
+fn compile_event_collect<'a>(state: &mut CompileState<'a>, inputs: EventCompileInputs<'a>) {
+    let authority = resolve_event_authority(inputs.authority, inputs.ratification);
+    let first_fluent = state.fluent_events.len();
+    for (action_idx, action) in inputs.actions.iter().enumerate() {
+        collect_event_action(state, &inputs, action_idx, action, authority);
+    }
+    if let Some(event_id) = state
+        .fluent_events
+        .get(first_fluent)
+        .map(|event| event.event_id)
+    {
+        state.label_map.insert(inputs.id.to_owned(), event_id);
+    }
+}
+
+fn collect_event_action<'a>(
+    state: &mut CompileState<'a>,
+    inputs: &EventCompileInputs<'a>,
+    action_idx: usize,
+    action: &'a super::parser::EventAction,
+    authority: mneme_kernel::argumentation::Authority,
+) -> mneme_core::RecordId {
+    let subject_id = resolve_subject_id(&state.scope, &action.subject, &mut state.entities);
+    let key = format!("{}:event:{}:{}", state.scope, inputs.id, action_idx);
+    let event_id = deterministic_record_id("dsl-event", DomainKey(&key));
+    state
+        .label_map
+        .insert(format!("{}#{action_idx}", inputs.id), event_id);
+    state.fluent_events.push(mneme_memory::FluentEvent {
+        event_id,
+        subject: subject_id,
+        predicate: action.predicate.clone(),
+        value: action.value.clone(),
+        kind: action.kind,
+        at: inputs.at,
+        authority,
+    });
+    state.fluent_event_locs.push(inputs.loc);
+    event_id
 }
 
 fn fluent_valid_time(fluent: &mneme_memory::InertialFluent) -> mneme_core::ValidTime {
@@ -812,22 +1015,36 @@ fn fluent_valid_time(fluent: &mneme_memory::InertialFluent) -> mneme_core::Valid
     mneme_core::ValidTime::Bounded { start, end }
 }
 
-fn compile_clipped_fluent(
-    state: &mut CompileState<'_>,
-    fluent: &mneme_memory::InertialFluent,
-    loc: Option<&super::parser::SourceLoc>,
-    ctx: CompileContext<'_>,
-) {
-    let valid_time = fluent_valid_time(fluent);
-    let key = format!("{}:fluent:{}", state.scope, fluent.initiated_by.to_hex());
-    let assertion_id = fluent.initiated_by;
-    let assertion_rev = deterministic_revision_id("dsl-fluent", &key);
-    let ev_id = deterministic_record_id("dsl-fluent-ev", &key);
-    let ev_rev = deterministic_revision_id("dsl-fluent-ev", &key);
+struct FluentRecordIds {
+    assertion_rev: mneme_core::RevisionId,
+    evidence_id: mneme_core::RecordId,
+    evidence_rev: mneme_core::RevisionId,
+}
 
-    let ev_draft = mneme_memory::build_evidence(
-        ev_id,
-        ev_rev,
+struct FluentAssertion<'a> {
+    assertion_id: mneme_core::RecordId,
+    fluent: &'a mneme_memory::InertialFluent,
+    valid_time: mneme_core::ValidTime,
+    actor: &'a str,
+}
+
+fn fluent_record_ids(key: &str) -> FluentRecordIds {
+    FluentRecordIds {
+        assertion_rev: deterministic_revision_id("dsl-fluent", DomainKey(key)),
+        evidence_id: deterministic_record_id("dsl-fluent-ev", DomainKey(key)),
+        evidence_rev: deterministic_revision_id("dsl-fluent-ev", DomainKey(key)),
+    }
+}
+
+fn fluent_evidence_draft(
+    state: &CompileState<'_>,
+    ids: &FluentRecordIds,
+    assertion_id: mneme_core::RecordId,
+    fluent: &mneme_memory::InertialFluent,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_evidence(
+        ids.evidence_id,
+        ids.evidence_rev,
         &state.scope,
         mneme_memory::EvidenceOptions {
             assertion: assertion_id,
@@ -839,40 +1056,68 @@ fn compile_clipped_fluent(
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
         },
-    );
-    let assertion_draft = mneme_memory::build_proposed_assertion(
-        assertion_id,
-        assertion_rev,
+    )
+}
+
+fn fluent_assertion_draft(
+    state: &CompileState<'_>,
+    ids: &FluentRecordIds,
+    assertion: &FluentAssertion<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_proposed_assertion(
+        assertion.assertion_id,
+        ids.assertion_rev,
         &state.scope,
         mneme_memory::ProposedAssertionOptions {
-            subject: fluent.subject,
-            predicate: &fluent.predicate,
-            value: fluent.value.clone(),
+            subject: assertion.fluent.subject,
+            predicate: &assertion.fluent.predicate,
+            value: assertion.fluent.value.clone(),
             stance: mneme_memory::Stance::Affirm,
             origin: mneme_core::Origin::AuthoredStatement,
-            asserted_by: ctx.actor,
-            valid_time,
+            asserted_by: assertion.actor,
+            valid_time: assertion.valid_time,
             evidence: &[mneme_core::Reference::local(
-                ev_id,
+                ids.evidence_id,
                 mneme_core::RecordKind::Evidence,
             )],
             extraction: None,
             superseded_by: None,
         },
-    );
-    state.push_draft(ev_draft, loc);
-    state.push_draft(assertion_draft, loc);
+    )
+}
 
-    promote_accepted_fluent(
-        state,
+fn compile_clipped_fluent(
+    state: &mut CompileState<'_>,
+    fluent: &mneme_memory::InertialFluent,
+    loc: Option<&super::parser::SourceLoc>,
+    ctx: CompileContext<'_>,
+) {
+    let key = format!("{}:fluent:{}", state.scope, fluent.initiated_by.to_hex());
+    let ids = fluent_record_ids(&key);
+    let assertion = fluent_assertion(fluent, ctx.actor);
+    let evidence = fluent_evidence_draft(state, &ids, assertion.assertion_id, fluent);
+    let assertion_draft = fluent_assertion_draft(state, &ids, &assertion);
+    state.push_draft(evidence, loc);
+    state.push_draft(assertion_draft, loc);
+    let promotion = FluentPromotion {
+        assertion_id: assertion.assertion_id,
+        key: &key,
+        loc,
+        ctx,
+    };
+    promote_accepted_fluent(state, fluent, promotion);
+}
+
+fn fluent_assertion<'a>(
+    fluent: &'a mneme_memory::InertialFluent,
+    actor: &'a str,
+) -> FluentAssertion<'a> {
+    FluentAssertion {
+        assertion_id: fluent.initiated_by,
         fluent,
-        FluentPromotion {
-            assertion_id,
-            key: &key,
-            loc,
-            ctx,
-        },
-    );
+        valid_time: fluent_valid_time(fluent),
+        actor,
+    }
 }
 
 struct FluentPromotion<'a> {
@@ -917,14 +1162,13 @@ struct PromotionInputs<'a> {
     options: &'a CompileOptions,
 }
 
-fn promote_in_state(state: &mut CompileState<'_>, inputs: PromotionInputs<'_>) {
-    let Some(current) = state.envelopes.get(&inputs.assertion_id) else {
-        return;
-    };
-    let decision_id = deterministic_record_id("dsl-decision", inputs.key);
-    let decision_rev = deterministic_revision_id("dsl-decision", inputs.key);
-    let accepted_rev = deterministic_revision_id("dsl-accepted", inputs.key);
-    let decision = mneme_memory::build_decision(
+fn build_acceptance_decision(
+    state: &CompileState<'_>,
+    inputs: &PromotionInputs<'_>,
+    decision_id: mneme_core::RecordId,
+    decision_rev: mneme_core::RevisionId,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_decision(
         decision_id,
         decision_rev,
         &state.scope,
@@ -939,7 +1183,17 @@ fn promote_in_state(state: &mut CompileState<'_>, inputs: PromotionInputs<'_>) {
             evidence: &[],
             related: &[],
         },
-    );
+    )
+}
+
+fn promote_in_state(state: &mut CompileState<'_>, inputs: PromotionInputs<'_>) {
+    let Some(current) = state.envelopes.get(&inputs.assertion_id) else {
+        return;
+    };
+    let decision_id = deterministic_record_id("dsl-decision", DomainKey(inputs.key));
+    let decision_rev = deterministic_revision_id("dsl-decision", DomainKey(inputs.key));
+    let accepted_rev = deterministic_revision_id("dsl-accepted", DomainKey(inputs.key));
+    let decision = build_acceptance_decision(state, &inputs, decision_id, decision_rev);
     let revision = mneme_memory::build_assertion_revision(
         current,
         accepted_rev,
@@ -960,16 +1214,20 @@ struct RatifyCompileInputs<'a> {
     options: &'a CompileOptions,
 }
 
+fn unresolved_ratify_target(inputs: &RatifyCompileInputs<'_>) -> super::parser::Diagnostic {
+    super::parser::Diagnostic::syntax(
+        inputs.loc,
+        "unresolved-ratify-target",
+        format!(
+            "`ratify` target `{}` does not name a known claim label or record ID",
+            inputs.target
+        ),
+    )
+}
+
 fn compile_ratify(state: &mut CompileState<'_>, inputs: RatifyCompileInputs<'_>) {
     let Some(target_id) = resolve_target_id(inputs.target, &state.label_map) else {
-        state.diagnostics.push(super::parser::DslDiagnostic::syntax(
-            inputs.loc,
-            "unresolved-ratify-target",
-            format!(
-                "`ratify` target `{}` does not name a known claim label or record ID",
-                inputs.target
-            ),
-        ));
+        state.diagnostics.push(unresolved_ratify_target(&inputs));
         return;
     };
     let key = format!("{}:ratify:{}:{}", state.scope, inputs.idx, inputs.target);
@@ -994,117 +1252,181 @@ struct DefeatCompileInputs<'a> {
     loc: &'a super::parser::SourceLoc,
 }
 
-fn compile_defeat(state: &mut CompileState<'_>, inputs: DefeatCompileInputs<'_>) {
-    let Some(target_id) = resolve_target_id(inputs.target, &state.label_map) else {
-        state.diagnostics.push(super::parser::DslDiagnostic::syntax(
-            inputs.loc,
-            "unresolved-defeat-target",
-            format!(
-                "`defeat` target `{}` does not name a known claim label or record ID",
-                inputs.target
-            ),
-        ));
-        return;
-    };
+fn unresolved_defeat_target(inputs: &DefeatCompileInputs<'_>) -> super::parser::Diagnostic {
+    super::parser::Diagnostic::syntax(
+        inputs.loc,
+        "unresolved-defeat-target",
+        format!(
+            "`defeat` target `{}` does not name a known claim label or record ID",
+            inputs.target
+        ),
+    )
+}
+
+fn defeat_ancestry(state: &CompileState<'_>, reason: &str) -> Vec<mneme_core::Reference> {
     let mut ancestry = Vec::new();
-    if let Some(reason_id) = resolve_target_id(inputs.reason, &state.label_map) {
+    if let Some(reason_id) = resolve_target_id(reason, &state.label_map) {
         ancestry.push(mneme_core::Reference::local(
             reason_id,
             mneme_core::RecordKind::Assertion,
         ));
     }
-    let key = match inputs.label {
+    ancestry
+}
+
+fn defeat_key(state: &CompileState<'_>, inputs: &DefeatCompileInputs<'_>) -> String {
+    match inputs.label {
         Some(label) => format!("{}:defeat-label:{}", state.scope, label),
         None => format!(
             "{}:defeat:{}:{}:{}",
             state.scope, inputs.idx, inputs.target, inputs.reason
         ),
-    };
-    let defeat_id = deterministic_record_id("dsl-defeat", &key);
-    let defeat_rev = deterministic_revision_id("dsl-defeat", &key);
-    let anchor = format!("defeat:{}:because:{}", inputs.target, inputs.reason);
-    let draft = mneme_memory::build_explicit_defeat(
-        defeat_id,
-        defeat_rev,
+    }
+}
+
+struct DefeatRecordIds {
+    defeat_id: mneme_core::RecordId,
+    defeat_rev: mneme_core::RevisionId,
+}
+
+fn defeat_record_ids(key: &str) -> DefeatRecordIds {
+    DefeatRecordIds {
+        defeat_id: deterministic_record_id("dsl-defeat", DomainKey(key)),
+        defeat_rev: deterministic_revision_id("dsl-defeat", DomainKey(key)),
+    }
+}
+
+fn defeat_draft(
+    state: &CompileState<'_>,
+    target_id: mneme_core::RecordId,
+    ids: &DefeatRecordIds,
+    anchor: &str,
+    ancestry: &[mneme_core::Reference],
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_explicit_defeat(
+        ids.defeat_id,
+        ids.defeat_rev,
         &state.scope,
         mneme_memory::EvidenceOptions {
             assertion: target_id,
             source: state.source_id,
             source_revision: state.source_rev,
             span: None,
-            anchor: Some(&anchor),
+            anchor: Some(anchor),
             relation: mneme_memory::SupportRelation::Challenges,
             origin: mneme_core::Origin::AuthoredStatement,
-            ancestry: &ancestry,
+            ancestry,
         },
-    );
+    )
+}
+
+fn compile_defeat(state: &mut CompileState<'_>, inputs: DefeatCompileInputs<'_>) {
+    let Some(target_id) = resolve_target_id(inputs.target, &state.label_map) else {
+        state.diagnostics.push(unresolved_defeat_target(&inputs));
+        return;
+    };
+    let ancestry = defeat_ancestry(state, inputs.reason);
+    let key = defeat_key(state, &inputs);
+    let ids = defeat_record_ids(&key);
+    let anchor = format!("defeat:{}:because:{}", inputs.target, inputs.reason);
+    let draft = defeat_draft(state, target_id, &ids, &anchor, &ancestry);
     state.push_draft(draft, Some(inputs.loc));
     if let Some(label) = inputs.label {
-        state.label_map.insert(label.to_owned(), defeat_id);
+        state.label_map.insert(label.to_owned(), ids.defeat_id);
     }
 }
 
-fn plan_rule_predicates(
-    rules: &[(&mneme_datalog::Rule, &super::parser::SourceLoc)],
-) -> (BTreeMap<String, usize>, BTreeSet<String>) {
-    let mut head_preds: BTreeSet<&str> = BTreeSet::new();
-    let mut all_atoms: BTreeMap<&str, usize> = BTreeMap::new();
-    for (rule, _) in rules {
+fn collect_rule_predicates<'a>(
+    rules: &[(&'a mneme_datalog::Rule, &'a super::parser::SourceLoc)],
+) -> (
+    std::collections::BTreeSet<&'a str>,
+    std::collections::BTreeMap<&'a str, usize>,
+) {
+    let mut head_preds = std::collections::BTreeSet::new();
+    let mut all_atoms = std::collections::BTreeMap::new();
+    for &(rule, _) in rules {
         head_preds.insert(rule.head.predicate.as_str());
-        all_atoms
-            .entry(rule.head.predicate.as_str())
-            .or_insert(rule.head.terms.len());
-        for literal in &rule.body {
-            if let mneme_datalog::Literal::Positive(atom) | mneme_datalog::Literal::Negative(atom) =
-                literal
-            {
-                all_atoms
-                    .entry(atom.predicate.as_str())
-                    .or_insert(atom.terms.len());
-            }
-        }
+        collect_atom_arities(rule, &mut all_atoms);
     }
+    (head_preds, all_atoms)
+}
 
-    let mut base_predicates = BTreeMap::new();
-    let mut complete_predicates = BTreeSet::new();
-    for (pred, arity) in all_atoms {
-        complete_predicates.insert(pred.to_owned());
-        if !head_preds.contains(pred) {
-            base_predicates.insert(pred.to_owned(), arity);
+fn collect_atom_arities<'a>(
+    rule: &'a mneme_datalog::Rule,
+    all_atoms: &mut std::collections::BTreeMap<&'a str, usize>,
+) {
+    all_atoms
+        .entry(rule.head.predicate.as_str())
+        .or_insert(rule.head.terms.len());
+    for literal in &rule.body {
+        if let mneme_datalog::Literal::Positive(atom) | mneme_datalog::Literal::Negative(atom) =
+            literal
+        {
+            all_atoms
+                .entry(atom.predicate.as_str())
+                .or_insert(atom.terms.len());
         }
     }
+}
+
+fn plan_rule_predicates<'a>(
+    rules: &[(&'a mneme_datalog::Rule, &'a super::parser::SourceLoc)],
+) -> (
+    std::collections::BTreeMap<String, usize>,
+    std::collections::BTreeSet<String>,
+) {
+    let (head_preds, all_atoms) = collect_rule_predicates(rules);
+    let complete_predicates = all_atoms
+        .keys()
+        .map(|predicate| (*predicate).to_owned())
+        .collect();
+    let base_predicates = all_atoms
+        .iter()
+        .filter(|(predicate, _)| !head_preds.contains(*predicate))
+        .map(|(predicate, arity)| ((*predicate).to_owned(), *arity))
+        .collect();
     (base_predicates, complete_predicates)
+}
+
+fn fallback_rule_loc(rule_locs: &[&super::parser::SourceLoc]) -> super::parser::SourceLoc {
+    rule_locs
+        .first()
+        .map(|loc| (*loc).clone())
+        .unwrap_or(super::parser::SourceLoc {
+            file: String::new(),
+            line: 1,
+            col: 1,
+        })
+}
+
+fn rule_diagnostic_loc(
+    bundle: &mneme_datalog::RuleBundle,
+    rule_locs: &[&super::parser::SourceLoc],
+    fallback_loc: &super::parser::SourceLoc,
+    rule_id: Option<&str>,
+) -> super::parser::SourceLoc {
+    rule_id
+        .and_then(|rule_id| {
+            bundle
+                .rules
+                .iter()
+                .position(|rule| rule.id == rule_id)
+                .map(|index| (*rule_locs[index]).clone())
+        })
+        .unwrap_or_else(|| fallback_loc.clone())
 }
 
 fn report_rule_diagnostics(
     bundle: &mneme_datalog::RuleBundle,
     rule_locs: &[&super::parser::SourceLoc],
-    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
+    diagnostics: &mut Vec<super::parser::Diagnostic>,
     rule_diagnostics: Vec<mneme_datalog::RuleDiagnostic>,
 ) {
-    let fallback_loc =
-        rule_locs
-            .first()
-            .map(|loc| (*loc).clone())
-            .unwrap_or(super::parser::SourceLoc {
-                file: String::new(),
-                line: 1,
-                col: 1,
-            });
+    let fallback_loc = fallback_rule_loc(rule_locs);
     diagnostics.reserve(rule_diagnostics.len());
     for diag in rule_diagnostics {
-        let loc = diag
-            .rule
-            .as_deref()
-            .and_then(|rule_id| {
-                bundle
-                    .rules
-                    .iter()
-                    .position(|rule| rule.id == rule_id)
-                    .map(|index| (*rule_locs[index]).clone())
-            })
-            .unwrap_or_else(|| fallback_loc.clone());
-        diagnostics.push(super::parser::DslDiagnostic::syntax(
+        let loc = rule_diagnostic_loc(bundle, rule_locs, &fallback_loc, diag.rule.as_deref());
+        diagnostics.push(super::parser::Diagnostic::syntax(
             &loc,
             diag.code,
             diag.message,
@@ -1112,12 +1434,11 @@ fn report_rule_diagnostics(
     }
 }
 
-fn compile_and_validate_rules(state: &mut CompileState<'_>) -> Option<mneme_datalog::RuleBundle> {
-    if state.rules.is_empty() {
-        return None;
-    }
-    let (base_predicates, complete_predicates) = plan_rule_predicates(&state.rules);
-    let rules = std::mem::take(&mut state.rules);
+fn build_rule_bundle<'a>(
+    rules: Vec<(&'a mneme_datalog::Rule, &'a super::parser::SourceLoc)>,
+    base_predicates: std::collections::BTreeMap<String, usize>,
+    complete_predicates: std::collections::BTreeSet<String>,
+) -> (mneme_datalog::RuleBundle, Vec<&'a super::parser::SourceLoc>) {
     let mut rule_locs = Vec::with_capacity(rules.len());
     let mut bundle_rules = Vec::with_capacity(rules.len());
     for (rule, loc) in rules {
@@ -1132,13 +1453,29 @@ fn compile_and_validate_rules(state: &mut CompileState<'_>) -> Option<mneme_data
         complete_predicates,
         rules: bundle_rules,
     });
-    if let Err(rule_diagnostics) = bundle.validate() {
-        report_rule_diagnostics(
-            &bundle,
-            &rule_locs,
-            &mut state.diagnostics,
-            rule_diagnostics,
-        );
+    (bundle, rule_locs)
+}
+
+fn compile_and_validate_rules(state: &mut CompileState<'_>) -> Option<mneme_datalog::RuleBundle> {
+    if state.rules.is_empty() {
+        return None;
     }
+    let (base_predicates, complete_predicates) = plan_rule_predicates(&state.rules);
+    let (bundle, rule_locs) = build_rule_bundle(
+        std::mem::take(&mut state.rules),
+        base_predicates,
+        complete_predicates,
+    );
+    validate_rule_bundle(&bundle, &rule_locs, &mut state.diagnostics);
     Some(bundle)
+}
+
+fn validate_rule_bundle(
+    bundle: &mneme_datalog::RuleBundle,
+    rule_locs: &[&super::parser::SourceLoc],
+    diagnostics: &mut Vec<super::parser::Diagnostic>,
+) {
+    if let Err(rule_diagnostics) = bundle.validate() {
+        report_rule_diagnostics(bundle, rule_locs, diagnostics, rule_diagnostics);
+    }
 }

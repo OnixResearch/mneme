@@ -352,7 +352,7 @@ fn collect_existing_state_indexed(
     repo_entity_id: mneme_core::RecordId,
 ) -> Result<ExistingRepoState, crate::CliError> {
     let mut state = empty_existing_state();
-    collect_repo_record(workspace, scope, repo_name, repo_entity_id, &mut state)?;
+    collect_repo_record(workspace, scope, repo_entity_id, &mut state)?;
     let prefix = format!("{repo_name}/");
     let context = ExistingStateContext {
         workspace,
@@ -384,7 +384,6 @@ fn empty_existing_state() -> ExistingRepoState {
 fn collect_repo_record(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    repo_name: &str,
     repo_entity_id: mneme_core::RecordId,
     state: &mut ExistingRepoState,
 ) -> Result<(), crate::CliError> {
@@ -438,9 +437,7 @@ fn collect_existing_entity(
         state.files_by_path.insert(path, rec);
         return Ok(());
     }
-    if let Some(file_path) = prop_string(&rec, "file") {
-        collect_existing_symbol(state, file_path, rec);
-    }
+    collect_existing_symbol(state, rec);
     Ok(())
 }
 
@@ -464,16 +461,17 @@ fn collect_existing_file_source(
     Ok(())
 }
 
-fn collect_existing_symbol(
-    state: &mut ExistingRepoState,
-    file_path: &str,
-    rec: mneme_core::RecordEnvelope,
-) {
-    state
-        .symbols_by_file
-        .entry(file_path.to_owned())
-        .or_default()
-        .push(rec);
+fn collect_existing_symbol(state: &mut ExistingRepoState, rec: mneme_core::RecordEnvelope) {
+    let Some(file_path) = prop_string(&rec, "file") else {
+        return;
+    };
+    if let Some(symbols) = state.symbols_by_file.get_mut(file_path) {
+        symbols.push(rec);
+    } else {
+        state
+            .symbols_by_file
+            .insert(file_path.to_owned(), vec![rec]);
+    }
 }
 
 fn collect_existing_relations(
@@ -1330,7 +1328,7 @@ fn retained_source(
     let byte_len = u64::try_from(byte_len)
         .map_err(|_| crate::CliError::Message(format!("source file {path} length exceeds u64")))?;
     mneme_core::RetainedSource::new(digest, byte_len, media.clone())
-        .map_err(|msg| crate::CliError::Message(msg.to_owned()))?;
+        .map_err(|msg| crate::CliError::Message(msg.to_owned()))
 }
 
 fn source_payload(
@@ -2227,18 +2225,18 @@ fn commit_clone_import(
     workspace: &mut mneme_store::Workspace,
     commit: CloneImportCommit<'_>,
 ) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
-    let key = commit.idempotency_key.unwrap_or_else(|| {
-        let digest = mneme_core::ContentDigest::of_source_bytes(commit.raw.as_bytes());
-        format!("import-clones:{}:{}", commit.scope, digest.to_hex())
-    });
     let outcome = workspace
-        .commit(commit.into_command(key))
+        .commit(commit.into_command())
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     Ok(outcome.revision)
 }
 
 impl<'a> CloneImportCommit<'a> {
-    fn into_command(self, idempotency_key: String) -> mneme_store::CommitCommand {
+    fn into_command(self) -> mneme_store::CommitCommand {
+        let idempotency_key = self.idempotency_key.unwrap_or_else(|| {
+            let digest = mneme_core::ContentDigest::of_source_bytes(self.raw.as_bytes());
+            format!("import-clones:{}:{}", self.scope, digest.to_hex())
+        });
         mneme_store::CommitCommand {
             base: self.base,
             actor: self.actor,

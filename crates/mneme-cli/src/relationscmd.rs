@@ -490,7 +490,7 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
     })
 }
 
-fn relation_type_counts(pending: &PendingDiscoveries<'_>) -> BTreeMap<&str, usize> {
+fn relation_type_counts<'a>(pending: &'a PendingDiscoveries<'_>) -> BTreeMap<&'a str, usize> {
     let relation_types = pending
         .relations
         .iter()
@@ -924,7 +924,7 @@ fn insert_cross_vault_relation(
     acc: &mut CrossVaultAccumulator,
     target: &AttachedTarget<'_>,
     bridge: Bridge<'_>,
-    mut properties: BridgeProperties,
+    properties: BridgeProperties,
 ) {
     let stub_id = ensure_cross_vault_entity(&mut acc.entities, target);
     let key = cross_vault_relation_key(&bridge, target);
@@ -1426,7 +1426,7 @@ fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering
 }
 
 fn invert_attached(vectors: &[BTreeMap<String, f64>]) -> BTreeMap<&str, Vec<(usize, f64)>> {
-    let mut inverted = BTreeMap::new();
+    let mut inverted = BTreeMap::<&str, Vec<(usize, f64)>>::new();
     for (idx, vector) in vectors.iter().enumerate() {
         for (term, &weight) in vector {
             inverted

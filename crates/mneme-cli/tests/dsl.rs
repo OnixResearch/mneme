@@ -971,6 +971,40 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
 }
 
 #[test]
+fn constructor_depth_accepts_the_declared_limit_and_rejects_the_next_level() {
+    let loc = mneme_cli::dsl::SourceLoc {
+        file: "depth.mneme".to_owned(),
+        line: 7,
+        col: 3,
+    };
+    let limit = mneme_datalog::MAX_TERM_EXPR_DEPTH;
+    let layers = usize::try_from(limit).expect("nesting limit fits usize");
+    let input = format!(
+        "{}\"café,(notes)\"{}",
+        "wrap(".repeat(layers),
+        ")".repeat(layers)
+    );
+    let leaf = mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::constant(
+        mneme_core::Value::string("café,(notes)"),
+    ));
+    let expected = (0..limit).fold(leaf, |arg, _| {
+        mneme_datalog::TermExpr::apply("wrap", vec![arg])
+    });
+    let parsed =
+        mneme_cli::dsl::parser::parse_term_expr(&input, 0, &loc).expect("the limit is inclusive");
+    assert_eq!(parsed, expected);
+
+    let beyond = format!("wrap({input})");
+    let diagnostic = mneme_cli::dsl::parser::parse_term_expr(&beyond, 0, &loc)
+        .expect_err("a deeper term is not evaluated");
+    assert_eq!(diagnostic.code, "term-expr-depth");
+    assert_eq!(
+        (diagnostic.file, diagnostic.line, diagnostic.col),
+        (loc.file, loc.line, loc.col)
+    );
+}
+
+#[test]
 fn dsl_egglog_union_make_lattice_merge_and_epistemic_extract() {
     let dir = tempfile::tempdir().expect("tempdir");
     let dsl_path = dir.path().join("egglog.mneme");
@@ -1051,9 +1085,12 @@ propose p_x: node_x expr "x" valid 2026-01-01T00:00:00Z.. source doc:prop
 assert a_y: node_y expr "y" valid 2026-01-01T00:00:00Z.. source doc:acc
 ratify a_y by test-author because "ratify y"
 "#;
-    let stmts =
-        mneme_cli::dsl::parse_source("seed.mneme", seed_src, mneme_cli::dsl::SourceFormat::Mneme)
-            .expect("parse seed");
+    let stmts = mneme_cli::dsl::parse_source(mneme_cli::dsl::SourceInput {
+        file: "seed.mneme",
+        text: seed_src,
+        format: mneme_cli::dsl::SourceFormat::Mneme,
+    })
+    .expect("parse seed");
     let head_rev = workspace.current_revision().expect("head rev");
     let compiled = mneme_cli::dsl::compile(
         &stmts,
@@ -1072,11 +1109,14 @@ ratify a_y by test-author because "ratify y"
         "seed diagnostics: {:?}",
         compiled.diagnostics
     );
-    mneme_cli::dsl::commit_compiled_batch(&mut workspace, &compiled.batch)
+    mneme_cli::dsl::check::commit_compiled_batch(&mut workspace, &compiled.batch)
         .expect("commit egglog fixtures");
 
     // Seed a Proposed `same_as` relation so we exercise BOTH Accepted and Proposed e-graph tiers.
-    let node_y_id = mneme_cli::dsl::deterministic_record_id("dsl-entity", "project:cedar:node_y");
+    let node_y_id = mneme_cli::dsl::compiler::deterministic_record_id(
+        "dsl-entity",
+        mneme_cli::dsl::compiler::DomainKey("project:cedar:node_y"),
+    );
     let prop_rel_draft = mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Relation,
