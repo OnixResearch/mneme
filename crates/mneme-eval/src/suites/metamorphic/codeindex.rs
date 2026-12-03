@@ -51,7 +51,7 @@ fn resolve_cli_binary() -> Result<std::path::PathBuf, String> {
     if let Some(found) = executable_or_sibling_binary() {
         return Ok(found);
     }
-    build_mneme_binary()
+    build_cli_binary()
 }
 
 /// Read one process environment variable at the suite's shell boundary.
@@ -75,7 +75,7 @@ fn executable_or_sibling_binary() -> Option<std::path::PathBuf> {
 
 /// Fallback for `cargo test -p mneme-eval` when `mneme` has not been compiled
 /// yet: build `mneme-cli` once in the current workspace.
-fn build_mneme_binary() -> Result<std::path::PathBuf, String> {
+fn build_cli_binary() -> Result<std::path::PathBuf, String> {
     let workspace_root = workspace_root()?;
     let cargo = process_env("CARGO").unwrap_or_else(|| "cargo".to_owned());
     run_cargo_build(&cargo, workspace_root)?;
@@ -576,7 +576,7 @@ fn seed_commit_two(
     rng: &mut super::SeededRng,
 ) -> Result<(), String> {
     // Commit 2: modify mod_a (drop one symbol, add new symbol) + delete ephemeral.rs.
-    let new_count = rng.range_usize(1, 3);
+    let new_count = rng.range_usize(1..3);
     let mut a_funcs_v2 = vec![format!("alpha_{seed}_0"), format!("alpha_{seed}_1")];
     for extra in 0..new_count {
         a_funcs_v2.push(format!("alpha_{seed}_added_{extra}"));
@@ -695,7 +695,7 @@ fn run_trivia_invariance_seed(seed: u64, fault: super::FaultInjection) -> Result
     init_vault(&vault_clean)?;
     init_vault(&vault_trivia)?;
 
-    let fn_count = rng.range_usize(2, 5);
+    let fn_count = rng.range_usize(2..5);
     let mut a_funcs = Vec::with_capacity(fn_count);
     for idx in 0..fn_count {
         a_funcs.push(format!("work_{seed}_{idx}"));

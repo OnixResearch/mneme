@@ -345,10 +345,10 @@ fn query_all(
     service: &mut mneme_datalog::Service<'_>,
     build: &mneme_datalog::Build,
     predicate: &str,
-    row_limit: usize,
+    max_rows: usize,
 ) -> Result<mneme_datalog::QueryResult, String> {
     service
-        .query_build(build, mneme_datalog::Query::all(predicate, row_limit))
+        .query_build(build, mneme_datalog::Query::all(predicate, max_rows))
         .map_err(format_dl_err)
 }
 
@@ -1353,7 +1353,9 @@ fn require_served_revision(
     if step.context.served_revision == expected {
         Ok(())
     } else {
-        Err("ReplSession::advance_to_revision did not move to rev2".to_owned())
+        Err(format!(
+            "ReplSession::advance_to_revision did not serve expected revision {expected:?}"
+        ))
     }
 }
 
@@ -1524,7 +1526,8 @@ fn repl_advance_matches_full_rebuild() -> Result<(), String> {
     // Forget B -> C via retention suppression and verify incremental retraction matches fresh rebuild.
     let target = record_id(REL_BASE + 1);
     let rev3 = forget_relation(&mut workspace, &scope, rev2, target)?;
-    let _step3 = advance_to(&mut workspace, &mut session, rev3)?;
+    let step3 = advance_to(&mut workspace, &mut session, rev3)?;
+    require_served_revision(&step3, rev3)?;
     assert_matches_rebuild(&mut workspace, &scope, rev3, &session)
 }
 
@@ -2062,33 +2065,46 @@ fn inline_query_parse_and_evaluate() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    fn run_registered(suite: &str, relative: &str, runner: super::super::Executor) {
+    /// A registered suite identifier and its fixture path under `fixtures/evaluation`.
+    struct RegisteredSuite<'a> {
+        id: &'a str,
+        relative_path: &'a str,
+    }
+
+    fn run_registered(suite: RegisteredSuite<'_>, runner: super::super::Executor) {
         let root =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/evaluation");
         let fixture = crate::cases::ResolvedFixture {
             entry: crate::cases::FixtureEntry {
-                id: suite.replace('/', "-"),
-                suite: suite.to_owned(),
-                path: relative.to_owned(),
+                id: suite.id.replace('/', "-"),
+                suite: suite.id.to_owned(),
+                path: suite.relative_path.to_owned(),
                 description: String::new(),
             },
-            path: root.join(relative),
+            path: root.join(suite.relative_path),
         };
         let outcome = runner(&root, &[fixture]).expect("suite executes");
         assert_eq!(
             outcome.status,
             crate::Status::Passed,
-            "suite {suite} failed: {:?}",
-            outcome.cases
+            "suite {} failed: {:?}",
+            suite.id,
+            outcome.cases,
         );
-        assert!(!outcome.cases.is_empty(), "suite {suite} ran zero cases");
+        assert!(
+            !outcome.cases.is_empty(),
+            "suite {} ran zero cases",
+            suite.id
+        );
     }
 
     #[test]
     fn datalog_free_join_suite_passes() {
         run_registered(
-            "datalog/free-join",
-            "datalog/free-join.json",
+            RegisteredSuite {
+                id: "datalog/free-join",
+                relative_path: "datalog/free-join.json",
+            },
             super::free_join,
         );
     }
@@ -2096,22 +2112,32 @@ mod tests {
     #[test]
     fn datalog_provenance_suite_passes() {
         run_registered(
-            "datalog/provenance",
-            "datalog/provenance.json",
+            RegisteredSuite {
+                id: "datalog/provenance",
+                relative_path: "datalog/provenance.json",
+            },
             super::provenance,
         );
     }
 
     #[test]
     fn datalog_ivm_suite_passes() {
-        run_registered("datalog/ivm", "datalog/ivm.json", super::ivm);
+        run_registered(
+            RegisteredSuite {
+                id: "datalog/ivm",
+                relative_path: "datalog/ivm.json",
+            },
+            super::ivm,
+        );
     }
 
     #[test]
     fn datalog_federation_suite_passes() {
         run_registered(
-            "datalog/federation",
-            "datalog/federation.json",
+            RegisteredSuite {
+                id: "datalog/federation",
+                relative_path: "datalog/federation.json",
+            },
             super::federation,
         );
     }

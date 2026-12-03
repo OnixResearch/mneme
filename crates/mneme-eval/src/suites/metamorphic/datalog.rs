@@ -456,7 +456,7 @@ fn build_graph_drafts(
     scope: &mneme_core::ScopeId,
     rng: &mut super::SeededRng,
 ) -> Result<Vec<mneme_store::RecordDraft>, String> {
-    let node_count = rng.range_usize(5, 8);
+    let node_count = rng.range_usize(5..8);
     let mut nodes = Vec::with_capacity(node_count);
     // Entity drafts plus at most 13 seeded edge drafts and 2 blocking edge drafts.
     let mut drafts = Vec::with_capacity(node_count.saturating_add(15));
@@ -473,17 +473,20 @@ fn build_graph_drafts(
             revision_id: super::seeded_revision_id(seed, 0x11, idx_u32),
             predecessor: None,
             scope: scope.clone(),
-            payload: super::entity_payload("node", &format!("N{idx}")),
+            payload: super::entity_payload(super::EntityText {
+                entity_type: "node",
+                label: &format!("N{idx}"),
+            }),
         });
     }
 
     // Seed at least one directed triangle (0 -> 1 -> 2 -> 0) so Free Join `tri` is non-empty,
     // plus seeded random edges and blocking edges.
     let mut edges = vec![(0_usize, 1_usize), (1, 2), (2, 0)];
-    let extra_edges = rng.range_usize(5, 11);
+    let extra_edges = rng.range_usize(5..11);
     for _ in 0..extra_edges {
-        let a = rng.range_usize(0, node_count);
-        let b = rng.range_usize(0, node_count);
+        let a = rng.range_usize(0..node_count);
+        let b = rng.range_usize(0..node_count);
         edges.push((a, b));
     }
     let seeded_edge_count = edges.len();
@@ -501,10 +504,10 @@ fn build_graph_drafts(
         edge_ord = edge_ord.saturating_add(1);
     }
     debug_assert_eq!(u32::try_from(seeded_edge_count).ok(), Some(edge_ord));
-    let block_count = rng.range_usize(1, 3);
+    let block_count = rng.range_usize(1..3);
     for _ in 0..block_count {
-        let a = rng.range_usize(0, node_count);
-        let b = rng.range_usize(0, node_count);
+        let a = rng.range_usize(0..node_count);
+        let b = rng.range_usize(0..node_count);
         drafts.push(mneme_store::RecordDraft {
             schema_version: 1,
             kind: mneme_core::RecordKind::Relation,
@@ -730,11 +733,11 @@ fn tlp_assigned_score(idx: usize, threshold: i64, rng: &mut super::SeededRng) ->
         1 => Some(threshold - 1),
         2 => None,
         _ => {
-            let roll = rng.range_usize(0, 3);
+            let roll = rng.range_usize(0..3);
             if roll == 0 {
                 None
             } else {
-                Some(rng.range_i64(0, 9))
+                Some(rng.range_i64(0..9))
             }
         }
     }
@@ -801,8 +804,8 @@ fn build_tlp_seed(
     scope: &mneme_core::ScopeId,
     rng: &mut super::SeededRng,
 ) -> Result<TlpSeed, String> {
-    let threshold = rng.range_i64(2, 6);
-    let entity_count = rng.range_usize(6, 11);
+    let threshold = rng.range_i64(2..6);
+    let entity_count = rng.range_usize(6..11);
 
     let source_text = "Seeded TLP priority attributes source.";
     let source_id = super::seeded_record_id(seed, 0x05, 0);
@@ -843,7 +846,10 @@ fn build_tlp_seed(
             revision_id: super::seeded_revision_id(seed, 0x11, idx_u32),
             predecessor: None,
             scope: scope.clone(),
-            payload: super::entity_payload("item", &format!("Item-{idx}")),
+            payload: super::entity_payload(super::EntityText {
+                entity_type: "item",
+                label: &format!("Item-{idx}"),
+            }),
         });
 
         if let Some(score) = tlp_assigned_score(idx, threshold, rng) {
@@ -1253,7 +1259,10 @@ fn build_shard_drafts(
             revision_id: super::seeded_revision_id(seed, shard_tag.wrapping_add(1), idx_u32),
             predecessor: None,
             scope: scope.clone(),
-            payload: super::entity_payload("service", lbl),
+            payload: super::entity_payload(super::EntityText {
+                entity_type: "service",
+                label: lbl,
+            }),
         });
     }
     for (idx, (rel_type, from_lbl, to_lbl)) in edges.iter().enumerate() {
@@ -1282,7 +1291,7 @@ type FederationEdge = (&'static str, String, String);
 /// vaults must yield identical derived tuples and epistemic/coverage status as
 /// a single consolidated vault.
 fn federation_edges(rng: &mut super::SeededRng) -> Vec<FederationEdge> {
-    let node_count = rng.range_usize(5, 8);
+    let node_count = rng.range_usize(5..8);
     let labels: Vec<String> = (0..node_count).map(|i| format!("svc-{i}")).collect();
     debug_assert_eq!(labels.len(), node_count);
 
@@ -1294,10 +1303,10 @@ fn federation_edges(rng: &mut super::SeededRng) -> Vec<FederationEdge> {
         ("depends", labels[2].clone(), labels[3].clone()),
         ("depends", labels[3].clone(), labels[4].clone()),
     ];
-    let extra = rng.range_usize(4, 8);
+    let extra = rng.range_usize(4..8);
     for _ in 0..extra {
-        let a = rng.range_usize(0, node_count);
-        let b = rng.range_usize(0, node_count);
+        let a = rng.range_usize(0..node_count);
+        let b = rng.range_usize(0..node_count);
         all_edges.push(("depends", labels[a].clone(), labels[b].clone()));
     }
     all_edges.push((

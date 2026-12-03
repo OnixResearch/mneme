@@ -117,7 +117,7 @@ fn generate_doc(
     rng: &mut super::SeededRng,
     tag_delta: u8,
 ) -> GeneratedDoc {
-    let word_count = rng.range_usize(4, 9);
+    let word_count = rng.range_usize(4..9);
     let mut words = Vec::with_capacity(word_count);
     for _ in 0..word_count {
         words.push(*rng.pick(VOCAB));
@@ -195,7 +195,10 @@ fn build_doc_initial_drafts(
         revision_id: doc.entity_rev,
         predecessor: None,
         scope: scope.clone(),
-        payload: super::entity_payload("note", &doc.label),
+        payload: super::entity_payload(super::EntityText {
+            entity_type: "note",
+            label: &doc.label,
+        }),
     };
     let (source_rec, source_blob) = mneme_memory::build_source(
         doc.source_id,
@@ -418,7 +421,7 @@ fn run_foreign_scope_seed(
 ) -> Result<(), String> {
     let mut rng = super::SeededRng::new(seed.wrapping_mul(31).wrapping_add(1));
     let (_temp, mut workspace) = super::fresh_workspace()?;
-    let doc_count = rng.range_usize(3, 6);
+    let doc_count = rng.range_usize(3..6);
     let mut docs = Vec::with_capacity(doc_count);
     for ordinal in 0..doc_count {
         let Ok(ordinal_u32) = u32::try_from(ordinal) else {
@@ -449,7 +452,7 @@ fn run_foreign_scope_seed(
     let repeated_query = std::iter::repeat_n(query.as_str(), 10)
         .collect::<Vec<_>>()
         .join(" ");
-    let foreign_count = rng.range_usize(2, 4);
+    let foreign_count = rng.range_usize(2..4);
     for extra in 0..foreign_count {
         let Ok(ordinal) = u32::try_from(extra.saturating_add(100)) else {
             return Err("ordinal overflow".to_owned());
@@ -515,7 +518,7 @@ fn run_commit_order_seed(
     modes: [ModeKind; 3],
 ) -> Result<(), String> {
     let mut rng = super::SeededRng::new(seed.wrapping_mul(97).wrapping_add(2));
-    let doc_count = rng.range_usize(3, 6);
+    let doc_count = rng.range_usize(3..6);
     let mut docs = Vec::with_capacity(doc_count);
     for ordinal in 0..doc_count {
         let Ok(ordinal_u32) = u32::try_from(ordinal) else {
@@ -759,7 +762,7 @@ fn run_monotonic_seed(
     let secondary_token = *rng.pick(VOCAB);
     let query = format!("{query_token} {secondary_token}");
 
-    let doc_count = rng.range_usize(4, 7);
+    let doc_count = rng.range_usize(4..7);
     let base_docs = build_monotonic_docs(seed, &mut rng, doc_count, secondary_token)?;
     debug_assert_eq!(base_docs.len(), doc_count);
     debug_assert!(base_docs.len() >= 2);

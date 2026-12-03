@@ -58,6 +58,7 @@ pub struct RecallCoverageCalibration {
     pub alpha: f64,
     pub lambda_hat: f64,
     pub score_threshold: f64,
+    /// Number of answerable calibration samples the risk bound covers.
     pub calibration_size: u64,
     pub empirical_risk: f64,
     pub upper_risk_bound: f64,
@@ -70,6 +71,7 @@ pub struct AbstentionCalibration {
     pub alpha: f64,
     pub lambda_hat: f64,
     pub score_threshold: f64,
+    /// Number of abstention calibration samples the risk bound covers.
     pub calibration_size: u64,
     pub empirical_risk: f64,
     pub upper_risk_bound: f64,
@@ -647,12 +649,8 @@ fn measure_repeated_split(
     population: &SplitPopulation<'_>,
     request: &SplitRequest,
 ) -> Result<RepeatedSplitMeasurement, String> {
-    let (ans_cal, ans_test) = population
-        .answerable
-        .split_at(population.answerable.len() / 2);
-    let (abs_cal, abs_test) = population
-        .abstentions
-        .split_at(population.abstentions.len() / 2);
+    let (ans_cal, ans_test) = split_in_half(&population.answerable);
+    let (abs_cal, abs_test) = split_in_half(&population.abstentions);
     let test = ans_test.iter().chain(abs_test).copied();
     let recall_cal = calibrate_recall_coverage(ans_cal.iter().copied(), request.recall_alpha)?;
     let recall_eval = evaluate_split(test, recall_cal.score_threshold);
@@ -666,6 +664,10 @@ fn measure_repeated_split(
         threshold: recall_cal.score_threshold,
         abstention_risk,
     })
+}
+
+fn split_in_half<T>(samples: &[T]) -> (&[T], &[T]) {
+    samples.split_at(samples.len() / 2)
 }
 
 fn held_out_abstention_risk(
@@ -856,11 +858,21 @@ mod tests {
                 candidates,
             });
         }
+        assert_eq!(
+            samples.len(),
+            150,
+            "synthetic fixture must keep 120 answerable and 30 abstention samples"
+        );
+        assert_eq!(
+            samples.iter().filter(|sample| sample.is_abstention).count(),
+            30,
+            "synthetic fixture must keep 30 abstention samples"
+        );
         samples
     }
 
     #[test]
-    fn repeated_100_splits_respect_conformal_risk_bounds_and_reduce_context_bytes() {
+    fn repeated_100_splits_respect_risk_bounds_and_reduce_context_bytes() {
         let samples = synthetic_samples();
         let recall_alpha = 0.10;
         let abstention_alpha = 0.15;

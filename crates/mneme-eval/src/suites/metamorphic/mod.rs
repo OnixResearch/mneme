@@ -52,11 +52,12 @@ impl SeededRng {
         z ^ (z >> SHIFT_C)
     }
 
-    pub(crate) fn range_usize(&mut self, low: usize, high_exclusive: usize) -> usize {
-        if high_exclusive <= low {
+    pub(crate) fn range_usize(&mut self, bounds: std::ops::Range<usize>) -> usize {
+        let low = bounds.start;
+        if bounds.end <= low {
             return low;
         }
-        let span = high_exclusive.saturating_sub(low);
+        let span = bounds.end.saturating_sub(low);
         let bound = u16::try_from(span).ok();
         let position = match bound {
             Some(limit) => {
@@ -69,11 +70,12 @@ impl SeededRng {
         low.saturating_add(position)
     }
 
-    pub(crate) fn range_i64(&mut self, low: i64, high_exclusive: i64) -> i64 {
-        if high_exclusive <= low {
+    pub(crate) fn range_i64(&mut self, bounds: std::ops::Range<i64>) -> i64 {
+        let low = bounds.start;
+        if bounds.end <= low {
             return low;
         }
-        let span = high_exclusive.abs_diff(low);
+        let span = bounds.end.abs_diff(low);
         let Some(position) = self.next_u64().checked_rem(span) else {
             return low;
         };
@@ -82,13 +84,13 @@ impl SeededRng {
 
     pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
         for remaining in (2..=items.len()).rev() {
-            let swap_idx = self.range_usize(0, remaining);
+            let swap_idx = self.range_usize(0..remaining);
             items.swap(remaining.saturating_sub(1), swap_idx);
         }
     }
 
     pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        let index = self.range_usize(0, items.len());
+        let index = self.range_usize(0..items.len());
         &items[index]
     }
 }
@@ -164,16 +166,23 @@ pub(crate) fn fresh_workspace() -> Result<(tempfile::TempDir, mneme_store::Works
     Ok((temp, workspace))
 }
 
+/// The entity type and label that one entity payload carries.
+#[derive(Clone, Copy)]
+pub(crate) struct EntityText<'a> {
+    pub(crate) entity_type: &'a str,
+    pub(crate) label: &'a str,
+}
+
 /// Construct an entity payload with type and label.
-pub(crate) fn entity_payload(entity_type: &str, label: &str) -> mneme_core::Payload {
+pub(crate) fn entity_payload(text: EntityText<'_>) -> mneme_core::Payload {
     mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
-            mneme_core::Value::symbol(entity_type),
+            mneme_core::Value::symbol(text.entity_type),
         ),
         (
             mneme_core::Symbol::from("label"),
-            mneme_core::Value::string(label.to_owned()),
+            mneme_core::Value::string(text.label.to_owned()),
         ),
         (
             mneme_core::Symbol::from("properties"),
@@ -217,21 +226,28 @@ pub(crate) fn full_text_span(text: &str) -> Result<mneme_core::SourceSpan, Strin
     mneme_core::SourceSpan::new(0, end).map_err(|error| error.to_owned())
 }
 
+/// The stable identifiers one registered metamorphic suite reports under.
+struct SuiteRegistration<'a> {
+    id: &'a str,
+    capability: &'a str,
+}
+
 fn dispatch_suite(
-    suite_id: &str,
-    capability: &str,
+    registration: SuiteRegistration<'_>,
     fixtures: &[crate::cases::ResolvedFixture],
     run_case: fn(&crate::cases::Case) -> Result<(), String>,
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::with_capacity(fixtures.len());
     for fixture in fixtures {
-        let cases = crate::suites::load_cases(&fixture.path, suite_id)?;
+        let cases = crate::suites::load_cases(&fixture.path, registration.id)?;
         for case in &cases {
             outcomes.push(crate::suites::finish(case, run_case(case)));
         }
     }
     Ok(crate::summary::SuiteOutcome::from_cases(
-        suite_id, capability, outcomes,
+        registration.id,
+        registration.capability,
+        outcomes,
     ))
 }
 
@@ -298,8 +314,10 @@ pub fn recall_suite(
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     dispatch_suite(
-        "metamorphic/recall",
-        "metamorphic-recall",
+        SuiteRegistration {
+            id: "metamorphic/recall",
+            capability: "metamorphic-recall",
+        },
         fixtures,
         run_recall_case,
     )
@@ -311,8 +329,10 @@ pub fn datalog_suite(
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     dispatch_suite(
-        "metamorphic/datalog",
-        "metamorphic-datalog",
+        SuiteRegistration {
+            id: "metamorphic/datalog",
+            capability: "metamorphic-datalog",
+        },
         fixtures,
         run_datalog_case,
     )
@@ -324,8 +344,10 @@ pub fn code_index_suite(
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     dispatch_suite(
-        "metamorphic/code-index",
-        "metamorphic-code-index",
+        SuiteRegistration {
+            id: "metamorphic/code-index",
+            capability: "metamorphic-code-index",
+        },
         fixtures,
         run_code_index_case,
     )

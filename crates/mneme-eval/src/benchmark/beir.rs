@@ -172,7 +172,10 @@ fn load_corpus(
             ));
         }
         flat_texts.push(format!("{} {}", document.title, document.text));
-        fielded_texts.push(format_fielded_document(&document.title, &document.text));
+        fielded_texts.push(format_fielded_document(DocumentText {
+            title: document.title.as_str(),
+            text: document.text.as_str(),
+        }));
         ids.push(document.id);
     }
     let mut corpus_ids = std::collections::HashSet::with_capacity(ids.len());
@@ -191,18 +194,25 @@ fn load_corpus(
     })
 }
 
-/// Format BEIR `(title, text)` so Mneme's BM25F routes `title` into
-/// `TitleOrLabel` (via Markdown H1) and `text` into `BodyOrValue`.
-fn format_fielded_document(title: &str, text: &str) -> String {
-    let single_line: String = title
+/// The two BEIR document fields that feed one formatted retrieval text.
+struct DocumentText<'a> {
+    title: &'a str,
+    text: &'a str,
+}
+
+/// Format BEIR title and text so Mneme's BM25F routes the title into
+/// `TitleOrLabel` (via Markdown H1) and the text into `BodyOrValue`.
+fn format_fielded_document(document: DocumentText<'_>) -> String {
+    let single_line: String = document
+        .title
         .chars()
         .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
         .collect();
     let clean_title = single_line.trim();
     if clean_title.is_empty() {
-        text.to_owned()
+        document.text.to_owned()
     } else {
-        format!("# {clean_title}\n\n{text}")
+        format!("# {clean_title}\n\n{}", document.text)
     }
 }
 
@@ -595,7 +605,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn beir_title_routes_into_title_field_and_beats_body_only_match() {
+    fn title_routes_into_title_field_and_beats_body_only_match() {
         let dir = tempfile::tempdir().expect("tempdir");
         let task = dir.path().join("SciFactMini");
         std::fs::create_dir_all(task.join("qrels")).expect("qrels dir");
