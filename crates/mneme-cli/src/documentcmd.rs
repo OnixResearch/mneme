@@ -24,37 +24,51 @@ fn run_list(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate
         limit,
     } = command
     else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
     let workspace = open_read_only(&root)?;
-    let query = mneme_store::DocumentQuery {
+    let query = document_query(scope, after, limit)?;
+    let page = workspace.query_documents(&query).map_err(store_error)?;
+    print(&documents_page_json(&page))
+}
+
+fn document_query(
+    scope: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+) -> Result<mneme_store::DocumentQuery, crate::CliError> {
+    Ok(mneme_store::DocumentQuery {
         scope: scope.as_deref().map(parse_scope).transpose()?,
         path: None,
         after: after.as_deref().map(parse_record).transpose()?,
         limit,
-    };
-    let page = workspace.query_documents(&query).map_err(store_error)?;
-    let documents = page
-        .items
-        .iter()
-        .map(|doc| {
-            serde_json::json!({
-                "recordId": doc.record_id.to_hex(),
-                "revisionId": doc.revision_id.to_hex(),
-                "scope": doc.scope.to_string(),
-                "path": doc.path,
-                "title": doc.title,
-                "sourceRevisionId": doc.source_revision_id.map(|id| id.to_hex()),
-            })
-        })
-        .collect::<Vec<_>>();
-    print(&serde_json::json!({
+    })
+}
+
+fn documents_page_json(
+    page: &mneme_store::MetadataPage<mneme_store::DocumentMetadata>,
+) -> serde_json::Value {
+    let documents = page.items.iter().map(document_json).collect::<Vec<_>>();
+    serde_json::json!({
         "documents": documents,
         "hasMore": page.has_more,
         "nextAfter": page.next_after.map(|id| id.to_hex()),
-    }))
+    })
+}
+
+fn document_json(doc: &mneme_store::DocumentMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "recordId": doc.record_id.to_hex(),
+        "revisionId": doc.revision_id.to_hex(),
+        "scope": doc.scope.to_string(),
+        "path": doc.path,
+        "title": doc.title,
+        "sourceRevisionId": doc.source_revision_id.map(|id| id.to_hex()),
+    })
+}
+
+fn invalid_document_command() -> crate::CliError {
+    crate::CliError::Message("invalid document command dispatch".to_owned())
 }
 
 fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
@@ -116,17 +130,48 @@ fn run_import_batch(
         paths,
     } = command
     else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
-    let expanded = expand_batch_paths(&root, &paths)?;
-    let mut workspace = open(&root)?;
-    let request = mneme_doc::BatchImportRequest {
+    import_batch(BatchCommand {
+        root,
+        scope,
         actor,
-        scope: parse_scope(&scope)?,
-        base_revision: workspace.current_revision().map_err(store_error)?,
         idempotency_key,
+        paths,
+    })
+}
+
+struct BatchCommand {
+    root: std::path::PathBuf,
+    scope: String,
+    actor: String,
+    idempotency_key: String,
+    paths: Vec<String>,
+}
+
+fn import_batch(input: BatchCommand) -> Result<std::process::ExitCode, crate::CliError> {
+    let expanded = expand_batch_paths(&input.root, &input.paths)?;
+    let mut workspace = open(&input.root)?;
+    let scope = parse_scope(&input.scope)?;
+    let base = workspace.current_revision().map_err(store_error)?;
+    let request = batch_request(input, expanded, base, scope);
+    let revisions = mneme_doc::Documents::new(&mut workspace)
+        .import_working_files(request)
+        .map_err(document_error)?;
+    print(&batch_report(&revisions))
+}
+
+fn batch_request(
+    input: BatchCommand,
+    expanded: Vec<String>,
+    base: mneme_core::WorkspaceRevisionId,
+    scope: mneme_core::ScopeId,
+) -> mneme_doc::BatchImportRequest {
+    mneme_doc::BatchImportRequest {
+        actor: input.actor,
+        scope,
+        base_revision: base,
+        idempotency_key: input.idempotency_key,
         documents: expanded
             .into_iter()
             .map(|path| mneme_doc::BatchDocument {
@@ -137,18 +182,18 @@ fn run_import_batch(
             .collect(),
         policy: import_policy(),
         render_config: render_config(),
-    };
-    let revisions = mneme_doc::Documents::new(&mut workspace)
-        .import_working_files(request)
-        .map_err(document_error)?;
+    }
+}
+
+fn batch_report(revisions: &[mneme_doc::DocumentRevision]) -> serde_json::Value {
     let workspace_revision = revisions
         .first()
         .map(|revision| revision.workspace_revision.to_hex());
-    print(&serde_json::json!({
+    serde_json::json!({
         "workspaceRevision": workspace_revision,
         "count": revisions.len(),
         "documents": revisions.iter().map(revision_json).collect::<Vec<_>>(),
-    }))
+    })
 }
 
 /// Upper bound on directory entries visited while expanding globs.
@@ -163,31 +208,58 @@ fn expand_batch_paths(
     let mut found = std::collections::BTreeSet::new();
     let mut listing: Option<Vec<String>> = None;
     for pattern in patterns {
-        if !pattern.contains(['*', '?']) {
-            found.insert(pattern.clone());
-            continue;
-        }
-        if listing.is_none() {
-            let mut files = Vec::new();
-            let mut visits = 0_usize;
-            list_working_files(&working, "", &mut files, &mut visits)?;
-            listing = Some(files);
-        }
-        let segments: Vec<&str> = pattern.split('/').collect();
-        let before = found.len();
-        for file in listing.iter().flatten() {
-            let parts: Vec<&str> = file.split('/').collect();
-            if glob_match(&segments, &parts) {
-                found.insert(file.clone());
-            }
-        }
-        if found.len() == before {
-            return Err(crate::CliError::Message(format!(
-                "glob {pattern:?} matched no working files"
-            )));
-        }
+        expand_pattern(pattern, &working, &mut listing, &mut found)?;
     }
     Ok(found.into_iter().collect())
+}
+
+fn expand_pattern(
+    pattern: &str,
+    working: &std::path::Path,
+    listing: &mut Option<Vec<String>>,
+    found: &mut std::collections::BTreeSet<String>,
+) -> Result<(), crate::CliError> {
+    if !pattern.contains(['*', '?']) {
+        found.insert(pattern.to_owned());
+        return Ok(());
+    }
+    ensure_listing(working, listing)?;
+    let before = found.len();
+    collect_matches(pattern, listing, found);
+    if found.len() == before {
+        return Err(crate::CliError::Message(format!(
+            "glob {pattern:?} matched no working files"
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_listing(
+    working: &std::path::Path,
+    listing: &mut Option<Vec<String>>,
+) -> Result<(), crate::CliError> {
+    if listing.is_some() {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    let mut visits = 0_usize;
+    list_working_files(working, "", &mut files, &mut visits)?;
+    *listing = Some(files);
+    Ok(())
+}
+
+fn collect_matches(
+    pattern: &str,
+    listing: &Option<Vec<String>>,
+    found: &mut std::collections::BTreeSet<String>,
+) {
+    let segments: Vec<&str> = pattern.split('/').collect();
+    for file in listing.iter().flatten() {
+        let parts: Vec<&str> = file.split('/').collect();
+        if glob_match(&segments, &parts) {
+            found.insert(file.clone());
+        }
+    }
 }
 
 /// Collect regular files below `directory` as `/`-separated relative paths.
@@ -198,34 +270,50 @@ fn list_working_files(
     files: &mut Vec<String>,
     visits: &mut usize,
 ) -> Result<(), crate::CliError> {
-    let entries = std::fs::read_dir(directory)
-        .map_err(|error| crate::CliError::Message(format!("{}: {error}", directory.display())))?;
-    for entry in entries {
+    for entry in read_entries(directory)? {
         let entry = entry.map_err(|error| crate::CliError::Message(error.to_string()))?;
-        *visits += 1;
-        if *visits > MAX_GLOB_VISITS {
-            return Err(crate::CliError::Message(
-                "glob expansion visited too many entries".to_owned(),
-            ));
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        record_visit(visits)?;
+        let Some(relative) = working_relative_path(&entry, prefix) else {
             continue;
         };
-        let relative = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let kind = entry
-            .file_type()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        if kind.is_dir() {
+        let (is_dir, is_file) = working_entry_kind(&entry)?;
+        if is_dir {
             list_working_files(&entry.path(), &relative, files, visits)?;
-        } else if kind.is_file() {
+        } else if is_file {
             files.push(relative);
         }
     }
     Ok(())
+}
+
+fn read_entries(directory: &std::path::Path) -> Result<std::fs::ReadDir, crate::CliError> {
+    std::fs::read_dir(directory)
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", directory.display())))
+}
+
+fn record_visit(visits: &mut usize) -> Result<(), crate::CliError> {
+    *visits = visits.saturating_add(1);
+    if *visits >= MAX_GLOB_VISITS.saturating_add(1) {
+        return Err(crate::CliError::Message(
+            "glob expansion visited too many entries".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn working_entry_kind(entry: &std::fs::DirEntry) -> Result<(bool, bool), crate::CliError> {
+    let kind = entry
+        .file_type()
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    Ok((kind.is_dir(), kind.is_file()))
+}
+
+fn working_relative_path(entry: &std::fs::DirEntry, prefix: &str) -> Option<String> {
+    let name = entry.file_name().to_str().map(str::to_owned)?;
+    if prefix.is_empty() {
+        return Some(name);
+    }
+    Some(format!("{prefix}/{name}"))
 }
 
 /// Match path `parts` against glob `segments`; `**` spans zero or more segments.
@@ -246,16 +334,20 @@ fn segment_match(pattern: &str, text: &str) -> bool {
     let (mut p, mut t) = (0_usize, 0_usize);
     let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
+        // The cursor never leaves the pattern, and a remembered star position
+        // never runs ahead of the text cursor it can backtrack to.
+        debug_assert!(p <= pattern.len());
+        debug_assert!(star.is_none_or(|(_, star_t)| star_t <= t));
         if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
+            p = p.saturating_add(1);
+            t = t.saturating_add(1);
         } else if p < pattern.len() && pattern[p] == '*' {
             star = Some((p, t));
-            p += 1;
+            p = p.saturating_add(1);
         } else if let Some((star_p, star_t)) = star {
-            p = star_p + 1;
-            t = star_t + 1;
-            star = Some((star_p, star_t + 1));
+            p = star_p.saturating_add(1);
+            t = star_t.saturating_add(1);
+            star = Some((star_p, star_t.saturating_add(1)));
         } else {
             return false;
         }
@@ -383,39 +475,49 @@ fn run_preview(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
         config,
     } = command
     else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
     let mut workspace = open_read_only(&root)?;
-    let revision = revision
-        .as_deref()
-        .map(mneme_core::WorkspaceRevisionId::from_hex)
-        .transpose()
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    let config = config.map_or_else(mneme_doc::RenderConfig::default, |version| {
-        mneme_doc::RenderConfig {
-            version,
-            ..render_config()
-        }
-    });
+    let revision = preview_revision(revision)?;
+    let config = preview_config(config);
     let preview = mneme_doc::Documents::new(&mut workspace)
         .preview(parse_record(&document)?, revision, config)
         .map_err(document_error)?;
     print(&preview_json(&preview))
 }
 
+fn preview_revision(
+    revision: Option<String>,
+) -> Result<Option<mneme_core::WorkspaceRevisionId>, crate::CliError> {
+    revision
+        .as_deref()
+        .map(mneme_core::WorkspaceRevisionId::from_hex)
+        .transpose()
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
+}
+
+fn preview_config(version: Option<String>) -> mneme_doc::RenderConfig {
+    version.map_or_else(mneme_doc::RenderConfig::default, |version| {
+        mneme_doc::RenderConfig {
+            version,
+            ..render_config()
+        }
+    })
+}
+
 fn run_anchors(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     let crate::DocumentCmd::Anchors { root, document } = command else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
     let mut workspace = open_read_only(&root)?;
     let anchors = mneme_doc::Documents::new(&mut workspace)
         .anchors(parse_record(&document)?)
         .map_err(document_error)?;
-    print(&serde_json::json!({
+    print(&anchors_json(&anchors))
+}
+
+fn anchors_json(anchors: &[mneme_doc::AnchorRecord]) -> serde_json::Value {
+    serde_json::json!({
         "anchors": anchors.iter().map(|anchor| serde_json::json!({
             "recordId": anchor.record_id.to_hex(),
             "source": anchor.source.source.to_hex(),
@@ -424,20 +526,22 @@ fn run_anchors(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
             "anchor": anchor.anchor,
             "label": anchor.label,
         })).collect::<Vec<_>>(),
-    }))
+    })
 }
 
 fn run_extract(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     let crate::DocumentCmd::Extract { root, document } = command else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
     let mut workspace = open_read_only(&root)?;
     let candidates = mneme_doc::Documents::new(&mut workspace)
         .extract_proposals(parse_record(&document)?)
         .map_err(document_error)?;
-    print(&serde_json::json!({
+    print(&extractions_json(&candidates))
+}
+
+fn extractions_json(candidates: &[mneme_doc::ExtractionCandidate]) -> serde_json::Value {
+    serde_json::json!({
         "candidates": candidates.iter().map(|candidate| serde_json::json!({
             "document": candidate.document.to_hex(),
             "originPath": candidate.origin_path,
@@ -452,7 +556,7 @@ fn run_extract(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
                 "end": occurrence.directive_span.end(),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-    }))
+    })
 }
 
 pub(crate) fn import_policy() -> mneme_doc::DocumentPolicy {

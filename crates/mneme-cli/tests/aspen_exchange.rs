@@ -1,16 +1,14 @@
 //! End-to-end tests for Aspen Unix-socket distributed exchange (`mneme exchange aspen-*`).
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used)] // test/fixture code fails by panic, not a production path
 
-use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
-
-fn run_mneme_with_config(config_home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+fn run_mneme_with_config(
+    config_home: &std::path::Path,
+    args: &[&str],
+) -> std::io::Result<std::process::Output> {
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .env("XDG_CONFIG_HOME", config_home)
         .args(args)
         .output()
-        .expect("run mneme binary")
 }
 
 #[test]
@@ -28,7 +26,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
 
     // 1) Initialize both workspaces
     for (cfg, ws) in [(&cfg_a, &root_a), (&cfg_b, &root_b)] {
-        let init = run_mneme_with_config(cfg, &["workspace", "init", ws.to_str().expect("ws")]);
+        let init = run_mneme_with_config(cfg, &["workspace", "init", ws.to_str().expect("ws")])
+            .expect("run mneme binary");
         assert!(
             init.status.success(),
             "init failed: {}",
@@ -40,7 +39,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
     let status_a = run_mneme_with_config(
         &cfg_a,
         &["workspace", "status", root_a.to_str().expect("ws-a")],
-    );
+    )
+    .expect("run mneme binary");
     let rev_a: serde_json::Value = serde_json::from_slice(&status_a.stdout).expect("status a");
     let base_rev = rev_a["revision"].as_str().expect("rev");
 
@@ -83,7 +83,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
             root_a.to_str().expect("ws-a"),
             cmd_path.to_str().expect("cmd"),
         ],
-    );
+    )
+    .expect("run mneme binary");
     assert!(
         committed.status.success(),
         "commit failed: {}",
@@ -91,7 +92,7 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
     );
 
     // 3) Start Aspen exchange Unix-socket relay in background subprocess
-    let mut server = Command::new(env!("CARGO_BIN_EXE_mneme"))
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args([
             "exchange",
             "aspen-serve",
@@ -107,7 +108,7 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
         if sock.exists() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(sock.exists(), "aspen socket did not appear");
 
@@ -127,7 +128,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
             "--authority-ref",
             "ucan:test-grant",
         ],
-    );
+    )
+    .expect("run mneme binary");
     assert!(
         push.status.success(),
         "aspen-push failed: {}",
@@ -155,7 +157,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
             "--scope",
             "user:shared",
         ],
-    );
+    )
+    .expect("run mneme binary");
     assert!(
         trust.status.success(),
         "trust failed: {}",
@@ -174,7 +177,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
             "--device",
             "node-b",
         ],
-    );
+    )
+    .expect("run mneme binary");
     assert!(
         pull.status.success(),
         "aspen-pull failed: {}",
@@ -187,7 +191,8 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
     let status_b = run_mneme_with_config(
         &cfg_b,
         &["workspace", "status", root_b.to_str().expect("ws-b")],
-    );
+    )
+    .expect("run mneme binary");
     let status_b_json: serde_json::Value =
         serde_json::from_slice(&status_b.stdout).expect("status b");
     assert!(
@@ -195,6 +200,10 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
         "expected synced record in ws-b, got {status_b_json}"
     );
 
-    let _ = server.kill();
-    let _ = server.wait();
+    if let Err(error) = server.kill() {
+        eprintln!("aspen-serve kill: {error}");
+    }
+    if let Err(error) = server.wait() {
+        eprintln!("aspen-serve wait: {error}");
+    }
 }

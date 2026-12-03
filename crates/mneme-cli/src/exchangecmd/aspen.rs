@@ -6,30 +6,28 @@
 //! transporting signed bundles and asset chunks over an Aspen node Unix socket.
 
 use sha2::Digest as _;
-use std::collections::BTreeSet;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Component, Path, PathBuf};
+use std::io::{BufRead as _, Read as _, Write as _};
 
 pub(crate) const ENVELOPE_SCHEMA: &str = "mneme.aspen-exchange-envelope.v1";
 const MAX_FRAME_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES_PER_SYNC: usize = 4_096;
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExchangeRequest {
     pub(crate) schema: String,
     pub(crate) op: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) device: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rel_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) authority_refs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bytes_base64: Option<String>,
 }
 
@@ -47,105 +45,264 @@ pub(crate) struct BundleEntry {
 pub(crate) struct ExchangeResponse {
     pub(crate) schema: String,
     pub(crate) decision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) detail: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) entries: Vec<BundleEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bytes_base64: Option<String>,
+}
+
+fn exchange_failure(error: mneme_desktop::notes::exchange::Error) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
+}
+
+fn staging_directory() -> Result<tempfile::TempDir, crate::CliError> {
+    tempfile::tempdir()
+        .map_err(|error| crate::CliError::Message(format!("staging tempdir: {error}")))
+}
+
+struct PushContext<'a> {
+    socket: &'a std::path::Path,
+    device: &'a str,
+    device_dir: &'a std::path::Path,
+    authority_refs: &'a [String],
+}
+
+struct PushTally {
+    bundles: usize,
+    chunks: usize,
+    bytes: usize,
+}
+
+impl PushTally {
+    const fn empty() -> Self {
+        Self {
+            bundles: 0,
+            chunks: 0,
+            bytes: 0,
+        }
+    }
+
+    fn record(&mut self, bytes: usize, is_chunk: bool) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if is_chunk {
+            self.chunks = self.chunks.saturating_add(1);
+        } else {
+            self.bundles = self.bundles.saturating_add(1);
+        }
+    }
 }
 
 /// Export signed Mneme bundles + asset chunks into a staging dir and push them
 /// over an Aspen Unix socket with SHA-256 verification.
 pub(crate) fn push(
-    config: &Path,
-    root: &Path,
-    socket: &Path,
+    config: &std::path::Path,
+    root: &std::path::Path,
+    socket: &std::path::Path,
     device: &str,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
     authority_refs: &[String],
 ) -> Result<serde_json::Value, crate::CliError> {
     validate_segment(device, "device")?;
-    let staging = tempfile::tempdir()
-        .map_err(|error| crate::CliError::Message(format!("staging tempdir: {error}")))?;
-    let export_report =
-        mneme_desktop::notes::exchange::export(config, root, staging.path(), device, scopes)
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-
+    let (staging, export_report) = stage_export(config, root, device, scopes)?;
     let device_dir = staging.path().join(device);
-    let files = collect_relative_files(&device_dir)?;
-    let mut bundles_pushed: usize = 0;
-    let mut chunks_pushed: usize = 0;
-    let mut bytes_pushed: usize = 0;
+    let context = PushContext {
+        socket,
+        device,
+        device_dir: &device_dir,
+        authority_refs,
+    };
+    let tally = push_staged(&context)?;
+    Ok(push_report(socket, device, tally, export_report))
+}
 
-    for rel in files {
-        let full = device_dir.join(&rel);
-        let bytes = std::fs::read(&full).map_err(|error| {
-            crate::CliError::Message(format!("read {}: {error}", full.display()))
-        })?;
-        if bytes.len() > MAX_PAYLOAD_BYTES {
-            return Err(crate::CliError::Message(format!(
-                "staged artifact {} exceeds {} byte limit",
-                rel, MAX_PAYLOAD_BYTES
-            )));
-        }
-        let digest = sha256_hex(&bytes);
-        let is_chunk = rel.starts_with("assets/");
-        let op = if is_chunk { "put-chunk" } else { "put-bundle" };
-        let req = ExchangeRequest {
-            schema: ENVELOPE_SCHEMA.to_owned(),
-            op: op.to_owned(),
-            device: Some(device.to_owned()),
-            rel_path: Some(rel.clone()),
-            authority_refs: authority_refs.to_vec(),
-            sha256: Some(digest.clone()),
-            bytes_base64: Some(mneme_core::base64::encode(&bytes)),
-        };
-        let resp = send_request(socket, &req)?;
-        if resp.decision != "admitted" {
-            return Err(crate::CliError::Message(format!(
-                "aspen refused {op} for {rel}: {}",
-                resp.detail.unwrap_or_else(|| "no detail".to_owned())
-            )));
-        }
-        if resp.sha256.as_deref() != Some(digest.as_str()) {
-            return Err(crate::CliError::Message(format!(
-                "aspen receipt digest mismatch for {rel}"
-            )));
-        }
-        bytes_pushed += bytes.len();
-        if is_chunk {
-            chunks_pushed += 1;
-        } else {
-            bundles_pushed += 1;
-        }
+fn stage_export(
+    config: &std::path::Path,
+    root: &std::path::Path,
+    device: &str,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
+) -> Result<(tempfile::TempDir, serde_json::Value), crate::CliError> {
+    let staging = staging_directory()?;
+    let report =
+        mneme_desktop::notes::exchange::export(config, root, staging.path(), device, scopes)
+            .map_err(exchange_failure)?;
+    Ok((staging, report))
+}
+
+fn push_staged(context: &PushContext<'_>) -> Result<PushTally, crate::CliError> {
+    let mut tally = PushTally::empty();
+    for rel in collect_relative_files(context.device_dir)? {
+        push_one(context, &rel, &mut tally)?;
     }
+    Ok(tally)
+}
 
-    Ok(serde_json::json!({
+fn push_one(
+    context: &PushContext<'_>,
+    rel: &str,
+    tally: &mut PushTally,
+) -> Result<(), crate::CliError> {
+    let bytes = staged_bytes(context.device_dir, rel)?;
+    let digest = sha256_hex(&bytes);
+    let is_chunk = rel.starts_with("assets/");
+    send_put(
+        context,
+        std::path::Path::new(rel),
+        &bytes,
+        &digest,
+        is_chunk,
+    )?;
+    tally.record(bytes.len(), is_chunk);
+    Ok(())
+}
+
+fn staged_bytes(device_dir: &std::path::Path, rel: &str) -> Result<Vec<u8>, crate::CliError> {
+    let full = device_dir.join(rel);
+    let bytes = std::fs::read(&full)
+        .map_err(|error| crate::CliError::Message(format!("read {}: {error}", full.display())))?;
+    if bytes.len() > MAX_PAYLOAD_BYTES {
+        return Err(crate::CliError::Message(format!(
+            "staged artifact {rel} exceeds {MAX_PAYLOAD_BYTES} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn put_op(is_chunk: bool) -> &'static str {
+    if is_chunk { "put-chunk" } else { "put-bundle" }
+}
+
+fn send_put(
+    context: &PushContext<'_>,
+    rel: &std::path::Path,
+    bytes: &[u8],
+    digest: &str,
+    is_chunk: bool,
+) -> Result<(), crate::CliError> {
+    let request = put_request(context, rel, bytes, digest, is_chunk);
+    let response = send_request(context.socket, &request)?;
+    require_admitted(&response, put_op(is_chunk), rel)?;
+    require_receipt_digest(&response, rel, digest)
+}
+
+fn put_request(
+    context: &PushContext<'_>,
+    rel: &std::path::Path,
+    bytes: &[u8],
+    digest: &str,
+    is_chunk: bool,
+) -> ExchangeRequest {
+    ExchangeRequest {
+        schema: ENVELOPE_SCHEMA.to_owned(),
+        op: put_op(is_chunk).to_owned(),
+        device: Some(context.device.to_owned()),
+        rel_path: Some(rel.display().to_string()),
+        authority_refs: context.authority_refs.to_vec(),
+        sha256: Some(digest.to_owned()),
+        bytes_base64: Some(mneme_core::base64::encode(bytes)),
+    }
+}
+
+fn require_admitted(
+    response: &ExchangeResponse,
+    op: &str,
+    rel: &std::path::Path,
+) -> Result<(), crate::CliError> {
+    if response.decision != "admitted" {
+        return Err(crate::CliError::Message(format!(
+            "aspen refused {op} for {}: {}",
+            rel.display(),
+            response.detail.as_deref().unwrap_or("no detail")
+        )));
+    }
+    Ok(())
+}
+
+fn require_receipt_digest(
+    response: &ExchangeResponse,
+    rel: &std::path::Path,
+    digest: &str,
+) -> Result<(), crate::CliError> {
+    if response.sha256.as_deref() != Some(digest) {
+        return Err(crate::CliError::Message(format!(
+            "aspen receipt digest mismatch for {}",
+            rel.display()
+        )));
+    }
+    Ok(())
+}
+
+fn push_report(
+    socket: &std::path::Path,
+    device: &str,
+    tally: PushTally,
+    export_report: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
         "socket": socket.display().to_string(),
         "device": device,
-        "bundlesPushed": bundles_pushed,
-        "chunksPushed": chunks_pushed,
-        "bytesPushed": bytes_pushed,
+        "bundlesPushed": tally.bundles,
+        "chunksPushed": tally.chunks,
+        "bytesPushed": tally.bytes,
         "export": export_report,
-    }))
+    })
+}
+
+struct FetchContext<'a> {
+    socket: &'a std::path::Path,
+    device: &'a str,
+    authority_refs: &'a [String],
+    staging: &'a std::path::Path,
+}
+
+struct PullTally {
+    files: usize,
+    bytes: usize,
+}
+
+impl PullTally {
+    const fn empty() -> Self {
+        Self { files: 0, bytes: 0 }
+    }
+
+    fn record(&mut self, bytes: usize) {
+        self.files = self.files.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
 }
 
 /// Pull peer signed bundles + asset chunks from an Aspen Unix socket, verify
 /// SHA-256 digests and relative paths, and import via Mneme's trusted exchange path.
 pub(crate) fn pull(
-    config: &Path,
-    root: &Path,
-    socket: &Path,
+    config: &std::path::Path,
+    root: &std::path::Path,
+    socket: &std::path::Path,
     device: &str,
     actor: &str,
     authority_refs: &[String],
 ) -> Result<serde_json::Value, crate::CliError> {
     validate_segment(device, "device")?;
-    let list_req = ExchangeRequest {
+    let entries = list_peer_entries(socket, device, authority_refs)?;
+    let staging = staging_directory()?;
+    let context = FetchContext {
+        socket,
+        device,
+        authority_refs,
+        staging: staging.path(),
+    };
+    let tally = fetch_entries(&context, &entries)?;
+    let import_report =
+        mneme_desktop::notes::exchange::import(config, root, staging.path(), device, actor)
+            .map_err(exchange_failure)?;
+    Ok(pull_report(socket, device, tally, import_report))
+}
+
+fn list_request(device: &str, authority_refs: &[String]) -> ExchangeRequest {
+    ExchangeRequest {
         schema: ENVELOPE_SCHEMA.to_owned(),
         op: "list-bundles".to_owned(),
         device: Some(device.to_owned()),
@@ -153,99 +310,177 @@ pub(crate) fn pull(
         authority_refs: authority_refs.to_vec(),
         sha256: None,
         bytes_base64: None,
-    };
-    let list_resp = send_request(socket, &list_req)?;
-    if list_resp.decision != "admitted" {
+    }
+}
+
+fn list_peer_entries(
+    socket: &std::path::Path,
+    device: &str,
+    authority_refs: &[String],
+) -> Result<Vec<BundleEntry>, crate::CliError> {
+    let request = list_request(device, authority_refs);
+    let response = send_request(socket, &request)?;
+    accept_list(response)
+}
+
+fn accept_list(response: ExchangeResponse) -> Result<Vec<BundleEntry>, crate::CliError> {
+    if response.decision != "admitted" {
         return Err(crate::CliError::Message(format!(
             "aspen refused list-bundles: {}",
-            list_resp.detail.unwrap_or_else(|| "no detail".to_owned())
+            response.detail.as_deref().unwrap_or("no detail")
         )));
     }
-    if list_resp.entries.len() > MAX_FILES_PER_SYNC {
+    if response.entries.len() > MAX_FILES_PER_SYNC {
         return Err(crate::CliError::Message(format!(
             "aspen listed {} entries, exceeding limit {}",
-            list_resp.entries.len(),
+            response.entries.len(),
             MAX_FILES_PER_SYNC
         )));
     }
+    Ok(response.entries)
+}
 
-    let staging = tempfile::tempdir()
-        .map_err(|error| crate::CliError::Message(format!("staging tempdir: {error}")))?;
-    let mut files_fetched: usize = 0;
-    let mut bytes_fetched: usize = 0;
-
-    for entry in &list_resp.entries {
-        if entry.device == device {
-            continue;
-        }
-        validate_segment(&entry.device, "peer device")?;
-        validate_rel_path(&entry.rel_path)?;
-        let is_chunk = entry.rel_path.starts_with("assets/");
-        let op = if is_chunk { "get-chunk" } else { "get-bundle" };
-        let get_req = ExchangeRequest {
-            schema: ENVELOPE_SCHEMA.to_owned(),
-            op: op.to_owned(),
-            device: Some(entry.device.clone()),
-            rel_path: Some(entry.rel_path.clone()),
-            authority_refs: authority_refs.to_vec(),
-            sha256: Some(entry.sha256.clone()),
-            bytes_base64: None,
-        };
-        let get_resp = send_request(socket, &get_req)?;
-        if get_resp.decision != "admitted" {
-            return Err(crate::CliError::Message(format!(
-                "aspen refused {op} for {}/{}: {}",
-                entry.device,
-                entry.rel_path,
-                get_resp.detail.unwrap_or_else(|| "no detail".to_owned())
-            )));
-        }
-        let encoded = get_resp.bytes_base64.ok_or_else(|| {
-            crate::CliError::Message(format!(
-                "aspen {op} response missing bytesBase64 for {}/{}",
-                entry.device, entry.rel_path
-            ))
-        })?;
-        let bytes = mneme_core::base64::decode(&encoded)
-            .map_err(|msg| crate::CliError::Message(format!("invalid base64 from aspen: {msg}")))?;
-        if bytes.len() > MAX_PAYLOAD_BYTES {
-            return Err(crate::CliError::Message(format!(
-                "fetched artifact {}/{} exceeds {} byte limit",
-                entry.device, entry.rel_path, MAX_PAYLOAD_BYTES
-            )));
-        }
-        let actual = sha256_hex(&bytes);
-        if actual != entry.sha256 {
-            return Err(crate::CliError::Message(format!(
-                "digest mismatch fetching {}/{}: expected {}, got {actual}",
-                entry.device, entry.rel_path, entry.sha256
-            )));
-        }
-        let dest = staging.path().join(&entry.device).join(&entry.rel_path);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                crate::CliError::Message(format!("mkdir {}: {error}", parent.display()))
-            })?;
-        }
-        std::fs::write(&dest, &bytes).map_err(|error| {
-            crate::CliError::Message(format!("write {}: {error}", dest.display()))
-        })?;
-        files_fetched += 1;
-        bytes_fetched += bytes.len();
+fn fetch_entries(
+    context: &FetchContext<'_>,
+    entries: &[BundleEntry],
+) -> Result<PullTally, crate::CliError> {
+    let mut tally = PullTally::empty();
+    for entry in entries {
+        fetch_entry(context, entry, &mut tally)?;
     }
+    Ok(tally)
+}
 
-    let import_report =
-        mneme_desktop::notes::exchange::import(config, root, staging.path(), device, actor)
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+fn fetch_entry(
+    context: &FetchContext<'_>,
+    entry: &BundleEntry,
+    tally: &mut PullTally,
+) -> Result<(), crate::CliError> {
+    if entry.device == context.device {
+        return Ok(());
+    }
+    validate_segment(&entry.device, "peer device")?;
+    validate_rel_path(&entry.rel_path)?;
+    let bytes = fetched_bytes(context, entry)?;
+    verify_digest(entry, &bytes)?;
+    write_staged(context, entry, &bytes)?;
+    tally.record(bytes.len());
+    Ok(())
+}
 
-    Ok(serde_json::json!({
+fn fetched_bytes(
+    context: &FetchContext<'_>,
+    entry: &BundleEntry,
+) -> Result<Vec<u8>, crate::CliError> {
+    let request = get_request(context, entry);
+    let response = send_request(context.socket, &request)?;
+    require_get_admitted(&response, entry)?;
+    let encoded = required_bytes_base64(&response, entry)?;
+    decode_fetched(encoded, entry)
+}
+
+fn get_request(context: &FetchContext<'_>, entry: &BundleEntry) -> ExchangeRequest {
+    ExchangeRequest {
+        schema: ENVELOPE_SCHEMA.to_owned(),
+        op: entry_op(&entry.rel_path).to_owned(),
+        device: Some(entry.device.clone()),
+        rel_path: Some(entry.rel_path.clone()),
+        authority_refs: context.authority_refs.to_vec(),
+        sha256: Some(entry.sha256.clone()),
+        bytes_base64: None,
+    }
+}
+
+fn entry_op(rel_path: &str) -> &'static str {
+    if rel_path.starts_with("assets/") {
+        "get-chunk"
+    } else {
+        "get-bundle"
+    }
+}
+
+fn require_get_admitted(
+    response: &ExchangeResponse,
+    entry: &BundleEntry,
+) -> Result<(), crate::CliError> {
+    if response.decision != "admitted" {
+        return Err(crate::CliError::Message(format!(
+            "aspen refused {} for {}/{}: {}",
+            entry_op(&entry.rel_path),
+            entry.device,
+            entry.rel_path,
+            response.detail.as_deref().unwrap_or("no detail")
+        )));
+    }
+    Ok(())
+}
+
+fn required_bytes_base64<'a>(
+    response: &'a ExchangeResponse,
+    entry: &BundleEntry,
+) -> Result<&'a str, crate::CliError> {
+    response.bytes_base64.as_deref().ok_or_else(|| {
+        crate::CliError::Message(format!(
+            "aspen {} response missing bytesBase64 for {}/{}",
+            entry_op(&entry.rel_path),
+            entry.device,
+            entry.rel_path
+        ))
+    })
+}
+
+fn decode_fetched(encoded: &str, entry: &BundleEntry) -> Result<Vec<u8>, crate::CliError> {
+    let bytes = mneme_core::base64::decode(encoded)
+        .map_err(|msg| crate::CliError::Message(format!("invalid base64 from aspen: {msg}")))?;
+    if bytes.len() > MAX_PAYLOAD_BYTES {
+        return Err(crate::CliError::Message(format!(
+            "fetched artifact {}/{} exceeds {} byte limit",
+            entry.device, entry.rel_path, MAX_PAYLOAD_BYTES
+        )));
+    }
+    Ok(bytes)
+}
+
+fn verify_digest(entry: &BundleEntry, bytes: &[u8]) -> Result<(), crate::CliError> {
+    let actual = sha256_hex(bytes);
+    if actual != entry.sha256 {
+        return Err(crate::CliError::Message(format!(
+            "digest mismatch fetching {}/{}: expected {}, got {actual}",
+            entry.device, entry.rel_path, entry.sha256
+        )));
+    }
+    Ok(())
+}
+
+fn write_staged(
+    context: &FetchContext<'_>,
+    entry: &BundleEntry,
+    bytes: &[u8],
+) -> Result<(), crate::CliError> {
+    let dest = context.staging.join(&entry.device).join(&entry.rel_path);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            crate::CliError::Message(format!("mkdir {}: {error}", parent.display()))
+        })?;
+    }
+    std::fs::write(&dest, bytes)
+        .map_err(|error| crate::CliError::Message(format!("write {}: {error}", dest.display())))
+}
+
+fn pull_report(
+    socket: &std::path::Path,
+    device: &str,
+    tally: PullTally,
+    import_report: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
         "socket": socket.display().to_string(),
         "device": device,
-        "filesFetched": files_fetched,
-        "bytesFetched": bytes_fetched,
+        "filesFetched": tally.files,
+        "bytesFetched": tally.bytes,
         "import": import_report,
-    }))
+    })
 }
 
 /// Run a bounded local Unix-socket Aspen exchange relay backed by `store_dir`.
@@ -253,72 +488,132 @@ pub(crate) fn pull(
 /// Serves `max_requests` requests when set (used by bounded tests), or runs
 /// indefinitely until terminated when `None`.
 pub(crate) fn serve(
-    socket: &Path,
-    store_dir: &Path,
+    socket: &std::path::Path,
+    store_dir: &std::path::Path,
     max_requests: Option<usize>,
 ) -> Result<serde_json::Value, crate::CliError> {
+    prepare_store(socket, store_dir)?;
+    let listener = bind_listener(socket)?;
+    let handled = accept_requests(listener, store_dir, max_requests)?;
+    Ok(serve_report(socket, store_dir, handled))
+}
+
+fn prepare_store(
+    socket: &std::path::Path,
+    store_dir: &std::path::Path,
+) -> Result<(), crate::CliError> {
     std::fs::create_dir_all(store_dir).map_err(|error| {
         crate::CliError::Message(format!("create store {}: {error}", store_dir.display()))
     })?;
-    if socket.exists() {
-        std::fs::remove_file(socket).map_err(|error| {
-            crate::CliError::Message(format!("remove stale socket {}: {error}", socket.display()))
-        })?;
-    }
-    if let Some(parent) = socket.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            crate::CliError::Message(format!("create socket dir {}: {error}", parent.display()))
-        })?;
-    }
-    let listener = UnixListener::bind(socket).map_err(|error| {
-        crate::CliError::Message(format!("bind socket {}: {error}", socket.display()))
-    })?;
+    remove_stale_socket(socket)?;
+    create_socket_parent(socket)
+}
 
-    let mut handled: usize = 0;
-    for stream_res in listener.incoming() {
-        let stream = stream_res
+fn remove_stale_socket(socket: &std::path::Path) -> Result<(), crate::CliError> {
+    if !socket.exists() {
+        return Ok(());
+    }
+    std::fs::remove_file(socket).map_err(|error| {
+        crate::CliError::Message(format!("remove stale socket {}: {error}", socket.display()))
+    })
+}
+
+fn create_socket_parent(socket: &std::path::Path) -> Result<(), crate::CliError> {
+    let Some(parent) = socket.parent() else {
+        return Ok(());
+    };
+    if parent.as_os_str().is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(parent).map_err(|error| {
+        crate::CliError::Message(format!("create socket dir {}: {error}", parent.display()))
+    })
+}
+
+fn bind_listener(
+    socket: &std::path::Path,
+) -> Result<std::os::unix::net::UnixListener, crate::CliError> {
+    std::os::unix::net::UnixListener::bind(socket).map_err(|error| {
+        crate::CliError::Message(format!("bind socket {}: {error}", socket.display()))
+    })
+}
+
+fn accept_requests(
+    listener: std::os::unix::net::UnixListener,
+    store_dir: &std::path::Path,
+    max_requests: Option<usize>,
+) -> Result<usize, crate::CliError> {
+    let mut handled = 0_usize;
+    for stream_result in listener.incoming() {
+        let stream = stream_result
             .map_err(|error| crate::CliError::Message(format!("accept error: {error}")))?;
         handle_connection(stream, store_dir);
-        handled += 1;
+        handled = handled.saturating_add(1);
         if let Some(limit) = max_requests
             && handled >= limit
         {
             break;
         }
     }
+    Ok(handled)
+}
 
-    Ok(serde_json::json!({
+fn serve_report(
+    socket: &std::path::Path,
+    store_dir: &std::path::Path,
+    handled: usize,
+) -> serde_json::Value {
+    serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
         "socket": socket.display().to_string(),
         "store": store_dir.display().to_string(),
         "requestsHandled": handled,
-    }))
+    })
 }
 
-fn handle_connection(mut stream: UnixStream, store_dir: &Path) {
+fn handle_connection(mut stream: std::os::unix::net::UnixStream, store_dir: &std::path::Path) {
+    let Some(response) = read_request(&mut stream, store_dir) else {
+        return;
+    };
+    write_response(&mut stream, &response);
+}
+
+fn read_request(
+    stream: &mut std::os::unix::net::UnixStream,
+    store_dir: &std::path::Path,
+) -> Option<ExchangeResponse> {
     let mut line = String::new();
-    let read_res = {
-        let mut reader = BufReader::new((&stream).take(MAX_FRAME_BYTES));
+    let read_result = {
+        let mut reader = std::io::BufReader::new(stream.by_ref().take(MAX_FRAME_BYTES));
         reader.read_line(&mut line)
     };
-    let response = match read_res {
-        Ok(0) => return,
-        Ok(_) => match serde_json::from_str::<ExchangeRequest>(&line) {
+    match read_result {
+        Ok(0) => None,
+        Ok(_) => Some(match serde_json::from_str::<ExchangeRequest>(&line) {
             Ok(req) => process_request(&req, store_dir),
             Err(error) => refused(format!("malformed request JSON: {error}")),
-        },
-        Err(error) => refused(format!("read error: {error}")),
-    };
-    if let Ok(mut encoded) = serde_json::to_string(&response) {
-        encoded.push('\n');
-        let _ = stream.write_all(encoded.as_bytes());
-        let _ = stream.flush();
+        }),
+        Err(error) => Some(refused(format!("read error: {error}"))),
     }
 }
 
-pub(crate) fn process_request(req: &ExchangeRequest, store_dir: &Path) -> ExchangeResponse {
+fn write_response(stream: &mut std::os::unix::net::UnixStream, response: &ExchangeResponse) {
+    let Ok(mut encoded) = serde_json::to_string(response) else {
+        return;
+    };
+    encoded.push('\n');
+    let written = stream
+        .write_all(encoded.as_bytes())
+        .and_then(|()| stream.flush());
+    if let Err(error) = written {
+        eprintln!("aspen response write failed: {error}");
+    }
+}
+
+pub(crate) fn process_request(
+    req: &ExchangeRequest,
+    store_dir: &std::path::Path,
+) -> ExchangeResponse {
     if req.schema != ENVELOPE_SCHEMA {
         return refused(format!("unsupported schema {:?}", req.schema));
     }
@@ -331,111 +626,183 @@ pub(crate) fn process_request(req: &ExchangeRequest, store_dir: &Path) -> Exchan
     }
 }
 
-fn handle_put(req: &ExchangeRequest, store_dir: &Path) -> ExchangeResponse {
-    let Some(device) = req.device.as_deref() else {
-        return refused("missing device".to_owned());
+struct PutInput<'a> {
+    device: &'a str,
+    rel_path: &'a str,
+    expected_sha: &'a str,
+    encoded: &'a str,
+}
+
+fn handle_put(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeResponse {
+    let input = match put_input(req) {
+        Ok(input) => input,
+        Err(detail) => return refused(detail),
     };
-    let Some(rel_path) = req.rel_path.as_deref() else {
-        return refused("missing relPath".to_owned());
-    };
-    let Some(expected_sha) = req.sha256.as_deref() else {
-        return refused("missing sha256".to_owned());
-    };
-    let Some(encoded) = req.bytes_base64.as_deref() else {
-        return refused("missing bytesBase64".to_owned());
-    };
-    if let Err(err) = validate_segment(device, "device") {
-        return refused(err.to_string());
+    match store_put(&input, store_dir) {
+        Ok(actual) => admitted(None, Vec::new(), Some(actual), None),
+        Err(detail) => refused(detail),
     }
-    if let Err(err) = validate_rel_path(rel_path) {
-        return refused(err.to_string());
-    }
-    let bytes = match mneme_core::base64::decode(encoded) {
-        Ok(b) => b,
-        Err(msg) => return refused(format!("invalid base64: {msg}")),
-    };
-    if bytes.len() > MAX_PAYLOAD_BYTES {
-        return refused(format!("payload exceeds {} bytes", MAX_PAYLOAD_BYTES));
-    }
+}
+
+fn required_paths(req: &ExchangeRequest) -> Result<(&str, &str), String> {
+    let device = req
+        .device
+        .as_deref()
+        .ok_or_else(|| "missing device".to_owned())?;
+    let rel_path = req
+        .rel_path
+        .as_deref()
+        .ok_or_else(|| "missing relPath".to_owned())?;
+    Ok((device, rel_path))
+}
+
+fn required_payload(req: &ExchangeRequest) -> Result<(&str, &str), String> {
+    let expected_sha = req
+        .sha256
+        .as_deref()
+        .ok_or_else(|| "missing sha256".to_owned())?;
+    let encoded = req
+        .bytes_base64
+        .as_deref()
+        .ok_or_else(|| "missing bytesBase64".to_owned())?;
+    Ok((expected_sha, encoded))
+}
+
+fn put_input(req: &ExchangeRequest) -> Result<PutInput<'_>, String> {
+    let (device, rel_path) = required_paths(req)?;
+    let (expected_sha, encoded) = required_payload(req)?;
+    validate_segment(device, "device").map_err(|error| error.to_string())?;
+    validate_rel_path(rel_path).map_err(|error| error.to_string())?;
+    Ok(PutInput {
+        device,
+        rel_path,
+        expected_sha,
+        encoded,
+    })
+}
+
+fn store_put(input: &PutInput<'_>, store_dir: &std::path::Path) -> Result<String, String> {
+    let bytes = decode_payload(input.encoded)?;
     let actual = sha256_hex(&bytes);
-    if actual != expected_sha {
-        return refused(format!(
-            "sha256 mismatch: expected {expected_sha}, got {actual}"
+    if actual != input.expected_sha {
+        return Err(format!(
+            "sha256 mismatch: expected {}, got {actual}",
+            input.expected_sha
         ));
     }
-    let dest = store_dir.join(device).join(rel_path);
+    write_artifact(store_dir, input, &bytes)?;
+    Ok(actual)
+}
+
+fn decode_payload(encoded: &str) -> Result<Vec<u8>, String> {
+    let bytes =
+        mneme_core::base64::decode(encoded).map_err(|msg| format!("invalid base64: {msg}"))?;
+    if bytes.len() > MAX_PAYLOAD_BYTES {
+        return Err(format!("payload exceeds {MAX_PAYLOAD_BYTES} bytes"));
+    }
+    Ok(bytes)
+}
+
+fn write_artifact(
+    store_dir: &std::path::Path,
+    input: &PutInput<'_>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let dest = store_dir.join(input.device).join(input.rel_path);
     if let Some(parent) = dest.parent()
         && let Err(error) = std::fs::create_dir_all(parent)
     {
-        return refused(format!("create dir: {error}"));
+        return Err(format!("create dir: {error}"));
     }
-    if let Err(error) = std::fs::write(&dest, &bytes) {
-        return refused(format!("write artifact: {error}"));
+    if let Err(error) = std::fs::write(&dest, bytes) {
+        return Err(format!("write artifact: {error}"));
     }
-    admitted(None, Vec::new(), Some(actual), None)
+    Ok(())
 }
 
-fn handle_list(store_dir: &Path) -> ExchangeResponse {
-    let mut entries = Vec::new();
+fn handle_list(store_dir: &std::path::Path) -> ExchangeResponse {
     let Ok(read_dir) = std::fs::read_dir(store_dir) else {
-        return admitted(None, entries, None, None);
+        return admitted(None, Vec::new(), None, None);
     };
-    let mut devices: Vec<String> = read_dir
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    devices.sort();
-    for device in devices {
-        if validate_segment(&device, "device").is_err() {
-            continue;
-        }
-        let dev_dir = store_dir.join(&device);
-        let Ok(rels) = collect_relative_files(&dev_dir) else {
-            continue;
-        };
-        for rel in rels {
-            if entries.len() >= MAX_FILES_PER_SYNC {
-                break;
-            }
-            if let Ok(bytes) = std::fs::read(dev_dir.join(&rel)) {
-                entries.push(BundleEntry {
-                    device: device.clone(),
-                    rel_path: rel,
-                    sha256: sha256_hex(&bytes),
-                    bytes: bytes.len(),
-                });
-            }
-        }
+    let mut entries = Vec::new();
+    for device in list_devices(read_dir) {
+        collect_device_entries(store_dir, &device, &mut entries);
     }
     admitted(None, entries, None, None)
 }
 
-fn handle_get(req: &ExchangeRequest, store_dir: &Path) -> ExchangeResponse {
-    let Some(device) = req.device.as_deref() else {
-        return refused("missing device".to_owned());
-    };
-    let Some(rel_path) = req.rel_path.as_deref() else {
-        return refused("missing relPath".to_owned());
-    };
-    if let Err(err) = validate_segment(device, "device") {
-        return refused(err.to_string());
+fn list_devices(read_dir: std::fs::ReadDir) -> Vec<String> {
+    let mut devices = read_dir
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect::<Vec<_>>();
+    devices.sort();
+    devices
+}
+
+fn collect_device_entries(
+    store_dir: &std::path::Path,
+    device: &str,
+    entries: &mut Vec<BundleEntry>,
+) {
+    if validate_segment(device, "device").is_err() {
+        return;
     }
-    if let Err(err) = validate_rel_path(rel_path) {
-        return refused(err.to_string());
-    }
-    let path = store_dir.join(device).join(rel_path);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(error) => return refused(format!("artifact not found: {error}")),
+    let device_dir = store_dir.join(device);
+    let Ok(rels) = collect_relative_files(&device_dir) else {
+        return;
     };
+    collect_device_files(device, &device_dir, rels, entries);
+}
+
+fn collect_device_files(
+    device: &str,
+    device_dir: &std::path::Path,
+    rels: Vec<String>,
+    entries: &mut Vec<BundleEntry>,
+) {
+    for rel in rels {
+        if entries.len() >= MAX_FILES_PER_SYNC {
+            break;
+        }
+        let Ok(bytes) = std::fs::read(device_dir.join(&rel)) else {
+            continue;
+        };
+        entries.push(bundle_entry(device, rel, &bytes));
+    }
+}
+
+fn bundle_entry(device: &str, rel_path: String, bytes: &[u8]) -> BundleEntry {
+    BundleEntry {
+        device: device.to_owned(),
+        rel_path,
+        sha256: sha256_hex(bytes),
+        bytes: bytes.len(),
+    }
+}
+
+struct GetInput<'a> {
+    device: &'a str,
+    rel_path: &'a str,
+    expected_sha: Option<&'a str>,
+}
+
+fn handle_get(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeResponse {
+    let input = match get_input(req) {
+        Ok(input) => input,
+        Err(detail) => return refused(detail),
+    };
+    match read_artifact(store_dir, &input) {
+        Err(detail) => return refused(detail),
+        Ok(bytes) => accept_get(&input, bytes),
+    }
+}
+
+fn accept_get(input: &GetInput<'_>, bytes: Vec<u8>) -> ExchangeResponse {
     let digest = sha256_hex(&bytes);
-    if let Some(expected) = req.sha256.as_deref()
-        && expected != digest
-    {
-        return refused(format!(
-            "digest mismatch: expected {expected}, got {digest}"
-        ));
+    if let Err(detail) = verify_get_digest(input.expected_sha, &digest) {
+        return refused(detail);
     }
     admitted(
         None,
@@ -445,23 +812,65 @@ fn handle_get(req: &ExchangeRequest, store_dir: &Path) -> ExchangeResponse {
     )
 }
 
-fn send_request(socket: &Path, req: &ExchangeRequest) -> Result<ExchangeResponse, crate::CliError> {
-    let mut stream = UnixStream::connect(socket).map_err(|error| {
+fn get_input(req: &ExchangeRequest) -> Result<GetInput<'_>, String> {
+    let (device, rel_path) = required_paths(req)?;
+    validate_segment(device, "device").map_err(|error| error.to_string())?;
+    validate_rel_path(rel_path).map_err(|error| error.to_string())?;
+    Ok(GetInput {
+        device,
+        rel_path,
+        expected_sha: req.sha256.as_deref(),
+    })
+}
+
+fn read_artifact(store_dir: &std::path::Path, input: &GetInput<'_>) -> Result<Vec<u8>, String> {
+    let path = store_dir.join(input.device).join(input.rel_path);
+    std::fs::read(&path).map_err(|error| format!("artifact not found: {error}"))
+}
+
+fn verify_get_digest(expected: Option<&str>, digest: &str) -> Result<(), String> {
+    if let Some(expected) = expected
+        && expected != digest
+    {
+        return Err(format!(
+            "digest mismatch: expected {expected}, got {digest}"
+        ));
+    }
+    Ok(())
+}
+
+fn send_request(
+    socket: &std::path::Path,
+    req: &ExchangeRequest,
+) -> Result<ExchangeResponse, crate::CliError> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| {
         crate::CliError::Message(format!(
             "connect aspen socket {}: {error}",
             socket.display()
         ))
     })?;
+    write_request(&mut stream, req)?;
+    read_response(&mut stream)
+}
+
+fn write_request(
+    stream: &mut std::os::unix::net::UnixStream,
+    req: &ExchangeRequest,
+) -> Result<(), crate::CliError> {
     let mut encoded = serde_json::to_string(req)
         .map_err(|error| crate::CliError::Message(format!("encode request: {error}")))?;
     encoded.push('\n');
     stream
         .write_all(encoded.as_bytes())
         .and_then(|()| stream.flush())
-        .map_err(|error| crate::CliError::Message(format!("write aspen socket: {error}")))?;
+        .map_err(|error| crate::CliError::Message(format!("write aspen socket: {error}")))
+}
 
+fn read_response(
+    stream: &mut std::os::unix::net::UnixStream,
+) -> Result<ExchangeResponse, crate::CliError> {
     let mut line = String::new();
-    let mut reader = BufReader::new((&stream).take(MAX_FRAME_BYTES));
+    let mut reader = std::io::BufReader::new(stream.by_ref().take(MAX_FRAME_BYTES));
     let n = reader
         .read_line(&mut line)
         .map_err(|error| crate::CliError::Message(format!("read aspen socket: {error}")))?;
@@ -470,15 +879,20 @@ fn send_request(socket: &Path, req: &ExchangeRequest) -> Result<ExchangeResponse
             "aspen socket closed without response".to_owned(),
         ));
     }
-    let resp: ExchangeResponse = serde_json::from_str(&line)
+    let response: ExchangeResponse = serde_json::from_str(&line)
         .map_err(|error| crate::CliError::Message(format!("decode aspen response: {error}")))?;
-    if resp.schema != ENVELOPE_SCHEMA {
+    verify_response_schema(&response)?;
+    Ok(response)
+}
+
+fn verify_response_schema(response: &ExchangeResponse) -> Result<(), crate::CliError> {
+    if response.schema != ENVELOPE_SCHEMA {
         return Err(crate::CliError::Message(format!(
             "unexpected aspen response schema {:?}",
-            resp.schema
+            response.schema
         )));
     }
-    Ok(resp)
+    Ok(())
 }
 
 fn admitted(
@@ -512,8 +926,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let digest = sha2::Sha256::digest(bytes);
     let mut hex = String::with_capacity(64);
     for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
+        hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
     }
     hex
 }
@@ -540,23 +954,10 @@ fn validate_rel_path(rel: &str) -> Result<(), crate::CliError> {
             "invalid relative path {rel:?}"
         )));
     }
-    let path = Path::new(rel);
+    let path = std::path::Path::new(rel);
     let mut depth = 0_usize;
-    for comp in path.components() {
-        match comp {
-            Component::Normal(part) => {
-                let s = part.to_str().ok_or_else(|| {
-                    crate::CliError::Message(format!("non-utf8 path segment in {rel:?}"))
-                })?;
-                validate_segment(s, "path segment")?;
-                depth += 1;
-            }
-            _ => {
-                return Err(crate::CliError::Message(format!(
-                    "disallowed path component in {rel:?}"
-                )));
-            }
-        }
+    for component in path.components() {
+        depth = depth.saturating_add(component_depth(component, rel)?);
     }
     if depth == 0 || depth > 8 {
         return Err(crate::CliError::Message(format!(
@@ -566,45 +967,87 @@ fn validate_rel_path(rel: &str) -> Result<(), crate::CliError> {
     Ok(())
 }
 
-fn collect_relative_files(root: &Path) -> Result<Vec<String>, crate::CliError> {
+fn component_depth(
+    component: std::path::Component<'_>,
+    rel: &str,
+) -> Result<usize, crate::CliError> {
+    let std::path::Component::Normal(part) = component else {
+        return Err(crate::CliError::Message(format!(
+            "disallowed path component in {rel:?}"
+        )));
+    };
+    let segment = part
+        .to_str()
+        .ok_or_else(|| crate::CliError::Message(format!("non-utf8 path segment in {rel:?}")))?;
+    validate_segment(segment, "path segment")?;
+    Ok(1)
+}
+
+fn collect_relative_files(root: &std::path::Path) -> Result<Vec<String>, crate::CliError> {
     let mut results = Vec::new();
     if !root.exists() {
         return Ok(results);
     }
-    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    let mut stack: Vec<(std::path::PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir)
-            .map_err(|error| crate::CliError::Message(format!("read {}: {error}", dir.display())))?
-            .filter_map(Result::ok)
-            .collect();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            let name = entry.file_name().into_string().map_err(|_| {
-                crate::CliError::Message("non-utf8 filename in exchange directory".to_owned())
-            })?;
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let ft = entry.file_type().map_err(|error| {
-                crate::CliError::Message(format!("file type for {rel}: {error}"))
-            })?;
-            if ft.is_dir() {
-                stack.push((entry.path(), rel));
-            } else if ft.is_file() {
-                validate_rel_path(&rel)?;
-                results.push(rel);
-                if results.len() > MAX_FILES_PER_SYNC {
-                    return Err(crate::CliError::Message(format!(
-                        "exchange tree exceeds {MAX_FILES_PER_SYNC} files"
-                    )));
-                }
-            }
+        for entry in sorted_entries(&dir)? {
+            visit_entry(entry, &prefix, &mut stack, &mut results)?;
         }
     }
     results.sort();
     Ok(results)
+}
+
+fn sorted_entries(directory: &std::path::Path) -> Result<Vec<std::fs::DirEntry>, crate::CliError> {
+    let mut entries = std::fs::read_dir(directory)
+        .map_err(|error| {
+            crate::CliError::Message(format!("read {}: {error}", directory.display()))
+        })?
+        .filter_map(Result::ok)
+        .collect::<Vec<_>>();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+fn entry_relative_path(entry: &std::fs::DirEntry, prefix: &str) -> Result<String, crate::CliError> {
+    let name = entry.file_name().into_string().map_err(|_| {
+        crate::CliError::Message("non-utf8 filename in exchange directory".to_owned())
+    })?;
+    if prefix.is_empty() {
+        return Ok(name);
+    }
+    Ok(format!("{prefix}/{name}"))
+}
+
+fn visit_entry(
+    entry: std::fs::DirEntry,
+    prefix: &str,
+    stack: &mut Vec<(std::path::PathBuf, String)>,
+    results: &mut Vec<String>,
+) -> Result<(), crate::CliError> {
+    let rel = entry_relative_path(&entry, prefix)?;
+    let kind = entry
+        .file_type()
+        .map_err(|error| crate::CliError::Message(format!("file type for {rel}: {error}")))?;
+    if kind.is_dir() {
+        stack.push((entry.path(), rel));
+        return Ok(());
+    }
+    if !kind.is_file() {
+        return Ok(());
+    }
+    validate_rel_path(&rel)?;
+    record_relative_file(results, rel)
+}
+
+fn record_relative_file(results: &mut Vec<String>, rel: String) -> Result<(), crate::CliError> {
+    results.push(rel);
+    if results.len() > MAX_FILES_PER_SYNC {
+        return Err(crate::CliError::Message(format!(
+            "exchange tree exceeds {MAX_FILES_PER_SYNC} files"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

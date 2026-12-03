@@ -1170,6 +1170,7 @@ fn add_chain_rule(
             head,
             vec![mneme_datalog::Literal::Positive(body)],
         ))
+        .map(|_| ())
         .map_err(format_dl_err)
 }
 

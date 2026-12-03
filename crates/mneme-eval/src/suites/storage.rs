@@ -264,6 +264,7 @@ fn commit_large_source(
             import_candidates: Vec::new(),
             retention: None,
         })
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
@@ -652,6 +653,7 @@ fn commit_dictionary_source(
             import_candidates: Vec::new(),
             retention: None,
         })
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 

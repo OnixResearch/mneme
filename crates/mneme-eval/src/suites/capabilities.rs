@@ -983,6 +983,7 @@ fn commit_pdf_seed(
             import_candidates: Vec::new(),
             retention: None,
         })
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
