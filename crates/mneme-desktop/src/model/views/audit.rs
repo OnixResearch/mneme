@@ -148,14 +148,14 @@ pub(crate) fn checkpoint_episode_groups(
     Ok(groups)
 }
 
-fn new_episode_groups(capacity: usize) -> CheckpointEpisodeGroups {
+fn new_episode_groups(episode_count: usize) -> CheckpointEpisodeGroups {
     CheckpointEpisodeGroups {
-        planned: Vec::with_capacity(capacity),
-        attempts: Vec::with_capacity(capacity),
-        observations: Vec::with_capacity(capacity),
-        outcomes: Vec::with_capacity(capacity),
-        other: Vec::with_capacity(capacity),
-        unresolved_attempts: Vec::with_capacity(capacity),
+        planned: Vec::with_capacity(episode_count),
+        attempts: Vec::with_capacity(episode_count),
+        observations: Vec::with_capacity(episode_count),
+        outcomes: Vec::with_capacity(episode_count),
+        other: Vec::with_capacity(episode_count),
+        unresolved_attempts: Vec::with_capacity(episode_count),
     }
 }
 
@@ -500,14 +500,15 @@ fn evidence_detail(
         Err(unavailable) => return Ok(Err(unavailable)),
     };
     require_scope(&source.record, disclosure.scope)?;
+    Ok(Ok(evidence_labels(evidence)))
+}
+
+fn evidence_labels(evidence: mneme_memory::EvidenceView) -> (String, String) {
     let relation = match evidence.relation {
         mneme_memory::SupportRelation::Supports => "supports",
         mneme_memory::SupportRelation::Challenges => "challenges",
     };
-    Ok(Ok((
-        relation.to_owned(),
-        evidence.origin.symbol().to_owned(),
-    )))
+    (relation.to_owned(), evidence.origin.symbol().to_owned())
 }
 
 fn validate_claim_explanation(

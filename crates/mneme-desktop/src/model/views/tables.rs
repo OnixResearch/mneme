@@ -171,7 +171,7 @@ pub(crate) fn build_table_page(
     scope: &mneme_core::ScopeId,
     query: &TableQuery,
 ) -> Result<TablePage, super::super::UiError> {
-    let (page_size_rows, filter) = validate_table_query(query)?;
+    let (rows_per_page, filter) = validate_table_query(query)?;
     let snapshot = workspace.snapshot()?;
     let metadata = super::ViewMetadata::from_snapshot(&snapshot, scope);
     let (property_names, documents_by_entity) = table_schema_data(&snapshot, scope);
@@ -181,7 +181,7 @@ pub(crate) fn build_table_page(
         rows.retain(|row| row_matches(row, &filter));
     }
     sort_table_rows(&mut rows, &columns, query.sort.as_ref())?;
-    Ok(select_page(metadata, columns, rows, query, page_size_rows))
+    Ok(select_page(metadata, columns, rows, query, rows_per_page))
 }
 
 fn row_matches(row: &TableRow, filter: &str) -> bool {
@@ -197,13 +197,13 @@ fn select_page(
     columns: Vec<TableColumn>,
     rows: Vec<TableRow>,
     query: &TableQuery,
-    page_size_rows: usize,
+    rows_per_page: usize,
 ) -> TablePage {
     let total_matching = rows.len();
     let rows = rows
         .into_iter()
         .skip(query.offset)
-        .take(page_size_rows)
+        .take(rows_per_page)
         .collect();
     TablePage {
         metadata,
@@ -211,7 +211,7 @@ fn select_page(
         rows,
         total_matching,
         offset: query.offset,
-        limit: page_size_rows,
+        limit: rows_per_page,
         // Rows are filtered and sorted before the page is cut, so one page's
         // order is the whole matching result's order.
         ordering: OrderingCoverage::FullResult,
@@ -226,7 +226,7 @@ fn validate_table_query(
             "table page size must be positive".to_owned(),
         ));
     }
-    let page_size_rows = query.limit.min(super::limits::TABLE_MAX_LIMIT);
+    let rows_per_page = query.limit.min(super::limits::TABLE_MAX_LIMIT);
     let filter = match query.filter.as_ref() {
         Some(filter) if filter.text.chars().count() > super::limits::TABLE_MAX_FILTER_CHARS => {
             return Err(super::super::UiError::State(format!(
@@ -237,7 +237,7 @@ fn validate_table_query(
         Some(filter) if !filter.text.trim().is_empty() => Some(filter.text.to_lowercase()),
         Some(_) | None => None,
     };
-    Ok((page_size_rows, filter))
+    Ok((rows_per_page, filter))
 }
 
 fn table_schema_data(

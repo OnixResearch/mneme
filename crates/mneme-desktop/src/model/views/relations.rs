@@ -343,7 +343,7 @@ fn relation_index(
     let mut relations = Vec::with_capacity(snapshot.records.len());
     let mut adjacency = GraphAdjacency::new();
     let mut ignored = 0usize;
-    for record in scoped_relations(snapshot, scope) {
+    for record in edges_in_scope(snapshot, scope) {
         let Some((from, to)) = entity_endpoints(record, entities) else {
             ignored = ignored.saturating_add(1);
             continue;
@@ -356,7 +356,7 @@ fn relation_index(
     (relations, adjacency, ignored)
 }
 
-fn scoped_relations<'a>(
+fn edges_in_scope<'a>(
     snapshot: &'a mneme_store::Snapshot,
     scope: &'a mneme_core::ScopeId,
 ) -> impl Iterator<Item = &'a mneme_core::RecordEnvelope> {
