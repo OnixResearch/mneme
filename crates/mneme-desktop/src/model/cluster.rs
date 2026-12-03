@@ -1016,7 +1016,7 @@ fn resolve_neighborhood_seed(
         suppressions,
         query,
         filter,
-        bounds,
+        ..
     } = *request;
     match query.center {
         Some(center_id) => Ok((
@@ -1226,7 +1226,6 @@ fn rank_candidates(
     let mut degree_map: std::collections::BTreeMap<mneme_core::RecordId, u32> =
         std::collections::BTreeMap::new();
     let mut valid_meta = Vec::with_capacity(raw_relations.len());
-    let raw_count = raw_relations.len();
     for rel in raw_relations {
         candidate_relations_seen = candidate_relations_seen.saturating_add(1);
         if !filter.matches_relation_type(&rel.relation_type) {
@@ -1756,8 +1755,8 @@ fn edge_degrees(
     std::collections::BTreeMap<mneme_core::RecordId, u32>,
     std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) {
-    let mut degree = std::collections::BTreeMap::new();
-    let mut proposed_degree = std::collections::BTreeMap::new();
+    let mut degree = std::collections::BTreeMap::<_, u32>::new();
+    let mut proposed_degree = std::collections::BTreeMap::<_, u32>::new();
     for edge in edges {
         degree
             .entry(edge.from)
@@ -1821,7 +1820,6 @@ fn materialize_edges(
     index_of: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) -> Vec<ClusterEdge> {
     let mut edges = Vec::with_capacity(candidates.len());
-    let candidate_count = candidates.len();
     for cand in candidates {
         let (Some(&from_index), Some(&to_index)) =
             (index_of.get(&cand.from), index_of.get(&cand.to))
@@ -1972,10 +1970,10 @@ impl<'a> EdgeTally<'a> {
             usize::try_from(edge.from_index),
             usize::try_from(edge.to_index),
         ) else {
-            continue;
+            return;
         };
         let (Some(from_node), Some(to_node)) = (nodes.get(from_idx), nodes.get(to_idx)) else {
-            continue;
+            return;
         };
         let from_cluster = from_node.cluster.as_str();
         let to_cluster = to_node.cluster.as_str();
