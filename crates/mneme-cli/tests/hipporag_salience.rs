@@ -190,7 +190,7 @@ fn commit_claim_basis(
         vec![blob],
     )?;
 
-    let (evidence, assertion) = build_claim_records(scope, seed, src_id, src_rev);
+    let (evidence, assertion) = build_claim_records(scope, seed, src_id, src_rev)?;
     commit(
         workspace,
         scope,
@@ -201,12 +201,14 @@ fn commit_claim_basis(
     Ok((assn_id, src_id, src_rev, ev_id))
 }
 
+type ClaimDrafts = (mneme_store::RecordDraft, mneme_store::RecordDraft);
+
 fn build_claim_records(
     scope: &mneme_core::ScopeId,
     seed: ClaimSeed<'_>,
     src_id: mneme_core::RecordId,
     src_rev: mneme_core::RevisionId,
-) -> (mneme_store::RecordDraft, mneme_store::RecordDraft) {
+) -> Result<ClaimDrafts, Box<dyn std::error::Error>> {
     let ev_id = rec(3, seed.id);
     let assn_id = rec(4, seed.id);
     let end = u64::try_from(seed.text.len())?.saturating_sub(1);
@@ -245,7 +247,7 @@ fn build_claim_records(
             superseded_by: None,
         },
     );
-    (evidence, assertion)
+    Ok((evidence, assertion))
 }
 
 fn accept_claim(
@@ -263,7 +265,7 @@ fn accept_claim(
         .ok_or("latest assertion revision")?;
     let decision = mneme_memory::build_decision(
         dec_id,
-        rev(5, seed.id),
+        rev(5, id),
         scope,
         mneme_memory::DecisionOptions {
             kind: mneme_memory::DecisionKind::Acceptance,

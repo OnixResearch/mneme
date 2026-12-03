@@ -77,7 +77,7 @@ fn query_bundle(
         relation.0,
         String::from_utf8_lossy(&out.stderr)
     );
-    let result = serde_json::from_slice(&out.stdout)?;
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert!(
         result.is_object(),
         "memory query output must be a JSON object"
