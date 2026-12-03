@@ -539,7 +539,7 @@ fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
     None
 }
 
-fn extract_attr<'a>(tag: &'a str, attr: AttrName) -> Option<&'a str> {
+fn extract_attr(tag: &str, attr: AttrName) -> Option<&str> {
     for quote in ['"', '\''] {
         let needle = format!("{}={quote}", attr.0);
         if let Some(idx) = tag.find(&needle) {
@@ -552,7 +552,7 @@ fn extract_attr<'a>(tag: &'a str, attr: AttrName) -> Option<&'a str> {
     None
 }
 
-fn extract_tag_inner<'a>(xml: &'a str, tag: XmlTag) -> Option<&'a str> {
+fn extract_tag_inner(xml: &str, tag: XmlTag) -> Option<&str> {
     let open_exact = format!("<{}>", tag.0);
     let open_with_attrs = format!("<{} ", tag.0);
     let close = format!("</{}>", tag.0);

@@ -1532,7 +1532,7 @@ fn stage_sync_dir(
         .tempdir_in(parent)
         .map_err(|error| crate::CliError::Message(format!("stage sync tempdir: {error}")))?;
     let temp_sync_dir = temp.path().join("sync");
-    std::fs::rename(&sync_dir, &temp_sync_dir)
+    std::fs::rename(sync_dir, &temp_sync_dir)
         .map_err(|error| crate::CliError::Message(format!("move sync dir: {error}")))?;
     std::fs::remove_dir(destination)
         .map_err(|error| crate::CliError::Message(format!("clean pre-restore dir: {error}")))?;

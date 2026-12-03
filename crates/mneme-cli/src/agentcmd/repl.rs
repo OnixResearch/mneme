@@ -568,7 +568,11 @@ fn status_action(
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
-    let (summary, row_counts, rules) = session_status(entry)?;
+    let SessionStatus {
+        summary,
+        row_counts,
+        rules,
+    } = session_status(entry)?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
         "sessionId": session_id,
@@ -579,16 +583,13 @@ fn status_action(
     }))
 }
 
-fn session_status(
-    entry: &Entry,
-) -> Result<
-    (
-        mneme_datalog::ReplStepSummary,
-        std::collections::BTreeMap<String, u64>,
-        Vec<serde_json::Value>,
-    ),
-    mneme_api::ApiError,
-> {
+struct SessionStatus {
+    summary: mneme_datalog::ReplStepSummary,
+    row_counts: std::collections::BTreeMap<String, u64>,
+    rules: Vec<serde_json::Value>,
+}
+
+fn session_status(entry: &Entry) -> Result<SessionStatus, mneme_api::ApiError> {
     let summary = entry
         .session
         .summary()
@@ -598,7 +599,11 @@ fn session_status(
         .relation_row_counts()
         .map_err(mneme_api::ApiError::from_datalog)?;
     let rules = rules_json(entry.session.rules());
-    Ok((summary, row_counts, rules))
+    Ok(SessionStatus {
+        summary,
+        row_counts,
+        rules,
+    })
 }
 
 fn rules_json(rules: &[mneme_datalog::Rule]) -> Vec<serde_json::Value> {
@@ -1226,7 +1231,7 @@ fn base_predicates() -> std::collections::BTreeMap<String, usize> {
         .collect()
 }
 
-fn negative_predicates<'a>(rules: &'a [mneme_datalog::Rule]) -> impl Iterator<Item = &'a str> {
+fn negative_predicates(rules: &[mneme_datalog::Rule]) -> impl Iterator<Item = &str> {
     rules
         .iter()
         .flat_map(|rule| &rule.body)
