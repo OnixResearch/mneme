@@ -108,23 +108,8 @@ fn saved_case(case: &crate::cases::Case) -> Result<(), String> {
 fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let expected: RenameExpectation = super::ui::decode(case)?;
     let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "canvas")
-        .map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::ensure_folder(folder.path(), "canvas-suite", scope)
-        .map_err(|error| error.to_string())?;
-    let document_id = vault
-        .create_note("Original", mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
-    let old_path = vault
-        .index()
-        .map_err(|error| error.to_string())?
-        .notes()
-        .find(|note| note.document == document_id)
-        .map(|note| note.path.clone())
-        .ok_or_else(|| "created note is absent from the folder index".to_owned())?;
-    let mut document = empty_document();
-    document.add_file(&old_path)?;
-    mneme_desktop::model::canvas::Store::create(folder.path(), &expected.canvas_path, &document)?;
+    let (vault, document_id) = seed_rename_member(folder.path())?;
+    seed_member_reference(&vault, folder.path(), document_id, &expected.canvas_path)?;
     let change = vault
         .rename_note(
             document_id,
@@ -134,14 +119,54 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    let saved = mneme_desktop::model::canvas::Store::read(folder.path(), &expected.canvas_path)?;
-    if change.path != expected.new_path
+    verify_member_path(folder.path(), &expected, &change.path)
+}
+
+fn seed_rename_member(
+    folder: &std::path::Path,
+) -> Result<(mneme_desktop::notes::Vault, mneme_core::RecordId), String> {
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "canvas")
+        .map_err(|error| error.to_string())?;
+    let vault = mneme_desktop::notes::Vault::ensure_folder(folder, "canvas-suite", scope)
+        .map_err(|error| error.to_string())?;
+    let document_id = vault
+        .create_note("Original", mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    Ok((vault, document_id))
+}
+
+fn seed_member_reference(
+    vault: &mneme_desktop::notes::Vault,
+    folder: &std::path::Path,
+    document_id: mneme_core::RecordId,
+    canvas_path: &str,
+) -> Result<(), String> {
+    let old_path = vault
+        .index()
+        .map_err(|error| error.to_string())?
+        .notes()
+        .find(|note| note.document == document_id)
+        .map(|note| note.path.clone())
+        .ok_or_else(|| "created note is absent from the folder index".to_owned())?;
+    let mut document = empty_document();
+    document.add_file(&old_path)?;
+    mneme_desktop::model::canvas::Store::create(folder, canvas_path, &document)?;
+    Ok(())
+}
+
+fn verify_member_path(
+    folder: &std::path::Path,
+    expected: &RenameExpectation,
+    actual_path: &str,
+) -> Result<(), String> {
+    let saved = mneme_desktop::model::canvas::Store::read(folder, &expected.canvas_path)?;
+    if actual_path != expected.new_path
         || saved.nodes.first().and_then(|node| node.file.as_deref())
             != Some(expected.new_path.as_str())
     {
         return Err(format!(
             "rename ended at {:?}, canvas path is {:?}",
-            change.path,
+            actual_path,
             saved.nodes.first().and_then(|node| node.file.as_deref())
         ));
     }

@@ -1622,16 +1622,9 @@ fn note_management_case(case: &crate::cases::Case) -> Result<(), String> {
 fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RenameExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
-    let alpha = vault
-        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
-        .map_err(|error| error.to_string())?;
+    let alpha = create_ascii_fixture(&vault, &expectation.title)?;
     save_note(&vault, alpha, &expectation.source)?;
-    let original = vault
-        .open_note(alpha)
-        .map_err(|error| error.to_string())?
-        .state()
-        .source
-        .clone();
+    let original = original_note_source(&vault, alpha)?;
     let change = vault
         .rename_note(
             alpha,
@@ -1641,17 +1634,57 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    if change.document != alpha
-        || change.title != expectation.new_title
-        || change.path != expectation.new_path
-    {
+    verify_rename_receipt(&change, alpha, &expectation)?;
+    verify_renamed_note(&vault, alpha, &expectation, &original)
+}
+
+fn create_ascii_fixture(
+    vault: &mneme_desktop::notes::Vault,
+    title: &str,
+) -> Result<mneme_core::RecordId, String> {
+    vault
+        .create_note(title, mneme_notes::Format::AsciiDoc)
+        .map_err(|error| error.to_string())
+}
+
+fn original_note_source(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+) -> Result<String, String> {
+    Ok(vault
+        .open_note(document)
+        .map_err(|error| error.to_string())?
+        .state()
+        .source
+        .clone())
+}
+
+fn verify_rename_receipt(
+    change: &mneme_desktop::notes::creation::NoteChange,
+    alpha: mneme_core::RecordId,
+    expectation: &RenameExpectation,
+) -> Result<(), String> {
+    let is_expected = change.document == alpha
+        && change.title == expectation.new_title
+        && change.path == expectation.new_path;
+    if !is_expected {
         return Err("the rename changed identity, title or path incorrectly".to_owned());
     }
+    Ok(())
+}
+
+fn verify_renamed_note(
+    vault: &mneme_desktop::notes::Vault,
+    alpha: mneme_core::RecordId,
+    expectation: &RenameExpectation,
+    original: &str,
+) -> Result<(), String> {
     let controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
-    if controller.state().title != expectation.new_title
-        || controller.state().path != expectation.new_path
-        || controller.state().source != original
-    {
+    let state = controller.state();
+    let is_preserved = state.title == expectation.new_title
+        && state.path == expectation.new_path
+        && state.source == original;
+    if !is_preserved {
         return Err("the rename did not preserve title, path and source".to_owned());
     }
     Ok(())
@@ -1660,12 +1693,8 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
 fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RenameCollisionExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
-    let alpha = vault
-        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
-        .map_err(|error| error.to_string())?;
-    let beta = vault
-        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
-        .map_err(|error| error.to_string())?;
+    let alpha = create_ascii_fixture(&vault, &expectation.alpha_title)?;
+    let beta = create_ascii_fixture(&vault, &expectation.beta_title)?;
     if vault
         .rename_note(
             beta,
@@ -1678,6 +1707,15 @@ fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
     {
         return Err("the rename accepted an occupied path".to_owned());
     }
+    verify_collision_paths(&vault, alpha, beta, &expectation)
+}
+
+fn verify_collision_paths(
+    vault: &mneme_desktop::notes::Vault,
+    alpha: mneme_core::RecordId,
+    beta: mneme_core::RecordId,
+    expectation: &RenameCollisionExpectation,
+) -> Result<(), String> {
     let alpha_view = vault.open_note(alpha).map_err(|error| error.to_string())?;
     let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
     if alpha_view.state().path != expectation.alpha_path {
@@ -1739,12 +1777,8 @@ fn archive_restore(case: &crate::cases::Case) -> Result<(), String> {
 fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ArchiveCollisionExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
-    let alpha = vault
-        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
-        .map_err(|error| error.to_string())?;
-    let beta = vault
-        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
-        .map_err(|error| error.to_string())?;
+    let alpha = create_ascii_fixture(&vault, &expectation.alpha_title)?;
+    let beta = create_ascii_fixture(&vault, &expectation.beta_title)?;
     vault
         .rename_note(
             beta,
@@ -1754,11 +1788,20 @@ fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
+    verify_archive_refusal(&vault, alpha, beta, &expectation.occupied_path)
+}
+
+fn verify_archive_refusal(
+    vault: &mneme_desktop::notes::Vault,
+    alpha: mneme_core::RecordId,
+    beta: mneme_core::RecordId,
+    occupied_path: &str,
+) -> Result<(), String> {
     if vault.archive_note(alpha).is_ok() {
         return Err("the archive overwrote an occupied destination".to_owned());
     }
     let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
-    if beta_view.state().path != expectation.occupied_path {
+    if beta_view.state().path != occupied_path {
         return Err("the refused archive changed the existing note".to_owned());
     }
     Ok(())
@@ -2307,47 +2350,65 @@ fn search_operator_case(case: &crate::cases::Case) -> Result<(), String> {
 fn search_operator_notes(
     vault: &mneme_desktop::notes::Vault,
 ) -> Result<Vec<mneme_core::RecordId>, String> {
-    let alpha = vault
-        .create_note("Alpha Garden", mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
-    save_note(
-        vault,
-        alpha,
-        "# Alpha Garden\n\nTopic #garden\n\ncedar\nsprout\nred fox\nquick brown fox\n\n- [ ] open item\n- [x] done item\n",
-    )?;
-    vault
-        .rename_note(
-            alpha,
-            mneme_desktop::notes::creation::RenameRequest {
-                title: "Alpha Garden",
-                path: "projects/alpha-garden.md",
-            },
-        )
-        .map_err(|error| error.to_string())?;
+    search_examples()
+        .into_iter()
+        .map(|example| seed_search_example(vault, example))
+        .collect()
+}
 
-    let beta = vault
-        .create_note("Beta Tasks", mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
-    save_note(
-        vault,
-        beta,
-        "# Beta Tasks\n\nTopic #kitchen\nbirch sprout\nred quick fox\nquick\nfox\n- [x] done item\n",
-    )?;
-    vault
-        .rename_note(
-            beta,
-            mneme_desktop::notes::creation::RenameRequest {
-                title: "Beta Tasks",
-                path: "misc/beta-tasks.md",
-            },
-        )
-        .map_err(|error| error.to_string())?;
+struct SearchExample {
+    title: &'static str,
+    path: Option<&'static str>,
+    source: &'static str,
+}
 
-    let gamma = vault
-        .create_note("Private Sprout", mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
-    save_note(vault, gamma, "# Private Sprout\n\ncedar sprout private\n")?;
-    Ok(vec![alpha, beta, gamma])
+const fn search_examples() -> [SearchExample; 3] {
+    [
+        SearchExample {
+            title: "Alpha Garden",
+            path: Some("projects/alpha-garden.md"),
+            source: "# Alpha Garden\n\nTopic #garden\n\ncedar\nsprout\nred fox\nquick brown fox\n\n- [ ] open item\n- [x] done item\n",
+        },
+        SearchExample {
+            title: "Beta Tasks",
+            path: Some("misc/beta-tasks.md"),
+            source: "# Beta Tasks\n\nTopic #kitchen\nbirch sprout\nred quick fox\nquick\nfox\n- [x] done item\n",
+        },
+        SearchExample {
+            title: "Private Sprout",
+            path: None,
+            source: "# Private Sprout\n\ncedar sprout private\n",
+        },
+    ]
+}
+
+fn seed_search_example(
+    vault: &mneme_desktop::notes::Vault,
+    example: SearchExample,
+) -> Result<mneme_core::RecordId, String> {
+    let document = create_markdown_fixture(vault, example.title)?;
+    save_note(vault, document, example.source)?;
+    if let Some(path) = example.path {
+        vault
+            .rename_note(
+                document,
+                mneme_desktop::notes::creation::RenameRequest {
+                    title: example.title,
+                    path,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(document)
+}
+
+fn create_markdown_fixture(
+    vault: &mneme_desktop::notes::Vault,
+    title: &str,
+) -> Result<mneme_core::RecordId, String> {
+    vault
+        .create_note(title, mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())
 }
 
 fn search_results_page_case(case: &crate::cases::Case) -> Result<(), String> {
@@ -2450,25 +2511,48 @@ fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Resu
     let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
     let vault = mneme_desktop::notes::Vault::ensure_folder(folder.path(), "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
-    let first = vault
-        .create_note(&expectation.first_title, mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
-    let second = vault
-        .create_note(&expectation.second_title, mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
+    let documents = seed_replace_notes(&vault, &expectation)?;
+    let revision = commit_replacement_review(&vault, &expectation)?;
+    verify_replaced_folder_notes(&vault, folder.path(), &documents, revision, &expectation)
+}
+
+fn seed_replace_notes(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &SearchReplaceExpectation,
+) -> Result<[mneme_core::RecordId; 2], String> {
+    let first = create_markdown_fixture(vault, &expectation.first_title)?;
+    let second = create_markdown_fixture(vault, &expectation.second_title)?;
     save_note(
-        &vault,
+        vault,
         first,
         &format!("# {}\n\nneedle in first note\n", expectation.first_title),
     )?;
     save_note(
-        &vault,
+        vault,
         second,
         &format!("# {}\n\nneedle in second note\n", expectation.second_title),
     )?;
+    Ok([first, second])
+}
+
+fn commit_replacement_review(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &SearchReplaceExpectation,
+) -> Result<mneme_core::WorkspaceRevisionId, String> {
     let base = open_workspace(vault.root())?
         .current_revision()
         .map_err(|error| error.to_string())?;
+    let revision = reviewed_replacement(vault, expectation)?;
+    if revision == base {
+        return Err("replace did not advance the workspace revision".to_owned());
+    }
+    Ok(revision)
+}
+
+fn reviewed_replacement(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &SearchReplaceExpectation,
+) -> Result<mneme_core::WorkspaceRevisionId, String> {
     let preview = vault
         .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
             query: &expectation.find,
@@ -2476,20 +2560,10 @@ fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Resu
             replacement: &expectation.replacement,
         })
         .map_err(|error| error.to_string())?;
-    verify_replace_review(&preview, &expectation)?;
-    let revision = vault
+    verify_replace_review(&preview, expectation)?;
+    vault
         .commit_replace(&preview)
-        .map_err(|error| error.to_string())?;
-    if revision == base {
-        return Err("replace did not advance the workspace revision".to_owned());
-    }
-    verify_replaced_folder_notes(
-        &vault,
-        folder.path(),
-        &[first, second],
-        revision,
-        &expectation,
-    )
+        .map_err(|error| error.to_string())
 }
 
 fn verify_replace_review(
@@ -2575,23 +2649,34 @@ fn verify_replaced_folder_notes(
 fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SearchDraftRefusalExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
-    let document = vault
-        .create_note(&expectation.title, mneme_notes::Format::Markdown)
-        .map_err(|error| error.to_string())?;
+    let document = create_markdown_fixture(&vault, &expectation.title)?;
     save_note(
         &vault,
         document,
         &format!("# {}\n\nneedle in source\n", expectation.title),
     )?;
+    let _controller = open_unsaved_fixture(&vault, document, &expectation.title)?;
+    verify_draft_refusal(&vault, &expectation)
+}
+
+fn open_unsaved_fixture(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    title: &str,
+) -> Result<mneme_desktop::model::WorkspaceController, String> {
     let mut controller = vault
         .open_note(document)
         .map_err(|error| error.to_string())?;
     controller
-        .set_draft(format!(
-            "# {}\n\nneedle in unsaved draft\n",
-            expectation.title
-        ))
+        .set_draft(format!("# {title}\n\nneedle in unsaved draft\n"))
         .map_err(|error| error.to_string())?;
+    Ok(controller)
+}
+
+fn verify_draft_refusal(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &SearchDraftRefusalExpectation,
+) -> Result<(), String> {
     let error = match vault.preview_replace(mneme_desktop::notes::replace::PreviewRequest {
         query: &expectation.find,
         find: &expectation.find,

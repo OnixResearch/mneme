@@ -51,37 +51,67 @@ pub(super) fn restart(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, root, vault) = super::super::ui::fresh_vault()?;
     let (doc, source) = article(&vault, &data)?;
     let saved = save(&vault, investigation())?;
+    let (selection, start) = second_selection(&vault, doc, &source, &data)?;
+    let citation = attach_twice(&vault, &saved.id, &selection)?;
+    replace_and_rename(&vault, doc)?;
+    drop(vault);
+    let reopened_vault =
+        mneme_desktop::notes::Vault::open(&root, "ui-eval", super::super::ui::scope()?);
+    verify_reopened_passage(&reopened_vault, &citation, &data, &source, start)?;
+    verify_investigation_citation(&reopened_vault, &saved.id, citation)
+}
+
+fn second_selection(
+    vault: &mneme_desktop::notes::Vault,
+    doc: mneme_core::RecordId,
+    source: &str,
+    data: &Article,
+) -> Result<(mneme_desktop::model::research::passage::Selection, usize), String> {
     let start = source
         .match_indices(&data.quote)
         .nth(1)
         .ok_or("fixture must select a repeated second quotation")?
         .0;
-    let selection = select(
-        &vault,
-        doc,
-        "source-view",
-        7,
-        start..start + data.quote.len(),
-    )?;
+    let end = start
+        .checked_add(data.quote.len())
+        .ok_or("quotation range overflowed")?;
+    let selection = select(vault, doc, "source-view", 7, start..end)?;
+    Ok((selection, start))
+}
+
+fn attach_twice(
+    vault: &mneme_desktop::notes::Vault,
+    investigation: &str,
+    selection: &mneme_desktop::model::research::passage::Selection,
+) -> Result<mneme_desktop::model::research::passage::Citation, String> {
     let edit = vault
-        .prepare_research(Some(&saved.id), None)
+        .prepare_research(Some(investigation), None)
         .map_err(text)?;
-    let quotation = mneme_desktop::model::research::PassageUse {
-        target: "keep",
-        interpretation: "A quotation, not accepted empirical support",
-        relation: mneme_desktop::model::research::Relation::Support,
-    };
+    let quotation = support_quotation();
     let attached = vault
-        .attach_passage(&edit, &selection, ("source-view", 7), quotation)
+        .attach_passage(&edit, selection, ("source-view", 7), quotation)
         .map_err(text)?;
     let replay = vault
-        .attach_passage(&edit, &selection, ("source-view", 7), quotation)
+        .attach_passage(&edit, selection, ("source-view", 7), quotation)
         .map_err(text)?;
     if attached.workspace_revision != replay.workspace_revision {
         return Err("attachment replay duplicated a commit".to_owned());
     }
-    let uri = selection.citation.uri();
-    let citation = mneme_desktop::model::research::passage::Citation::from_uri(&uri)?;
+    mneme_desktop::model::research::passage::Citation::from_uri(&selection.citation.uri())
+}
+
+const fn support_quotation() -> mneme_desktop::model::research::PassageUse<'static> {
+    mneme_desktop::model::research::PassageUse {
+        target: "keep",
+        interpretation: "A quotation, not accepted empirical support",
+        relation: mneme_desktop::model::research::Relation::Support,
+    }
+}
+
+fn replace_and_rename(
+    vault: &mneme_desktop::notes::Vault,
+    doc: mneme_core::RecordId,
+) -> Result<(), String> {
     let mut controller = vault.open_note(doc).map_err(text)?;
     controller
         .set_draft("# Changed current note\n\nDifferent newest bytes.\n")
@@ -97,27 +127,50 @@ pub(super) fn restart(case: &crate::cases::Case) -> Result<(), String> {
         )
         .map_err(text)?;
     drop(controller);
-    drop(vault);
-    let reopened_vault =
-        mneme_desktop::notes::Vault::open(&root, "ui-eval", super::super::ui::scope()?);
-    let opened = reopened_vault.open_passage(&citation).map_err(text)?;
-    if opened.source != source
-        || opened.quote != data.quote
-        || opened.source_url.as_deref() != Some(data.url.as_str())
-        || opened.captured.as_deref() != Some(data.captured.as_str())
-        || opened.citation.start != start as u64
-    {
+    Ok(())
+}
+
+fn verify_reopened_passage(
+    vault: &mneme_desktop::notes::Vault,
+    citation: &mneme_desktop::model::research::passage::Citation,
+    data: &Article,
+    source: &str,
+    start: usize,
+) -> Result<(), String> {
+    let opened = vault.open_passage(citation).map_err(text)?;
+    let is_original = opened.source == source
+        && opened.quote == data.quote
+        && opened.source_url.as_deref() == Some(data.url.as_str())
+        && opened.captured.as_deref() == Some(data.captured.as_str())
+        && opened.citation.start == u64::try_from(start).map_err(text)?;
+    if !is_original {
         return Err(
             "restart/edit/rename redirected the citation or lost capture metadata".to_owned(),
         );
     }
-    let current = projection(&reopened_vault, &saved.id, 32)?;
-    if current.data.passages[0].citation != citation {
+    Ok(())
+}
+
+fn verify_investigation_citation(
+    vault: &mneme_desktop::notes::Vault,
+    id: &str,
+    citation: mneme_desktop::model::research::passage::Citation,
+) -> Result<(), String> {
+    let current = projection(vault, id, 32)?;
+    if !current
+        .data
+        .passages
+        .first()
+        .is_some_and(|passage| passage.citation == citation)
+    {
         return Err("investigation lost its exact passage identity".to_owned());
     }
     let mut mismatched = citation;
-    mismatched.start -= 1;
-    if reopened_vault.open_passage(&mismatched).is_ok() {
+    mismatched.start = mismatched
+        .start
+        .checked_sub(1)
+        .ok_or("repeated passage starts at zero")?;
+    if vault.open_passage(&mismatched).is_ok() {
         return Err("changed range retained a mismatched quote digest".to_owned());
     }
     Ok(())

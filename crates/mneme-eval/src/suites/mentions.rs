@@ -104,18 +104,39 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    if change.relinked != 1 {
-        return Err(format!(
-            "the rename rewrote {} source notes",
-            change.relinked
-        ));
+    verify_relinked_source(
+        &vault,
+        source,
+        change.relinked,
+        &expectation.expected_source,
+    )?;
+    verify_alias_backlink(&vault, target, source, &expectation.alias)
+}
+
+fn verify_relinked_source(
+    vault: &mneme_desktop::notes::Vault,
+    source: mneme_core::RecordId,
+    relinked: usize,
+    expected: &str,
+) -> Result<(), String> {
+    if relinked != 1 {
+        return Err(format!("the rename rewrote {relinked} source notes"));
     }
-    let actual = committed_source(&vault, source)?;
-    if actual != expectation.expected_source {
+    let actual = committed_source(vault, source)?;
+    if actual != expected {
         return Err(format!("the renamed source became {actual:?}"));
     }
+    Ok(())
+}
+
+fn verify_alias_backlink(
+    vault: &mneme_desktop::notes::Vault,
+    target: mneme_core::RecordId,
+    source: mneme_core::RecordId,
+    alias: &str,
+) -> Result<(), String> {
     let index = vault.index().map_err(|error| error.to_string())?;
-    if index.resolve(&expectation.alias) != mneme_notes::linking::Resolution::Resolved(target) {
+    if index.resolve(alias) != mneme_notes::linking::Resolution::Resolved(target) {
         return Err("the retained alias did not resolve after the rename".to_owned());
     }
     let backlinks = index

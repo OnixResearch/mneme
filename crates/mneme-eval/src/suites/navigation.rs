@@ -192,22 +192,40 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    if change.relinked != expectation.relinked {
+    verify_move_revision(&root, &change, expectation.relinked)?;
+    verify_relinked_notes(&vault, &documents, renamed, &expectation)
+}
+
+fn verify_move_revision(
+    root: &std::path::Path,
+    change: &mneme_desktop::notes::creation::NoteChange,
+    relinked: usize,
+) -> Result<(), String> {
+    if change.relinked != relinked {
         return Err(format!("the rename relinked {} notes", change.relinked));
     }
-    let current = super::ui::open_workspace(&root)?
+    let current = super::ui::open_workspace(root)?
         .current_revision()
         .map_err(|error| error.to_string())?;
     if current != change.revision {
         return Err("the link updates were not committed with the move".to_owned());
     }
+    Ok(())
+}
+
+fn verify_relinked_notes(
+    vault: &mneme_desktop::notes::Vault,
+    documents: &std::collections::BTreeMap<String, mneme_core::RecordId>,
+    renamed: mneme_core::RecordId,
+    expectation: &RenameExpectation,
+) -> Result<(), String> {
     for (title, expected) in &expectation.sources {
         let document = if *title == expectation.title {
             renamed
         } else {
-            document_of(&documents, title)?
+            document_of(documents, title)?
         };
-        let source = committed(&vault, document)?;
+        let source = committed(vault, document)?;
         if source != *expected {
             return Err(format!("{title} committed {source:?}"));
         }

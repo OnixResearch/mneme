@@ -80,28 +80,44 @@ fn indexed(
 ) -> Result<(Vec<mneme_core::RecordId>, mneme_notes::vault::NoteIndex), String> {
     let mut documents = Vec::with_capacity(notes.len());
     for note in notes {
-        let document = vault
-            .create_note(&note.title, mneme_notes::Format::Markdown)
-            .map_err(|error| error.to_string())?;
-        let mut controller = vault
-            .open_note(document)
-            .map_err(|error| error.to_string())?;
-        controller
-            .set_draft(&note.source)
-            .map_err(|error| error.to_string())?;
-        controller.save_draft().map_err(|error| error.to_string())?;
-        if let Some((title, path)) = &note.renamed {
-            vault
-                .rename_note(
-                    document,
-                    mneme_desktop::notes::creation::RenameRequest { title, path },
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        documents.push(document);
+        documents.push(seed_note(vault, note)?);
     }
     let index = vault.index().map_err(|error| error.to_string())?;
     Ok((documents, index))
+}
+
+fn seed_note(
+    vault: &mneme_desktop::notes::Vault,
+    note: &NoteSource,
+) -> Result<mneme_core::RecordId, String> {
+    let document = vault
+        .create_note(&note.title, mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    let _controller = commit_source(vault, document, &note.source)?;
+    if let Some((title, path)) = &note.renamed {
+        vault
+            .rename_note(
+                document,
+                mneme_desktop::notes::creation::RenameRequest { title, path },
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(document)
+}
+
+fn commit_source(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    source: &str,
+) -> Result<mneme_desktop::model::WorkspaceController, String> {
+    let mut controller = vault
+        .open_note(document)
+        .map_err(|error| error.to_string())?;
+    controller
+        .set_draft(source)
+        .map_err(|error| error.to_string())?;
+    controller.save_draft().map_err(|error| error.to_string())?;
+    Ok(controller)
 }
 
 /// The card's title and its blocks written out, or why it shows no note.

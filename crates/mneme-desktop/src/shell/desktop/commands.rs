@@ -1528,16 +1528,10 @@ fn import_graph_command(
 
 fn preview_replace_command(
     vault: &mneme_desktop::notes::Vault,
-    query: String,
-    find: String,
-    replacement: String,
+    request: mneme_desktop::notes::replace::PreviewRequest<'_>,
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
-        .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
-            query: &query,
-            find: &find,
-            replacement: &replacement,
-        })
+        .preview_replace(request)
         .map(|preview| CommandOutcome::ReplacementPreview(Box::new(preview)))
         .map_err(|error| failure(error.to_string(), false))
 }
@@ -1595,9 +1589,14 @@ fn run_note_command(
                 is_utc_fallback,
             },
         ),
-        NoteInstruction::Rename { title, path } => {
-            rename_note_command(vault, document, &title, &path)
-        }
+        NoteInstruction::Rename { title, path } => rename_note_command(
+            vault,
+            document,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &title,
+                path: &path,
+            },
+        ),
         NoteInstruction::Archive => archive_note_command(vault, document),
         NoteInstruction::Restore => restore_note_command(vault, document),
         NoteInstruction::Delete => delete_note_command(vault, document),
@@ -1627,7 +1626,14 @@ fn run_note_command(
             query,
             find,
             replacement,
-        } => preview_replace_command(vault, query, find, replacement),
+        } => preview_replace_command(
+            vault,
+            mneme_desktop::notes::replace::PreviewRequest {
+                query: &query,
+                find: &find,
+                replacement: &replacement,
+            },
+        ),
         NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
         NoteInstruction::Review(review) => review_command(vault, review),
     }
@@ -1726,18 +1732,10 @@ fn imported(
 fn rename_note_command(
     vault: &mneme_desktop::notes::Vault,
     document: Option<mneme_core::RecordId>,
-    title: &str,
-    path: &str,
+    request: mneme_desktop::notes::creation::RenameRequest<'_>,
 ) -> Result<CommandOutcome, CommandFailure> {
     let document = open_document(document)?;
-    move_command(
-        document,
-        "renamed",
-        vault.rename_note(
-            document,
-            mneme_desktop::notes::creation::RenameRequest { title, path },
-        ),
-    )
+    move_command(document, "renamed", vault.rename_note(document, request))
 }
 
 fn archive_note_command(

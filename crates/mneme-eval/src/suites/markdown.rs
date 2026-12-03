@@ -379,6 +379,24 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let note = vault
         .create_note(&expectation.title, mneme_notes::Format::Markdown)
         .map_err(|error| error.to_string())?;
+    refuse_format_change(&vault, note, &expectation)?;
+    vault
+        .rename_note(
+            note,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &expectation.title,
+                path: &expectation.accepted_path,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    verify_renamed_path(&vault, note, &expectation.accepted_path)
+}
+
+fn refuse_format_change(
+    vault: &mneme_desktop::notes::Vault,
+    note: mneme_core::RecordId,
+    expectation: &RenameExpectation,
+) -> Result<(), String> {
     if vault
         .rename_note(
             note,
@@ -394,22 +412,21 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             expectation.refused_path
         ));
     }
-    vault
-        .rename_note(
-            note,
-            mneme_desktop::notes::creation::RenameRequest {
-                title: &expectation.title,
-                path: &expectation.accepted_path,
-            },
-        )
-        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn verify_renamed_path(
+    vault: &mneme_desktop::notes::Vault,
+    note: mneme_core::RecordId,
+    expected: &str,
+) -> Result<(), String> {
     let path = vault
         .open_note(note)
         .map_err(|error| error.to_string())?
         .state()
         .path
         .clone();
-    if path != expectation.accepted_path {
+    if path != expected {
         return Err(format!("the renamed note is at {path}"));
     }
     Ok(())

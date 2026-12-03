@@ -2184,39 +2184,21 @@ fn read_history_page_entries(
     before_sequence: Option<u64>,
 ) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
     let page = history_commit_page(&history, before_sequence)?;
-    history_page_result(
-        vault,
-        &history.workspace,
-        &history.snapshot,
-        history.suppressions,
-        &history.current,
-        page,
-    )
+    history_page_result(vault, history, page)
 }
 
 /// One history page result for a revision page read at this snapshot.
 fn history_page_result(
     vault: &Vault,
-    workspace: &mneme_store::Workspace,
-    snapshot: &mneme_store::Snapshot,
-    suppressions: Vec<mneme_store::RetentionSuppression>,
-    current: &mneme_doc::DocumentView,
+    mut history: HistorySnapshot,
     page: mneme_store::RecordRevisionCommitPage,
 ) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
-    let Some(entries) = history_page_entries(
-        vault,
-        workspace,
-        snapshot,
-        suppressions,
-        current,
-        page.entries,
-    )?
-    else {
-        return Ok(empty_history_page(snapshot));
+    let Some(entries) = history_page_entries(vault, &mut history, page.entries)? else {
+        return Ok(empty_history_page(&history.snapshot));
     };
     let page_fields = (page.has_more, page.next_before_sequence);
-    check_history_snapshot(workspace, snapshot)?;
-    Ok(history_page(page_fields, entries, snapshot))
+    check_history_snapshot(&history.workspace, &history.snapshot)?;
+    Ok(history_page(page_fields, entries, &history.snapshot))
 }
 
 /// The committed revisions of one note at this read's snapshot.
@@ -2241,22 +2223,12 @@ fn history_page_cursor(
 /// Retained revisions, their sources, and the current source's size.
 fn history_page_entries(
     vault: &Vault,
-    workspace: &mneme_store::Workspace,
-    snapshot: &mneme_store::Snapshot,
-    suppressions: Vec<mneme_store::RetentionSuppression>,
-    current: &mneme_doc::DocumentView,
+    history: &mut HistorySnapshot,
     records: Vec<mneme_store::RecordRevisionCommit>,
 ) -> Result<Option<Vec<revisions::NoteHistoryEntry>>, crate::model::UiError> {
-    let mut retained = history_documents(records, snapshot.sequence, &vault.scope, &suppressions)?;
-    retained.pins.push((current.source, snapshot.sequence));
-    let reader = HistorySourceReader::open(
-        workspace,
-        snapshot,
-        &vault.scope,
-        &retained.pins,
-        suppressions,
-    )?;
-    let Some(current_bytes) = reader.source_bytes(current.source)? else {
+    let retained = retained_history(history, &vault.scope, records)?;
+    let reader = HistorySourceReader::open_for_page(history, &vault.scope, &retained.pins)?;
+    let Some(current_bytes) = reader.source_bytes(history.current.source)? else {
         return Ok(None);
     };
     Ok(Some(history_entries(
@@ -2264,6 +2236,23 @@ fn history_page_entries(
         &reader,
         history_byte_size(current_bytes.len())?,
     )?))
+}
+
+fn retained_history(
+    history: &HistorySnapshot,
+    scope: &mneme_core::ScopeId,
+    records: Vec<mneme_store::RecordRevisionCommit>,
+) -> Result<RetainedHistoryDocuments, crate::model::UiError> {
+    let mut retained = history_documents(
+        records,
+        history.snapshot.sequence,
+        scope,
+        &history.suppressions,
+    )?;
+    retained
+        .pins
+        .push((history.current.source, history.snapshot.sequence));
+    Ok(retained)
 }
 
 /// One history page DTO for a revision page and its retained entries.
@@ -2487,6 +2476,20 @@ struct HistorySourceReader {
 }
 
 impl HistorySourceReader {
+    fn open_for_page(
+        history: &mut HistorySnapshot,
+        scope: &mneme_core::ScopeId,
+        pins: &[(mneme_doc::SourcePin, u64)],
+    ) -> Result<Self, crate::model::UiError> {
+        Self::open(
+            &history.workspace,
+            &history.snapshot,
+            scope,
+            pins,
+            std::mem::take(&mut history.suppressions),
+        )
+    }
+
     fn open(
         workspace: &mneme_store::Workspace,
         snapshot: &mneme_store::Snapshot,

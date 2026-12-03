@@ -129,17 +129,25 @@ fn rename_following(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
+    verify_bookmark_target(&vault, document, &expectation.renamed_title)
+}
+
+fn verify_bookmark_target(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    expected_title: &str,
+) -> Result<(), String> {
     let index = vault.index().map_err(|error| error.to_string())?;
     let target = mneme_desktop::notes::pins::Target::document(document);
     let label = mneme_desktop::notes::pins::label(&target, Some(&index));
     let opened = vault
         .open_note(document)
         .map_err(|error| error.to_string())?;
-    if label != expectation.renamed_title
-        || mneme_desktop::notes::pins::resolve_document(&target, Some(&index)) != Some(document)
-        || opened.state().document != document
-        || opened.state().title != expectation.renamed_title
-    {
+    let is_current = label == expected_title
+        && mneme_desktop::notes::pins::resolve_document(&target, Some(&index)) == Some(document)
+        && opened.state().document == document
+        && opened.state().title == expected_title;
+    if !is_current {
         return Err(format!(
             "renamed bookmark resolved to {label:?}, not the current note"
         ));

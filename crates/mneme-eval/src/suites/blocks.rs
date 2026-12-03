@@ -299,23 +299,34 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
+    verify_relinked_blocks(&vault, source, &expectation.expected_source)
+}
+
+fn verify_relinked_blocks(
+    vault: &mneme_desktop::notes::Vault,
+    source: mneme_core::RecordId,
+    expected: &str,
+) -> Result<(), String> {
     let index = vault.index().map_err(|error| error.to_string())?;
     let actual = index.source(source).unwrap_or_default();
-    if actual != expectation.expected_source {
+    if actual != expected {
         return Err(format!("the referring note became {actual:?}"));
     }
-    let resolved = index.links(source).map(|report| {
+    if !all_blocks_resolve(&index, source) {
+        return Err("a block link stopped resolving after the rename".to_owned());
+    }
+    Ok(())
+}
+
+fn all_blocks_resolve(index: &mneme_notes::vault::NoteIndex, source: mneme_core::RecordId) -> bool {
+    index.links(source).is_some_and(|report| {
         report.blocks.iter().all(|checked| {
             matches!(
                 checked.found,
                 mneme_notes::linking::blocks::Found::Block { .. }
             )
         })
-    });
-    if resolved != Some(true) {
-        return Err("a block link stopped resolving after the rename".to_owned());
-    }
-    Ok(())
+    })
 }
 
 fn shift_named(name: &str) -> Result<mneme_notes::editing::outline::lists::Shift, String> {
