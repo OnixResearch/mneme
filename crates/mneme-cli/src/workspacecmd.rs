@@ -547,47 +547,53 @@ fn mixed_scope_warnings(
     let Ok(snapshot) = workspace.snapshot() else {
         return Vec::new();
     };
-    let mut by_local: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, usize>,
-    > = std::collections::BTreeMap::new();
-    for record in &snapshot.records {
-        *by_local
-            .entry(record.scope.local().to_owned())
+    scopes_by_local(&snapshot.records)
+        .into_iter()
+        .filter(|(_, classes)| classes.len() > 1)
+        .map(|(local, classes)| mixed_scope_warning(local, &classes))
+        .collect()
+}
+
+type ScopeClassCounts<'a> = std::collections::BTreeMap<&'a str, usize>;
+
+fn scopes_by_local(
+    records: &[mneme_core::RecordEnvelope],
+) -> std::collections::BTreeMap<&str, ScopeClassCounts<'_>> {
+    let mut by_local = std::collections::BTreeMap::<_, ScopeClassCounts<'_>>::new();
+    for record in records {
+        let count = by_local
+            .entry(record.scope.local())
             .or_default()
-            .entry(record.scope.class().symbol().to_owned())
-            .or_insert(0) += 1;
+            .entry(record.scope.class().symbol())
+            .or_insert(0);
+        *count = count.saturating_add(1);
     }
-    let mut warnings = Vec::new();
-    for (local, class_counts) in by_local {
-        if class_counts.len() <= 1 {
-            continue;
-        }
-        let classes: Vec<String> = class_counts.keys().cloned().collect();
-        let scopes: Vec<String> = class_counts
-            .keys()
-            .map(|class| format!("{class}:{local}"))
-            .collect();
-        let record_counts: std::collections::BTreeMap<String, usize> = class_counts
-            .iter()
-            .map(|(class, &count)| (format!("{class}:{local}"), count))
-            .collect();
-        let detail = record_counts
-            .iter()
-            .map(|(scope, count)| format!("{scope} ({count})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        warnings.push(serde_json::json!({
-            "local": local,
-            "classes": classes,
-            "scopes": scopes,
-            "recordCounts": record_counts,
-            "message": format!(
-                "local scope '{local}' spans multiple scope classes: {detail}"
-            ),
-        }));
-    }
-    warnings
+    by_local
+}
+
+fn mixed_scope_warning(local: &str, class_counts: &ScopeClassCounts<'_>) -> serde_json::Value {
+    let classes: Vec<_> = class_counts.keys().copied().collect();
+    let scopes: Vec<_> = classes
+        .iter()
+        .map(|class| format!("{class}:{local}"))
+        .collect();
+    let record_counts: std::collections::BTreeMap<_, _> = scopes
+        .iter()
+        .map(String::as_str)
+        .zip(class_counts.values().copied())
+        .collect();
+    let detail = record_counts
+        .iter()
+        .map(|(scope, count)| format!("{scope} ({count})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    serde_json::json!({
+        "local": local,
+        "classes": classes,
+        "scopes": scopes,
+        "recordCounts": record_counts,
+        "message": format!("local scope '{local}' spans multiple scope classes: {detail}"),
+    })
 }
 fn snapshot_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;

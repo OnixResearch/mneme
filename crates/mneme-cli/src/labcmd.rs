@@ -2091,25 +2091,25 @@ fn choose_outcome(
         .and_then(serde_json::Value::as_str)
         .and_then(parse_outcome_str);
 
-    let has_no_go_blocker = blockers
+    let has_blocker_veto = blockers
         .iter()
         .any(|blocker| blocker.severity == BlockerSeverity::NoGo);
     if let Some(top) = explicit_top {
         top
     } else if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
         if passed {
-            if has_no_go_blocker {
+            if has_blocker_veto {
                 LabOutcome::NoGo
             } else {
                 LabOutcome::Verified
             }
-        } else if has_no_go_blocker {
+        } else if has_blocker_veto {
             LabOutcome::NoGo
         } else {
             LabOutcome::Falsified
         }
     } else if arms.has_explicit_no_go
-        || (arms.total > 0 && arms.failed == arms.total && has_no_go_blocker)
+        || (arms.total > 0 && arms.failed == arms.total && has_blocker_veto)
     {
         LabOutcome::NoGo
     } else if arms.total > 0 && arms.failed == arms.total {
@@ -2120,7 +2120,7 @@ fn choose_outcome(
         // Multi-arm comparative run where at least one candidate arm passed cleanly
         // while a baseline control arm recorded a proposed blocker.
         LabOutcome::Verified
-    } else if has_no_go_blocker {
+    } else if has_blocker_veto {
         LabOutcome::NoGo
     } else {
         LabOutcome::Falsified
