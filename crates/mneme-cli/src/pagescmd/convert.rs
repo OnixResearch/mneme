@@ -154,8 +154,20 @@ pub(crate) fn export_source(
             document_id: None,
             path: adoc_path.clone(),
             title: Some(extracted.ir.title.clone()),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: "mneme-preview/v1".to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         };
         let saved = mneme_doc::Documents::new(&mut workspace)
             .save_derived_source(request, adoc_text.as_bytes(), &derivation)
@@ -499,19 +511,22 @@ fn tool_version(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> 
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let output = cmd.output().ok()?;
+    first_version_token(&output.stdout, &output.stderr)
+}
+
+fn first_version_token(stdout: &[u8], stderr: &[u8]) -> Option<String> {
     let combined = format!(
         "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
     );
-    for line in combined.lines() {
-        for word in line.split_whitespace() {
-            if word.chars().next().is_some_and(|c| c.is_ascii_digit()) && word.contains('.') {
-                return Some(word.trim_end_matches(',').to_owned());
-            }
-        }
-    }
-    None
+    combined.lines().find_map(version_token_in_line)
+}
+
+fn version_token_in_line(line: &str) -> Option<String> {
+    line.split_whitespace()
+        .find(|word| word.chars().next().is_some_and(|c| c.is_ascii_digit()) && word.contains('.'))
+        .map(|word| word.trim_end_matches(',').to_owned())
 }
 
 #[allow(unknown_lints, ambient_clock)] // subprocess execution enforces a wall-clock timeout boundary
@@ -609,25 +624,35 @@ pub(crate) fn pdf_page_count(pdf_bytes: &[u8]) -> Result<u32, String> {
     if !pdf_bytes.starts_with(b"%PDF-") {
         return Err("input is not a valid PDF (missing %PDF- header)".to_owned());
     }
-    if let Some(pdfinfo_path) = find_executable("pdfinfo")
-        && let Ok(scratch) = tempfile::Builder::new().prefix("mneme-pdf-info-").tempdir()
-    {
-        let input_path = scratch.path().join("input.pdf");
-        if std::fs::write(&input_path, pdf_bytes).is_ok() {
-            let args = [
-                std::ffi::OsString::from("-isodates"),
-                input_path.as_os_str().to_os_string(),
-            ];
-            if let Ok(out) = run_bounded_tool(&pdfinfo_path, &args, scratch.path(), MAX_INFO_BYTES)
-            {
-                let info = String::from_utf8_lossy(&out);
-                if let Some(pages) = parse_pdfinfo_page_count(&info)? {
-                    return Ok(pages);
-                }
-            }
-        }
+    if let Some(pages) = pdfinfo_page_count(pdf_bytes)? {
+        return Ok(pages);
     }
     Ok(estimate_pdf_page_count(pdf_bytes).max(1))
+}
+
+fn pdfinfo_page_count(pdf_bytes: &[u8]) -> Result<Option<u32>, String> {
+    let Some(info) = run_pdfinfo(pdf_bytes) else {
+        return Ok(None);
+    };
+    parse_pdfinfo_page_count(&info)
+}
+
+fn run_pdfinfo(pdf_bytes: &[u8]) -> Option<String> {
+    let pdfinfo_path = find_executable("pdfinfo")?;
+    let scratch = tempfile::Builder::new()
+        .prefix("mneme-pdf-info-")
+        .tempdir()
+        .ok()?;
+    let input_path = scratch.path().join("input.pdf");
+    if std::fs::write(&input_path, pdf_bytes).is_err() {
+        return None;
+    }
+    let args = [
+        std::ffi::OsString::from("-isodates"),
+        input_path.as_os_str().to_os_string(),
+    ];
+    let out = run_bounded_tool(&pdfinfo_path, &args, scratch.path(), MAX_INFO_BYTES).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn parse_pdfinfo_page_count(info: &str) -> Result<Option<u32>, String> {
@@ -789,16 +814,18 @@ fn is_heading_candidate(line: &str) -> bool {
         return true;
     }
     // Numbered section heading like "1. Introduction" or "2 Methods"
-    if let Some((prefix, rest)) = line.split_once(' ')
-        && !rest.is_empty()
+    is_numbered_heading(line)
+}
+
+fn is_numbered_heading(line: &str) -> bool {
+    let Some((prefix, rest)) = line.split_once(' ') else {
+        return false;
+    };
+    !rest.is_empty()
         && prefix
             .trim_end_matches('.')
             .split('.')
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-    {
-        return true;
-    }
-    false
 }
 
 fn normalize_hyphenation_and_whitespace(input: &str) -> String {
@@ -809,9 +836,7 @@ fn normalize_hyphenation_and_whitespace(input: &str) -> String {
     while i < lines.len() {
         let line = lines[i].trim_end();
         if let Some(stem) = line.strip_suffix('-')
-            && !stem.is_empty()
-            && stem.chars().last().is_some_and(char::is_alphabetic)
-            && i.saturating_add(1) < lines.len()
+            && is_hyphenated_continuation(stem, &lines, i)
         {
             let next = lines[i.saturating_add(1)].trim_start();
             if next.chars().next().is_some_and(char::is_lowercase) {
@@ -829,6 +854,12 @@ fn normalize_hyphenation_and_whitespace(input: &str) -> String {
     out
 }
 
+fn is_hyphenated_continuation(stem: &str, lines: &[&str], index: usize) -> bool {
+    !stem.is_empty()
+        && stem.chars().last().is_some_and(char::is_alphabetic)
+        && index.saturating_add(1) < lines.len()
+}
+
 pub(crate) fn extract_arxiv_id(input: &str) -> Option<String> {
     for marker in [
         "arxiv.org/html/",
@@ -836,19 +867,27 @@ pub(crate) fn extract_arxiv_id(input: &str) -> Option<String> {
         "arxiv.org/pdf/",
         "arXiv:",
     ] {
-        if let Some(pos) = input.find(marker) {
-            let rest = &input[pos.saturating_add(marker.len())..];
-            let id: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '/')
-                .collect();
-            let id = id.trim_end_matches(".pdf");
-            if !id.is_empty() {
-                return Some(id.to_owned());
-            }
+        if let Some(pos) = input.find(marker)
+            && let Some(id) = arxiv_id_from(input, pos.saturating_add(marker.len()))
+        {
+            return Some(id);
         }
     }
     None
+}
+
+fn arxiv_id_from(input: &str, start: usize) -> Option<String> {
+    let rest = &input[start..];
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '/')
+        .collect();
+    let id = id.trim_end_matches(".pdf");
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_owned())
+    }
 }
 
 /// Parse arXiv HTML5 into `IrDocument`, preserving `<math alttext="...">` and

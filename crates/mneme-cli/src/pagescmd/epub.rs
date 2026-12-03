@@ -30,125 +30,157 @@ pub(crate) enum IrBlock {
 
 /// Build a deterministic, EPUB 3.0-compliant `.epub` archive in memory.
 pub(crate) fn build_epub3(doc: &IrDocument, identifier: &str) -> Result<Vec<u8>, String> {
-    let mut entries: Vec<(String, Vec<u8>, bool)> = Vec::new();
-    // 1. `mimetype` MUST be the first entry and stored uncompressed.
-    entries.push((
-        "mimetype".to_owned(),
-        b"application/epub+zip".to_vec(),
-        false,
-    ));
-
-    // 2. META-INF/container.xml
-    entries.push((
-        "META-INF/container.xml".to_owned(),
-        CONTAINER_XML.as_bytes().to_vec(),
-        true,
-    ));
-
-    // 3. OEBPS/style.css
-    entries.push((
-        "OEBPS/style.css".to_owned(),
-        STYLE_CSS.as_bytes().to_vec(),
-        true,
-    ));
-
-    // 4. Chapters (one per section, or a single body chapter when no sections exist).
-    let chapters = build_chapters(doc);
-    let mut manifest_items = vec![
-        r#"    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#
-            .to_owned(),
-        r#"    <item id="css" href="style.css" media-type="text/css"/>"#.to_owned(),
-    ];
-    let mut spine_items = Vec::with_capacity(chapters.len());
-    let mut nav_links = Vec::with_capacity(chapters.len());
-
-    for (index, chapter) in chapters.iter().enumerate() {
-        let num = index.saturating_add(1);
-        let filename = format!("chapter-{num:03}.xhtml");
-        let item_id = format!("chap-{num:03}");
-        manifest_items.push(format!(
-            r#"    <item id="{item_id}" href="{filename}" media-type="application/xhtml+xml"/>"#
-        ));
-        spine_items.push(format!(r#"    <itemref idref="{item_id}"/>"#));
-        nav_links.push(format!(
-            r#"        <li><a href="{filename}">{}</a></li>"#,
-            escape_xml(&chapter.title)
-        ));
-        push_chapter_entry(&mut entries, &filename, chapter);
-    }
-
-    // 5. OEBPS/nav.xhtml
-    let nav_xhtml = format!(
-        concat!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<!DOCTYPE html>\n",
-            "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\">\n",
-            "<head>\n",
-            "  <meta charset=\"UTF-8\"/>\n",
-            "  <title>{title}</title>\n",
-            "  <link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n",
-            "</head>\n",
-            "<body>\n",
-            "  <nav epub:type=\"toc\" id=\"toc\">\n",
-            "    <h1>Table of Contents</h1>\n",
-            "    <ol>\n",
-            "{links}\n",
-            "    </ol>\n",
-            "  </nav>\n",
-            "</body>\n",
-            "</html>\n"
-        ),
-        title = escape_xml(&doc.title),
-        links = nav_links.join("\n"),
-    );
-    entries.push(("OEBPS/nav.xhtml".to_owned(), nav_xhtml.into_bytes(), true));
-
-    // 6. OEBPS/content.opf
-    let creators = doc
-        .authors
-        .iter()
-        .map(|author| format!("    <dc:creator>{}</dc:creator>\n", escape_xml(author)))
-        .collect::<String>();
-    let opf = format!(
-        concat!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\">\n",
-            "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
-            "    <dc:identifier id=\"bookid\">{identifier}</dc:identifier>\n",
-            "    <dc:title>{title}</dc:title>\n",
-            "    <dc:language>en</dc:language>\n",
-            "{creators}",
-            "    <meta property=\"dcterms:modified\">2026-01-01T00:00:00Z</meta>\n",
-            "  </metadata>\n",
-            "  <manifest>\n",
-            "{manifest}\n",
-            "  </manifest>\n",
-            "  <spine>\n",
-            "{spine}\n",
-            "  </spine>\n",
-            "</package>\n"
-        ),
-        identifier = escape_xml(identifier),
-        title = escape_xml(&doc.title),
-        creators = creators,
-        manifest = manifest_items.join("\n"),
-        spine = spine_items.join("\n"),
-    );
-    entries.push(("OEBPS/content.opf".to_owned(), opf.into_bytes(), true));
-
+    let entries = layout_entries(doc, identifier);
     write_deterministic_zip(&entries)
 }
 
-fn push_chapter_entry(
-    entries: &mut Vec<(String, Vec<u8>, bool)>,
-    filename: &str,
-    chapter: &Chapter,
-) {
-    entries.push((
-        format!("OEBPS/{filename}"),
-        chapter.xhtml.as_bytes().to_vec(),
-        true,
+struct EpubEntry {
+    name: String,
+    data: Vec<u8>,
+    compress: bool,
+}
+
+impl EpubEntry {
+    fn new(name: &str, data: Vec<u8>, compress: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            data,
+            compress,
+        }
+    }
+
+    fn compressed(name: &str, data: Vec<u8>) -> Self {
+        Self::new(name, data, true)
+    }
+}
+
+const FIXED_ENTRIES: [(&str, &[u8], bool); 3] = [
+    ("mimetype", b"application/epub+zip", false),
+    ("META-INF/container.xml", CONTAINER_XML.as_bytes(), true),
+    ("OEBPS/style.css", STYLE_CSS.as_bytes(), true),
+];
+
+fn fixed_entries() -> Vec<EpubEntry> {
+    FIXED_ENTRIES
+        .iter()
+        .map(|&(name, data, compress)| EpubEntry::new(name, data.to_vec(), compress))
+        .collect()
+}
+
+fn layout_entries(doc: &IrDocument, identifier: &str) -> Vec<EpubEntry> {
+    let mut entries = fixed_entries();
+    let (chapters, manifest) = layout_chapters(doc);
+    entries.extend(chapters);
+    entries.push(nav_entry(doc, &manifest.nav_links));
+    entries.push(content_opf_entry(
+        doc,
+        identifier,
+        &manifest.items,
+        &manifest.spine,
     ));
+    entries
+}
+
+struct ChapterManifest {
+    items: Vec<String>,
+    spine: Vec<String>,
+    nav_links: Vec<String>,
+}
+
+impl ChapterManifest {
+    fn new(chapter_count: usize) -> Self {
+        Self {
+            items: vec![
+                r#"    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#
+                    .to_owned(),
+                r#"    <item id="css" href="style.css" media-type="text/css"/>"#.to_owned(),
+            ],
+            spine: Vec::with_capacity(chapter_count),
+            nav_links: Vec::with_capacity(chapter_count),
+        }
+    }
+
+    fn admit(&mut self, index: usize, chapter: Chapter) -> EpubEntry {
+        let num = index.saturating_add(1);
+        let filename = format!("chapter-{num:03}.xhtml");
+        let item_id = format!("chap-{num:03}");
+        self.items.push(format!(
+            r#"    <item id="{item_id}" href="{filename}" media-type="application/xhtml+xml"/>"#
+        ));
+        self.spine
+            .push(format!(r#"    <itemref idref="{item_id}"/>"#));
+        self.nav_links.push(format!(
+            r#"        <li><a href="{filename}">{}</a></li>"#,
+            escape_xml(&chapter.title)
+        ));
+        EpubEntry::compressed(&format!("OEBPS/{filename}"), chapter.xhtml.into_bytes())
+    }
+}
+
+fn layout_chapters(doc: &IrDocument) -> (Vec<EpubEntry>, ChapterManifest) {
+    let chapters = build_chapters(doc);
+    let mut manifest = ChapterManifest::new(chapters.len());
+    let entries = chapters
+        .into_iter()
+        .enumerate()
+        .map(|(index, chapter)| manifest.admit(index, chapter))
+        .collect();
+    (entries, manifest)
+}
+
+fn nav_entry(doc: &IrDocument, nav_links: &[String]) -> EpubEntry {
+    let mut xhtml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\"/>\n",
+    );
+    xhtml.push_str(&format!("  <title>{}</title>\n", escape_xml(&doc.title)));
+    xhtml.push_str("  <link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n</head>\n<body>\n  <nav epub:type=\"toc\" id=\"toc\">\n    <h1>Table of Contents</h1>\n    <ol>\n");
+    xhtml.push_str(&nav_links.join("\n"));
+    xhtml.push_str("\n    </ol>\n  </nav>\n</body>\n</html>\n");
+    EpubEntry::compressed("OEBPS/nav.xhtml", xhtml.into_bytes())
+}
+
+fn content_opf_entry(
+    doc: &IrDocument,
+    identifier: &str,
+    manifest: &[String],
+    spine: &[String],
+) -> EpubEntry {
+    let mut opf = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\">\n",
+    );
+    push_opf_metadata(&mut opf, doc, identifier);
+    opf.push_str("  <manifest>\n");
+    opf.push_str(&manifest.join("\n"));
+    opf.push_str("\n  </manifest>\n  <spine>\n");
+    opf.push_str(&spine.join("\n"));
+    opf.push_str("\n  </spine>\n</package>\n");
+    EpubEntry::compressed("OEBPS/content.opf", opf.into_bytes())
+}
+
+fn push_opf_metadata(opf: &mut String, doc: &IrDocument, identifier: &str) {
+    opf.push_str("  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
+    opf.push_str(&format!(
+        "    <dc:identifier id=\"bookid\">{}</dc:identifier>\n",
+        escape_xml(identifier)
+    ));
+    opf.push_str(&format!(
+        "    <dc:title>{}</dc:title>\n",
+        escape_xml(&doc.title)
+    ));
+    opf.push_str("    <dc:language>en</dc:language>\n");
+    push_opf_creators(opf, &doc.authors);
+    opf.push_str(
+        "    <meta property=\"dcterms:modified\">2026-01-01T00:00:00Z</meta>\n  </metadata>\n",
+    );
+}
+
+fn push_opf_creators(opf: &mut String, authors: &[String]) {
+    for author in authors {
+        opf.push_str(&format!(
+            "    <dc:creator>{}</dc:creator>\n",
+            escape_xml(author)
+        ));
+    }
 }
 
 struct Chapter {
@@ -158,50 +190,60 @@ struct Chapter {
 
 fn build_chapters(doc: &IrDocument) -> Vec<Chapter> {
     if doc.sections.is_empty() {
-        let mut body = format!("  <h1>{}</h1>\n", escape_xml(&doc.title));
-        if let Some(abs) = &doc.abstract_text {
-            body.push_str(&format!(
-                "  <section class=\"abstract\">\n    <h2>Abstract</h2>\n    <p>{}</p>\n  </section>\n",
-                escape_xml(abs)
-            ));
-        }
-        return vec![Chapter {
-            title: doc.title.clone(),
-            xhtml: wrap_xhtml(&doc.title, &body),
-        }];
+        return vec![front_matter_chapter(doc)];
     }
+    doc.sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| section_chapter(doc, index, section))
+        .collect()
+}
 
-    let mut chapters = Vec::with_capacity(doc.sections.len());
-    for (idx, section) in doc.sections.iter().enumerate() {
-        let mut body = String::new();
-        if idx == 0 {
-            body.push_str(&format!("  <h1>{}</h1>\n", escape_xml(&doc.title)));
-            if let Some(abs) = &doc.abstract_text {
-                body.push_str(&format!(
-                    "  <section class=\"abstract\">\n    <h2>Abstract</h2>\n    <p>{}</p>\n  </section>\n",
-                    escape_xml(abs)
-                ));
-            }
-        }
-        let heading_tag = match section.level {
-            1 => "h1",
-            2 => "h2",
-            3 => "h3",
-            _ => "h4",
-        };
-        body.push_str(&format!(
-            "  <{tag} id=\"{id}\">{heading}</{tag}>\n",
-            tag = heading_tag,
-            id = escape_xml(&section.id),
-            heading = escape_xml(&section.heading),
-        ));
-        render_blocks(&section.blocks, &mut body);
-        chapters.push(Chapter {
-            title: section.heading.clone(),
-            xhtml: wrap_xhtml(&section.heading, &body),
-        });
+fn front_matter_chapter(doc: &IrDocument) -> Chapter {
+    let body = front_matter_body(doc);
+    Chapter {
+        title: doc.title.clone(),
+        xhtml: wrap_xhtml(&doc.title, &body),
     }
-    chapters
+}
+
+fn front_matter_body(doc: &IrDocument) -> String {
+    let mut body = format!("  <h1>{}</h1>\n", escape_xml(&doc.title));
+    if let Some(abs) = &doc.abstract_text {
+        body.push_str(&format!(
+            "  <section class=\"abstract\">\n    <h2>Abstract</h2>\n    <p>{}</p>\n  </section>\n",
+            escape_xml(abs)
+        ));
+    }
+    body
+}
+
+fn section_chapter(doc: &IrDocument, index: usize, section: &IrSection) -> Chapter {
+    let mut body = if index == 0 {
+        front_matter_body(doc)
+    } else {
+        String::new()
+    };
+    let tag = heading_tag(section.level);
+    body.push_str(&format!(
+        "  <{tag} id=\"{id}\">{heading}</{tag}>\n",
+        id = escape_xml(&section.id),
+        heading = escape_xml(&section.heading),
+    ));
+    render_blocks(&section.blocks, &mut body);
+    Chapter {
+        title: section.heading.clone(),
+        xhtml: wrap_xhtml(&section.heading, &body),
+    }
+}
+
+fn heading_tag(level: u8) -> &'static str {
+    match level {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        _ => "h4",
+    }
 }
 
 fn render_blocks(blocks: &[IrBlock], out: &mut String) {
@@ -209,37 +251,47 @@ fn render_blocks(blocks: &[IrBlock], out: &mut String) {
     for block in blocks {
         match block {
             IrBlock::ListItem(text) => {
-                if !is_in_list {
-                    out.push_str("  <ul>\n");
-                    is_in_list = true;
-                }
+                open_list(out, &mut is_in_list);
                 out.push_str(&format!("    <li>{}</li>\n", escape_xml(text)));
             }
             other => {
-                if is_in_list {
-                    out.push_str("  </ul>\n");
-                    is_in_list = false;
-                }
-                match other {
-                    IrBlock::Paragraph(text) => {
-                        out.push_str(&format!("  <p>{}</p>\n", escape_xml(text)));
-                    }
-                    IrBlock::MathBlock(tex) => {
-                        out.push_str(&format!(
-                            "  <pre class=\"math\"><code>{}</code></pre>\n",
-                            escape_xml(tex)
-                        ));
-                    }
-                    IrBlock::CodeBlock(code) => {
-                        out.push_str(&format!("  <pre><code>{}</code></pre>\n", escape_xml(code)));
-                    }
-                    IrBlock::ListItem(_) => {}
-                }
+                close_list(out, &mut is_in_list);
+                render_block(other, out);
             }
         }
     }
-    if is_in_list {
+    close_list(out, &mut is_in_list);
+}
+
+fn open_list(out: &mut String, is_in_list: &mut bool) {
+    if !*is_in_list {
+        out.push_str("  <ul>\n");
+        *is_in_list = true;
+    }
+}
+
+fn close_list(out: &mut String, is_in_list: &mut bool) {
+    if *is_in_list {
         out.push_str("  </ul>\n");
+        *is_in_list = false;
+    }
+}
+
+fn render_block(block: &IrBlock, out: &mut String) {
+    match block {
+        IrBlock::Paragraph(text) => {
+            out.push_str(&format!("  <p>{}</p>\n", escape_xml(text)));
+        }
+        IrBlock::MathBlock(tex) => {
+            out.push_str(&format!(
+                "  <pre class=\"math\"><code>{}</code></pre>\n",
+                escape_xml(tex)
+            ));
+        }
+        IrBlock::CodeBlock(code) => {
+            out.push_str(&format!("  <pre><code>{}</code></pre>\n", escape_xml(code)));
+        }
+        IrBlock::ListItem(_) => {}
     }
 }
 
@@ -311,12 +363,26 @@ struct ZipDirectorySummary {
     cd_offset_bytes: u32,
 }
 
-fn write_deterministic_zip(entries: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8>, String> {
+/// A compressed entry payload: stored bytes borrow the caller's buffer, while
+/// deflated bytes own the encoder output.
+struct ZipPayload<'a> {
+    method: u16,
+    data: std::borrow::Cow<'a, [u8]>,
+}
+
+/// Header fields computed before compression, preserving ZIP failure order.
+struct ZipEntryPlan {
+    name_len: u16,
+    uncompressed_size_bytes: u32,
+    crc: u32,
+}
+
+fn write_deterministic_zip(entries: &[EpubEntry]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut records = Vec::with_capacity(entries.len());
 
-    for (name, data, compress) in entries {
-        write_zip_entry(&mut out, &mut records, name, data, *compress)?;
+    for entry in entries {
+        write_zip_entry(&mut out, &mut records, entry)?;
     }
 
     write_zip_central_directory(&mut out, &records)?;
@@ -326,44 +392,61 @@ fn write_deterministic_zip(entries: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8
 fn write_zip_entry(
     out: &mut Vec<u8>,
     records: &mut Vec<ZipRecord>,
-    name: &str,
-    data: &[u8],
-    compress: bool,
+    entry: &EpubEntry,
 ) -> Result<(), String> {
-    let (record, payload) = zip_entry_record(name, data, compress, out.len())?;
+    let (record, payload) =
+        zip_entry_record(entry.name.as_str(), &entry.data, entry.compress, out.len())?;
     write_zip_local_header(out, &record, &payload);
     records.push(record);
     Ok(())
 }
 
-fn zip_entry_record(
+fn zip_entry_record<'a>(
     name: &str,
-    data: &[u8],
+    data: &'a [u8],
     compress: bool,
     out_len: usize,
-) -> Result<(ZipRecord, Vec<u8>), String> {
-    let name_len = zip_u16(name.len(), "EPUB entry path exceeds u16 length")?;
-    let uncompressed_size_bytes = zip_u32(data.len(), "EPUB entry exceeds 4 GiB ZIP limit")?;
-    let crc = zip_crc(data);
-    let (method, payload) = zip_payload(data, compress)?;
-    let compressed_size_bytes = zip_u32(
-        payload.len(),
-        "EPUB compressed entry exceeds 4 GiB ZIP limit",
-    )?;
-    let local_offset_bytes = zip_u32(out_len, "EPUB archive exceeds 4 GiB ZIP limit")?;
-    let record = ZipRecord {
-        name: name.as_bytes().to_vec(),
-        name_len,
-        crc,
-        compressed_size_bytes,
-        uncompressed_size_bytes,
-        method,
-        local_offset_bytes,
-    };
+) -> Result<(ZipRecord, ZipPayload<'a>), String> {
+    let plan = zip_entry_plan(name, data)?;
+    let payload = zip_payload(data, compress)?;
+    let record = zip_record(name, plan, &payload, out_len)?;
     Ok((record, payload))
 }
 
-fn write_zip_local_header(out: &mut Vec<u8>, record: &ZipRecord, payload: &[u8]) {
+fn zip_entry_plan(name: &str, data: &[u8]) -> Result<ZipEntryPlan, String> {
+    let name_len = zip_u16(name.len(), "EPUB entry path exceeds u16 length")?;
+    let uncompressed_size_bytes = zip_u32(data.len(), "EPUB entry exceeds 4 GiB ZIP limit")?;
+    let crc = zip_crc(data);
+    Ok(ZipEntryPlan {
+        name_len,
+        uncompressed_size_bytes,
+        crc,
+    })
+}
+
+fn zip_record(
+    name: &str,
+    plan: ZipEntryPlan,
+    payload: &ZipPayload<'_>,
+    out_len: usize,
+) -> Result<ZipRecord, String> {
+    let compressed_size_bytes = zip_u32(
+        payload.data.len(),
+        "EPUB compressed entry exceeds 4 GiB ZIP limit",
+    )?;
+    let local_offset_bytes = zip_u32(out_len, "EPUB archive exceeds 4 GiB ZIP limit")?;
+    Ok(ZipRecord {
+        name: name.as_bytes().to_vec(),
+        name_len: plan.name_len,
+        crc: plan.crc,
+        compressed_size_bytes,
+        uncompressed_size_bytes: plan.uncompressed_size_bytes,
+        method: payload.method,
+        local_offset_bytes,
+    })
+}
+
+fn write_zip_local_header(out: &mut Vec<u8>, record: &ZipRecord, payload: &ZipPayload<'_>) {
     // Local file header (30 bytes + name)
     out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
     out.extend_from_slice(&20_u16.to_le_bytes()); // version needed: 2.0
@@ -377,7 +460,7 @@ fn write_zip_local_header(out: &mut Vec<u8>, record: &ZipRecord, payload: &[u8])
     out.extend_from_slice(&record.name_len.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes()); // extra len
     out.extend_from_slice(&record.name);
-    out.extend_from_slice(payload);
+    out.extend_from_slice(payload.data.as_ref());
 }
 
 fn write_zip_central_directory(out: &mut Vec<u8>, records: &[ZipRecord]) -> Result<(), String> {
@@ -440,24 +523,36 @@ fn zip_crc(data: &[u8]) -> u32 {
     crc.sum()
 }
 
-fn zip_payload(data: &[u8], compress: bool) -> Result<(u16, Vec<u8>), String> {
-    if compress {
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder
-            .write_all(data)
-            .map_err(|error| format!("EPUB deflate error: {error}"))?;
-        let compressed = encoder
-            .finish()
-            .map_err(|error| format!("EPUB deflate finish error: {error}"))?;
-        if compressed.len() < data.len() {
-            Ok((8, compressed))
-        } else {
-            Ok((0, data.to_vec()))
-        }
-    } else {
-        Ok((0, data.to_vec()))
+fn stored_payload(data: &[u8]) -> ZipPayload<'_> {
+    ZipPayload {
+        method: 0,
+        data: std::borrow::Cow::Borrowed(data),
     }
+}
+
+fn zip_payload(data: &[u8], compress: bool) -> Result<ZipPayload<'_>, String> {
+    if !compress {
+        return Ok(stored_payload(data));
+    }
+    let compressed = deflate(data)?;
+    if compressed.len() < data.len() {
+        Ok(ZipPayload {
+            method: 8,
+            data: std::borrow::Cow::Owned(compressed),
+        })
+    } else {
+        Ok(stored_payload(data))
+    }
+}
+
+fn deflate(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
+    encoder
+        .write_all(data)
+        .map_err(|error| format!("EPUB deflate error: {error}"))?;
+    encoder
+        .finish()
+        .map_err(|error| format!("EPUB deflate finish error: {error}"))
 }
 
 #[cfg(test)]
@@ -500,7 +595,7 @@ mod tests {
         assert_eq!(&first[0..4], b"PK\x03\x04");
         let method = u16::from_le_bytes([first[8], first[9]]);
         assert_eq!(method, 0, "mimetype must be stored uncompressed");
-        let name_len = u16::from_le_bytes([first[26], first[27]]) as usize;
+        let name_len = usize::from(u16::from_le_bytes([first[26], first[27]]));
         assert_eq!(&first[30..30 + name_len], b"mimetype");
         let data_start = 30 + name_len;
         assert_eq!(
