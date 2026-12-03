@@ -146,21 +146,7 @@ impl ViewReader {
             .filter(|record| {
                 record.scope == self.scope && record.kind == mneme_core::RecordKind::Checkpoint
             })
-            .map(|record| super::audit::CheckpointSummary {
-                checkpoint: record.record_id,
-                goal: record
-                    .payload
-                    .get("goal")
-                    .and_then(mneme_core::Value::as_string)
-                    .unwrap_or("<unnamed task>")
-                    .to_owned(),
-                state: record
-                    .payload
-                    .get("state")
-                    .and_then(mneme_core::Value::as_symbol)
-                    .map_or("unknown", |symbol| symbol.as_str())
-                    .to_owned(),
-            })
+            .map(checkpoint_summary)
             .collect::<Vec<_>>();
         checkpoints.sort_by_key(|checkpoint| checkpoint.checkpoint.to_hex());
         Ok(checkpoints)
@@ -184,43 +170,68 @@ impl ViewReader {
         if record.scope != self.scope {
             return Err(super::super::UiError::Denied);
         }
-        let (checkpoint_revision, episode_ids, verified_ids) =
-            view.checkpoint_revision(checkpoint)?;
-        let goal = super::audit::checkpoint_goal(record);
-        let state = super::audit::checkpoint_state(record);
-        let note = super::audit::checkpoint_note(record);
-        let verified_ids = verified_ids
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        let episodes = super::audit::checkpoint_episode_groups(
-            &view,
-            episode_ids,
-            &verified_ids,
-            &self.scope,
-        )?;
-        let current_revision = view.revision();
-        Ok(super::audit::CheckpointInspection {
-            metadata,
-            checkpoint,
-            goal,
-            state,
-            note,
-            checkpoint_revision,
-            current_revision,
-            revision_changed: checkpoint_revision != current_revision,
-            planned: episodes.planned,
-            attempts: episodes.attempts,
-            observations: episodes.observations,
-            outcomes: episodes.outcomes,
-            other: episodes.other,
-            verified_outcomes: verified_ids.into_iter().collect(),
-            unresolved_attempts: episodes.unresolved_attempts,
-        })
+        inspect_scoped_checkpoint(&view, record, metadata)
     }
 
     /// Open one handle on this reader's workspace.
     pub(crate) fn workspace_handle(&self) -> Result<mneme_store::Workspace, super::super::UiError> {
         super::super::open_workspace_with(&self.root, &self.clock, &self.faults, &self.cache)
+    }
+}
+
+fn checkpoint_summary(record: &mneme_core::RecordEnvelope) -> super::audit::CheckpointSummary {
+    super::audit::CheckpointSummary {
+        checkpoint: record.record_id,
+        goal: super::audit::checkpoint_goal(record),
+        state: super::audit::checkpoint_state(record),
+    }
+}
+
+fn inspect_scoped_checkpoint(
+    view: &mneme_memory::View,
+    record: &mneme_core::RecordEnvelope,
+    metadata: super::ViewMetadata,
+) -> Result<super::audit::CheckpointInspection, super::super::UiError> {
+    let (checkpoint_revision, ids, verified) = view.checkpoint_revision(record.record_id)?;
+    let verified = verified
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let groups = super::audit::checkpoint_episode_groups(view, ids, &verified, &metadata.scope)?;
+    Ok(assemble_checkpoint(
+        record,
+        metadata,
+        (checkpoint_revision, view.revision()),
+        groups,
+        verified,
+    ))
+}
+
+fn assemble_checkpoint(
+    record: &mneme_core::RecordEnvelope,
+    metadata: super::ViewMetadata,
+    (checkpoint_revision, current_revision): (
+        mneme_core::WorkspaceRevisionId,
+        mneme_core::WorkspaceRevisionId,
+    ),
+    episodes: super::audit::CheckpointEpisodeGroups,
+    verified: std::collections::BTreeSet<mneme_core::RecordId>,
+) -> super::audit::CheckpointInspection {
+    super::audit::CheckpointInspection {
+        metadata,
+        checkpoint: record.record_id,
+        goal: super::audit::checkpoint_goal(record),
+        state: super::audit::checkpoint_state(record),
+        note: super::audit::checkpoint_note(record),
+        checkpoint_revision,
+        current_revision,
+        revision_changed: checkpoint_revision != current_revision,
+        planned: episodes.planned,
+        attempts: episodes.attempts,
+        observations: episodes.observations,
+        outcomes: episodes.outcomes,
+        other: episodes.other,
+        verified_outcomes: verified.into_iter().collect(),
+        unresolved_attempts: episodes.unresolved_attempts,
     }
 }
 

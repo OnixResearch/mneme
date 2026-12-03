@@ -1,5 +1,6 @@
 /// One kind of persisted draft artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum DraftArtifact {
     Final,
     Temporary,

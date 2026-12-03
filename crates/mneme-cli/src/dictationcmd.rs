@@ -274,19 +274,7 @@ fn finish(
     started: std::time::Instant,
     result: Result<(), String>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    // Always close capture and clean non-retained bytes, even if a barrier or
-    // journal write failed. A lost response leaves a discoverable journal.
-    let capture = session
-        .live
-        .journal
-        .finish_capture(session.recording.stop());
-    session.live.journal.elapsed_ms = mneme_desktop::model::views::runtime::elapsed_ms(started);
-    let saved = session.live.store.save(&session.live.journal);
-    if session.live.is_non_retained {
-        session.live.store.discard_audio().map_err(cli)?;
-    }
-    saved.map_err(cli)?;
-    capture.map_err(cli)?;
+    stop_capture(session.recording, &mut session.live, started)?;
     let published = mneme_desktop::model::dictation::publication::finish(
         &mut session.live.store,
         &mut session.live.journal,
@@ -298,6 +286,24 @@ fn finish(
     result.map_err(cli)?;
     published.map_err(cli)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "android"))]
+fn stop_capture(
+    recording: mneme_desktop::model::audio::Recording,
+    live: &mut Live,
+    started: std::time::Instant,
+) -> Result<(), crate::CliError> {
+    // Always close capture and clean non-retained bytes, even if a barrier or
+    // journal write failed. A lost response leaves a discoverable journal.
+    let capture = live.journal.finish_capture(recording.stop());
+    live.journal.elapsed_ms = mneme_desktop::model::views::runtime::elapsed_ms(started);
+    let saved = live.store.save(&live.journal);
+    if live.is_non_retained {
+        live.store.discard_audio().map_err(cli)?;
+    }
+    saved.map_err(cli)?;
+    capture.map_err(cli)
 }
 
 #[cfg(not(target_os = "android"))]

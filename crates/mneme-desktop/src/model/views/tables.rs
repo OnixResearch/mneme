@@ -63,7 +63,7 @@ impl TableCell {
                 .map_err(|_| {
                     super::super::UiError::State("double cell value is not a number".to_owned())
                 }),
-            _ => Err(super::super::UiError::State(
+            Some(_) | None => Err(super::super::UiError::State(
                 "cell has no editable typed value".to_owned(),
             )),
         }
@@ -171,35 +171,51 @@ pub(crate) fn build_table_page(
     scope: &mneme_core::ScopeId,
     query: &TableQuery,
 ) -> Result<TablePage, super::super::UiError> {
-    let (limit, filter) = validate_table_query(query)?;
+    let (page_size_rows, filter) = validate_table_query(query)?;
     let snapshot = workspace.snapshot()?;
     let metadata = super::ViewMetadata::from_snapshot(&snapshot, scope);
     let (property_names, documents_by_entity) = table_schema_data(&snapshot, scope);
     let columns = table_columns(&property_names);
     let mut rows = table_rows(&snapshot, scope, &property_names, &documents_by_entity);
     if let Some(filter) = filter {
-        rows.retain(|row| {
-            row.label.to_lowercase().contains(&filter)
-                || row
-                    .cells
-                    .iter()
-                    .any(|cell| cell.display.to_lowercase().contains(&filter))
-        });
+        rows.retain(|row| row_matches(row, &filter));
     }
-    let total_matching = rows.len();
     sort_table_rows(&mut rows, &columns, query.sort.as_ref())?;
-    let rows = rows.into_iter().skip(query.offset).take(limit).collect();
-    Ok(TablePage {
+    Ok(select_page(metadata, columns, rows, query, page_size_rows))
+}
+
+fn row_matches(row: &TableRow, filter: &str) -> bool {
+    row.label.to_lowercase().contains(filter)
+        || row
+            .cells
+            .iter()
+            .any(|cell| cell.display.to_lowercase().contains(filter))
+}
+
+fn select_page(
+    metadata: super::ViewMetadata,
+    columns: Vec<TableColumn>,
+    rows: Vec<TableRow>,
+    query: &TableQuery,
+    page_size_rows: usize,
+) -> TablePage {
+    let total_matching = rows.len();
+    let rows = rows
+        .into_iter()
+        .skip(query.offset)
+        .take(page_size_rows)
+        .collect();
+    TablePage {
         metadata,
         columns,
         rows,
         total_matching,
         offset: query.offset,
-        limit,
+        limit: page_size_rows,
         // Rows are filtered and sorted before the page is cut, so one page's
         // order is the whole matching result's order.
         ordering: OrderingCoverage::FullResult,
-    })
+    }
 }
 
 fn validate_table_query(
@@ -210,7 +226,7 @@ fn validate_table_query(
             "table page size must be positive".to_owned(),
         ));
     }
-    let limit = query.limit.min(super::limits::TABLE_MAX_LIMIT);
+    let page_size_rows = query.limit.min(super::limits::TABLE_MAX_LIMIT);
     let filter = match query.filter.as_ref() {
         Some(filter) if filter.text.chars().count() > super::limits::TABLE_MAX_FILTER_CHARS => {
             return Err(super::super::UiError::State(format!(
@@ -219,9 +235,9 @@ fn validate_table_query(
             )));
         }
         Some(filter) if !filter.text.trim().is_empty() => Some(filter.text.to_lowercase()),
-        _ => None,
+        Some(_) | None => None,
     };
-    Ok((limit, filter))
+    Ok((page_size_rows, filter))
 }
 
 fn table_schema_data(
@@ -305,22 +321,7 @@ fn table_entity_row(
         .and_then(mneme_core::Value::as_string)
         .unwrap_or("<unlabelled>")
         .to_owned();
-    let properties = record
-        .payload
-        .get("properties")
-        .and_then(mneme_core::Value::as_dictionary)
-        .cloned()
-        .unwrap_or_default();
-    let mut cells = property_names
-        .iter()
-        .map(|name| table_property_cell(record.record_id, name, &properties))
-        .collect::<Vec<_>>();
-    cells.push(table_document_cell(
-        documents_by_entity
-            .get(&record.record_id)
-            .copied()
-            .unwrap_or(0),
-    ));
+    let cells = row_cells(record, property_names, documents_by_entity);
     TableRow {
         projection: super::entities::ProjectionId(format!("component.{}", record.record_id)),
         canonical: record.record_id,
@@ -329,44 +330,72 @@ fn table_entity_row(
     }
 }
 
+fn row_cells(
+    record: &mneme_core::RecordEnvelope,
+    property_names: &std::collections::BTreeSet<String>,
+    documents_by_entity: &std::collections::BTreeMap<mneme_core::RecordId, usize>,
+) -> Vec<TableCell> {
+    let properties = record
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary);
+    let mut cells = Vec::with_capacity(property_names.len().saturating_add(1));
+    cells.extend(
+        property_names
+            .iter()
+            .map(|name| table_property_cell(record.record_id, name, properties)),
+    );
+    cells.push(table_document_cell(
+        documents_by_entity
+            .get(&record.record_id)
+            .copied()
+            .unwrap_or(0),
+    ));
+    cells
+}
+
 fn table_property_cell(
     entity: mneme_core::RecordId,
     name: &str,
-    properties: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+    properties: Option<&std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>>,
 ) -> TableCell {
-    let (display, typed, mapping, explanation) = match properties
-        .get(&mneme_core::Value::symbol(name.to_owned()))
-    {
-        Some(value) if super::entities::editable_scalar(value) => (
-            table_display(value),
-            Some(value.clone()),
-            Some(TableCellMapping {
-                entity,
-                property: name.to_owned(),
-            }),
-            None,
-        ),
-        Some(value) => (
-            table_display(value),
-            Some(value.clone()),
-            None,
-            Some("unsupported typed property; inspect as data, not an editable string".to_owned()),
-        ),
-        None => (
-            String::new(),
-            None,
-            None,
-            Some(
-                "property is absent; add it through the property editor before editing".to_owned(),
-            ),
-        ),
-    };
+    let column = format!("property:{name}");
+    match properties.and_then(|dict| dict.get(&mneme_core::Value::symbol(name.to_owned()))) {
+        Some(value) => present_property(column, entity, name, value),
+        None => absent_property(column),
+    }
+}
+
+fn present_property(
+    column: String,
+    entity: mneme_core::RecordId,
+    name: &str,
+    value: &mneme_core::Value,
+) -> TableCell {
+    let is_editable = super::entities::editable_scalar(value);
     TableCell {
-        column: format!("property:{name}"),
-        display,
-        typed,
-        mapping,
-        explanation,
+        column,
+        display: table_display(value),
+        typed: Some(value.clone()),
+        mapping: is_editable.then(|| TableCellMapping {
+            entity,
+            property: name.to_owned(),
+        }),
+        explanation: (!is_editable).then(|| {
+            "unsupported typed property; inspect as data, not an editable string".to_owned()
+        }),
+    }
+}
+
+fn absent_property(column: String) -> TableCell {
+    TableCell {
+        column,
+        display: String::new(),
+        typed: None,
+        mapping: None,
+        explanation: Some(
+            "property is absent; add it through the property editor before editing".to_owned(),
+        ),
     }
 }
 
@@ -395,28 +424,27 @@ fn sort_table_rows(
                 sort.column
             )));
         }
-        rows.sort_by(|left, right| {
-            let left_key = left
-                .cells
-                .iter()
-                .find(|cell| cell.column == sort.column)
-                .and_then(|cell| cell.typed.as_ref());
-            let right_key = right
-                .cells
-                .iter()
-                .find(|cell| cell.column == sort.column)
-                .and_then(|cell| cell.typed.as_ref());
-            let order = left_key
-                .cmp(&right_key)
-                .then_with(|| left.canonical.to_hex().cmp(&right.canonical.to_hex()));
-            if sort.descending {
-                order.reverse()
-            } else {
-                order
-            }
-        });
+        rows.sort_by(|left, right| compare_rows(left, right, sort));
     } else {
         rows.sort_by_key(|left| left.canonical.to_hex());
     }
     Ok(())
+}
+
+fn compare_rows(left: &TableRow, right: &TableRow, sort: &TableSort) -> std::cmp::Ordering {
+    let order = sort_key(left, &sort.column)
+        .cmp(&sort_key(right, &sort.column))
+        .then_with(|| left.canonical.to_hex().cmp(&right.canonical.to_hex()));
+    if sort.descending {
+        order.reverse()
+    } else {
+        order
+    }
+}
+
+fn sort_key<'a>(row: &'a TableRow, column: &str) -> Option<&'a mneme_core::Value> {
+    row.cells
+        .iter()
+        .find(|cell| cell.column == column)
+        .and_then(|cell| cell.typed.as_ref())
 }

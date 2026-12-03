@@ -16,6 +16,7 @@ pub(crate) struct DrawingArgs {
 }
 
 #[derive(clap::Subcommand)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Create an empty editable ink note, without starting recognition.
     New {
@@ -172,12 +173,16 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError
 }
 
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
+    run_action(command).map(|()| std::process::ExitCode::SUCCESS)
+}
+
+fn run_action(command: Command) -> Result<(), crate::CliError> {
     match command {
         Command::New { vault: args, title } => imported(
             vault(&args)?
                 .create_ink(&title, mneme_notes::ink::Capabilities::UNOBSERVED)
                 .map_err(error)?,
-        )?,
+        ),
         Command::Import {
             vault: args,
             file,
@@ -189,46 +194,41 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
                     &title,
                 )
                 .map_err(error)?,
-        )?,
+        ),
         Command::Original { drawing, out } => write_new(
             &out,
             &vault(&drawing.vault)?
                 .ink_original(pin(&drawing)?)
                 .map_err(error)?,
-        )?,
-        Command::Show(drawing) => {
-            run_show(drawing)?;
-        }
-        Command::History(drawing) => {
-            let history = vault(&drawing.vault)?
-                .ink_history(pin(&drawing)?.source())
-                .map_err(error)?;
-            crate::print_json(
-                &serde_json::json!({"pins":history.pins.into_iter().map(mneme_desktop::model::media::ink::target).collect::<Vec<_>>(),"has-more":history.has_more}),
-            )?;
-        }
+        ),
+        Command::Show(drawing) => run_show(drawing),
+        Command::History(drawing) => run_history(drawing),
         Command::Edit {
             drawing,
             note: named,
             file,
-        } => {
-            run_edit(drawing, named, file)?;
-        }
+        } => run_edit(drawing, named, file),
         Command::Recover {
             drawing,
             note: named,
             index,
             as_new_note,
-        } => {
-            run_recover(drawing, named, index, as_new_note)?;
-        }
-        Command::Raster(args) => run_raster(&args)?,
-        Command::Recognize(args) => recognition(&args, Recognition::Run)?,
-        Command::Reprocess(args) => recognition(&args, Recognition::Reprocess)?,
-        Command::Status(args) => recognition(&args, Recognition::Status)?,
-        Command::Worker(args) => worker(&args)?,
+        } => run_recover(drawing, named, index, as_new_note),
+        Command::Raster(args) => run_raster(&args),
+        Command::Recognize(args) => recognition(&args, Recognition::Run),
+        Command::Reprocess(args) => recognition(&args, Recognition::Reprocess),
+        Command::Status(args) => recognition(&args, Recognition::Status),
+        Command::Worker(args) => worker(&args),
     }
-    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn run_history(drawing: DrawingArgs) -> Result<(), crate::CliError> {
+    let history = vault(&drawing.vault)?
+        .ink_history(pin(&drawing)?.source())
+        .map_err(error)?;
+    crate::print_json(
+        &serde_json::json!({"pins":history.pins.into_iter().map(mneme_desktop::model::media::ink::target).collect::<Vec<_>>(),"has-more":history.has_more}),
+    )
 }
 
 fn run_raster(args: &RasterArgs) -> Result<(), crate::CliError> {

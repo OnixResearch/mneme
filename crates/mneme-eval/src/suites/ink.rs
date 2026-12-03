@@ -557,7 +557,7 @@ fn require_forgotten(
     recovered: &mneme_desktop::model::media::ink::Note,
     derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
-    require_ink_sources_absent(vault, capture, recovered.capture, derived)?;
+    require_sources_absent(vault, capture, recovered.capture, derived)?;
     if !vault
         .capture_review(capture)
         .map_err(err)?
@@ -569,16 +569,16 @@ fn require_forgotten(
     Ok(())
 }
 
-fn require_ink_sources_absent(
+fn require_sources_absent(
     vault: &mneme_desktop::notes::Vault,
     capture: mneme_core::SourcePin,
     recovered: mneme_core::SourcePin,
     derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
-    let original_is_readable = [capture, recovered]
+    let is_original_readable = [capture, recovered]
         .into_iter()
         .any(|pin| vault.ink_original(pin).is_ok());
-    if original_is_readable || derivative_is_readable(vault, derived) {
+    if is_original_readable || derivative_is_readable(vault, derived) {
         return Err(
             "forgetting left ink, a recovered copy or a raster derivative readable".to_owned(),
         );

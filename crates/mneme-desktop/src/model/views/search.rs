@@ -10,6 +10,29 @@ pub struct RecallOutcome {
     pub error: Option<String>,
 }
 
+fn recall_outcome(
+    query_id: u64,
+    query: String,
+    result: Result<mneme_recall::Response, super::super::UiError>,
+) -> RecallOutcome {
+    match result {
+        Ok(response) => RecallOutcome {
+            query_id,
+            query,
+            status: response.status,
+            response: Some(response),
+            error: None,
+        },
+        Err(error) => RecallOutcome {
+            query_id,
+            query,
+            status: mneme_recall::Execution::Failed,
+            response: None,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ActiveRecall {
     query_id: u64,
@@ -43,20 +66,9 @@ impl RecallSession {
         &mut self,
         query: impl Into<String>,
     ) -> (u64, std::sync::Arc<std::sync::atomic::AtomicBool>) {
-        if let Some(active) = &self.active {
-            active
-                .cancellation
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.cancel_active_worker();
         if let Some(previous) = self.current.take() {
-            self.superseded.push(previous);
-            let excess = self
-                .superseded
-                .len()
-                .saturating_sub(super::limits::RECALL_SUPERSEDED_LIMIT);
-            if excess > 0 {
-                self.superseded.drain(0..excess);
-            }
+            self.keep_superseded(previous);
         }
         self.next_id = self.next_id.saturating_add(1);
         let query = query.into();
@@ -97,23 +109,7 @@ impl RecallSession {
         query: impl Into<String>,
         result: Result<mneme_recall::Response, super::super::UiError>,
     ) -> bool {
-        let query = query.into();
-        let outcome = match result {
-            Ok(response) => RecallOutcome {
-                query_id,
-                query: query.clone(),
-                status: response.status,
-                response: Some(response),
-                error: None,
-            },
-            Err(error) => RecallOutcome {
-                query_id,
-                query,
-                status: mneme_recall::Execution::Failed,
-                response: None,
-                error: Some(error.to_string()),
-            },
-        };
+        let outcome = recall_outcome(query_id, query.into(), result);
         let is_accepted = self
             .active
             .as_ref()
@@ -122,16 +118,28 @@ impl RecallSession {
             self.active = None;
             self.current = Some(outcome);
         } else {
-            self.superseded.push(outcome);
-            let excess = self
-                .superseded
-                .len()
-                .saturating_sub(super::limits::RECALL_SUPERSEDED_LIMIT);
-            if excess > 0 {
-                self.superseded.drain(0..excess);
-            }
+            self.keep_superseded(outcome);
         }
         is_accepted
+    }
+
+    fn cancel_active_worker(&self) {
+        if let Some(active) = &self.active {
+            active
+                .cancellation
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn keep_superseded(&mut self, outcome: RecallOutcome) {
+        self.superseded.push(outcome);
+        let excess = self
+            .superseded
+            .len()
+            .saturating_sub(super::limits::RECALL_SUPERSEDED_LIMIT);
+        if excess > 0 {
+            self.superseded.drain(0..excess);
+        }
     }
 
     pub fn is_running(&self) -> bool {

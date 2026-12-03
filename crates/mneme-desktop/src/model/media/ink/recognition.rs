@@ -379,7 +379,7 @@ pub fn job(
         &selection_json,
         &artifacts,
     );
-    Ok(recognition_request(vault, capture, recognizer, plan))
+    Ok(region_request(vault, capture, recognizer, plan))
 }
 
 fn region_plan(
@@ -435,7 +435,7 @@ fn describe_adapter(
     recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; report dimensions describe the derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
 }
 
-fn recognition_request(
+fn region_request(
     vault: &crate::notes::Vault,
     capture: mneme_core::SourcePin,
     recognizer: mneme_consolidation::recognition::Recognizer,

@@ -32,25 +32,39 @@ impl super::views::runtime::ViewReader {
             .iter()
             .filter(|record| record.scope == self.scope)
             .collect();
-        let labels: std::collections::BTreeMap<mneme_core::RecordId, String> = records
-            .iter()
-            .filter(|record| record.kind == mneme_core::RecordKind::Entity)
-            .filter_map(|record| {
-                let label = record
-                    .payload
-                    .get("label")
-                    .and_then(mneme_core::Value::as_string)?;
-                Some((record.record_id, label.to_owned()))
-            })
-            .collect();
-        let collected = collect(&records, &labels);
-        Ok(Inbox {
-            metadata,
-            proposals: mneme_notes::listing::inbox::pending(collected.proposals),
-            activity: mneme_notes::listing::inbox::feed(collected.events, own_actor),
-            comments: super::comments::waiting_of(&records),
-        })
+        Ok(assemble_inbox(&records, metadata, own_actor))
     }
+}
+
+fn assemble_inbox(
+    records: &[&mneme_core::RecordEnvelope],
+    metadata: super::views::ViewMetadata,
+    own_actor: &str,
+) -> Inbox {
+    let labels = entity_labels(records);
+    let collected = collect(records, &labels);
+    Inbox {
+        metadata,
+        proposals: mneme_notes::listing::inbox::pending(collected.proposals),
+        activity: mneme_notes::listing::inbox::feed(collected.events, own_actor),
+        comments: super::comments::waiting_of(records),
+    }
+}
+
+fn entity_labels(
+    records: &[&mneme_core::RecordEnvelope],
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    records
+        .iter()
+        .filter(|record| record.kind == mneme_core::RecordKind::Entity)
+        .filter_map(|record| {
+            let label = record
+                .payload
+                .get("label")
+                .and_then(mneme_core::Value::as_string)?;
+            Some((record.record_id, label.to_owned()))
+        })
+        .collect()
 }
 
 /// The proposals and events of the scope's assertions, decisions and episodes.

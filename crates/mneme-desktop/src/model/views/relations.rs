@@ -120,13 +120,27 @@ pub(crate) fn build_graph_page(
     scope: &mneme_core::ScopeId,
     query: &GraphQuery,
 ) -> Result<GraphPage, super::super::UiError> {
-    let (max_nodes, max_edges, max_depth) = graph_limits(query)?;
+    let limits = graph_limits(query)?;
     let snapshot = workspace.snapshot()?;
+    validate_root(&snapshot, scope, query.root)?;
+    let metadata = super::ViewMetadata::from_snapshot(&snapshot, scope);
+    let entities = graph_entities(&snapshot, scope);
+    let indexes = graph_record_indexes(&snapshot, scope);
+    let (walk, ignored) = walk_snapshot(&snapshot, scope, &entities, query.root, limits);
+    let nodes = graph_nodes(&walk, &entities, &indexes)?;
+    Ok(finish_page(metadata, nodes, walk, limits, ignored))
+}
+
+fn validate_root(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    requested: mneme_core::RecordId,
+) -> Result<(), super::super::UiError> {
     let root = snapshot
         .records
         .iter()
-        .find(|record| record.record_id == query.root)
-        .ok_or(mneme_doc::DocumentError::Missing(query.root))?;
+        .find(|record| record.record_id == requested)
+        .ok_or(mneme_doc::DocumentError::Missing(requested))?;
     if root.scope != *scope {
         return Err(super::super::UiError::Denied);
     }
@@ -135,55 +149,87 @@ pub(crate) fn build_graph_page(
             "graph root is not an entity record".to_owned(),
         ));
     }
-    let metadata = super::ViewMetadata::from_snapshot(&snapshot, scope);
-    let entities = snapshot
+    Ok(())
+}
+
+type EntityIndex<'a> =
+    std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>;
+
+fn graph_entities<'a>(
+    snapshot: &'a mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+) -> EntityIndex<'a> {
+    snapshot
         .records
         .iter()
         .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
         .map(|record| (record.record_id, record))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let indexes = graph_record_indexes(&snapshot, scope);
-    let (relations, adjacency, ignored_non_entity_relations) =
-        graph_relations(&snapshot, scope, &entities);
+        .collect()
+}
+
+fn walk_snapshot(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    entities: &EntityIndex<'_>,
+    root: mneme_core::RecordId,
+    limits: GraphLimits,
+) -> (GraphWalk, usize) {
+    let (relations, adjacency, ignored) = relation_index(snapshot, scope, entities);
     let walk = walk_graph(GraphWalkOptions {
-        root: root.record_id,
+        root,
         relations: &relations,
         adjacency: &adjacency,
-        max_nodes,
-        max_edges,
-        max_depth,
+        max_nodes: limits.nodes,
+        max_edges: limits.edges,
+        max_depth: limits.depth,
     });
-    let mut nodes = graph_nodes(&walk, &entities, &indexes)?;
+    (walk, ignored)
+}
+
+fn finish_page(
+    metadata: super::ViewMetadata,
+    mut nodes: Vec<GraphNode>,
+    walk: GraphWalk,
+    limits: GraphLimits,
+    ignored_non_entity_relations: usize,
+) -> GraphPage {
     nodes.sort_by_key(|node| node.canonical.to_hex());
     let mut edges = walk.edges.into_values().collect::<Vec<_>>();
     edges.sort_by_key(|edge| edge.canonical.to_hex());
-    Ok(GraphPage {
+    GraphPage {
         metadata,
         nodes,
         edges,
-        max_nodes,
-        max_edges,
-        max_depth,
+        max_nodes: limits.nodes,
+        max_edges: limits.edges,
+        max_depth: limits.depth,
         coverage: GraphCoverage {
             node_limit_reached: walk.node_limit_reached,
             edge_limit_reached: walk.edge_limit_reached,
             depth_limit_reached: walk.depth_limit_reached,
             ignored_non_entity_relations,
         },
-    })
+    }
 }
 
-fn graph_limits(query: &GraphQuery) -> Result<(usize, usize, usize), super::super::UiError> {
+#[derive(Clone, Copy)]
+struct GraphLimits {
+    nodes: usize,
+    edges: usize,
+    depth: usize,
+}
+
+fn graph_limits(query: &GraphQuery) -> Result<GraphLimits, super::super::UiError> {
     if query.max_nodes == 0 {
         return Err(super::super::UiError::State(
             "graph node limit must be positive".to_owned(),
         ));
     }
-    Ok((
-        query.max_nodes.min(super::limits::GRAPH_MAX_NODES),
-        query.max_edges.min(super::limits::GRAPH_MAX_EDGES),
-        query.max_depth.min(super::limits::GRAPH_MAX_DEPTH),
-    ))
+    Ok(GraphLimits {
+        nodes: query.max_nodes.min(super::limits::GRAPH_MAX_NODES),
+        edges: query.max_edges.min(super::limits::GRAPH_MAX_EDGES),
+        depth: query.max_depth.min(super::limits::GRAPH_MAX_DEPTH),
+    })
 }
 
 struct GraphRecordIndexes {
@@ -244,85 +290,88 @@ fn graph_record_indexes(
         .iter()
         .filter(|record| record.scope == *scope)
     {
-        match record.kind {
-            mneme_core::RecordKind::Document => {
-                if let Ok(document) = mneme_doc::DocumentView::parse(record.clone())
-                    && let Some(entity) = document.entity
-                {
-                    indexes
-                        .documents_by_entity
-                        .entry(entity)
-                        .or_default()
-                        .push(record.record_id);
-                }
-            }
-            mneme_core::RecordKind::Assertion => {
-                if let Some(subject) = record
-                    .payload
-                    .get("subject")
-                    .and_then(super::super::reference_target)
-                {
-                    indexes
-                        .assertions_by_subject
-                        .entry(subject)
-                        .or_default()
-                        .push(record.record_id);
-                }
-            }
-            mneme_core::RecordKind::Evidence => {
-                if let Some(assertion) = record
-                    .payload
-                    .get("assertion")
-                    .and_then(super::super::reference_target)
-                {
-                    indexes
-                        .evidence_by_assertion
-                        .entry(assertion)
-                        .or_default()
-                        .push(record.record_id);
-                }
-            }
-            _ => {}
-        }
+        index_bound_record(&mut indexes, record);
     }
     indexes
 }
 
-fn graph_relations(
+fn index_bound_record(indexes: &mut GraphRecordIndexes, record: &mneme_core::RecordEnvelope) {
+    match record.kind {
+        mneme_core::RecordKind::Document => index_binding(
+            &mut indexes.documents_by_entity,
+            record.record_id,
+            mneme_doc::DocumentView::parse(record.clone())
+                .ok()
+                .and_then(|doc| doc.entity),
+        ),
+        mneme_core::RecordKind::Assertion => index_binding(
+            &mut indexes.assertions_by_subject,
+            record.record_id,
+            payload_target(record, "subject"),
+        ),
+        mneme_core::RecordKind::Evidence => index_binding(
+            &mut indexes.evidence_by_assertion,
+            record.record_id,
+            payload_target(record, "assertion"),
+        ),
+        _ => {}
+    }
+}
+
+fn index_binding(
+    index: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<mneme_core::RecordId>>,
+    source: mneme_core::RecordId,
+    target: Option<mneme_core::RecordId>,
+) {
+    if let Some(target) = target {
+        index.entry(target).or_default().push(source);
+    }
+}
+
+fn payload_target(record: &mneme_core::RecordEnvelope, name: &str) -> Option<mneme_core::RecordId> {
+    record
+        .payload
+        .get(name)
+        .and_then(super::super::reference_target)
+}
+
+fn relation_index(
     snapshot: &mneme_store::Snapshot,
     scope: &mneme_core::ScopeId,
-    entities: &std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
+    entities: &EntityIndex<'_>,
 ) -> (Vec<GraphRelation>, GraphAdjacency, usize) {
     let mut relations = Vec::with_capacity(snapshot.records.len());
     let mut adjacency = GraphAdjacency::new();
-    let mut ignored = 0;
-    for record in snapshot
-        .records
-        .iter()
-        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Relation)
-    {
-        let from = record
-            .payload
-            .get("from")
-            .and_then(super::super::reference_target);
-        let to = record
-            .payload
-            .get("to")
-            .and_then(super::super::reference_target);
-        let (Some(from), Some(to)) = (from, to) else {
-            ignored += 1;
+    let mut ignored = 0usize;
+    for record in scoped_relations(snapshot, scope) {
+        let Some((from, to)) = entity_endpoints(record, entities) else {
+            ignored = ignored.saturating_add(1);
             continue;
         };
-        if !entities.contains_key(&from) || !entities.contains_key(&to) {
-            ignored += 1;
-            continue;
-        }
         let index = relations.len();
         relations.push((record.clone(), from, to));
         adjacency.entry(from).or_default().push(index);
         adjacency.entry(to).or_default().push(index);
     }
     (relations, adjacency, ignored)
+}
+
+fn scoped_relations<'a>(
+    snapshot: &'a mneme_store::Snapshot,
+    scope: &'a mneme_core::ScopeId,
+) -> impl Iterator<Item = &'a mneme_core::RecordEnvelope> {
+    snapshot.records.iter().filter(move |record| {
+        record.scope == *scope && record.kind == mneme_core::RecordKind::Relation
+    })
+}
+
+fn entity_endpoints(
+    record: &mneme_core::RecordEnvelope,
+    entities: &EntityIndex<'_>,
+) -> Option<(mneme_core::RecordId, mneme_core::RecordId)> {
+    let from = payload_target(record, "from").filter(|id| entities.contains_key(id))?;
+    let to = payload_target(record, "to").filter(|id| entities.contains_key(id))?;
+    Some((from, to))
 }
 
 fn walk_graph(options: GraphWalkOptions<'_>) -> GraphWalk {
@@ -412,42 +461,51 @@ fn add_graph_edge(
     to: mneme_core::RecordId,
     max_edges: usize,
 ) {
-    let relation_type = relation
-        .payload
-        .get("relation-type")
-        .and_then(mneme_core::Value::as_symbol)
-        .map_or("<untyped>", |symbol| symbol.as_str())
-        .to_owned();
+    if walk.edges.len() >= max_edges {
+        walk.edge_limit_reached = true;
+        return;
+    }
+    let edge = GraphEdge {
+        projection: super::entities::ProjectionId(format!("edge.{}", relation.record_id)),
+        canonical: relation.record_id,
+        from,
+        to,
+        provenance: edge_provenance(relation),
+    };
+    walk.edges.insert(relation.record_id, edge);
+}
+
+fn edge_provenance(relation: &mneme_core::RecordEnvelope) -> GraphEdgeProvenance {
     let properties = relation
         .payload
         .get("properties")
         .cloned()
         .unwrap_or_else(|| mneme_core::Value::dictionary([]));
-    if walk.edges.len() >= max_edges {
-        walk.edge_limit_reached = true;
-        return;
+    GraphEdgeProvenance {
+        relation: relation.record_id,
+        revision: relation.revision_id,
+        recorded: relation.recorded,
+        scope: relation.scope.clone(),
+        relation_type: relation_kind_label(relation),
+        properties,
+        explanation: edge_explanation(relation),
     }
-    walk.edges.insert(
-        relation.record_id,
-        GraphEdge {
-            projection: super::entities::ProjectionId(format!("edge.{}", relation.record_id)),
-            canonical: relation.record_id,
-            from,
-            to,
-            provenance: GraphEdgeProvenance {
-                relation: relation.record_id,
-                revision: relation.revision_id,
-                recorded: relation.recorded,
-                scope: relation.scope.clone(),
-                relation_type,
-                properties,
-                explanation: format!(
-                    "canonical relation record {} at revision {}; this is available edge provenance, not a derived-rule claim",
-                    relation.record_id, relation.revision_id
-                ),
-            },
-        },
-    );
+}
+
+fn relation_kind_label(relation: &mneme_core::RecordEnvelope) -> String {
+    relation
+        .payload
+        .get("relation-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .map_or("<untyped>", |symbol| symbol.as_str())
+        .to_owned()
+}
+
+fn edge_explanation(relation: &mneme_core::RecordEnvelope) -> String {
+    format!(
+        "canonical relation record {} at revision {}; this is available edge provenance, not a derived-rule claim",
+        relation.record_id, relation.revision_id
+    )
 }
 
 fn graph_nodes(

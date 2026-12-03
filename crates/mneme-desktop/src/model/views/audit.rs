@@ -138,33 +138,46 @@ pub(crate) fn checkpoint_episode_groups(
     verified_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
     scope: &mneme_core::ScopeId,
 ) -> Result<CheckpointEpisodeGroups, super::super::UiError> {
-    let capacity = episode_ids.len();
-    let mut groups = CheckpointEpisodeGroups {
+    let mut groups = new_episode_groups(episode_ids.len());
+    for episode_id in episode_ids {
+        let is_verified = verified_ids.contains(&episode_id);
+        let (episode_type, entry) = checkpoint_episode_entry(view, episode_id, scope, is_verified)?;
+        group_episode(&mut groups, episode_type, entry);
+    }
+    groups.unresolved_attempts.sort_by_key(|id| id.to_hex());
+    Ok(groups)
+}
+
+fn new_episode_groups(capacity: usize) -> CheckpointEpisodeGroups {
+    CheckpointEpisodeGroups {
         planned: Vec::with_capacity(capacity),
         attempts: Vec::with_capacity(capacity),
         observations: Vec::with_capacity(capacity),
         outcomes: Vec::with_capacity(capacity),
         other: Vec::with_capacity(capacity),
         unresolved_attempts: Vec::with_capacity(capacity),
-    };
-    for episode_id in episode_ids {
-        let is_verified = verified_ids.contains(&episode_id);
-        let (episode_type, entry) = checkpoint_episode_entry(view, episode_id, scope, is_verified)?;
-        match episode_type {
-            mneme_memory::EpisodeType::Intent => groups.planned.push(entry),
-            mneme_memory::EpisodeType::Attempt => {
-                if !is_verified {
-                    groups.unresolved_attempts.push(episode_id);
-                }
-                groups.attempts.push(entry);
+    }
+}
+
+fn group_episode(
+    groups: &mut CheckpointEpisodeGroups,
+    episode_type: mneme_memory::EpisodeType,
+    entry: CheckpointEpisode,
+) {
+    match episode_type {
+        mneme_memory::EpisodeType::Intent => groups.planned.push(entry),
+        mneme_memory::EpisodeType::Attempt => {
+            if !entry.verified {
+                groups.unresolved_attempts.push(entry.record);
             }
-            mneme_memory::EpisodeType::Observation => groups.observations.push(entry),
-            mneme_memory::EpisodeType::Outcome => groups.outcomes.push(entry),
-            _ => groups.other.push(entry),
+            groups.attempts.push(entry);
+        }
+        mneme_memory::EpisodeType::Observation => groups.observations.push(entry),
+        mneme_memory::EpisodeType::Outcome => groups.outcomes.push(entry),
+        mneme_memory::EpisodeType::Statement | mneme_memory::EpisodeType::Other(_) => {
+            groups.other.push(entry)
         }
     }
-    groups.unresolved_attempts.sort_by_key(|id| id.to_hex());
-    Ok(groups)
 }
 
 fn checkpoint_episode_entry(
@@ -174,22 +187,7 @@ fn checkpoint_episode_entry(
     verified: bool,
 ) -> Result<(mneme_memory::EpisodeType, CheckpointEpisode), super::super::UiError> {
     let episode = view.episode(episode_id)?;
-    if episode.record.scope != *scope {
-        return Err(super::super::UiError::Denied);
-    }
-    if let Some(source) = episode.source
-        && let Ok(source_record) = view.record(source)
-        && source_record.scope != *scope
-    {
-        return Err(super::super::UiError::Denied);
-    }
-    for related in &episode.related {
-        if let Ok(related_record) = view.record(*related)
-            && related_record.scope != *scope
-        {
-            return Err(super::super::UiError::Denied);
-        }
-    }
+    check_episode_scope(view, &episode, scope)?;
     let episode_type = episode.episode_type;
     let entry = CheckpointEpisode {
         record: episode_id,
@@ -203,6 +201,43 @@ fn checkpoint_episode_entry(
         verified,
     };
     Ok((episode_type, entry))
+}
+
+fn check_episode_scope(
+    view: &mneme_memory::View,
+    episode: &mneme_memory::EpisodeView,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), super::super::UiError> {
+    require_scope(&episode.record, scope)?;
+    if let Some(source) = episode.source {
+        require_reference_scope(view, source, scope)?;
+    }
+    for related in &episode.related {
+        require_reference_scope(view, *related, scope)?;
+    }
+    Ok(())
+}
+
+fn require_scope(
+    record: &mneme_core::RecordEnvelope,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), super::super::UiError> {
+    if record.scope == *scope {
+        Ok(())
+    } else {
+        Err(super::super::UiError::Denied)
+    }
+}
+
+fn require_reference_scope(
+    view: &mneme_memory::View,
+    id: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), super::super::UiError> {
+    if let Ok(record) = view.record(id) {
+        require_scope(record, scope)?;
+    }
+    Ok(())
 }
 
 type ClaimEvidenceDetails = std::collections::BTreeMap<mneme_core::RecordId, (String, String)>;
@@ -243,75 +278,114 @@ pub(crate) struct ProposalDecisionOptions<'a> {
 pub(crate) fn proposal_decision_batch(
     options: ProposalDecisionOptions<'_>,
 ) -> Result<mneme_memory::Batch, super::super::UiError> {
-    let ProposalDecisionOptions {
-        metadata,
-        accept,
-        rationale,
-        actor,
-        scope,
-        claim,
-        current,
-    } = options;
-    let action = if accept { "accept" } else { "reject" };
-    let rationale = if rationale.trim().is_empty() {
-        if accept {
-            "accepted from the desktop proposal view"
-        } else {
-            "rejected from the desktop proposal view"
+    let choice = decision_effect(options.accept);
+    let action = choice.action;
+    let seed = decision_seed(&options, action);
+    let records = decision_records(&options, choice, &seed)?;
+    Ok(mneme_memory::Batch {
+        actor: options.actor.to_owned(),
+        scope: options.scope.clone(),
+        idempotency_key: format!(
+            "ui-proposal-{action}-{}-{}",
+            options.claim, options.metadata.revision
+        ),
+        records,
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+    })
+}
+
+struct DecisionEffect {
+    action: &'static str,
+    kind: mneme_memory::DecisionKind,
+    lifecycle: mneme_core::Lifecycle,
+    outcome: &'static str,
+    default_rationale: &'static str,
+}
+
+fn decision_effect(accept: bool) -> DecisionEffect {
+    if accept {
+        DecisionEffect {
+            action: "accept",
+            kind: mneme_memory::DecisionKind::Acceptance,
+            lifecycle: mneme_core::Lifecycle::Accepted,
+            outcome: "accepted",
+            default_rationale: "accepted from the desktop proposal view",
         }
     } else {
-        rationale.trim()
-    };
-    let seed = format!("{action}:{claim}:{}:{actor}", metadata.revision);
+        DecisionEffect {
+            action: "reject",
+            kind: mneme_memory::DecisionKind::Retraction,
+            lifecycle: mneme_core::Lifecycle::Retracted,
+            outcome: "retracted",
+            default_rationale: "rejected from the desktop proposal view",
+        }
+    }
+}
+
+fn decision_seed(options: &ProposalDecisionOptions<'_>, action: &str) -> String {
+    format!(
+        "{action}:{}:{}:{}",
+        options.claim, options.metadata.revision, options.actor
+    )
+}
+
+fn decision_records(
+    options: &ProposalDecisionOptions<'_>,
+    choice: DecisionEffect,
+    seed: &str,
+) -> Result<Vec<mneme_store::RecordDraft>, super::super::UiError> {
     let decision_id = super::super::derived_record_id(&format!("proposal-decision:{seed}"))?;
     let decision_revision =
         super::super::derived_revision_id(&format!("proposal-decision-rev:{seed}"))?;
     let revised_revision =
         super::super::derived_revision_id(&format!("proposal-revised-rev:{seed}"))?;
-    let (decision_kind, lifecycle, outcome) = if accept {
-        (
-            mneme_memory::DecisionKind::Acceptance,
-            mneme_core::Lifecycle::Accepted,
-            "accepted",
-        )
-    } else {
-        (
-            mneme_memory::DecisionKind::Retraction,
-            mneme_core::Lifecycle::Retracted,
-            "retracted",
-        )
-    };
+    let lifecycle = choice.lifecycle;
     let decision = mneme_memory::build_decision(
         decision_id,
         decision_revision,
-        scope,
-        mneme_memory::DecisionOptions {
-            kind: decision_kind,
-            target: claim,
-            actor,
-            policy: "desktop-ui/v1",
-            input_revision: metadata.revision,
-            outcome,
-            rationale,
-            evidence: &[],
-            related: &[],
-        },
+        options.scope,
+        decision_options(options, choice),
     );
-    let revised = mneme_memory::build_assertion_revision(
+    let revised = revised_assertion(options.current, revised_revision, decision_id, lifecycle);
+    Ok(vec![decision, revised])
+}
+
+fn revised_assertion(
+    current: &mneme_core::RecordEnvelope,
+    revision: mneme_core::RevisionId,
+    decision: mneme_core::RecordId,
+    lifecycle: mneme_core::Lifecycle,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_assertion_revision(
         current,
-        revised_revision,
+        revision,
         lifecycle,
-        mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision),
+        mneme_core::Reference::local(decision, mneme_core::RecordKind::Decision),
         None,
-    );
-    Ok(mneme_memory::Batch {
-        actor: actor.to_owned(),
-        scope: scope.clone(),
-        idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
-        records: vec![decision, revised],
-        source_blobs: Vec::new(),
-        publications: Vec::new(),
-    })
+    )
+}
+
+fn decision_options<'a>(
+    options: &ProposalDecisionOptions<'a>,
+    choice: DecisionEffect,
+) -> mneme_memory::DecisionOptions<'a> {
+    let rationale = options.rationale.trim();
+    mneme_memory::DecisionOptions {
+        kind: choice.kind,
+        target: options.claim,
+        actor: options.actor,
+        policy: "desktop-ui/v1",
+        input_revision: options.metadata.revision,
+        outcome: choice.outcome,
+        rationale: if rationale.is_empty() {
+            choice.default_rationale
+        } else {
+            rationale
+        },
+        evidence: &[],
+        related: &[],
+    }
 }
 
 pub(crate) fn inspect_claim_view(
@@ -321,26 +395,30 @@ pub(crate) fn inspect_claim_view(
     metadata: super::ViewMetadata,
     suppressions: &[mneme_store::RetentionSuppression],
 ) -> Result<ClaimInspector, super::super::UiError> {
-    let assertion = match view.assertion(claim) {
-        Ok(assertion) => assertion,
-        Err(error) => {
-            if let Some(reason) = suppression_reason(suppressions, claim) {
-                return Ok(ClaimInspector::Unavailable {
-                    metadata,
-                    target: claim,
-                    reason,
-                });
-            }
-            return Err(error.into());
-        }
+    let disclosure = Disclosure {
+        metadata: &metadata,
+        scope,
+        suppressions,
     };
-    if assertion.record.scope != *scope {
-        return Err(super::super::UiError::Denied);
-    }
-    let details = match claim_evidence_details(view, &assertion, scope, &metadata, suppressions)? {
+    let assertion = match disclosure.resolve(claim, view.assertion(claim))? {
+        Ok(assertion) => assertion,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    require_scope(&assertion.record, scope)?;
+    let details = match claim_evidence_details(view, &assertion, &disclosure)? {
         Ok(details) => details,
         Err(unavailable) => return Ok(unavailable),
     };
+    available_claim(view, claim, scope, metadata, &details)
+}
+
+fn available_claim(
+    view: &mneme_memory::View,
+    claim: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+    metadata: super::ViewMetadata,
+    details: &ClaimEvidenceDetails,
+) -> Result<ClaimInspector, super::super::UiError> {
     let explanation = view.explain(
         claim,
         mneme_memory::Policy {
@@ -349,7 +427,7 @@ pub(crate) fn inspect_claim_view(
         },
     )?;
     validate_claim_explanation(view, &explanation, scope)?;
-    let (evidence, ancestry_roots) = claim_explanation_evidence(&explanation, &details);
+    let (evidence, ancestry_roots) = claim_explanation_evidence(&explanation, details);
     Ok(ClaimInspector::Available {
         metadata,
         explanation: Box::new(explanation),
@@ -358,64 +436,78 @@ pub(crate) fn inspect_claim_view(
     })
 }
 
+type Disclosed<T> = Result<Result<T, ClaimInspector>, super::super::UiError>;
+
+struct Disclosure<'a> {
+    metadata: &'a super::ViewMetadata,
+    scope: &'a mneme_core::ScopeId,
+    suppressions: &'a [mneme_store::RetentionSuppression],
+}
+
+impl Disclosure<'_> {
+    fn resolve<T>(
+        &self,
+        target: mneme_core::RecordId,
+        read: Result<T, mneme_memory::EvidenceError>,
+    ) -> Disclosed<T> {
+        match read {
+            Ok(record) => Ok(Ok(record)),
+            Err(error) => match suppression_reason(self.suppressions, target) {
+                Some(reason) => Ok(Err(ClaimInspector::Unavailable {
+                    metadata: self.metadata.clone(),
+                    target,
+                    reason,
+                })),
+                None => Err(error.into()),
+            },
+        }
+    }
+}
+
 fn claim_evidence_details(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
-    scope: &mneme_core::ScopeId,
-    metadata: &super::ViewMetadata,
-    suppressions: &[mneme_store::RetentionSuppression],
-) -> Result<Result<ClaimEvidenceDetails, ClaimInspector>, super::super::UiError> {
+    disclosure: &Disclosure<'_>,
+) -> Disclosed<ClaimEvidenceDetails> {
     let mut details = ClaimEvidenceDetails::new();
     let max_details = assertion.evidence.len();
     for evidence_id in &assertion.evidence {
         if details.len() >= max_details {
             break;
         }
-        let evidence = match view.evidence(*evidence_id) {
-            Ok(evidence) => evidence,
-            Err(error) => {
-                if let Some(reason) = suppression_reason(suppressions, *evidence_id) {
-                    return Ok(Err(ClaimInspector::Unavailable {
-                        metadata: metadata.clone(),
-                        target: *evidence_id,
-                        reason,
-                    }));
-                }
-                return Err(error.into());
+        match evidence_detail(view, *evidence_id, disclosure)? {
+            Ok(detail) => {
+                details.insert(*evidence_id, detail);
             }
-        };
-        if evidence.record.scope != *scope {
-            return Err(super::super::UiError::Denied);
+            Err(unavailable) => return Ok(Err(unavailable)),
         }
-        let source = match view.evidence_source(&evidence) {
-            Ok(source) => source,
-            Err(error) => {
-                if let Some(reason) = suppression_reason(suppressions, evidence.source) {
-                    return Ok(Err(ClaimInspector::Unavailable {
-                        metadata: metadata.clone(),
-                        target: evidence.source,
-                        reason,
-                    }));
-                }
-                return Err(error.into());
-            }
-        };
-        if source.record.scope != *scope {
-            return Err(super::super::UiError::Denied);
-        }
-        details.insert(
-            *evidence_id,
-            (
-                match evidence.relation {
-                    mneme_memory::SupportRelation::Supports => "supports",
-                    mneme_memory::SupportRelation::Challenges => "challenges",
-                }
-                .to_owned(),
-                evidence.origin.symbol().to_owned(),
-            ),
-        );
     }
     Ok(Ok(details))
+}
+
+fn evidence_detail(
+    view: &mneme_memory::View,
+    id: mneme_core::RecordId,
+    disclosure: &Disclosure<'_>,
+) -> Disclosed<(String, String)> {
+    let evidence = match disclosure.resolve(id, view.evidence(id))? {
+        Ok(evidence) => evidence,
+        Err(unavailable) => return Ok(Err(unavailable)),
+    };
+    require_scope(&evidence.record, disclosure.scope)?;
+    let source = match disclosure.resolve(evidence.source, view.evidence_source(&evidence))? {
+        Ok(source) => source,
+        Err(unavailable) => return Ok(Err(unavailable)),
+    };
+    require_scope(&source.record, disclosure.scope)?;
+    let relation = match evidence.relation {
+        mneme_memory::SupportRelation::Supports => "supports",
+        mneme_memory::SupportRelation::Challenges => "challenges",
+    };
+    Ok(Ok((
+        relation.to_owned(),
+        evidence.origin.symbol().to_owned(),
+    )))
 }
 
 fn validate_claim_explanation(
@@ -424,21 +516,13 @@ fn validate_claim_explanation(
     scope: &mneme_core::ScopeId,
 ) -> Result<(), super::super::UiError> {
     for decision in &explanation.decisions {
-        if decision.record.scope != *scope {
-            return Err(super::super::UiError::Denied);
-        }
+        require_scope(&decision.record, scope)?;
     }
     for derivation in &explanation.derivations {
-        if view.derivation(derivation.derivation)?.record.scope != *scope {
-            return Err(super::super::UiError::Denied);
-        }
+        require_scope(&view.derivation(derivation.derivation)?.record, scope)?;
     }
     for (source, _) in &explanation.corroboration.roots {
-        if let Ok(record) = view.record(*source)
-            && record.scope != *scope
-        {
-            return Err(super::super::UiError::Denied);
-        }
+        require_reference_scope(view, *source, scope)?;
     }
     Ok(())
 }
