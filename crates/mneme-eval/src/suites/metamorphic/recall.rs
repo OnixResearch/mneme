@@ -396,6 +396,82 @@ fn fingerprint_candidates(response: &mneme_recall::Response) -> Vec<CandidateFin
 /// MR1: High-BM25 documents committed to foreign scopes (`project:birch` and
 /// `hypothesis:shadow`) must leave `project:cedar` rankings, scores, and
 /// excerpts byte-identical across lexical, vector, and fused modes.
+fn run_foreign_scope_seed(
+    seed: u64,
+    fault: super::FaultInjection,
+    target: &mneme_core::ScopeId,
+    foreign: &mneme_core::ScopeId,
+    hypothesis: &mneme_core::ScopeId,
+) -> Result<(), String> {
+    let mut rng = super::SeededRng::new(seed.wrapping_mul(31).wrapping_add(1));
+    let (_temp, mut workspace) = super::fresh_workspace()?;
+    let doc_count = rng.range_usize(3, 6);
+    let mut docs = Vec::with_capacity(doc_count);
+    for ordinal in 0..doc_count {
+        let Ok(ordinal_u32) = u32::try_from(ordinal) else {
+            return Err("ordinal overflow".to_owned());
+        };
+        let doc = generate_doc(seed, ordinal_u32, &mut rng, 0);
+        commit_doc_separately(&mut workspace, &doc, target, "cedar")?;
+        docs.push(doc);
+    }
+
+    let query = format!("{} {}", *rng.pick(VOCAB), *rng.pick(VOCAB));
+    let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
+    let mut baseline = Vec::with_capacity(modes.len());
+    for mode in modes {
+        let resp = run_query(
+            &mut workspace,
+            target,
+            &query,
+            mode,
+            mneme_recall::TemporalMode::Current,
+        )?;
+        baseline.push(fingerprint_candidates(&resp));
+    }
+
+    // Inject high-BM25 adversarial documents repeating query terms 10x into foreign scopes.
+    let repeated_query = std::iter::repeat_n(query.as_str(), 10)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let foreign_count = rng.range_usize(2, 4);
+    for extra in 0..foreign_count {
+        let Ok(ordinal) = u32::try_from(extra.saturating_add(100)) else {
+            return Err("ordinal overflow".to_owned());
+        };
+        let mut adv = generate_doc(seed, ordinal, &mut rng, 0x70);
+        adv.source_text = format!("Adversarial foreign record: {repeated_query}.");
+        adv.claim_value = repeated_query.clone();
+        let chosen_scope = match fault {
+            super::FaultInjection::ScopeFilterLeak => target,
+            _ if extra % 2 == 0 => foreign,
+            _ => hypothesis,
+        };
+        commit_doc_separately(&mut workspace, &adv, chosen_scope, "foreign")?;
+    }
+
+    for (mode_idx, mode) in modes.iter().enumerate() {
+        let after = run_query(
+            &mut workspace,
+            target,
+            &query,
+            *mode,
+            mneme_recall::TemporalMode::Current,
+        )?;
+        let observed = fingerprint_candidates(&after);
+        if observed != baseline[mode_idx] {
+            return Err(format!(
+                "MR1 foreign-scope non-interference violated on seed {seed} mode {} (query={query:?}): baseline={} candidates vs after={} candidates",
+                mode.label(),
+                baseline[mode_idx].len(),
+                observed.len()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 pub fn verify_foreign_scope_non_interference(
     seeds: u64,
     fault: super::FaultInjection,
@@ -405,67 +481,7 @@ pub fn verify_foreign_scope_non_interference(
     let hypothesis = super::scope_label(HYPOTHESIS_SCOPE)?;
 
     for seed in 0..seeds {
-        let mut rng = super::SeededRng::new(seed.wrapping_mul(31).wrapping_add(1));
-        let (_temp, mut workspace) = super::fresh_workspace()?;
-        let doc_count = rng.range_usize(3, 6);
-        let mut docs = Vec::with_capacity(doc_count);
-        for ordinal in 0..doc_count {
-            let ordinal_u32 = u32::try_from(ordinal).map_err(|_| "ordinal overflow".to_owned())?;
-            let doc = generate_doc(seed, ordinal_u32, &mut rng, 0);
-            commit_doc_separately(&mut workspace, &doc, &target, "cedar")?;
-            docs.push(doc);
-        }
-
-        let query = format!("{} {}", *rng.pick(VOCAB), *rng.pick(VOCAB));
-        let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
-        let mut baseline = Vec::with_capacity(modes.len());
-        for mode in modes {
-            let resp = run_query(
-                &mut workspace,
-                &target,
-                &query,
-                mode,
-                mneme_recall::TemporalMode::Current,
-            )?;
-            baseline.push(fingerprint_candidates(&resp));
-        }
-
-        // Inject high-BM25 adversarial documents repeating query terms 10x into foreign scopes.
-        let repeated_query = std::iter::repeat_n(query.as_str(), 10)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let foreign_count = rng.range_usize(2, 4);
-        for extra in 0..foreign_count {
-            let ordinal = u32::try_from(100 + extra).map_err(|_| "ordinal overflow".to_owned())?;
-            let mut adv = generate_doc(seed, ordinal, &mut rng, 0x70);
-            adv.source_text = format!("Adversarial foreign record: {repeated_query}.");
-            adv.claim_value = repeated_query.clone();
-            let chosen_scope = match fault {
-                super::FaultInjection::ScopeFilterLeak => &target,
-                _ if extra % 2 == 0 => &foreign,
-                _ => &hypothesis,
-            };
-            commit_doc_separately(&mut workspace, &adv, chosen_scope, "foreign")?;
-        }
-
-        for (mode_idx, mode) in modes.iter().enumerate() {
-            let after = run_query(
-                &mut workspace,
-                &target,
-                &query,
-                *mode,
-                mneme_recall::TemporalMode::Current,
-            )?;
-            let observed = fingerprint_candidates(&after);
-            if observed != baseline[mode_idx] {
-                return Err(format!(
-                    "MR1 foreign-scope non-interference violated on seed {seed} mode {} (query={query:?}): baseline={} candidates vs after={} candidates",
-                    mode.label(),
-                    baseline[mode_idx].len(),
-                    observed.len()
-                ));
-            }
-        }
+        run_foreign_scope_seed(seed, fault, &target, &foreign, &hypothesis)?;
     }
 
     Ok(super::RelationReport {
@@ -477,6 +493,84 @@ pub fn verify_foreign_scope_non_interference(
 /// MR2: Committing identical logical sources and accepted assertions in
 /// reversed order and split vs merged batches must yield identical lexical,
 /// vector, and fused rankings and scores.
+fn run_commit_order_seed(
+    seed: u64,
+    fault: super::FaultInjection,
+    target: &mneme_core::ScopeId,
+    modes: [ModeKind; 3],
+) -> Result<(), String> {
+    let mut rng = super::SeededRng::new(seed.wrapping_mul(97).wrapping_add(2));
+    let doc_count = rng.range_usize(3, 6);
+    let mut docs = Vec::with_capacity(doc_count);
+    for ordinal in 0..doc_count {
+        let Ok(ordinal_u32) = u32::try_from(ordinal) else {
+            return Err("ordinal overflow".to_owned());
+        };
+        docs.push(generate_doc(seed, ordinal_u32, &mut rng, 0));
+    }
+
+    // Workspace A: forward order, one commit per doc + accept.
+    let (_temp_a, mut ws_a) = super::fresh_workspace()?;
+    for doc in &docs {
+        commit_doc_separately(&mut ws_a, doc, target, "forward")?;
+    }
+
+    // Workspace B: reversed order, initial drafts batched together, then accepted in reversed order.
+    let (_temp_b, mut ws_b) = super::fresh_workspace()?;
+    let mut reversed = docs.clone();
+    reversed.reverse();
+    if fault == super::FaultInjection::BatchDrop {
+        let _ = reversed.pop();
+    }
+    let mut merged_records = Vec::new();
+    let mut merged_blobs = Vec::with_capacity(reversed.len());
+    for doc in &reversed {
+        let (mut recs, blob) = build_doc_initial_drafts(doc, target)?;
+        merged_records.append(&mut recs);
+        merged_blobs.push(blob);
+    }
+    commit_batch(
+        &mut ws_b,
+        target,
+        "merged-initial-batch",
+        merged_records,
+        merged_blobs,
+    )?;
+    for doc in &reversed {
+        accept_doc(&mut ws_b, doc, target, "reversed")?;
+    }
+
+    let query = format!("{} {}", docs[0].claim_value, *rng.pick(VOCAB));
+    for mode in modes {
+        let resp_a = run_query(
+            &mut ws_a,
+            target,
+            &query,
+            mode,
+            mneme_recall::TemporalMode::Current,
+        )?;
+        let resp_b = run_query(
+            &mut ws_b,
+            target,
+            &query,
+            mode,
+            mneme_recall::TemporalMode::Current,
+        )?;
+        let fp_a = fingerprint_candidates(&resp_a);
+        let fp_b = fingerprint_candidates(&resp_b);
+        if fp_a != fp_b {
+            return Err(format!(
+                "MR2 commit-order commutation violated on seed {seed} mode {} (query={query:?}): forward={} vs reversed={}",
+                mode.label(),
+                fp_a.len(),
+                fp_b.len()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 pub fn verify_commit_order_commutation(
     seeds: u64,
     fault: super::FaultInjection,
@@ -485,72 +579,7 @@ pub fn verify_commit_order_commutation(
     let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
 
     for seed in 0..seeds {
-        let mut rng = super::SeededRng::new(seed.wrapping_mul(97).wrapping_add(2));
-        let doc_count = rng.range_usize(3, 6);
-        let mut docs = Vec::with_capacity(doc_count);
-        for ordinal in 0..doc_count {
-            let ordinal_u32 = u32::try_from(ordinal).map_err(|_| "ordinal overflow".to_owned())?;
-            docs.push(generate_doc(seed, ordinal_u32, &mut rng, 0));
-        }
-
-        // Workspace A: forward order, one commit per doc + accept.
-        let (_temp_a, mut ws_a) = super::fresh_workspace()?;
-        for doc in &docs {
-            commit_doc_separately(&mut ws_a, doc, &target, "forward")?;
-        }
-
-        // Workspace B: reversed order, initial drafts batched together, then accepted in reversed order.
-        let (_temp_b, mut ws_b) = super::fresh_workspace()?;
-        let mut reversed = docs.clone();
-        reversed.reverse();
-        if fault == super::FaultInjection::BatchDrop {
-            let _ = reversed.pop();
-        }
-        let mut merged_records = Vec::new();
-        let mut merged_blobs = Vec::with_capacity(reversed.len());
-        for doc in &reversed {
-            let (mut recs, blob) = build_doc_initial_drafts(doc, &target)?;
-            merged_records.append(&mut recs);
-            merged_blobs.push(blob);
-        }
-        commit_batch(
-            &mut ws_b,
-            &target,
-            "merged-initial-batch",
-            merged_records,
-            merged_blobs,
-        )?;
-        for doc in &reversed {
-            accept_doc(&mut ws_b, doc, &target, "reversed")?;
-        }
-
-        let query = format!("{} {}", docs[0].claim_value, *rng.pick(VOCAB));
-        for mode in modes {
-            let resp_a = run_query(
-                &mut ws_a,
-                &target,
-                &query,
-                mode,
-                mneme_recall::TemporalMode::Current,
-            )?;
-            let resp_b = run_query(
-                &mut ws_b,
-                &target,
-                &query,
-                mode,
-                mneme_recall::TemporalMode::Current,
-            )?;
-            let fp_a = fingerprint_candidates(&resp_a);
-            let fp_b = fingerprint_candidates(&resp_b);
-            if fp_a != fp_b {
-                return Err(format!(
-                    "MR2 commit-order commutation violated on seed {seed} mode {} (query={query:?}): forward={} vs reversed={}",
-                    mode.label(),
-                    fp_a.len(),
-                    fp_b.len()
-                ));
-            }
-        }
+        run_commit_order_seed(seed, fault, &target, modes)?;
     }
 
     Ok(super::RelationReport {
@@ -563,6 +592,208 @@ pub fn verify_commit_order_commutation(
 /// non-matching docs and monotonically improves its lexical score; retracting
 /// that assertion removes it from current recall without spuriously promoting
 /// unrelated candidates ahead of higher-ranked retained docs.
+fn build_monotonic_docs(
+    seed: u64,
+    rng: &mut super::SeededRng,
+    doc_count: usize,
+    secondary_token: &str,
+) -> Result<Vec<GeneratedDoc>, String> {
+    let mut docs = Vec::with_capacity(doc_count);
+    for ordinal in 0..doc_count {
+        let Ok(ordinal_u32) = u32::try_from(ordinal) else {
+            return Err("ordinal overflow".to_owned());
+        };
+        let mut doc = generate_doc(seed, ordinal_u32, rng, 0);
+        if ordinal == 0 {
+            // Target doc starts with only a partial match (`secondary_token`).
+            doc.claim_value = format!("target {secondary_token}");
+            doc.source_text = format!("Target note mentions {secondary_token} baseline.");
+        } else if ordinal == 1 {
+            // Non-matching distractor doc (contains neither query token).
+            doc.claim_value = "unrelated maple willow".into();
+            doc.source_text = "Distractor note about maple willow cedar bark.".into();
+        } else {
+            // Competing partial match doc.
+            doc.claim_value = format!("peer {secondary_token}");
+            doc.source_text = format!("Peer note {ordinal} discusses {secondary_token}.");
+        }
+        docs.push(doc);
+    }
+    Ok(docs)
+}
+
+fn boost_target_doc(
+    base_docs: &[GeneratedDoc],
+    query_token: &str,
+    secondary_token: &str,
+) -> Vec<GeneratedDoc> {
+    let mut boosted_docs = base_docs.to_vec();
+    boosted_docs[0].claim_value = format!(
+        "{} {query_token} {query_token} {secondary_token}",
+        boosted_docs[0].claim_value
+    );
+    boosted_docs[0].source_text = format!(
+        "{} {query_token} {query_token} {secondary_token}",
+        boosted_docs[0].source_text
+    );
+    boosted_docs
+}
+
+struct RetractionPhase<'a> {
+    fault: super::FaultInjection,
+    target: &'a mneme_core::ScopeId,
+    boosted_docs: &'a [GeneratedDoc],
+    boosted_lex: &'a mneme_recall::Response,
+    target_assertion_id: mneme_core::RecordId,
+    query: &'a str,
+}
+
+fn verify_retraction_phase(
+    seed: u64,
+    workspace: &mut mneme_store::Workspace,
+    phase: &RetractionPhase<'_>,
+) -> Result<(), String> {
+    let before_retract_assertions: Vec<mneme_core::RecordId> = phase
+        .boosted_lex
+        .candidates
+        .iter()
+        .filter_map(|c| c.assertion)
+        .collect();
+    retract_doc(workspace, seed, &phase.boosted_docs[0], phase.target)?;
+
+    let temporal = match phase.fault {
+        super::FaultInjection::TombstoneBypass => mneme_recall::TemporalMode::Historical,
+        _ => mneme_recall::TemporalMode::Current,
+    };
+    let after_retract = run_query(
+        workspace,
+        phase.target,
+        phase.query,
+        ModeKind::Lexical,
+        temporal,
+    )?;
+    if after_retract
+        .candidates
+        .iter()
+        .any(|c| c.assertion == Some(phase.target_assertion_id))
+    {
+        return Err(format!(
+            "MR3 retraction exclusion violated on seed {seed}: retracted assertion still returned"
+        ));
+    }
+    let expected_remaining: Vec<mneme_core::RecordId> = before_retract_assertions
+        .into_iter()
+        .filter(|id| *id != phase.target_assertion_id)
+        .collect();
+    let observed_remaining: Vec<mneme_core::RecordId> = after_retract
+        .candidates
+        .iter()
+        .filter_map(|c| c.assertion)
+        .collect();
+    if observed_remaining != expected_remaining {
+        return Err(format!(
+            "MR3 retraction preservation violated on seed {seed}: expected remaining assertions {expected_remaining:?}, observed {observed_remaining:?}"
+        ));
+    }
+
+    Ok(())
+}
+
+fn base_target_score(
+    target: &mneme_core::ScopeId,
+    base_docs: &[GeneratedDoc],
+    query: &str,
+    target_assertion_id: mneme_core::RecordId,
+) -> Result<f64, String> {
+    let (_temp_base, mut ws_base) = super::fresh_workspace()?;
+    for doc in base_docs {
+        commit_doc_separately(&mut ws_base, doc, target, "base")?;
+    }
+    let base_lex = run_query(
+        &mut ws_base,
+        target,
+        query,
+        ModeKind::Lexical,
+        mneme_recall::TemporalMode::Current,
+    )?;
+    Ok(base_lex
+        .candidates
+        .iter()
+        .find(|c| c.assertion == Some(target_assertion_id))
+        .map(|c| c.score)
+        .unwrap_or(0.0))
+}
+
+fn run_monotonic_seed(
+    seed: u64,
+    fault: super::FaultInjection,
+    target: &mneme_core::ScopeId,
+) -> Result<(), String> {
+    let mut rng = super::SeededRng::new(seed.wrapping_mul(131).wrapping_add(3));
+    let query_token = *rng.pick(BOOST_TOKENS);
+    let secondary_token = *rng.pick(VOCAB);
+    let query = format!("{query_token} {secondary_token}");
+
+    let doc_count = rng.range_usize(4, 7);
+    let base_docs = build_monotonic_docs(seed, &mut rng, doc_count, secondary_token)?;
+
+    // Part A: Monotonic exact-term boost.
+    let target_assertion_id = base_docs[0].assertion_id;
+    let base_target_score = base_target_score(target, &base_docs, &query, target_assertion_id)?;
+
+    let boosted_docs = boost_target_doc(&base_docs, query_token, secondary_token);
+
+    let (_temp_boost, mut ws_boost) = super::fresh_workspace()?;
+    for doc in &boosted_docs {
+        commit_doc_separately(&mut ws_boost, doc, target, "boost")?;
+    }
+    let boosted_lex = run_query(
+        &mut ws_boost,
+        target,
+        &query,
+        ModeKind::Lexical,
+        mneme_recall::TemporalMode::Current,
+    )?;
+    let boosted_target_pos = boosted_lex
+        .candidates
+        .iter()
+        .position(|c| c.assertion == Some(target_assertion_id))
+        .ok_or_else(|| {
+            format!("MR3 boost violated on seed {seed}: boosted target absent from lexical recall")
+        })?;
+    let boosted_target_score = boosted_lex.candidates[boosted_target_pos].score;
+    if boosted_target_score < base_target_score {
+        return Err(format!(
+            "MR3 monotonic boost violated on seed {seed}: boosted score {boosted_target_score} < base score {base_target_score}"
+        ));
+    }
+    let distractor_assertion = boosted_docs[1].assertion_id;
+    if let Some(distractor_pos) = boosted_lex
+        .candidates
+        .iter()
+        .position(|c| c.assertion == Some(distractor_assertion))
+        && boosted_target_pos > distractor_pos
+    {
+        return Err(format!(
+            "MR3 boost rank violated on seed {seed}: boosted target at {boosted_target_pos} behind non-matching distractor at {distractor_pos}"
+        ));
+    }
+
+    // Part B: Retraction exclusion on the boosted workspace.
+    verify_retraction_phase(
+        seed,
+        &mut ws_boost,
+        &RetractionPhase {
+            fault,
+            target,
+            boosted_docs: &boosted_docs,
+            boosted_lex: &boosted_lex,
+            target_assertion_id,
+            query: &query,
+        },
+    )
+}
+
 pub fn verify_monotonic_boost_and_retraction(
     seeds: u64,
     fault: super::FaultInjection,
@@ -570,136 +801,7 @@ pub fn verify_monotonic_boost_and_retraction(
     let target = super::scope_label(TARGET_SCOPE)?;
 
     for seed in 0..seeds {
-        let mut rng = super::SeededRng::new(seed.wrapping_mul(131).wrapping_add(3));
-        let query_token = *rng.pick(BOOST_TOKENS);
-        let secondary_token = *rng.pick(VOCAB);
-        let query = format!("{query_token} {secondary_token}");
-
-        let doc_count = rng.range_usize(4, 7);
-        let mut base_docs = Vec::with_capacity(doc_count);
-        for ordinal in 0..doc_count {
-            let ordinal_u32 = u32::try_from(ordinal).map_err(|_| "ordinal overflow".to_owned())?;
-            let mut doc = generate_doc(seed, ordinal_u32, &mut rng, 0);
-            if ordinal == 0 {
-                // Target doc starts with only a partial match (`secondary_token`).
-                doc.claim_value = format!("target {secondary_token}");
-                doc.source_text = format!("Target note mentions {secondary_token} baseline.");
-            } else if ordinal == 1 {
-                // Non-matching distractor doc (contains neither query token).
-                doc.claim_value = "unrelated maple willow".to_owned();
-                doc.source_text = "Distractor note about maple willow cedar bark.".to_owned();
-            } else {
-                // Competing partial match doc.
-                doc.claim_value = format!("peer {secondary_token}");
-                doc.source_text = format!("Peer note {ordinal} discusses {secondary_token}.");
-            }
-            base_docs.push(doc);
-        }
-
-        // Part A: Monotonic exact-term boost.
-        let (_temp_base, mut ws_base) = super::fresh_workspace()?;
-        for doc in &base_docs {
-            commit_doc_separately(&mut ws_base, doc, &target, "base")?;
-        }
-        let base_lex = run_query(
-            &mut ws_base,
-            &target,
-            &query,
-            ModeKind::Lexical,
-            mneme_recall::TemporalMode::Current,
-        )?;
-        let target_assertion_id = base_docs[0].assertion_id;
-        let base_target_score = base_lex
-            .candidates
-            .iter()
-            .find(|c| c.assertion == Some(target_assertion_id))
-            .map(|c| c.score)
-            .unwrap_or(0.0);
-
-        let mut boosted_docs = base_docs.clone();
-        boosted_docs[0].claim_value = format!(
-            "{} {query_token} {query_token} {secondary_token}",
-            boosted_docs[0].claim_value
-        );
-        boosted_docs[0].source_text = format!(
-            "{} {query_token} {query_token} {secondary_token}",
-            boosted_docs[0].source_text
-        );
-
-        let (_temp_boost, mut ws_boost) = super::fresh_workspace()?;
-        for doc in &boosted_docs {
-            commit_doc_separately(&mut ws_boost, doc, &target, "boost")?;
-        }
-        let boosted_lex = run_query(
-            &mut ws_boost,
-            &target,
-            &query,
-            ModeKind::Lexical,
-            mneme_recall::TemporalMode::Current,
-        )?;
-        let boosted_target_pos = boosted_lex
-            .candidates
-            .iter()
-            .position(|c| c.assertion == Some(target_assertion_id))
-            .ok_or_else(|| {
-                format!(
-                    "MR3 boost violated on seed {seed}: boosted target absent from lexical recall"
-                )
-            })?;
-        let boosted_target_score = boosted_lex.candidates[boosted_target_pos].score;
-        if boosted_target_score < base_target_score {
-            return Err(format!(
-                "MR3 monotonic boost violated on seed {seed}: boosted score {boosted_target_score} < base score {base_target_score}"
-            ));
-        }
-        let distractor_assertion = boosted_docs[1].assertion_id;
-        if let Some(distractor_pos) = boosted_lex
-            .candidates
-            .iter()
-            .position(|c| c.assertion == Some(distractor_assertion))
-            && boosted_target_pos > distractor_pos
-        {
-            return Err(format!(
-                "MR3 boost rank violated on seed {seed}: boosted target at {boosted_target_pos} behind non-matching distractor at {distractor_pos}"
-            ));
-        }
-
-        // Part B: Retraction exclusion on the boosted workspace.
-        let before_retract_assertions: Vec<mneme_core::RecordId> = boosted_lex
-            .candidates
-            .iter()
-            .filter_map(|c| c.assertion)
-            .collect();
-        retract_doc(&mut ws_boost, seed, &boosted_docs[0], &target)?;
-
-        let temporal = match fault {
-            super::FaultInjection::TombstoneBypass => mneme_recall::TemporalMode::Historical,
-            _ => mneme_recall::TemporalMode::Current,
-        };
-        let after_retract = run_query(&mut ws_boost, &target, &query, ModeKind::Lexical, temporal)?;
-        if after_retract
-            .candidates
-            .iter()
-            .any(|c| c.assertion == Some(target_assertion_id))
-        {
-            return Err(format!(
-                "MR3 retraction exclusion violated on seed {seed}: retracted assertion still returned"
-            ));
-        }
-        let expected_remaining: Vec<mneme_core::RecordId> = before_retract_assertions
-            .into_iter()
-            .filter(|id| *id != target_assertion_id)
-            .collect();
-        let observed_remaining: Vec<mneme_core::RecordId> = after_retract
-            .candidates
-            .iter()
-            .filter_map(|c| c.assertion)
-            .collect();
-        if observed_remaining != expected_remaining {
-            return Err(format!(
-                "MR3 retraction preservation violated on seed {seed}: expected remaining assertions {expected_remaining:?}, observed {observed_remaining:?}"
-            ));
-        }
+        run_monotonic_seed(seed, fault, &target)?;
     }
 
     Ok(super::RelationReport {

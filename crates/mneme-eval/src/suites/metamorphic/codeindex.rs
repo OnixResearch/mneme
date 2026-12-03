@@ -181,41 +181,105 @@ fn index_repo(
     run_cli(&args)
 }
 
-fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String> {
-    let workspace = mneme_store::Workspace::open(
-        vault,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(super::FIXED_TIME_NANOS),
-            )),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
-    let snapshot = workspace.snapshot().map_err(|error| error.to_string())?;
+type SymbolEntry = (String, String, u64, u64, String);
+type RelationEntry = (String, String, String);
 
-    let mut sources: std::collections::BTreeMap<
-        (mneme_core::RecordId, mneme_core::RevisionId),
-        Vec<u8>,
-    > = std::collections::BTreeMap::new();
-    for rec in &snapshot.records {
-        if rec.kind == mneme_core::RecordKind::SourceRevision
-            && let Some(content_val) = rec.payload.get("content")
-            && let Ok(mneme_core::SourceContent::Retained(ret)) =
-                mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root())
-        {
+/// Load every retained source blob keyed by its pinned `(record, revision)`.
+fn load_retained_sources(
+    vault: &std::path::Path,
+    records: &[mneme_core::RecordEnvelope],
+) -> Result<
+    std::collections::BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>>,
+    String,
+> {
+    records
+        .iter()
+        .filter_map(|rec| {
+            if rec.kind != mneme_core::RecordKind::SourceRevision {
+                return None;
+            }
+            let content_val = rec.payload.get("content")?;
+            match mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root()) {
+                Ok(mneme_core::SourceContent::Retained(ret)) => Some((rec, ret)),
+                _ => None,
+            }
+        })
+        .map(|(rec, ret)| {
             let bytes = mneme_store::payload::read(vault, ret.digest())
                 .map_err(|error| error.to_string())?;
-            sources.insert((rec.record_id, rec.revision_id), bytes);
-        }
-    }
+            Ok(((rec.record_id, rec.revision_id), bytes))
+        })
+        .collect::<Result<_, String>>()
+}
 
-    let mut id_to_label: std::collections::BTreeMap<mneme_core::RecordId, String> =
-        std::collections::BTreeMap::new();
+/// Index every entity record id to its `type:label` name.
+fn build_label_index(
+    records: &[mneme_core::RecordEnvelope],
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    records
+        .iter()
+        .filter(|rec| rec.kind == mneme_core::RecordKind::Entity)
+        .filter_map(|rec| {
+            let etype = rec
+                .payload
+                .get("entity-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .map(mneme_core::Symbol::as_str)?;
+            let label = rec
+                .payload
+                .get("label")
+                .and_then(mneme_core::Value::as_string)?;
+            Some((rec.record_id, format!("{etype}:{label}")))
+        })
+        .collect()
+}
+
+/// Resolve a symbol's pinned source span to its exact UTF-8 slice.
+fn slice_source_text(
+    bytes: &[u8],
+    span: &mneme_core::SourceSpan,
+    label: &str,
+) -> Result<String, String> {
+    let start = usize::try_from(span.start()).map_err(|_| "span start".to_owned())?;
+    let end = usize::try_from(span.end()).map_err(|_| "span end".to_owned())?;
+    bytes
+        .get(start..=end)
+        .and_then(|s| std::str::from_utf8(s).ok())
+        .ok_or_else(|| format!("invalid span slice for {label}"))
+        .map(str::to_owned)
+}
+
+fn symbol_keys(
+    etype: &str,
+    label: &str,
+    span: &mneme_core::SourceSpan,
+    slice: String,
+) -> (SymbolEntry, (String, String)) {
+    (
+        (
+            etype.to_owned(),
+            label.to_owned(),
+            span.start(),
+            span.end(),
+            slice,
+        ),
+        (etype.to_owned(), label.to_owned()),
+    )
+}
+
+fn project_symbols(
+    records: &[mneme_core::RecordEnvelope],
+    sources: &std::collections::BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>>,
+) -> Result<
+    (
+        std::collections::BTreeSet<SymbolEntry>,
+        std::collections::BTreeSet<(String, String)>,
+    ),
+    String,
+> {
     let mut symbols = std::collections::BTreeSet::new();
     let mut symbol_names = std::collections::BTreeSet::new();
-
-    for rec in &snapshot.records {
+    for rec in records {
         if rec.kind != mneme_core::RecordKind::Entity {
             continue;
         }
@@ -234,7 +298,6 @@ fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String>
         else {
             continue;
         };
-        id_to_label.insert(rec.record_id, format!("{etype}:{label}"));
 
         if matches!(
             etype,
@@ -266,26 +329,25 @@ fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String>
             let bytes = sources
                 .get(&(sid, srev))
                 .ok_or_else(|| format!("missing source bytes for symbol {label}"))?;
-            let start = usize::try_from(span.start()).map_err(|_| "span start".to_owned())?;
-            let end = usize::try_from(span.end()).map_err(|_| "span end".to_owned())?;
-            let slice = bytes
-                .get(start..=end)
-                .and_then(|s| std::str::from_utf8(s).ok())
-                .ok_or_else(|| format!("invalid span slice for {label}"))?
-                .to_owned();
-            symbols.insert((
-                etype.to_owned(),
-                label.to_owned(),
-                span.start(),
-                span.end(),
-                slice,
-            ));
-            symbol_names.insert((etype.to_owned(), label.to_owned()));
+            let slice = slice_source_text(bytes, &span, label)?;
+            let (symbol, name) = symbol_keys(etype, label, &span, slice);
+            symbols.insert(symbol);
+            symbol_names.insert(name);
         }
     }
+    Ok((symbols, symbol_names))
+}
 
+fn relation_key(rtype: &str, from_label: &str, to_label: &str) -> RelationEntry {
+    (rtype.to_owned(), from_label.to_owned(), to_label.to_owned())
+}
+
+fn project_relations(
+    records: &[mneme_core::RecordEnvelope],
+    id_to_label: &std::collections::BTreeMap<mneme_core::RecordId, String>,
+) -> std::collections::BTreeSet<RelationEntry> {
     let mut relations = std::collections::BTreeSet::new();
-    for rec in &snapshot.records {
+    for rec in records {
         if rec.kind != mneme_core::RecordKind::Relation {
             continue;
         }
@@ -317,9 +379,33 @@ fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String>
         if let (Some(from_label), Some(to_label)) =
             (id_to_label.get(&from_id), id_to_label.get(&to_id))
         {
-            relations.insert((rtype.to_owned(), from_label.clone(), to_label.clone()));
+            relations.insert(relation_key(rtype, from_label, to_label));
         }
     }
+    relations
+}
+
+fn open_read_workspace(vault: &std::path::Path) -> Result<mneme_store::Workspace, String> {
+    mneme_store::Workspace::open(
+        vault,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(super::FIXED_TIME_NANOS),
+            )),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn read_code_graph(vault: &std::path::Path) -> Result<CodeGraphSnapshot, String> {
+    let workspace = open_read_workspace(vault)?;
+    let snapshot = workspace.snapshot().map_err(|error| error.to_string())?;
+
+    let sources = load_retained_sources(vault, &snapshot.records)?;
+    let id_to_label = build_label_index(&snapshot.records);
+    let (symbols, symbol_names) = project_symbols(&snapshot.records, &sources)?;
+    let relations = project_relations(&snapshot.records, &id_to_label);
 
     Ok(CodeGraphSnapshot {
         symbols,
@@ -372,107 +458,139 @@ fn render_rust_module(fn_names: &[String], callee: Option<&str>, trivia: TriviaS
 /// MR7: k-commit incremental `git diff` indexing produces identical active
 /// symbol entities, structural relations, and `SourceSpan`s as a fresh `--full`
 /// index on HEAD.
+fn seed_commit_one(
+    repo: &std::path::Path,
+    inc_vault: &std::path::Path,
+    seed: u64,
+) -> Result<(), String> {
+    // Commit 1: lib.rs + mod_a.rs + mod_b.rs + ephemeral.rs (will be deleted later).
+    let a_funcs = vec![
+        format!("alpha_{seed}_0"),
+        format!("alpha_{seed}_1"),
+        format!("alpha_{seed}_old"),
+    ];
+    let b_funcs = vec!["helper_0".to_owned(), format!("beta_{seed}_1")];
+    write_repo_file(
+        &repo.join("src/lib.rs"),
+        "mod mod_a;\nmod mod_b;\nmod ephemeral;\n\npub fn entry() {\n    mod_a::alpha_0();\n}\n",
+    )?;
+    write_repo_file(
+        &repo.join("src/mod_a.rs"),
+        &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::Compact),
+    )?;
+    write_repo_file(
+        &repo.join("src/mod_b.rs"),
+        &render_rust_module(&b_funcs, None, TriviaStyle::Compact),
+    )?;
+    write_repo_file(
+        &repo.join("src/ephemeral.rs"),
+        &format!("pub fn doomed_{seed}() {{}}\n"),
+    )?;
+    let _ = commit_repo(repo, "commit-1")?;
+    let _ = index_repo(inc_vault, repo, IndexMode::Incremental)?;
+    Ok(())
+}
+
+fn seed_commit_two(
+    repo: &std::path::Path,
+    inc_vault: &std::path::Path,
+    seed: u64,
+    fault: super::FaultInjection,
+    rng: &mut super::SeededRng,
+) -> Result<(), String> {
+    // Commit 2: modify mod_a (drop one symbol, add new symbol) + delete ephemeral.rs.
+    let new_count = rng.range_usize(1, 3);
+    let mut a_funcs_v2 = vec![format!("alpha_{seed}_0"), format!("alpha_{seed}_1")];
+    for extra in 0..new_count {
+        a_funcs_v2.push(format!("alpha_{seed}_added_{extra}"));
+    }
+    write_repo_file(
+        &repo.join("src/mod_a.rs"),
+        &render_rust_module(&a_funcs_v2, Some("mod_b"), TriviaStyle::VerboseTrivia),
+    )?;
+    std::fs::remove_file(repo.join("src/ephemeral.rs")).map_err(|error| error.to_string())?;
+    write_repo_file(
+        &repo.join("src/lib.rs"),
+        &format!("mod mod_a;\nmod mod_b;\n\npub fn entry() {{\n    mod_a::alpha_{seed}_0();\n}}\n"),
+    )?;
+    let _ = commit_repo(repo, "commit-2")?;
+    if fault != super::FaultInjection::TombstoneBypass {
+        let _ = index_repo(inc_vault, repo, IndexMode::Incremental)?;
+    }
+    Ok(())
+}
+
+fn seed_commit_three(
+    repo: &std::path::Path,
+    inc_vault: &std::path::Path,
+    seed: u64,
+    fault: super::FaultInjection,
+) -> Result<(), String> {
+    // Commit 3: add mod_c.rs importing mod_a and calling alpha_0.
+    write_repo_file(
+        &repo.join("src/mod_c.rs"),
+        &format!(
+            "use crate::mod_a;\n\npub fn caller_{seed}() {{\n    mod_a::alpha_{seed}_0();\n}}\n"
+        ),
+    )?;
+    write_repo_file(
+        &repo.join("src/lib.rs"),
+        &format!(
+            "mod mod_a;\nmod mod_b;\nmod mod_c;\n\npub fn entry() {{\n    mod_c::caller_{seed}();\n}}\n"
+        ),
+    )?;
+    let _ = commit_repo(repo, "commit-3")?;
+    if fault != super::FaultInjection::TombstoneBypass {
+        let _ = index_repo(inc_vault, repo, IndexMode::Incremental)?;
+    }
+    Ok(())
+}
+
+fn run_incremental_confluence_seed(seed: u64, fault: super::FaultInjection) -> Result<(), String> {
+    let mut rng = super::SeededRng::new(seed.wrapping_mul(173).wrapping_add(7));
+    let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let repo = tmp.path().join("repo");
+    let inc_vault = tmp.path().join("vault-inc");
+    let full_vault = tmp.path().join("vault-full");
+
+    init_git_repo(&repo)?;
+    init_vault(&inc_vault)?;
+    init_vault(&full_vault)?;
+
+    seed_commit_one(&repo, &inc_vault, seed)?;
+    seed_commit_two(&repo, &inc_vault, seed, fault, &mut rng)?;
+    seed_commit_three(&repo, &inc_vault, seed, fault)?;
+
+    // Fresh `--full` index on HEAD into a clean vault.
+    let _ = index_repo(&full_vault, &repo, IndexMode::Full)?;
+
+    let inc_graph = read_code_graph(&inc_vault)?;
+    let full_graph = read_code_graph(&full_vault)?;
+
+    if inc_graph.symbols != full_graph.symbols {
+        return Err(format!(
+            "MR7 incremental/full symbol+span confluence violated on seed {seed}: inc={} vs full={}",
+            inc_graph.symbols.len(),
+            full_graph.symbols.len()
+        ));
+    }
+    if inc_graph.relations != full_graph.relations {
+        return Err(format!(
+            "MR7 incremental/full relation confluence violated on seed {seed}: inc={} vs full={}",
+            inc_graph.relations.len(),
+            full_graph.relations.len()
+        ));
+    }
+
+    Ok(())
+}
+
 pub fn verify_incremental_full_confluence(
     seeds: u64,
     fault: super::FaultInjection,
 ) -> Result<super::RelationReport, String> {
     for seed in 0..seeds {
-        let mut rng = super::SeededRng::new(seed.wrapping_mul(173).wrapping_add(7));
-        let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let repo = tmp.path().join("repo");
-        let inc_vault = tmp.path().join("vault-inc");
-        let full_vault = tmp.path().join("vault-full");
-
-        init_git_repo(&repo)?;
-        init_vault(&inc_vault)?;
-        init_vault(&full_vault)?;
-
-        // Commit 1: lib.rs + mod_a.rs + mod_b.rs + ephemeral.rs (will be deleted later).
-        let a_funcs = vec![
-            format!("alpha_{seed}_0"),
-            format!("alpha_{seed}_1"),
-            format!("alpha_{seed}_old"),
-        ];
-        let b_funcs = vec!["helper_0".to_owned(), format!("beta_{seed}_1")];
-        write_repo_file(
-            &repo.join("src/lib.rs"),
-            "mod mod_a;\nmod mod_b;\nmod ephemeral;\n\npub fn entry() {\n    mod_a::alpha_0();\n}\n",
-        )?;
-        write_repo_file(
-            &repo.join("src/mod_a.rs"),
-            &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::Compact),
-        )?;
-        write_repo_file(
-            &repo.join("src/mod_b.rs"),
-            &render_rust_module(&b_funcs, None, TriviaStyle::Compact),
-        )?;
-        write_repo_file(
-            &repo.join("src/ephemeral.rs"),
-            &format!("pub fn doomed_{seed}() {{}}\n"),
-        )?;
-        let _ = commit_repo(&repo, "commit-1")?;
-        let _ = index_repo(&inc_vault, &repo, IndexMode::Incremental)?;
-
-        // Commit 2: modify mod_a (drop one symbol, add new symbol) + delete ephemeral.rs.
-        let new_count = rng.range_usize(1, 3);
-        let mut a_funcs_v2 = vec![format!("alpha_{seed}_0"), format!("alpha_{seed}_1")];
-        for extra in 0..new_count {
-            a_funcs_v2.push(format!("alpha_{seed}_added_{extra}"));
-        }
-        write_repo_file(
-            &repo.join("src/mod_a.rs"),
-            &render_rust_module(&a_funcs_v2, Some("mod_b"), TriviaStyle::VerboseTrivia),
-        )?;
-        std::fs::remove_file(repo.join("src/ephemeral.rs")).map_err(|error| error.to_string())?;
-        write_repo_file(
-            &repo.join("src/lib.rs"),
-            &format!(
-                "mod mod_a;\nmod mod_b;\n\npub fn entry() {{\n    mod_a::alpha_{seed}_0();\n}}\n"
-            ),
-        )?;
-        let _ = commit_repo(&repo, "commit-2")?;
-        if fault != super::FaultInjection::TombstoneBypass {
-            let _ = index_repo(&inc_vault, &repo, IndexMode::Incremental)?;
-        }
-
-        // Commit 3: add mod_c.rs importing mod_a and calling alpha_0.
-        write_repo_file(
-            &repo.join("src/mod_c.rs"),
-            &format!(
-                "use crate::mod_a;\n\npub fn caller_{seed}() {{\n    mod_a::alpha_{seed}_0();\n}}\n"
-            ),
-        )?;
-        write_repo_file(
-            &repo.join("src/lib.rs"),
-            &format!(
-                "mod mod_a;\nmod mod_b;\nmod mod_c;\n\npub fn entry() {{\n    mod_c::caller_{seed}();\n}}\n"
-            ),
-        )?;
-        let _ = commit_repo(&repo, "commit-3")?;
-        if fault != super::FaultInjection::TombstoneBypass {
-            let _ = index_repo(&inc_vault, &repo, IndexMode::Incremental)?;
-        }
-
-        // Fresh `--full` index on HEAD into a clean vault.
-        let _ = index_repo(&full_vault, &repo, IndexMode::Full)?;
-
-        let inc_graph = read_code_graph(&inc_vault)?;
-        let full_graph = read_code_graph(&full_vault)?;
-
-        if inc_graph.symbols != full_graph.symbols {
-            return Err(format!(
-                "MR7 incremental/full symbol+span confluence violated on seed {seed}: inc={} vs full={}",
-                inc_graph.symbols.len(),
-                full_graph.symbols.len()
-            ));
-        }
-        if inc_graph.relations != full_graph.relations {
-            return Err(format!(
-                "MR7 incremental/full relation confluence violated on seed {seed}: inc={} vs full={}",
-                inc_graph.relations.len(),
-                full_graph.relations.len()
-            ));
-        }
+        run_incremental_confluence_seed(seed, fault)?;
     }
 
     Ok(super::RelationReport {
@@ -483,82 +601,88 @@ pub fn verify_incremental_full_confluence(
 
 /// MR8: Whitespace and comment trivia edits outside doc-refs must preserve the
 /// extracted symbol set and call/import structural graph.
+fn run_trivia_invariance_seed(seed: u64, fault: super::FaultInjection) -> Result<(), String> {
+    let mut rng = super::SeededRng::new(seed.wrapping_mul(199).wrapping_add(8));
+    let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let repo_clean = tmp.path().join("repo-clean");
+    let repo_trivia = tmp.path().join("repo-trivia");
+    let vault_clean = tmp.path().join("vault-clean");
+    let vault_trivia = tmp.path().join("vault-trivia");
+
+    init_git_repo(&repo_clean)?;
+    init_git_repo(&repo_trivia)?;
+    init_vault(&vault_clean)?;
+    init_vault(&vault_trivia)?;
+
+    let fn_count = rng.range_usize(2, 5);
+    let mut a_funcs = Vec::with_capacity(fn_count);
+    for idx in 0..fn_count {
+        a_funcs.push(format!("work_{seed}_{idx}"));
+    }
+    let b_funcs = vec!["helper_0".to_owned(), format!("aux_{seed}")];
+
+    let lib_clean =
+        format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{ mod_a::work_{seed}_0(); }}\n");
+    let lib_trivia = if fault == super::FaultInjection::BatchDrop {
+        format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{}}\n")
+    } else {
+        format!(
+            "// Header trivia comment\n\nmod mod_a;\n/* block trivia */\nmod mod_b;\n\npub fn top_{seed}() {{\n    // call comment\n    mod_a::work_{seed}_0();\n}}\n"
+        )
+    };
+
+    write_repo_file(&repo_clean.join("src/lib.rs"), &lib_clean)?;
+    write_repo_file(
+        &repo_clean.join("src/mod_a.rs"),
+        &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::Compact),
+    )?;
+    write_repo_file(
+        &repo_clean.join("src/mod_b.rs"),
+        &render_rust_module(&b_funcs, None, TriviaStyle::Compact),
+    )?;
+    let _ = commit_repo(&repo_clean, "clean")?;
+
+    write_repo_file(&repo_trivia.join("src/lib.rs"), &lib_trivia)?;
+    write_repo_file(
+        &repo_trivia.join("src/mod_a.rs"),
+        &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::VerboseTrivia),
+    )?;
+    write_repo_file(
+        &repo_trivia.join("src/mod_b.rs"),
+        &render_rust_module(&b_funcs, None, TriviaStyle::VerboseTrivia),
+    )?;
+    let _ = commit_repo(&repo_trivia, "trivia")?;
+
+    let _ = index_repo(&vault_clean, &repo_clean, IndexMode::Full)?;
+    let _ = index_repo(&vault_trivia, &repo_trivia, IndexMode::Full)?;
+
+    let clean_graph = read_code_graph(&vault_clean)?;
+    let trivia_graph = read_code_graph(&vault_trivia)?;
+
+    if clean_graph.symbol_names != trivia_graph.symbol_names {
+        return Err(format!(
+            "MR8 trivia symbol invariance violated on seed {seed}: clean={} vs trivia={}",
+            clean_graph.symbol_names.len(),
+            trivia_graph.symbol_names.len()
+        ));
+    }
+    if clean_graph.relations != trivia_graph.relations {
+        return Err(format!(
+            "MR8 trivia relation invariance violated on seed {seed}: clean={} vs trivia={}",
+            clean_graph.relations.len(),
+            trivia_graph.relations.len()
+        ));
+    }
+
+    Ok(())
+}
+
 pub fn verify_trivia_invariance(
     seeds: u64,
     fault: super::FaultInjection,
 ) -> Result<super::RelationReport, String> {
     for seed in 0..seeds {
-        let mut rng = super::SeededRng::new(seed.wrapping_mul(199).wrapping_add(8));
-        let tmp = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let repo_clean = tmp.path().join("repo-clean");
-        let repo_trivia = tmp.path().join("repo-trivia");
-        let vault_clean = tmp.path().join("vault-clean");
-        let vault_trivia = tmp.path().join("vault-trivia");
-
-        init_git_repo(&repo_clean)?;
-        init_git_repo(&repo_trivia)?;
-        init_vault(&vault_clean)?;
-        init_vault(&vault_trivia)?;
-
-        let fn_count = rng.range_usize(2, 5);
-        let mut a_funcs = Vec::with_capacity(fn_count);
-        for idx in 0..fn_count {
-            a_funcs.push(format!("work_{seed}_{idx}"));
-        }
-        let b_funcs = vec!["helper_0".to_owned(), format!("aux_{seed}")];
-
-        let lib_clean =
-            format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{ mod_a::work_{seed}_0(); }}\n");
-        let lib_trivia = if fault == super::FaultInjection::BatchDrop {
-            format!("mod mod_a;\nmod mod_b;\npub fn top_{seed}() {{}}\n")
-        } else {
-            format!(
-                "// Header trivia comment\n\nmod mod_a;\n/* block trivia */\nmod mod_b;\n\npub fn top_{seed}() {{\n    // call comment\n    mod_a::work_{seed}_0();\n}}\n"
-            )
-        };
-
-        write_repo_file(&repo_clean.join("src/lib.rs"), &lib_clean)?;
-        write_repo_file(
-            &repo_clean.join("src/mod_a.rs"),
-            &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::Compact),
-        )?;
-        write_repo_file(
-            &repo_clean.join("src/mod_b.rs"),
-            &render_rust_module(&b_funcs, None, TriviaStyle::Compact),
-        )?;
-        let _ = commit_repo(&repo_clean, "clean")?;
-
-        write_repo_file(&repo_trivia.join("src/lib.rs"), &lib_trivia)?;
-        write_repo_file(
-            &repo_trivia.join("src/mod_a.rs"),
-            &render_rust_module(&a_funcs, Some("mod_b"), TriviaStyle::VerboseTrivia),
-        )?;
-        write_repo_file(
-            &repo_trivia.join("src/mod_b.rs"),
-            &render_rust_module(&b_funcs, None, TriviaStyle::VerboseTrivia),
-        )?;
-        let _ = commit_repo(&repo_trivia, "trivia")?;
-
-        let _ = index_repo(&vault_clean, &repo_clean, IndexMode::Full)?;
-        let _ = index_repo(&vault_trivia, &repo_trivia, IndexMode::Full)?;
-
-        let clean_graph = read_code_graph(&vault_clean)?;
-        let trivia_graph = read_code_graph(&vault_trivia)?;
-
-        if clean_graph.symbol_names != trivia_graph.symbol_names {
-            return Err(format!(
-                "MR8 trivia symbol invariance violated on seed {seed}: clean={} vs trivia={}",
-                clean_graph.symbol_names.len(),
-                trivia_graph.symbol_names.len()
-            ));
-        }
-        if clean_graph.relations != trivia_graph.relations {
-            return Err(format!(
-                "MR8 trivia relation invariance violated on seed {seed}: clean={} vs trivia={}",
-                clean_graph.relations.len(),
-                trivia_graph.relations.len()
-            ));
-        }
+        run_trivia_invariance_seed(seed, fault)?;
     }
 
     Ok(super::RelationReport {
