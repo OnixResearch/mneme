@@ -10,7 +10,14 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             max_nodes,
             max_excerpt_bytes,
             json: _json,
-        } => run_explain(root, assertion, max_nodes, max_excerpt_bytes),
+        } => run_explain(
+            root,
+            assertion,
+            mneme_memory::Policy {
+                max_explanation_nodes: max_nodes,
+                max_excerpt_bytes,
+            },
+        ),
         crate::MemoryCmd::Beliefs {
             root,
             scope,
@@ -18,16 +25,16 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             include_hypothetical,
             include_disputed,
             layer,
-        } => run_beliefs(
+        } => run_beliefs(BeliefArgs {
             root,
             scope,
             at,
-            BeliefInclude {
-                hypothetical: include_hypothetical,
-                disputed: include_disputed,
-                layer: layer.to_memory_layer(),
+            filter: BeliefFilter {
+                include_hypothetical,
+                include_disputed,
             },
-        ),
+            layer: layer.to_memory_layer(),
+        }),
         crate::MemoryCmd::Diff {
             root,
             scope,
@@ -159,22 +166,17 @@ fn run_retain_command(
 fn run_explain(
     root: std::path::PathBuf,
     assertion: String,
-    max_nodes: usize,
-    max_excerpt_bytes: usize,
+    policy: mneme_memory::Policy,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
     let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let assertion = parse_record(&assertion)?;
-    let explanation = memory
-        .explain(
-            assertion,
-            mneme_memory::Policy {
-                max_explanation_nodes: max_nodes,
-                max_excerpt_bytes,
-            },
-        )
-        .map_err(memory_error)?;
-    print(&serde_json::json!({
+    let explanation = memory.explain(assertion, policy).map_err(memory_error)?;
+    print(&explanation_json(&explanation))
+}
+
+fn explanation_json(explanation: &mneme_memory::Explanation) -> serde_json::Value {
+    serde_json::json!({
         "workspaceRevision": explanation.workspace_revision.to_hex(),
         "assertion": assertion_json(&explanation.assertion),
         "decisions": explanation.decisions.iter().map(|decision| serde_json::json!({
@@ -210,38 +212,27 @@ fn run_explain(
         "truncated": explanation.truncated,
         "visitedNodes": explanation.visited_nodes,
         "inaccessibleDecisions": explanation.inaccessible_decisions,
-    }))
+    })
 }
 
-#[derive(Clone, Copy)]
-struct BeliefInclude {
-    hypothetical: bool,
-    disputed: bool,
-    layer: mneme_memory::QueryLayer,
-}
-
-fn run_beliefs(
+struct BeliefArgs {
     root: std::path::PathBuf,
     scope: String,
     at: String,
-    include: BeliefInclude,
-) -> Result<std::process::ExitCode, crate::CliError> {
-    let mut workspace = open(&root)?;
-    let belief = belief_view(
-        &scope,
-        &at,
-        BeliefFilter {
-            include_hypothetical: include.hypothetical,
-            include_disputed: include.disputed,
-        },
-    )?;
+    filter: BeliefFilter,
+    layer: mneme_memory::QueryLayer,
+}
+
+fn run_beliefs(args: BeliefArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&args.root)?;
+    let belief = belief_view(&args.scope, &args.at, args.filter)?;
     // One view produces both the beliefs and the revision they are labelled
     // with, so a commit landing mid-command cannot pair old beliefs with the
     // newer revision.
     let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let view = memory.view().map_err(memory_error)?;
     let beliefs = view
-        .current_beliefs_in_layer(&belief, include.layer)
+        .current_beliefs_in_layer(&belief, args.layer)
         .map_err(memory_error)?;
     let belief_items: Vec<serde_json::Value> = beliefs
         .iter()
@@ -260,7 +251,7 @@ fn run_beliefs(
         "revision": view.revision().to_hex(),
         "scope": belief.scope.to_string(),
         "at": belief.at.to_rfc3339(),
-        "layer": include.layer.name(),
+        "layer": args.layer.name(),
         "beliefs": belief_items,
     }))
 }
@@ -322,28 +313,31 @@ fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
         start: start_bound,
         stop: end_bound,
     };
-    let parsed_slots = parse_slot_specs(&args.slots)?;
+    let parsed_slots = parse_slot_specs(args.slots)?;
     let view_a = load_view_at(&workspace, rev_a_id)?;
     let view_b = load_view_at(&workspace, rev_b_id)?;
     let diff =
         mneme_memory::View::bitemporal_diff_in_layer(&view_a, &view_b, valid_window, args.layer)
             .map_err(memory_error)?;
-    let queried_slots = if parsed_slots.is_empty() {
-        diff.slots.clone()
+    let filtered_slots = if parsed_slots.is_empty() {
+        None
     } else {
-        mneme_memory::View::slot_diff(
-            &view_a,
-            &view_b,
-            &mneme_memory::SlotDiffRequest {
-                scope: scope.clone(),
-                at,
-                layer: args.layer,
-                slots: parsed_slots,
-            },
+        Some(
+            mneme_memory::View::slot_diff(
+                &view_a,
+                &view_b,
+                &mneme_memory::SlotDiffRequest {
+                    scope: scope.clone(),
+                    at,
+                    layer: args.layer,
+                    slots: parsed_slots,
+                },
+            )
+            .map_err(memory_error)?,
         )
-        .map_err(memory_error)?
     };
-    print(&bitemporal_diff_json(&diff, &scope, at, &queried_slots))
+    let queried_slots = filtered_slots.as_deref().unwrap_or(diff.slots.as_slice());
+    print(&bitemporal_diff_json(&diff, &scope, at, queried_slots))
 }
 
 pub(crate) fn load_view_at(
@@ -364,24 +358,30 @@ pub(crate) fn load_view_at(
 }
 
 fn parse_slot_specs(
-    raw: &[String],
+    raw: Vec<String>,
 ) -> Result<Vec<(mneme_core::RecordId, String)>, crate::CliError> {
     let mut out = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let Some((subject_hex, predicate)) = entry.split_once(':') else {
-            return Err(crate::CliError::Message(format!(
-                "invalid --slot `{entry}`: expected `<subject_hex>:<predicate>`"
-            )));
-        };
-        let subject = parse_record(subject_hex)?;
-        if predicate.trim().is_empty() {
-            return Err(crate::CliError::Message(format!(
-                "invalid --slot `{entry}`: predicate must not be empty"
-            )));
-        }
-        out.push((subject, predicate.to_owned()));
+    for mut entry in raw {
+        let (subject, predicate_offset) = parse_slot(&entry)?;
+        drop(entry.drain(..predicate_offset));
+        out.push((subject, entry));
     }
     Ok(out)
+}
+
+fn parse_slot(entry: &str) -> Result<(mneme_core::RecordId, usize), crate::CliError> {
+    let Some((subject_hex, predicate)) = entry.split_once(':') else {
+        return Err(crate::CliError::Message(format!(
+            "invalid --slot `{entry}`: expected `<subject_hex>:<predicate>`"
+        )));
+    };
+    let subject = parse_record(subject_hex)?;
+    if predicate.trim().is_empty() {
+        return Err(crate::CliError::Message(format!(
+            "invalid --slot `{entry}`: predicate must not be empty"
+        )));
+    }
+    Ok((subject, entry.len().saturating_sub(predicate.len())))
 }
 
 pub(crate) fn verdict_json(verdict: &mneme_memory::ArgumentationVerdict) -> serde_json::Value {
