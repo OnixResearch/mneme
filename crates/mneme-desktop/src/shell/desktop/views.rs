@@ -2686,50 +2686,70 @@ fn empty_note_content(state: &State) -> iced::Element<'_, Message> {
     } else {
         "No note is open"
     };
-    let mut content = iced::widget::column![
+    let content = iced::widget::column![
         iced::widget::text(title)
             .size(mneme_desktop::design::TEXT_XL)
             .font(bold_font())
     ]
     .spacing(10);
+    let content = content.push(empty_note_guidance(state));
+    let content = empty_note_actions(state, content);
+    empty_note_vault_details(state, content).into()
+}
+
+/// The one line of guidance below the empty-note heading.
+fn empty_note_guidance(state: &State) -> iced::Element<'_, Message> {
     if state.vault.is_none() {
-        content = content.push(
-            iced::widget::text(state.message.clone())
-                .size(mneme_desktop::design::TEXT_BASE)
-                .style(mneme_desktop::design::danger_text),
-        );
-    } else {
-        content = content.push(
-            iced::widget::text(if state.notes.is_empty() {
-                "Create your first note in the sidebar."
-            } else {
-                "Choose a note from the sidebar, or create one with a title."
-            })
+        return iced::widget::text(state.message.clone())
             .size(mneme_desktop::design::TEXT_BASE)
-            .style(mneme_desktop::design::muted_text),
-        );
+            .style(mneme_desktop::design::danger_text)
+            .into();
     }
-    if onboarding::is_offered(state) {
-        content = content.push(
-            iced::widget::button(onboarding::LABEL)
-                .padding([6, 12])
-                .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::FolderOpen(onboarding::Action::Begin)),
-        );
+    let guidance = if state.notes.is_empty() {
+        "Create your first note in the sidebar."
+    } else {
+        "Choose a note from the sidebar, or create one with a title."
+    };
+    iced::widget::text(guidance)
+        .size(mneme_desktop::design::TEXT_BASE)
+        .style(mneme_desktop::design::muted_text)
+        .into()
+}
+
+/// Append the first-launch choice while it is still offered.
+fn empty_note_actions<'a>(
+    state: &State,
+    content: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    if !onboarding::is_offered(state) {
+        return content;
     }
-    if let Some(vault) = state.vault.as_ref() {
-        content = content.push(
-            iced::widget::text(format!("Vault: {}", vault.root().display()))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
-        );
-        content = content.push(
-            iced::widget::text("Press Ctrl+N to start writing, or use the new-note field.")
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::faint_text),
-        );
-    }
-    content.into()
+    content.push(
+        iced::widget::button(onboarding::LABEL)
+            .padding([6, 12])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::FolderOpen(onboarding::Action::Begin)),
+    )
+}
+
+/// Append the open vault's location and the writing shortcut.
+fn empty_note_vault_details<'a>(
+    state: &State,
+    mut content: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    let Some(vault) = state.vault.as_ref() else {
+        return content;
+    };
+    content = content.push(
+        iced::widget::text(format!("Vault: {}", vault.root().display()))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    );
+    content.push(
+        iced::widget::text("Press Ctrl+N to start writing, or use the new-note field.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
+    )
 }
 
 fn footer(state: &State) -> String {

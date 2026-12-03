@@ -80,12 +80,17 @@ impl Keyboard {
             }
         }
         let mut messages = Vec::new();
-        let _ = interface.update(
+        let (_, statuses) = interface.update(
             events,
             iced::mouse::Cursor::Unavailable,
             &mut self.renderer,
             &mut iced::advanced::clipboard::Null,
             &mut messages,
+        );
+        assert_eq!(
+            statuses.len(),
+            events.len(),
+            "each dispatched event must produce exactly one status"
         );
         self.cache = interface.into_cache();
         self.effects =

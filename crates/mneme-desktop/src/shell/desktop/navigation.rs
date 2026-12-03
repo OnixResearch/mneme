@@ -427,15 +427,33 @@ fn graph_import_commands() -> [Command; 2] {
 
 /// The commands the palette offers in the window's current state.
 pub(super) fn commands(state: &State) -> Vec<Command> {
-    let has_note = state.controller.is_some();
     let mut commands = Vec::with_capacity(36);
     commands.extend(primary_commands(state));
+    push_onboarding_command(state, &mut commands);
+    push_research_commands(state, &mut commands);
+    push_capture_commands(&mut commands);
+    commands.extend(canvas_commands());
+    commands.extend(window_commands(state));
+    commands.extend(preference_commands(state));
+    push_history_commands(state, &mut commands);
+    push_document_commands(state, &mut commands);
+    commands.extend(spelling_commands(state));
+    commands.extend(bookmark_commands(state));
+    commands
+}
+
+/// Offer first-launch onboarding while the initial choice is still available.
+fn push_onboarding_command(state: &State, commands: &mut Vec<Command>) {
     if onboarding::is_offered(state) {
         commands.push(Command {
             label: onboarding::LABEL,
             message: Message::FolderOpen(onboarding::Action::Begin),
         });
     }
+}
+
+/// Offer the research workspace's own commands.
+fn push_research_commands(state: &State, commands: &mut Vec<Command>) {
     commands.push(Command {
         label: "Research workspace…",
         message: Message::Research(research::Event::Open),
@@ -449,6 +467,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         message: Message::Research(research::Event::Copy),
     });
     commands.extend(research::palette(state));
+}
+
+/// Offer the capture commands shared by every workspace.
+fn push_capture_commands(commands: &mut Vec<Command>) {
     commands.push(Command {
         label: "Export folder as a site…",
         message: Message::OpenExport(ExportKind::Site),
@@ -462,9 +484,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         message: Message::AssistantOpen,
     });
     commands.extend(graph_import_commands());
-    commands.extend(canvas_commands());
-    commands.extend(window_commands(state));
-    commands.extend(preference_commands(state));
+}
+
+/// Offer the window history moves that are currently available.
+fn push_history_commands(state: &State, commands: &mut Vec<Command>) {
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
             label: "Go back",
@@ -477,15 +500,17 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             message: Message::Navigation(Action::Forward),
         });
     }
-    if has_note {
-        commands.extend(note_commands(state));
-        commands.extend(note_export_commands());
-        commands.extend(view_commands());
-        commands.extend(outline_commands());
+}
+
+/// Offer the commands that need an open note.
+fn push_document_commands(state: &State, commands: &mut Vec<Command>) {
+    if state.controller.is_none() {
+        return;
     }
-    commands.extend(spelling_commands(state));
-    commands.extend(bookmark_commands(state));
-    commands
+    commands.extend(note_commands(state));
+    commands.extend(note_export_commands());
+    commands.extend(view_commands());
+    commands.extend(outline_commands());
 }
 
 fn primary_commands(state: &State) -> [Command; 15] {
