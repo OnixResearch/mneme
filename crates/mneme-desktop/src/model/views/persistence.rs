@@ -1766,32 +1766,6 @@ fn remove_failed_artifact(
     }
 }
 
-#[cfg(test)]
-mod cleanup {
-    #[test]
-    fn a_failed_temporary_unlink_does_not_hide_the_publication_error() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let staged = root.path().join("staged.tmp");
-        std::fs::write(&staged, b"draft")?;
-        let publication = std::io::Error::other("draft rename failed");
-        let expected = crate::model::io_error(std::io::Error::other("draft rename failed"));
-        let cleaned = super::remove_failed_artifact(&staged, publication);
-        assert_eq!(cleaned.to_string(), expected.to_string());
-        assert!(!staged.exists());
-
-        std::fs::create_dir(&staged)?;
-        let publication = std::io::Error::other("draft rename failed");
-        let refused = super::remove_failed_artifact(&staged, publication);
-        assert!(
-            refused
-                .to_string()
-                .contains("draft rename failed; temporary draft cleanup failed:")
-        );
-        assert!(staged.is_dir());
-        Ok(())
-    }
-}
-
 fn draft_identity(path: std::path::PathBuf, bytes: &[u8]) -> super::super::drafts::DraftIdentity {
     super::super::drafts::DraftIdentity {
         path,
@@ -1961,5 +1935,31 @@ impl RecoveredDrafts {
         } else {
             "ready"
         }
+    }
+}
+
+#[cfg(test)]
+mod cleanup {
+    #[test]
+    fn a_failed_temporary_unlink_does_not_hide_the_publication_error() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let staged = root.path().join("staged.tmp");
+        std::fs::write(&staged, b"draft")?;
+        let publication = std::io::Error::other("draft rename failed");
+        let expected = crate::model::io_error(std::io::Error::other("draft rename failed"));
+        let cleaned = super::remove_failed_artifact(&staged, publication);
+        assert_eq!(cleaned.to_string(), expected.to_string());
+        assert!(!staged.exists());
+
+        std::fs::create_dir(&staged)?;
+        let publication = std::io::Error::other("draft rename failed");
+        let refused = super::remove_failed_artifact(&staged, publication);
+        assert!(
+            refused
+                .to_string()
+                .contains("draft rename failed; temporary draft cleanup failed:")
+        );
+        assert!(staged.is_dir());
+        Ok(())
     }
 }
