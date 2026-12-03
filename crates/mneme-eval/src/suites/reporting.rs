@@ -199,14 +199,17 @@ fn write_and_run(
     let required = required_capabilities(real_root, scratch_root, &spec.required)?;
     let report = crate::run(scratch_root, &required, None)
         .map_err(|error| format!("the harness run failed: {error}"))?;
-    let digest = format!(
-        "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes_with(
-            &manifest_bytes,
-            mneme_core::HashAlgorithm::Sha256,
-        )
-        .to_hex()
-    );
+    check_manifest_digest(&report, &manifest_bytes, spec)?;
+    Ok((report, written))
+}
+
+/// Check the report bound the exact manifest bytes the scratch root loaded.
+fn check_manifest_digest(
+    report: &crate::summary::Report,
+    manifest_bytes: &[u8],
+    spec: &RunSpec,
+) -> Result<(), String> {
+    let digest = manifest_digest(manifest_bytes);
     if spec.expectation.expect_manifest_digest_bound && report.fixture_manifest_digest != digest {
         return Err(format!(
             "the report bound {} instead of the manifest bytes it loaded ({digest})",
@@ -219,7 +222,18 @@ fn write_and_run(
             report.fixture_manifest_digest
         ));
     }
-    Ok((report, written))
+    Ok(())
+}
+
+fn manifest_digest(manifest_bytes: &[u8]) -> String {
+    format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes_with(
+            manifest_bytes,
+            mneme_core::HashAlgorithm::Sha256,
+        )
+        .to_hex()
+    )
 }
 
 /// Build the required capabilities the scratch run loads, naming the cases each

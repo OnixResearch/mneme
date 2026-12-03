@@ -110,30 +110,7 @@ fn whole_case(case: &crate::cases::Case) -> Result<(), String> {
 fn task_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: TaskExpectation = super::ui::decode(case)?;
     let format = format_named(&expectation.format)?;
-    let lines: Vec<usize> = mneme_desktop::preview::parse_parts(format, &expectation.source)
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            mneme_desktop::preview::Block::List { items, .. } => Some(items),
-            mneme_desktop::preview::Block::Heading { .. }
-            | mneme_desktop::preview::Block::Paragraph(_)
-            | mneme_desktop::preview::Block::Code { .. }
-            | mneme_desktop::preview::Block::Math { .. }
-            | mneme_desktop::preview::Block::Diagram { .. }
-            | mneme_desktop::preview::Block::Footnotes { .. }
-            | mneme_desktop::preview::Block::Fallback { .. }
-            | mneme_desktop::preview::Block::Quote(_)
-            | mneme_desktop::preview::Block::Admonition { .. }
-            | mneme_desktop::preview::Block::Image { .. }
-            | mneme_desktop::preview::Block::Rule
-            | mneme_desktop::preview::Block::Embed { .. }
-            | mneme_desktop::preview::Block::View { .. }
-            | mneme_desktop::preview::Block::Query { .. }
-            | mneme_desktop::preview::Block::Table { .. } => None,
-        })
-        .flatten()
-        .filter_map(|item| item.task.map(|task| task.line))
-        .collect();
+    let lines = task_lines(format, &expectation.source);
     if lines != expectation.lines {
         return Err(format!("the checklist boxes name lines {lines:?}"));
     }
@@ -146,4 +123,38 @@ fn task_case(case: &crate::cases::Case) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The source line of every checklist box in the rendered note.
+fn task_lines(format: mneme_notes::Format, source: &str) -> Vec<usize> {
+    mneme_desktop::preview::parse_parts(format, source)
+        .blocks
+        .iter()
+        .filter_map(list_items)
+        .flatten()
+        .filter_map(|item| item.task.map(|task| task.line))
+        .collect()
+}
+
+fn list_items(
+    block: &mneme_desktop::preview::Block,
+) -> Option<&[mneme_desktop::preview::ListItem]> {
+    match block {
+        mneme_desktop::preview::Block::List { items, .. } => Some(items.as_slice()),
+        mneme_desktop::preview::Block::Heading { .. }
+        | mneme_desktop::preview::Block::Paragraph(_)
+        | mneme_desktop::preview::Block::Code { .. }
+        | mneme_desktop::preview::Block::Math { .. }
+        | mneme_desktop::preview::Block::Diagram { .. }
+        | mneme_desktop::preview::Block::Footnotes { .. }
+        | mneme_desktop::preview::Block::Fallback { .. }
+        | mneme_desktop::preview::Block::Quote(_)
+        | mneme_desktop::preview::Block::Admonition { .. }
+        | mneme_desktop::preview::Block::Image { .. }
+        | mneme_desktop::preview::Block::Rule
+        | mneme_desktop::preview::Block::Embed { .. }
+        | mneme_desktop::preview::Block::View { .. }
+        | mneme_desktop::preview::Block::Query { .. }
+        | mneme_desktop::preview::Block::Table { .. } => None,
+    }
 }

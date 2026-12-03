@@ -861,7 +861,28 @@ fn read_commands(scope: mneme_core::ScopeId) -> Vec<(&'static str, mneme_api::Ap
 fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let expectation = crate::suites::datalog::expectation(case)?;
     let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
-    let operations = crate::suites::datalog::member(expectation, "operations", case)?
+    let operations = declared_operations(expectation, case)?;
+    let harness = Harness::new()?;
+    let service = harness.service()?;
+    let base = harness.revision()?;
+    let other = other_scope()?;
+    let write = cross_scope_write(other.clone(), base);
+    check_denied(&service, &write, &status, "record")?;
+    let exercised = exercise_denials(&service, other, &status)?;
+    check_denial_set(&harness, &exercised, &operations, base)?;
+    // Positive control: the same operation shape succeeds inside the session's
+    // authorized scope, so the denial is about the scope, not a broken command.
+    if crate::suites::datalog::expected_flag(expectation, "authorized-control", case)? {
+        check_authorized_recall(&service)?;
+    }
+    Ok(())
+}
+
+fn declared_operations(
+    expectation: &serde_json::Value,
+    case: &crate::cases::Case,
+) -> Result<Vec<String>, String> {
+    crate::suites::datalog::member(expectation, "operations", case)?
         .as_array()
         .ok_or_else(|| format!("fixture case {} value.operations must be an array", case.id))?
         .iter()
@@ -870,15 +891,16 @@ fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
                 .map(str::to_owned)
                 .ok_or_else(|| "value.operations must hold strings".to_owned())
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    let harness = Harness::new()?;
-    let service = harness.service()?;
-    let base = harness.revision()?;
-    let other = other_scope()?;
-    let mut exercised = vec!["record".to_owned()];
-    let write = mneme_api::ApiCommand::Record {
+        .collect()
+}
+
+fn cross_scope_write(
+    scope: mneme_core::ScopeId,
+    base: mneme_core::WorkspaceRevisionId,
+) -> mneme_api::ApiCommand {
+    mneme_api::ApiCommand::Record {
         request_id: "cross-scope-record".to_owned(),
-        scope: other.clone(),
+        scope,
         base,
         key: "cross-scope".to_owned(),
         records: pinned_fixture_batch(),
@@ -886,12 +908,30 @@ fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
             mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
             "text/asciidoc".into(),
         )],
-    };
-    check_denied(&service, &write, &status, "record")?;
-    for (name, command) in read_commands(other.clone()) {
-        check_denied(&service, &command, &status, name)?;
-        exercised.push(name.to_owned());
     }
+}
+
+fn exercise_denials(
+    service: &mneme_api::ApiService,
+    other: mneme_core::ScopeId,
+    status: &str,
+) -> Result<Vec<&'static str>, String> {
+    let reads = read_commands(other);
+    let mut exercised = Vec::with_capacity(reads.len().saturating_add(1));
+    exercised.push("record");
+    for (name, command) in reads {
+        check_denied(service, &command, status, name)?;
+        exercised.push(name);
+    }
+    Ok(exercised)
+}
+
+fn check_denial_set(
+    harness: &Harness,
+    exercised: &[&str],
+    operations: &[String],
+    base: mneme_core::WorkspaceRevisionId,
+) -> Result<(), String> {
     if exercised != operations {
         return Err(format!(
             "the case exercised {exercised:?}, but the fixture declares {operations:?}"
@@ -900,33 +940,37 @@ fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
     if harness.revision()? != base {
         return Err("a denied command mutated the workspace".to_owned());
     }
-    // Positive control: the same operation shape succeeds inside the session's
-    // authorized scope, so the denial is about the scope, not a broken command.
-    if crate::suites::datalog::expected_flag(expectation, "authorized-control", case)? {
-        let authorized = service.execute(&mneme_api::ApiCommand::Recall {
-            request_id: "authorized-recall".to_owned(),
-            scope: scope()?,
-            revision: None,
-            query: "SQLite".to_owned(),
-            at: at(),
-            temporal: mneme_recall::TemporalMode::Current,
-            modes: std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
-            structured: None,
-            allow_stale: false,
-            allow_fallback: true,
-            allow_partial: true,
-            include_disputed: false,
-            include_hypothetical: false,
-            max_items: 8,
-            max_context_bytes: 4096,
-            max_quote_bytes: 1024,
-            max_time_ms: 500,
-        });
-        if !authorized.ok || response_status(&authorized.value) != "ok" {
-            return Err("an authorized recall was not served".to_owned());
-        }
+    Ok(())
+}
+
+fn check_authorized_recall(service: &mneme_api::ApiService) -> Result<(), String> {
+    let authorized = service.execute(&authorized_recall_command()?);
+    if !authorized.ok || response_status(&authorized.value) != "ok" {
+        return Err("an authorized recall was not served".to_owned());
     }
     Ok(())
+}
+
+fn authorized_recall_command() -> Result<mneme_api::ApiCommand, String> {
+    Ok(mneme_api::ApiCommand::Recall {
+        request_id: "authorized-recall".to_owned(),
+        scope: scope()?,
+        revision: None,
+        query: "SQLite".to_owned(),
+        at: at(),
+        temporal: mneme_recall::TemporalMode::Current,
+        modes: std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
+        structured: None,
+        allow_stale: false,
+        allow_fallback: true,
+        allow_partial: true,
+        include_disputed: false,
+        include_hypothetical: false,
+        max_items: 8,
+        max_context_bytes: 4096,
+        max_quote_bytes: 1024,
+        max_time_ms: 500,
+    })
 }
 
 fn check_denied(
@@ -961,20 +1005,58 @@ fn idempotency(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
     let service = harness.service()?;
     let base = harness.revision()?;
     let command_scope = scope()?;
-    let sources = vec![mneme_store::SourceBlobDraft::inline(
-        mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-        "text/asciidoc".into(),
-    )];
-    let command = |records: Vec<mneme_core::RecordEnvelope>| mneme_api::ApiCommand::Record {
-        request_id: "retry-key".to_owned(),
-        scope: command_scope.clone(),
-        base,
-        key: "retry-key".to_owned(),
-        records,
-        sources: sources.clone(),
+    let sources = fixture_sources();
+    let command = |records: Vec<mneme_core::RecordEnvelope>| {
+        retry_command(command_scope.clone(), base, sources.clone(), records)
     };
     let first = service.execute(&command(pinned_fixture_batch()));
     let retry = service.execute(&command(pinned_fixture_batch()));
+    check_retry(&first, &retry, expectation, case)?;
+    // Reusing the key with different content is a conflict only when that
+    // content is itself a valid command: dropping a record whose reference the
+    // batch still makes would be an invalid command, a different refusal that
+    // says nothing about idempotency.
+    let conflict = service.execute(&command(vec![changed_retry_entity()]));
+    check_changed_retry(&conflict, expectation, case)?;
+    Ok(())
+}
+
+fn fixture_sources() -> Vec<mneme_store::SourceBlobDraft> {
+    vec![mneme_store::SourceBlobDraft::inline(
+        mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+        "text/asciidoc".into(),
+    )]
+}
+
+fn retry_command(
+    scope: mneme_core::ScopeId,
+    base: mneme_core::WorkspaceRevisionId,
+    sources: Vec<mneme_store::SourceBlobDraft>,
+    records: Vec<mneme_core::RecordEnvelope>,
+) -> mneme_api::ApiCommand {
+    mneme_api::ApiCommand::Record {
+        request_id: "retry-key".to_owned(),
+        scope,
+        base,
+        key: "retry-key".to_owned(),
+        records,
+        sources,
+    }
+}
+
+fn changed_retry_entity() -> mneme_core::RecordEnvelope {
+    let mut changed_entity = mneme_core::fixtures::entity();
+    changed_entity.record_id = rid(0xfe);
+    changed_entity.revision_id = mneme_core::RevisionId::from_bytes([0xef; 16]);
+    changed_entity
+}
+
+fn check_retry(
+    first: &mneme_api::CallResponse,
+    retry: &mneme_api::CallResponse,
+    expectation: &serde_json::Value,
+    case: &crate::cases::Case,
+) -> Result<(), String> {
     if !first.ok || !retry.ok {
         return Err(format!(
             "the fixture record command failed: first {}, retry {}",
@@ -987,14 +1069,14 @@ fn idempotency(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
     {
         return Err("an idempotent retry changed its result".to_owned());
     }
-    // Reusing the key with different content is a conflict only when that
-    // content is itself a valid command: dropping a record whose reference the
-    // batch still makes would be an invalid command, a different refusal that
-    // says nothing about idempotency.
-    let mut changed_entity = mneme_core::fixtures::entity();
-    changed_entity.record_id = rid(0xfe);
-    changed_entity.revision_id = mneme_core::RevisionId::from_bytes([0xef; 16]);
-    let conflict = service.execute(&command(vec![changed_entity]));
+    Ok(())
+}
+
+fn check_changed_retry(
+    conflict: &mneme_api::CallResponse,
+    expectation: &serde_json::Value,
+    case: &crate::cases::Case,
+) -> Result<(), String> {
     if conflict.ok
         || response_status(&conflict.value)
             != crate::suites::datalog::expected_text(expectation, "changed-status", case)?

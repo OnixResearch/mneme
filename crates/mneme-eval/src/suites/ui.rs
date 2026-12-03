@@ -554,57 +554,109 @@ fn property_edit_case(case: &crate::cases::Case) -> Result<(), String> {
     let before = harness.committed_source()?;
     let mut controller = harness.controller()?;
     let projection = controller.projection().map_err(|error| error.to_string())?;
-    let entity = projection
+    let entity = first_entity(&projection)?;
+    let control = property_control(entity, &expectation.property)?;
+    check_original_property(control, &expectation)?;
+    let selection = edit_selection(&projection, entity);
+    let outcome = commit_property_edit(&mut controller, &selection, &expectation)?;
+    if outcome.revision == projection.revision {
+        return Err("the property edit produced no committed revision".to_owned());
+    }
+    check_committed_edit(&harness, entity.canonical, &expectation)?;
+    let after = harness.committed_source()?;
+    check_source_unchanged(&before, &after, &expectation.expected_source_digest)
+}
+
+fn first_entity(
+    projection: &mneme_desktop::model::WorkspaceProjection,
+) -> Result<&mneme_desktop::model::ProjectedEntity, String> {
+    projection
         .entities
         .first()
-        .ok_or_else(|| "the projection has no entity row".to_owned())?;
-    let control = entity
+        .ok_or_else(|| "the projection has no entity row".to_owned())
+}
+
+fn property_control<'a>(
+    entity: &'a mneme_desktop::model::ProjectedEntity,
+    name: &str,
+) -> Result<&'a mneme_desktop::model::PropertyControl, String> {
+    entity
         .editable_properties
         .iter()
-        .find(|control| control.name == expectation.property)
-        .ok_or_else(|| format!("the projection does not expose {}", expectation.property))?;
+        .find(|control| control.name == name)
+        .ok_or_else(|| format!("the projection does not expose {name}"))
+}
+
+fn check_original_property(
+    control: &mneme_desktop::model::PropertyControl,
+    expectation: &PropertyEditExpectation,
+) -> Result<(), String> {
     if control.value != mneme_core::Value::string(expectation.expected_original.clone()) {
         return Err(format!(
             "the property starts as {:?} instead of {:?}",
             control.value, expectation.expected_original
         ));
     }
-    let selection = mneme_desktop::model::Selection {
+    Ok(())
+}
+
+fn edit_selection(
+    projection: &mneme_desktop::model::WorkspaceProjection,
+    entity: &mneme_desktop::model::ProjectedEntity,
+) -> mneme_desktop::model::Selection {
+    mneme_desktop::model::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
         generation: projection.generation,
-    };
-    let outcome = controller
+    }
+}
+
+fn commit_property_edit(
+    controller: &mut mneme_desktop::model::WorkspaceController,
+    selection: &mneme_desktop::model::Selection,
+    expectation: &PropertyEditExpectation,
+) -> Result<mneme_desktop::model::UiOutcome, String> {
+    controller
         .edit_property(
-            &selection,
+            selection,
             &expectation.property,
             mneme_core::Value::string(expectation.new_value.clone()),
         )
-        .map_err(|error| error.to_string())?;
-    if outcome.revision == projection.revision {
-        return Err("the property edit produced no committed revision".to_owned());
-    }
-    let read_back = read_property(&harness, entity.canonical, &expectation.property)?;
+        .map_err(|error| error.to_string())
+}
+
+fn check_committed_edit(
+    harness: &Harness,
+    entity: mneme_core::RecordId,
+    expectation: &PropertyEditExpectation,
+) -> Result<(), String> {
+    let read_back = read_property(harness, entity, &expectation.property)?;
     if read_back != mneme_core::Value::string(expectation.new_value.clone()) {
         return Err(format!(
             "the committed property is {read_back:?} instead of {:?}",
             expectation.new_value
         ));
     }
-    let after = harness.committed_source()?;
+    Ok(())
+}
+
+fn check_source_unchanged(
+    before: &[u8],
+    after: &[u8],
+    expected_digest: &str,
+) -> Result<(), String> {
     if after != before {
         return Err("the property edit changed the document source bytes".to_owned());
     }
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes_with(&after, mneme_core::HashAlgorithm::Sha256)
+        mneme_core::ContentDigest::of_source_bytes_with(after, mneme_core::HashAlgorithm::Sha256)
             .to_hex()
     );
-    if digest != expectation.expected_source_digest {
+    if digest != expected_digest {
         return Err(format!(
-            "the committed source digest is {digest} instead of {}",
-            expectation.expected_source_digest
+            "the committed source digest is {digest} instead of {expected_digest}"
         ));
     }
     Ok(())

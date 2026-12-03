@@ -319,32 +319,40 @@ fn graph_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn fence_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: FenceExpectation = super::ui::decode(case)?;
-    let blocks: Vec<String> =
-        mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, &expectation.preview)
-            .iter()
-            .map(|block| match block {
-                mneme_desktop::preview::Block::View { definition } => format!("view:{definition}"),
-                mneme_desktop::preview::Block::Code { language, .. } => {
-                    format!("code:{}", language.as_deref().unwrap_or_default())
-                }
-                mneme_desktop::preview::Block::Heading { .. }
-                | mneme_desktop::preview::Block::Paragraph(_)
-                | mneme_desktop::preview::Block::List { .. }
-                | mneme_desktop::preview::Block::Math { .. }
-                | mneme_desktop::preview::Block::Diagram { .. }
-                | mneme_desktop::preview::Block::Footnotes { .. }
-                | mneme_desktop::preview::Block::Fallback { .. }
-                | mneme_desktop::preview::Block::Quote(_)
-                | mneme_desktop::preview::Block::Admonition { .. }
-                | mneme_desktop::preview::Block::Image { .. }
-                | mneme_desktop::preview::Block::Rule
-                | mneme_desktop::preview::Block::Embed { .. }
-                | mneme_desktop::preview::Block::Query { .. }
-                | mneme_desktop::preview::Block::Table { .. } => "other".to_owned(),
-            })
-            .collect();
+    let blocks = fence_blocks(&expectation.preview);
     if blocks != expectation.blocks {
         return Err(format!("the preview blocks are {blocks:?}"));
     }
     Ok(())
+}
+
+/// The block kinds a fence example produces, in source order.
+fn fence_blocks(preview: &str) -> Vec<String> {
+    mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, preview)
+        .iter()
+        .map(describe_block)
+        .collect()
+}
+
+fn describe_block(block: &mneme_desktop::preview::Block) -> String {
+    match block {
+        mneme_desktop::preview::Block::View { definition } => format!("view:{definition}"),
+        mneme_desktop::preview::Block::Code { language, .. } => {
+            format!("code:{}", language.as_deref().unwrap_or_default())
+        }
+        mneme_desktop::preview::Block::Heading { .. }
+        | mneme_desktop::preview::Block::Paragraph(_)
+        | mneme_desktop::preview::Block::List { .. }
+        | mneme_desktop::preview::Block::Math { .. }
+        | mneme_desktop::preview::Block::Diagram { .. }
+        | mneme_desktop::preview::Block::Footnotes { .. }
+        | mneme_desktop::preview::Block::Fallback { .. }
+        | mneme_desktop::preview::Block::Quote(_)
+        | mneme_desktop::preview::Block::Admonition { .. }
+        | mneme_desktop::preview::Block::Image { .. }
+        | mneme_desktop::preview::Block::Rule
+        | mneme_desktop::preview::Block::Embed { .. }
+        | mneme_desktop::preview::Block::Query { .. }
+        | mneme_desktop::preview::Block::Table { .. } => "other".to_owned(),
+    }
 }
