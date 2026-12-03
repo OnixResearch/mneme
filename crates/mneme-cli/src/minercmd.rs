@@ -6,9 +6,7 @@
 //! promotion, destructive overwrite, or invalid verbatim-quote span), and
 //! commits valid proposals atomically while persisting the miner cursor.
 
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::process::Stdio;
-use std::time::Duration;
+use std::io::{Read, Seek, Write};
 
 use serde::{Deserialize, Serialize};
 
@@ -224,9 +222,9 @@ fn execute_miner(
     command.env("LC_ALL", "C.UTF-8");
     command
         .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
     let mut child = command
         .spawn()
@@ -268,7 +266,7 @@ fn execute_miner(
                         limits.max_wall_clock_ms
                     )));
                 }
-                std::thread::sleep(Duration::from_millis(MINER_POLL_INTERVAL_MS));
+                std::thread::sleep(std::time::Duration::from_millis(MINER_POLL_INTERVAL_MS));
                 elapsed_ms = elapsed_ms.saturating_add(MINER_POLL_INTERVAL_MS);
             }
             Err(error) => {
@@ -725,7 +723,7 @@ fn verify_quote_from_file(
         )));
     }
     let _ = file
-        .seek(SeekFrom::Start(span.start()))
+        .seek(std::io::SeekFrom::Start(span.start()))
         .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
     let mut buf = vec![0_u8; expected_quote.len()];
     file.read_exact(&mut buf)

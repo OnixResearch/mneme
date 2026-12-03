@@ -1,10 +1,8 @@
 //! End-to-end tests for `mneme memory discover-relations`.
 #![allow(clippy::expect_used)]
 
-use std::process::Command;
-
 fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
         .expect("run mneme binary")
