@@ -222,7 +222,7 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
 
     let next_sequence = snapshot.sequence.saturating_add(1);
     let mut drafts: Vec<mneme_store::RecordDraft> = Vec::new();
-    let mut source_blobs: Vec<mneme_store::SourceBlobDraft> = Vec::new();
+    let mut source_blobs = Vec::with_capacity(loaded.artifacts.len());
     let mut staged_blob_digests: BTreeSet<mneme_core::ContentDigest> = BTreeSet::new();
     let mut emitted_ids: BTreeSet<mneme_core::RecordId> = BTreeSet::new();
 
@@ -393,10 +393,10 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
         "{lab_name}/{suite}@{verdict_rev_tag} [{}]",
         outcome.symbol()
     );
-    let mut source_pins_json = Vec::new();
+    let mut source_pins_json = Vec::with_capacity(loaded.artifacts.len());
 
     // 6. Immutable BLAKE3 `SourceRevision` blobs for inputs, results, optional public_tasks & summary.md
-    for artifact in &loaded.artifacts {
+    for artifact in loaded.artifacts {
         let src_id = det_record_id(&format!(
             "lab:source:{lab_name}:{suite}:{}:{}",
             metrics_digest.to_hex(),
@@ -458,10 +458,7 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
                 payload: src_payload,
             });
             if staged_blob_digests.insert(artifact.digest) {
-                source_blobs.push(mneme_store::SourceBlobDraft::inline(
-                    artifact.bytes.clone(),
-                    media_sym,
-                ));
+                source_blobs.push(mneme_store::SourceBlobDraft::inline(artifact.bytes, media_sym));
             }
         }
     }
@@ -1277,29 +1274,15 @@ fn build_campaign_candidates(
     open_retest_targets: &BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
     entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut candidates = Vec::new();
+    let mut candidates = Vec::with_capacity(
+        unblocked_rows
+            .len()
+            .saturating_add(open_retest_targets.len()),
+    );
     let mut seen_stale_pairs: BTreeSet<(String, String)> = BTreeSet::new();
 
     // Priority 1: Unblocked retests where a mitigator exists and has not been retested.
-    for row in unblocked_rows {
-        candidates.push(serde_json::json!({
-            "kind": "unblocked_retest",
-            "priority": PRIORITY_UNBLOCKED_RETEST,
-            "lab": row["lab"],
-            "suite": row["suite"],
-            "targetId": row["targetId"],
-            "targetLabel": row["targetLabel"],
-            "targetRepo": row["targetRepo"],
-            "reason": "mitigation available for active denied_because blocker without retested_with receipt",
-            "evidence": {
-                "blockerId": row["blockerId"],
-                "blockerLabel": row["blockerLabel"],
-                "unblockerId": row["unblockerId"],
-                "unblockerLabel": row["unblockerLabel"],
-            },
-            "nonPromotion": "proposed_only",
-        }));
-    }
+    candidates.extend(unblocked_rows.iter().map(unblocked_candidate));
 
     // Priority 2: Targets with a newer head revision lacking a verdict at that head revision.
     for (target_id, head_rev_id) in open_retest_targets {
@@ -1333,25 +1316,7 @@ fn build_campaign_candidates(
         if !seen_stale_pairs.insert((target_hex, head_hex)) {
             continue;
         }
-        candidates.push(serde_json::json!({
-            "kind": "stale_verdict_retest",
-            "priority": PRIORITY_STALE_VERDICT_RETEST,
-            "lab": row["lab"],
-            "suite": row["suite"],
-            "targetId": row["targetId"],
-            "targetLabel": row["targetLabel"],
-            "targetRepo": row["targetRepo"],
-            "targetRev": row["headRev"],
-            "reason": "prior lab verdict disagrees with current head or superseding revision",
-            "evidence": {
-                "verdictId": row["verdictId"],
-                "testedRevId": row["testedRevId"],
-                "testedRev": row["testedRev"],
-                "headRevId": row["headRevId"],
-                "headRev": row["headRev"],
-            },
-            "nonPromotion": "proposed_only",
-        }));
+        candidates.push(stale_candidate(row));
     }
 
     // Priority 3: Active unmitigated/unretested no-go blockers needing investigation or mitigation.
@@ -1362,25 +1327,71 @@ fn build_campaign_candidates(
         if !seen_blockers.insert((target_hex, blocker_hex)) {
             continue;
         }
-        candidates.push(serde_json::json!({
-            "kind": "active_no_go_blocker",
-            "priority": PRIORITY_ACTIVE_NO_GO_BLOCKER,
-            "lab": row["lab"],
-            "suite": row["suite"],
-            "targetId": row["targetId"],
-            "targetLabel": row["targetLabel"],
-            "targetRepo": row["targetRepo"],
-            "reason": "active proposed denied_because blocker remains unretested",
-            "evidence": {
-                "blockerId": row["blockerId"],
-                "blockerLabel": row["blockerLabel"],
-                "verdictId": row["verdictId"],
-            },
-            "nonPromotion": "proposed_only",
-        }));
+        candidates.push(blocker_candidate(row));
     }
 
     candidates
+}
+
+fn unblocked_candidate(row: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "unblocked_retest",
+        "priority": PRIORITY_UNBLOCKED_RETEST,
+        "lab": row["lab"],
+        "suite": row["suite"],
+        "targetId": row["targetId"],
+        "targetLabel": row["targetLabel"],
+        "targetRepo": row["targetRepo"],
+        "reason": "mitigation available for active denied_because blocker without retested_with receipt",
+        "evidence": {
+            "blockerId": row["blockerId"],
+            "blockerLabel": row["blockerLabel"],
+            "unblockerId": row["unblockerId"],
+            "unblockerLabel": row["unblockerLabel"],
+        },
+        "nonPromotion": "proposed_only",
+    })
+}
+
+fn stale_candidate(row: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "stale_verdict_retest",
+        "priority": PRIORITY_STALE_VERDICT_RETEST,
+        "lab": row["lab"],
+        "suite": row["suite"],
+        "targetId": row["targetId"],
+        "targetLabel": row["targetLabel"],
+        "targetRepo": row["targetRepo"],
+        "targetRev": row["headRev"],
+        "reason": "prior lab verdict disagrees with current head or superseding revision",
+        "evidence": {
+            "verdictId": row["verdictId"],
+            "testedRevId": row["testedRevId"],
+            "testedRev": row["testedRev"],
+            "headRevId": row["headRevId"],
+            "headRev": row["headRev"],
+        },
+        "nonPromotion": "proposed_only",
+    })
+}
+
+fn blocker_candidate(row: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "active_no_go_blocker",
+        "priority": PRIORITY_ACTIVE_NO_GO_BLOCKER,
+        "lab": row["lab"],
+        "suite": row["suite"],
+        "targetId": row["targetId"],
+        "targetLabel": row["targetLabel"],
+        "targetRepo": row["targetRepo"],
+        "reason": "active proposed denied_because blocker remains unretested",
+        "evidence": {
+            "blockerId": row["blockerId"],
+            "blockerLabel": row["blockerLabel"],
+            "verdictId": row["verdictId"],
+        },
+        "nonPromotion": "proposed_only",
+    })
 }
 
 fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, crate::CliError> {
