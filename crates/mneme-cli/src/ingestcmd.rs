@@ -25,24 +25,6 @@ pub(crate) struct IdentifierSelector {
     pub(crate) doi: Option<String>,
 }
 
-/// Optional conversion target for `--convert`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum ConvertTarget {
-    Adoc,
-    Epub,
-    Both,
-}
-
-impl ConvertTarget {
-    fn into_convert_format(self) -> crate::pagescmd::convert::Format {
-        match self {
-            ConvertTarget::Adoc => crate::pagescmd::convert::Format::Adoc,
-            ConvertTarget::Epub => crate::pagescmd::convert::Format::Epub,
-            ConvertTarget::Both => crate::pagescmd::convert::Format::Both,
-        }
-    }
-}
-
 /// CLI arguments for `mneme ingest`.
 #[derive(clap::Args)]
 pub(crate) struct IngestArgs {
@@ -64,7 +46,7 @@ pub(crate) struct IngestArgs {
     pub(crate) retain_pdf: bool,
     /// Optional conversion target for the retained PDF (`adoc`, `epub`, or `both`).
     #[arg(long, value_enum)]
-    pub(crate) convert: Option<ConvertTarget>,
+    pub(crate) convert: Option<crate::pagescmd::convert::Format>,
     /// Fetch and normalize metadata without mutating the workspace.
     #[arg(long)]
     pub(crate) dry_run: bool,
@@ -97,7 +79,7 @@ struct IngestInvocation {
     actor: String,
     idempotency_key: Option<String>,
     retain_pdf: bool,
-    convert: Option<ConvertTarget>,
+    convert: Option<crate::pagescmd::convert::Format>,
     dry_run: bool,
     meta: metadata::Paper,
 }
@@ -1555,13 +1537,13 @@ struct RetainedPdfHex<'a> {
 
 struct Conversion<'a> {
     invocation: &'a IngestInvocation,
-    target: ConvertTarget,
+    target: crate::pagescmd::convert::Format,
     receipt: &'a mut serde_json::Value,
 }
 
 fn apply_conversion(
     invocation: &IngestInvocation,
-    target: ConvertTarget,
+    target: crate::pagescmd::convert::Format,
     receipt: &mut serde_json::Value,
 ) -> Result<(), crate::CliError> {
     let hex = conversion_targets(receipt)?;
@@ -1629,14 +1611,17 @@ fn conversion_options<'a>(
     derived_path: &'a str,
 ) -> crate::pagescmd::convert::Options<'a> {
     crate::pagescmd::convert::Options {
-        format: conversion.target.into_convert_format(),
+        format: conversion.target,
         backend: crate::pagescmd::convert::Backend::Auto,
         out: None,
         allow_network: false,
         source_url: Some(conversion.invocation.meta.source_url.as_str()),
         title: Some(conversion.invocation.meta.title.as_str()),
         path: Some(derived_path),
-        retain_epub: matches!(conversion.target, ConvertTarget::Epub | ConvertTarget::Both),
+        retain_epub: matches!(
+            conversion.target,
+            crate::pagescmd::convert::Format::Epub | crate::pagescmd::convert::Format::Both
+        ),
     }
 }
 

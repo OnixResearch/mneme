@@ -22,54 +22,83 @@ pub(crate) struct Curl;
 
 impl HttpTransport for Curl {
     fn get(&self, request: GetRequest<'_>) -> Result<Vec<u8>, String> {
-        let GetRequest {
-            url,
-            accept,
-            max_bytes,
-        } = request;
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(format!("refusing non-HTTP(S) URL: {url}"));
-        }
-        let max_bytes_str = max_bytes.to_string();
-        let accept_header = format!("Accept: {accept}");
-        let output = std::process::Command::new("curl")
-            .args([
-                "--fail-with-body",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--max-time",
-                "30",
-                "--max-filesize",
-                &max_bytes_str,
-                "-H",
-                &accept_header,
-                "-H",
-                "User-Agent: mneme-cli/0.1 (bibliographic-ingest)",
-                "--",
-                url,
-            ])
-            .output()
-            .map_err(|error| format!("failed to invoke curl for {url}: {error}"))?;
+        require_http_url(request.url)?;
+        let output = curl_output(&request)?;
+        curl_stdout(request.url, output, request.max_bytes)
+    }
+}
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = stderr.trim();
-            return Err(if detail.is_empty() {
-                format!("HTTP fetch failed for {url} (status {})", output.status)
-            } else {
-                format!("HTTP fetch failed for {url}: {detail}")
-            });
-        }
+/// Require an explicit HTTP(S) scheme before handing the URL to `curl`.
+fn require_http_url(url: &str) -> Result<(), String> {
+    if is_http_url(url) {
+        return Ok(());
+    }
+    Err(format!("refusing non-HTTP(S) URL: {url}"))
+}
 
-        if output.stdout.len() > max_bytes {
-            return Err(format!(
-                "response from {url} exceeded {max_bytes} byte limit ({} bytes)",
-                output.stdout.len()
-            ));
-        }
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
 
-        Ok(output.stdout)
+/// Invoke `curl` with bounded time, redirects, and response size.
+fn curl_output(request: &GetRequest<'_>) -> Result<std::process::Output, String> {
+    curl_command(request)
+        .output()
+        .map_err(|error| format!("failed to invoke curl for {}: {error}", request.url))
+}
+
+fn curl_command(request: &GetRequest<'_>) -> std::process::Command {
+    const FLAGS: [&str; 7] = [
+        "--fail-with-body",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-time",
+        "30",
+        "--max-filesize",
+    ];
+    let mut command = std::process::Command::new("curl");
+    command.args(FLAGS).arg(request.max_bytes.to_string());
+    command.arg("-H").arg(format!("Accept: {}", request.accept));
+    command.args([
+        "-H",
+        "User-Agent: mneme-cli/0.1 (bibliographic-ingest)",
+        "--",
+        request.url,
+    ]);
+    command
+}
+
+/// Reject a failed `curl` exit or a response over the byte budget.
+fn curl_stdout(
+    url: &str,
+    output: std::process::Output,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if !output.status.success() {
+        return Err(curl_failure(url, &output));
+    }
+    if output.stdout.len() > max_bytes {
+        return Err(format!(
+            "response from {url} exceeded {max_bytes} byte limit ({} bytes)",
+            output.stdout.len()
+        ));
+    }
+    debug_assert!(
+        output.stdout.len() <= max_bytes,
+        "an accepted curl response stays inside its byte budget"
+    );
+    Ok(output.stdout)
+}
+
+/// Explain a failed `curl` exit, including its stderr detail when present.
+fn curl_failure(url: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        format!("HTTP fetch failed for {url} (status {})", output.status)
+    } else {
+        format!("HTTP fetch failed for {url}: {detail}")
     }
 }
 

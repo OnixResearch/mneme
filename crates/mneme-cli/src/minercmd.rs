@@ -462,7 +462,7 @@ impl PollBudget {
 fn miner_command(exec: &str, args: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new(exec);
     command.env_clear();
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = operator_path() {
         command.env("PATH", path);
     }
     command.env("LANG", "C.UTF-8");
@@ -473,6 +473,11 @@ fn miner_command(exec: &str, args: &[String]) -> std::process::Command {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     command
+}
+
+/// The operator `PATH` forwarded to the untrusted miner process.
+fn operator_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("PATH")
 }
 
 fn spawn_miner(exec: &str, args: &[String]) -> Result<std::process::Child, crate::CliError> {
@@ -829,33 +834,55 @@ fn open_regular_nofollow_nonblock(
 fn guarded_read_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(any(
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "aarch64",
-                target_arch = "arm"
-            )
-        ),
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        const {
-            assert!(
-                OPEN_GUARD_FLAGS != 0,
-                "guarded miner file reads must keep non-zero O_NOFOLLOW | O_NONBLOCK flags"
-            );
-        }
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_GUARD_FLAGS);
-    }
+    apply_open_guard_flags(&mut options);
     options
 }
+
+/// Install the platform `O_NOFOLLOW | O_NONBLOCK` flags where they exist.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm"
+        )
+    ),
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn apply_open_guard_flags(options: &mut std::fs::OpenOptions) {
+    const {
+        assert!(
+            OPEN_GUARD_FLAGS != 0,
+            "guarded miner file reads must keep non-zero O_NOFOLLOW | O_NONBLOCK flags"
+        );
+    }
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options, OPEN_GUARD_FLAGS);
+}
+
+/// Targets without the Unix guard flags open with the default read options.
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm"
+        )
+    ),
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+fn apply_open_guard_flags(_options: &mut std::fs::OpenOptions) {}
 
 fn require_regular_file(
     file: &std::fs::File,

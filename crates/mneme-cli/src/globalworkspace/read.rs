@@ -6,8 +6,13 @@
 //! count and serialized byte length. A final eligibility recheck rejects stale
 //! results; it does not keep the generation fixed during delivery.
 
+mod dto;
 mod support;
 
+pub use dto::{
+    BoundedWorkspaceBundle, RecentRetractionFlag, ValidTimeInfo, WorkspaceArgumentationVerdict,
+    WorkspaceBundle, WorkspaceClaimItem, WorkspaceOpinion,
+};
 pub use support::{
     AbstentionSignal, ConflictFlag, DisputedPolicy, EpistemicSummary, RankingPolicy,
     WorkspaceBudget,
@@ -48,118 +53,6 @@ pub struct WorkspaceQueryRequest {
     pub max_bytes: u64,
     pub disputed_policy: DisputedPolicy,
     pub actor: String,
-}
-
-/// Metadata-only marker noting a retracted/superseded related claim or withdrawn source.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct RecentRetractionFlag {
-    pub kind: String,
-    pub retracted_claim_id: Option<String>,
-    pub retracted_source_id: Option<String>,
-    pub subject_id: String,
-    pub predicate: String,
-    pub recorded_at: String,
-}
-
-/// Explicit valid-time window of an active claim.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ValidTimeInfo {
-    pub kind: String,
-    pub start: Option<String>,
-    pub end: Option<String>,
-}
-
-/// Read-only Subjective Logic binomial opinion `{ b, d, u, a, conflict }` projected
-/// from exact `RootIdentity`-partitioned rational evidence counts.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceOpinion {
-    pub b: f64,
-    pub d: f64,
-    pub u: f64,
-    pub a: f64,
-    pub conflict: f64,
-}
-
-impl Default for WorkspaceOpinion {
-    fn default() -> Self {
-        let vacuous = mneme_memory::Opinion::vacuous();
-        WorkspaceOpinion {
-            b: vacuous.b(),
-            d: vacuous.d(),
-            u: vacuous.u(),
-            a: vacuous.a(),
-            conflict: vacuous.conflict(),
-        }
-    }
-}
-
-/// Read-only ASPIC+ grounded argumentation verdict attached to a workspace claim.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceArgumentationVerdict {
-    pub status: String,
-    #[serde(skip_serializing_if = "Vec::is_empty", default = "Vec::new")]
-    pub defeats: Vec<String>,
-}
-
-impl Default for WorkspaceArgumentationVerdict {
-    fn default() -> Self {
-        WorkspaceArgumentationVerdict {
-            status: "in".to_owned(),
-            defeats: Vec::new(),
-        }
-    }
-}
-
-/// One active, non-retracted, source-attributed claim in the narrow workspace bundle.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceClaimItem {
-    pub claim_id: String,
-    pub revision_id: String,
-    pub subject_id: String,
-    pub predicate: String,
-    pub claim_text: String,
-    pub stance: String,
-    pub lifecycle: String,
-    pub scope: String,
-    pub timestamp: String,
-    pub valid_time: ValidTimeInfo,
-    pub score: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub salience_activation: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub independent_event_count: Option<u64>,
-    pub text_truncated: bool,
-    pub source_refs: Vec<crate::globalworkspace::SourceRef>,
-    pub conflict_flags: Vec<ConflictFlag>,
-    pub recent_retraction_flags: Vec<RecentRetractionFlag>,
-    #[serde(default)]
-    pub argumentation: WorkspaceArgumentationVerdict,
-    #[serde(default)]
-    pub opinion: WorkspaceOpinion,
-}
-
-/// Compact deterministic JSON bundle (`mneme.global-workspace-bundle.v1`).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceBundle {
-    pub schema: String,
-    pub non_claims: String,
-    pub workspace_revision: String,
-    pub eligibility_generation: u64,
-    pub query: String,
-    pub scope: Option<String>,
-    pub at: String,
-    pub budget: WorkspaceBudget,
-    pub epistemic_summary: EpistemicSummary,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub abstention_signal: Option<AbstentionSignal>,
-    pub items: Vec<WorkspaceClaimItem>,
-}
-
-/// Verified bundle paired with its exact compact UTF-8 JSON bytes (`<= max_bytes`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct BoundedWorkspaceBundle {
-    pub bundle: WorkspaceBundle,
-    pub serialized_json: String,
 }
 
 impl BoundedWorkspaceBundle {
@@ -1746,7 +1639,7 @@ fn push_retracted_claim_flags(
             meta.kind,
             Some(meta.claim_id.clone()),
             None,
-            meta.recorded_at.clone(),
+            meta.recorded_at.as_str(),
             tag,
         ));
     }
@@ -1763,7 +1656,7 @@ fn push_withdrawn_claim_source_flags(
             "related_source_retracted",
             None,
             Some(source_id.to_hex()),
-            recorded_at.to_owned(),
+            recorded_at,
             tag,
         ));
     }
@@ -1784,7 +1677,7 @@ fn push_withdrawn_source_ref_flags(
                 "related_source_retracted",
                 None,
                 Some(source_ref.source_id.clone()),
-                recorded_at.to_owned(),
+                recorded_at,
                 tag,
             ));
         }
@@ -1795,7 +1688,7 @@ fn retraction_flag(
     kind: &'static str,
     retracted_claim_id: Option<String>,
     retracted_source_id: Option<String>,
-    recorded_at: String,
+    recorded_at: &str,
     tag: &RetractionFlagTag<'_>,
 ) -> RecentRetractionFlag {
     RecentRetractionFlag {
@@ -1804,7 +1697,7 @@ fn retraction_flag(
         retracted_source_id,
         subject_id: tag.subject_id.to_owned(),
         predicate: tag.predicate.to_owned(),
-        recorded_at,
+        recorded_at: recorded_at.to_owned(),
     }
 }
 

@@ -110,7 +110,7 @@ fn curl_args(url: &str) -> [std::ffi::OsString; 9] {
 }
 
 fn find_executable(name: &str) -> Option<std::path::PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    let path_var = process_path()?;
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(name);
         if candidate.is_file() {
@@ -118,6 +118,11 @@ fn find_executable(name: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// The process `PATH` this converter resolves external tools against.
+fn process_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("PATH")
 }
 
 fn tool_version(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> {

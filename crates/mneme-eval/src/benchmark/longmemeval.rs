@@ -206,30 +206,52 @@ pub fn run(
     options: &super::Options,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<super::Report, String> {
-    let (input, bytes) = super::report::InputFile::read(path)?;
-    let instances: Vec<Instance> = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("{} is not a LongMemEval file: {error}", path.display()))?;
-    drop(bytes);
+    let (input, instances) = read_instances(path)?;
     let selected = options
         .limit
         .unwrap_or(instances.len())
         .min(instances.len());
+    let (rows, ingest) = rank_instances(&instances, selected, granularity, options, progress);
+    report(
+        rows,
+        inputs(input, instances.len(), ingest),
+        granularity,
+        options,
+    )
+}
+
+fn rank_instances(
+    instances: &[Instance],
+    selected: usize,
+    granularity: Granularity,
+    options: &super::Options,
+    progress: &mut dyn FnMut(usize, usize),
+) -> (Vec<super::report::QueryRow>, Vec<u64>) {
     let mut rows = Vec::with_capacity(selected);
     let mut ingest = Vec::with_capacity(selected);
     for (done, instance) in instances.iter().take(selected).enumerate() {
         rows.push(question(instance, granularity, options, &mut ingest));
         progress(done.saturating_add(1), selected);
     }
-    report(
-        rows,
-        Inputs {
-            input,
-            dataset_queries: instances.len(),
-            ingest,
-        },
-        granularity,
-        options,
-    )
+    (rows, ingest)
+}
+
+fn inputs(input: super::report::InputFile, dataset_queries: usize, ingest: Vec<u64>) -> Inputs {
+    Inputs {
+        input,
+        dataset_queries,
+        ingest,
+    }
+}
+
+fn read_instances(
+    path: &std::path::Path,
+) -> Result<(super::report::InputFile, Vec<Instance>), String> {
+    let (input, bytes) = super::report::InputFile::read(path)?;
+    let instances: Vec<Instance> = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{} is not a LongMemEval file: {error}", path.display()))?;
+    drop(bytes);
+    Ok((input, instances))
 }
 
 /// What a run read and spent, for its report.
@@ -245,13 +267,10 @@ fn report(
     granularity: Granularity,
     options: &super::Options,
 ) -> Result<super::Report, String> {
-    let adapter = super::declaration(
-        crate::comparisons::ExternalBenchmark::LongMemEval,
-        &options.dataset_revision,
-        HARNESS_REVISION,
-        &preprocessing(granularity),
-        &CONSTRAINTS,
-    )?;
+    debug_assert!(rows.len() <= inputs.dataset_queries);
+    let retrievers = super::summarize(&rows, &options.retrievers);
+    debug_assert_eq!(retrievers.len(), options.retrievers.len());
+    let adapter = adapter(options, granularity)?;
     let incomplete_reasons =
         super::incomplete_reasons(&rows, inputs.dataset_queries, &options.retrievers);
     Ok(super::Report {
@@ -280,9 +299,22 @@ fn report(
         ingest: (!inputs.ingest.is_empty()).then(|| super::timing(&inputs.ingest)),
         headline: granularity.headline(),
         averaging: super::Averaging::Queries,
-        retrievers: super::summarize(&rows, &options.retrievers),
+        retrievers,
         queries: rows,
     })
+}
+
+fn adapter(
+    options: &super::Options,
+    granularity: Granularity,
+) -> Result<crate::comparisons::ExternalBenchmarkAdapter, String> {
+    super::declaration(
+        crate::comparisons::ExternalBenchmark::LongMemEval,
+        &options.dataset_revision,
+        HARNESS_REVISION,
+        &preprocessing(granularity),
+        &CONSTRAINTS,
+    )
 }
 
 fn preprocessing(granularity: Granularity) -> String {
@@ -306,13 +338,7 @@ fn question(
     options: &super::Options,
     ingest: &mut Vec<u64>,
 ) -> super::report::QueryRow {
-    let mut row = super::report::QueryRow {
-        id: instance.question_id.clone(),
-        subset: instance.question_type.clone(),
-        scene: None,
-        excluded: exclusion(instance).map(str::to_owned),
-        results: std::collections::BTreeMap::new(),
-    };
+    let mut row = row_header(instance);
     let corpus = match corpus(instance, granularity) {
         Ok(corpus) => corpus,
         Err(reason) => {
@@ -320,44 +346,86 @@ fn question(
             return row;
         }
     };
-    let ids: Vec<&str> = corpus.ids.iter().map(String::as_str).collect();
-    let correct: std::collections::BTreeSet<&str> = ids
-        .iter()
-        .copied()
-        .filter(|id| id.contains("answer"))
-        .collect();
-    let scorer = Scorer {
-        ids: &ids,
-        correct: &correct,
-        granularity,
-        depth: options.ranked_depth,
-    };
-    for retriever in &options.retrievers {
-        if let Some(tokenizer) = retriever.tokenizer() {
-            let result = scorer.bm25(&corpus.texts, &instance.question, tokenizer);
-            row.results.insert(retriever.id().to_owned(), result);
-        }
-    }
-    let texts: Vec<&str> = corpus.texts.iter().map(String::as_str).collect();
-    for (retriever, result) in scorer.mneme(&texts, &instance.question, &options.retrievers, ingest)
-    {
-        row.results.insert(retriever.id().to_owned(), result);
-    }
+    let scorer = Scorer::new(&corpus, granularity, options.ranked_depth);
+    row.results = scorer.results(&corpus, instance, &options.retrievers, ingest);
     row
+}
+
+fn row_header(instance: &Instance) -> super::report::QueryRow {
+    super::report::QueryRow {
+        id: instance.question_id.clone(),
+        subset: instance.question_type.clone(),
+        scene: None,
+        excluded: exclusion(instance).map(str::to_owned),
+        results: std::collections::BTreeMap::new(),
+    }
 }
 
 /// Scores the rankings of one question.
 struct Scorer<'a> {
-    ids: &'a [&'a str],
-    correct: &'a std::collections::BTreeSet<&'a str>,
+    ids: Vec<&'a str>,
+    correct: std::collections::BTreeSet<&'a str>,
     granularity: Granularity,
     depth: usize,
 }
 
-impl Scorer<'_> {
+impl<'a> Scorer<'a> {
+    fn new(corpus: &'a Corpus, granularity: Granularity, depth: usize) -> Self {
+        let ids: Vec<&str> = corpus.ids.iter().map(String::as_str).collect();
+        let correct: std::collections::BTreeSet<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| id.contains("answer"))
+            .collect();
+        Scorer {
+            ids,
+            correct,
+            granularity,
+            depth,
+        }
+    }
+
+    fn empty(granularity: Granularity) -> Self {
+        Scorer {
+            ids: Vec::new(),
+            correct: std::collections::BTreeSet::new(),
+            granularity,
+            depth: 0,
+        }
+    }
+
     fn score(&self, ranking: super::Ranking<'_>) -> super::report::QueryResult {
-        let values = metrics(ranking.order, self.correct, self.ids, self.granularity);
-        super::result(ranking, self.ids, self.depth, values)
+        let values = metrics(ranking.order, &self.correct, &self.ids, self.granularity);
+        super::result(ranking, &self.ids, self.depth, values)
+    }
+
+    fn results(
+        &self,
+        corpus: &Corpus,
+        instance: &Instance,
+        retrievers: &[super::Retriever],
+        ingest: &mut Vec<u64>,
+    ) -> std::collections::BTreeMap<String, super::report::QueryResult> {
+        let mut results = self.bm25_all(&corpus.texts, &instance.question, retrievers);
+        let texts: Vec<&str> = corpus.texts.iter().map(String::as_str).collect();
+        results.extend(self.mneme(&texts, &instance.question, retrievers, ingest));
+        results
+    }
+
+    fn bm25_all(
+        &self,
+        texts: &[String],
+        query: &str,
+        retrievers: &[super::Retriever],
+    ) -> std::collections::BTreeMap<String, super::report::QueryResult> {
+        let mut results = std::collections::BTreeMap::new();
+        for retriever in retrievers {
+            if let Some(tokenizer) = retriever.tokenizer() {
+                let result = self.bm25(texts, query, tokenizer);
+                results.insert(retriever.id().to_owned(), result);
+            }
+        }
+        results
     }
 
     fn bm25(
@@ -385,53 +453,53 @@ impl Scorer<'_> {
         retrievers: &[super::Retriever],
         ingest: &mut Vec<u64>,
     ) -> Vec<(super::Retriever, super::report::QueryResult)> {
-        let selected: Vec<(super::Retriever, super::recall::Configuration)> = retrievers
-            .iter()
-            .filter_map(|retriever| {
-                retriever
-                    .recall()
-                    .map(|configuration| (*retriever, configuration))
-            })
-            .collect();
+        let selected = selected_retrievers(retrievers);
         if selected.is_empty() {
             return Vec::new();
         }
-        let (scene, commit_micros) = super::measure(|| super::recall::Scene::ingest(texts));
-        let mut scene = match scene {
-            Ok(scene) => scene,
-            Err(reason) => {
-                return selected
-                    .iter()
-                    .map(|(retriever, _)| (*retriever, self.failed(&reason)))
-                    .collect();
-            }
+        let configurations = configurations(&selected);
+        let answers = match rank_scene(texts, query, &configurations, ingest) {
+            Ok(answers) => answers,
+            Err(reason) => return self.failed_for(&selected, &reason),
         };
-        let configurations: Vec<super::recall::Configuration> = selected
-            .iter()
-            .map(|(_, configuration)| *configuration)
-            .collect();
-        let answers = scene.rank(&[query], &configurations);
-        ingest.push(commit_micros.saturating_add(answers.index_micros));
-        let mut answers = answers
-            .ranked
-            .into_iter()
-            .next()
-            .unwrap_or_default()
-            .into_iter();
+        self.answer_results(&selected, answers)
+    }
+
+    fn answer_results(
+        &self,
+        selected: &[(super::Retriever, super::recall::Configuration)],
+        answers: Vec<super::recall::Ranked>,
+    ) -> Vec<(super::Retriever, super::report::QueryResult)> {
+        let mut answers = answers.into_iter();
         selected
             .iter()
             .map(|(retriever, _)| {
                 let result = match answers.next() {
-                    Some(ranked) => self.score(super::Ranking {
-                        order: &ranked.order,
-                        status: ranked.status,
-                        reason: ranked.reason,
-                        micros: ranked.micros,
-                    }),
+                    Some(ranked) => self.scored(ranked),
                     None => self.failed("recall returned no answer for this configuration"),
                 };
                 (*retriever, result)
             })
+            .collect()
+    }
+
+    fn scored(&self, ranked: super::recall::Ranked) -> super::report::QueryResult {
+        self.score(super::Ranking {
+            order: &ranked.order,
+            status: ranked.status,
+            reason: ranked.reason,
+            micros: ranked.micros,
+        })
+    }
+
+    fn failed_for(
+        &self,
+        selected: &[(super::Retriever, super::recall::Configuration)],
+        reason: &str,
+    ) -> Vec<(super::Retriever, super::report::QueryResult)> {
+        selected
+            .iter()
+            .map(|(retriever, _)| (*retriever, self.failed(reason)))
             .collect()
     }
 
@@ -445,6 +513,41 @@ impl Scorer<'_> {
     }
 }
 
+fn selected_retrievers(
+    retrievers: &[super::Retriever],
+) -> Vec<(super::Retriever, super::recall::Configuration)> {
+    retrievers
+        .iter()
+        .filter_map(|retriever| {
+            retriever
+                .recall()
+                .map(|configuration| (*retriever, configuration))
+        })
+        .collect()
+}
+
+fn configurations(
+    selected: &[(super::Retriever, super::recall::Configuration)],
+) -> Vec<super::recall::Configuration> {
+    selected
+        .iter()
+        .map(|(_, configuration)| *configuration)
+        .collect()
+}
+
+fn rank_scene(
+    texts: &[&str],
+    query: &str,
+    configurations: &[super::recall::Configuration],
+    ingest: &mut Vec<u64>,
+) -> Result<Vec<super::recall::Ranked>, String> {
+    let (scene, commit_micros) = super::measure(|| super::recall::Scene::ingest(texts));
+    let mut scene = scene?;
+    let answers = scene.rank(&[query], configurations);
+    ingest.push(commit_micros.saturating_add(answers.index_micros));
+    Ok(answers.ranked.into_iter().next().unwrap_or_default())
+}
+
 /// Every retriever fails a question whose haystack cannot be read.
 fn fail_all(
     row: &mut super::report::QueryRow,
@@ -452,12 +555,7 @@ fn fail_all(
     reason: &str,
     granularity: Granularity,
 ) {
-    let scorer = Scorer {
-        ids: &[],
-        correct: &std::collections::BTreeSet::new(),
-        granularity,
-        depth: 0,
-    };
+    let scorer = Scorer::empty(granularity);
     for retriever in retrievers {
         row.results
             .insert(retriever.id().to_owned(), scorer.failed(reason));

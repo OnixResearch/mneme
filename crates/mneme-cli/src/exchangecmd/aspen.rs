@@ -307,6 +307,18 @@ pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate:
         staging: staging.path(),
     };
     let tally = fetch_entries(&context, &entries)?;
+    debug_assert_eq!(
+        tally.files,
+        entries
+            .iter()
+            .filter(|entry| entry.device != options.device)
+            .count(),
+        "every peer entry is fetched exactly once"
+    );
+    debug_assert!(
+        tally.bytes <= entries.len().saturating_mul(MAX_PAYLOAD_BYTES),
+        "fetched bytes stay within the per-entry payload limit"
+    );
     let import_report = mneme_desktop::notes::exchange::import(
         options.config,
         options.root,

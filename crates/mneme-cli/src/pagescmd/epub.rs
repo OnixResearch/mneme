@@ -278,12 +278,7 @@ fn section_chapter(doc: &IrDocument, index: usize, section: &IrSection) -> Chapt
     } else {
         String::new()
     };
-    let tag = heading_tag(section.level);
-    body.push_str(&format!(
-        "  <{tag} id=\"{id}\">{heading}</{tag}>\n",
-        id = escape_xml(&section.id),
-        heading = escape_xml(&section.heading),
-    ));
+    body.push_str(&section_heading(section));
     render_blocks(&section.blocks, &mut body);
     Chapter {
         title: section.heading.clone(),
@@ -292,6 +287,16 @@ fn section_chapter(doc: &IrDocument, index: usize, section: &IrSection) -> Chapt
             body: &body,
         }),
     }
+}
+
+/// The XHTML heading line, including the escaped section anchor.
+fn section_heading(section: &IrSection) -> String {
+    let tag = heading_tag(section.level);
+    format!(
+        "  <{tag} id=\"{id}\">{heading}</{tag}>\n",
+        id = escape_xml(&section.id),
+        heading = escape_xml(&section.heading),
+    )
 }
 
 fn heading_tag(level: u8) -> &'static str {

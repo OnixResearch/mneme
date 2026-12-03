@@ -11,6 +11,9 @@ pub struct SourceRef {
 }
 
 /// Errors produced by the Global-Workspace read and provisional-consolidation write ports.
+///
+/// Deliberately closed: `Display` maps every variant to its exact message, so a
+/// new failure mode must define its user-facing text at that site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceError {
     InvalidInput(String),

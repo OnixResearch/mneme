@@ -84,49 +84,101 @@ pub fn run(
 ) -> Result<super::Report, String> {
     let mut inputs = Vec::new();
     let collections = load(task, &mut inputs)?;
-    let dataset_queries: usize = collections
-        .iter()
-        .flat_map(|collection| &collection.subsets)
-        .map(|subset| subset.queries.len())
-        .sum();
+    let dataset_queries = count_queries(&collections);
     let total = options
         .limit
         .unwrap_or(dataset_queries)
         .min(dataset_queries);
-    let mut remaining = total;
-    let mut order = 0_usize;
-    let mut rows: Vec<(usize, super::report::QueryRow)> = Vec::with_capacity(total);
-    let mut ingest = Vec::new();
-    for collection in &collections {
-        let members = select(collection, &mut remaining, &mut order);
+    let (rows, ingest) = rank_all(&collections, options, total, progress);
+    report(
+        rows,
+        totals(inputs, dataset_queries, ingest),
+        &path_name(task),
+        options,
+    )
+}
+
+fn totals(
+    inputs: Vec<super::report::InputFile>,
+    dataset_queries: usize,
+    ingest: Vec<u64>,
+) -> Totals {
+    Totals {
+        inputs,
+        dataset_queries,
+        ingest,
+    }
+}
+
+fn count_queries(collections: &[Collection]) -> usize {
+    collections
+        .iter()
+        .flat_map(|collection| &collection.subsets)
+        .map(|subset| subset.queries.len())
+        .sum()
+}
+
+fn path_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn rank_all(
+    collections: &[Collection],
+    options: &super::Options,
+    total: usize,
+    progress: &mut dyn FnMut(usize, usize),
+) -> (Vec<super::report::QueryRow>, Vec<u64>) {
+    let mut run = RankingRun {
+        options,
+        total,
+        remaining: total,
+        order: 0,
+        rows: Vec::with_capacity(total),
+        ingest: Vec::new(),
+        progress,
+    };
+    for collection in collections {
+        run.rank_one(collection);
+    }
+    run.finish()
+}
+
+/// One bounded pass over the selected queries of every collection.
+struct RankingRun<'a, 'p> {
+    options: &'a super::Options,
+    total: usize,
+    remaining: usize,
+    order: usize,
+    rows: Vec<(usize, super::report::QueryRow)>,
+    ingest: Vec<u64>,
+    progress: &'p mut dyn FnMut(usize, usize),
+}
+
+impl RankingRun<'_, '_> {
+    fn rank_one(&mut self, collection: &Collection) {
+        let members = select(collection, &mut self.remaining, &mut self.order);
         if members.is_empty() {
-            continue;
+            return;
         }
         let mut context = Context {
             collection,
-            options,
-            ingest: &mut ingest,
+            options: self.options,
+            ingest: &mut self.ingest,
         };
-        rank_collection(&mut context, &members, &mut rows, &mut |done| {
+        let total = self.total;
+        let progress = &mut *self.progress;
+        rank_collection(&mut context, &members, &mut self.rows, &mut |done| {
             progress(done, total);
         });
     }
-    rows.sort_by_key(|(position, _)| *position);
-    let rows: Vec<super::report::QueryRow> = rows.into_iter().map(|(_, row)| row).collect();
-    let name = task
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    report(
-        rows,
-        Totals {
-            inputs,
-            dataset_queries,
-            ingest,
-        },
-        &name,
-        options,
-    )
+
+    fn finish(mut self) -> (Vec<super::report::QueryRow>, Vec<u64>) {
+        self.rows.sort_by_key(|(position, _)| *position);
+        let rows = self.rows.into_iter().map(|(_, row)| row).collect();
+        (rows, self.ingest)
+    }
 }
 
 /// Queries of one collection, in subset and file order, within the limit.
@@ -167,13 +219,10 @@ fn report(
     task: &str,
     options: &super::Options,
 ) -> Result<super::Report, String> {
-    let adapter = super::declaration(
-        crate::comparisons::ExternalBenchmark::Lmeb,
-        &options.dataset_revision,
-        HARNESS_REVISION,
-        PREPROCESSING,
-        &CONSTRAINTS,
-    )?;
+    debug_assert!(rows.len() <= totals.dataset_queries);
+    let retrievers = super::summarize(&rows, &options.retrievers);
+    debug_assert_eq!(retrievers.len(), options.retrievers.len());
+    let adapter = adapter(options)?;
     let incomplete_reasons =
         super::incomplete_reasons(&rows, totals.dataset_queries, &options.retrievers);
     Ok(super::Report {
@@ -200,14 +249,30 @@ fn report(
         incomplete_reasons,
         exclusions: super::exclusions(&rows),
         ingest: (!totals.ingest.is_empty()).then(|| super::timing(&totals.ingest)),
-        headline: ["ndcg@10", "recall@10", "rcap@10"]
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect(),
+        headline: headline(),
         averaging: super::Averaging::Subsets,
-        retrievers: super::summarize(&rows, &options.retrievers),
+        retrievers,
         queries: rows,
     })
+}
+
+fn adapter(
+    options: &super::Options,
+) -> Result<crate::comparisons::ExternalBenchmarkAdapter, String> {
+    super::declaration(
+        crate::comparisons::ExternalBenchmark::Lmeb,
+        &options.dataset_revision,
+        HARNESS_REVISION,
+        PREPROCESSING,
+        &CONSTRAINTS,
+    )
+}
+
+fn headline() -> Vec<String> {
+    ["ndcg@10", "recall@10", "rcap@10"]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 /// Everything ranking one collection needs.
@@ -260,7 +325,7 @@ fn rank_collection(
     }
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
     /// The scene a query is ranked in: the scene named exactly like the query,
     /// else the first two `_` segments of its identifier.
     fn scene_of(&self, member: Member) -> String {
@@ -279,41 +344,65 @@ impl Context<'_> {
         members: &[Member],
         baselines: &[Baseline],
     ) -> Vec<(usize, super::report::QueryRow)> {
-        let collection = self.collection;
-        let candidates = collection
+        let Some((ids, texts)) = self.scene_documents(scene) else {
+            return self.fail_scene(scene, members);
+        };
+        let queries = self.member_queries(members);
+        let mut rankings = bm25_rankings(baselines, &texts, &queries);
+        rankings.extend(self.mneme_rankings(&texts, &queries));
+        self.scene_rows(scene, members, &ids, &rankings)
+    }
+
+    fn scene_documents(&self, scene: &str) -> Option<(Vec<&'a str>, Vec<&'a str>)> {
+        let collection: &'a Collection = self.collection;
+        let positions = collection
             .scenes
             .get(scene)
-            .filter(|positions| !positions.is_empty());
-        let Some(candidates) = candidates else {
-            return self.fail_scene(scene, members, "the scene has no candidate documents");
-        };
-        let ids: Vec<&str> = candidates
+            .filter(|positions| !positions.is_empty())?;
+        let ids: Vec<&str> = positions
             .iter()
-            .filter_map(|position| collection.ids.get(*position).map(String::as_str))
+            .filter_map(|position| self.id_at(*position))
             .collect();
-        let texts: Vec<&str> = candidates
+        let texts: Vec<&str> = positions
             .iter()
-            .filter_map(|position| collection.texts.get(*position).map(String::as_str))
+            .filter_map(|position| self.text_at(*position))
             .collect();
-        let queries: Vec<&str> = members
+        Some((ids, texts))
+    }
+
+    fn id_at(&self, position: usize) -> Option<&'a str> {
+        let collection: &'a Collection = self.collection;
+        collection.ids.get(position).map(String::as_str)
+    }
+
+    fn text_at(&self, position: usize) -> Option<&'a str> {
+        let collection: &'a Collection = self.collection;
+        collection.texts.get(position).map(String::as_str)
+    }
+
+    fn member_queries(&self, members: &[Member]) -> Vec<&'a str> {
+        let collection: &'a Collection = self.collection;
+        members
             .iter()
             .filter_map(|member| {
                 collection
                     .query(*member)
                     .map(|(_, query)| query.text.as_str())
             })
-            .collect();
-        let mut rankings = bm25_rankings(baselines, &texts, &queries);
-        rankings.extend(self.mneme_rankings(&texts, &queries));
+            .collect()
+    }
+
+    fn scene_rows(
+        &self,
+        scene: &str,
+        members: &[Member],
+        ids: &[&str],
+        rankings: &[Rankings],
+    ) -> Vec<(usize, super::report::QueryRow)> {
         members
             .iter()
             .enumerate()
-            .map(|(index, member)| {
-                (
-                    member.order,
-                    self.row(scene, *member, &ids, &rankings, index),
-                )
-            })
+            .map(|(index, member)| (member.order, self.row(scene, *member, ids, rankings, index)))
             .collect()
     }
 
@@ -370,78 +459,94 @@ impl Context<'_> {
         rankings: &[Rankings],
         index: usize,
     ) -> super::report::QueryRow {
-        let (subset, query) = match self.collection.query(member) {
-            Some((subset, query)) => (subset.name.clone(), query),
-            None => return unknown_row(scene),
+        let Some((subset, query)) = self.subset_and_query(member) else {
+            return unknown_row(scene);
         };
-        let labels = self
-            .collection
-            .subsets
-            .get(member.subset)
-            .and_then(|entry| entry.labels.get(&query.id));
-        let judgements = labels.map(super::metrics::Judgements::new);
+        let judgements = self
+            .labels(member, query.id.as_str())
+            .map(super::metrics::Judgements::new);
         let relevant = judgements
             .as_ref()
             .map_or(0, super::metrics::Judgements::relevant);
         let results = rankings
             .iter()
-            .map(|rankings| {
-                let ranked = rankings
-                    .ranked
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(missing_answer);
-                let values = super::metrics::score_ranking(
-                    &ranked.order,
-                    ids,
-                    judgements.as_ref(),
-                    &K_VALUES,
-                );
-                let result = super::result(
-                    super::Ranking {
-                        order: &ranked.order,
-                        status: ranked.status,
-                        reason: ranked.reason,
-                        micros: ranked.micros,
-                    },
-                    ids,
-                    self.options.ranked_depth,
-                    values,
-                );
-                (rankings.retriever.id().to_owned(), result)
-            })
+            .map(|rankings| self.query_result(ids, rankings, index, judgements.as_ref()))
             .collect();
-        super::report::QueryRow {
-            id: query.id.clone(),
-            subset,
-            scene: Some(scene.to_owned()),
-            excluded: (relevant == 0).then(|| "no-relevance".to_owned()),
-            results,
-        }
+        completed_row(scene, subset, query, relevant, results)
     }
 
-    fn fail_scene(
+    fn subset_and_query(&self, member: Member) -> Option<(String, &Query)> {
+        let (subset, query) = self.collection.query(member)?;
+        Some((subset.name.clone(), query))
+    }
+
+    fn labels(
         &self,
-        scene: &str,
-        members: &[Member],
-        reason: &str,
-    ) -> Vec<(usize, super::report::QueryRow)> {
+        member: Member,
+        query_id: &str,
+    ) -> Option<&std::collections::BTreeMap<String, i64>> {
+        self.collection
+            .subsets
+            .get(member.subset)
+            .and_then(|entry| entry.labels.get(query_id))
+    }
+
+    fn query_result(
+        &self,
+        ids: &[&str],
+        rankings: &Rankings,
+        index: usize,
+        judgements: Option<&super::metrics::Judgements<'_>>,
+    ) -> (String, super::report::QueryResult) {
+        let ranked = ranked_at(rankings, index);
+        let values = super::metrics::score_ranking(&ranked.order, ids, judgements, &K_VALUES);
+        let result = self.scored_result(ids, ranked, values);
+        (rankings.retriever.id().to_owned(), result)
+    }
+
+    fn scored_result(
+        &self,
+        ids: &[&str],
+        ranked: super::recall::Ranked,
+        values: std::collections::BTreeMap<String, f64>,
+    ) -> super::report::QueryResult {
+        super::result(
+            super::Ranking {
+                order: &ranked.order,
+                status: ranked.status,
+                reason: ranked.reason,
+                micros: ranked.micros,
+            },
+            ids,
+            self.options.ranked_depth,
+            values,
+        )
+    }
+
+    fn fail_scene(&self, scene: &str, members: &[Member]) -> Vec<(usize, super::report::QueryRow)> {
         let rankings: Vec<Rankings> = self
             .options
             .retrievers
             .iter()
-            .map(|retriever| Rankings::failed(*retriever, members.len(), reason))
+            .map(|retriever| Rankings::no_candidates(*retriever, members.len()))
             .collect();
-        members
-            .iter()
-            .enumerate()
-            .map(|(index, member)| {
-                (
-                    member.order,
-                    self.row(scene, *member, &[], &rankings, index),
-                )
-            })
-            .collect()
+        self.scene_rows(scene, members, &[], &rankings)
+    }
+}
+
+fn completed_row(
+    scene: &str,
+    subset: String,
+    query: &Query,
+    relevant: usize,
+    results: std::collections::BTreeMap<String, super::report::QueryResult>,
+) -> super::report::QueryRow {
+    super::report::QueryRow {
+        id: query.id.clone(),
+        subset,
+        scene: Some(scene.to_owned()),
+        excluded: (relevant == 0).then(|| "no-relevance".to_owned()),
+        results,
     }
 }
 
@@ -452,6 +557,10 @@ struct Rankings {
 }
 
 impl Rankings {
+    fn no_candidates(retriever: super::Retriever, queries: usize) -> Self {
+        Self::failed(retriever, queries, "the scene has no candidate documents")
+    }
+
     fn failed(retriever: super::Retriever, queries: usize, reason: &str) -> Self {
         let ranked = super::recall::Ranked {
             order: Vec::new(),
@@ -464,6 +573,14 @@ impl Rankings {
             ranked: vec![ranked; queries],
         }
     }
+}
+
+fn ranked_at(rankings: &Rankings, index: usize) -> super::recall::Ranked {
+    rankings
+        .ranked
+        .get(index)
+        .cloned()
+        .unwrap_or_else(missing_answer)
 }
 
 fn missing_answer() -> super::recall::Ranked {
@@ -608,55 +725,64 @@ fn subset(
 ) -> Result<Subset, String> {
     let queries: Vec<Query> = read_lines(&directory.join("queries.jsonl"), inputs)?;
     let path = directory.join("qrels.tsv");
-    let (input, bytes) = super::report::InputFile::read(&path)?;
+    let (input, text) = read_text(&path)?;
     inputs.push(input);
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    let labels = parse_labels(&text, &path)?;
+    Ok(Subset {
+        name: path_name(directory),
+        queries,
+        labels,
+    })
+}
+
+fn parse_labels(
+    text: &str,
+    path: &std::path::Path,
+) -> Result<std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>, String> {
     let mut labels: std::collections::HashMap<String, std::collections::BTreeMap<String, i64>> =
         std::collections::HashMap::new();
     for (number, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let fields: Vec<&str> = line.split('\t').collect();
-        let [query, document, score] = fields.as_slice() else {
-            return Err(format!(
-                "{} line {} does not hold three tab-separated fields",
-                path.display(),
-                number.saturating_add(1)
-            ));
-        };
-        let score: i64 = score.trim().parse().map_err(|error| {
-            format!(
-                "{} line {}: {error}",
-                path.display(),
-                number.saturating_add(1)
-            )
-        })?;
-        labels
-            .entry((*query).to_owned())
-            .or_default()
-            .insert((*document).to_owned(), score);
+        let (query, document, score) = parse_label(line, path, number.saturating_add(1))?;
+        labels.entry(query).or_default().insert(document, score);
     }
-    let name = directory
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(Subset {
-        name,
-        queries,
-        labels,
-    })
+    Ok(labels)
+}
+
+fn parse_label(
+    line: &str,
+    path: &std::path::Path,
+    number: usize,
+) -> Result<(String, String, i64), String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    let [query, document, score] = fields.as_slice() else {
+        return Err(format!(
+            "{} line {number} does not hold three tab-separated fields",
+            path.display()
+        ));
+    };
+    let score: i64 = score
+        .trim()
+        .parse()
+        .map_err(|error| format!("{} line {number}: {error}", path.display()))?;
+    Ok(((*query).to_owned(), (*document).to_owned(), score))
+}
+
+fn read_text(path: &std::path::Path) -> Result<(super::report::InputFile, String), String> {
+    let (input, bytes) = super::report::InputFile::read(path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    Ok((input, text))
 }
 
 fn read_lines<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
     inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Vec<T>, String> {
-    let (input, bytes) = super::report::InputFile::read(path)?;
+    let (input, text) = read_text(path)?;
     inputs.push(input);
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
     text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())

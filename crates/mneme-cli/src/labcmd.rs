@@ -8,8 +8,6 @@
 //! `oracle_verdict` receipts remain strictly `proposed` observations and never
 //! silently promote product beliefs or mutate code.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 const LAB_RUN_SCHEMA: &str = "mneme.lab-run.v1";
 const LAB_FRONTIER_SCHEMA: &str = "mneme.lab-frontier.v1";
 const DEFAULT_SCOPE: &str = "workspace:onix-labs";
@@ -26,6 +24,7 @@ const PRIORITY_STALE_VERDICT_RETEST: u8 = 2;
 const PRIORITY_ACTIVE_NO_GO_BLOCKER: u8 = 3;
 const DEFAULT_RULES_JSON: &str = include_str!("../../../examples/labs-knowledge-loop-rules.json");
 
+// Deliberately closed: each lab subcommand has exactly one dispatch arm.
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
     /// Atomically ingest one completed Onix lab run directory (`mneme.lab-run.v1`).
@@ -87,6 +86,8 @@ pub(crate) struct FrontierArgs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Deliberately closed: every layout names itself in receipts, so a new layout
+// must define its stable receipt label here.
 enum LabLayout {
     Standard,
     Qualification,
@@ -104,6 +105,8 @@ impl LabLayout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Deliberately closed: every outcome selects one verification policy, so a new
+// outcome must define its relation and blocker behavior here.
 enum LabOutcome {
     Verified,
     Falsified,
@@ -178,6 +181,8 @@ enum StalenessPolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Deliberately closed: every severity maps to one receipt symbol, so a new
+// severity must define its stable label here.
 enum BlockerSeverity {
     Falsified,
     NoGo,
@@ -272,11 +277,12 @@ struct DraftCounts {
 struct LabDraftBuilder<'a> {
     next_sequence: u64,
     records: &'a [mneme_core::RecordEnvelope],
-    existing_by_id: BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
-    emitted_ids: BTreeSet<mneme_core::RecordId>,
+    existing_by_id:
+        std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
+    emitted_ids: std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: Vec<mneme_store::RecordDraft>,
     source_blobs: Vec<mneme_store::SourceBlobDraft>,
-    staged_blob_digests: BTreeSet<mneme_core::ContentDigest>,
+    staged_blob_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
 }
 
 impl<'a> LabDraftBuilder<'a> {
@@ -298,10 +304,10 @@ impl<'a> LabDraftBuilder<'a> {
             next_sequence,
             records,
             existing_by_id,
-            emitted_ids: BTreeSet::new(),
+            emitted_ids: std::collections::BTreeSet::new(),
             drafts: Vec::with_capacity(expected_drafts),
             source_blobs: Vec::with_capacity(counts.artifacts),
-            staged_blob_digests: BTreeSet::new(),
+            staged_blob_digests: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1374,7 +1380,7 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
             bundle,
             limits,
             publish: false,
-            incomplete_extents: BTreeSet::new(),
+            incomplete_extents: std::collections::BTreeSet::new(),
             cancellation: None,
             access: mneme_memory::Access::Operator,
             at: None,
@@ -1471,7 +1477,7 @@ fn frontier_json(
     scope: &mneme_core::ScopeId,
     build: &mneme_datalog::Build,
     relations: FrontierRelations,
-    entity_index: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    entity_index: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> serde_json::Value {
     let stale_rows = format_stale_verdicts(&relations.stale_result, entity_index);
     let unblocked_rows = format_unblocked_retests(&relations.unblocked_result, entity_index);
@@ -1582,7 +1588,7 @@ struct EntityMeta<'a> {
 fn index_scope_entities<'a>(
     records: &'a [mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
-) -> BTreeMap<mneme_core::RecordId, EntityMeta<'a>> {
+) -> std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'a>> {
     let keys = ["lab", "suite", "target-repo", "target-rev"].map(mneme_core::Value::symbol);
     records
         .iter()
@@ -1635,7 +1641,7 @@ struct StaleVerdict {
 
 fn format_stale_verdicts(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<StaleVerdict> {
     let mut rows: Vec<_> = result.rows.iter().filter_map(|row| {
         let verdict_id = row.values.first().and_then(record_id_from_value)?;
@@ -1699,7 +1705,7 @@ fn format_stale_verdicts(
 
 fn format_unblocked_retests(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut rows = Vec::with_capacity(result.rows.len());
     for row in &result.rows {
@@ -1745,7 +1751,7 @@ fn format_unblocked_retests(
 
 fn format_active_blockers(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut rows = Vec::with_capacity(result.rows.len());
     for row in &result.rows {
@@ -1787,7 +1793,7 @@ fn format_active_blockers(
 
 fn collect_open_retest_pairs(
     result: &mneme_datalog::QueryResult,
-) -> BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)> {
+) -> std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)> {
     result
         .rows
         .iter()
@@ -1803,10 +1809,10 @@ fn build_campaign_candidates(
     stale_rows: &[StaleVerdict],
     unblocked_rows: &[serde_json::Value],
     blocker_rows: &[serde_json::Value],
-    open_retest_targets: &BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    open_retest_targets: &std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut seen_stale_pairs = BTreeSet::new();
+    let mut seen_stale_pairs = std::collections::BTreeSet::new();
     let open = open_retest_targets
         .iter()
         .map(|ids| open_retest_candidate(ids, entities));
@@ -1814,7 +1820,7 @@ fn build_campaign_candidates(
         let pair = (row.target, row.head_revision);
         !open_retest_targets.contains(&pair) && seen_stale_pairs.insert(pair)
     });
-    let mut seen_blockers = BTreeSet::new();
+    let mut seen_blockers = std::collections::BTreeSet::new();
     let blockers = blocker_rows.iter().filter(|row| {
         seen_blockers.insert((
             row["targetId"].as_str().unwrap_or(""),
@@ -1845,7 +1851,7 @@ fn build_campaign_candidates(
 
 fn open_retest_candidate(
     (target, revision): &(mneme_core::RecordId, mneme_core::RecordId),
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> serde_json::Value {
     let target_meta = entities.get(target);
     let head_meta = entities.get(revision);
@@ -2391,7 +2397,7 @@ fn first_text_field<'a>(doc: &'a serde_json::Value, keys: &[&str]) -> Option<&'a
 
 fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBlocker>) {
     let mut blockers: Vec<DetectedBlocker> = Vec::new();
-    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+    let mut seen_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     let mut push_blocker = |key: String, reason: String, severity: BlockerSeverity| {
         if seen_keys.insert(key.clone()) {

@@ -251,12 +251,7 @@ impl QueryScoring<'_> {
         query: &loader::Query,
         index: usize,
     ) -> Result<super::report::QueryRow, String> {
-        let labels = self
-            .loaded
-            .qrels
-            .get(&query.id)
-            .ok_or_else(|| format!("query {:?} has no selected qrels", query.id))?;
-        let judgements = super::metrics::Judgements::new(labels);
+        let judgements = super::metrics::Judgements::new(self.labels(query)?);
         let excluded = self.loaded.exclusions.for_query(&query.id);
         let results = self
             .rankings
@@ -270,6 +265,16 @@ impl QueryScoring<'_> {
             excluded: None,
             results,
         })
+    }
+
+    fn labels<'a>(
+        &'a self,
+        query: &loader::Query,
+    ) -> Result<&'a std::collections::BTreeMap<String, i64>, String> {
+        self.loaded
+            .qrels
+            .get(&query.id)
+            .ok_or_else(|| format!("query {:?} has no selected qrels", query.id))
     }
 
     fn score_result(
@@ -288,21 +293,28 @@ impl QueryScoring<'_> {
             )
         })?;
         let filtered = filter_order(&ranked.order, self.ids, excluded);
-        let metric_values =
-            super::metrics::score_ranking(&filtered, self.ids, Some(judgements), &K_VALUES);
-        let metrics = required_metrics(metric_values);
-        let result = super::result(
+        let result = self.scored_result(ranked, &filtered, judgements);
+        Ok((set.retriever.id().to_owned(), result))
+    }
+
+    fn scored_result(
+        &self,
+        ranked: &super::recall::Ranked,
+        filtered: &[usize],
+        judgements: &super::metrics::Judgements<'_>,
+    ) -> super::report::QueryResult {
+        let values = super::metrics::score_ranking(filtered, self.ids, Some(judgements), &K_VALUES);
+        super::result(
             super::Ranking {
-                order: &filtered,
+                order: filtered,
                 status: ranked.status,
                 reason: ranked.reason.clone(),
                 micros: ranked.micros,
             },
             self.ids,
             self.options.ranked_depth,
-            metrics,
-        );
-        Ok((set.retriever.id().to_owned(), result))
+            required_metrics(values),
+        )
     }
 }
 
@@ -334,6 +346,9 @@ fn build_report(
     options: &super::Options,
 ) -> Result<super::Report, String> {
     let (task, judgements, corpus_scope) = identity;
+    debug_assert!(rows.len() <= loaded.queries.len());
+    let retrievers = super::summarize(&rows, &options.retrievers);
+    debug_assert_eq!(retrievers.len(), options.retrievers.len());
     let preprocessing = preprocessing(task, judgements, corpus_scope);
     let preprocessed_sha256 = sha256_prefixed(preprocessing.as_bytes());
     let candidate_sha256 =
@@ -381,7 +396,7 @@ fn build_report(
             .map(|name| (*name).to_owned())
             .collect(),
         averaging: super::Averaging::Queries,
-        retrievers: super::summarize(&rows, &options.retrievers),
+        retrievers,
         queries: rows,
     })
 }

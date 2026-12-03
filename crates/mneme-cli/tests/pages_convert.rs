@@ -22,48 +22,76 @@ fn run_cli(args: &[&str]) -> std::process::Output {
         .expect("run mneme cli")
 }
 
+/// The fixed catalog, pages, page, and font objects of the fixture PDF.
+const FIXED_PDF_OBJECTS: [&str; 4] = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+];
+
 /// Build a minimal, valid born-digital PDF 1.4 with optional `/Title` metadata and text lines.
 fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
+    let stream = pdf_content_stream(lines);
+    let objects = pdf_objects(title, &stream);
+    assemble_pdf(&objects, title.is_some())
+}
+
+/// Escape PDF string-literal delimiters in fixture text.
+fn pdf_literal_text(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
+}
+
+/// The text-showing content stream for one page.
+fn pdf_content_stream(lines: &[&str]) -> String {
     let mut stream = String::from("BT\n/F1 12 Tf\n72 720 Td\n");
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
             stream.push_str("0 -18 Td\n");
         }
-        let escaped = line
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
+        let escaped = pdf_literal_text(line);
         stream.push_str(&format!("({escaped}) Tj\n"));
     }
     stream.push_str("ET\n");
+    stream
+}
 
-    let mut objects: Vec<String> = vec![
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n".to_owned(),
-        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned(),
-        format!(
-            "5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
-            stream.len(),
-            stream
-        ),
-    ];
+/// The numbered indirect objects, including optional document information.
+fn pdf_objects(title: Option<&str>, stream: &str) -> Vec<String> {
+    let mut objects: Vec<String> = FIXED_PDF_OBJECTS
+        .iter()
+        .map(|object| (*object).to_owned())
+        .collect();
+    objects.push(format!(
+        "5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+        stream.len(),
+        stream
+    ));
     if let Some(title) = title {
-        let escaped = title
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
         objects.push(format!(
-            "6 0 obj\n<< /Title ({escaped}) /Author (Fixture Author) >>\nendobj\n"
+            "6 0 obj\n<< /Title ({}) /Author (Fixture Author) >>\nendobj\n",
+            pdf_literal_text(title)
         ));
     }
+    objects
+}
 
+/// Write the PDF header, objects, cross-reference table, and trailer.
+fn assemble_pdf(objects: &[String], has_title: bool) -> Vec<u8> {
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = Vec::with_capacity(objects.len());
-    for obj in &objects {
+    for obj in objects {
         offsets.push(pdf.len());
         pdf.extend_from_slice(obj.as_bytes());
+    }
+    for (index, offset) in offsets.iter().enumerate() {
+        assert!(
+            pdf[*offset..].starts_with(format!("{} 0 obj", index.saturating_add(1)).as_bytes()),
+            "object {index} must start at the offset recorded for it"
+        );
     }
     let xref_offset_bytes = pdf.len();
     pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len().saturating_add(1)).as_bytes());
@@ -71,13 +99,17 @@ fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
     for offset in offsets {
         pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
-    let info_ref = if title.is_some() { " /Info 6 0 R" } else { "" };
+    let info_ref = if has_title { " /Info 6 0 R" } else { "" };
     pdf.extend_from_slice(
         format!(
             "trailer\n<< /Size {}{info_ref} /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
             objects.len().saturating_add(1)
         )
         .as_bytes(),
+    );
+    assert!(
+        pdf[xref_offset_bytes..].starts_with(b"xref"),
+        "startxref must address the cross-reference table"
     );
     pdf
 }
@@ -87,7 +119,15 @@ fn commit_pdf_original(
     pdf_bytes: &[u8],
     id_byte: u8,
 ) -> mneme_core::SourcePin {
-    let mut workspace = mneme_store::Workspace::create(
+    let mut workspace = fixture_workspace(root);
+    let pin = fixture_pin(id_byte);
+    commit_captured_pdf(&mut workspace, pin, pdf_bytes, id_byte);
+    pin
+}
+
+/// An empty workspace with a fixed clock and no injected faults.
+fn fixture_workspace(root: &std::path::Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::create(
         root,
         mneme_store::WorkspaceConfig {
             clock: Box::new(mneme_store::FixedClock::new(
@@ -96,11 +136,24 @@ fn commit_pdf_original(
             faults: Box::new(mneme_store::NoFaults),
         },
     )
-    .expect("create workspace");
-    let pin = mneme_core::SourcePin::new(
+    .expect("create workspace")
+}
+
+/// The source pin this fixture commits its PDF bytes under.
+fn fixture_pin(id_byte: u8) -> mneme_core::SourcePin {
+    mneme_core::SourcePin::new(
         mneme_core::RecordId::from_bytes([id_byte; 16]),
         mneme_core::RevisionId::from_bytes([id_byte.wrapping_add(1); 16]),
-    );
+    )
+}
+
+/// Commit one captured PDF original and prove the commit advanced the workspace.
+fn commit_captured_pdf(
+    workspace: &mut mneme_store::Workspace,
+    pin: mneme_core::SourcePin,
+    pdf_bytes: &[u8],
+    id_byte: u8,
+) {
     let (record, blob) = mneme_memory::build_captured_source(
         pin.source(),
         pin.revision(),
@@ -115,7 +168,7 @@ fn commit_pdf_original(
     )
     .expect("build pdf source");
     let base = workspace.current_revision().expect("base");
-    workspace
+    let outcome = workspace
         .commit(mneme_store::CommitCommand {
             base,
             actor: "test".to_owned(),
@@ -128,7 +181,15 @@ fn commit_pdf_original(
             retention: None,
         })
         .expect("commit pdf");
-    pin
+    assert_ne!(
+        outcome.revision, base,
+        "a fixture commit must advance past its base revision"
+    );
+    assert_eq!(
+        workspace.current_revision().expect("committed current"),
+        outcome.revision,
+        "the workspace must publish the revision a fixture commit reports"
+    );
 }
 
 #[test]

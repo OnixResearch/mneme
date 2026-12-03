@@ -45,6 +45,8 @@ pub(crate) struct ProposeConsolidationOptions {
 }
 
 /// Review action for `mneme memory review-consolidation`.
+// Deliberately closed: each CLI action maps to exactly one reviewed
+// Global-Workspace review action.
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum ReviewActionArg {
     Validate,

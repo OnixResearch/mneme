@@ -211,26 +211,7 @@ fn load_corpus(
     path: &std::path::Path,
 ) -> Result<(Corpus, super::super::report::InputFile), String> {
     let (input, documents): (super::super::report::InputFile, Vec<Document>) = read_lines(path)?;
-    if documents.is_empty() {
-        return Err(format!("{} has no corpus documents", path.display()));
-    }
-    let mut seen = std::collections::HashSet::with_capacity(documents.len());
-    for (index, document) in documents.iter().enumerate() {
-        if document.id.trim().is_empty() {
-            return Err(format!(
-                "{} line {} has an empty document id",
-                path.display(),
-                index.saturating_add(1)
-            ));
-        }
-        if !seen.insert(document.id.as_str()) {
-            return Err(format!(
-                "{} repeats corpus document id {:?}",
-                path.display(),
-                document.id
-            ));
-        }
-    }
+    validate_corpus(path, &documents)?;
     let (ids, texts) = documents
         .into_iter()
         .map(|document| (document.id, document.text))
@@ -238,27 +219,75 @@ fn load_corpus(
     Ok((Corpus { ids, texts }, input))
 }
 
+fn validate_corpus(path: &std::path::Path, documents: &[Document]) -> Result<(), String> {
+    if documents.is_empty() {
+        return Err(format!("{} has no corpus documents", path.display()));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(documents.len());
+    for (index, document) in documents.iter().enumerate() {
+        validate_document(path, index, document, &mut seen)?;
+    }
+    Ok(())
+}
+
+fn validate_document<'a>(
+    path: &std::path::Path,
+    index: usize,
+    document: &'a Document,
+    seen: &mut std::collections::HashSet<&'a str>,
+) -> Result<(), String> {
+    if document.id.trim().is_empty() {
+        return Err(format!(
+            "{} line {} has an empty document id",
+            path.display(),
+            index.saturating_add(1)
+        ));
+    }
+    if !seen.insert(document.id.as_str()) {
+        return Err(format!(
+            "{} repeats corpus document id {:?}",
+            path.display(),
+            document.id
+        ));
+    }
+    Ok(())
+}
+
 fn load_queries(
     path: &std::path::Path,
 ) -> Result<(Vec<Query>, super::super::report::InputFile), String> {
     let (input, queries): (super::super::report::InputFile, Vec<Query>) = read_lines(path)?;
+    validate_queries(path, &queries)?;
+    Ok((queries, input))
+}
+
+fn validate_queries(path: &std::path::Path, queries: &[Query]) -> Result<(), String> {
     if queries.is_empty() {
         return Err(format!("{} has no queries", path.display()));
     }
     let mut seen = std::collections::HashSet::with_capacity(queries.len());
     for query in &queries {
-        if query.id.trim().is_empty() || query.text.trim().is_empty() {
-            return Err(format!("{} has an empty query id or text", path.display()));
-        }
-        if !seen.insert(query.id.as_str()) {
-            return Err(format!(
-                "{} repeats query id {:?}",
-                path.display(),
-                query.id
-            ));
-        }
+        validate_query(path, query, &mut seen)?;
     }
-    Ok((queries, input))
+    Ok(())
+}
+
+fn validate_query<'a>(
+    path: &std::path::Path,
+    query: &'a Query,
+    seen: &mut std::collections::HashSet<&'a str>,
+) -> Result<(), String> {
+    if query.id.trim().is_empty() || query.text.trim().is_empty() {
+        return Err(format!("{} has an empty query id or text", path.display()));
+    }
+    if !seen.insert(query.id.as_str()) {
+        return Err(format!(
+            "{} repeats query id {:?}",
+            path.display(),
+            query.id
+        ));
+    }
+    Ok(())
 }
 
 fn read_lines<T: serde::de::DeserializeOwned>(
@@ -267,8 +296,15 @@ fn read_lines<T: serde::de::DeserializeOwned>(
     let (input, bytes) = super::super::report::InputFile::read(path)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
-    let rows = text
-        .lines()
+    let rows = parse_lines(&text, path)?;
+    Ok((input, rows))
+}
+
+fn parse_lines<T: serde::de::DeserializeOwned>(
+    text: &str,
+    path: &std::path::Path,
+) -> Result<Vec<T>, String> {
+    text.lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
         .map(|(index, line)| {
@@ -280,8 +316,7 @@ fn read_lines<T: serde::de::DeserializeOwned>(
                 )
             })
         })
-        .collect::<Result<Vec<T>, String>>()?;
-    Ok((input, rows))
+        .collect()
 }
 
 fn read_qrels(

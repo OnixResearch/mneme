@@ -659,6 +659,11 @@ fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
             "Cargo.toml must pin one exact mneme-core revision across all engine crates".to_owned(),
         );
     }
+    debug_assert_eq!(
+        revisions.len(),
+        1,
+        "a validated engine pin names exactly one revision"
+    );
     let revision = revisions
         .into_iter()
         .next()
@@ -666,6 +671,11 @@ fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
     if !super::source::is_hex_digest(&revision, 40) {
         return Err("Cargo.toml mneme-core revision must be a full lowercase Git id".to_owned());
     }
+    debug_assert_eq!(
+        revision.len(),
+        40,
+        "a validated revision is a full 40-character Git id"
+    );
     Ok(revision)
 }
 

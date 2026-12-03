@@ -308,55 +308,144 @@ fn read_qrels(
     corpus_ids: &std::collections::HashSet<&str>,
     inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>, String> {
-    let (input, bytes) = super::report::InputFile::read(path)?;
+    let (input, text) = read_text(path)?;
     inputs.push(input);
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
     let mut lines = text.lines().enumerate();
     let Some((_, header)) = lines.next() else {
         return Err(format!("{} has no qrels header", path.display()));
     };
+    validate_qrels_header(header, path)?;
+    read_qrel_rows(
+        lines,
+        path,
+        QrelIds {
+            queries: query_ids,
+            corpus: corpus_ids,
+        },
+    )
+}
+
+fn read_text(path: &std::path::Path) -> Result<(super::report::InputFile, String), String> {
+    let (input, bytes) = super::report::InputFile::read(path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    Ok((input, text))
+}
+
+#[derive(Clone, Copy)]
+struct QrelIds<'a> {
+    queries: &'a std::collections::HashSet<&'a str>,
+    corpus: &'a std::collections::HashSet<&'a str>,
+}
+
+fn validate_qrels_header(header: &str, path: &std::path::Path) -> Result<(), String> {
     if header.trim_end_matches('\r') != "query-id\tcorpus-id\tscore" {
         return Err(format!(
             "{} has an invalid qrels header; expected query-id, corpus-id, score",
             path.display()
         ));
     }
+    Ok(())
+}
+
+fn read_qrel_rows<'a>(
+    lines: impl Iterator<Item = (usize, &'a str)>,
+    path: &std::path::Path,
+    ids: QrelIds<'_>,
+) -> Result<std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>, String> {
     let mut qrels: std::collections::HashMap<String, std::collections::BTreeMap<String, i64>> =
         std::collections::HashMap::new();
     for (number, line) in lines {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line_number = number.saturating_add(1);
-        let (query_id, corpus_id, score) =
-            parse_qrel(path, line_number, line, query_ids, corpus_ids)?;
-        if let Some(previous) = qrels
-            .get(&query_id)
-            .and_then(|judgments| judgments.get(&corpus_id))
-            .copied()
-        {
-            if previous != score {
-                return Err(format!(
-                    "{} line {} conflicts with an earlier qrel for query {:?} and corpus {:?}",
-                    path.display(),
-                    line_number,
-                    query_id,
-                    corpus_id
-                ));
-            }
-            return Err(format!(
-                "{} line {} duplicates qrel for query {:?} and corpus {:?}",
-                path.display(),
-                line_number,
-                query_id,
-                corpus_id
-            ));
-        }
-        qrels.entry(query_id).or_default().insert(corpus_id, score);
+        read_qrel_row(&mut qrels, number, line, path, ids)?;
     }
     Ok(qrels)
+}
+
+fn read_qrel_row(
+    qrels: &mut std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+    number: usize,
+    line: &str,
+    path: &std::path::Path,
+    ids: QrelIds<'_>,
+) -> Result<(), String> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.trim().is_empty() {
+        return Ok(());
+    }
+    let line_number = number.saturating_add(1);
+    let (query_id, corpus_id, score) =
+        parse_qrel(path, line_number, line, ids.queries, ids.corpus)?;
+    insert_qrel(qrels, path, line_number, (query_id, corpus_id, score))
+}
+
+fn insert_qrel(
+    qrels: &mut std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+    path: &std::path::Path,
+    line_number: usize,
+    qrel: (String, String, i64),
+) -> Result<(), String> {
+    let (query_id, corpus_id, score) = qrel;
+    if let Some(previous) = existing_qrel(qrels, (&query_id, &corpus_id)) {
+        let qrel = QrelRef {
+            path,
+            line_number,
+            query_id: &query_id,
+            corpus_id: &corpus_id,
+            previous,
+        };
+        return Err(qrel.message(score));
+    }
+    qrels.entry(query_id).or_default().insert(corpus_id, score);
+    Ok(())
+}
+
+fn existing_qrel(
+    qrels: &std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+    ids: (&str, &str),
+) -> Option<i64> {
+    let (query_id, corpus_id) = ids;
+    qrels
+        .get(query_id)
+        .and_then(|judgments| judgments.get(corpus_id))
+        .copied()
+}
+
+struct QrelRef<'a> {
+    path: &'a std::path::Path,
+    line_number: usize,
+    query_id: &'a str,
+    corpus_id: &'a str,
+    previous: i64,
+}
+
+impl QrelRef<'_> {
+    fn message(&self, score: i64) -> String {
+        if self.previous == score {
+            self.duplicate()
+        } else {
+            self.conflict()
+        }
+    }
+
+    fn duplicate(&self) -> String {
+        format!(
+            "{} line {} duplicates qrel for query {:?} and corpus {:?}",
+            self.path.display(),
+            self.line_number,
+            self.query_id,
+            self.corpus_id
+        )
+    }
+
+    fn conflict(&self) -> String {
+        format!(
+            "{} line {} conflicts with an earlier qrel for query {:?} and corpus {:?}",
+            self.path.display(),
+            self.line_number,
+            self.query_id,
+            self.corpus_id
+        )
+    }
 }
 
 fn parse_qrel(
@@ -520,41 +609,12 @@ fn query_row(
     index: usize,
     scorer: &QueryScorer<'_>,
 ) -> Result<super::report::QueryRow, String> {
-    let labels = scorer
-        .qrels
-        .get(&query.id)
-        .ok_or_else(|| format!("query {:?} has no qrels", query.id))?;
+    let labels = query_labels(query, scorer)?;
     let judgements = super::metrics::Judgements::new(labels);
     let results = scorer
         .rankings
         .iter()
-        .map(|rankings| {
-            let ranked = rankings.ranked.get(index).ok_or_else(|| {
-                format!(
-                    "no ranking for query {:?} in {}",
-                    query.id,
-                    rankings.retriever.id()
-                )
-            })?;
-            let metrics = super::metrics::score_ranking(
-                &ranked.order,
-                scorer.ids,
-                Some(&judgements),
-                &K_VALUES,
-            );
-            let result = super::result(
-                super::Ranking {
-                    order: &ranked.order,
-                    status: ranked.status,
-                    reason: ranked.reason.clone(),
-                    micros: ranked.micros,
-                },
-                scorer.ids,
-                scorer.ranked_depth,
-                metrics,
-            );
-            Ok((rankings.retriever.id().to_owned(), result))
-        })
+        .map(|rankings| query_result(query, index, scorer, &judgements, rankings))
         .collect::<Result<_, String>>()?;
     Ok(super::report::QueryRow {
         id: query.id.clone(),
@@ -565,6 +625,55 @@ fn query_row(
     })
 }
 
+fn query_labels<'a>(
+    query: &Query,
+    scorer: &'a QueryScorer<'_>,
+) -> Result<&'a std::collections::BTreeMap<String, i64>, String> {
+    scorer
+        .qrels
+        .get(&query.id)
+        .ok_or_else(|| format!("query {:?} has no qrels", query.id))
+}
+
+fn query_result(
+    query: &Query,
+    index: usize,
+    scorer: &QueryScorer<'_>,
+    judgements: &super::metrics::Judgements<'_>,
+    rankings: &Rankings,
+) -> Result<(String, super::report::QueryResult), String> {
+    let ranked = rankings.ranked.get(index).ok_or_else(|| {
+        format!(
+            "no ranking for query {:?} in {}",
+            query.id,
+            rankings.retriever.id()
+        )
+    })?;
+    let metrics =
+        super::metrics::score_ranking(&ranked.order, scorer.ids, Some(judgements), &K_VALUES);
+    let result = result_for(ranked, scorer.ids, scorer.ranked_depth, metrics);
+    Ok((rankings.retriever.id().to_owned(), result))
+}
+
+fn result_for(
+    ranked: &super::recall::Ranked,
+    ids: &[&str],
+    depth: usize,
+    metrics: std::collections::BTreeMap<String, f64>,
+) -> super::report::QueryResult {
+    super::result(
+        super::Ranking {
+            order: &ranked.order,
+            status: ranked.status,
+            reason: ranked.reason.clone(),
+            micros: ranked.micros,
+        },
+        ids,
+        depth,
+        metrics,
+    )
+}
+
 fn report(
     rows: Vec<super::report::QueryRow>,
     dataset: Dataset,
@@ -573,19 +682,12 @@ fn report(
     options: &super::Options,
 ) -> Result<super::Report, String> {
     let dataset_queries = dataset.qrels.len();
-    let adapter = super::declaration(
-        crate::comparisons::ExternalBenchmark::Beir,
-        &options.dataset_revision,
-        HARNESS_REVISION,
-        PREPROCESSING,
-        &CONSTRAINTS,
-    )?;
+    debug_assert!(rows.len() <= dataset_queries);
+    let retrievers = super::summarize(&rows, &options.retrievers);
+    debug_assert_eq!(retrievers.len(), options.retrievers.len());
+    let adapter = adapter(options)?;
     let incomplete_reasons = super::incomplete_reasons(&rows, dataset_queries, &options.retrievers);
-    let task = data_dir
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "local dataset".to_owned());
+    let task = task_name(data_dir);
     Ok(super::Report {
         format: super::REPORT_FORMAT.to_owned(),
         version: super::REPORT_VERSION,
@@ -615,9 +717,29 @@ fn report(
             .map(|name| (*name).to_owned())
             .collect(),
         averaging: super::Averaging::Queries,
-        retrievers: super::summarize(&rows, &options.retrievers),
+        retrievers,
         queries: rows,
     })
+}
+
+fn adapter(
+    options: &super::Options,
+) -> Result<crate::comparisons::ExternalBenchmarkAdapter, String> {
+    super::declaration(
+        crate::comparisons::ExternalBenchmark::Beir,
+        &options.dataset_revision,
+        HARNESS_REVISION,
+        PREPROCESSING,
+        &CONSTRAINTS,
+    )
+}
+
+fn task_name(data_dir: &std::path::Path) -> String {
+    data_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "local dataset".to_owned())
 }
 
 #[cfg(test)]

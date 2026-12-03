@@ -95,24 +95,33 @@ fn extract_section_at(
 
 fn scan_section(html: &str, from: usize) -> Option<SectionScan> {
     let (tag_end, level, close_tag) = find_next_heading(html, from)?;
-    let content_start = tag_end
-        .saturating_add(html[tag_end..].find('>')?)
-        .saturating_add(1);
-    let close_rel = html[content_start..].find(close_tag)?;
-    let heading_end = content_start.saturating_add(close_rel);
+    let (content_start, heading_end) = heading_bounds(html, tag_end, close_tag)?;
     let heading = collapse_ws(&strip_tags_preserving_math(
         &html[content_start..heading_end],
     ));
     let body_start = heading_end.saturating_add(close_tag.len());
-    let next_pos = find_next_heading(html, body_start)
-        .map(|(index, _, _)| index)
-        .unwrap_or(html.len());
     Some(SectionScan {
         heading,
         level,
         body_start,
-        next_pos,
+        next_pos: section_end(html, body_start),
     })
+}
+
+/// Content bounds of the heading tag whose opening `<` index is `tag_start`.
+fn heading_bounds(html: &str, tag_start: usize, close_tag: &str) -> Option<(usize, usize)> {
+    let content_start = tag_start
+        .saturating_add(html[tag_start..].find('>')?)
+        .saturating_add(1);
+    let close_rel = html[content_start..].find(close_tag)?;
+    Some((content_start, content_start.saturating_add(close_rel)))
+}
+
+/// The first byte of the next heading, or the end of the document.
+fn section_end(html: &str, body_start: usize) -> usize {
+    find_next_heading(html, body_start)
+        .map(|(index, _, _)| index)
+        .unwrap_or(html.len())
 }
 
 fn fallback_section(html: &str) -> crate::pagescmd::epub::IrSection {

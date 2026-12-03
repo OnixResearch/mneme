@@ -8,6 +8,9 @@ pub enum DisputedPolicy {
 }
 
 /// Opt-in ranking policy for Global-Workspace queries.
+///
+/// Deliberately closed: salience computation maps every variant explicitly, so
+/// a new policy must decide its activation semantics at that site.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RankingPolicy {
     /// Legacy lexical score with LIFO recorded-timestamp tie-breaking.

@@ -126,11 +126,27 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
         file,
         mneme_desktop::model::media::pages::MAX_PAGES_ORIGINAL_BYTES as u64,
     )?;
-    let name = file
-        .file_name()
-        .ok_or_else(|| crate::CliError::Message("input has no filename".to_owned()))?
-        .to_string_lossy();
-    let title = args.title.as_deref().map_or_else(
+    let name = import_file_name(file)?;
+    let title = import_title(args, file);
+    let is_pdf = bytes.starts_with(b"%PDF-");
+    let imported = import_media(args, &bytes, name, &title, is_pdf)?;
+    let prefix = if is_pdf { "mneme-pages" } else { "mneme-image" };
+    let converted = import_conversion(args, imported.capture, is_pdf)?;
+    crate::print_json(
+        &serde_json::json!({"document":imported.document.to_hex(),"title":imported.title,"capture":format!("{prefix}:{}/{}",imported.capture.source().to_hex(),imported.capture.revision().to_hex()),"page-count":imported.page_count,"recognition":"not-queued","original-retained":true,"converted":converted}),
+    )?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// The exact input filename retained as the source's file-name hint.
+fn import_file_name(file: &std::path::Path) -> Result<&std::ffi::OsStr, crate::CliError> {
+    file.file_name()
+        .ok_or_else(|| crate::CliError::Message("input has no filename".to_owned()))
+}
+
+/// The note title: an explicit `--title`, else the input file stem.
+fn import_title(args: &ImportArgs, file: &std::path::Path) -> String {
+    args.title.as_deref().map_or_else(
         || {
             file.file_stem()
                 .unwrap_or_default()
@@ -138,9 +154,19 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
                 .into_owned()
         },
         str::to_owned,
-    );
+    )
+}
+
+/// Admit the exact original bytes and create the page note.
+fn import_media(
+    args: &ImportArgs,
+    bytes: &[u8],
+    name: &std::ffi::OsStr,
+    title: &str,
+    is_pdf: bool,
+) -> Result<mneme_desktop::model::media::pages::Imported, crate::CliError> {
     // An image import does not consult a potentially unavailable PDF runtime.
-    let renderer = if bytes.starts_with(b"%PDF-") {
+    let renderer = if is_pdf {
         renderer_settings(args.renderer.as_deref())?
     } else {
         None
@@ -150,44 +176,43 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
         &args.actor,
         crate::parse_scope_id(&args.scope)?,
     );
-    let imported = vault
-        .import_pages(&bytes, &title, &name, renderer.as_ref())
-        .map_err(failure)?;
-    let prefix = if bytes.starts_with(b"%PDF-") {
-        "mneme-pages"
-    } else {
-        "mneme-image"
+    let name = name.to_string_lossy();
+    vault
+        .import_pages(bytes, title, &name, renderer.as_ref())
+        .map_err(failure)
+}
+
+/// Convert a just-imported PDF only when `--convert` requested a target.
+fn import_conversion(
+    args: &ImportArgs,
+    capture: mneme_core::SourcePin,
+    is_pdf: bool,
+) -> Result<Option<serde_json::Value>, crate::CliError> {
+    let Some(format) = args.convert else {
+        return Ok(None);
     };
-    let converted = if let Some(format) = args.convert {
-        if !bytes.starts_with(b"%PDF-") {
-            return Err(crate::CliError::Message(
-                "--convert requires an application/pdf input".to_owned(),
-            ));
-        }
-        let scope = crate::parse_scope_id(&args.scope)?;
-        Some(convert::export_source(
-            &args.root,
-            &args.actor,
-            &scope,
-            imported.capture,
-            convert::Options {
-                format,
-                backend: convert::Backend::Auto,
-                out: None,
-                allow_network: false,
-                source_url: None,
-                title: args.title.as_deref(),
-                path: None,
-                retain_epub: matches!(format, convert::Format::Epub | convert::Format::Both),
-            },
-        )?)
-    } else {
-        None
-    };
-    crate::print_json(
-        &serde_json::json!({"document":imported.document.to_hex(),"title":imported.title,"capture":format!("{prefix}:{}/{}",imported.capture.source().to_hex(),imported.capture.revision().to_hex()),"page-count":imported.page_count,"recognition":"not-queued","original-retained":true,"converted":converted}),
-    )?;
-    Ok(std::process::ExitCode::SUCCESS)
+    if !is_pdf {
+        return Err(crate::CliError::Message(
+            "--convert requires an application/pdf input".to_owned(),
+        ));
+    }
+    let scope = crate::parse_scope_id(&args.scope)?;
+    let options = import_conversion_options(args, format);
+    convert::export_source(&args.root, &args.actor, &scope, capture, options).map(Some)
+}
+
+/// Local, offline conversion policy for an immediate import conversion.
+fn import_conversion_options(args: &ImportArgs, format: convert::Format) -> convert::Options<'_> {
+    convert::Options {
+        format,
+        backend: convert::Backend::Auto,
+        out: None,
+        allow_network: false,
+        source_url: None,
+        title: args.title.as_deref(),
+        path: None,
+        retain_epub: matches!(format, convert::Format::Epub | convert::Format::Both),
+    }
 }
 
 fn renderer_settings(

@@ -34,61 +34,76 @@ fn spawn_mock_server() -> std::io::Result<(String, std::thread::JoinHandle<()>)>
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     let base_url = format!("http://{addr}");
-
-    let handle = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                break;
-            };
-            let mut buf = [0_u8; 4096];
-            let Ok(n) = stream.read(&mut buf) else {
-                continue;
-            };
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("");
-            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-
-            if path == "/shutdown" {
-                if stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .is_err()
-                {
-                    // The client may have closed before reading the shutdown reply.
-                }
-                break;
-            }
-
-            let (status, content_type, body): (&str, &str, &[u8]) = match path {
-                "/api/query?id_list=2611.18859" => {
-                    ("200 OK", "application/atom+xml", ARXIV_ATOM.as_bytes())
-                }
-                "/works/10.1145%2F358916.361990" => {
-                    ("200 OK", "application/json", CROSSREF_JSON.as_bytes())
-                }
-                "/pdf/2611.18859.pdf" => {
-                    ("200 OK", "application/pdf", b"%PDF-1.4\n%offline-fixture\n")
-                }
-                _ => (
-                    "500 Internal Server Error",
-                    "text/plain",
-                    b"mock server error",
-                ),
-            };
-
-            let header = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            if stream.write_all(header.as_bytes()).is_err() {
-                // The client may have dropped mid-response; keep serving.
-            }
-            if stream.write_all(body).is_err() {
-                // A dead connection must not take the mock server down.
-            }
-        }
-    });
-
+    let handle = std::thread::spawn(move || serve_mock_requests(&listener));
     Ok((base_url, handle))
+}
+
+/// Serve fixture responses until a `/shutdown` request or a failed accept.
+fn serve_mock_requests(listener: &std::net::TcpListener) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else {
+            break;
+        };
+        let Ok(path) = read_request_path(&mut stream) else {
+            continue;
+        };
+        if path == "/shutdown" {
+            write_best_effort(
+                &mut stream,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+            );
+            break;
+        }
+        write_fixture_response(&mut stream, &path);
+    }
+}
+
+/// The request path from one complete request line.
+fn read_request_path(stream: &mut std::net::TcpStream) -> std::io::Result<String> {
+    let mut buf = [0_u8; 4096];
+    let n = stream.read(&mut buf)?;
+    let request = String::from_utf8_lossy(&buf[..n]);
+    let first_line = request.lines().next().unwrap_or("");
+    Ok(first_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_owned())
+}
+
+/// One fixture response selected by request path.
+fn fixture_response(path: &str) -> (&'static str, &'static str, &'static [u8]) {
+    match path {
+        "/api/query?id_list=2611.18859" => {
+            ("200 OK", "application/atom+xml", ARXIV_ATOM.as_bytes())
+        }
+        "/works/10.1145%2F358916.361990" => {
+            ("200 OK", "application/json", CROSSREF_JSON.as_bytes())
+        }
+        "/pdf/2611.18859.pdf" => ("200 OK", "application/pdf", b"%PDF-1.4\n%offline-fixture\n"),
+        _ => (
+            "500 Internal Server Error",
+            "text/plain",
+            b"mock server error",
+        ),
+    }
+}
+
+fn write_fixture_response(stream: &mut std::net::TcpStream, path: &str) {
+    let (status, content_type, body) = fixture_response(path);
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    write_best_effort(stream, header.as_bytes());
+    write_best_effort(stream, body);
+}
+
+/// Write one response fragment; a dropped client must not take the server down.
+fn write_best_effort(stream: &mut std::net::TcpStream, bytes: &[u8]) {
+    if stream.write_all(bytes).is_err() {
+        // The client may have closed before reading the response.
+    }
 }
 
 fn shutdown_mock_server(base_url: &str, handle: std::thread::JoinHandle<()>) {

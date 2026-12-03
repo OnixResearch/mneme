@@ -285,26 +285,28 @@ impl Report {
     }
 
     fn summary_line(&self, summary: &report::RetrieverSummary) -> String {
+        format!(
+            "{:<20}{}{:>10.1}{:>10}{:>10}\n",
+            summary.id,
+            self.summary_values(summary),
+            summary.mean_returned,
+            milliseconds(summary.timing.p50_us),
+            milliseconds(summary.timing.p95_us)
+        )
+    }
+
+    fn summary_values(&self, summary: &report::RetrieverSummary) -> String {
         let source = match self.averaging {
             Averaging::Queries => &summary.metrics,
             Averaging::Subsets => &summary.subset_mean,
         };
-        let values: String = self
-            .headline
+        self.headline
             .iter()
             .map(|name| match source.get(name) {
                 Some(value) => format!("{value:>22.4}"),
                 None => format!("{:>22}", "-"),
             })
-            .collect();
-        format!(
-            "{:<20}{}{:>10.1}{:>10}{:>10}\n",
-            summary.id,
-            values,
-            summary.mean_returned,
-            milliseconds(summary.timing.p50_us),
-            milliseconds(summary.timing.p95_us)
-        )
+            .collect()
     }
 }
 
@@ -358,15 +360,18 @@ pub(crate) fn result(
         status: ranking.status.to_owned(),
         reason: ranking.reason,
         returned: ranking.order.len(),
-        ranked: ranking
-            .order
-            .iter()
-            .take(keep)
-            .filter_map(|position| ids.get(*position).map(|id| (*id).to_owned()))
-            .collect(),
+        ranked: ranked_ids(ranking.order, ids, keep),
         metrics,
         micros: ranking.micros,
     }
+}
+
+fn ranked_ids(order: &[usize], ids: &[&str], keep: usize) -> Vec<String> {
+    order
+        .iter()
+        .take(keep)
+        .filter_map(|position| ids.get(*position).map(|id| (*id).to_owned()))
+        .collect()
 }
 
 /// A retriever's ranking of one query, by corpus position.
@@ -390,9 +395,34 @@ pub(crate) fn summarize(
 
 fn summarize_one(rows: &[report::QueryRow], retriever: Retriever) -> report::RetrieverSummary {
     let id = retriever.id();
+    let (statuses, micros, counted) = collect_results(rows, id);
+    let metrics = means(counted.iter().map(|(_, result)| *result));
+    let subsets = subset_summaries(&counted);
+    let returned: usize = counted.iter().map(|(_, result)| result.returned).sum();
+    report::RetrieverSummary {
+        id: id.to_owned(),
+        configuration: retriever.configuration(),
+        averaged: counted.len(),
+        statuses,
+        mean_returned: mean(metrics::count(returned), counted.len()),
+        subset_mean: subset_means(&subsets),
+        metrics,
+        subsets,
+        timing: report::Timing::from_samples(&micros),
+    }
+}
+
+fn collect_results<'a>(
+    rows: &'a [report::QueryRow],
+    id: &str,
+) -> (
+    std::collections::BTreeMap<String, usize>,
+    Vec<u64>,
+    Vec<(&'a str, &'a report::QueryResult)>,
+) {
     let mut statuses = std::collections::BTreeMap::new();
     let mut micros = Vec::with_capacity(rows.len());
-    let mut counted: Vec<(&str, &report::QueryResult)> = Vec::with_capacity(rows.len());
+    let mut counted = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(result) = row.results.get(id) else {
             continue;
@@ -403,9 +433,14 @@ fn summarize_one(rows: &[report::QueryRow], retriever: Retriever) -> report::Ret
             counted.push((row.subset.as_str(), result));
         }
     }
-    let metrics = means(counted.iter().map(|(_, result)| *result));
+    (statuses, micros, counted)
+}
+
+fn subset_summaries(
+    counted: &[(&str, &report::QueryResult)],
+) -> std::collections::BTreeMap<String, report::SubsetSummary> {
     let names: std::collections::BTreeSet<&str> = counted.iter().map(|(name, _)| *name).collect();
-    let subsets: std::collections::BTreeMap<String, report::SubsetSummary> = names
+    names
         .into_iter()
         .map(|name| {
             let members: Vec<&report::QueryResult> = counted
@@ -419,19 +454,7 @@ fn summarize_one(rows: &[report::QueryRow], retriever: Retriever) -> report::Ret
             };
             (name.to_owned(), summary)
         })
-        .collect();
-    let returned: usize = counted.iter().map(|(_, result)| result.returned).sum();
-    report::RetrieverSummary {
-        id: id.to_owned(),
-        configuration: retriever.configuration(),
-        averaged: counted.len(),
-        statuses,
-        mean_returned: mean(metrics::count(returned), counted.len()),
-        subset_mean: subset_means(&subsets),
-        metrics,
-        subsets,
-        timing: report::Timing::from_samples(&micros),
-    }
+        .collect()
 }
 
 fn means<'a>(
