@@ -61,7 +61,7 @@ pub struct WorkspaceProjection {
     pub entities: Vec<ProjectedEntity>,
 }
 
-pub(crate) fn project_entities(
+pub(crate) fn project_snapshot(
     snapshot: &mneme_store::Snapshot,
     scope: &mneme_core::ScopeId,
 ) -> Vec<ProjectedEntity> {

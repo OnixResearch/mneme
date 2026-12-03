@@ -157,66 +157,46 @@ impl WorkspaceController {
 
     /// Open the controller one request describes.
     pub(crate) fn open_from(request: opening::ControllerOpen) -> Result<Self, UiError> {
-        let opening::ControllerOpen {
-            root,
-            actor,
-            scope,
-            document,
-            clock,
-            faults,
-            cache,
-            recovery,
-        } = request;
-        let mut workspace = open_workspace_with(&root, &clock, &faults, &cache)?;
-        let recovery = opening::recover_workspace(&mut workspace, recovery);
-        let loaded = load_document(&mut workspace, document, &scope)?;
-        let drafts = views::persistence::DraftStore::new(&root);
-        let draft_recovery = drafts.recover_for_open(&workspace, loaded.generation, document)?;
-        let draft_status = draft_recovery.status().to_owned();
-        let cached_snippets = source_snippets(
-            draft_recovery
-                .draft
-                .as_ref()
-                .map_or(loaded.source.as_str(), |draft| draft.source.as_str()),
-        );
-        let mut state = views::runtime::DocumentState {
-            document,
-            path: loaded.path,
-            title: loaded.title,
-            entity: loaded.entity,
-            source: loaded.source.clone(),
-            revision: loaded.revision,
-            generation: loaded.generation,
-            scope: scope.clone(),
-            schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
-            rule_version: views::VIEW_RULE_VERSION.to_owned(),
-            index_version: views::VIEW_INDEX_VERSION.to_owned(),
-            cached_rows: loaded.rows,
-            cached_snippets,
-            unavailable: None,
-            draft: draft_recovery.draft,
-            diagnostics: diagnostics(&loaded.source),
-            status: draft_status,
-            publication: "not-applicable".to_owned(),
-            recovery,
-        };
-        state.refresh_diagnostics();
-        for diagnostic in draft_recovery.diagnostics {
-            state.diagnostics.push(diagnostic);
-        }
-        Ok(WorkspaceController {
-            workspace_root: root,
-            actor,
-            scope,
-            document,
-            clock,
-            faults,
-            cache,
+        let mut workspace = open_workspace_with(
+            &request.root,
+            &request.clock,
+            &request.faults,
+            &request.cache,
+        )?;
+        let recovery = opening::recover_workspace(&mut workspace, request.recovery);
+        let loaded = load_document(&mut workspace, request.document, &request.scope)?;
+        let drafts = views::persistence::DraftStore::new(&request.root);
+        let draft_recovery =
+            drafts.recover_for_open(&workspace, loaded.generation, request.document)?;
+        let (state, draft_identity) = open_state(&request, loaded, draft_recovery, recovery);
+        Ok(Self::assemble_opened(
+            request,
             state,
             drafts,
-            draft_identity: draft_recovery.identity,
+            draft_identity,
+        ))
+    }
+
+    /// Build a controller around one opened workspace and its recovered drafts.
+    fn assemble_opened(
+        request: opening::ControllerOpen,
+        state: views::runtime::DocumentState,
+        drafts: views::persistence::DraftStore,
+        draft_identity: Option<views::persistence::DraftCandidate>,
+    ) -> Self {
+        WorkspaceController {
+            workspace_root: request.root,
+            actor: request.actor,
+            scope: request.scope,
+            document: request.document,
+            clock: request.clock,
+            faults: request.faults,
+            cache: request.cache,
+            state,
+            drafts,
+            draft_identity,
             recovered_saves: Vec::new(),
-        })
+        }
     }
 
     /// The current document state and its revision labels.
@@ -258,34 +238,61 @@ impl WorkspaceController {
         let workspace = self.workspace_handle()?;
         let _guard = workspace.eligibility_guard(self.state.generation)?;
         let draft = self.drafts.read_candidate(candidate)?;
-        let owned = if self
+        let owned = self.adopt_or_copy_candidate(&workspace, candidate, &draft)?;
+        self.install_recovered_draft(draft, owned);
+        Ok(())
+    }
+
+    /// Claim or copy one candidate, removing an abandoned original once durable.
+    fn adopt_or_copy_candidate(
+        &mut self,
+        workspace: &mneme_store::Workspace,
+        candidate: &views::persistence::DraftCandidate,
+        draft: &views::persistence::Draft,
+    ) -> Result<views::persistence::DraftCandidate, UiError> {
+        if self
             .drafts
-            .adopt_candidate(&workspace, self.state.generation, candidate)?
+            .adopt_candidate(workspace, self.state.generation, candidate)?
         {
-            candidate.clone()
-        } else {
-            let owned = self.drafts.persist(
-                &workspace,
-                self.state.generation,
-                &draft,
-                views::persistence::DraftWriteIntent::Recover,
-            )?;
-            // Consume an abandoned original only after the recovery copy is durable.
-            // A live independent editor keeps its exact original bytes.
-            let abandoned = views::persistence::DraftStore::new(&self.workspace_root);
-            if candidate.session_id.is_none()
-                || abandoned.adopt_candidate(&workspace, self.state.generation, candidate)?
-            {
-                abandoned.remove(&workspace, self.state.generation, candidate)?;
-            }
-            owned
-        };
+            return Ok(candidate.clone());
+        }
+        let owned = self.drafts.persist(
+            workspace,
+            self.state.generation,
+            draft,
+            views::persistence::DraftWriteIntent::Recover,
+        )?;
+        // Consume an abandoned original only after the recovery copy is durable.
+        // A live independent editor keeps its exact original bytes.
+        self.remove_abandoned_candidate(workspace, candidate)?;
+        Ok(owned)
+    }
+
+    /// Remove the abandoned original when no live session still owns it.
+    fn remove_abandoned_candidate(
+        &self,
+        workspace: &mneme_store::Workspace,
+        candidate: &views::persistence::DraftCandidate,
+    ) -> Result<(), UiError> {
+        let abandoned = views::persistence::DraftStore::new(&self.workspace_root);
+        if candidate.session_id.is_none()
+            || abandoned.adopt_candidate(workspace, self.state.generation, candidate)?
+        {
+            abandoned.remove(workspace, self.state.generation, candidate)?;
+        }
+        Ok(())
+    }
+
+    fn install_recovered_draft(
+        &mut self,
+        draft: views::persistence::Draft,
+        owned: views::persistence::DraftCandidate,
+    ) {
         self.state.diagnostics = diagnostics(&draft.source);
         self.state.cached_snippets = source_snippets(&draft.source);
         self.state.draft = Some(draft);
         self.state.status = "draft recovered".to_owned();
         self.draft_identity = Some(owned);
-        Ok(())
     }
 
     /// Whether a cached panel may still be redisplayed.
@@ -363,40 +370,58 @@ impl WorkspaceController {
             return Err(UiError::Denied);
         }
         let source = source.into();
-        let is_unchanged = match self.state.draft.as_ref() {
-            Some(draft) => draft.source == source,
-            None => source == self.state.source,
-        };
-        if is_unchanged {
+        if self.is_draft_text_current(&source) {
             return Ok(());
         }
         if source == self.state.source {
             return self.discard_draft();
         }
+        let draft = self.new_draft(&source);
+        let workspace = self.workspace_handle()?;
+        let identity = self
+            .drafts
+            .save(&workspace, self.state.generation, &draft)?;
+        self.install_draft(draft, identity, &source);
+        Ok(())
+    }
+
+    /// Whether the editor already shows this exact text, as draft or committed.
+    fn is_draft_text_current(&self, source: &str) -> bool {
+        match self.state.draft.as_ref() {
+            Some(draft) => draft.source == source,
+            None => source == self.state.source,
+        }
+    }
+
+    /// Build the draft one edit of `source` would persist.
+    fn new_draft(&self, source: &str) -> views::persistence::Draft {
         let base_revision = self
             .state
             .draft
             .as_ref()
             .map(|draft| draft.base_revision)
             .unwrap_or(self.state.revision);
-        let draft = views::persistence::Draft {
+        views::persistence::Draft {
             document: self.document,
             path: self.state.path.clone(),
             title: Some(self.state.title.clone()),
             base_revision,
-            source: source.clone(),
-            idempotency_key: save_idempotency_key(self.document, base_revision, &source),
-        };
-        let workspace = self.workspace_handle()?;
-        let identity = self
-            .drafts
-            .save(&workspace, self.state.generation, &draft)?;
+            source: source.to_owned(),
+            idempotency_key: save_idempotency_key(self.document, base_revision, source),
+        }
+    }
+
+    fn install_draft(
+        &mut self,
+        draft: views::persistence::Draft,
+        identity: views::persistence::DraftCandidate,
+        source: &str,
+    ) {
         self.state.draft = Some(draft);
         self.draft_identity = Some(identity);
-        self.state.diagnostics = diagnostics(&source);
-        self.state.cached_snippets = source_snippets(&source);
+        self.state.diagnostics = diagnostics(source);
+        self.state.cached_snippets = source_snippets(source);
         self.state.status = "draft".to_owned();
-        Ok(())
     }
 
     /// Drop the recoverable draft and keep the committed source.
@@ -583,13 +608,7 @@ impl WorkspaceController {
             return Err(UiError::Denied);
         }
         let mut workspace = self.workspace_handle()?;
-        let generation = workspace.eligibility_generation()?;
-        if generation != self.state.generation {
-            self.refresh()?;
-            return Err(UiError::Conflict(
-                "erasure/authorization generation changed; draft retained".to_owned(),
-            ));
-        }
+        self.require_save_generation(&mut workspace)?;
         let draft = self.draft_for_save()?;
         verify_working_draft(&self.workspace_root, &self.state.source, &draft)?;
         let request = draft_import_request(&self.actor, &self.scope, self.document, &draft);
@@ -598,35 +617,66 @@ impl WorkspaceController {
         // draft is only rebased after the store refused this exact command.
         let attempt = mneme_doc::Documents::new(&mut workspace)
             .save_source(request.clone(), draft.source.as_bytes());
+        self.finish_save_attempt(&mut workspace, &draft, request, attempt)
+    }
+
+    /// Refuse a save whose erasure/authorization generation has moved.
+    fn require_save_generation(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+    ) -> Result<(), UiError> {
+        let generation = workspace.eligibility_generation()?;
+        if generation == self.state.generation {
+            return Ok(());
+        }
+        self.refresh()?;
+        Err(UiError::Conflict(
+            "erasure/authorization generation changed; draft retained".to_owned(),
+        ))
+    }
+
+    /// Resolve one save attempt without changing the order of its outcomes.
+    fn finish_save_attempt(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        draft: &views::persistence::Draft,
+        request: mneme_doc::ImportRequest,
+        attempt: Result<mneme_doc::DocumentRevision, mneme_doc::DocumentError>,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
         match attempt {
-            Ok(revision) => self.complete_draft_save(&mut workspace, &draft, revision),
-            Err(error) if is_stale_base(&error) => {
-                // The document is unchanged since the draft's base, so the base
-                // moved for an unrelated commit: rebase and retry once.
-                self.rebase_draft_in(&mut workspace)?;
-                let draft = self.draft_for_save()?;
-                let request = draft_import_request(&self.actor, &self.scope, self.document, &draft);
-                let revision = mneme_doc::Documents::new(&mut workspace)
-                    .save_source(request.clone(), draft.source.as_bytes());
-                match revision {
-                    Ok(revision) => self.complete_draft_save(&mut workspace, &draft, revision),
-                    Err(error) if may_have_committed(&error) => {
-                        let revision =
-                            self.retry_lost_save(&mut workspace, request, &draft, error)?;
-                        self.complete_draft_save(&mut workspace, &draft, revision)
-                    }
-                    Err(error) => {
-                        self.state.status = format!("save failed: {error}");
-                        Err(error.into())
-                    }
-                }
-            }
+            Ok(revision) => self.complete_draft_save(workspace, draft, revision),
+            Err(error) if is_stale_base(&error) => self.save_after_stale_base(workspace),
             Err(error) if may_have_committed(&error) => {
                 // The command may have committed before its response was lost.
                 // Repeating the exact operation replays the recorded outcome
                 // from the request fingerprint instead of committing again.
-                let revision = self.retry_lost_save(&mut workspace, request, &draft, error)?;
-                self.complete_draft_save(&mut workspace, &draft, revision)
+                let revision = self.retry_lost_save(workspace, request, draft, error)?;
+                self.complete_draft_save(workspace, draft, revision)
+            }
+            Err(error) => {
+                self.state.status = format!("save failed: {error}");
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Rebase onto the moved base and retry the save once.
+    fn save_after_stale_base(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
+        // The document is unchanged since the draft's base, so the base moved
+        // for an unrelated commit: rebase and retry once.
+        self.rebase_draft_in(workspace)?;
+        let draft = self.draft_for_save()?;
+        let request = draft_import_request(&self.actor, &self.scope, self.document, &draft);
+        let revision = mneme_doc::Documents::new(workspace)
+            .save_source(request.clone(), draft.source.as_bytes());
+        match revision {
+            Ok(revision) => self.complete_draft_save(workspace, &draft, revision),
+            Err(error) if may_have_committed(&error) => {
+                let revision = self.retry_lost_save(workspace, request, &draft, error)?;
+                self.complete_draft_save(workspace, &draft, revision)
             }
             Err(error) => {
                 self.state.status = format!("save failed: {error}");
@@ -654,13 +704,32 @@ impl WorkspaceController {
         if draft.base_revision == head {
             return Ok(());
         }
-        let is_unchanged = self.committed_source_unchanged(workspace, draft.base_revision, head)?;
-        if !is_unchanged {
-            return Err(UiError::Conflict(
-                "the committed source changed since this draft started; discard the draft or save it as a conflict copy"
-                    .to_owned(),
-            ));
+        self.require_unchanged_committed_source(workspace, draft.base_revision, head)?;
+        self.store_rebased_draft(workspace, draft, head)
+    }
+
+    /// Refuse a rebase when this document's committed source changed.
+    fn require_unchanged_committed_source(
+        &self,
+        workspace: &mneme_store::Workspace,
+        base: mneme_core::WorkspaceRevisionId,
+        head: mneme_core::WorkspaceRevisionId,
+    ) -> Result<(), UiError> {
+        if self.committed_source_unchanged(workspace, base, head)? {
+            return Ok(());
         }
+        Err(UiError::Conflict(
+            "the committed source changed since this draft started; discard the draft or save it as a conflict copy"
+                .to_owned(),
+        ))
+    }
+
+    fn store_rebased_draft(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        draft: views::persistence::Draft,
+        head: mneme_core::WorkspaceRevisionId,
+    ) -> Result<(), UiError> {
         let rebased = views::persistence::Draft {
             base_revision: head,
             idempotency_key: save_idempotency_key(self.document, head, &draft.source),
@@ -712,43 +781,39 @@ impl WorkspaceController {
         draft: &views::persistence::Draft,
         revision: mneme_doc::DocumentRevision,
     ) -> Result<views::runtime::UiOutcome, UiError> {
-        let digest = mneme_core::ContentDigest::of_source_bytes(draft.source.as_bytes());
-        if revision.document_id != self.document || revision.source_digest != digest {
-            return Err(UiError::Conflict(
-                "the save did not commit this draft's content; draft retained".to_owned(),
-            ));
-        }
+        self.require_committed_draft_bytes(draft, &revision)?;
         let generation = workspace.eligibility_generation()?;
         let cleanup_error = self.remove_saved_draft(workspace, generation, draft);
-        self.state.source = draft.source.clone();
-        self.state.draft = None;
-        self.draft_identity = None;
-        self.state.diagnostics = diagnostics(&self.state.source);
-        let is_published = revision
-            .publications
-            .iter()
-            .all(|publication| publication.state == mneme_store::PublicationState::Published);
-        let mut outcome = views::runtime::UiOutcome {
-            revision: revision.workspace_revision,
-            generation,
-            status: if is_published {
-                "committed".to_owned()
-            } else {
-                "committed; publication pending".to_owned()
-            },
-            publication: publication_label(&revision.publications),
-        };
-        if let Some(error) = cleanup_error {
-            outcome
-                .status
-                .push_str(&format!("; draft cleanup pending: {error}"));
-        }
+        self.install_committed_draft(draft);
+        let outcome = committed_outcome(&revision, generation, cleanup_error);
         self.state.status = outcome.status.clone();
         self.state.publication = outcome.publication.clone();
         self.state.revision = outcome.revision;
         self.state.generation = outcome.generation;
         self.cache_committed_view(workspace);
         Ok(outcome)
+    }
+
+    /// Refuse a save response that did not commit this draft's bytes.
+    fn require_committed_draft_bytes(
+        &self,
+        draft: &views::persistence::Draft,
+        revision: &mneme_doc::DocumentRevision,
+    ) -> Result<(), UiError> {
+        let digest = mneme_core::ContentDigest::of_source_bytes(draft.source.as_bytes());
+        if revision.document_id == self.document && revision.source_digest == digest {
+            return Ok(());
+        }
+        Err(UiError::Conflict(
+            "the save did not commit this draft's content; draft retained".to_owned(),
+        ))
+    }
+
+    fn install_committed_draft(&mut self, draft: &views::persistence::Draft) {
+        self.state.source = draft.source.clone();
+        self.state.draft = None;
+        self.draft_identity = None;
+        self.state.diagnostics = diagnostics(&self.state.source);
     }
 
     fn remove_saved_draft(
@@ -773,34 +838,9 @@ impl WorkspaceController {
         name: &str,
         value: mneme_core::Value,
     ) -> Result<views::runtime::UiOutcome, UiError> {
-        let entity_view = self.revalidate_selection(selection)?;
-        if !matches!(
-            value,
-            mneme_core::Value::String(_)
-                | mneme_core::Value::Boolean(_)
-                | mneme_core::Value::SignedInteger(_)
-                | mneme_core::Value::Double(_)
-        ) {
-            return Err(UiError::State(
-                "unsupported typed value is not editable".to_owned(),
-            ));
-        }
-        let entity = self
-            .state
-            .entity
-            .ok_or_else(|| UiError::State("document has no bound entity".to_owned()))?;
-        if entity != selection.canonical {
-            return Err(UiError::Denied);
-        }
-        require_editable_property(&entity_view, name, &value)?;
+        let entity = self.revalidate_property_edit(selection, name, &value)?;
         let mut workspace = self.workspace_handle()?;
-        let key = format!(
-            "ui-property-{}-{}-{}-{}",
-            entity.to_hex(),
-            name,
-            selection.revision.to_hex(),
-            mneme_core::request_fingerprint(&value).to_hex()
-        );
+        let key = property_edit_key(entity, name, selection.revision, &value);
         let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
             mneme_doc::EntityPropertyEditRequest {
                 actor: &self.actor,
@@ -812,11 +852,49 @@ impl WorkspaceController {
                 value: Some(value),
             },
         )?;
+        self.finish_property_edit(&mut workspace, name, revision)
+    }
+
+    /// Validate one property edit against the selection and bound entity.
+    fn revalidate_property_edit(
+        &mut self,
+        selection: &views::entities::Selection,
+        name: &str,
+        value: &mneme_core::Value,
+    ) -> Result<mneme_core::RecordId, UiError> {
+        let entity_view = self.revalidate_selection(selection)?;
+        require_editable_value(value)?;
+        let entity = self.require_bound_entity(selection)?;
+        require_editable_property(&entity_view, name, value)?;
+        Ok(entity)
+    }
+
+    /// Refuse an edit when this document is not bound to the selected entity.
+    fn require_bound_entity(
+        &self,
+        selection: &views::entities::Selection,
+    ) -> Result<mneme_core::RecordId, UiError> {
+        let entity = self
+            .state
+            .entity
+            .ok_or_else(|| UiError::State("document has no bound entity".to_owned()))?;
+        if entity == selection.canonical {
+            return Ok(entity);
+        }
+        Err(UiError::Denied)
+    }
+
+    fn finish_property_edit(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        name: &str,
+        revision: mneme_core::WorkspaceRevisionId,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
         let generation = workspace.eligibility_generation()?;
         self.state.revision = revision;
         self.state.generation = generation;
         self.state.status = format!("property {name} committed");
-        self.cache_committed_view(&mut workspace);
+        self.cache_committed_view(workspace);
         Ok(views::runtime::UiOutcome {
             revision,
             generation,
@@ -832,44 +910,10 @@ impl WorkspaceController {
         entity: Option<mneme_core::RecordId>,
     ) -> Result<views::runtime::UiOutcome, UiError> {
         self.revalidate_selection(selection)?;
-        if self.state.draft.is_some() {
-            return Err(UiError::Conflict(
-                "save or discard the source draft before changing binding".to_owned(),
-            ));
-        }
+        self.require_no_source_draft()?;
         let mut workspace = self.workspace_handle()?;
-        let key = format!(
-            "ui-binding-{}-{}-{}",
-            self.document.to_hex(),
-            selection.revision.to_hex(),
-            match entity {
-                Some(entity) => entity.to_hex(),
-                None => "none".to_owned(),
-            }
-        );
-        let request = mneme_doc::ImportRequest {
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-            base_revision: selection.revision,
-            idempotency_key: key,
-            document_id: Some(self.document),
-            path: self.state.path.clone(),
-            title: Some(self.state.title.clone()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        };
+        let key = binding_edit_key(self.document, selection.revision, entity);
+        let request = self.binding_import_request(selection.revision, key);
         let revision =
             mneme_doc::Documents::new(&mut workspace).patch_binding(mneme_doc::BindingRequest {
                 import: request,
@@ -880,12 +924,48 @@ impl WorkspaceController {
                 // external edit.
                 publish: true,
             })?;
+        self.finish_binding(&mut workspace, revision)
+    }
+
+    /// Refuse a binding change while a source draft would be overwritten.
+    fn require_no_source_draft(&self) -> Result<(), UiError> {
+        if self.state.draft.is_none() {
+            return Ok(());
+        }
+        Err(UiError::Conflict(
+            "save or discard the source draft before changing binding".to_owned(),
+        ))
+    }
+
+    fn binding_import_request(
+        &self,
+        base_revision: mneme_core::WorkspaceRevisionId,
+        idempotency_key: String,
+    ) -> mneme_doc::ImportRequest {
+        mneme_doc::ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision,
+            idempotency_key,
+            document_id: Some(self.document),
+            path: self.state.path.clone(),
+            title: Some(self.state.title.clone()),
+            policy: document_policy(),
+            render_config: render_config(),
+        }
+    }
+
+    fn finish_binding(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        revision: mneme_doc::DocumentRevision,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
         let generation = workspace.eligibility_generation()?;
         self.state.revision = revision.workspace_revision;
         self.state.generation = generation;
         self.state.status = "binding committed".to_owned();
         self.state.publication = publication_label(&revision.publications);
-        self.cache_committed_view(&mut workspace);
+        self.cache_committed_view(workspace);
         Ok(views::runtime::UiOutcome {
             revision: revision.workspace_revision,
             generation,
@@ -908,7 +988,7 @@ impl WorkspaceController {
             schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: views::VIEW_RULE_VERSION.to_owned(),
             index_version: views::VIEW_INDEX_VERSION.to_owned(),
-            entities: views::entities::project_entities(&snapshot, &self.scope),
+            entities: views::entities::project_snapshot(&snapshot, &self.scope),
         })
     }
 
@@ -956,16 +1036,35 @@ impl WorkspaceController {
         let evidence = match view.evidence(evidence_id) {
             Ok(evidence) => evidence,
             Err(error) => {
-                if let Some(reason) = views::audit::suppression_reason(&suppressions, evidence_id) {
-                    return Ok(views::audit::ClaimInspector::Unavailable {
-                        metadata,
-                        target: evidence_id,
-                        reason,
-                    });
-                }
-                return Err(error.into());
+                return self.unavailable_evidence(metadata, suppressions, evidence_id, error);
             }
         };
+        self.claim_inspector_for_evidence(&evidence)
+    }
+
+    /// Report a suppressed evidence target, or the underlying read failure.
+    fn unavailable_evidence(
+        &self,
+        metadata: views::ViewMetadata,
+        suppressions: Vec<mneme_store::RetentionSuppression>,
+        evidence_id: mneme_core::RecordId,
+        error: mneme_memory::EvidenceError,
+    ) -> Result<views::audit::ClaimInspector, UiError> {
+        if let Some(reason) = views::audit::suppression_reason(&suppressions, evidence_id) {
+            return Ok(views::audit::ClaimInspector::Unavailable {
+                metadata,
+                target: evidence_id,
+                reason,
+            });
+        }
+        Err(error.into())
+    }
+
+    /// Refuse another scope's evidence before inspecting its claim.
+    fn claim_inspector_for_evidence(
+        &self,
+        evidence: &mneme_memory::EvidenceView,
+    ) -> Result<views::audit::ClaimInspector, UiError> {
         if evidence.record.scope != self.scope {
             return Err(UiError::Denied);
         }
@@ -997,28 +1096,43 @@ impl WorkspaceController {
         accept: bool,
         rationale: &str,
     ) -> Result<views::runtime::UiOutcome, UiError> {
-        let views::audit::ClaimInspector::Available {
-            metadata,
-            explanation,
-            ..
-        } = inspector
-        else {
-            return Err(UiError::Conflict(
-                "proposal is unavailable under the current access policy".to_owned(),
-            ));
-        };
+        let (metadata, explanation) = proposal_parts(inspector)?;
         let claim = explanation.assertion.record.record_id;
         let mut workspace = self.workspace_handle()?;
-        let current_metadata = views::ViewMetadata::capture(&workspace, &self.scope)?;
-        if current_metadata.revision != metadata.revision
-            || current_metadata.generation != metadata.generation
-        {
-            return Err(UiError::Conflict(
-                "proposal base revision or erasure generation is stale; reopen the proposal"
-                    .to_owned(),
-            ));
-        }
+        self.require_proposal_base(&workspace, metadata)?;
         let mut memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+        let batch = self.proposal_batch(&mut memory, metadata, explanation, accept, rationale)?;
+        let outcome = memory
+            .commit_at_base(batch, metadata.revision)
+            .map_err(proposal_error)?;
+        self.finish_proposal(&mut workspace, outcome, accept)
+    }
+
+    /// Refuse a proposal inspected at a stale revision or erasure generation.
+    fn require_proposal_base(
+        &self,
+        workspace: &mneme_store::Workspace,
+        metadata: &views::ViewMetadata,
+    ) -> Result<(), UiError> {
+        let current = views::ViewMetadata::capture(workspace, &self.scope)?;
+        if current.revision == metadata.revision && current.generation == metadata.generation {
+            return Ok(());
+        }
+        Err(UiError::Conflict(
+            "proposal base revision or erasure generation is stale; reopen the proposal".to_owned(),
+        ))
+    }
+
+    /// Validate the inspected proposal and build its decision batch.
+    fn proposal_batch(
+        &self,
+        memory: &mut mneme_memory::Engine<'_>,
+        metadata: &views::ViewMetadata,
+        explanation: &mneme_memory::Explanation,
+        accept: bool,
+        rationale: &str,
+    ) -> Result<mneme_memory::Batch, UiError> {
+        let claim = explanation.assertion.record.record_id;
         let view = memory.view()?;
         let current =
             views::audit::validate_current_proposal(&view, claim, &self.scope, explanation)?;
@@ -1032,9 +1146,15 @@ impl WorkspaceController {
             current: &current.record,
         })?;
         drop(view);
-        let outcome = memory
-            .commit_at_base(batch, metadata.revision)
-            .map_err(proposal_error)?;
+        Ok(batch)
+    }
+
+    fn finish_proposal(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        outcome: mneme_store::CommitOutcome,
+        accept: bool,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
         self.state.revision = outcome.revision;
         self.state.generation = outcome.eligibility_generation;
         self.state.status = if accept {
@@ -1042,7 +1162,7 @@ impl WorkspaceController {
         } else {
             "proposal rejected".to_owned()
         };
-        self.cache_committed_view(&mut workspace);
+        self.cache_committed_view(workspace);
         Ok(views::runtime::UiOutcome {
             revision: outcome.revision,
             generation: outcome.eligibility_generation,
@@ -1074,6 +1194,32 @@ impl WorkspaceController {
         column: &str,
         value: mneme_core::Value,
     ) -> Result<views::runtime::UiOutcome, UiError> {
+        self.require_current_table_page(page)?;
+        let mapping = table_cell_mapping(page, row, column, &value)?;
+        let mut workspace = self.workspace_handle()?;
+        // The page's own revision is the base: an edit acts on the values the
+        // user saw, and a commit since then is a conflict, not a silent
+        // overwrite of the newer value.
+        let key = table_cell_edit_key(&mapping, page.metadata.revision, &value);
+        let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
+            mneme_doc::EntityPropertyEditRequest {
+                actor: &self.actor,
+                scope: &self.scope,
+                base_revision: page.metadata.revision,
+                idempotency_key: &key,
+                entity_id: mapping.entity,
+                property: &mapping.property,
+                value: Some(value),
+            },
+        )?;
+        self.finish_table_cell_edit(&mut workspace, &mapping.property, revision)
+    }
+
+    /// Refuse a page from a stale revision, another scope, or another generation.
+    fn require_current_table_page(
+        &mut self,
+        page: &views::tables::TablePage,
+    ) -> Result<(), UiError> {
         let current = self.view_metadata()?;
         if page.metadata != current {
             self.refresh()?;
@@ -1084,55 +1230,20 @@ impl WorkspaceController {
         if page.metadata.scope != self.scope {
             return Err(UiError::Denied);
         }
-        let cell = page
-            .cell(row, column)
-            .ok_or_else(|| UiError::State("table cell is not present in this page".to_owned()))?;
-        let mapping = cell.mapping.clone().ok_or_else(|| {
-            UiError::State(
-                cell.explanation
-                    .clone()
-                    .unwrap_or_else(|| "cell is read-only".to_owned()),
-            )
-        })?;
-        if mapping.entity != row {
-            return Err(UiError::Denied);
-        }
-        if !views::entities::editable_scalar(&value) {
-            return Err(UiError::State(
-                "unsupported typed value is not editable".to_owned(),
-            ));
-        }
-        if let Some(existing) = cell.typed.as_ref() {
-            require_same_scalar_kind(existing, &value)?;
-        }
-        let mut workspace = self.workspace_handle()?;
-        // The page's own revision is the base: an edit acts on the values the
-        // user saw, and a commit since then is a conflict, not a silent
-        // overwrite of the newer value.
-        let base = page.metadata.revision;
-        let key = format!(
-            "ui-table-{}-{}-{}-{}",
-            mapping.entity.to_hex(),
-            mapping.property,
-            base.to_hex(),
-            mneme_core::request_fingerprint(&value).to_hex()
-        );
-        let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
-            mneme_doc::EntityPropertyEditRequest {
-                actor: &self.actor,
-                scope: &self.scope,
-                base_revision: base,
-                idempotency_key: &key,
-                entity_id: mapping.entity,
-                property: &mapping.property,
-                value: Some(value),
-            },
-        )?;
+        Ok(())
+    }
+
+    fn finish_table_cell_edit(
+        &mut self,
+        workspace: &mut mneme_store::Workspace,
+        property: &str,
+        revision: mneme_core::WorkspaceRevisionId,
+    ) -> Result<views::runtime::UiOutcome, UiError> {
         let generation = workspace.eligibility_generation()?;
         self.state.revision = revision;
         self.state.generation = generation;
-        self.state.status = format!("table cell {} committed", mapping.property);
-        self.cache_committed_view(&mut workspace);
+        self.state.status = format!("table cell {property} committed");
+        self.cache_committed_view(workspace);
         Ok(views::runtime::UiOutcome {
             revision,
             generation,
@@ -1171,18 +1282,20 @@ impl WorkspaceController {
         self.state.rule_version = views::VIEW_RULE_VERSION.to_owned();
         self.state.index_version = views::VIEW_INDEX_VERSION.to_owned();
         self.state.cached_rows = loaded.rows.clone();
-        self.state.cached_snippets = source_snippets(
-            self.state
-                .draft
-                .as_ref()
-                .map_or(self.state.source.as_str(), |draft| draft.source.as_str()),
-        );
-        let effective = self
+        self.refresh_source_cache();
+    }
+
+    /// Rebuild the source-derived caches from the current draft or source.
+    fn refresh_source_cache(&mut self) {
+        let source = self
             .state
             .draft
             .as_ref()
             .map_or(self.state.source.as_str(), |draft| draft.source.as_str());
-        self.state.diagnostics = diagnostics(effective);
+        let snippets = source_snippets(source);
+        let parsed = diagnostics(source);
+        self.state.cached_snippets = snippets;
+        self.state.diagnostics = parsed;
     }
 
     /// Record that the open document cannot be redisplayed.
@@ -1226,13 +1339,69 @@ impl WorkspaceController {
             ));
         }
         let snapshot = workspace.snapshot()?;
-        let entity = views::entities::project_entities(&snapshot, &self.scope)
+        let entity = views::entities::project_snapshot(&snapshot, &self.scope)
             .into_iter()
             .find(|entity| {
                 entity.canonical == selection.canonical && entity.projection == selection.projection
             })
             .ok_or(UiError::Denied)?;
         Ok(entity)
+    }
+}
+
+/// Build the document state and draft identity one open recovers.
+fn open_state(
+    request: &opening::ControllerOpen,
+    loaded: LoadedDocument,
+    draft_recovery: views::persistence::RecoveredDrafts,
+    recovery: Option<String>,
+) -> (
+    views::runtime::DocumentState,
+    Option<views::persistence::DraftCandidate>,
+) {
+    let status = draft_recovery.status().to_owned();
+    let draft = draft_recovery.draft;
+    let identity = draft_recovery.identity;
+    let mut state = document_state(request, loaded, draft, status, recovery);
+    state.refresh_diagnostics();
+    for diagnostic in draft_recovery.diagnostics {
+        state.diagnostics.push(diagnostic);
+    }
+    (state, identity)
+}
+
+/// The initial document state for one opened document and its recovered draft.
+fn document_state(
+    request: &opening::ControllerOpen,
+    loaded: LoadedDocument,
+    draft: Option<views::persistence::Draft>,
+    status: String,
+    recovery: Option<String>,
+) -> views::runtime::DocumentState {
+    views::runtime::DocumentState {
+        document: request.document,
+        path: loaded.path,
+        title: loaded.title,
+        entity: loaded.entity,
+        source: loaded.source.clone(),
+        revision: loaded.revision,
+        generation: loaded.generation,
+        scope: request.scope.clone(),
+        schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
+        rule_version: views::VIEW_RULE_VERSION.to_owned(),
+        index_version: views::VIEW_INDEX_VERSION.to_owned(),
+        cached_rows: loaded.rows,
+        cached_snippets: source_snippets(
+            draft
+                .as_ref()
+                .map_or(loaded.source.as_str(), |draft| draft.source.as_str()),
+        ),
+        unavailable: None,
+        draft,
+        diagnostics: diagnostics(&loaded.source),
+        status,
+        publication: "not-applicable".to_owned(),
+        recovery,
     }
 }
 
@@ -1257,16 +1426,8 @@ fn load_document(
     let snapshot = reads.snapshot();
     require_scoped_document(snapshot, document, scope)?;
     let view = reads.document(document)?;
-    if let Some(source) = snapshot
-        .records
-        .iter()
-        .find(|record| record.record_id == view.source.source)
-        && source.scope != *scope
-    {
-        return Err(UiError::Denied);
-    }
-    let source = String::from_utf8(reads.source_bytes(document)?)
-        .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
+    require_scoped_source(snapshot, view.source.source, scope)?;
+    let source = read_document_source(&reads, document)?;
     Ok(LoadedDocument {
         revision: snapshot.revision,
         generation: snapshot.eligibility_generation,
@@ -1274,7 +1435,7 @@ fn load_document(
         title: view.title,
         entity: view.entity,
         source,
-        rows: views::entities::project_entities(snapshot, scope),
+        rows: views::entities::project_snapshot(snapshot, scope),
     })
 }
 
@@ -1295,6 +1456,32 @@ fn require_scoped_document(
         return Err(UiError::Denied);
     }
     Ok(())
+}
+
+/// Refuse a source record that the snapshot holds in another scope.
+fn require_scoped_source(
+    snapshot: &mneme_store::Snapshot,
+    source: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), UiError> {
+    if let Some(record) = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == source)
+        && record.scope != *scope
+    {
+        return Err(UiError::Denied);
+    }
+    Ok(())
+}
+
+/// Read one document's source bytes as UTF-8.
+fn read_document_source(
+    reads: &mneme_doc::DocumentReads,
+    document: mneme_core::RecordId,
+) -> Result<String, UiError> {
+    let bytes = reads.source_bytes(document)?;
+    String::from_utf8(bytes).map_err(|_| UiError::State("document source is not UTF-8".to_owned()))
 }
 
 /// A workspace clock shared by every handle one caller opens.
@@ -1341,6 +1528,14 @@ fn open_workspace_with(
         ),
         cache.clone(),
     )?;
+    register_draft_participant(&mut workspace)?;
+    register_draft_session_participant(&mut workspace)?;
+    register_dictation_participant(&mut workspace)?;
+    Ok(workspace)
+}
+
+/// Register the document-keyed draft store with the workspace.
+fn register_draft_participant(workspace: &mut mneme_store::Workspace) -> Result<(), UiError> {
     workspace.register_retention_participant(mneme_store::RetentionParticipant {
         name: views::persistence::DRAFT_PARTICIPANT_NAME.to_owned(),
         storage_role: "document-keyed-files".to_owned(),
@@ -1349,6 +1544,13 @@ fn open_workspace_with(
         checks_generation: true,
         inventory_locator: views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned(),
     })?;
+    Ok(())
+}
+
+/// Register the draft session/version inventory with the workspace.
+fn register_draft_session_participant(
+    workspace: &mut mneme_store::Workspace,
+) -> Result<(), UiError> {
     workspace.register_retention_participant(mneme_store::RetentionParticipant {
         name: views::persistence::DRAFT_SESSION_PARTICIPANT_NAME.to_owned(),
         storage_role: "document-session-files".to_owned(),
@@ -1357,6 +1559,10 @@ fn open_workspace_with(
         checks_generation: true,
         inventory_locator: views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned(),
     })?;
+    Ok(())
+}
+
+fn register_dictation_participant(workspace: &mut mneme_store::Workspace) -> Result<(), UiError> {
     workspace.register_retention_participant(mneme_store::RetentionParticipant {
         name: "mneme-live-dictation".to_owned(),
         storage_role: "document-session-files".to_owned(),
@@ -1365,7 +1571,7 @@ fn open_workspace_with(
         checks_generation: true,
         inventory_locator: ".mneme-ui/dictation".to_owned(),
     })?;
-    Ok(workspace)
+    Ok(())
 }
 
 /// Whether a load failure is an access or erasure suppression.
@@ -1427,6 +1633,54 @@ fn save_idempotency_key(
         document.to_hex(),
         base.to_hex(),
         digest.to_hex()
+    )
+}
+
+/// The command identity of one property edit at a selection.
+fn property_edit_key(
+    entity: mneme_core::RecordId,
+    name: &str,
+    revision: mneme_core::WorkspaceRevisionId,
+    value: &mneme_core::Value,
+) -> String {
+    format!(
+        "ui-property-{}-{}-{}-{}",
+        entity.to_hex(),
+        name,
+        revision.to_hex(),
+        mneme_core::request_fingerprint(value).to_hex()
+    )
+}
+
+/// The command identity of one binding change at a selection.
+fn binding_edit_key(
+    document: mneme_core::RecordId,
+    revision: mneme_core::WorkspaceRevisionId,
+    entity: Option<mneme_core::RecordId>,
+) -> String {
+    format!(
+        "ui-binding-{}-{}-{}",
+        document.to_hex(),
+        revision.to_hex(),
+        match entity {
+            Some(entity) => entity.to_hex(),
+            None => "none".to_owned(),
+        }
+    )
+}
+
+/// The command identity of one table-cell edit at a page revision.
+fn table_cell_edit_key(
+    mapping: &views::tables::TableCellMapping,
+    base: mneme_core::WorkspaceRevisionId,
+    value: &mneme_core::Value,
+) -> String {
+    format!(
+        "ui-table-{}-{}-{}-{}",
+        mapping.entity.to_hex(),
+        mapping.property,
+        base.to_hex(),
+        mneme_core::request_fingerprint(value).to_hex()
     )
 }
 
@@ -1496,6 +1750,22 @@ fn require_editable_property(
     require_same_scalar_kind(&control.value, value)
 }
 
+/// Refuse a typed value the property editor cannot represent.
+fn require_editable_value(value: &mneme_core::Value) -> Result<(), UiError> {
+    if matches!(
+        value,
+        mneme_core::Value::String(_)
+            | mneme_core::Value::Boolean(_)
+            | mneme_core::Value::SignedInteger(_)
+            | mneme_core::Value::Double(_)
+    ) {
+        return Ok(());
+    }
+    Err(UiError::State(
+        "unsupported typed value is not editable".to_owned(),
+    ))
+}
+
 /// Require a replacement value to keep the existing scalar type.
 fn require_same_scalar_kind(
     existing: &mneme_core::Value,
@@ -1508,6 +1778,46 @@ fn require_same_scalar_kind(
         "property holds a {} value; an edit must supply that type",
         mneme_core::text::render(existing)
     )))
+}
+
+/// Resolve one authored cell and its property mapping for an edit.
+fn table_cell_mapping(
+    page: &views::tables::TablePage,
+    row: mneme_core::RecordId,
+    column: &str,
+    value: &mneme_core::Value,
+) -> Result<views::tables::TableCellMapping, UiError> {
+    let cell = page
+        .cell(row, column)
+        .ok_or_else(|| UiError::State("table cell is not present in this page".to_owned()))?;
+    let mapping = cell.mapping.clone().ok_or_else(|| {
+        UiError::State(
+            cell.explanation
+                .clone()
+                .unwrap_or_else(|| "cell is read-only".to_owned()),
+        )
+    })?;
+    if mapping.entity != row {
+        return Err(UiError::Denied);
+    }
+    require_table_value(cell.typed.as_ref(), value)?;
+    Ok(mapping)
+}
+
+/// Require an editable scalar that keeps the cell's existing kind.
+fn require_table_value(
+    existing: Option<&mneme_core::Value>,
+    value: &mneme_core::Value,
+) -> Result<(), UiError> {
+    if !views::entities::editable_scalar(value) {
+        return Err(UiError::State(
+            "unsupported typed value is not editable".to_owned(),
+        ));
+    }
+    match existing {
+        Some(existing) => require_same_scalar_kind(existing, value),
+        None => Ok(()),
+    }
 }
 
 fn verify_working_draft(
@@ -1528,6 +1838,28 @@ fn verify_working_draft(
     Ok(())
 }
 
+/// The document policy every desktop import request uses.
+fn document_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+/// The render configuration every desktop import request uses.
+fn render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
 fn draft_import_request(
     actor: &str,
     scope: &mneme_core::ScopeId,
@@ -1542,20 +1874,8 @@ fn draft_import_request(
         document_id: Some(document),
         path: draft.path.clone(),
         title: draft.title.clone(),
-        policy: mneme_doc::DocumentPolicy {
-            allowed_roots: vec![String::new()],
-            max_depth: 8,
-            max_inputs: 64,
-            max_total_source_bytes: 4 * 1024 * 1024,
-            max_expanded_bytes: 8 * 1024 * 1024,
-            max_time_ms: 1_000,
-        },
-        render_config: mneme_doc::RenderConfig {
-            version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-            include_entity_metadata: true,
-            max_output_bytes: 8 * 1024 * 1024,
-            max_time_ms: 1_000,
-        },
+        policy: document_policy(),
+        render_config: render_config(),
     }
 }
 
@@ -1590,6 +1910,23 @@ fn proposal_error(error: mneme_memory::EvidenceError) -> UiError {
         }
         other => other.into(),
     }
+}
+
+/// Destructure one inspected proposal, refusing an unavailable one.
+fn proposal_parts(
+    inspector: &views::audit::ClaimInspector,
+) -> Result<(&views::ViewMetadata, &mneme_memory::Explanation), UiError> {
+    let views::audit::ClaimInspector::Available {
+        metadata,
+        explanation,
+        ..
+    } = inspector
+    else {
+        return Err(UiError::Conflict(
+            "proposal is unavailable under the current access policy".to_owned(),
+        ));
+    };
+    Ok((metadata, &**explanation))
 }
 
 fn reference_target(value: &mneme_core::Value) -> Option<mneme_core::RecordId> {
@@ -1671,4 +2008,36 @@ fn publication_label(publications: &[mneme_store::PublicationOutcome]) -> String
         .map(|publication| publication.state.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The commit status label for one set of publication outcomes.
+fn publication_status(publications: &[mneme_store::PublicationOutcome]) -> String {
+    let is_published = publications
+        .iter()
+        .all(|publication| publication.state == mneme_store::PublicationState::Published);
+    if is_published {
+        "committed".to_owned()
+    } else {
+        "committed; publication pending".to_owned()
+    }
+}
+
+/// The outcome one completed draft save reports to the UI.
+fn committed_outcome(
+    revision: &mneme_doc::DocumentRevision,
+    generation: u64,
+    cleanup_error: Option<UiError>,
+) -> views::runtime::UiOutcome {
+    let mut outcome = views::runtime::UiOutcome {
+        revision: revision.workspace_revision,
+        generation,
+        status: publication_status(&revision.publications),
+        publication: publication_label(&revision.publications),
+    };
+    if let Some(error) = cleanup_error {
+        outcome
+            .status
+            .push_str(&format!("; draft cleanup pending: {error}"));
+    }
+    outcome
 }
