@@ -20,22 +20,36 @@ pub(super) fn pdftotext_materials(pdf_bytes: &[u8]) -> Result<TextMaterials, cra
             "pdftotext executable not found in PATH; cannot extract local PDF text".to_owned(),
         )
     })?;
-    let scratch = scratch_dir("mneme-pages-convert-")?;
-    let input_path = scratch.path().join("input.pdf");
-    std::fs::write(&input_path, pdf_bytes).map_err(crate::pagescmd::failure)?;
-    let version = tool_version(&pdftotext, scratch.path()).unwrap_or_else(|| "unknown".to_owned());
-    let (meta_title, authors) = pdf_metadata(
-        find_executable("pdfinfo").as_deref(),
-        &input_path,
-        scratch.path(),
-    );
-    let raw_bytes = run_pdftotext(&pdftotext, &input_path, scratch.path())?;
+    let input = stage_pdf("mneme-pages-convert-", pdf_bytes)?;
+    extract_text_materials(&pdftotext, &input)
+}
+
+fn extract_text_materials(
+    pdftotext: &std::path::Path,
+    input: &StagedPdf,
+) -> Result<TextMaterials, crate::CliError> {
+    let version =
+        tool_version(pdftotext, input.scratch.path()).unwrap_or_else(|| "unknown".to_owned());
+    let (meta_title, authors) = pdf_metadata(find_executable("pdfinfo").as_deref(), input);
+    let raw_bytes = run_pdftotext(pdftotext, input)?;
     Ok(TextMaterials {
         raw_bytes,
         version,
         meta_title,
         authors,
     })
+}
+
+struct StagedPdf {
+    scratch: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+fn stage_pdf(prefix: &str, pdf_bytes: &[u8]) -> Result<StagedPdf, crate::CliError> {
+    let scratch = scratch_dir(prefix)?;
+    let path = scratch.path().join("input.pdf");
+    std::fs::write(&path, pdf_bytes).map_err(crate::pagescmd::failure)?;
+    Ok(StagedPdf { scratch, path })
 }
 
 fn scratch_dir(prefix: &str) -> Result<tempfile::TempDir, crate::CliError> {
@@ -47,17 +61,12 @@ fn scratch_dir(prefix: &str) -> Result<tempfile::TempDir, crate::CliError> {
 
 fn pdf_metadata(
     pdfinfo: Option<&std::path::Path>,
-    input_path: &std::path::Path,
-    dir: &std::path::Path,
+    input: &StagedPdf,
 ) -> (Option<String>, Vec<String>) {
     let Some(pdfinfo_path) = pdfinfo else {
         return (None, Vec::new());
     };
-    let args = [
-        std::ffi::OsString::from("-isodates"),
-        input_path.as_os_str().to_os_string(),
-    ];
-    match run_bounded_tool(pdfinfo_path, &args, dir, MAX_INFO_BYTES) {
+    match read_pdfinfo(pdfinfo_path, input) {
         Ok(out) => super::pdf::parse_metadata(&String::from_utf8_lossy(&out)),
         Err(_) => (None, Vec::new()),
     }
@@ -65,16 +74,16 @@ fn pdf_metadata(
 
 fn run_pdftotext(
     pdftotext: &std::path::Path,
-    input_path: &std::path::Path,
-    dir: &std::path::Path,
+    input: &StagedPdf,
 ) -> Result<Vec<u8>, crate::CliError> {
     let args = [
         std::ffi::OsString::from("-enc"),
         std::ffi::OsString::from("UTF-8"),
-        input_path.as_os_str().to_os_string(),
+        input.path.as_os_str().to_os_string(),
         std::ffi::OsString::from("-"),
     ];
-    run_bounded_tool(pdftotext, &args, dir, MAX_TEXT_BYTES).map_err(crate::CliError::Message)
+    run_bounded_tool(pdftotext, &args, input.scratch.path(), MAX_TEXT_BYTES)
+        .map_err(crate::CliError::Message)
 }
 
 pub(super) fn fetch_arxiv_html(url: &str) -> Result<Vec<u8>, crate::CliError> {
@@ -196,28 +205,17 @@ fn wait_for_exit(
     exe: &std::path::Path,
 ) -> Result<std::process::ExitStatus, String> {
     let deadline = monotonic_now() + std::time::Duration::from_secs(MAX_TOOL_SECONDS);
-    loop {
+    let reason = loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if monotonic_now() >= deadline => {
-                kill_and_reap(child);
-                return Err(format!(
-                    "{} exceeded {MAX_TOOL_SECONDS}s timeout",
-                    exe.display()
-                ));
+                break format!("{} exceeded {MAX_TOOL_SECONDS}s timeout", exe.display());
             }
             Ok(None) => std::thread::sleep(POLL_INTERVAL),
-            Err(error) => {
-                kill_and_reap(child);
-                return Err(format!("wait error for {}: {error}", exe.display()));
-            }
+            Err(error) => break format!("wait error for {}: {error}", exe.display()),
         }
-    }
-}
-
-fn kill_and_reap(child: &mut std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    };
+    Err(crate::child_cleanup_message(child, reason))
 }
 
 fn join_reader(
@@ -261,20 +259,17 @@ fn read_bounded<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Result<Vec
 
 fn run_pdfinfo(pdf_bytes: &[u8]) -> Option<String> {
     let pdfinfo_path = find_executable("pdfinfo")?;
-    let scratch = tempfile::Builder::new()
-        .prefix("mneme-pdf-info-")
-        .tempdir()
-        .ok()?;
-    let input_path = scratch.path().join("input.pdf");
-    if std::fs::write(&input_path, pdf_bytes).is_err() {
-        return None;
-    }
+    let input = stage_pdf("mneme-pdf-info-", pdf_bytes).ok()?;
+    let out = read_pdfinfo(&pdfinfo_path, &input).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn read_pdfinfo(exe: &std::path::Path, input: &StagedPdf) -> Result<Vec<u8>, String> {
     let args = [
         std::ffi::OsString::from("-isodates"),
-        input_path.as_os_str().to_os_string(),
+        input.path.as_os_str().to_os_string(),
     ];
-    let out = run_bounded_tool(&pdfinfo_path, &args, scratch.path(), MAX_INFO_BYTES).ok()?;
-    Some(String::from_utf8_lossy(&out).into_owned())
+    run_bounded_tool(exe, &args, input.scratch.path(), MAX_INFO_BYTES)
 }
 
 pub(super) fn probe_page_count(pdf_bytes: &[u8]) -> Result<Option<u32>, String> {

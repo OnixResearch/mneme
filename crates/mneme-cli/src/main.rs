@@ -1143,6 +1143,15 @@ pub(crate) fn print_json(value: &serde_json::Value) -> Result<(), CliError> {
     write_stdout(&format!("{rendered}\n"))
 }
 
+/// Keep the primary failure and report any failure to terminate or reap its child.
+fn child_cleanup_message(child: &mut std::process::Child, message: String) -> String {
+    // Do not block in wait when the termination signal could not be delivered.
+    match child.kill().and_then(|()| child.wait()) {
+        Ok(_status) => message,
+        Err(error) => format!("{message} (cleanup failed: {error})"),
+    }
+}
+
 /// Open one workspace through the store's recovery-eligible entry point.
 pub(crate) fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, CliError> {
     mneme_store::Workspace::open(root, workspace_config()).map_err(|error| match error {

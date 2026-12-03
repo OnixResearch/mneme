@@ -544,38 +544,19 @@ fn wait_for_miner_exit(
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(error) => return Err(miner_wait_error(child, exec, error)),
+            Err(error) => {
+                let reason = format!("failed waiting on miner {exec:?}: {error}");
+                return Err(crate::CliError::Message(crate::child_cleanup_message(
+                    child, reason,
+                )));
+            }
         }
         if !budget.pause() {
-            return Err(with_miner_cleanup(
-                terminate_miner(child),
+            return Err(crate::CliError::Message(crate::child_cleanup_message(
+                child,
                 budget.timeout_message(exec),
-            ));
+            )));
         }
-    }
-}
-
-fn terminate_miner(child: &mut std::process::Child) -> std::io::Result<()> {
-    // A failed kill usually means the miner already exited, so only reap when
-    // the signal was delivered to avoid an unbounded wait on a dead handle.
-    child.kill()?;
-    child.wait().map(|_status| ())
-}
-
-fn miner_wait_error(
-    child: &mut std::process::Child,
-    exec: &str,
-    error: std::io::Error,
-) -> crate::CliError {
-    let cleanup = terminate_miner(child);
-    let message = format!("failed waiting on miner {exec:?}: {error}");
-    with_miner_cleanup(cleanup, message)
-}
-
-fn with_miner_cleanup(cleanup: std::io::Result<()>, message: String) -> crate::CliError {
-    match cleanup {
-        Ok(()) => crate::CliError::Message(message),
-        Err(error) => crate::CliError::Message(format!("{message} (cleanup failed: {error})")),
     }
 }
 
