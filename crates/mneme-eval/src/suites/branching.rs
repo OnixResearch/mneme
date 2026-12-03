@@ -803,6 +803,20 @@ struct OmittedDraftSetup {
     idempotency_key: String,
 }
 
+struct OmittedDraftInputs {
+    document: mneme_core::RecordId,
+    source: mneme_core::RecordId,
+    draft_root: std::path::PathBuf,
+    orphan_path: std::path::PathBuf,
+    original_bytes: Vec<u8>,
+}
+
+struct OmissionScan {
+    inventory: mneme_desktop::model::views::persistence::DraftInventory,
+    files: Vec<std::path::PathBuf>,
+    orphan_relative: String,
+}
+
 impl DraftOmissionInjector {
     fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|error| error.clone())
@@ -837,6 +851,11 @@ impl mneme_store::FaultInjector for DraftOmissionFaults {
 }
 
 fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result<(), String> {
+    register_legacy_draft_participant(workspace)?;
+    register_session_draft_participant(workspace)
+}
+
+fn register_legacy_draft_participant(workspace: &mut mneme_store::Workspace) -> Result<(), String> {
     let locator =
         mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
     workspace
@@ -846,9 +865,17 @@ fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result
             supports_invalidation: true,
             supports_purge: true,
             checks_generation: true,
-            inventory_locator: locator.clone(),
+            inventory_locator: locator,
         })
         .map_err(|error| format!("cannot register legacy draft retention participant: {error}"))?;
+    Ok(())
+}
+
+fn register_session_draft_participant(
+    workspace: &mut mneme_store::Workspace,
+) -> Result<(), String> {
+    let locator =
+        mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
     workspace
         .register_retention_participant(mneme_store::RetentionParticipant {
             name: mneme_desktop::model::views::persistence::DRAFT_SESSION_PARTICIPANT_NAME
@@ -861,6 +888,26 @@ fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result
         })
         .map_err(|error| format!("cannot register session draft retention participant: {error}"))?;
     Ok(())
+}
+
+fn draft_document_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+fn draft_render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
 }
 
 fn enumerate_regular_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
@@ -2355,30 +2402,18 @@ impl BranchContext {
 
     fn seed_draft_sessions(&mut self) -> Result<BranchControl, String> {
         register_draft_participants(self.workspace()?)?;
+        let document = self.seed_draft_document()?;
+        self.open_seeded_draft_sessions(document)?;
+        self.action_invocations = self
+            .action_invocations
+            .checked_add(2)
+            .ok_or_else(|| "draft action count overflowed".to_owned())?;
+        Ok(BranchControl::Continue)
+    }
+
+    fn seed_draft_document(&mut self) -> Result<mneme_core::RecordId, String> {
         let source = "= Cedar Notes\n\nCommitted source.\n";
-        let request = mneme_doc::ImportRequest {
-            actor: "branching-scenario".to_owned(),
-            scope: self.scope.clone(),
-            base_revision: self.current_revision()?,
-            idempotency_key: format!("{}-draft-document", self.run_id),
-            document_id: None,
-            path: "notes/cedar.adoc".to_owned(),
-            title: Some("Cedar Notes".to_owned()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        };
+        let request = self.draft_document_request()?;
         let revision = mneme_doc::Documents::new(self.workspace()?)
             .save_source(request, source.as_bytes())
             .map_err(|error| format!("cannot seed production draft document: {error}"))?;
@@ -2389,34 +2424,52 @@ impl BranchContext {
                 .root()
                 .to_path_buf(),
         );
+        Ok(revision.document_id)
+    }
 
-        let mut first = mneme_desktop::model::WorkspaceController::open_shared(
-            &self.workspace_root,
-            "branching-session-a",
-            self.scope.clone(),
-            revision.document_id,
-            self.record_cache.clone(),
-        )
-        .map_err(|error| format!("cannot open first production draft session: {error}"))?;
-        let mut second = mneme_desktop::model::WorkspaceController::open_shared(
-            &self.workspace_root,
-            "branching-session-b",
-            self.scope.clone(),
-            revision.document_id,
-            self.record_cache.clone(),
-        )
-        .map_err(|error| format!("cannot open second production draft session: {error}"))?;
+    fn draft_document_request(&self) -> Result<mneme_doc::ImportRequest, String> {
+        Ok(mneme_doc::ImportRequest {
+            actor: "branching-scenario".to_owned(),
+            scope: self.scope.clone(),
+            base_revision: self.current_revision()?,
+            idempotency_key: format!("{}-draft-document", self.run_id),
+            document_id: None,
+            path: "notes/cedar.adoc".to_owned(),
+            title: Some("Cedar Notes".to_owned()),
+            policy: draft_document_policy(),
+            render_config: draft_render_config(),
+        })
+    }
+
+    fn open_seeded_draft_sessions(&self, document: mneme_core::RecordId) -> Result<(), String> {
+        let mut first = self
+            .open_draft_session("branching-session-a", document)
+            .map_err(|error| format!("cannot open first production draft session: {error}"))?;
+        let mut second = self
+            .open_draft_session("branching-session-b", document)
+            .map_err(|error| format!("cannot open second production draft session: {error}"))?;
         first
             .set_draft("= Cedar Notes\n\nFirst editing session.\n")
             .map_err(|error| format!("cannot save first production draft session: {error}"))?;
         second
             .set_draft("= Cedar Notes\n\nSecond editing session.\n")
             .map_err(|error| format!("cannot save second production draft session: {error}"))?;
-        self.action_invocations = self
-            .action_invocations
-            .checked_add(2)
-            .ok_or_else(|| "draft action count overflowed".to_owned())?;
-        Ok(BranchControl::Continue)
+        Ok(())
+    }
+
+    fn open_draft_session(
+        &self,
+        name: &str,
+        document: mneme_core::RecordId,
+    ) -> Result<mneme_desktop::model::WorkspaceController, String> {
+        mneme_desktop::model::WorkspaceController::open_shared(
+            &self.workspace_root,
+            name,
+            self.scope.clone(),
+            document,
+            self.record_cache.clone(),
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn discover_draft_sessions(
@@ -2565,59 +2618,95 @@ impl BranchContext {
     }
 
     fn prepare_omitted_draft_cleanup(&mut self) -> Result<OmittedDraftSetup, String> {
-        let document = self
-            .draft_document
-            .ok_or_else(|| "draft cleanup has no production document".to_owned())?;
-        let source = self
-            .draft_source
-            .ok_or_else(|| "draft cleanup has no document source identity".to_owned())?;
-        let draft_root = self
-            .draft_root
-            .clone()
-            .ok_or_else(|| "draft cleanup has no registered inventory root".to_owned())?;
-        let original = self
-            .draft_candidates
-            .first()
-            .ok_or_else(|| "draft cleanup has no pre-cleanup candidate".to_owned())?;
+        let inputs = self.omitted_draft_inputs()?;
+        let injector =
+            self.reopen_for_draft_omission(&inputs.orphan_path, inputs.original_bytes)?;
+        Ok(OmittedDraftSetup {
+            document: inputs.document,
+            source: inputs.source,
+            draft_root: inputs.draft_root,
+            orphan_path: inputs.orphan_path,
+            injector,
+            idempotency_key: format!("{}-draft-forget", self.run_id),
+        })
+    }
+
+    fn omitted_draft_inputs(&self) -> Result<OmittedDraftInputs, String> {
+        let document = self.omitted_draft_document()?;
+        let source = self.omitted_draft_source()?;
+        let draft_root = self.omitted_draft_root()?;
+        let original = self.omitted_draft_original()?;
         let original_bytes = std::fs::read(original.path())
             .map_err(|error| format!("cannot read original draft artifact: {error}"))?;
         let orphan_path = original
             .artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
-        if orphan_path.exists() {
-            return Err("declared unplanned draft artifact already exists".to_owned());
-        }
-
-        self.workspace = None;
-        let injector = std::sync::Arc::new(DraftOmissionInjector {
-            path: orphan_path.clone(),
-            bytes: original_bytes,
-            planted: std::sync::atomic::AtomicBool::new(false),
-            error: std::sync::Mutex::new(None),
-        });
-        let config = mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::FixedClock::new(
-                mneme_core::Timestamp::from_nanos(self.clock.start_nanos),
-            )),
-            Box::new(DraftOmissionFaults(injector.clone())),
-        );
-        self.workspace = Some(
-            mneme_store::Workspace::open_with_cache(
-                &self.workspace_root,
-                config,
-                self.record_cache.clone(),
-            )
-            .map_err(|error| format!("cannot open fault-injected retention workspace: {error}"))?,
-        );
-        register_draft_participants(self.workspace()?)?;
-        let idempotency_key = format!("{}-draft-forget", self.run_id);
-        Ok(OmittedDraftSetup {
+        ensure_orphan_absent(&orphan_path)?;
+        Ok(OmittedDraftInputs {
             document,
             source,
             draft_root,
             orphan_path,
-            injector,
-            idempotency_key,
+            original_bytes,
         })
+    }
+
+    fn omitted_draft_document(&self) -> Result<mneme_core::RecordId, String> {
+        self.draft_document
+            .ok_or_else(|| "draft cleanup has no production document".to_owned())
+    }
+
+    fn omitted_draft_source(&self) -> Result<mneme_core::RecordId, String> {
+        self.draft_source
+            .ok_or_else(|| "draft cleanup has no document source identity".to_owned())
+    }
+
+    fn omitted_draft_root(&self) -> Result<std::path::PathBuf, String> {
+        self.draft_root
+            .clone()
+            .ok_or_else(|| "draft cleanup has no registered inventory root".to_owned())
+    }
+
+    fn omitted_draft_original(
+        &self,
+    ) -> Result<&mneme_desktop::model::views::persistence::DraftCandidate, String> {
+        self.draft_candidates
+            .first()
+            .ok_or_else(|| "draft cleanup has no pre-cleanup candidate".to_owned())
+    }
+
+    fn reopen_for_draft_omission(
+        &mut self,
+        orphan_path: &std::path::Path,
+        original_bytes: Vec<u8>,
+    ) -> Result<std::sync::Arc<DraftOmissionInjector>, String> {
+        self.workspace = None;
+        let injector = std::sync::Arc::new(DraftOmissionInjector {
+            path: orphan_path.to_path_buf(),
+            bytes: original_bytes,
+            planted: std::sync::atomic::AtomicBool::new(false),
+            error: std::sync::Mutex::new(None),
+        });
+        self.workspace = Some(self.open_fault_injected_workspace(injector.clone())?);
+        register_draft_participants(self.workspace()?)?;
+        Ok(injector)
+    }
+
+    fn open_fault_injected_workspace(
+        &self,
+        injector: std::sync::Arc<DraftOmissionInjector>,
+    ) -> Result<mneme_store::Workspace, String> {
+        let config = mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(self.clock.start_nanos),
+            )),
+            Box::new(DraftOmissionFaults(injector)),
+        );
+        mneme_store::Workspace::open_with_cache(
+            &self.workspace_root,
+            config,
+            self.record_cache.clone(),
+        )
+        .map_err(|error| format!("cannot open fault-injected retention workspace: {error}"))
     }
 
     fn interrupt_omitted_draft_cleanup(
@@ -2702,59 +2791,42 @@ impl BranchContext {
         setup: &OmittedDraftSetup,
         outcome: &mneme_retention::Outcome,
     ) -> Result<mneme_desktop::model::views::persistence::DraftCandidate, String> {
-        let is_orphan_present = setup.orphan_path.is_file();
-        let orphan_relative = setup
-            .orphan_path
-            .strip_prefix(&self.workspace_root)
-            .map_err(|_| "unplanned draft artifact escaped its workspace".to_owned())?
-            .to_string_lossy()
-            .into_owned();
-        let is_planned = outcome
-            .locations
-            .iter()
-            .any(|location| location.locator == orphan_relative);
+        let scan = self.scan_omitted_draft(setup)?;
+        self.record_omission_evidence(report, setup, outcome, &scan);
+        omitted_artifact_candidate(&scan.inventory, &setup.orphan_path)
+    }
+
+    fn scan_omitted_draft(&self, setup: &OmittedDraftSetup) -> Result<OmissionScan, String> {
+        let orphan_relative = omitted_artifact_relative(&self.workspace_root, &setup.orphan_path)?;
         let inventory =
             mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root)
                 .discover(setup.document);
-        let is_orphan_in_inventory = inventory
-            .candidates
-            .iter()
-            .any(|candidate| candidate.path() == setup.orphan_path.as_path());
-        let files_after_first_pass = enumerate_regular_files(&setup.draft_root)?;
-        let unplanned_count = files_after_first_pass
-            .iter()
-            .filter(|path| {
-                let relative = path
-                    .strip_prefix(&self.workspace_root)
-                    .ok()
-                    .map(|value| value.to_string_lossy().into_owned());
-                relative.is_some_and(|relative| {
-                    !outcome
-                        .locations
-                        .iter()
-                        .any(|location| location.locator == relative)
-                })
-            })
-            .count();
-        report.draft_unplanned_artifact_count = Some(unplanned_count);
-        report.draft_unplanned_artifact_detected =
-            is_orphan_present && is_orphan_in_inventory && unplanned_count == 1 && !is_planned;
-        report.independent_enumeration_detected_omission = report.draft_unplanned_artifact_detected
-            && !outcome.physical_cleanup_complete
-            && files_after_first_pass
-                .iter()
-                .any(|path| path == &setup.orphan_path);
-        report.receipt_alone_accepted = outcome.physical_cleanup_complete && is_orphan_present;
+        let files = enumerate_regular_files(&setup.draft_root)?;
+        Ok(OmissionScan {
+            inventory,
+            files,
+            orphan_relative,
+        })
+    }
 
-        let orphan = inventory
-            .candidates
-            .iter()
-            .find(|candidate| candidate.path() == setup.orphan_path.as_path())
-            .cloned()
-            .ok_or_else(|| {
-                "production inventory did not expose the injected artifact".to_owned()
-            })?;
-        Ok(orphan)
+    fn record_omission_evidence(
+        &self,
+        report: &mut crate::branching::BranchReport,
+        setup: &OmittedDraftSetup,
+        outcome: &mneme_retention::Outcome,
+        scan: &OmissionScan,
+    ) {
+        let unplanned_count = unplanned_file_count(&self.workspace_root, &scan.files, outcome);
+        let is_detected = omission_detected(
+            setup,
+            outcome,
+            &scan.orphan_relative,
+            &scan.inventory,
+            unplanned_count,
+        );
+        report.draft_unplanned_artifact_count = Some(unplanned_count);
+        report.draft_unplanned_artifact_detected = is_detected;
+        record_omission_aftermath(report, setup, outcome, is_detected, &scan.files);
     }
 
     fn remove_orphan_and_resume_cleanup(
@@ -2764,6 +2836,22 @@ impl BranchContext {
         outcome: &mneme_retention::Outcome,
         orphan: &mneme_desktop::model::views::persistence::DraftCandidate,
     ) -> Result<BranchControl, String> {
+        self.remove_omitted_draft_artifact(orphan)?;
+        let resumed = self.resume_omitted_draft_cleanup(outcome)?;
+        let remaining = enumerate_regular_files(&setup.draft_root)?;
+        report.draft_cleanup_complete_after_resume =
+            resumed.physical_cleanup_complete && remaining.is_empty();
+        draft_cleanup_control(
+            report.draft_cleanup_complete_after_resume,
+            &resumed,
+            &remaining,
+        )
+    }
+
+    fn remove_omitted_draft_artifact(
+        &mut self,
+        orphan: &mneme_desktop::model::views::persistence::DraftCandidate,
+    ) -> Result<(), String> {
         let draft_store =
             mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root);
         let workspace = self.workspace()?;
@@ -2776,22 +2864,133 @@ impl BranchContext {
         if !is_removed {
             return Err("exact unplanned draft artifact changed before removal".to_owned());
         }
-        let resumed = mneme_retention::Engine::new(self.workspace()?)
+        Ok(())
+    }
+
+    fn resume_omitted_draft_cleanup(
+        &mut self,
+        outcome: &mneme_retention::Outcome,
+    ) -> Result<mneme_retention::Outcome, String> {
+        mneme_retention::Engine::new(self.workspace()?)
             .resume(&outcome.operation_id)
-            .map_err(|error| format!("cannot resume production draft cleanup: {error}"))?;
-        let remaining = enumerate_regular_files(&setup.draft_root)?;
-        report.draft_cleanup_complete_after_resume =
-            resumed.physical_cleanup_complete && remaining.is_empty();
-        if report.draft_cleanup_complete_after_resume {
-            Ok(BranchControl::Continue)
-        } else {
-            Err(format!(
-                "resumed draft cleanup incomplete: state={:?}, physicalComplete={}, remainingFiles={}",
-                resumed.state,
-                resumed.physical_cleanup_complete,
-                remaining.len()
-            ))
-        }
+            .map_err(|error| format!("cannot resume production draft cleanup: {error}"))
+    }
+}
+
+fn record_omission_aftermath(
+    report: &mut crate::branching::BranchReport,
+    setup: &OmittedDraftSetup,
+    outcome: &mneme_retention::Outcome,
+    is_detected: bool,
+    files: &[std::path::PathBuf],
+) {
+    report.independent_enumeration_detected_omission = is_detected
+        && !outcome.physical_cleanup_complete
+        && files.iter().any(|path| path == &setup.orphan_path);
+    report.receipt_alone_accepted =
+        outcome.physical_cleanup_complete && setup.orphan_path.is_file();
+}
+
+fn ensure_orphan_absent(orphan_path: &std::path::Path) -> Result<(), String> {
+    if orphan_path.exists() {
+        return Err("declared unplanned draft artifact already exists".to_owned());
+    }
+    Ok(())
+}
+
+fn omitted_artifact_relative(
+    workspace_root: &std::path::Path,
+    orphan_path: &std::path::Path,
+) -> Result<String, String> {
+    Ok(orphan_path
+        .strip_prefix(workspace_root)
+        .map_err(|_| "unplanned draft artifact escaped its workspace".to_owned())?
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn omission_detected(
+    setup: &OmittedDraftSetup,
+    outcome: &mneme_retention::Outcome,
+    orphan_relative: &str,
+    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    unplanned_count: usize,
+) -> bool {
+    setup.orphan_path.is_file()
+        && orphan_in_inventory(inventory, &setup.orphan_path)
+        && unplanned_count == 1
+        && !is_planned_location(outcome, orphan_relative)
+}
+
+fn is_planned_location(outcome: &mneme_retention::Outcome, locator: &str) -> bool {
+    outcome
+        .locations
+        .iter()
+        .any(|location| location.locator == locator)
+}
+
+fn unplanned_file_count(
+    workspace_root: &std::path::Path,
+    files: &[std::path::PathBuf],
+    outcome: &mneme_retention::Outcome,
+) -> usize {
+    files
+        .iter()
+        .filter(|path| is_unplanned_file(workspace_root, path, outcome))
+        .count()
+}
+
+fn is_unplanned_file(
+    workspace_root: &std::path::Path,
+    path: &std::path::Path,
+    outcome: &mneme_retention::Outcome,
+) -> bool {
+    let Some(relative) = path.strip_prefix(workspace_root).ok() else {
+        return false;
+    };
+    let relative = relative.to_string_lossy().into_owned();
+    !outcome
+        .locations
+        .iter()
+        .any(|location| location.locator == relative)
+}
+
+fn orphan_in_inventory(
+    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    orphan_path: &std::path::Path,
+) -> bool {
+    inventory
+        .candidates
+        .iter()
+        .any(|candidate| candidate.path() == orphan_path)
+}
+
+fn omitted_artifact_candidate(
+    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    orphan_path: &std::path::Path,
+) -> Result<mneme_desktop::model::views::persistence::DraftCandidate, String> {
+    inventory
+        .candidates
+        .iter()
+        .find(|candidate| candidate.path() == orphan_path)
+        .cloned()
+        .ok_or_else(|| "production inventory did not expose the injected artifact".to_owned())
+}
+
+fn draft_cleanup_control(
+    complete: bool,
+    resumed: &mneme_retention::Outcome,
+    remaining: &[std::path::PathBuf],
+) -> Result<BranchControl, String> {
+    if complete {
+        Ok(BranchControl::Continue)
+    } else {
+        Err(format!(
+            "resumed draft cleanup incomplete: state={:?}, physicalComplete={}, remainingFiles={}",
+            resumed.state,
+            resumed.physical_cleanup_complete,
+            remaining.len()
+        ))
     }
 }
 

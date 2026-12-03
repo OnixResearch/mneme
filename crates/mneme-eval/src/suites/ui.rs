@@ -683,11 +683,30 @@ fn read_property(
         .ok_or_else(|| format!("the committed entity has no property {property}"))
 }
 
+struct AvailableClaim {
+    explanation: Box<mneme_memory::Explanation>,
+    evidence: Vec<mneme_desktop::model::views::audit::ClaimEvidence>,
+    ancestry_roots: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
+}
+
 fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ClaimInspectorExpectation = decode(case)?;
     let harness = Harness::new()?;
     let assertion = harness.add_claim()?;
     let controller = harness.controller()?;
+    let claim = available_claim_inspector(&controller, assertion)?;
+    verify_claim_explanation(&claim.explanation, &expectation, assertion)?;
+    verify_inspected_evidence(&claim.evidence, &harness, &expectation)?;
+    if expectation.expect_ancestry && claim.ancestry_roots.is_empty() {
+        return Err("the evidence ancestry was not exposed".to_owned());
+    }
+    Ok(())
+}
+
+fn available_claim_inspector(
+    controller: &mneme_desktop::model::WorkspaceController,
+    assertion: mneme_core::RecordId,
+) -> Result<AvailableClaim, String> {
     let inspector = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?;
@@ -700,6 +719,18 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
     else {
         return Err("the claim inspector did not expose the claim".to_owned());
     };
+    Ok(AvailableClaim {
+        explanation,
+        evidence,
+        ancestry_roots,
+    })
+}
+
+fn verify_claim_explanation(
+    explanation: &mneme_memory::Explanation,
+    expectation: &ClaimInspectorExpectation,
+    assertion: mneme_core::RecordId,
+) -> Result<(), String> {
     if explanation.assertion.record.record_id != assertion {
         return Err("the claim inspector reported a different claim".to_owned());
     }
@@ -712,6 +743,14 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
             lifecycle.symbol()
         ));
     }
+    Ok(())
+}
+
+fn verify_inspected_evidence(
+    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
+    harness: &Harness,
+    expectation: &ClaimInspectorExpectation,
+) -> Result<(), String> {
     if evidence.len() != expectation.evidence_count {
         return Err(format!(
             "the claim inspector reported {} evidence items instead of {}",
@@ -722,6 +761,14 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
     let first = evidence
         .first()
         .ok_or_else(|| "the claim inspector reported no evidence".to_owned())?;
+    verify_evidence_span(first, expectation)?;
+    verify_evidence_provenance(first, harness, expectation)
+}
+
+fn verify_evidence_span(
+    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    expectation: &ClaimInspectorExpectation,
+) -> Result<(), String> {
     if first.explanation.span_start != Some(expectation.span_start)
         || first.explanation.span_end != Some(expectation.span_end)
     {
@@ -733,6 +780,14 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
             expectation.span_end
         ));
     }
+    Ok(())
+}
+
+fn verify_evidence_provenance(
+    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    harness: &Harness,
+    expectation: &ClaimInspectorExpectation,
+) -> Result<(), String> {
     if first.explanation.source_revision != harness.source_revision {
         return Err("the evidence pins a different source revision".to_owned());
     }
@@ -742,9 +797,6 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
             first.explanation.availability.name(),
             expectation.availability
         ));
-    }
-    if expectation.expect_ancestry && ancestry_roots.is_empty() {
-        return Err("the evidence ancestry was not exposed".to_owned());
     }
     Ok(())
 }
@@ -759,12 +811,27 @@ fn pruned_claim_case(case: &crate::cases::Case) -> Result<(), String> {
         mneme_retention::OperationKind::SourcePruning,
         "prune",
     )?;
+    let evidence = pruned_claim_evidence(&controller, assertion)?;
+    verify_pruned_evidence(&evidence, &expectation)
+}
+
+fn pruned_claim_evidence(
+    controller: &mneme_desktop::model::WorkspaceController,
+    assertion: mneme_core::RecordId,
+) -> Result<Vec<mneme_desktop::model::views::audit::ClaimEvidence>, String> {
     let mneme_desktop::model::views::audit::ClaimInspector::Available { evidence, .. } = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?
     else {
         return Err("pruning the source removed the claim".to_owned());
     };
+    Ok(evidence)
+}
+
+fn verify_pruned_evidence(
+    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
+    expectation: &PrunedExpectation,
+) -> Result<(), String> {
     if evidence.len() != expectation.evidence_count {
         return Err(format!(
             "the pruned claim reports {} evidence items instead of {}",
@@ -775,15 +842,23 @@ fn pruned_claim_case(case: &crate::cases::Case) -> Result<(), String> {
     let first = evidence
         .first()
         .ok_or_else(|| "the pruned claim reports no evidence".to_owned())?;
+    verify_pruned_availability(first, expectation)?;
+    if expectation.expect_excerpt != first.explanation.excerpt.is_some() {
+        return Err("the pruned source excerpt state differs from the fixture".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_pruned_availability(
+    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    expectation: &PrunedExpectation,
+) -> Result<(), String> {
     if first.explanation.availability.name() != expectation.availability {
         return Err(format!(
             "the pruned source reports {} instead of {}",
             first.explanation.availability.name(),
             expectation.availability
         ));
-    }
-    if expectation.expect_excerpt != first.explanation.excerpt.is_some() {
-        return Err("the pruned source excerpt state differs from the fixture".to_owned());
     }
     Ok(())
 }
@@ -797,6 +872,13 @@ fn forget_claim_case(case: &crate::cases::Case) -> Result<(), String> {
     let inspector = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?;
+    verify_forget_inspectability(&inspector, &expectation)
+}
+
+fn verify_forget_inspectability(
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
+    expectation: &ForgetExpectation,
+) -> Result<(), String> {
     let is_inspectable = matches!(
         inspector,
         mneme_desktop::model::views::audit::ClaimInspector::Available { .. }
