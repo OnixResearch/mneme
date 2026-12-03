@@ -18,25 +18,26 @@ pub(crate) enum LanguageKind {
 impl LanguageKind {
     /// Classify a repository-relative path by extension.
     pub(crate) fn from_path(path: &str) -> Self {
-        let lower = path.to_ascii_lowercase();
-        if lower.ends_with(".rs") {
-            Self::Rust
-        } else if lower.ends_with(".tsx") {
-            Self::Tsx
-        } else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") {
-            Self::TypeScript
-        } else if [".js", ".mjs", ".cjs", ".jsx"]
-            .iter()
-            .any(|extension| lower.ends_with(extension))
-        {
-            Self::JavaScript
-        } else if lower.ends_with(".py") {
-            Self::Python
-        } else if lower.ends_with(".nix") {
-            Self::Nix
-        } else {
-            Self::Other
-        }
+        const EXTENSIONS: [(&str, LanguageKind); 11] = [
+            ("rs", LanguageKind::Rust),
+            ("tsx", LanguageKind::Tsx),
+            ("ts", LanguageKind::TypeScript),
+            ("mts", LanguageKind::TypeScript),
+            ("cts", LanguageKind::TypeScript),
+            ("js", LanguageKind::JavaScript),
+            ("mjs", LanguageKind::JavaScript),
+            ("cjs", LanguageKind::JavaScript),
+            ("jsx", LanguageKind::JavaScript),
+            ("py", LanguageKind::Python),
+            ("nix", LanguageKind::Nix),
+        ];
+        path.rsplit_once('.')
+            .and_then(|(_, suffix)| {
+                EXTENSIONS.iter().find_map(|(extension, language)| {
+                    suffix.eq_ignore_ascii_case(extension).then_some(*language)
+                })
+            })
+            .unwrap_or(Self::Other)
     }
 
     /// Stable lowercase language tag.
