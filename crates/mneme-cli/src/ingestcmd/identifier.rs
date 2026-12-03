@@ -25,6 +25,34 @@ impl PaperId {
     }
 }
 
+/// Original operator-supplied identifier text, kept verbatim for refusals.
+#[derive(Clone, Copy)]
+struct RawId<'a>(&'a str);
+
+/// arXiv identifier split around its optional version suffix.
+#[derive(Clone, Copy)]
+struct ArxivVersionParts<'a> {
+    before: &'a str,
+    after: &'a str,
+}
+
+impl<'a> ArxivVersionParts<'a> {
+    /// Whether `after` is a version suffix attached to a numeric identifier.
+    ///
+    /// Everything after `v` must be ASCII digits and the part before `v` must
+    /// end with a digit, so old-style archive names containing `v` such as
+    /// `math-ph/0101001` are not mis-split.
+    fn is_suffix(&self) -> bool {
+        !self.after.is_empty()
+            && self.after.bytes().all(|b| b.is_ascii_digit())
+            && self
+                .before
+                .bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_digit())
+    }
+}
+
 /// Validate and normalize an arXiv identifier.
 ///
 /// Accepts bare IDs (`2611.18859`, `2611.18859v2`, `hep-th/9901001`),
@@ -32,46 +60,49 @@ impl PaperId {
 /// Refuses empty strings, whitespace, path traversal, queries, fragments, and
 /// malformed identifiers.
 pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperId, String> {
-    let trimmed = raw.trim();
+    let stripped = strip_arxiv_id_input(RawId(raw))?;
+    let (base, version_suffix) = split_arxiv_version(stripped)?;
+    if let Some(parts) = validate_new_arxiv(base) {
+        return Ok(arxiv_paper_id(parts, version_suffix));
+    }
+    if let Some(parts) = validate_old_arxiv(base) {
+        return Ok(arxiv_paper_id(parts, version_suffix));
+    }
+    Err(format!("malformed arXiv ID: {raw}"))
+}
+
+fn strip_arxiv_id_input(raw: RawId<'_>) -> Result<&str, String> {
+    let trimmed = raw.0.trim();
     if trimmed.is_empty() {
         return Err("arXiv ID must not be empty".to_owned());
     }
-
     let stripped = strip_arxiv_prefix(trimmed);
-    if stripped.is_empty()
+    if arxiv_id_is_malformed(stripped) {
+        return Err(format!("malformed arXiv ID: {}", raw.0));
+    }
+    Ok(stripped)
+}
+
+fn arxiv_id_is_malformed(stripped: &str) -> bool {
+    stripped.is_empty()
         || stripped.contains("..")
         || stripped.contains('?')
         || stripped.contains('#')
         || stripped.chars().any(char::is_whitespace)
-    {
-        return Err(format!("malformed arXiv ID: {raw}"));
-    }
+}
 
-    // Separate optional `vN` version suffix.
-    let (base, version_suffix) = split_arxiv_version(stripped)?;
-    if let Some((canonical_base, query_base)) = validate_new_arxiv(base) {
-        let query_id = match version_suffix {
-            Some(v) => format!("{query_base}{v}"),
-            None => query_base,
-        };
-        return Ok(PaperId::Arxiv {
-            canonical: canonical_base,
-            query_id,
-        });
+fn arxiv_paper_id(
+    (canonical, query_base): (String, String),
+    version_suffix: Option<String>,
+) -> PaperId {
+    let query_id = match version_suffix {
+        Some(version) => format!("{query_base}{version}"),
+        None => query_base,
+    };
+    PaperId::Arxiv {
+        canonical,
+        query_id,
     }
-
-    if let Some((canonical_base, query_base)) = validate_old_arxiv(base) {
-        let query_id = match version_suffix {
-            Some(v) => format!("{query_base}{v}"),
-            None => query_base,
-        };
-        return Ok(PaperId::Arxiv {
-            canonical: canonical_base,
-            query_id,
-        });
-    }
-
-    Err(format!("malformed arXiv ID: {raw}"))
 }
 
 /// Validate and normalize a DOI.
@@ -81,49 +112,64 @@ pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperId, String> {
 /// Refuses empty strings, whitespace, control characters, path traversal, and
 /// malformed registrant/suffix syntax.
 pub(crate) fn parse_doi(raw: &str) -> Result<PaperId, String> {
-    let trimmed = raw.trim();
+    let stripped = strip_doi_input(RawId(raw))?;
+    let (prefix, suffix) = split_doi_prefix_suffix(stripped, RawId(raw))?;
+    validate_doi_registrant(prefix, RawId(raw))?;
+    if !suffix.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(format!("malformed DOI suffix: {raw}"));
+    }
+    Ok(PaperId::Doi {
+        canonical: stripped.to_ascii_lowercase(),
+    })
+}
+
+fn strip_doi_input(raw: RawId<'_>) -> Result<&str, String> {
+    let trimmed = raw.0.trim();
     if trimmed.is_empty() {
         return Err("DOI must not be empty".to_owned());
     }
-
     let stripped = strip_doi_prefix(trimmed);
-    if stripped.is_empty()
+    if doi_is_malformed(stripped) {
+        return Err(format!("malformed DOI: {}", raw.0));
+    }
+    Ok(stripped)
+}
+
+fn doi_is_malformed(stripped: &str) -> bool {
+    stripped.is_empty()
         || stripped.contains("..")
         || stripped.contains('?')
         || stripped.contains('#')
         || stripped
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
-        return Err(format!("malformed DOI: {raw}"));
-    }
+}
 
+fn split_doi_prefix_suffix<'a>(
+    stripped: &'a str,
+    raw: RawId<'_>,
+) -> Result<(&'a str, &'a str), String> {
     let Some((prefix, suffix)) = stripped.split_once('/') else {
-        return Err(format!("malformed DOI (missing '/'): {raw}"));
+        return Err(format!("malformed DOI (missing '/'): {}", raw.0));
     };
     if suffix.is_empty() || suffix.starts_with('/') {
-        return Err(format!("malformed DOI (empty suffix): {raw}"));
+        return Err(format!("malformed DOI (empty suffix): {}", raw.0));
     }
+    Ok((prefix, suffix))
+}
 
+fn validate_doi_registrant(prefix: &str, raw: RawId<'_>) -> Result<(), String> {
     let Some(registrant) = prefix.strip_prefix("10.") else {
-        return Err(format!("malformed DOI (must start with '10.'): {raw}"));
+        return Err(format!("malformed DOI (must start with '10.'): {}", raw.0));
     };
     if registrant.len() < 4
         || !registrant
             .split('.')
             .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(format!("malformed DOI registrant: {raw}"));
+        return Err(format!("malformed DOI registrant: {}", raw.0));
     }
-
-    // Ensure suffix contains only printable ASCII (no non-ASCII or control chars).
-    if !suffix.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!("malformed DOI suffix: {raw}"));
-    }
-
-    Ok(PaperId::Doi {
-        canonical: stripped.to_ascii_lowercase(),
-    })
+    Ok(())
 }
 
 fn strip_arxiv_prefix(input: &str) -> &str {
@@ -164,24 +210,24 @@ fn split_arxiv_version(input: &str) -> Result<(&str, Option<String>), String> {
     let Some(v_pos) = input.rfind('v') else {
         return Ok((input, None));
     };
-    // Only treat `vN` as a version suffix if everything after `v` is ASCII digits
-    // and the part before `v` ends with a digit (so old-style archive names with `v`
-    // like `math-ph/0101001` are not mis-split).
     let after = &input[v_pos.saturating_add(1)..];
     let before = &input[..v_pos];
-    if !after.is_empty()
-        && after.bytes().all(|b| b.is_ascii_digit())
-        && before.bytes().last().is_some_and(|b| b.is_ascii_digit())
-    {
-        let version_num: u32 = after
-            .parse()
-            .map_err(|_| format!("malformed arXiv version: {input}"))?;
-        if version_num == 0 {
-            return Err(format!("malformed arXiv version v0: {input}"));
-        }
-        return Ok((before, Some(format!("v{version_num}"))));
+    let parts = ArxivVersionParts { before, after };
+    if !parts.is_suffix() {
+        return Ok((input, None));
     }
-    Ok((input, None))
+    Ok((before, Some(format_arxiv_version(after, RawId(input))?)))
+}
+
+fn format_arxiv_version(after: &str, raw: RawId<'_>) -> Result<String, String> {
+    let input = raw.0;
+    let version_num: u32 = after
+        .parse()
+        .map_err(|_| format!("malformed arXiv version: {input}"))?;
+    if version_num == 0 {
+        return Err(format!("malformed arXiv version v0: {input}"));
+    }
+    Ok(format!("v{version_num}"))
 }
 
 fn validate_new_arxiv(base: &str) -> Option<(String, String)> {

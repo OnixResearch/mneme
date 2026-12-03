@@ -35,6 +35,44 @@ pub(crate) struct EndpointOverrides {
     pub(crate) arxiv_pdf_base: Option<String>,
 }
 
+/// Element name looked up inside one XML fragment.
+#[derive(Clone, Copy)]
+struct XmlTag(&'static str);
+
+/// Attribute name looked up inside one XML tag.
+#[derive(Clone, Copy)]
+struct AttrName(&'static str);
+
+/// One arXiv Atom `<entry>` together with the identifier that requested it.
+struct ArxivEntry<'a> {
+    canonical: &'a str,
+    query_id: &'a str,
+    entry: &'a str,
+    entry_id: String,
+}
+
+/// Normalized fields parsed from one arXiv Atom entry.
+struct ArxivFields {
+    title: String,
+    authors: Vec<String>,
+    published_date: Option<String>,
+    published_year: Option<u32>,
+    abstract_text: Option<String>,
+    doi: Option<String>,
+    source_url: String,
+    pdf_url: Option<String>,
+}
+
+/// Normalized fields parsed from one CrossRef `message` object.
+struct CrossrefFields {
+    authors: Vec<String>,
+    published_date: Option<String>,
+    published_year: Option<u32>,
+    abstract_text: Option<String>,
+    source_url: String,
+    pdf_url: Option<String>,
+}
+
 /// Fetch and normalize metadata for a validated `PaperId`.
 pub(crate) fn fetch(
     transport: &dyn HttpTransport,
@@ -89,72 +127,133 @@ pub(crate) fn parse_arxiv_atom(
         return Err("expected arXiv identifier".to_owned());
     };
 
-    let entry = extract_tag_inner(xml, "entry")
+    let entry = extract_tag_inner(xml, XmlTag("entry"))
         .ok_or_else(|| format!("arXiv feed contained no <entry> for {canonical}"))?;
+    let entry = ArxivEntry {
+        canonical,
+        query_id,
+        entry,
+        entry_id: arxiv_entry_id(entry),
+    };
+    let fields = entry.fields(pdf_base_override)?;
+    Ok(fields.into_paper(id, canonical))
+}
 
-    let entry_id = extract_tag_inner(entry, "id")
+fn arxiv_entry_id(entry: &str) -> String {
+    extract_tag_inner(entry, XmlTag("id"))
         .map(|s| decode_xml_entities(s.trim()))
-        .unwrap_or_default();
-    if entry_id.contains("/api/errors") {
-        let summary = extract_tag_inner(entry, "summary")
+        .unwrap_or_default()
+}
+
+impl<'a> ArxivEntry<'a> {
+    fn fields(&self, pdf_base_override: Option<&str>) -> Result<ArxivFields, String> {
+        self.reject_api_error()?;
+        let (published_date, published_year) = self.published();
+        Ok(ArxivFields {
+            title: self.title()?,
+            authors: self.authors()?,
+            published_date,
+            published_year,
+            abstract_text: self.abstract_text(),
+            doi: self.doi(),
+            source_url: self.source_url(),
+            pdf_url: self.pdf_url(pdf_base_override),
+        })
+    }
+
+    fn reject_api_error(&self) -> Result<(), String> {
+        if !self.entry_id.contains("/api/errors") {
+            return Ok(());
+        }
+        let summary = extract_tag_inner(self.entry, XmlTag("summary"))
             .map(normalize_xml_text)
             .unwrap_or_else(|| "unknown arXiv API error".to_owned());
-        return Err(format!("arXiv API error for {canonical}: {summary}"));
+        Err(format!("arXiv API error for {}: {summary}", self.canonical))
     }
 
-    let raw_title = extract_tag_inner(entry, "title")
-        .ok_or_else(|| format!("arXiv entry missing <title> for {canonical}"))?;
-    let title = normalize_xml_text(raw_title);
-    if title.is_empty() || title.eq_ignore_ascii_case("error") {
-        return Err(format!(
-            "arXiv entry returned invalid title for {canonical}"
-        ));
+    fn title(&self) -> Result<String, String> {
+        let raw_title = extract_tag_inner(self.entry, XmlTag("title"))
+            .ok_or_else(|| format!("arXiv entry missing <title> for {}", self.canonical))?;
+        let title = normalize_xml_text(raw_title);
+        if title.is_empty() || title.eq_ignore_ascii_case("error") {
+            return Err(format!(
+                "arXiv entry returned invalid title for {}",
+                self.canonical
+            ));
+        }
+        Ok(title)
     }
 
-    let authors = extract_arxiv_authors(entry);
-    if authors.is_empty() {
-        return Err(format!("arXiv entry missing authors for {canonical}"));
+    fn authors(&self) -> Result<Vec<String>, String> {
+        let authors = extract_arxiv_authors(self.entry);
+        if authors.is_empty() {
+            return Err(format!(
+                "arXiv entry missing authors for {}",
+                self.canonical
+            ));
+        }
+        Ok(authors)
     }
 
-    let published_raw = extract_tag_inner(entry, "published").map(str::trim);
-    let (published_date, published_year) = parse_iso_date(published_raw.unwrap_or_default());
+    fn published(&self) -> (Option<String>, Option<u32>) {
+        parse_iso_date(
+            extract_tag_inner(self.entry, XmlTag("published"))
+                .map(str::trim)
+                .unwrap_or_default(),
+        )
+    }
 
-    let abstract_text = extract_tag_inner(entry, "summary")
-        .map(normalize_xml_text)
-        .filter(|s| !s.is_empty());
+    fn abstract_text(&self) -> Option<String> {
+        extract_tag_inner(self.entry, XmlTag("summary"))
+            .map(normalize_xml_text)
+            .filter(|s| !s.is_empty())
+    }
 
-    let doi = extract_tag_inner(entry, "arxiv:doi")
-        .or_else(|| extract_tag_inner(entry, "doi"))
-        .map(|s| decode_xml_entities(s.trim()).to_ascii_lowercase())
-        .filter(|s| s.starts_with("10."));
+    fn doi(&self) -> Option<String> {
+        extract_tag_inner(self.entry, XmlTag("arxiv:doi"))
+            .or_else(|| extract_tag_inner(self.entry, XmlTag("doi")))
+            .map(|s| decode_xml_entities(s.trim()).to_ascii_lowercase())
+            .filter(|s| s.starts_with("10."))
+    }
 
-    let source_url = if entry_id.starts_with("http://") || entry_id.starts_with("https://") {
-        entry_id
-    } else {
-        format!("https://arxiv.org/abs/{query_id}")
-    };
+    fn source_url(&self) -> String {
+        if self.entry_id.starts_with("http://") || self.entry_id.starts_with("https://") {
+            self.entry_id.clone()
+        } else {
+            format!("https://arxiv.org/abs/{}", self.query_id)
+        }
+    }
 
-    let pdf_url = match pdf_base_override {
-        Some(base) => Some(format!("{}/{}.pdf", base.trim_end_matches('/'), query_id)),
-        None => extract_arxiv_pdf_link(entry)
-            .or_else(|| Some(format!("{DEFAULT_ARXIV_PDF_BASE}/{query_id}.pdf"))),
-    };
+    fn pdf_url(&self, pdf_base_override: Option<&str>) -> Option<String> {
+        match pdf_base_override {
+            Some(base) => Some(format!(
+                "{}/{}.pdf",
+                base.trim_end_matches('/'),
+                self.query_id
+            )),
+            None => extract_arxiv_pdf_link(self.entry)
+                .or_else(|| Some(format!("{DEFAULT_ARXIV_PDF_BASE}/{}.pdf", self.query_id))),
+        }
+    }
+}
 
-    let citekey = generate_citekey(&authors, published_year, &title);
-
-    Ok(Paper {
-        canonical_id: id.external_id(),
-        arxiv_id: Some(canonical.clone()),
-        doi,
-        title,
-        authors,
-        published_date,
-        published_year,
-        abstract_text,
-        source_url,
-        pdf_url,
-        citekey,
-    })
+impl ArxivFields {
+    fn into_paper(self, id: &super::identifier::PaperId, canonical: &str) -> Paper {
+        let citekey = generate_citekey(&self.authors, self.published_year, &self.title);
+        Paper {
+            canonical_id: id.external_id(),
+            arxiv_id: Some(canonical.to_owned()),
+            doi: self.doi,
+            title: self.title,
+            authors: self.authors,
+            published_date: self.published_date,
+            published_year: self.published_year,
+            abstract_text: self.abstract_text,
+            source_url: self.source_url,
+            pdf_url: self.pdf_url,
+            citekey,
+        }
+    }
 }
 
 /// Parse a CrossRef `/works/<doi>` JSON response into normalized `Paper`.
@@ -165,14 +264,27 @@ pub(crate) fn parse_crossref_json(
     let super::identifier::PaperId::Doi { canonical } = id else {
         return Err("expected DOI identifier".to_owned());
     };
-
     let root: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|error| format!("invalid CrossRef JSON for {canonical}: {error}"))?;
-    let message = root
-        .get("message")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| format!("CrossRef response missing 'message' object for {canonical}"))?;
+    let message = crossref_message(&root, canonical)?;
+    let title = crossref_title(message, canonical)?;
+    let fields = crossref_fields(message, canonical);
+    Ok(fields.into_paper(id, canonical, title))
+}
 
+fn crossref_message<'a>(
+    root: &'a serde_json::Value,
+    canonical: &str,
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
+    root.get("message")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| format!("CrossRef response missing 'message' object for {canonical}"))
+}
+
+fn crossref_title(
+    message: &serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+) -> Result<String, String> {
     let raw_title = message
         .get("title")
         .and_then(serde_json::Value::as_array)
@@ -183,65 +295,90 @@ pub(crate) fn parse_crossref_json(
     if title.is_empty() {
         return Err(format!("CrossRef response had empty title for {canonical}"));
     }
+    Ok(title)
+}
 
-    let authors = extract_crossref_authors(message);
+fn crossref_fields(
+    message: &serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+) -> CrossrefFields {
     let (published_date, published_year) = extract_crossref_date(message);
+    CrossrefFields {
+        authors: extract_crossref_authors(message),
+        published_date,
+        published_year,
+        abstract_text: crossref_abstract(message),
+        source_url: crossref_source_url(message, canonical),
+        pdf_url: extract_crossref_pdf_url(message),
+    }
+}
 
-    let abstract_text = message
+fn crossref_abstract(message: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    message
         .get("abstract")
         .and_then(serde_json::Value::as_str)
         .map(normalize_markup_text)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+}
 
-    let source_url = message
+fn crossref_source_url(
+    message: &serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+) -> String {
+    message
         .get("URL")
         .and_then(serde_json::Value::as_str)
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .map_or_else(|| format!("https://doi.org/{canonical}"), str::to_owned);
+        .map_or_else(|| format!("https://doi.org/{canonical}"), str::to_owned)
+}
 
-    let pdf_url = extract_crossref_pdf_url(message);
-    let arxiv_id = canonical.strip_prefix("10.48550/arxiv.").map(str::to_owned);
-
-    let citekey = generate_citekey(&authors, published_year, &title);
-
-    Ok(Paper {
-        canonical_id: id.external_id(),
-        arxiv_id,
-        doi: Some(canonical.clone()),
-        title,
-        authors,
-        published_date,
-        published_year,
-        abstract_text,
-        source_url,
-        pdf_url,
-        citekey,
-    })
+impl CrossrefFields {
+    fn into_paper(self, id: &super::identifier::PaperId, canonical: &str, title: String) -> Paper {
+        let citekey = generate_citekey(&self.authors, self.published_year, &title);
+        Paper {
+            canonical_id: id.external_id(),
+            arxiv_id: canonical.strip_prefix("10.48550/arxiv.").map(str::to_owned),
+            doi: Some(canonical.to_owned()),
+            title,
+            authors: self.authors,
+            published_date: self.published_date,
+            published_year: self.published_year,
+            abstract_text: self.abstract_text,
+            source_url: self.source_url,
+            pdf_url: self.pdf_url,
+            citekey,
+        }
+    }
 }
 
 /// Generate a deterministic citation key like `quek2026memo`.
 pub(crate) fn generate_citekey(authors: &[String], year: Option<u32>, title: &str) -> String {
-    let author_part = authors
+    let author_part = citekey_author_part(authors);
+    let year_part = year.map_or_else(|| "nd".to_owned(), |y| y.to_string());
+    let title_part = citekey_title_part(title);
+    format!("{author_part}{year_part}{title_part}")
+}
+
+fn citekey_author_part(authors: &[String]) -> String {
+    authors
         .first()
         .map(|name| extract_family_name(name))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "anon".to_owned());
+        .unwrap_or_else(|| "anon".to_owned())
+}
 
-    let year_part = year.map_or_else(|| "nd".to_owned(), |y| y.to_string());
-
+fn citekey_title_part(title: &str) -> String {
     let words: Vec<String> = title
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    let title_part = words
+    words
         .iter()
         .find(|w| !STOPWORDS.contains(&w.as_str()))
         .or_else(|| words.first())
         .cloned()
-        .unwrap_or_else(|| "paper".to_owned());
-
-    format!("{author_part}{year_part}{title_part}")
+        .unwrap_or_else(|| "paper".to_owned())
 }
 
 fn extract_family_name(name: &str) -> String {
@@ -302,58 +439,61 @@ fn extract_crossref_date(
     message: &serde_json::Map<String, serde_json::Value>,
 ) -> (Option<String>, Option<u32>) {
     for field in ["published-print", "published-online", "issued", "created"] {
-        let Some(parts) = message
-            .get(field)
-            .and_then(|v| v.get("date-parts"))
-            .and_then(serde_json::Value::as_array)
-            .and_then(|outer| outer.first())
-            .and_then(serde_json::Value::as_array)
-        else {
-            continue;
-        };
-        let Some(year) = parts
-            .first()
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|y| u32::try_from(y).ok())
-        else {
-            continue;
-        };
-        let month = parts.get(1).and_then(serde_json::Value::as_u64);
-        let day = parts.get(2).and_then(serde_json::Value::as_u64);
-        let formatted = match (month, day) {
-            (Some(m), Some(d)) => format!("{year:04}-{m:02}-{d:02}"),
-            (Some(m), None) => format!("{year:04}-{m:02}"),
-            _ => format!("{year:04}"),
-        };
-        return (Some(formatted), Some(year));
+        if let Some(date) = crossref_field_date(message, field) {
+            return date;
+        }
     }
     (None, None)
+}
+
+fn crossref_field_date(
+    message: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Option<(Option<String>, Option<u32>)> {
+    let parts = message
+        .get(field)
+        .and_then(|v| v.get("date-parts"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|outer| outer.first())
+        .and_then(serde_json::Value::as_array)?;
+    let year = parts
+        .first()
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|y| u32::try_from(y).ok())?;
+    Some(format_crossref_date(year, parts))
+}
+
+fn format_crossref_date(year: u32, parts: &[serde_json::Value]) -> (Option<String>, Option<u32>) {
+    let month = parts.get(1).and_then(serde_json::Value::as_u64);
+    let day = parts.get(2).and_then(serde_json::Value::as_u64);
+    let formatted = match (month, day) {
+        (Some(m), Some(d)) => format!("{year:04}-{m:02}-{d:02}"),
+        (Some(m), None) => format!("{year:04}-{m:02}"),
+        _ => format!("{year:04}"),
+    };
+    (Some(formatted), Some(year))
 }
 
 fn extract_crossref_pdf_url(
     message: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<String> {
     let links = message.get("link").and_then(serde_json::Value::as_array)?;
-    for link in links {
-        let Some(obj) = link.as_object() else {
-            continue;
-        };
-        let is_pdf = obj
-            .get("content-type")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|ct| ct.eq_ignore_ascii_case("application/pdf"));
-        if !is_pdf {
-            continue;
-        }
-        if let Some(url) = obj
-            .get("URL")
-            .and_then(serde_json::Value::as_str)
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        {
-            return Some(url.to_owned());
-        }
+    links.iter().find_map(crossref_pdf_link_url)
+}
+
+fn crossref_pdf_link_url(link: &serde_json::Value) -> Option<String> {
+    let obj = link.as_object()?;
+    let is_pdf = obj
+        .get("content-type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case("application/pdf"));
+    if !is_pdf {
+        return None;
     }
-    None
+    obj.get("URL")
+        .and_then(serde_json::Value::as_str)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(str::to_owned)
 }
 
 fn extract_arxiv_authors(entry: &str) -> Vec<String> {
@@ -372,7 +512,7 @@ fn extract_arxiv_authors(entry: &str) -> Vec<String> {
 
 /// Append the normalized `<name>` of one arXiv `<author>` block when present.
 fn push_arxiv_author(authors: &mut Vec<String>, block: &str) {
-    if let Some(name) = extract_tag_inner(block, "name") {
+    if let Some(name) = extract_tag_inner(block, XmlTag("name")) {
         let normalized = normalize_xml_text(name);
         if !normalized.is_empty() {
             authors.push(normalized);
@@ -389,7 +529,7 @@ fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
         };
         let tag = &after[..=close];
         if (tag.contains("title=\"pdf\"") || tag.contains("title='pdf'"))
-            && let Some(href) = extract_attr(tag, "href")
+            && let Some(href) = extract_attr(tag, AttrName("href"))
             && (href.starts_with("https://") || href.starts_with("http://"))
         {
             return Some(decode_xml_entities(href));
@@ -399,9 +539,9 @@ fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
     None
 }
 
-fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+fn extract_attr<'a>(tag: &'a str, attr: AttrName) -> Option<&'a str> {
     for quote in ['"', '\''] {
-        let needle = format!("{attr}={quote}");
+        let needle = format!("{}={quote}", attr.0);
         if let Some(idx) = tag.find(&needle) {
             let after = &tag[idx.saturating_add(needle.len())..];
             if let Some(end) = after.find(quote) {
@@ -412,10 +552,10 @@ fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     None
 }
 
-fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open_exact = format!("<{tag}>");
-    let open_with_attrs = format!("<{tag} ");
-    let close = format!("</{tag}>");
+fn extract_tag_inner<'a>(xml: &'a str, tag: XmlTag) -> Option<&'a str> {
+    let open_exact = format!("<{}>", tag.0);
+    let open_with_attrs = format!("<{} ", tag.0);
+    let close = format!("</{}>", tag.0);
 
     let start_idx = if let Some(idx) = xml.find(&open_exact) {
         idx.saturating_add(open_exact.len())
@@ -451,30 +591,38 @@ fn normalize_xml_text(raw: &str) -> String {
 }
 
 fn normalize_markup_text(raw: &str) -> String {
+    collapse_whitespace(&decode_xml_entities(&strip_markup_tags(raw)))
+}
+
+fn strip_markup_tags(raw: &str) -> String {
     let mut stripped = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(lt) = rest.find('<') {
         stripped.push_str(&rest[..lt]);
-        let after = &rest[lt.saturating_add(1)..];
-        let Some(gt) = after.find('>') else {
-            stripped.push_str(&rest[lt..]);
-            rest = "";
-            break;
-        };
-        let tag = after[..gt].trim().to_ascii_lowercase();
-        if tag == "br"
-            || tag == "br/"
-            || tag == "/p"
-            || tag == "/jats:p"
-            || tag == "p"
-            || tag == "jats:p"
-        {
-            stripped.push(' ');
-        }
-        rest = &after[gt.saturating_add(1)..];
+        rest = strip_one_tag(&mut stripped, &rest[lt..]);
     }
     stripped.push_str(rest);
-    collapse_whitespace(&decode_xml_entities(&stripped))
+    stripped
+}
+
+/// Strip one `<...>` tag at the start of `rest`, returning the remainder.
+fn strip_one_tag<'a>(stripped: &mut String, rest: &'a str) -> &'a str {
+    let after = &rest[1..];
+    let Some(gt) = after.find('>') else {
+        stripped.push_str(rest);
+        return "";
+    };
+    if markup_tag_is_break(&after[..gt]) {
+        stripped.push(' ');
+    }
+    &after[gt.saturating_add(1)..]
+}
+
+fn markup_tag_is_break(tag: &str) -> bool {
+    matches!(
+        tag.trim().to_ascii_lowercase().as_str(),
+        "br" | "br/" | "/p" | "/jats:p" | "p" | "jats:p"
+    )
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -486,20 +634,26 @@ fn decode_xml_entities(input: &str) -> String {
     let mut rest = input;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
-        let after_amp = &rest[amp.saturating_add(1)..];
-        if let Some(semi) = after_amp.find(';') {
-            let entity = &after_amp[..semi];
-            if let Some(decoded) = decode_single_entity(entity) {
-                out.push_str(&decoded);
-                rest = &after_amp[semi.saturating_add(1)..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after_amp;
+        rest = decode_one_entity(&mut out, &rest[amp..]);
     }
     out.push_str(rest);
     out
+}
+
+/// Decode one `&...;` entity at the start of `rest`, returning the remainder.
+fn decode_one_entity<'a>(out: &mut String, rest: &'a str) -> &'a str {
+    let after_amp = &rest[1..];
+    let Some(semi) = after_amp.find(';') else {
+        out.push('&');
+        return after_amp;
+    };
+    let entity = &after_amp[..semi];
+    let Some(decoded) = decode_single_entity(entity) else {
+        out.push('&');
+        return after_amp;
+    };
+    out.push_str(&decoded);
+    &after_amp[semi.saturating_add(1)..]
 }
 
 fn decode_single_entity(entity: &str) -> Option<String> {
