@@ -4,62 +4,13 @@
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         crate::MemoryCmd::ImportAuthenticated(args) => crate::authimportcmd::run(args),
-        crate::MemoryCmd::Explain {
-            root,
-            assertion,
-            max_nodes,
-            max_excerpt_bytes,
-            json: _json,
-        } => run_explain(
-            root,
-            assertion,
-            mneme_memory::Policy {
-                max_explanation_nodes: max_nodes,
-                max_excerpt_bytes,
-            },
-        ),
-        crate::MemoryCmd::Beliefs {
-            root,
-            scope,
-            at,
-            include_hypothetical,
-            include_disputed,
-            layer,
-        } => run_beliefs(BeliefArgs {
-            root,
-            scope,
-            at,
-            filter: BeliefFilter {
-                include_hypothetical,
-                include_disputed,
-            },
-            layer: layer.to_memory_layer(),
-        }),
-        crate::MemoryCmd::Diff {
-            root,
-            scope,
-            at,
-            from,
-            to,
-            start,
-            end,
-            layer,
-            slots,
-        } => run_diff(DiffArgs {
-            root,
-            scope,
-            at,
-            from,
-            to,
-            start,
-            end,
-            layer: layer.to_memory_layer(),
-            slots,
-        }),
+        crate::MemoryCmd::Explain(args) => run_explain(args),
+        crate::MemoryCmd::Beliefs(args) => run_beliefs(args),
+        crate::MemoryCmd::Diff(args) => run_diff(args),
         crate::MemoryCmd::Conflicts { root, scope, at } => run_conflicts(root, scope, at),
         crate::MemoryCmd::Corroboration { root, assertion } => run_corroboration(root, assertion),
         crate::MemoryCmd::Revisions { root, record } => run_revisions(root, record),
-        command @ crate::MemoryCmd::Retain { .. } => run_retain_command(command),
+        crate::MemoryCmd::Retain(args) => run_retain(args),
         crate::MemoryCmd::Revise(args) => crate::revisecmd::run(args),
         crate::MemoryCmd::RetentionStatus { root, operation } => run_status(root, operation),
         crate::MemoryCmd::RetentionResume { root, operation } => run_resume(root, operation),
@@ -90,29 +41,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             options,
             limits,
         } => crate::consolidatecmd::run(root, options, &limits),
-        crate::MemoryCmd::Prove {
-            root,
-            scope,
-            goal,
-            rules,
-            mode,
-            local,
-            at,
-            attach,
-            remote_attach,
-            limits,
-        } => crate::prologcmd::run(crate::prologcmd::ProveCommand {
-            root,
-            scope,
-            goal,
-            rules,
-            mode: mode.query_mode(),
-            local_variables: local,
-            at,
-            attach,
-            remote_attach,
-            limits,
-        }),
+        crate::MemoryCmd::Prove(args) => crate::prologcmd::run(args),
         crate::MemoryCmd::Serve(args) => crate::federationcmd::run_serve(args),
         crate::MemoryCmd::DiscoverRelations {
             root,
@@ -131,43 +60,31 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
     }
 }
 
-fn run_retain_command(
-    command: crate::MemoryCmd,
-) -> Result<std::process::ExitCode, crate::CliError> {
-    let crate::MemoryCmd::Retain {
-        root,
-        operation,
-        scope,
-        actor,
-        idempotency_key,
-        selector,
-        effective,
-        dry_run,
-    } = command
-    else {
-        return Err(crate::CliError::Message(
-            "retention dispatch received a non-retention command".to_owned(),
-        ));
-    };
-    run_retain(RetentionArgs {
-        root,
-        operation,
-        scope,
-        actor,
-        idempotency_key,
-        source: selector.source,
-        assertion: selector.assertion,
-        digest: selector.digest,
-        effective,
-        dry_run,
-    })
-}
-
-fn run_explain(
+#[derive(clap::Args)]
+pub(crate) struct ExplainArgs {
     root: std::path::PathBuf,
     assertion: String,
-    policy: mneme_memory::Policy,
-) -> Result<std::process::ExitCode, crate::CliError> {
+    #[arg(long, default_value_t = 64)]
+    max_nodes: usize,
+    #[arg(long, default_value_t = 4096)]
+    max_excerpt_bytes: usize,
+    /// Emit structured JSON output (default format).
+    #[arg(long)]
+    json: bool,
+}
+
+pub(crate) fn run_explain(args: ExplainArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let ExplainArgs {
+        root,
+        assertion,
+        max_nodes,
+        max_excerpt_bytes,
+        json: _json,
+    } = args;
+    let policy = mneme_memory::Policy {
+        max_explanation_nodes: max_nodes,
+        max_excerpt_bytes,
+    };
     let mut workspace = open(&root)?;
     let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let assertion = parse_record(&assertion)?;
@@ -215,34 +132,49 @@ fn explanation_json(explanation: &mneme_memory::Explanation) -> serde_json::Valu
     })
 }
 
-struct BeliefArgs {
+#[derive(clap::Args)]
+pub(crate) struct BeliefArgs {
     root: std::path::PathBuf,
+    #[arg(long)]
     scope: String,
+    #[arg(long)]
     at: String,
+    #[command(flatten)]
     filter: BeliefFilter,
-    layer: mneme_memory::QueryLayer,
+    /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
+    #[arg(long, value_enum, default_value_t = crate::checkcmd::LayerArg::Certain)]
+    layer: crate::checkcmd::LayerArg,
 }
 
 fn run_beliefs(args: BeliefArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&args.root)?;
     let belief = belief_view(&args.scope, &args.at, args.filter)?;
+    let layer = args.layer.to_memory_layer();
     // One view produces both the beliefs and the revision they are labelled
     // with, so a commit landing mid-command cannot pair old beliefs with the
     // newer revision.
     let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let view = memory.view().map_err(memory_error)?;
+    print(&belief_document(&view, &belief, layer)?)
+}
+
+fn belief_document(
+    view: &mneme_memory::View,
+    belief: &mneme_memory::BeliefView,
+    layer: mneme_memory::QueryLayer,
+) -> Result<serde_json::Value, crate::CliError> {
     let beliefs = view
-        .current_beliefs_in_layer(&belief, args.layer)
+        .current_beliefs_in_layer(belief, layer)
         .map_err(memory_error)?;
     let belief_items: Vec<serde_json::Value> = beliefs
         .iter()
         .map(|(assertion, item_layer)| layered_assertion_json(assertion, item_layer.name()))
         .collect();
-    print(&serde_json::json!({
+    Ok(serde_json::json!({
         "revision": view.revision().to_hex(),
         "scope": belief.scope.to_string(),
         "at": belief.at.to_rfc3339(),
-        "layer": args.layer.name(),
+        "layer": layer.name(),
         "beliefs": belief_items,
     }))
 }
@@ -261,15 +193,31 @@ fn layered_assertion_json(
     value
 }
 
-struct DiffArgs {
+#[derive(clap::Args)]
+pub(crate) struct DiffArgs {
     root: std::path::PathBuf,
+    #[arg(long)]
     scope: String,
+    /// Cut instant at which slot status (`Active` / `Dead` / `Absent`) is evaluated.
+    #[arg(long)]
     at: String,
+    /// Earlier workspace revision hex (defaults to current revision).
+    #[arg(long)]
     from: Option<String>,
+    /// Later workspace revision hex (defaults to current revision).
+    #[arg(long)]
     to: Option<String>,
+    /// Optional half-open valid-time window start (defaults to `-∞`).
+    #[arg(long)]
     start: Option<String>,
+    /// Optional half-open valid-time window end (defaults to `+∞`).
+    #[arg(long)]
     end: Option<String>,
-    layer: mneme_memory::QueryLayer,
+    /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
+    #[arg(long, value_enum, default_value_t = crate::checkcmd::LayerArg::Certain)]
+    layer: crate::checkcmd::LayerArg,
+    /// Optional explicit `<subject_hex>:<predicate>` slots to classify as `Active` / `Dead` / `Absent`.
+    #[arg(long = "slot", value_name = "SUBJECT_HEX:PREDICATE")]
     slots: Vec<String>,
 }
 
@@ -287,7 +235,7 @@ fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let request = mneme_memory::SlotDiffRequest {
         scope,
         at,
-        layer: args.layer,
+        layer: args.layer.to_memory_layer(),
         slots: parse_slot_specs(args.slots)?,
     };
     let before = load_view_at(&workspace, window.before)?;
@@ -573,16 +521,24 @@ fn run_revisions(
     print(&serde_json::json!(entries))
 }
 
-struct RetentionArgs {
+#[derive(clap::Args)]
+pub(crate) struct RetentionArgs {
     root: std::path::PathBuf,
+    /// expire, retract, prune, forget, or kernel-contract.
     operation: String,
+    #[arg(long)]
     scope: String,
+    #[arg(long)]
     actor: String,
+    #[arg(long)]
     idempotency_key: String,
-    source: Option<String>,
-    assertion: Option<String>,
-    digest: Option<String>,
+    #[command(flatten)]
+    selector: crate::RetentionSelector,
+    /// Effective instant for valid-time expiry.
+    #[arg(long)]
     effective: Option<String>,
+    /// Review the impact plan without committing a barrier.
+    #[arg(long)]
     dry_run: bool,
 }
 
@@ -593,16 +549,19 @@ fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliE
         scope,
         actor,
         idempotency_key,
-        source,
-        assertion,
-        digest,
+        selector,
         effective,
         dry_run,
     } = args;
     let mut workspace = open(&root)?;
     let operation = parse_operation(&operation)?;
     let scope = parse_scope(&scope)?;
-    let selector = parse_selector(operation, source, assertion, digest)?;
+    let selector = parse_selector(
+        operation,
+        selector.source,
+        selector.assertion,
+        selector.digest,
+    )?;
     let effective = parse_effective(operation, effective)?;
     let request = mneme_retention::Request {
         actor,
@@ -931,9 +890,11 @@ fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
         .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, clap::Args)]
 struct BeliefFilter {
+    #[arg(long)]
     include_hypothetical: bool,
+    #[arg(long)]
     include_disputed: bool,
 }
 

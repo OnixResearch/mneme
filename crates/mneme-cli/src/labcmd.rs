@@ -625,13 +625,18 @@ fn target_properties(prepared: &PreparedIngest, external_id: String) -> mneme_co
             mneme_core::Value::string(prepared.suite.clone()),
         ),
     ];
-    let repo = prepared.target_repo.as_ref().map(|repo| {
+    mneme_core::Value::symbol_dictionary(required.into_iter().chain(target_repo_property(prepared)))
+}
+
+fn target_repo_property(
+    prepared: &PreparedIngest,
+) -> Option<(mneme_core::Symbol, mneme_core::Value)> {
+    prepared.target_repo.as_ref().map(|repo| {
         (
             mneme_core::Symbol::from("target-repo"),
             mneme_core::Value::string(repo.clone()),
         )
-    });
-    mneme_core::Value::symbol_dictionary(required.into_iter().chain(repo))
+    })
 }
 
 fn add_target_owner(
@@ -709,15 +714,10 @@ fn add_target_revision_entity(
         mneme_core::Symbol::from("target-rev"),
         mneme_core::Value::string(rev.clone()),
     ));
-    if let Some(repo) = &prepared.target_repo {
-        prop_entries.push((
-            mneme_core::Symbol::from("target-repo"),
-            mneme_core::Value::string(repo.clone()),
-        ));
-    }
+    prop_entries.extend(target_repo_property(prepared));
     debug_assert_eq!(
-        prop_entries.len() + usize::from(prepared.target_repo.is_none()),
-        3
+        prop_entries.len(),
+        if prepared.target_repo.is_some() { 3 } else { 2 }
     );
     builder.add_entity(
         draft_header(rid, &prepared.scope),

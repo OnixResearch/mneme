@@ -168,17 +168,7 @@ enum Command {
     /// Zero-write consistency check for `.mneme` files and AsciiDoc `[mneme]` blocks.
     Check(checkcmd::CheckArgs),
     /// Explain one current assertion with minimal-support antichains and ASPIC+ verdict.
-    Explain {
-        root: std::path::PathBuf,
-        assertion: String,
-        #[arg(long, default_value_t = 64)]
-        max_nodes: usize,
-        #[arg(long, default_value_t = 4096)]
-        max_excerpt_bytes: usize,
-        /// Emit structured JSON output (default format).
-        #[arg(long)]
-        json: bool,
-    },
+    Explain(memorycmd::ExplainArgs),
 }
 
 #[derive(Subcommand)]
@@ -216,59 +206,11 @@ pub(crate) enum MemoryCmd {
     /// Import one signed assertion bundle under an explicit local issuer policy.
     ImportAuthenticated(authimportcmd::ImportArgs),
     /// Explain one current assertion with bounded evidence and minimal-support antichains.
-    Explain {
-        root: std::path::PathBuf,
-        assertion: String,
-        #[arg(long, default_value_t = 64)]
-        max_nodes: usize,
-        #[arg(long, default_value_t = 4096)]
-        max_excerpt_bytes: usize,
-        /// Emit structured JSON output (default format).
-        #[arg(long)]
-        json: bool,
-    },
+    Explain(memorycmd::ExplainArgs),
     /// Current beliefs under an explicit scope, time, and epistemic layer (`certain` or `shadow`).
-    Beliefs {
-        root: std::path::PathBuf,
-        #[arg(long)]
-        scope: String,
-        #[arg(long)]
-        at: String,
-        #[arg(long)]
-        include_hypothetical: bool,
-        #[arg(long)]
-        include_disputed: bool,
-        /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
-        #[arg(long, value_enum, default_value_t = checkcmd::LayerArg::Certain)]
-        layer: checkcmd::LayerArg,
-    },
+    Beliefs(memorycmd::BeliefArgs),
     /// Compare two workspace revisions (or as-of slots) with 3-way `Active` / `Dead` / `Absent` classification.
-    Diff {
-        root: std::path::PathBuf,
-        #[arg(long)]
-        scope: String,
-        /// Cut instant at which slot status (`Active` / `Dead` / `Absent`) is evaluated.
-        #[arg(long)]
-        at: String,
-        /// Earlier workspace revision hex (defaults to current revision).
-        #[arg(long)]
-        from: Option<String>,
-        /// Later workspace revision hex (defaults to current revision).
-        #[arg(long)]
-        to: Option<String>,
-        /// Optional half-open valid-time window start (defaults to `-∞`).
-        #[arg(long)]
-        start: Option<String>,
-        /// Optional half-open valid-time window end (defaults to `+∞`).
-        #[arg(long)]
-        end: Option<String>,
-        /// Evaluation layer: `certain` (accepted only) or `shadow` (accepted + proposed overlay).
-        #[arg(long, value_enum, default_value_t = checkcmd::LayerArg::Certain)]
-        layer: checkcmd::LayerArg,
-        /// Optional explicit `<subject_hex>:<predicate>` slots to classify as `Active` / `Dead` / `Absent`.
-        #[arg(long = "slot", value_name = "SUBJECT_HEX:PREDICATE")]
-        slots: Vec<String>,
-    },
+    Diff(memorycmd::DiffArgs),
     /// Detected conflicts in a belief view.
     Conflicts {
         root: std::path::PathBuf,
@@ -293,25 +235,7 @@ pub(crate) enum MemoryCmd {
     /// it accepts: expiry takes `--assertion`, retraction takes `--assertion`
     /// or `--source`, kernel-contract takes `--assertion`, and pruning or
     /// forgetting takes `--source` or `--digest`.
-    Retain {
-        root: std::path::PathBuf,
-        /// expire, retract, prune, forget, or kernel-contract.
-        operation: String,
-        #[arg(long)]
-        scope: String,
-        #[arg(long)]
-        actor: String,
-        #[arg(long)]
-        idempotency_key: String,
-        #[command(flatten)]
-        selector: RetentionSelector,
-        /// Effective instant for valid-time expiry.
-        #[arg(long)]
-        effective: Option<String>,
-        /// Review the impact plan without committing a barrier.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Retain(memorycmd::RetentionArgs),
     /// Plan a Hansson kernel contraction or Levi-identity belief revision
     /// (`B * φ = (B ÷_σ ¬φ) + φ`) without mutating workspace state.
     Revise(revisecmd::ReviseArgs),
@@ -389,35 +313,7 @@ pub(crate) enum MemoryCmd {
     /// The goal is either `predicate(term, ...)` text or a tagged JSON atom,
     /// and the rule file is a tagged JSON dictionary with `rules`,
     /// optional `features` and optional `allowed-predicates`.
-    Prove {
-        root: std::path::PathBuf,
-        #[arg(long)]
-        scope: String,
-        /// Goal atom, as text or as a tagged JSON atom document.
-        #[arg(long)]
-        goal: String,
-        /// Tagged JSON Prolog program document.
-        #[arg(long)]
-        rules: std::path::PathBuf,
-        /// Ground test, first witness, bounded enumeration, or bounded collection.
-        #[arg(long, value_enum, default_value_t = ProveModeArg::GroundTest)]
-        mode: ProveModeArg,
-        /// Keep a named goal variable in the query but omit it from readback.
-        /// Repeat the option as needed.
-        #[arg(long = "local", value_name = "VARIABLE")]
-        local: Vec<String>,
-        /// Primary workspace revision to pin; defaults to the current head.
-        #[arg(long)]
-        at: Option<String>,
-        /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
-        /// Repeat the option to attach multiple vaults.
-        #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
-        attach: Vec<String>,
-        #[command(flatten)]
-        remote_attach: federationcmd::RemoteAttachOptions,
-        #[command(flatten)]
-        limits: ProveLimits,
-    },
+    Prove(prologcmd::ProveCommand),
     /// Serve one vault strictly read-only over `irpc` (Iroh and optional Quinn).
     Serve(federationcmd::ServeArgs),
     /// Automatically discover proposed relations across committed documents
@@ -1216,19 +1112,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Code { command } => codecmd::run(command),
         Command::Lab { command } => labcmd::run(command),
         Command::Check(args) => checkcmd::run(args),
-        Command::Explain {
-            root,
-            assertion,
-            max_nodes,
-            max_excerpt_bytes,
-            json,
-        } => memorycmd::run(MemoryCmd::Explain {
-            root,
-            assertion,
-            max_nodes,
-            max_excerpt_bytes,
-            json,
-        }),
+        Command::Explain(args) => memorycmd::run_explain(args),
     }
 }
 

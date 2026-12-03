@@ -215,7 +215,7 @@ fn append_markup_segment(html: &str, pos: usize, out: &mut String) -> Option<usi
     out.push_str(&decode_entities(&html[pos..pos.saturating_add(lt_rel)]));
     let tag_start = pos.saturating_add(lt_rel);
     if let Some(math_end) = math_fragment_end(html, tag_start) {
-        push_math(html, tag_start, math_end, out);
+        push_math(&html[tag_start..math_end], out);
         return Some(math_end);
     }
     let gt_rel = html[tag_start..].find('>')?;
@@ -234,8 +234,8 @@ fn math_fragment_end(html: &str, tag_start: usize) -> Option<usize> {
     )
 }
 
-fn push_math(html: &str, tag_start: usize, math_end: usize, out: &mut String) {
-    if let Some(tex) = extract_math_tex(&html[tag_start..math_end]) {
+fn push_math(fragment: &str, out: &mut String) {
+    if let Some(tex) = extract_math_tex(fragment) {
         out.push_str("stem:[");
         out.push_str(&tex);
         out.push(']');

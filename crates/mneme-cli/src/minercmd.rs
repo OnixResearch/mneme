@@ -75,10 +75,10 @@ pub(crate) struct RunArgs {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CursorState {
-    miner_id: String,
-    miner_version: String,
-    cursor: Option<String>,
+struct CursorState<T> {
+    miner_id: T,
+    miner_version: T,
+    cursor: Option<T>,
 }
 
 /// Dispatch `mneme miner` subcommands.
@@ -332,12 +332,14 @@ fn save_miner_cursor(
     claim: &mneme_store::JobClaim,
     validated: &mneme_core::miner::ValidatedProposal,
 ) -> Result<(), crate::CliError> {
-    save_cursor_state(
-        claim,
-        &validated.miner_id,
-        &validated.miner_version,
-        validated.new_cursor.clone(),
-    )
+    let state = CursorState {
+        miner_id: validated.miner_id.as_str(),
+        miner_version: validated.miner_version.as_str(),
+        cursor: validated.new_cursor.as_deref(),
+    };
+    let bytes =
+        serde_json::to_vec(&state).map_err(|error| crate::CliError::Message(error.to_string()))?;
+    claim.save_progress(&bytes).map_err(store_error)
 }
 
 fn print_miner_report(
@@ -633,46 +635,59 @@ fn resolve_allowed_file_roots(
             .saturating_add(attachments.len())
             .saturating_add(1),
     );
-    let working_dir = workspace_root.join("working");
-    if working_dir.is_dir()
-        && let Ok(canonical) = working_dir.canonicalize()
-    {
-        roots.push(canonical);
-    }
+    roots.extend(canonical_working_root(&workspace_root.join("working")));
     for attachment in attachments {
-        let candidate = if attachment.join(mneme_store::LEDGER_FILE).exists() {
-            attachment.join("working")
-        } else {
-            attachment.clone()
-        };
-        if candidate.is_dir()
-            && let Ok(canonical) = candidate.canonicalize()
-        {
-            roots.push(canonical);
-        }
+        roots.extend(canonical_attachment_root(attachment));
     }
     for root in explicit_roots {
-        let canonical = root.canonicalize().map_err(|error| {
-            crate::CliError::Message(format!(
-                "invalid --allow-file-root {}: {error}",
-                root.display()
-            ))
-        })?;
-        if !canonical.is_dir() {
-            return Err(crate::CliError::Message(format!(
-                "--allow-file-root {} is not a directory",
-                root.display()
-            )));
-        }
-        roots.push(canonical);
+        roots.push(canonical_explicit_root(root)?);
     }
     Ok(roots)
+}
+
+fn canonical_working_root(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !path.is_dir() {
+        return None;
+    }
+    path.canonicalize().ok()
+}
+
+fn canonical_attachment_root(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if path.join(mneme_store::LEDGER_FILE).exists() {
+        canonical_working_root(&path.join("working"))
+    } else {
+        canonical_working_root(path)
+    }
+}
+
+fn canonical_explicit_root(path: &std::path::Path) -> Result<std::path::PathBuf, crate::CliError> {
+    let canonical = path.canonicalize().map_err(|error| {
+        crate::CliError::Message(format!(
+            "invalid --allow-file-root {}: {error}",
+            path.display()
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(crate::CliError::Message(format!(
+            "--allow-file-root {} is not a directory",
+            path.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 fn resolve_contained_regular_file(
     raw_path: &str,
     allowed_roots: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, crate::CliError> {
+    let candidate = parse_file_path(raw_path)?;
+    inspect_requested_file(candidate, raw_path)?;
+    let canonical = canonical_file_path(candidate, raw_path)?;
+    inspect_contained_file(&canonical, allowed_roots)?;
+    Ok(canonical)
+}
+
+fn parse_file_path(raw_path: &str) -> Result<&std::path::Path, crate::CliError> {
     if raw_path.trim().is_empty()
         || raw_path.contains('\0')
         || raw_path.chars().any(char::is_control)
@@ -690,6 +705,13 @@ fn resolve_contained_regular_file(
             "miner filePath {raw_path:?} contains disallowed parent traversal (`..`)"
         )));
     }
+    Ok(candidate)
+}
+
+fn inspect_requested_file(
+    candidate: &std::path::Path,
+    raw_path: &str,
+) -> Result<(), crate::CliError> {
     let link_meta = std::fs::symlink_metadata(candidate).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot inspect miner filePath {raw_path:?}: {error}"
@@ -705,6 +727,13 @@ fn resolve_contained_regular_file(
             "miner filePath {raw_path:?} is not a regular file"
         )));
     }
+    Ok(())
+}
+
+fn canonical_file_path(
+    candidate: &std::path::Path,
+    raw_path: &str,
+) -> Result<std::path::PathBuf, crate::CliError> {
     let parent = candidate.parent().ok_or_else(|| {
         crate::CliError::Message(format!(
             "miner filePath {raw_path:?} has no parent directory"
@@ -723,7 +752,13 @@ fn resolve_contained_regular_file(
             "cannot canonicalize parent of miner filePath {raw_path:?}: {error}"
         ))
     })?;
-    let canonical_path = canonical_parent.join(file_name);
+    Ok(canonical_parent.join(file_name))
+}
+
+fn inspect_contained_file(
+    canonical_path: &std::path::Path,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<(), crate::CliError> {
     if !allowed_roots
         .iter()
         .any(|root| canonical_path.starts_with(root))
@@ -733,7 +768,11 @@ fn resolve_contained_regular_file(
             canonical_path.display()
         )));
     }
-    let final_meta = std::fs::symlink_metadata(&canonical_path).map_err(|error| {
+    inspect_canonical_file(canonical_path)
+}
+
+fn inspect_canonical_file(canonical_path: &std::path::Path) -> Result<(), crate::CliError> {
+    let final_meta = std::fs::symlink_metadata(canonical_path).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot inspect canonical miner filePath {}: {error}",
             canonical_path.display()
@@ -745,7 +784,7 @@ fn resolve_contained_regular_file(
             canonical_path.display()
         )));
     }
-    Ok(canonical_path)
+    Ok(())
 }
 
 fn open_regular_nofollow_nonblock(
@@ -1149,30 +1188,14 @@ fn to_record_drafts(records: &[mneme_core::RecordEnvelope]) -> Vec<mneme_store::
 
 fn load_cursor_state(
     claim: &mneme_store::JobClaim,
-) -> Result<Option<CursorState>, crate::CliError> {
+) -> Result<Option<CursorState<String>>, crate::CliError> {
     let Some(bytes) = claim.load_progress().map_err(store_error)? else {
         return Ok(None);
     };
-    let state: CursorState = serde_json::from_slice(&bytes).map_err(|error| {
+    let state = serde_json::from_slice(&bytes).map_err(|error| {
         crate::CliError::Message(format!("corrupt miner cursor state: {error}"))
     })?;
     Ok(Some(state))
-}
-
-fn save_cursor_state(
-    claim: &mneme_store::JobClaim,
-    miner_id: &str,
-    miner_version: &str,
-    cursor: Option<String>,
-) -> Result<(), crate::CliError> {
-    let state = CursorState {
-        miner_id: miner_id.to_owned(),
-        miner_version: miner_version.to_owned(),
-        cursor,
-    };
-    let bytes =
-        serde_json::to_vec(&state).map_err(|error| crate::CliError::Message(error.to_string()))?;
-    claim.save_progress(&bytes).map_err(store_error)
 }
 
 fn store_error(error: mneme_store::Failure) -> crate::CliError {

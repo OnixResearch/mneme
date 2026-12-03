@@ -6,18 +6,35 @@
 //! CLI only supplies the explicitly configured engine/profile and displays the
 //! typed response.
 
-/// Execute one `memory prove` command.
+#[derive(clap::Args)]
 pub(crate) struct ProveCommand {
-    pub(super) root: std::path::PathBuf,
-    pub(super) scope: String,
-    pub(super) goal: String,
-    pub(super) rules: std::path::PathBuf,
-    pub(super) mode: mneme_prolog::QueryMode,
-    pub(super) local_variables: Vec<String>,
-    pub(super) at: Option<String>,
-    pub(super) attach: Vec<String>,
-    pub(super) remote_attach: crate::federationcmd::RemoteAttachOptions,
-    pub(super) limits: crate::ProveLimits,
+    root: std::path::PathBuf,
+    #[arg(long)]
+    scope: String,
+    /// Goal atom, as text or as a tagged JSON atom document.
+    #[arg(long)]
+    goal: String,
+    /// Tagged JSON Prolog program document.
+    #[arg(long)]
+    rules: std::path::PathBuf,
+    /// Ground test, first witness, bounded enumeration, or bounded collection.
+    #[arg(long, value_enum, default_value_t = crate::ProveModeArg::GroundTest)]
+    mode: crate::ProveModeArg,
+    /// Keep a named goal variable in the query but omit it from readback.
+    /// Repeat the option as needed.
+    #[arg(long = "local", value_name = "VARIABLE")]
+    local: Vec<String>,
+    /// Primary workspace revision to pin; defaults to the current head.
+    #[arg(long)]
+    at: Option<String>,
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT_OR_IROH_URI>[@<REVISION>]`.
+    /// Repeat the option to attach multiple vaults.
+    #[arg(long = "attach", value_name = "ALIAS=TARGET[@REV]")]
+    attach: Vec<String>,
+    #[command(flatten)]
+    remote_attach: crate::federationcmd::RemoteAttachOptions,
+    #[command(flatten)]
+    limits: crate::ProveLimits,
 }
 
 pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate::CliError> {
@@ -56,7 +73,7 @@ fn prepare(command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
     let request_limits = command.limits.limits();
     let scope = crate::parse_scope_id(&command.scope)?;
     let metadata = capability_metadata(&engine, &program, &goal, &request_limits)?;
-    let variables = classify_variables(&goal, command.local_variables)?;
+    let variables = classify_variables(&goal, command.local)?;
     let sources = crate::federationcmd::resolve_reason_sources(
         attachments,
         &command.remote_attach,
@@ -73,7 +90,7 @@ fn prepare(command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
             primary_revision,
             sources,
             query: mneme_api::ReasonQuery {
-                mode: command.mode,
+                mode: command.mode.query_mode(),
                 goal,
                 variables,
                 rules: program.rules,
