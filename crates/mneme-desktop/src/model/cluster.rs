@@ -782,33 +782,51 @@ struct WalkSelection {
     coverage: ClusterCoverage,
 }
 
+/// Traversal caps after `clamp_bounds` validation.
+#[derive(Clone, Copy)]
+struct GraphBounds {
+    max_nodes: u32,
+    max_edges: u32,
+    max_depth: u32,
+}
+
+/// Inputs shared by every bounded graph selection phase.
+#[derive(Clone, Copy)]
+struct SelectionRequest<'a> {
+    workspace: &'a mneme_store::Workspace,
+    scope: &'a mneme_core::ScopeId,
+    suppressions: &'a [mneme_store::RetentionSuppression],
+    query: &'a ClusterQuery,
+    filter: &'a ParsedFilter,
+    bounds: GraphBounds,
+}
+
 fn build_graph(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     query: &ClusterQuery,
 ) -> Result<ClusterGraph, super::UiError> {
     let (max_nodes, max_edges, max_depth) = clamp_bounds(query)?;
+    let bounds = GraphBounds {
+        max_nodes,
+        max_edges,
+        max_depth,
+    };
     let metadata = super::ViewMetadata::capture(workspace, scope)?;
     let suppressions = workspace.active_suppressions()?;
     let filter = ParsedFilter::parse(query);
+    let request = SelectionRequest {
+        workspace,
+        scope,
+        suppressions: &suppressions,
+        query,
+        filter: &filter,
+        bounds,
+    };
 
     let mut selection = match query.mode {
-        ClusterMode::Neighborhood => select_neighborhood(
-            workspace,
-            scope,
-            &suppressions,
-            query,
-            &filter,
-            (max_nodes, max_edges, max_depth),
-        )?,
-        ClusterMode::Clusters | ClusterMode::Proposals => select_clusters_or_proposals(
-            workspace,
-            scope,
-            &suppressions,
-            query,
-            &filter,
-            (max_nodes, max_edges),
-        )?,
+        ClusterMode::Neighborhood => select_neighborhood(&request)?,
+        ClusterMode::Clusters | ClusterMode::Proposals => select_clusters_or_proposals(&request)?,
     };
 
     // Assign clusters according to grouping, optionally filter to one cluster,
@@ -831,191 +849,319 @@ fn build_graph(
         });
     }
 
-    finalize_graph(
-        metadata,
-        query,
-        (max_nodes, max_edges, max_depth),
-        selection,
-        &cluster_map,
-    )
+    finalize_graph(metadata, query, bounds, selection, &cluster_map)
 }
 
-fn select_neighborhood(
-    workspace: &mneme_store::Workspace,
-    scope: &mneme_core::ScopeId,
-    suppressions: &[mneme_store::RetentionSuppression],
-    query: &ClusterQuery,
-    filter: &ParsedFilter,
-    bounds: (u32, u32, u32),
-) -> Result<WalkSelection, super::UiError> {
-    let (max_nodes, max_edges, max_depth) = bounds;
+/// Whether the current relation scan should stop the enclosing BFS loop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkControl {
+    Continue,
+    Stop,
+}
+
+/// Bounded breadth-first neighborhood walk over canonical relation rows.
+struct NeighborhoodWalk<'a> {
+    workspace: &'a mneme_store::Workspace,
+    scope: &'a mneme_core::ScopeId,
+    suppressions: &'a [mneme_store::RetentionSuppression],
+    query: &'a ClusterQuery,
+    filter: &'a ParsedFilter,
+    max_nodes_usize: usize,
+    max_edges_usize: usize,
+    max_edges: u32,
+    max_depth: u32,
+    nodes: std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    depths: std::collections::BTreeMap<mneme_core::RecordId, u32>,
+    edges_by_id: std::collections::BTreeMap<mneme_core::RecordId, CandidateEdge>,
+    seen_relations: std::collections::BTreeSet<mneme_core::RecordId>,
+    available_types: std::collections::BTreeSet<String>,
+    queue: std::collections::VecDeque<(mneme_core::RecordId, u32)>,
+    coverage: ClusterCoverage,
+}
+
+impl NeighborhoodWalk<'_> {
+    fn expand(&mut self) -> Result<(), super::UiError> {
+        while let Some((node_id, depth)) = self.queue.pop_front() {
+            if self.edges_by_id.len() >= self.max_edges_usize {
+                self.coverage.edge_limit_reached = true;
+                break;
+            }
+            let incident = query_incident_relations(
+                self.workspace,
+                self.scope,
+                node_id,
+                self.query.relation_type.as_deref(),
+                self.max_edges.saturating_mul(2).min(OVERVIEW_RELATION_PAGE),
+            )?;
+            for rel_meta in incident {
+                if self.admit_relation(node_id, depth, rel_meta)? == WalkControl::Stop {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_relation(
+        &mut self,
+        node_id: mneme_core::RecordId,
+        depth: u32,
+        rel_meta: mneme_store::RelationMetadata,
+    ) -> Result<WalkControl, super::UiError> {
+        self.available_types.insert(rel_meta.relation_type.clone());
+        if !self.seen_relations.insert(rel_meta.record_id) {
+            return Ok(WalkControl::Continue);
+        }
+        self.coverage.candidate_relations_seen =
+            self.coverage.candidate_relations_seen.saturating_add(1);
+        if !self.filter.matches_relation_type(&rel_meta.relation_type) {
+            return Ok(WalkControl::Continue);
+        }
+        let (Some(from_id), Some(to_id)) = (rel_meta.from_id, rel_meta.to_id) else {
+            self.coverage.omitted_non_entity_relations =
+                self.coverage.omitted_non_entity_relations.saturating_add(1);
+            return Ok(WalkControl::Continue);
+        };
+        if is_forgotten(self.suppressions, rel_meta.record_id)
+            || is_forgotten(self.suppressions, from_id)
+            || is_forgotten(self.suppressions, to_id)
+        {
+            return Ok(WalkControl::Continue);
+        }
+        let other = if from_id == node_id { to_id } else { from_id };
+        if !self.nodes.contains_key(&other) {
+            if depth >= self.max_depth {
+                self.coverage.depth_limit_reached = true;
+                return Ok(WalkControl::Continue);
+            }
+            if self.nodes.len() >= self.max_nodes_usize {
+                self.coverage.node_limit_reached = true;
+                return Ok(WalkControl::Continue);
+            }
+        }
+        if self.edges_by_id.len() >= self.max_edges_usize {
+            self.coverage.edge_limit_reached = true;
+            return Ok(WalkControl::Stop);
+        }
+        self.admit_candidate(other, depth, rel_meta)
+    }
+
+    fn admit_candidate(
+        &mut self,
+        other: mneme_core::RecordId,
+        depth: u32,
+        rel_meta: mneme_store::RelationMetadata,
+    ) -> Result<WalkControl, super::UiError> {
+        let Some(cand) =
+            load_relation_candidate(self.workspace, self.scope, self.suppressions, rel_meta)?
+        else {
+            self.coverage.omitted_non_entity_relations =
+                self.coverage.omitted_non_entity_relations.saturating_add(1);
+            return Ok(WalkControl::Continue);
+        };
+        if cand.status == EdgeEpistemicStatus::Rejected
+            && self.query.epistemic != EpistemicFilter::IncludeRejected
+            && self.filter.status != Some(EdgeEpistemicStatus::Rejected)
+        {
+            self.coverage.rejected_relations_hidden =
+                self.coverage.rejected_relations_hidden.saturating_add(1);
+        }
+        if !self.filter.admits_status(cand.status, self.query.epistemic) {
+            return Ok(WalkControl::Continue);
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.nodes.entry(other) {
+            let Some(other_meta) =
+                load_entity_metadata(self.workspace, self.scope, self.suppressions, other)?
+            else {
+                self.coverage.omitted_non_entity_relations =
+                    self.coverage.omitted_non_entity_relations.saturating_add(1);
+                return Ok(WalkControl::Continue);
+            };
+            self.coverage.candidate_entities_seen =
+                self.coverage.candidate_entities_seen.saturating_add(1);
+            if !self.filter.matches_entity(&other_meta)
+                && !self.filter.words.is_empty()
+                && self.filter.entity_type.is_some()
+            {
+                return Ok(WalkControl::Continue);
+            }
+            entry.insert(other_meta);
+            self.depths.insert(other, depth.saturating_add(1));
+            self.queue.push_back((other, depth.saturating_add(1)));
+        }
+        if self.nodes.contains_key(&cand.from) && self.nodes.contains_key(&cand.to) {
+            self.edges_by_id.insert(cand.meta.record_id, cand);
+        }
+        Ok(WalkControl::Continue)
+    }
+
+    fn into_selection(self, center: mneme_core::RecordId) -> WalkSelection {
+        WalkSelection {
+            nodes: self.nodes,
+            depths: self.depths,
+            edges: self.edges_by_id.into_values().collect(),
+            available_types: self.available_types,
+            center: Some(center),
+            coverage: self.coverage,
+        }
+    }
+}
+
+fn resolve_neighborhood_seed(
+    request: &SelectionRequest<'_>,
+) -> Result<(Option<mneme_store::EntityMetadata>, u32), super::UiError> {
+    let SelectionRequest {
+        workspace,
+        scope,
+        suppressions,
+        query,
+        filter,
+        bounds,
+    } = *request;
+    match query.center {
+        Some(center_id) => Ok((
+            load_entity_metadata(workspace, scope, suppressions, center_id)?,
+            0_u32,
+        )),
+        None => {
+            let (found, seen) = find_matching_entities(workspace, scope, suppressions, filter, 1)?;
+            Ok((found.into_iter().next(), seen))
+        }
+    }
+}
+
+fn empty_neighborhood(candidate_entities_seen: u32) -> WalkSelection {
+    WalkSelection {
+        nodes: std::collections::BTreeMap::new(),
+        depths: std::collections::BTreeMap::new(),
+        edges: Vec::new(),
+        available_types: std::collections::BTreeSet::new(),
+        center: None,
+        coverage: ClusterCoverage {
+            node_limit_reached: false,
+            edge_limit_reached: false,
+            depth_limit_reached: false,
+            candidate_entities_seen,
+            candidate_relations_seen: 0,
+            omitted_non_entity_relations: 0,
+            rejected_relations_hidden: 0,
+        },
+    }
+}
+
+fn select_neighborhood(request: &SelectionRequest<'_>) -> Result<WalkSelection, super::UiError> {
+    let SelectionRequest {
+        workspace,
+        scope,
+        suppressions,
+        query,
+        filter,
+        bounds,
+    } = *request;
+    let GraphBounds {
+        max_nodes,
+        max_edges,
+        max_depth,
+    } = bounds;
     let max_nodes_usize = usize::try_from(max_nodes)
         .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
     let max_edges_usize = usize::try_from(max_edges)
         .map_err(|_| super::UiError::State("edge cap exceeds addressable range".to_owned()))?;
 
-    let mut candidate_entities_seen = 0_u32;
-    let seed = match query.center {
-        Some(center_id) => load_entity_metadata(workspace, scope, suppressions, center_id)?,
-        None => {
-            let (found, seen) = find_matching_entities(workspace, scope, suppressions, filter, 1)?;
-            candidate_entities_seen = seen;
-            found.into_iter().next()
-        }
-    };
+    let (seed, candidate_entities_seen) = resolve_neighborhood_seed(request)?;
 
     let Some(seed_entity) = seed else {
-        return Ok(WalkSelection {
-            nodes: std::collections::BTreeMap::new(),
-            depths: std::collections::BTreeMap::new(),
-            edges: Vec::new(),
-            available_types: std::collections::BTreeSet::new(),
-            center: None,
-            coverage: ClusterCoverage {
-                node_limit_reached: false,
-                edge_limit_reached: false,
-                depth_limit_reached: false,
-                candidate_entities_seen,
-                candidate_relations_seen: 0,
-                omitted_non_entity_relations: 0,
-                rejected_relations_hidden: 0,
-            },
-        });
+        return Ok(empty_neighborhood(candidate_entities_seen));
     };
 
     let center_id = seed_entity.record_id;
-    let mut nodes = std::collections::BTreeMap::from([(center_id, seed_entity)]);
-    let mut depths = std::collections::BTreeMap::from([(center_id, 0_u32)]);
-    let mut edges_by_id: std::collections::BTreeMap<mneme_core::RecordId, CandidateEdge> =
-        std::collections::BTreeMap::new();
-    let mut seen_relations = std::collections::BTreeSet::new();
-    let mut available_types = std::collections::BTreeSet::new();
-    let mut queue = std::collections::VecDeque::from([(center_id, 0_u32)]);
-    let mut coverage = ClusterCoverage {
-        node_limit_reached: false,
-        edge_limit_reached: false,
-        depth_limit_reached: false,
-        candidate_entities_seen: candidate_entities_seen.max(1),
-        candidate_relations_seen: 0,
-        omitted_non_entity_relations: 0,
-        rejected_relations_hidden: 0,
+    let mut walk = NeighborhoodWalk {
+        workspace,
+        scope,
+        suppressions,
+        query,
+        filter,
+        max_nodes_usize,
+        max_edges_usize,
+        max_edges,
+        max_depth,
+        nodes: std::collections::BTreeMap::from([(center_id, seed_entity)]),
+        depths: std::collections::BTreeMap::from([(center_id, 0_u32)]),
+        edges_by_id: std::collections::BTreeMap::new(),
+        seen_relations: std::collections::BTreeSet::new(),
+        available_types: std::collections::BTreeSet::new(),
+        queue: std::collections::VecDeque::from([(center_id, 0_u32)]),
+        coverage: ClusterCoverage {
+            node_limit_reached: false,
+            edge_limit_reached: false,
+            depth_limit_reached: false,
+            candidate_entities_seen: candidate_entities_seen.max(1),
+            candidate_relations_seen: 0,
+            omitted_non_entity_relations: 0,
+            rejected_relations_hidden: 0,
+        },
     };
-
-    while let Some((node_id, depth)) = queue.pop_front() {
-        if edges_by_id.len() >= max_edges_usize {
-            coverage.edge_limit_reached = true;
-            break;
-        }
-        let incident = query_incident_relations(
-            workspace,
-            scope,
-            node_id,
-            query.relation_type.as_deref(),
-            max_edges.saturating_mul(2).min(OVERVIEW_RELATION_PAGE),
-        )?;
-        for rel_meta in incident {
-            available_types.insert(rel_meta.relation_type.clone());
-            if !seen_relations.insert(rel_meta.record_id) {
-                continue;
-            }
-            coverage.candidate_relations_seen = coverage.candidate_relations_seen.saturating_add(1);
-            if !filter.matches_relation_type(&rel_meta.relation_type) {
-                continue;
-            }
-            let (Some(from_id), Some(to_id)) = (rel_meta.from_id, rel_meta.to_id) else {
-                coverage.omitted_non_entity_relations =
-                    coverage.omitted_non_entity_relations.saturating_add(1);
-                continue;
-            };
-            if is_forgotten(suppressions, rel_meta.record_id)
-                || is_forgotten(suppressions, from_id)
-                || is_forgotten(suppressions, to_id)
-            {
-                continue;
-            }
-            let other = if from_id == node_id { to_id } else { from_id };
-            if !nodes.contains_key(&other) {
-                if depth >= max_depth {
-                    coverage.depth_limit_reached = true;
-                    continue;
-                }
-                if nodes.len() >= max_nodes_usize {
-                    coverage.node_limit_reached = true;
-                    continue;
-                }
-            }
-            if edges_by_id.len() >= max_edges_usize {
-                coverage.edge_limit_reached = true;
-                break;
-            }
-            let Some(cand) = load_relation_candidate(workspace, scope, suppressions, rel_meta)?
-            else {
-                coverage.omitted_non_entity_relations =
-                    coverage.omitted_non_entity_relations.saturating_add(1);
-                continue;
-            };
-            if cand.status == EdgeEpistemicStatus::Rejected
-                && query.epistemic != EpistemicFilter::IncludeRejected
-                && filter.status != Some(EdgeEpistemicStatus::Rejected)
-            {
-                coverage.rejected_relations_hidden =
-                    coverage.rejected_relations_hidden.saturating_add(1);
-            }
-            if !filter.admits_status(cand.status, query.epistemic) {
-                continue;
-            }
-            if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(other) {
-                let Some(other_meta) = load_entity_metadata(workspace, scope, suppressions, other)?
-                else {
-                    coverage.omitted_non_entity_relations =
-                        coverage.omitted_non_entity_relations.saturating_add(1);
-                    continue;
-                };
-                coverage.candidate_entities_seen =
-                    coverage.candidate_entities_seen.saturating_add(1);
-                if !filter.matches_entity(&other_meta)
-                    && !filter.words.is_empty()
-                    && filter.entity_type.is_some()
-                {
-                    continue;
-                }
-                entry.insert(other_meta);
-                depths.insert(other, depth.saturating_add(1));
-                queue.push_back((other, depth.saturating_add(1)));
-            }
-            if nodes.contains_key(&cand.from) && nodes.contains_key(&cand.to) {
-                edges_by_id.insert(cand.meta.record_id, cand);
-            }
-        }
-    }
-
-    Ok(WalkSelection {
-        nodes,
-        depths,
-        edges: edges_by_id.into_values().collect(),
-        available_types,
-        center: Some(center_id),
-        coverage,
-    })
+    walk.expand()?;
+    Ok(walk.into_selection(center_id))
 }
 
-fn select_clusters_or_proposals(
-    workspace: &mneme_store::Workspace,
-    scope: &mneme_core::ScopeId,
-    suppressions: &[mneme_store::RetentionSuppression],
-    query: &ClusterQuery,
-    filter: &ParsedFilter,
-    bounds: (u32, u32),
-) -> Result<WalkSelection, super::UiError> {
-    let (max_nodes, max_edges) = bounds;
-    let max_nodes_usize = usize::try_from(max_nodes)
-        .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
-    let max_edges_usize = usize::try_from(max_edges)
-        .map_err(|_| super::UiError::State("edge cap exceeds addressable range".to_owned()))?;
+/// Raw candidate relations and filter provenance gathered before ranking.
+struct CandidatePool {
+    available_types: std::collections::BTreeSet<String>,
+    raw_relations: Vec<mneme_store::RelationMetadata>,
+    matched_entity_ids: Option<std::collections::BTreeSet<mneme_core::RecordId>>,
+    candidate_entities_seen: u32,
+}
 
-    let mut available_types = std::collections::BTreeSet::new();
+/// Relations admitted for inspection plus endpoint degree ranking.
+struct RankedCandidates {
+    valid_meta: Vec<mneme_store::RelationMetadata>,
+    degree_map: std::collections::BTreeMap<mneme_core::RecordId, u32>,
+    candidate_relations_seen: u32,
+    omitted_non_entity_relations: u32,
+    rejected_relations_hidden: u32,
+}
+
+/// Mutable graph selection accumulated while admitting candidate edges.
+struct GraphSelection {
+    max_nodes: u32,
+    max_nodes_usize: usize,
+    max_edges_usize: usize,
+    available_types: std::collections::BTreeSet<String>,
+    nodes: std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    edges: Vec<CandidateEdge>,
+    candidate_entities_seen: u32,
+    candidate_relations_seen: u32,
+    omitted_non_entity_relations: u32,
+    rejected_relations_hidden: u32,
+    node_limit_reached: bool,
+    edge_limit_reached: bool,
+}
+
+/// Read-only inputs shared by every candidate relation admission.
+struct CandidateAdmission<'a> {
+    workspace: &'a mneme_store::Workspace,
+    scope: &'a mneme_core::ScopeId,
+    suppressions: &'a [mneme_store::RetentionSuppression],
+    filter: &'a ParsedFilter,
+    wanted_epistemic: EpistemicFilter,
+}
+
+fn collect_candidate_relations(
+    request: &SelectionRequest<'_>,
+    max_nodes_usize: usize,
+    max_edges: u32,
+) -> Result<CandidatePool, super::UiError> {
+    let SelectionRequest {
+        workspace,
+        scope,
+        suppressions,
+        query,
+        filter,
+        ..
+    } = *request;
     let mut raw_relations = Vec::new();
-    let mut matched_entity_ids: Option<std::collections::BTreeSet<mneme_core::RecordId>> = None;
+    let mut matched_entity_ids = None;
     let mut candidate_entities_seen = 0_u32;
 
     let has_entity_filter = !filter.words.is_empty() || filter.entity_type.is_some();
@@ -1035,7 +1181,6 @@ fn select_clusters_or_proposals(
                 query.relation_type.as_deref(),
                 max_edges.min(OVERVIEW_RELATION_PAGE),
             )? {
-                available_types.insert(rel.relation_type.clone());
                 dedup.insert(rel.record_id, rel);
             }
         }
@@ -1050,14 +1195,30 @@ fn select_clusters_or_proposals(
             after: None,
             limit: Some(OVERVIEW_RELATION_PAGE),
         })?;
-        for rel in page.items {
-            available_types.insert(rel.relation_type.clone());
-            raw_relations.push(rel);
-        }
+        raw_relations.extend(page.items);
     }
+    let available_types = raw_relations
+        .iter()
+        .map(|rel| rel.relation_type.clone())
+        .collect();
+    Ok(CandidatePool {
+        available_types,
+        raw_relations,
+        matched_entity_ids,
+        candidate_entities_seen,
+    })
+}
 
+fn rank_candidates(
+    request: &SelectionRequest<'_>,
+    raw_relations: Vec<mneme_store::RelationMetadata>,
+) -> RankedCandidates {
+    let SelectionRequest {
+        suppressions,
+        filter,
+        ..
+    } = *request;
     let mut omitted_non_entity_relations = 0_u32;
-    let mut rejected_relations_hidden = 0_u32;
     let mut candidate_relations_seen = 0_u32;
 
     // First rank candidate endpoint entities by incident relation degree in SQLite metadata
@@ -1065,6 +1226,7 @@ fn select_clusters_or_proposals(
     let mut degree_map: std::collections::BTreeMap<mneme_core::RecordId, u32> =
         std::collections::BTreeMap::new();
     let mut valid_meta = Vec::with_capacity(raw_relations.len());
+    let raw_count = raw_relations.len();
     for rel in raw_relations {
         candidate_relations_seen = candidate_relations_seen.saturating_add(1);
         if !filter.matches_relation_type(&rel.relation_type) {
@@ -1089,7 +1251,20 @@ fn select_clusters_or_proposals(
             degree_map.get(&to).copied().unwrap_or(0).saturating_add(1);
         valid_meta.push(rel);
     }
+    RankedCandidates {
+        valid_meta,
+        degree_map,
+        candidate_relations_seen,
+        omitted_non_entity_relations,
+        rejected_relations_hidden: 0,
+    }
+}
 
+fn order_candidates(
+    query: &ClusterQuery,
+    mut valid_meta: Vec<mneme_store::RelationMetadata>,
+    degree_map: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
+) -> Vec<mneme_store::RelationMetadata> {
     // Prioritize proposal-heavy relation types when in Proposals mode so
     // `lexically_similar` / `analogical_bridge` / `retest_candidate` surface first.
     if query.mode == ClusterMode::Proposals {
@@ -1125,125 +1300,236 @@ fn select_clusters_or_proposals(
                 .then_with(|| left.record_id.to_hex().cmp(&right.record_id.to_hex()))
         });
     }
+    valid_meta
+}
 
+fn absorb_relations(
+    request: &SelectionRequest<'_>,
+    state: &mut GraphSelection,
+    valid_meta: Vec<mneme_store::RelationMetadata>,
+    wanted_epistemic: EpistemicFilter,
+) -> Result<(), super::UiError> {
+    let SelectionRequest {
+        workspace,
+        scope,
+        suppressions,
+        filter,
+        ..
+    } = *request;
+    let admission = CandidateAdmission {
+        workspace,
+        scope,
+        suppressions,
+        filter,
+        wanted_epistemic,
+    };
+    let mut inspected = 0_usize;
+
+    for rel in valid_meta {
+        if state.edges.len() >= state.max_edges_usize {
+            state.edge_limit_reached = true;
+            break;
+        }
+        if inspected >= MAX_PROPOSAL_INSPECTIONS {
+            state.edge_limit_reached = true;
+            break;
+        }
+        inspected = inspected.saturating_add(1);
+        absorb_candidate(state, &admission, rel)?;
+    }
+    Ok(())
+}
+
+fn absorb_candidate(
+    state: &mut GraphSelection,
+    admission: &CandidateAdmission<'_>,
+    rel: mneme_store::RelationMetadata,
+) -> Result<(), super::UiError> {
+    let Some(cand) = load_relation_candidate(
+        admission.workspace,
+        admission.scope,
+        admission.suppressions,
+        rel,
+    )?
+    else {
+        state.omitted_non_entity_relations = state.omitted_non_entity_relations.saturating_add(1);
+        return Ok(());
+    };
+    if cand.status == EdgeEpistemicStatus::Rejected
+        && admission.wanted_epistemic != EpistemicFilter::IncludeRejected
+        && admission.filter.status != Some(EdgeEpistemicStatus::Rejected)
+    {
+        state.rejected_relations_hidden = state.rejected_relations_hidden.saturating_add(1);
+    }
+    if !admission
+        .filter
+        .admits_status(cand.status, admission.wanted_epistemic)
+    {
+        return Ok(());
+    }
+
+    let need_from = usize::from(!state.nodes.contains_key(&cand.from));
+    let need_to = usize::from(cand.to != cand.from && !state.nodes.contains_key(&cand.to));
+    if state
+        .nodes
+        .len()
+        .saturating_add(need_from)
+        .saturating_add(need_to)
+        > state.max_nodes_usize
+    {
+        state.node_limit_reached = true;
+        if !(state.nodes.contains_key(&cand.from) && state.nodes.contains_key(&cand.to)) {
+            return Ok(());
+        }
+    }
+
+    if !absorb_endpoint(state, admission, cand.from)?
+        || !absorb_endpoint(state, admission, cand.to)?
+    {
+        return Ok(());
+    }
+    state.edges.push(cand);
+    Ok(())
+}
+
+fn absorb_endpoint(
+    state: &mut GraphSelection,
+    admission: &CandidateAdmission<'_>,
+    entity_id: mneme_core::RecordId,
+) -> Result<bool, super::UiError> {
+    if let std::collections::btree_map::Entry::Vacant(entry) = state.nodes.entry(entity_id) {
+        let Some(meta) = load_entity_metadata(
+            admission.workspace,
+            admission.scope,
+            admission.suppressions,
+            entity_id,
+        )?
+        else {
+            state.omitted_non_entity_relations =
+                state.omitted_non_entity_relations.saturating_add(1);
+            return Ok(false);
+        };
+        entry.insert(meta);
+    }
+    Ok(true)
+}
+
+fn fill_isolated_entities(
+    request: &SelectionRequest<'_>,
+    state: &mut GraphSelection,
+    matched_entity_ids: Option<std::collections::BTreeSet<mneme_core::RecordId>>,
+) -> Result<(), super::UiError> {
+    let SelectionRequest {
+        workspace,
+        scope,
+        suppressions,
+        query,
+        filter,
+        ..
+    } = *request;
+
+    // If a search filter matched isolated entities with no admitted edges,
+    // still surface those entities up to `max_nodes` so search stays useful.
+    if let Some(matched) = matched_entity_ids {
+        for entity_id in matched {
+            if state.nodes.len() >= state.max_nodes_usize {
+                state.node_limit_reached = true;
+                break;
+            }
+            if !state.nodes.contains_key(&entity_id)
+                && let Some(meta) = load_entity_metadata(workspace, scope, suppressions, entity_id)?
+            {
+                state.nodes.insert(entity_id, meta);
+            }
+        }
+    } else if state.nodes.is_empty() && query.mode == ClusterMode::Clusters {
+        // Vault has entities but no edges yet: show bounded first page of entities.
+        let (found, seen) = find_matching_entities(
+            workspace,
+            scope,
+            suppressions,
+            filter,
+            state.max_nodes_usize,
+        )?;
+        state.candidate_entities_seen = seen;
+        if seen > state.max_nodes {
+            state.node_limit_reached = true;
+        }
+        for meta in found {
+            state.nodes.insert(meta.record_id, meta);
+        }
+    }
+    Ok(())
+}
+
+impl GraphSelection {
+    fn into_selection(mut self, center: Option<mneme_core::RecordId>) -> WalkSelection {
+        let depths = self.nodes.keys().map(|id| (*id, 0_u32)).collect();
+        if self.candidate_entities_seen == 0 {
+            self.candidate_entities_seen = self
+                .nodes
+                .keys()
+                .fold(0_u32, |count, _| count.saturating_add(1));
+        }
+        WalkSelection {
+            nodes: self.nodes,
+            depths,
+            edges: self.edges,
+            available_types: self.available_types,
+            center,
+            coverage: ClusterCoverage {
+                node_limit_reached: self.node_limit_reached,
+                edge_limit_reached: self.edge_limit_reached,
+                depth_limit_reached: false,
+                candidate_entities_seen: self.candidate_entities_seen,
+                candidate_relations_seen: self.candidate_relations_seen,
+                omitted_non_entity_relations: self.omitted_non_entity_relations,
+                rejected_relations_hidden: self.rejected_relations_hidden,
+            },
+        }
+    }
+}
+
+fn select_clusters_or_proposals(
+    request: &SelectionRequest<'_>,
+) -> Result<WalkSelection, super::UiError> {
+    let SelectionRequest { query, bounds, .. } = *request;
+    let GraphBounds {
+        max_nodes,
+        max_edges,
+        ..
+    } = bounds;
+    let max_nodes_usize = usize::try_from(max_nodes)
+        .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
+    let max_edges_usize = usize::try_from(max_edges)
+        .map_err(|_| super::UiError::State("edge cap exceeds addressable range".to_owned()))?;
+
+    let pool = collect_candidate_relations(request, max_nodes_usize, max_edges)?;
+    let ranked = rank_candidates(request, pool.raw_relations);
+    let valid_meta = order_candidates(query, ranked.valid_meta, &ranked.degree_map);
     let wanted_epistemic = if query.mode == ClusterMode::Proposals {
         EpistemicFilter::ProposedOnly
     } else {
         query.epistemic
     };
 
-    let mut nodes: std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata> =
-        std::collections::BTreeMap::new();
-    let mut edges: Vec<CandidateEdge> = Vec::with_capacity(max_edges_usize);
-    let mut is_node_limit_reached = false;
-    let mut is_edge_limit_reached = false;
-    let mut inspected = 0_usize;
-
-    for rel in valid_meta {
-        if edges.len() >= max_edges_usize {
-            is_edge_limit_reached = true;
-            break;
-        }
-        if inspected >= MAX_PROPOSAL_INSPECTIONS {
-            is_edge_limit_reached = true;
-            break;
-        }
-        inspected = inspected.saturating_add(1);
-
-        let Some(cand) = load_relation_candidate(workspace, scope, suppressions, rel)? else {
-            omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
-            continue;
-        };
-        if cand.status == EdgeEpistemicStatus::Rejected
-            && wanted_epistemic != EpistemicFilter::IncludeRejected
-            && filter.status != Some(EdgeEpistemicStatus::Rejected)
-        {
-            rejected_relations_hidden = rejected_relations_hidden.saturating_add(1);
-        }
-        if !filter.admits_status(cand.status, wanted_epistemic) {
-            continue;
-        }
-
-        let need_from = usize::from(!nodes.contains_key(&cand.from));
-        let need_to = usize::from(cand.to != cand.from && !nodes.contains_key(&cand.to));
-        if nodes
-            .len()
-            .saturating_add(need_from)
-            .saturating_add(need_to)
-            > max_nodes_usize
-        {
-            is_node_limit_reached = true;
-            if !(nodes.contains_key(&cand.from) && nodes.contains_key(&cand.to)) {
-                continue;
-            }
-        }
-
-        if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(cand.from) {
-            let Some(meta) = load_entity_metadata(workspace, scope, suppressions, cand.from)?
-            else {
-                omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
-                continue;
-            };
-            entry.insert(meta);
-        }
-        if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(cand.to) {
-            let Some(meta) = load_entity_metadata(workspace, scope, suppressions, cand.to)? else {
-                omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
-                continue;
-            };
-            entry.insert(meta);
-        }
-        edges.push(cand);
-    }
-
-    // If a search filter matched isolated entities with no admitted edges,
-    // still surface those entities up to `max_nodes` so search stays useful.
-    if let Some(matched) = matched_entity_ids {
-        for entity_id in matched {
-            if nodes.len() >= max_nodes_usize {
-                is_node_limit_reached = true;
-                break;
-            }
-            if !nodes.contains_key(&entity_id)
-                && let Some(meta) = load_entity_metadata(workspace, scope, suppressions, entity_id)?
-            {
-                nodes.insert(entity_id, meta);
-            }
-        }
-    } else if nodes.is_empty() && query.mode == ClusterMode::Clusters {
-        // Vault has entities but no edges yet: show bounded first page of entities.
-        let (found, seen) =
-            find_matching_entities(workspace, scope, suppressions, filter, max_nodes_usize)?;
-        candidate_entities_seen = seen;
-        if seen > max_nodes {
-            is_node_limit_reached = true;
-        }
-        for meta in found {
-            nodes.insert(meta.record_id, meta);
-        }
-    }
-
-    let depths = nodes.keys().map(|id| (*id, 0_u32)).collect();
-    if candidate_entities_seen == 0 {
-        candidate_entities_seen = nodes.keys().fold(0_u32, |count, _| count.saturating_add(1));
-    }
-
-    Ok(WalkSelection {
-        nodes,
-        depths,
-        edges,
-        available_types,
-        center: query.center,
-        coverage: ClusterCoverage {
-            node_limit_reached: is_node_limit_reached,
-            edge_limit_reached: is_edge_limit_reached,
-            depth_limit_reached: false,
-            candidate_entities_seen,
-            candidate_relations_seen,
-            omitted_non_entity_relations,
-            rejected_relations_hidden,
-        },
-    })
+    let mut state = GraphSelection {
+        max_nodes,
+        max_nodes_usize,
+        max_edges_usize,
+        available_types: pool.available_types,
+        nodes: std::collections::BTreeMap::new(),
+        edges: Vec::with_capacity(max_edges_usize),
+        candidate_entities_seen: pool.candidate_entities_seen,
+        candidate_relations_seen: ranked.candidate_relations_seen,
+        omitted_non_entity_relations: ranked.omitted_non_entity_relations,
+        rejected_relations_hidden: ranked.rejected_relations_hidden,
+        node_limit_reached: false,
+        edge_limit_reached: false,
+    };
+    absorb_relations(request, &mut state, valid_meta, wanted_epistemic)?;
+    fill_isolated_entities(request, &mut state, pool.matched_entity_ids)?;
+    Ok(state.into_selection(query.center))
 }
 
 fn proposal_priority(relation_type: &str) -> u8 {
@@ -1267,153 +1553,179 @@ fn assign_clusters(
     leiden_resolution: super::leiden::LeidenResolution,
 ) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
     match grouping {
-        ClusterGrouping::EntityType => nodes
-            .iter()
-            .map(|(id, meta)| (*id, meta.entity_type.clone()))
-            .collect(),
-        ClusterGrouping::RelationKind => {
-            let mut counts: std::collections::BTreeMap<
-                mneme_core::RecordId,
-                std::collections::BTreeMap<&str, u32>,
-            > = std::collections::BTreeMap::new();
-            for edge in edges {
-                counts
-                    .entry(edge.from)
-                    .or_default()
-                    .entry(edge.meta.relation_type.as_str())
-                    .and_modify(|count| *count = count.saturating_add(1))
-                    .or_insert(1);
-                counts
-                    .entry(edge.to)
-                    .or_default()
-                    .entry(edge.meta.relation_type.as_str())
-                    .and_modify(|count| *count = count.saturating_add(1))
-                    .or_insert(1);
-            }
-            nodes
-                .keys()
-                .map(|id| {
-                    let dominant = counts
-                        .get(id)
-                        .and_then(|map| {
-                            map.iter()
-                                .max_by(|(k1, v1), (k2, v2)| v1.cmp(v2).then_with(|| k2.cmp(k1)))
-                                .map(|(kind, _)| (*kind).to_owned())
-                        })
-                        .unwrap_or_else(|| "isolated".to_owned());
-                    (*id, dominant)
-                })
-                .collect()
-        }
+        ClusterGrouping::EntityType => assign_by_entity_type(nodes),
+        ClusterGrouping::RelationKind => assign_by_relation_kind(nodes, edges),
         ClusterGrouping::Community => {
-            let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
-            let mut weighted_degree: std::collections::BTreeMap<mneme_core::RecordId, u32> =
-                std::collections::BTreeMap::new();
-            let leiden_edges: Vec<super::leiden::LeidenEdge> = edges
-                .iter()
-                .filter_map(|edge| {
-                    let weight = super::leiden::epistemic_edge_weight(edge.status, epistemic);
-                    if weight <= 0.0 {
-                        return None;
-                    }
-                    weighted_degree
-                        .entry(edge.from)
-                        .and_modify(|count| *count = count.saturating_add(1))
-                        .or_insert(1);
-                    weighted_degree
-                        .entry(edge.to)
-                        .and_modify(|count| *count = count.saturating_add(1))
-                        .or_insert(1);
-                    Some(super::leiden::LeidenEdge {
-                        from: edge.from,
-                        to: edge.to,
-                        weight,
-                    })
-                })
-                .collect();
-            let result = super::leiden::detect_communities(&ids, &leiden_edges, leiden_resolution);
-            result
-                .communities
-                .into_iter()
-                .enumerate()
-                .flat_map(|(cluster_idx, members)| {
-                    let anchor_id = members
-                        .iter()
-                        .copied()
-                        .max_by(|a, b| {
-                            let deg_a = weighted_degree.get(a).copied().unwrap_or(0);
-                            let deg_b = weighted_degree.get(b).copied().unwrap_or(0);
-                            deg_a.cmp(&deg_b).then_with(|| b.cmp(a))
-                        })
-                        .unwrap_or(members[0]);
-                    let anchor_label = nodes
-                        .get(&anchor_id)
-                        .map_or("cluster", |m| m.label.as_str());
-                    let short_anchor: String =
-                        anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
-                    let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
-                    members
-                        .into_iter()
-                        .map(move |member| (member, name.clone()))
-                })
-                .collect()
+            assign_by_community(nodes, edges, epistemic, leiden_resolution)
         }
-        ClusterGrouping::Component => {
-            let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
-            let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> =
-                ids.iter().enumerate().map(|(idx, id)| (*id, idx)).collect();
-            let mut parent: Vec<usize> = (0..ids.len()).collect();
-            let mut degrees: Vec<u32> = vec![0; ids.len()];
+        ClusterGrouping::Component => assign_by_component(nodes, edges),
+    }
+}
 
-            for edge in edges {
-                if let (Some(&a), Some(&b)) = (index_of.get(&edge.from), index_of.get(&edge.to)) {
-                    degrees[a] = degrees[a].saturating_add(1);
-                    degrees[b] = degrees[b].saturating_add(1);
-                    union(&mut parent, a, b);
-                }
-            }
+fn assign_by_entity_type(
+    nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    nodes
+        .iter()
+        .map(|(id, meta)| (*id, meta.entity_type.clone()))
+        .collect()
+}
 
-            let mut groups: std::collections::BTreeMap<usize, Vec<usize>> =
-                std::collections::BTreeMap::new();
-            for idx in 0..ids.len() {
-                let root = find(&mut parent, idx);
-                groups.entry(root).or_default().push(idx);
-            }
-
-            let mut ordered_groups: Vec<Vec<usize>> = groups.into_values().collect();
-            ordered_groups.sort_by(|a, b| {
-                b.len()
-                    .cmp(&a.len())
-                    .then_with(|| ids[a[0]].to_hex().cmp(&ids[b[0]].to_hex()))
-            });
-
-            let ids_ref = &ids;
-            ordered_groups
-                .into_iter()
-                .enumerate()
-                .flat_map(|(cluster_idx, members)| {
-                    let anchor_idx = members
-                        .iter()
-                        .copied()
-                        .max_by(|&a, &b| {
-                            degrees[a]
-                                .cmp(&degrees[b])
-                                .then_with(|| ids[b].to_hex().cmp(&ids[a].to_hex()))
-                        })
-                        .unwrap_or(members[0]);
-                    let anchor_label = nodes
-                        .get(&ids[anchor_idx])
-                        .map_or("cluster", |m| m.label.as_str());
-                    let short_anchor: String =
-                        anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
-                    let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
-                    members
-                        .into_iter()
-                        .map(move |member| (ids_ref[member], name.clone()))
+fn assign_by_relation_kind(
+    nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    edges: &[CandidateEdge],
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    let mut counts: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeMap<&str, u32>,
+    > = std::collections::BTreeMap::new();
+    for edge in edges {
+        counts
+            .entry(edge.from)
+            .or_default()
+            .entry(edge.meta.relation_type.as_str())
+            .and_modify(|count| *count = count.saturating_add(1))
+            .or_insert(1);
+        counts
+            .entry(edge.to)
+            .or_default()
+            .entry(edge.meta.relation_type.as_str())
+            .and_modify(|count| *count = count.saturating_add(1))
+            .or_insert(1);
+    }
+    let assignments: std::collections::BTreeMap<mneme_core::RecordId, String> = nodes
+        .keys()
+        .map(|id| {
+            let dominant = counts
+                .get(id)
+                .and_then(|map| {
+                    map.iter()
+                        .max_by(|(k1, v1), (k2, v2)| v1.cmp(v2).then_with(|| k2.cmp(k1)))
+                        .map(|(kind, _)| (*kind).to_owned())
                 })
-                .collect()
+                .unwrap_or_else(|| "isolated".to_owned());
+            (*id, dominant)
+        })
+        .collect();
+    assignments
+}
+
+fn assign_by_community(
+    nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    edges: &[CandidateEdge],
+    epistemic: EpistemicFilter,
+    leiden_resolution: super::leiden::LeidenResolution,
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
+    let mut weighted_degree: std::collections::BTreeMap<mneme_core::RecordId, u32> =
+        std::collections::BTreeMap::new();
+    let leiden_edges: Vec<super::leiden::LeidenEdge> = edges
+        .iter()
+        .filter_map(|edge| {
+            let weight = super::leiden::epistemic_edge_weight(edge.status, epistemic);
+            if weight <= 0.0 {
+                return None;
+            }
+            weighted_degree
+                .entry(edge.from)
+                .and_modify(|count| *count = count.saturating_add(1))
+                .or_insert(1);
+            weighted_degree
+                .entry(edge.to)
+                .and_modify(|count| *count = count.saturating_add(1))
+                .or_insert(1);
+            Some(super::leiden::LeidenEdge {
+                from: edge.from,
+                to: edge.to,
+                weight,
+            })
+        })
+        .collect();
+    let result = super::leiden::detect_communities(&ids, &leiden_edges, leiden_resolution);
+    let assignments: std::collections::BTreeMap<mneme_core::RecordId, String> = result
+        .communities
+        .into_iter()
+        .enumerate()
+        .flat_map(|(cluster_idx, members)| {
+            let anchor_id = members
+                .iter()
+                .copied()
+                .max_by(|a, b| {
+                    let deg_a = weighted_degree.get(a).copied().unwrap_or(0);
+                    let deg_b = weighted_degree.get(b).copied().unwrap_or(0);
+                    deg_a.cmp(&deg_b).then_with(|| b.cmp(a))
+                })
+                .unwrap_or(members[0]);
+            let anchor_label = nodes
+                .get(&anchor_id)
+                .map_or("cluster", |m| m.label.as_str());
+            let short_anchor: String = anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
+            let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
+            members
+                .into_iter()
+                .map(move |member| (member, name.clone()))
+        })
+        .collect();
+    assignments
+}
+
+fn assign_by_component(
+    nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    edges: &[CandidateEdge],
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
+    let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
+    let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> =
+        ids.iter().enumerate().map(|(idx, id)| (*id, idx)).collect();
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    let mut degrees: Vec<u32> = vec![0; ids.len()];
+
+    for edge in edges {
+        if let (Some(&a), Some(&b)) = (index_of.get(&edge.from), index_of.get(&edge.to)) {
+            degrees[a] = degrees[a].saturating_add(1);
+            degrees[b] = degrees[b].saturating_add(1);
+            union(&mut parent, (a, b));
         }
     }
+
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for idx in 0..ids.len() {
+        let root = find(&mut parent, idx);
+        groups.entry(root).or_default().push(idx);
+    }
+
+    let mut ordered_groups: Vec<Vec<usize>> = groups.into_values().collect();
+    ordered_groups.sort_by(|a, b| {
+        b.len()
+            .cmp(&a.len())
+            .then_with(|| ids[a[0]].to_hex().cmp(&ids[b[0]].to_hex()))
+    });
+
+    let ids_ref = &ids;
+    let assignments: std::collections::BTreeMap<mneme_core::RecordId, String> = ordered_groups
+        .into_iter()
+        .enumerate()
+        .flat_map(|(cluster_idx, members)| {
+            let anchor_idx = members
+                .iter()
+                .copied()
+                .max_by(|&a, &b| {
+                    degrees[a]
+                        .cmp(&degrees[b])
+                        .then_with(|| ids[b].to_hex().cmp(&ids[a].to_hex()))
+                })
+                .unwrap_or(members[0]);
+            let anchor_label = nodes
+                .get(&ids[anchor_idx])
+                .map_or("cluster", |m| m.label.as_str());
+            let short_anchor: String = anchor_label.chars().take(ANCHOR_LABEL_CHARS).collect();
+            let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
+            members
+                .into_iter()
+                .map(move |member| (ids_ref[member], name.clone()))
+        })
+        .collect();
+    assignments
 }
 
 fn find(parent: &mut [usize], mut x: usize) -> usize {
@@ -1425,7 +1737,8 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
+fn union(parent: &mut [usize], pair: (usize, usize)) {
+    let (a, b) = pair;
     let ra = find(parent, a);
     let rb = find(parent, b);
     if ra != rb {
@@ -1437,18 +1750,15 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-fn finalize_graph(
-    metadata: super::ViewMetadata,
-    query: &ClusterQuery,
-    bounds: (u32, u32, u32),
-    selection: WalkSelection,
-    cluster_map: &std::collections::BTreeMap<mneme_core::RecordId, String>,
-) -> Result<ClusterGraph, super::UiError> {
-    let (max_nodes, max_edges, max_depth) = bounds;
-
-    let mut degree = std::collections::BTreeMap::<_, u32>::new();
-    let mut proposed_degree = std::collections::BTreeMap::<_, u32>::new();
-    for edge in &selection.edges {
+fn edge_degrees(
+    edges: &[CandidateEdge],
+) -> (
+    std::collections::BTreeMap<mneme_core::RecordId, u32>,
+    std::collections::BTreeMap<mneme_core::RecordId, u32>,
+) {
+    let mut degree = std::collections::BTreeMap::new();
+    let mut proposed_degree = std::collections::BTreeMap::new();
+    for edge in edges {
         degree
             .entry(edge.from)
             .and_modify(|count| *count = count.saturating_add(1))
@@ -1468,12 +1778,19 @@ fn finalize_graph(
                 .or_insert(1);
         }
     }
+    (degree, proposed_degree)
+}
 
+fn order_node_ids(
+    nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    center: Option<mneme_core::RecordId>,
+    degree: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
+) -> Vec<mneme_core::RecordId> {
     // Order nodes deterministically: center first (if any), then highest degree, then RecordId hex.
-    let mut ordered_ids: Vec<mneme_core::RecordId> = selection.nodes.keys().copied().collect();
+    let mut ordered_ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
     ordered_ids.sort_by(|a, b| {
-        let is_a_center = selection.center == Some(*a);
-        let is_b_center = selection.center == Some(*b);
+        let is_a_center = center == Some(*a);
+        let is_b_center = center == Some(*b);
         is_b_center
             .cmp(&is_a_center)
             .then_with(|| {
@@ -1485,16 +1802,27 @@ fn finalize_graph(
             })
             .then_with(|| a.to_hex().cmp(&b.to_hex()))
     });
+    ordered_ids
+}
 
-    let index_of: std::collections::BTreeMap<mneme_core::RecordId, u32> = ordered_ids
+fn node_index(
+    ordered_ids: &[mneme_core::RecordId],
+) -> Result<std::collections::BTreeMap<mneme_core::RecordId, u32>, super::UiError> {
+    ordered_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| Ok((*id, u32::try_from(idx)?)))
         .collect::<Result<std::collections::BTreeMap<_, _>, std::num::TryFromIntError>>()
-        .map_err(|_| super::UiError::State("node index overflow".to_owned()))?;
+        .map_err(|_| super::UiError::State("node index overflow".to_owned()))
+}
 
-    let mut edges = Vec::with_capacity(selection.edges.len());
-    for cand in selection.edges {
+fn materialize_edges(
+    candidates: Vec<CandidateEdge>,
+    index_of: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
+) -> Vec<ClusterEdge> {
+    let mut edges = Vec::with_capacity(candidates.len());
+    let candidate_count = candidates.len();
+    for cand in candidates {
         let (Some(&from_index), Some(&to_index)) =
             (index_of.get(&cand.from), index_of.get(&cand.to))
         else {
@@ -1514,6 +1842,25 @@ fn finalize_graph(
         });
     }
     edges.sort_by_key(|edge| edge.canonical.to_hex());
+    edges
+}
+
+fn finalize_graph(
+    metadata: super::ViewMetadata,
+    query: &ClusterQuery,
+    bounds: GraphBounds,
+    selection: WalkSelection,
+    cluster_map: &std::collections::BTreeMap<mneme_core::RecordId, String>,
+) -> Result<ClusterGraph, super::UiError> {
+    let GraphBounds {
+        max_nodes,
+        max_edges,
+        max_depth,
+    } = bounds;
+    let (degree, proposed_degree) = edge_degrees(&selection.edges);
+    let ordered_ids = order_node_ids(&selection.nodes, selection.center, &degree);
+    let index_of = node_index(&ordered_ids)?;
+    let edges = materialize_edges(selection.edges, &index_of);
 
     let node_clusters: Vec<String> = ordered_ids
         .iter()
@@ -1563,11 +1910,35 @@ fn finalize_graph(
     })
 }
 
-fn summarize_clusters(
-    nodes: &[ClusterNode],
+/// Per-cluster edge tallies gathered from one laid-out graph.
+struct EdgeCounts<'a> {
+    node_counts: std::collections::BTreeMap<&'a str, u32>,
+    proposed_counts: std::collections::BTreeMap<&'a str, u32>,
+    accepted_counts: std::collections::BTreeMap<&'a str, u32>,
+    proposed_bridges: std::collections::BTreeMap<&'a str, u32>,
+    internal_pairs: std::collections::BTreeMap<&'a str, std::collections::BTreeSet<(u32, u32)>>,
+}
+
+fn count_edges<'a>(
+    nodes: &'a [ClusterNode],
     edges: &[ClusterEdge],
     epistemic: EpistemicFilter,
-) -> Vec<ClusterGroupSummary> {
+) -> EdgeCounts<'a> {
+    let node_counts = count_nodes(nodes);
+    let mut tally = EdgeTally::new();
+    for edge in edges {
+        tally.record(nodes, edge, epistemic);
+    }
+    EdgeCounts {
+        node_counts,
+        proposed_counts: tally.proposed_counts,
+        accepted_counts: tally.accepted_counts,
+        proposed_bridges: tally.proposed_bridges,
+        internal_pairs: tally.internal_pairs,
+    }
+}
+
+fn count_nodes(nodes: &[ClusterNode]) -> std::collections::BTreeMap<&str, u32> {
     let mut node_counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
     for node in nodes {
         node_counts
@@ -1575,17 +1946,28 @@ fn summarize_clusters(
             .and_modify(|count| *count = count.saturating_add(1))
             .or_insert(1);
     }
-    let mut proposed_counts: std::collections::BTreeMap<&str, u32> =
-        std::collections::BTreeMap::new();
-    let mut accepted_counts: std::collections::BTreeMap<&str, u32> =
-        std::collections::BTreeMap::new();
-    let mut proposed_bridges: std::collections::BTreeMap<&str, u32> =
-        std::collections::BTreeMap::new();
-    let mut internal_pairs: std::collections::BTreeMap<
-        &str,
-        std::collections::BTreeSet<(u32, u32)>,
-    > = std::collections::BTreeMap::new();
-    for edge in edges {
+    node_counts
+}
+
+/// Mutable per-cluster edge tallies accumulated from one laid-out graph.
+struct EdgeTally<'a> {
+    proposed_counts: std::collections::BTreeMap<&'a str, u32>,
+    accepted_counts: std::collections::BTreeMap<&'a str, u32>,
+    proposed_bridges: std::collections::BTreeMap<&'a str, u32>,
+    internal_pairs: std::collections::BTreeMap<&'a str, std::collections::BTreeSet<(u32, u32)>>,
+}
+
+impl<'a> EdgeTally<'a> {
+    fn new() -> Self {
+        Self {
+            proposed_counts: std::collections::BTreeMap::new(),
+            accepted_counts: std::collections::BTreeMap::new(),
+            proposed_bridges: std::collections::BTreeMap::new(),
+            internal_pairs: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn record(&mut self, nodes: &'a [ClusterNode], edge: &ClusterEdge, epistemic: EpistemicFilter) {
         let (Ok(from_idx), Ok(to_idx)) = (
             usize::try_from(edge.from_index),
             usize::try_from(edge.to_index),
@@ -1599,23 +1981,23 @@ fn summarize_clusters(
         let to_cluster = to_node.cluster.as_str();
         match edge.status {
             EdgeEpistemicStatus::Proposed => {
-                proposed_counts
+                self.proposed_counts
                     .entry(from_cluster)
                     .and_modify(|count| *count = count.saturating_add(1))
                     .or_insert(1);
                 if from_cluster != to_cluster {
-                    proposed_bridges
+                    self.proposed_bridges
                         .entry(from_cluster)
                         .and_modify(|count| *count = count.saturating_add(1))
                         .or_insert(1);
-                    proposed_bridges
+                    self.proposed_bridges
                         .entry(to_cluster)
                         .and_modify(|count| *count = count.saturating_add(1))
                         .or_insert(1);
                 }
             }
             EdgeEpistemicStatus::Accepted => {
-                accepted_counts
+                self.accepted_counts
                     .entry(from_cluster)
                     .and_modify(|count| *count = count.saturating_add(1))
                     .or_insert(1);
@@ -1631,9 +2013,26 @@ fn summarize_clusters(
             } else {
                 (edge.to_index, edge.from_index)
             };
-            internal_pairs.entry(from_cluster).or_default().insert(pair);
+            self.internal_pairs
+                .entry(from_cluster)
+                .or_default()
+                .insert(pair);
         }
     }
+}
+
+fn summarize_clusters(
+    nodes: &[ClusterNode],
+    edges: &[ClusterEdge],
+    epistemic: EpistemicFilter,
+) -> Vec<ClusterGroupSummary> {
+    let EdgeCounts {
+        node_counts,
+        proposed_counts,
+        accepted_counts,
+        proposed_bridges,
+        internal_pairs,
+    } = count_edges(nodes, edges, epistemic);
     let mut summaries: Vec<ClusterGroupSummary> = node_counts
         .into_iter()
         .map(|(name, node_count)| {
@@ -1665,6 +2064,143 @@ fn summarize_clusters(
     summaries
 }
 
+/// Canonical cluster sectors and their ring anchors for the force layout.
+struct SectorLayout<'a> {
+    clusters: &'a [String],
+    index: std::collections::BTreeMap<&'a str, usize>,
+    anchors: Vec<(f32, f32)>,
+}
+
+impl<'a> SectorLayout<'a> {
+    fn new(clusters: &'a [String]) -> Self {
+        let mut cluster_names: Vec<&str> = clusters.iter().map(String::as_str).collect();
+        cluster_names.sort_unstable();
+        cluster_names.dedup();
+        let cluster_count = cluster_names.len().max(1);
+        let index: std::collections::BTreeMap<&str, usize> = cluster_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| (*name, idx))
+            .collect();
+
+        let mut anchors = Vec::with_capacity(cluster_count);
+        for idx in 0..cluster_count {
+            if cluster_count == 1 {
+                anchors.push((0.0_f32, 0.0_f32));
+            } else {
+                let angle = std::f32::consts::TAU * (idx as f32) / (cluster_count as f32);
+                let ring_radius = 1.15_f32;
+                anchors.push((ring_radius * angle.cos(), ring_radius * angle.sin()));
+            }
+        }
+        Self {
+            clusters,
+            index,
+            anchors,
+        }
+    }
+
+    fn anchor(&self, idx: usize) -> (f32, f32) {
+        let c_idx = self
+            .clusters
+            .get(idx)
+            .and_then(|cluster| self.index.get(cluster.as_str()).copied())
+            .unwrap_or(0);
+        self.anchors[c_idx]
+    }
+}
+
+fn seeded_points(count: usize, layout: &SectorLayout<'_>) -> Vec<(f32, f32)> {
+    let count_f = count as f32;
+    (0..count)
+        .map(|pos| {
+            let step = pos as f32;
+            let radius = 0.55 * ((step + 0.5) / count_f).sqrt();
+            let angle = step * GOLDEN_ANGLE_RAD;
+            let anchor = layout.anchor(pos);
+            (
+                anchor.0 + radius * angle.cos(),
+                anchor.1 + radius * angle.sin(),
+            )
+        })
+        .collect()
+}
+
+fn accumulate_repulsion(points: &[(f32, f32)], pushes: &mut [(f32, f32)], spacing: f32) {
+    for first in 0..points.len() {
+        for second in (first.saturating_add(1))..points.len() {
+            let a = points[first];
+            let b = points[second];
+            let dx = a.0 - b.0;
+            let dy = a.1 - b.1;
+            let dist = (dx * dx + dy * dy).sqrt().max(0.02);
+            let force = (spacing * spacing) / dist;
+            let fx = dx / dist * force;
+            let fy = dy / dist * force;
+            pushes[first].0 += fx;
+            pushes[first].1 += fy;
+            pushes[second].0 -= fx;
+            pushes[second].1 -= fy;
+        }
+    }
+}
+
+fn accumulate_edge_attraction(
+    points: &[(f32, f32)],
+    edges: &[ClusterEdge],
+    spacing: f32,
+    pushes: &mut [(f32, f32)],
+) {
+    for edge in edges {
+        let (Ok(from), Ok(to)) = (
+            usize::try_from(edge.from_index),
+            usize::try_from(edge.to_index),
+        ) else {
+            continue;
+        };
+        if from >= points.len() || to >= points.len() || from == to {
+            continue;
+        }
+        let a = points[from];
+        let b = points[to];
+        let dx = a.0 - b.0;
+        let dy = a.1 - b.1;
+        let dist = (dx * dx + dy * dy).sqrt().max(0.02);
+        let weight = match edge.status {
+            EdgeEpistemicStatus::Accepted => 1.0,
+            EdgeEpistemicStatus::Proposed => PROPOSED_EDGE_WEIGHT,
+            EdgeEpistemicStatus::Rejected => 0.25,
+        };
+        let force = weight * (dist * dist) / spacing;
+        let fx = dx / dist * force;
+        let fy = dy / dist * force;
+        pushes[from].0 -= fx;
+        pushes[from].1 -= fy;
+        pushes[to].0 += fx;
+        pushes[to].1 += fy;
+    }
+}
+
+fn apply_gravity(
+    points: &mut [(f32, f32)],
+    pushes: &[(f32, f32)],
+    layout: &SectorLayout<'_>,
+    heat: f32,
+) {
+    for idx in 0..points.len() {
+        let point = points[idx];
+        let push = pushes[idx];
+        let anchor = layout.anchor(idx);
+        let px = push.0 - point.0 * CENTER_GRAVITY + (anchor.0 - point.0) * CLUSTER_COHESION;
+        let py = push.1 - point.1 * CENTER_GRAVITY + (anchor.1 - point.1) * CLUSTER_COHESION;
+        let len = (px * px + py * py).sqrt();
+        if len > f32::EPSILON {
+            let moved = len.min(heat);
+            points[idx] = (point.0 + px / len * moved, point.1 + py / len * moved);
+        }
+    }
+}
+
 /// Deterministic seeded force + cluster layout returning normalized `(x, y)` in `[0, 1]^2`.
 fn layout_graph(count: usize, clusters: &[String], edges: &[ClusterEdge]) -> Vec<(f32, f32)> {
     if count == 0 {
@@ -1674,112 +2210,16 @@ fn layout_graph(count: usize, clusters: &[String], edges: &[ClusterEdge]) -> Vec
         return vec![(0.5, 0.5)];
     }
 
-    let mut cluster_names: Vec<&str> = clusters.iter().map(String::as_str).collect();
-    cluster_names.sort_unstable();
-    cluster_names.dedup();
-    let cluster_count = cluster_names.len().max(1);
-    let cluster_index: std::collections::BTreeMap<&str, usize> = cluster_names
-        .iter()
-        .enumerate()
-        .map(|(idx, name)| (*name, idx))
-        .collect();
-
-    let mut cluster_anchors = Vec::with_capacity(cluster_count);
-    for idx in 0..cluster_count {
-        if cluster_count == 1 {
-            cluster_anchors.push((0.0_f32, 0.0_f32));
-        } else {
-            let angle = std::f32::consts::TAU * (idx as f32) / (cluster_count as f32);
-            let ring_radius = 1.15_f32;
-            cluster_anchors.push((ring_radius * angle.cos(), ring_radius * angle.sin()));
-        }
-    }
-
+    let layout = SectorLayout::new(clusters);
     let count_f = count as f32;
-    let mut points: Vec<(f32, f32)> = (0..count)
-        .map(|pos| {
-            let step = pos as f32;
-            let radius = 0.55 * ((step + 0.5) / count_f).sqrt();
-            let angle = step * GOLDEN_ANGLE_RAD;
-            let c_idx = clusters
-                .get(pos)
-                .and_then(|c| cluster_index.get(c.as_str()).copied())
-                .unwrap_or(0);
-            let anchor = cluster_anchors[c_idx];
-            (
-                anchor.0 + radius * angle.cos(),
-                anchor.1 + radius * angle.sin(),
-            )
-        })
-        .collect();
-
+    let mut points = seeded_points(count, &layout);
     let spacing = (2.0 / count_f.sqrt()).max(0.25);
     for step in 0..LAYOUT_STEPS {
         let heat = 0.12 * (1.0 - step as f32 / LAYOUT_STEPS as f32);
         let mut pushes = vec![(0.0_f32, 0.0_f32); count];
-
-        for first in 0..count {
-            for second in (first.saturating_add(1))..count {
-                let a = points[first];
-                let b = points[second];
-                let dx = a.0 - b.0;
-                let dy = a.1 - b.1;
-                let dist = (dx * dx + dy * dy).sqrt().max(0.02);
-                let force = (spacing * spacing) / dist;
-                let fx = dx / dist * force;
-                let fy = dy / dist * force;
-                pushes[first].0 += fx;
-                pushes[first].1 += fy;
-                pushes[second].0 -= fx;
-                pushes[second].1 -= fy;
-            }
-        }
-
-        for edge in edges {
-            let (Ok(from), Ok(to)) = (
-                usize::try_from(edge.from_index),
-                usize::try_from(edge.to_index),
-            ) else {
-                continue;
-            };
-            if from >= count || to >= count || from == to {
-                continue;
-            }
-            let a = points[from];
-            let b = points[to];
-            let dx = a.0 - b.0;
-            let dy = a.1 - b.1;
-            let dist = (dx * dx + dy * dy).sqrt().max(0.02);
-            let weight = match edge.status {
-                EdgeEpistemicStatus::Accepted => 1.0,
-                EdgeEpistemicStatus::Proposed => PROPOSED_EDGE_WEIGHT,
-                EdgeEpistemicStatus::Rejected => 0.25,
-            };
-            let force = weight * (dist * dist) / spacing;
-            let fx = dx / dist * force;
-            let fy = dy / dist * force;
-            pushes[from].0 -= fx;
-            pushes[from].1 -= fy;
-            pushes[to].0 += fx;
-            pushes[to].1 += fy;
-        }
-
-        for idx in 0..count {
-            let point = points[idx];
-            let push = pushes[idx];
-            let c_idx = clusters
-                .get(idx)
-                .and_then(|c| cluster_index.get(c.as_str()).copied())
-                .unwrap_or(0);
-            let anchor = cluster_anchors[c_idx];
-            let px = push.0 - point.0 * CENTER_GRAVITY + (anchor.0 - point.0) * CLUSTER_COHESION;
-            let py = push.1 - point.1 * CENTER_GRAVITY + (anchor.1 - point.1) * CLUSTER_COHESION;
-            let len = (px * px + py * py).sqrt();
-            if len > f32::EPSILON {
-                let moved = len.min(heat);
-                points[idx] = (point.0 + px / len * moved, point.1 + py / len * moved);
-            }
-        }
+        accumulate_repulsion(&points, &mut pushes, spacing);
+        accumulate_edge_attraction(&points, edges, spacing, &mut pushes);
+        apply_gravity(&mut points, &pushes, &layout, heat);
     }
 
     normalize_unit_square(points)
@@ -1942,6 +2382,37 @@ fn inspect_edge_in(
         return Err(super::UiError::Denied);
     }
 
+    let props_dict = envelope
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary);
+    let properties = super::entity_property_controls(&envelope);
+    let (from_label, to_label) = edge_labels(graph, &edge);
+    let provenance = read_edge_provenance(workspace, scope, props_dict)?;
+
+    Ok(ClusterEdgeInspector {
+        metadata,
+        edge,
+        from_label,
+        to_label,
+        recorded: envelope.recorded,
+        scope: envelope.scope,
+        source_revision: provenance.source_revision,
+        source_document: provenance.source_document,
+        span: provenance.span,
+        quote: provenance.quote,
+        cosine: provenance.cosine,
+        shared_terms: provenance.shared_terms,
+        datalog_supports: provenance.datalog_supports,
+        blocker_id: provenance.blocker_id,
+        decision_rationale: provenance.decision_rationale,
+        decided_by: provenance.decided_by,
+        properties,
+        availability_note: provenance.availability_note,
+    })
+}
+
+fn edge_labels(graph: &ClusterGraph, edge: &ClusterEdge) -> (String, String) {
     let from_label = graph
         .nodes
         .iter()
@@ -1952,13 +2423,29 @@ fn inspect_edge_in(
         .iter()
         .find(|n| n.canonical == edge.to)
         .map_or_else(|| edge.to.to_string(), |n| n.label.clone());
+    (from_label, to_label)
+}
 
-    let props_dict = envelope
-        .payload
-        .get("properties")
-        .and_then(mneme_core::Value::as_dictionary);
-    let properties = super::entity_property_controls(&envelope);
+/// Decoded provenance fields shown for one relation edge.
+struct EdgeProvenance {
+    source_revision: Option<mneme_core::RecordId>,
+    source_document: Option<DocumentLink>,
+    span: Option<(u64, u64)>,
+    quote: Option<String>,
+    cosine: Option<String>,
+    shared_terms: Vec<String>,
+    datalog_supports: Vec<String>,
+    blocker_id: Option<String>,
+    decision_rationale: Option<String>,
+    decided_by: Option<String>,
+    availability_note: String,
+}
 
+fn read_edge_provenance(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    props_dict: Option<&std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>>,
+) -> Result<EdgeProvenance, super::UiError> {
     let source_doc_id = props_dict.and_then(|d| dict_record_id(d, "source-document"));
     let source_document = match source_doc_id {
         Some(doc_id) => load_document_link(workspace, scope, doc_id)?,
@@ -1984,7 +2471,7 @@ fn inspect_edge_in(
     let (quote, availability_note) = match (direct_quote, source_revision, span) {
         (Some(quote), _, _) => (Some(quote), "recorded verbatim excerpt".to_owned()),
         (None, Some(src_rev), Some((start, end))) => {
-            read_retained_span_excerpt(workspace, scope, src_rev, start, end)?
+            read_retained_span_excerpt(workspace, scope, src_rev, start..end)?
         }
         (None, Some(_), None) => (
             None,
@@ -2003,13 +2490,7 @@ fn inspect_edge_in(
     let decision_rationale = props_dict.and_then(|d| dict_text(d, "decision-rationale"));
     let decided_by = props_dict.and_then(|d| dict_text(d, "decided-by"));
 
-    Ok(ClusterEdgeInspector {
-        metadata,
-        edge,
-        from_label,
-        to_label,
-        recorded: envelope.recorded,
-        scope: envelope.scope,
+    Ok(EdgeProvenance {
         source_revision,
         source_document,
         span,
@@ -2020,7 +2501,6 @@ fn inspect_edge_in(
         blocker_id,
         decision_rationale,
         decided_by,
-        properties,
         availability_note,
     })
 }
@@ -2086,9 +2566,10 @@ fn read_retained_span_excerpt(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     source_rev_id: mneme_core::RecordId,
-    start: u64,
-    end: u64,
+    span: std::ops::Range<u64>,
 ) -> Result<(Option<String>, String), super::UiError> {
+    let start = span.start;
+    let end = span.end;
     let source_env = match workspace.current_record(source_rev_id) {
         Ok(Some(env)) => env,
         Ok(None) => return Ok((None, "source revision record is missing".to_owned())),
@@ -2132,12 +2613,19 @@ fn read_retained_span_excerpt(
     Ok((Some(text), note))
 }
 
-fn decide_edge_in(
-    workspace: &mut mneme_store::Workspace,
+/// Validated decision intent shared by relation and proposal draft construction.
+#[derive(Clone, Copy)]
+struct DecisionStamp<'a> {
+    actor: &'a str,
+    action_name: &'a str,
+    status_symbol: &'a str,
+}
+
+fn validate_edge_decision(
+    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    actor: &str,
     request: &EdgeDecisionRequest,
-) -> Result<EdgeDecisionOutcome, super::UiError> {
+) -> Result<(mneme_core::RecordEnvelope, String), super::UiError> {
     let current_meta = super::ViewMetadata::capture(workspace, scope)?;
     if current_meta.revision != request.base.revision
         || current_meta.generation != request.base.generation
@@ -2169,16 +2657,26 @@ fn decide_edge_in(
             "relation edge is no longer proposed".to_owned(),
         ));
     }
+    Ok((current, relation_type))
+}
 
-    let action_name = match request.decision {
-        EdgeDecisionKind::Accept => "accept",
-        EdgeDecisionKind::Reject => "reject",
+fn decision_stamp<'a>(request: &EdgeDecisionRequest, actor: &'a str) -> DecisionStamp<'a> {
+    let (action_name, status_symbol) = match request.decision {
+        EdgeDecisionKind::Accept => ("accept", "accepted"),
+        EdgeDecisionKind::Reject => ("reject", "rejected"),
     };
-    let status_symbol = match request.decision {
-        EdgeDecisionKind::Accept => "accepted",
-        EdgeDecisionKind::Reject => "rejected",
-    };
+    DecisionStamp {
+        actor,
+        action_name,
+        status_symbol,
+    }
+}
 
+fn decision_payload(
+    current: &mneme_core::RecordEnvelope,
+    request: &EdgeDecisionRequest,
+    stamp: &DecisionStamp<'_>,
+) -> mneme_core::Payload {
     let mut props = current
         .payload
         .get("properties")
@@ -2188,11 +2686,11 @@ fn decide_edge_in(
     props.remove(&mneme_core::Value::string("status"));
     props.insert(
         mneme_core::Value::symbol("status"),
-        mneme_core::Value::symbol(status_symbol),
+        mneme_core::Value::symbol(stamp.status_symbol),
     );
     props.insert(
         mneme_core::Value::symbol("decided-by"),
-        mneme_core::Value::string(actor.to_owned()),
+        mneme_core::Value::string(stamp.actor.to_owned()),
     );
     if !request.rationale.trim().is_empty() {
         props.insert(
@@ -2218,24 +2716,43 @@ fn decide_edge_in(
         mneme_core::Symbol::from("properties"),
         mneme_core::Value::dictionary(props),
     );
+    debug_assert_ne!(stamp.status_symbol, "proposed");
+    next_payload
+}
 
+fn decision_draft(
+    current: &mneme_core::RecordEnvelope,
+    scope: &mneme_core::ScopeId,
+    request: &EdgeDecisionRequest,
+    stamp: &DecisionStamp<'_>,
+    payload: mneme_core::Payload,
+) -> Result<mneme_store::RecordDraft, super::UiError> {
     let seed = format!(
-        "edge-decision:{action_name}:{}:{}:{actor}",
-        request.edge, request.base.revision
+        "edge-decision:{}:{}:{}:{}",
+        stamp.action_name, request.edge, request.base.revision, stamp.actor
     );
     let next_revision = super::derived_revision_id(&seed)?;
-    let mut drafts = vec![mneme_store::RecordDraft {
+    let draft = mneme_store::RecordDraft {
         schema_version: current.schema_version,
         kind: mneme_core::RecordKind::Relation,
         record_id: current.record_id,
         revision_id: next_revision,
         predecessor: Some(current.revision_id),
         scope: scope.clone(),
-        payload: next_payload,
-    }];
+        payload,
+    };
+    Ok(draft)
+}
 
+fn companion_proposal_drafts(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    request: &EdgeDecisionRequest,
+    stamp: &DecisionStamp<'_>,
+) -> Result<Vec<mneme_store::RecordDraft>, super::UiError> {
+    let mut drafts = Vec::new();
     let companion_proposals = collect_companion_proposals(workspace, scope, request.edge)?;
-    let decided_by_value = mneme_core::Value::string(actor.to_owned());
+    let decided_by_value = mneme_core::Value::string(stamp.actor.to_owned());
     let rationale_value = (!request.rationale.trim().is_empty())
         .then(|| mneme_core::Value::string(request.rationale.trim().to_owned()));
     let blocker_value = request
@@ -2248,7 +2765,7 @@ fn decide_edge_in(
         let mut proposal_payload = proposal.payload.clone();
         proposal_payload.insert(
             mneme_core::Symbol::from("status"),
-            mneme_core::Value::symbol(status_symbol),
+            mneme_core::Value::symbol(stamp.status_symbol),
         );
         proposal_payload.insert(
             mneme_core::Symbol::from("decided-by"),
@@ -2266,8 +2783,8 @@ fn decide_edge_in(
             proposal_payload.insert(mneme_core::Symbol::from("blocker-id"), blocker.clone());
         }
         let proposal_seed = format!(
-            "proposal-decision:{action_name}:{}:{}:{actor}",
-            proposal.record_id, request.base.revision
+            "proposal-decision:{}:{}:{}:{}",
+            stamp.action_name, proposal.record_id, request.base.revision, stamp.actor
         );
         let proposal_next_rev = super::derived_revision_id(&proposal_seed)?;
         drafts.push(mneme_store::RecordDraft {
@@ -2280,23 +2797,11 @@ fn decide_edge_in(
             payload: proposal_payload,
         });
     }
+    Ok(drafts)
+}
 
-    let outcome = workspace.commit(mneme_store::CommitCommand {
-        base: request.base.revision,
-        actor: actor.to_owned(),
-        scope: scope.clone(),
-        idempotency_key: format!(
-            "ui-edge-{action_name}-{}-{}",
-            request.edge, request.base.revision
-        ),
-        records: drafts,
-        source_blobs: Vec::new(),
-        publications: Vec::new(),
-        import_candidates: Vec::new(),
-        retention: None,
-    })?;
-
-    let status_message = match request.decision {
+fn decision_status_message(request: &EdgeDecisionRequest, relation_type: &str) -> String {
+    match request.decision {
         EdgeDecisionKind::Accept => format!("Accepted relation {relation_type} ({})", request.edge),
         EdgeDecisionKind::Reject => match request
             .blocker_id
@@ -2312,12 +2817,42 @@ fn decide_edge_in(
             }
             None => format!("Rejected relation {relation_type} ({})", request.edge),
         },
-    };
+    }
+}
+
+fn decide_edge_in(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    actor: &str,
+    request: &EdgeDecisionRequest,
+) -> Result<EdgeDecisionOutcome, super::UiError> {
+    let (current, relation_type) = validate_edge_decision(workspace, scope, request)?;
+    let stamp = decision_stamp(request, actor);
+    let payload = decision_payload(&current, request, &stamp);
+    let mut drafts = vec![decision_draft(&current, scope, request, &stamp, payload)?];
+    drafts.extend(companion_proposal_drafts(
+        workspace, scope, request, &stamp,
+    )?);
+
+    let outcome = workspace.commit(mneme_store::CommitCommand {
+        base: request.base.revision,
+        actor: actor.to_owned(),
+        scope: scope.clone(),
+        idempotency_key: format!(
+            "ui-edge-{}-{}-{}",
+            stamp.action_name, request.edge, request.base.revision
+        ),
+        records: drafts,
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
 
     Ok(EdgeDecisionOutcome {
         revision: outcome.revision,
         generation: outcome.eligibility_generation,
-        status_message,
+        status_message: decision_status_message(request, &relation_type),
     })
 }
 

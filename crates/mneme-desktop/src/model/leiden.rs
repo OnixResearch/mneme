@@ -13,8 +13,6 @@
 //! `AllActive` (and `AcceptedOnly` / `IncludeRejected`), so unreviewed
 //! proposals render as cross-cluster bridges without merging accepted topics.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
 /// Hard upper bound on Leiden outer aggregation iterations.
 pub const MAX_LEIDEN_ITERS: u32 = 16;
 /// Hard upper bound on local node moves per iteration.
@@ -86,7 +84,7 @@ pub struct LeidenResult {
     /// ascending; each community's members are sorted by `RecordId` ascending.
     pub communities: Vec<Vec<mneme_core::RecordId>>,
     /// Mapping from canonical `RecordId` to its index in `communities`.
-    pub membership: BTreeMap<mneme_core::RecordId, u32>,
+    pub membership: std::collections::BTreeMap<mneme_core::RecordId, u32>,
     /// Final Constant Potts Model objective `H_CPM` on the original graph.
     pub cpm_quality: f64,
     /// Number of outer Leiden iterations executed (`<= MAX_LEIDEN_ITERS`).
@@ -129,7 +127,7 @@ pub fn detect_communities(
     if sorted_ids.is_empty() {
         return LeidenResult {
             communities: Vec::new(),
-            membership: BTreeMap::new(),
+            membership: std::collections::BTreeMap::new(),
             cpm_quality: 0.0,
             iterations: 0,
         };
@@ -165,7 +163,17 @@ pub fn detect_communities(
         }
     }
 
-    let connected_groups = split_disconnected_communities(&base_graph, &orig_comm);
+    finalize_result(&sorted_ids, &base_graph, &orig_comm, gamma, iterations)
+}
+
+fn finalize_result(
+    sorted_ids: &[mneme_core::RecordId],
+    base_graph: &WeightedGraph,
+    orig_comm: &[usize],
+    gamma: f64,
+    iterations: u32,
+) -> LeidenResult {
+    let connected_groups = split_disconnected_communities(base_graph, orig_comm);
     let mut communities: Vec<Vec<mneme_core::RecordId>> = connected_groups
         .into_iter()
         .map(|group| group.into_iter().map(|idx| sorted_ids[idx]).collect())
@@ -178,7 +186,7 @@ pub fn detect_communities(
     });
 
     let mut comm_u32 = 0_u32;
-    let membership: BTreeMap<mneme_core::RecordId, u32> = communities
+    let membership: std::collections::BTreeMap<mneme_core::RecordId, u32> = communities
         .iter()
         .flat_map(|members| {
             let community = comm_u32;
@@ -187,7 +195,7 @@ pub fn detect_communities(
         })
         .collect();
     let mut comm_by_index = vec![0_usize; sorted_ids.len()];
-    let index_of: BTreeMap<mneme_core::RecordId, usize> = sorted_ids
+    let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| (*id, idx))
@@ -199,7 +207,7 @@ pub fn detect_communities(
             }
         }
     }
-    let cpm_quality = compute_cpm(&base_graph, &comm_by_index, communities.len(), gamma);
+    let cpm_quality = compute_cpm(base_graph, &comm_by_index, communities.len(), gamma);
 
     LeidenResult {
         communities,
@@ -213,7 +221,7 @@ pub fn detect_communities(
 pub fn modularity_q(
     nodes: &[mneme_core::RecordId],
     edges: &[LeidenEdge],
-    membership: &BTreeMap<mneme_core::RecordId, u32>,
+    membership: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) -> f64 {
     let sorted_ids = canonical_nodes(nodes);
     let graph = build_canonical_graph(&sorted_ids, edges);
@@ -225,8 +233,8 @@ pub fn modularity_q(
     if total_two_m <= 0.0 {
         return 0.0;
     }
-    let mut comm_internal: BTreeMap<u32, f64> = BTreeMap::new();
-    let mut comm_degree: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut comm_internal: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
+    let mut comm_degree: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
     for (u, neighbors) in graph.adj.iter().enumerate() {
         let Some(&cu) = membership.get(&sorted_ids[u]) else {
             continue;
@@ -261,12 +269,12 @@ pub fn is_community_connected(
     }
     let sorted_ids = canonical_nodes(nodes);
     let graph = build_canonical_graph(&sorted_ids, edges);
-    let index_of: BTreeMap<mneme_core::RecordId, usize> = sorted_ids
+    let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| (*id, idx))
         .collect();
-    let member_indices: BTreeSet<usize> = members
+    let member_indices: std::collections::BTreeSet<usize> = members
         .iter()
         .filter_map(|id| index_of.get(id).copied())
         .collect();
@@ -276,8 +284,8 @@ pub fn is_community_connected(
     let Some(&start) = member_indices.first() else {
         return true;
     };
-    let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut visited = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
     visited.insert(start);
     queue.push_back(start);
     while let Some(curr) = queue.pop_front() {
@@ -303,7 +311,7 @@ impl WeightedGraph {
 }
 
 fn canonical_nodes(nodes: &[mneme_core::RecordId]) -> Vec<mneme_core::RecordId> {
-    let unique: BTreeSet<mneme_core::RecordId> = nodes.iter().copied().collect();
+    let unique: std::collections::BTreeSet<mneme_core::RecordId> = nodes.iter().copied().collect();
     unique.into_iter().collect()
 }
 
@@ -311,7 +319,7 @@ fn build_canonical_graph(
     sorted_ids: &[mneme_core::RecordId],
     edges: &[LeidenEdge],
 ) -> WeightedGraph {
-    let index_of: BTreeMap<mneme_core::RecordId, usize> = sorted_ids
+    let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| (*id, idx))
@@ -319,7 +327,8 @@ fn build_canonical_graph(
     // Collect positive-weight undirected edges keyed by canonical (min, max)
     // pair and sort per-pair weights before summing so floating-point addition
     // is invariant to input edge order.
-    let mut pair_weights: BTreeMap<(usize, usize), Vec<f64>> = BTreeMap::new();
+    let mut pair_weights: std::collections::BTreeMap<(usize, usize), Vec<f64>> =
+        std::collections::BTreeMap::new();
     for edge in edges {
         if !edge.weight.is_finite() || edge.weight <= 0.0 {
             continue;
@@ -356,13 +365,14 @@ fn build_canonical_graph(
 fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
     let n = graph.len();
     let mut comm_size = vec![0_u64; n];
-    let mut comm_members: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    let mut comm_members: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); n];
     for (node, &comm) in partition.iter().enumerate() {
         comm_size[comm] = comm_size[comm].saturating_add(graph.sizes[node]);
         comm_members[comm].insert(node);
     }
 
-    let mut queue: VecDeque<usize> = (0..n).collect();
+    let mut queue: std::collections::VecDeque<usize> = (0..n).collect();
     let mut in_queue = vec![true; n];
     let mut moves_done = 0_u32;
 
@@ -373,49 +383,14 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
         in_queue[node] = false;
         let cur_comm = partition[node];
         let node_weight = graph.sizes[node];
-        let weight_without = comm_size[cur_comm].saturating_sub(node_weight);
-
-        let mut neighbor_weights: BTreeMap<usize, f64> = BTreeMap::new();
-        for &(neighbor, weight) in &graph.adj[node] {
-            let entry = neighbor_weights.entry(partition[neighbor]).or_insert(0.0);
-            *entry += weight;
-        }
-        let weight_to_cur = neighbor_weights.get(&cur_comm).copied().unwrap_or(0.0);
-        let remove_gain = -weight_to_cur + gamma * (node_weight as f64) * (weight_without as f64);
-
-        let mut best_target: Option<MoveTarget> = None;
-        let mut best_delta = 0.0;
-        let mut best_tie_id = usize::MAX;
-
-        // Consider moving to a fresh singleton community if not already alone.
-        if weight_without > 0 && remove_gain > GAIN_EPSILON {
-            best_target = Some(MoveTarget::NewSingleton);
-            best_delta = remove_gain;
-            best_tie_id = node;
-        }
-
-        // Consider every neighboring community distinct from `cur_comm`.
-        for (cand_comm, weight_to_cand) in neighbor_weights {
-            if cand_comm == cur_comm {
-                continue;
-            }
-            let delta = remove_gain + weight_to_cand
-                - gamma * (node_weight as f64) * (comm_size[cand_comm] as f64);
-            if delta <= GAIN_EPSILON {
-                continue;
-            }
-            let tie_id = match comm_members[cand_comm].first() {
-                Some(&first) => first,
-                None => continue,
-            };
-            if is_better_candidate(delta, tie_id, best_delta, best_tie_id) {
-                best_target = Some(MoveTarget::Existing(cand_comm));
-                best_delta = delta;
-                best_tie_id = tie_id;
-            }
-        }
-
-        let Some(target) = best_target else {
+        let context = MoveContext {
+            graph,
+            partition,
+            comm_size: &comm_size,
+            comm_members: &comm_members,
+            gamma,
+        };
+        let Some(target) = context.best_target((node, cur_comm)) else {
             continue;
         };
         let target_comm = match target {
@@ -448,133 +423,238 @@ enum MoveTarget {
     NewSingleton,
 }
 
-fn find_empty_community(comm_members: &[BTreeSet<usize>]) -> Option<usize> {
+fn find_empty_community(comm_members: &[std::collections::BTreeSet<usize>]) -> Option<usize> {
     comm_members
         .iter()
         .enumerate()
         .find_map(|(idx, members)| members.is_empty().then_some(idx))
 }
 
-fn is_better_candidate(
-    cand_delta: f64,
-    cand_tie_id: usize,
-    best_delta: f64,
-    best_tie_id: usize,
-) -> bool {
-    if cand_delta > best_delta + GAIN_EPSILON {
+/// CPM gain and canonical tie-break for one candidate local move.
+#[derive(Clone, Copy)]
+struct MoveScore {
+    delta: f64,
+    tie_id: usize,
+}
+
+fn is_better_candidate(candidate: MoveScore, best: MoveScore) -> bool {
+    if candidate.delta > best.delta + GAIN_EPSILON {
         return true;
     }
-    if (cand_delta - best_delta).abs() <= GAIN_EPSILON && cand_tie_id < best_tie_id {
+    if (candidate.delta - best.delta).abs() <= GAIN_EPSILON && candidate.tie_id < best.tie_id {
         return true;
     }
     false
+}
+
+/// Immutable community state used to score one node's local move.
+struct MoveContext<'a> {
+    graph: &'a WeightedGraph,
+    partition: &'a [usize],
+    comm_size: &'a [u64],
+    comm_members: &'a [std::collections::BTreeSet<usize>],
+    gamma: f64,
+}
+
+impl MoveContext<'_> {
+    fn best_target(&self, indices: (usize, usize)) -> Option<MoveTarget> {
+        let (node, cur_comm) = indices;
+        let node_weight = self.graph.sizes[node];
+        let weight_without = self.comm_size[cur_comm].saturating_sub(node_weight);
+
+        let mut neighbor_weights: std::collections::BTreeMap<usize, f64> =
+            std::collections::BTreeMap::new();
+        for &(neighbor, weight) in &self.graph.adj[node] {
+            let entry = neighbor_weights
+                .entry(self.partition[neighbor])
+                .or_insert(0.0);
+            *entry += weight;
+        }
+        let weight_to_cur = neighbor_weights.get(&cur_comm).copied().unwrap_or(0.0);
+        let remove_gain =
+            -weight_to_cur + self.gamma * (node_weight as f64) * (weight_without as f64);
+
+        let mut best_target: Option<MoveTarget> = None;
+        let mut best_score = MoveScore {
+            delta: 0.0,
+            tie_id: usize::MAX,
+        };
+
+        // Consider moving to a fresh singleton community if not already alone.
+        if weight_without > 0 && remove_gain > GAIN_EPSILON {
+            best_target = Some(MoveTarget::NewSingleton);
+            best_score = MoveScore {
+                delta: remove_gain,
+                tie_id: node,
+            };
+        }
+
+        // Consider every neighboring community distinct from `cur_comm`.
+        for (cand_comm, weight_to_cand) in neighbor_weights {
+            if cand_comm == cur_comm {
+                continue;
+            }
+            let delta = remove_gain + weight_to_cand
+                - self.gamma * (node_weight as f64) * (self.comm_size[cand_comm] as f64);
+            if delta <= GAIN_EPSILON {
+                continue;
+            }
+            let tie_id = match self.comm_members[cand_comm].first() {
+                Some(&first) => first,
+                None => continue,
+            };
+            let candidate = MoveScore { delta, tie_id };
+            if is_better_candidate(candidate, best_score) {
+                best_target = Some(MoveTarget::Existing(cand_comm));
+                best_score = candidate;
+            }
+        }
+        best_target
+    }
 }
 
 /// Phase 2: Deterministic Leiden partition refinement guaranteeing every
 /// refined sub-community is internally connected.
 fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> Vec<usize> {
     let n = graph.len();
-    let mut refined: Vec<usize> = (0..n).collect();
-    let mut sub_size: Vec<u64> = graph.sizes.clone();
-    let mut sub_members: Vec<BTreeSet<usize>> = (0..n).map(|node| BTreeSet::from([node])).collect();
-
-    let communities = canonical_groups(partition);
-    for members in communities {
+    let mut refinement = Refinement {
+        graph,
+        partition,
+        gamma,
+        refined: (0..n).collect(),
+        sub_size: graph.sizes.clone(),
+        sub_members: (0..n)
+            .map(|node| std::collections::BTreeSet::from([node]))
+            .collect(),
+    };
+    for members in canonical_groups(partition) {
         if members.len() <= 1 {
             continue;
         }
-        let comm_id = partition[members[0]];
-        let total_weight: u64 = members.iter().map(|&u| graph.sizes[u]).sum();
+        refinement.refine_community(&members);
+    }
+    refinement.refined
+}
+
+/// Working state for one deterministic Leiden refinement pass.
+struct Refinement<'a> {
+    graph: &'a WeightedGraph,
+    partition: &'a [usize],
+    gamma: f64,
+    refined: Vec<usize>,
+    sub_size: Vec<u64>,
+    sub_members: Vec<std::collections::BTreeSet<usize>>,
+}
+
+impl Refinement<'_> {
+    fn refine_community(&mut self, members: &[usize]) {
+        let comm_id = self.partition[members[0]];
+        let total_weight: u64 = members.iter().map(|&u| self.graph.sizes[u]).sum();
 
         // Track edge weight from each sub-community T to (C \ T).
-        let mut ext_weight: BTreeMap<usize, f64> = members
+        let mut ext_weight: std::collections::BTreeMap<usize, f64> = members
             .iter()
             .map(|&u| {
-                let weight_in_c: f64 = graph.adj[u]
+                let weight_in_c: f64 = self.graph.adj[u]
                     .iter()
-                    .filter(|&&(v, _)| partition[v] == comm_id)
+                    .filter(|&&(v, _)| self.partition[v] == comm_id)
                     .map(|&(_, w)| w)
                     .sum();
                 (u, weight_in_c)
             })
             .collect();
 
-        for &node in &members {
+        for &node in members {
             // Traag et al. Algorithm 1: only merge nodes that are still
             // singletons in the refined partition.
-            if sub_members[refined[node]].len() > 1 {
+            if self.sub_members[self.refined[node]].len() > 1 {
                 continue;
             }
-            let node_weight = graph.sizes[node];
+            let node_weight = self.graph.sizes[node];
             let node_ext = ext_weight.get(&node).copied().unwrap_or(0.0);
-            let node_threshold =
-                gamma * (node_weight as f64) * (total_weight.saturating_sub(node_weight) as f64);
+            let node_threshold = self.gamma
+                * (node_weight as f64)
+                * (total_weight.saturating_sub(node_weight) as f64);
             if node_ext + GAIN_EPSILON < node_threshold {
                 continue;
             }
 
-            let mut weight_to_sub: BTreeMap<usize, f64> = BTreeMap::new();
-            for &(neighbor, weight) in &graph.adj[node] {
-                if partition[neighbor] != comm_id {
+            let mut weight_to_sub: std::collections::BTreeMap<usize, f64> =
+                std::collections::BTreeMap::new();
+            for &(neighbor, weight) in &self.graph.adj[node] {
+                if self.partition[neighbor] != comm_id {
                     continue;
                 }
-                let target_sub = refined[neighbor];
-                if target_sub == refined[node] {
+                let target_sub = self.refined[neighbor];
+                if target_sub == self.refined[node] {
                     continue;
                 }
                 let entry = weight_to_sub.entry(target_sub).or_insert(0.0);
                 *entry += weight;
             }
 
-            let mut best_target: Option<(usize, f64)> = None;
-            let mut best_delta = f64::NEG_INFINITY;
-            let mut best_tie_id = usize::MAX;
-
-            for (cand_sub, weight_to_cand) in weight_to_sub {
-                if weight_to_cand <= 0.0 {
-                    continue;
-                }
-                let candidate_weight = sub_size[cand_sub];
-                let cand_ext = ext_weight.get(&cand_sub).copied().unwrap_or(0.0);
-                let candidate_threshold = gamma
-                    * (candidate_weight as f64)
-                    * (total_weight.saturating_sub(candidate_weight) as f64);
-                if cand_ext + GAIN_EPSILON < candidate_threshold {
-                    continue;
-                }
-                let delta =
-                    weight_to_cand - gamma * (node_weight as f64) * (candidate_weight as f64);
-                if delta + GAIN_EPSILON < 0.0 {
-                    continue;
-                }
-                let tie_id = match sub_members[cand_sub].first() {
-                    Some(&first) => first,
-                    None => continue,
-                };
-                if best_target.is_none()
-                    || is_better_candidate(delta, tie_id, best_delta, best_tie_id)
-                {
-                    best_target = Some((cand_sub, weight_to_cand));
-                    best_delta = delta;
-                    best_tie_id = tie_id;
-                }
-            }
-
-            let Some((target_sub, weight_to_target)) = best_target else {
+            let Some((target_sub, weight_to_target)) =
+                self.best_merge((node_weight, total_weight), (&weight_to_sub, &ext_weight))
+            else {
                 continue;
             };
-            let old_sub = refined[node];
+            let old_sub = self.refined[node];
             let target_ext = ext_weight.entry(target_sub).or_insert(0.0);
             *target_ext = (*target_ext + node_ext - PAIR_DIVISOR * weight_to_target).max(0.0);
             ext_weight.insert(old_sub, 0.0);
-            sub_size[target_sub] = sub_size[target_sub].saturating_add(node_weight);
-            sub_size[old_sub] = 0;
-            sub_members[old_sub].remove(&node);
-            sub_members[target_sub].insert(node);
-            refined[node] = target_sub;
+            self.sub_size[target_sub] = self.sub_size[target_sub].saturating_add(node_weight);
+            self.sub_size[old_sub] = 0;
+            self.sub_members[old_sub].remove(&node);
+            self.sub_members[target_sub].insert(node);
+            self.refined[node] = target_sub;
         }
     }
-    refined
+
+    fn best_merge(
+        &self,
+        weights: (u64, u64),
+        maps: (
+            &std::collections::BTreeMap<usize, f64>,
+            &std::collections::BTreeMap<usize, f64>,
+        ),
+    ) -> Option<(usize, f64)> {
+        let (node_weight, total_weight) = weights;
+        let (weight_to_sub, ext_weight) = maps;
+        let mut best_target: Option<(usize, f64)> = None;
+        let mut best_score = MoveScore {
+            delta: f64::NEG_INFINITY,
+            tie_id: usize::MAX,
+        };
+
+        for (&cand_sub, &weight_to_cand) in weight_to_sub {
+            if weight_to_cand <= 0.0 {
+                continue;
+            }
+            let candidate_weight = self.sub_size[cand_sub];
+            let cand_ext = ext_weight.get(&cand_sub).copied().unwrap_or(0.0);
+            let candidate_threshold = self.gamma
+                * (candidate_weight as f64)
+                * (total_weight.saturating_sub(candidate_weight) as f64);
+            if cand_ext + GAIN_EPSILON < candidate_threshold {
+                continue;
+            }
+            let delta =
+                weight_to_cand - self.gamma * (node_weight as f64) * (candidate_weight as f64);
+            if delta + GAIN_EPSILON < 0.0 {
+                continue;
+            }
+            let tie_id = match self.sub_members[cand_sub].first() {
+                Some(&first) => first,
+                None => continue,
+            };
+            let candidate = MoveScore { delta, tie_id };
+            if best_target.is_none() || is_better_candidate(candidate, best_score) {
+                best_target = Some((cand_sub, weight_to_cand));
+                best_score = candidate;
+            }
+        }
+        best_target
+    }
 }
 
 /// Phase 3: Aggregate refined sub-communities into super-nodes while lifting
@@ -591,7 +671,8 @@ fn aggregate_graph(
     let mut next_orig: Vec<Vec<usize>> = vec![Vec::new(); m];
 
     // Map old parent community ids to canonical lifted community ids in 0..m.
-    let mut parent_to_lifted: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut parent_to_lifted: std::collections::BTreeMap<usize, usize> =
+        std::collections::BTreeMap::new();
     let mut next_partition = vec![0_usize; m];
 
     for (super_idx, members) in super_groups.iter().enumerate() {
@@ -606,7 +687,8 @@ fn aggregate_graph(
         next_orig[super_idx].sort_unstable();
     }
 
-    let mut super_pair_weights: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut super_pair_weights: std::collections::BTreeMap<(usize, usize), f64> =
+        std::collections::BTreeMap::new();
     for (u, neighbors) in graph.adj.iter().enumerate() {
         let su = node_to_super[u];
         for &(v, weight) in neighbors {
@@ -647,7 +729,8 @@ fn aggregate_graph(
 /// Group nodes by partition label, ordering groups by their smallest member
 /// ascending so super-node indices preserve canonical `RecordId` order.
 fn canonical_groups(partition: &[usize]) -> Vec<Vec<usize>> {
-    let mut grouped: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut grouped: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
     for (node, &comm) in partition.iter().enumerate() {
         grouped.entry(comm).or_default().push(node);
     }
@@ -662,7 +745,7 @@ fn split_disconnected_communities(graph: &WeightedGraph, comm: &[usize]) -> Vec<
     let groups = canonical_groups(comm);
     let mut result = Vec::with_capacity(groups.len());
     let mut visited = vec![false; graph.len()];
-    let mut queue = VecDeque::new();
+    let mut queue = std::collections::VecDeque::new();
 
     for members in groups {
         if members.len() <= 1 {
@@ -676,7 +759,7 @@ fn split_disconnected_communities(graph: &WeightedGraph, comm: &[usize]) -> Vec<
             }
             visited[seed] = true;
             queue.push_back(seed);
-            let mut component = Vec::new();
+            let mut component = Vec::with_capacity(members.len());
             while let Some(curr) = queue.pop_front() {
                 component.push(curr);
                 for &(neighbor, weight) in &graph.adj[curr] {

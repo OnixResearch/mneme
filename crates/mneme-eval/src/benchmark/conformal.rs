@@ -142,14 +142,14 @@ impl CalibrationProfile {
 
     /// Recompute and verify this profile's content-addressed BLAKE3 digest.
     pub fn verify_digest(&self) -> bool {
-        compute_profile_digest(
-            &self.schema,
-            &self.score_mode,
-            &self.index_version,
-            &self.dataset_digest,
-            &self.recall_coverage,
-            &self.abstention,
-        )
+        compute_profile_digest(&ProfileDigestBody {
+            schema: self.schema.as_str(),
+            score_mode: self.score_mode.as_str(),
+            index_version: self.index_version.as_str(),
+            dataset_digest: self.dataset_digest.as_str(),
+            recall_coverage: &self.recall_coverage,
+            abstention: &self.abstention,
+        })
         .is_ok_and(|expected| expected == self.profile_digest)
     }
 }
@@ -213,6 +213,22 @@ pub fn calibrate_recall_coverage(
     alpha: f64,
 ) -> Result<RecallCoverageCalibration, String> {
     validate_alpha(alpha, "recall_alpha")?;
+    let (answerable, n) = answerable_population(samples)?;
+    let grid = recall_jump_grid(&answerable);
+    let choice = select_recall_lambda(&grid, &answerable, n, alpha);
+    Ok(RecallCoverageCalibration {
+        alpha,
+        lambda_hat: choice.lambda,
+        score_threshold: clamp_unit(1.0 - choice.lambda),
+        calibration_size: n,
+        empirical_risk: choice.empirical_risk,
+        upper_risk_bound: choice.upper,
+    })
+}
+
+fn answerable_population(
+    samples: &[CalibrationSample],
+) -> Result<(Vec<&CalibrationSample>, u64), String> {
     let answerable: Vec<&CalibrationSample> = samples
         .iter()
         .filter(|sample| !sample.is_abstention && !sample.gold_ids.is_empty())
@@ -222,12 +238,18 @@ pub fn calibrate_recall_coverage(
     if n == 0 {
         return Err("at least one answerable calibration sample is required".to_owned());
     }
+    Ok((answerable, n))
+}
 
+fn recall_jump_grid(answerable: &[&CalibrationSample]) -> Vec<f64> {
     // Collect every exact jump point `lambda = 1.0 - score` where a gold item enters C_lambda.
-    let mut grid = Vec::new();
-    grid.push(0.0_f64);
-    grid.push(1.0_f64);
-    for sample in &answerable {
+    let gold_jump_count = answerable
+        .iter()
+        .map(|sample| sample.gold_ids.len())
+        .fold(0_usize, usize::saturating_add);
+    let mut grid = Vec::with_capacity(gold_jump_count.saturating_add(2));
+    grid.extend([0.0_f64, 1.0_f64]);
+    for sample in answerable {
         let scores = score_lookup(sample);
         for gold_id in &sample.gold_ids {
             let s = scores.get(gold_id.as_str()).copied().unwrap_or(0.0);
@@ -237,41 +259,45 @@ pub fn calibrate_recall_coverage(
     }
     grid.sort_by(f64::total_cmp);
     grid.dedup_by(|left, right| left.to_bits() == right.to_bits());
+    grid
+}
 
-    let n_f = n as f64;
-    let denom = n_f + 1.0;
-    let mut chosen_lambda = 1.0_f64;
-    let mut chosen_emp_risk = 0.0_f64;
-    let mut chosen_upper = BOUNDED_LOSS_MAX / denom;
-    let mut is_found = false;
+struct RecallThresholdChoice {
+    lambda: f64,
+    empirical_risk: f64,
+    upper: f64,
+}
 
-    for &lambda in &grid {
+fn select_recall_lambda(
+    grid: &[f64],
+    answerable: &[&CalibrationSample],
+    n: u64,
+    alpha: f64,
+) -> RecallThresholdChoice {
+    for &lambda in grid {
         let threshold = clamp_unit(1.0 - lambda);
-        let emp_risk = mean_recall_loss(&answerable, threshold);
-        let upper = (n_f / denom) * emp_risk + BOUNDED_LOSS_MAX / denom;
+        let emp_risk = mean_recall_loss(answerable, threshold);
+        let upper = upper_risk_bound(emp_risk, n);
         if upper <= alpha {
-            chosen_lambda = lambda;
-            chosen_emp_risk = emp_risk;
-            chosen_upper = upper;
-            is_found = true;
-            break;
+            return RecallThresholdChoice {
+                lambda,
+                empirical_risk: emp_risk,
+                upper,
+            };
         }
     }
-
-    if !is_found {
-        chosen_lambda = 1.0;
-        chosen_emp_risk = mean_recall_loss(&answerable, 0.0);
-        chosen_upper = (n_f / denom) * chosen_emp_risk + BOUNDED_LOSS_MAX / denom;
+    let empirical_risk = mean_recall_loss(answerable, 0.0);
+    RecallThresholdChoice {
+        lambda: 1.0,
+        empirical_risk,
+        upper: upper_risk_bound(empirical_risk, n),
     }
+}
 
-    Ok(RecallCoverageCalibration {
-        alpha,
-        lambda_hat: chosen_lambda,
-        score_threshold: clamp_unit(1.0 - chosen_lambda),
-        calibration_size: n,
-        empirical_risk: chosen_emp_risk,
-        upper_risk_bound: chosen_upper,
-    })
+const fn upper_risk_bound(empirical_risk: f64, n: u64) -> f64 {
+    let n_f = n as f64;
+    let denom = n_f + 1.0;
+    (n_f / denom) * empirical_risk + BOUNDED_LOSS_MAX / denom
 }
 
 /// Calibrate unanswerable-abstention CRC over abstention calibration samples
@@ -281,6 +307,26 @@ pub fn calibrate_abstention(
     alpha: f64,
 ) -> Result<AbstentionCalibration, String> {
     validate_alpha(alpha, "abstention_alpha")?;
+    let (abstentions, n) = abstention_population(samples)?;
+    let max_scores: Vec<f64> = abstentions
+        .iter()
+        .map(|sample| max_candidate_score(sample))
+        .collect();
+    let thresholds = abstention_thresholds(&max_scores);
+    let choice = select_abstention_threshold(&thresholds, &max_scores, n, alpha);
+    Ok(AbstentionCalibration {
+        alpha,
+        lambda_hat: clamp_unit(1.0 - choice.threshold),
+        score_threshold: choice.threshold,
+        calibration_size: n,
+        empirical_risk: choice.empirical_risk,
+        upper_risk_bound: choice.upper,
+    })
+}
+
+fn abstention_population(
+    samples: &[CalibrationSample],
+) -> Result<(Vec<&CalibrationSample>, u64), String> {
     let abstentions: Vec<&CalibrationSample> = samples
         .iter()
         .filter(|sample| sample.is_abstention || sample.gold_ids.is_empty())
@@ -290,12 +336,10 @@ pub fn calibrate_abstention(
     if n == 0 {
         return Err("at least one abstention calibration sample is required".to_owned());
     }
+    Ok((abstentions, n))
+}
 
-    let max_scores: Vec<f64> = abstentions
-        .iter()
-        .map(|sample| max_candidate_score(sample))
-        .collect();
-
+fn abstention_thresholds(max_scores: &[f64]) -> Vec<f64> {
     // Loss L_i(tau) = 1[max_score_i >= tau] is monotonically non-increasing in tau.
     // Exact jump points occur strictly above each observed max_score_i.
     let mut thresholds = Vec::with_capacity(max_scores.len().saturating_add(2));
@@ -306,40 +350,38 @@ pub fn calibrate_abstention(
     thresholds.push(1.0_f64);
     thresholds.sort_by(f64::total_cmp);
     thresholds.dedup_by(|left, right| left.to_bits() == right.to_bits());
+    thresholds
+}
 
-    let n_f = n as f64;
-    let denom = n_f + 1.0;
-    let mut chosen_threshold = 1.0_f64;
-    let mut chosen_emp_risk = 0.0_f64;
-    let mut chosen_upper = BOUNDED_LOSS_MAX / denom;
-    let mut is_found = false;
+struct AbstentionThresholdChoice {
+    threshold: f64,
+    empirical_risk: f64,
+    upper: f64,
+}
 
-    for &threshold in &thresholds {
-        let emp_risk = mean_abstention_loss(&max_scores, threshold);
-        let upper = (n_f / denom) * emp_risk + BOUNDED_LOSS_MAX / denom;
+fn select_abstention_threshold(
+    thresholds: &[f64],
+    max_scores: &[f64],
+    n: u64,
+    alpha: f64,
+) -> AbstentionThresholdChoice {
+    for &threshold in thresholds {
+        let emp_risk = mean_abstention_loss(max_scores, threshold);
+        let upper = upper_risk_bound(emp_risk, n);
         if upper <= alpha {
-            chosen_threshold = threshold;
-            chosen_emp_risk = emp_risk;
-            chosen_upper = upper;
-            is_found = true;
-            break;
+            return AbstentionThresholdChoice {
+                threshold,
+                empirical_risk: emp_risk,
+                upper,
+            };
         }
     }
-
-    if !is_found {
-        chosen_threshold = 1.0;
-        chosen_emp_risk = mean_abstention_loss(&max_scores, 1.0);
-        chosen_upper = (n_f / denom) * chosen_emp_risk + BOUNDED_LOSS_MAX / denom;
+    let empirical_risk = mean_abstention_loss(max_scores, 1.0);
+    AbstentionThresholdChoice {
+        threshold: 1.0,
+        empirical_risk,
+        upper: upper_risk_bound(empirical_risk, n),
     }
-
-    Ok(AbstentionCalibration {
-        alpha,
-        lambda_hat: clamp_unit(1.0 - chosen_threshold),
-        score_threshold: chosen_threshold,
-        calibration_size: n,
-        empirical_risk: chosen_emp_risk,
-        upper_risk_bound: chosen_upper,
-    })
 }
 
 /// Calibrate and emit a content-addressed [`CalibrationProfile`].
@@ -347,28 +389,14 @@ pub fn calibrate_profile(
     samples: &[CalibrationSample],
     inputs: &ProfileInputs,
 ) -> Result<CalibrationProfile, String> {
-    if inputs.score_mode.trim().is_empty() {
-        return Err("score_mode must not be empty".to_owned());
-    }
-    if inputs.index_version.trim().is_empty() {
-        return Err("index_version must not be empty".to_owned());
-    }
-    if inputs.dataset_digest.trim().is_empty() {
-        return Err("dataset_digest must not be empty".to_owned());
-    }
+    validate_profile_inputs(inputs)?;
     let recall_coverage = calibrate_recall_coverage(samples, inputs.recall_alpha)?;
     let abstention = match inputs.abstention_alpha {
         Some(alpha) => Some(calibrate_abstention(samples, alpha)?),
         None => None,
     };
-    let profile_digest = compute_profile_digest(
-        CALIBRATION_PROFILE_SCHEMA,
-        &inputs.score_mode,
-        &inputs.index_version,
-        &inputs.dataset_digest,
-        &recall_coverage,
-        &abstention,
-    )?;
+    let body = profile_digest_body(inputs, &recall_coverage, &abstention);
+    let profile_digest = compute_profile_digest(&body)?;
     Ok(CalibrationProfile {
         schema: CALIBRATION_PROFILE_SCHEMA.to_owned(),
         profile_digest,
@@ -380,58 +408,104 @@ pub fn calibrate_profile(
     })
 }
 
+fn validate_profile_inputs(inputs: &ProfileInputs) -> Result<(), String> {
+    if inputs.score_mode.trim().is_empty() {
+        return Err("score_mode must not be empty".to_owned());
+    }
+    if inputs.index_version.trim().is_empty() {
+        return Err("index_version must not be empty".to_owned());
+    }
+    if inputs.dataset_digest.trim().is_empty() {
+        return Err("dataset_digest must not be empty".to_owned());
+    }
+    Ok(())
+}
+
+fn profile_digest_body<'a>(
+    inputs: &'a ProfileInputs,
+    recall_coverage: &'a RecallCoverageCalibration,
+    abstention: &'a Option<AbstentionCalibration>,
+) -> ProfileDigestBody<'a> {
+    ProfileDigestBody {
+        schema: CALIBRATION_PROFILE_SCHEMA,
+        score_mode: inputs.score_mode.as_str(),
+        index_version: inputs.index_version.as_str(),
+        dataset_digest: inputs.dataset_digest.as_str(),
+        recall_coverage,
+        abstention,
+    }
+}
+
 /// Evaluate a calibrated threshold on a held-out test set.
 pub fn evaluate_split(samples: &[CalibrationSample], score_threshold: f64) -> SplitMetrics {
     let threshold = clamp_unit(score_threshold);
-    let mut answerable_count: u64 = 0;
-    let mut abstention_count: u64 = 0;
-    let mut recall_loss_sum = 0.0_f64;
-    let mut abstention_loss_sum = 0.0_f64;
-    let mut baseline_bytes: u64 = 0;
-    let mut filtered_bytes: u64 = 0;
-
+    let mut totals = SplitTotals::zero();
     for sample in samples {
+        totals.record_sample(sample, threshold);
+    }
+    totals.metrics()
+}
+
+struct SplitTotals {
+    answerable_queries: u64,
+    abstention_queries: u64,
+    recall_loss_sum: f64,
+    abstention_loss_sum: f64,
+    baseline_bytes: u64,
+    filtered_bytes: u64,
+}
+
+impl SplitTotals {
+    fn zero() -> Self {
+        Self {
+            answerable_queries: 0,
+            abstention_queries: 0,
+            recall_loss_sum: 0.0,
+            abstention_loss_sum: 0.0,
+            baseline_bytes: 0,
+            filtered_bytes: 0,
+        }
+    }
+
+    fn record_sample(&mut self, sample: &CalibrationSample, threshold: f64) {
         for candidate in &sample.candidates {
-            baseline_bytes = baseline_bytes.saturating_add(candidate.bytes);
+            self.baseline_bytes = self.baseline_bytes.saturating_add(candidate.bytes);
             if clamp_unit(candidate.pre_rrf_score) >= threshold {
-                filtered_bytes = filtered_bytes.saturating_add(candidate.bytes);
+                self.filtered_bytes = self.filtered_bytes.saturating_add(candidate.bytes);
             }
         }
         if sample.is_abstention || sample.gold_ids.is_empty() {
-            abstention_count = abstention_count.saturating_add(1);
+            self.abstention_queries = self.abstention_queries.saturating_add(1);
             if max_candidate_score(sample) >= threshold {
-                abstention_loss_sum += 1.0;
+                self.abstention_loss_sum += 1.0;
             }
         } else {
-            answerable_count = answerable_count.saturating_add(1);
-            recall_loss_sum += recall_miss_loss(sample, threshold);
+            self.answerable_queries = self.answerable_queries.saturating_add(1);
+            self.recall_loss_sum += recall_miss_loss(sample, threshold);
         }
     }
 
-    let empirical_recall_risk = if answerable_count > 0 {
-        recall_loss_sum / (answerable_count as f64)
-    } else {
-        0.0
-    };
-    let empirical_abstention_risk = if abstention_count > 0 {
-        abstention_loss_sum / (abstention_count as f64)
-    } else {
-        0.0
-    };
-    let byte_reduction_fraction = if baseline_bytes > 0 {
-        (baseline_bytes.saturating_sub(filtered_bytes) as f64) / (baseline_bytes as f64)
-    } else {
-        0.0
-    };
-    SplitMetrics {
-        answerable_queries: answerable_count,
-        abstention_queries: abstention_count,
-        empirical_recall_risk,
-        empirical_abstention_risk,
-        baseline_bytes,
-        filtered_bytes,
-        byte_reduction_fraction,
+    fn metrics(&self) -> SplitMetrics {
+        let byte_reduction_fraction = if self.baseline_bytes > 0 {
+            (self.baseline_bytes.saturating_sub(self.filtered_bytes) as f64)
+                / (self.baseline_bytes as f64)
+        } else {
+            0.0
+        };
+        SplitMetrics {
+            answerable_queries: self.answerable_queries,
+            abstention_queries: self.abstention_queries,
+            empirical_recall_risk: ratio(self.recall_loss_sum, self.answerable_queries),
+            empirical_abstention_risk: ratio(self.abstention_loss_sum, self.abstention_queries),
+            baseline_bytes: self.baseline_bytes,
+            filtered_bytes: self.filtered_bytes,
+            byte_reduction_fraction,
+        }
     }
+}
+
+const fn ratio(sum: f64, count: u64) -> f64 {
+    if count > 0 { sum / (count as f64) } else { 0.0 }
 }
 
 /// Run `splits` deterministic 50/50 calibration/test splits and aggregate
@@ -443,13 +517,36 @@ pub fn run_repeated_splits(
     splits: u32,
     seed: u64,
 ) -> Result<RepeatedSplitReport, String> {
+    let request = SplitRequest {
+        recall_alpha,
+        abstention_alpha,
+    };
+    validate_split_request(splits, &request)?;
+    let (answerable, abstentions) = split_population(samples);
+    validate_split_population(&answerable, &abstentions, &request)?;
+    let sums = accumulate_splits(&answerable, &abstentions, &request, splits, seed)?;
+    Ok(repeated_split_report(splits, &request, sums))
+}
+
+struct SplitRequest {
+    recall_alpha: f64,
+    abstention_alpha: Option<f64>,
+}
+
+fn validate_split_request(splits: u32, request: &SplitRequest) -> Result<(), String> {
     if splits == 0 {
         return Err("splits must be greater than zero".to_owned());
     }
-    validate_alpha(recall_alpha, "recall_alpha")?;
-    if let Some(alpha) = abstention_alpha {
+    validate_alpha(request.recall_alpha, "recall_alpha")?;
+    if let Some(alpha) = request.abstention_alpha {
         validate_alpha(alpha, "abstention_alpha")?;
     }
+    Ok(())
+}
+
+fn split_population(
+    samples: &[CalibrationSample],
+) -> (Vec<CalibrationSample>, Vec<CalibrationSample>) {
     let answerable: Vec<CalibrationSample> = samples
         .iter()
         .filter(|s| !s.is_abstention && !s.gold_ids.is_empty())
@@ -460,73 +557,157 @@ pub fn run_repeated_splits(
         .filter(|s| s.is_abstention || s.gold_ids.is_empty())
         .cloned()
         .collect();
+    (answerable, abstentions)
+}
+
+fn validate_split_population(
+    answerable: &[CalibrationSample],
+    abstentions: &[CalibrationSample],
+    request: &SplitRequest,
+) -> Result<(), String> {
     if answerable.len() < 2 {
         return Err("at least 2 answerable samples are required for 50/50 splits".to_owned());
     }
-    if abstention_alpha.is_some() && abstentions.len() < 2 {
+    if request.abstention_alpha.is_some() && abstentions.len() < 2 {
         return Err("at least 2 abstention samples are required for 50/50 splits".to_owned());
     }
+    Ok(())
+}
 
+fn accumulate_splits(
+    answerable: &[CalibrationSample],
+    abstentions: &[CalibrationSample],
+    request: &SplitRequest,
+    splits: u32,
+    seed: u64,
+) -> Result<SplitSums, String> {
     let mut rng = SplitMix64::new(seed);
-    let mut recall_risk_sum = 0.0_f64;
-    let mut max_recall_risk = 0.0_f64;
-    let mut abstention_risk_sum = 0.0_f64;
-    let mut byte_reduction_sum = 0.0_f64;
-    let mut threshold_sum = 0.0_f64;
-
+    let mut sums = SplitSums::zero();
     let mut ans_indices: Vec<usize> = (0..answerable.len()).collect();
     let mut abs_indices: Vec<usize> = (0..abstentions.len()).collect();
-    let ans_mid = answerable.len() / 2;
-    let abs_mid = abstentions.len() / 2;
 
     for _ in 0..splits {
         rng.shuffle(&mut ans_indices);
         rng.shuffle(&mut abs_indices);
 
-        let mut cal = Vec::with_capacity(ans_mid.saturating_add(abs_mid));
-        let mut test = Vec::with_capacity(
-            answerable
-                .len()
-                .saturating_sub(ans_mid)
-                .saturating_add(abstentions.len().saturating_sub(abs_mid)),
-        );
-        for &idx in &ans_indices[..ans_mid] {
-            cal.push(answerable[idx].clone());
-        }
-        for &idx in &ans_indices[ans_mid..] {
-            test.push(answerable[idx].clone());
-        }
-        for &idx in &abs_indices[..abs_mid] {
-            cal.push(abstentions[idx].clone());
-        }
-        for &idx in &abs_indices[abs_mid..] {
-            test.push(abstentions[idx].clone());
-        }
+        let (cal, test) = build_repeated_split(answerable, abstentions, &ans_indices, &abs_indices);
+        let measured =
+            measure_repeated_split(&cal, &test, request.recall_alpha, request.abstention_alpha)?;
+        sums.record(measured);
+    }
+    Ok(sums)
+}
 
-        let recall_cal = calibrate_recall_coverage(&cal, recall_alpha)?;
-        let eval_recall = evaluate_split(&test, recall_cal.score_threshold);
-        recall_risk_sum += eval_recall.empirical_recall_risk;
-        max_recall_risk = max_recall_risk.max(eval_recall.empirical_recall_risk);
-        byte_reduction_sum += eval_recall.byte_reduction_fraction;
-        threshold_sum += recall_cal.score_threshold;
+struct SplitSums {
+    recall_risk_sum: f64,
+    max_recall_risk: f64,
+    abstention_risk_sum: f64,
+    byte_reduction_sum: f64,
+    threshold_sum: f64,
+}
 
-        if let Some(abs_alpha) = abstention_alpha {
-            let abs_cal = calibrate_abstention(&cal, abs_alpha)?;
-            let eval_abs = evaluate_split(&test, abs_cal.score_threshold);
-            abstention_risk_sum += eval_abs.empirical_abstention_risk;
+impl SplitSums {
+    fn zero() -> Self {
+        Self {
+            recall_risk_sum: 0.0,
+            max_recall_risk: 0.0,
+            abstention_risk_sum: 0.0,
+            byte_reduction_sum: 0.0,
+            threshold_sum: 0.0,
         }
     }
 
+    fn record(&mut self, measured: RepeatedSplitMeasurement) {
+        self.recall_risk_sum += measured.recall_risk;
+        self.max_recall_risk = self.max_recall_risk.max(measured.recall_risk);
+        self.byte_reduction_sum += measured.byte_reduction_fraction;
+        self.threshold_sum += measured.threshold;
+        if let Some(risk) = measured.abstention_risk {
+            self.abstention_risk_sum += risk;
+        }
+    }
+}
+
+fn repeated_split_report(
+    splits: u32,
+    request: &SplitRequest,
+    sums: SplitSums,
+) -> RepeatedSplitReport {
     let denom = f64::from(splits);
-    Ok(RepeatedSplitReport {
+    RepeatedSplitReport {
         splits,
-        recall_alpha,
-        abstention_alpha,
-        mean_recall_test_risk: recall_risk_sum / denom,
-        max_recall_test_risk: max_recall_risk,
-        mean_abstention_test_risk: abstention_alpha.map(|_| abstention_risk_sum / denom),
-        mean_byte_reduction_fraction: byte_reduction_sum / denom,
-        mean_threshold: threshold_sum / denom,
+        recall_alpha: request.recall_alpha,
+        abstention_alpha: request.abstention_alpha,
+        mean_recall_test_risk: sums.recall_risk_sum / denom,
+        max_recall_test_risk: sums.max_recall_risk,
+        mean_abstention_test_risk: request
+            .abstention_alpha
+            .map(|_| sums.abstention_risk_sum / denom),
+        mean_byte_reduction_fraction: sums.byte_reduction_sum / denom,
+        mean_threshold: sums.threshold_sum / denom,
+    }
+}
+
+/// Split the shuffled index orders into the first-half calibration set and the
+/// second-half held-out test set.
+fn build_repeated_split(
+    answerable: &[CalibrationSample],
+    abstentions: &[CalibrationSample],
+    ans_indices: &[usize],
+    abs_indices: &[usize],
+) -> (Vec<CalibrationSample>, Vec<CalibrationSample>) {
+    let ans_mid = answerable.len() / 2;
+    let abs_mid = abstentions.len() / 2;
+    let cal: Vec<CalibrationSample> = ans_indices[..ans_mid]
+        .iter()
+        .map(|&idx| answerable[idx].clone())
+        .chain(
+            abs_indices[..abs_mid]
+                .iter()
+                .map(|&idx| abstentions[idx].clone()),
+        )
+        .collect();
+    let test: Vec<CalibrationSample> = ans_indices[ans_mid..]
+        .iter()
+        .map(|&idx| answerable[idx].clone())
+        .chain(
+            abs_indices[abs_mid..]
+                .iter()
+                .map(|&idx| abstentions[idx].clone()),
+        )
+        .collect();
+    (cal, test)
+}
+
+struct RepeatedSplitMeasurement {
+    recall_risk: f64,
+    byte_reduction_fraction: f64,
+    threshold: f64,
+    abstention_risk: Option<f64>,
+}
+
+/// Calibrate on the split's calibration half, then measure held-out risk and
+/// context-byte reduction on its test half.
+fn measure_repeated_split(
+    cal: &[CalibrationSample],
+    test: &[CalibrationSample],
+    recall_alpha: f64,
+    abstention_alpha: Option<f64>,
+) -> Result<RepeatedSplitMeasurement, String> {
+    let recall_cal = calibrate_recall_coverage(cal, recall_alpha)?;
+    let recall_eval = evaluate_split(test, recall_cal.score_threshold);
+    let abstention_risk = match abstention_alpha {
+        Some(abs_alpha) => {
+            let abs_cal = calibrate_abstention(cal, abs_alpha)?;
+            Some(evaluate_split(test, abs_cal.score_threshold).empirical_abstention_risk)
+        }
+        None => None,
+    };
+    Ok(RepeatedSplitMeasurement {
+        recall_risk: recall_eval.empirical_recall_risk,
+        byte_reduction_fraction: recall_eval.byte_reduction_fraction,
+        threshold: recall_cal.score_threshold,
+        abstention_risk,
     })
 }
 
@@ -598,23 +779,8 @@ fn mean_abstention_loss(max_scores: &[f64], threshold: f64) -> f64 {
     (violations as f64) / (max_scores.len() as f64)
 }
 
-fn compute_profile_digest(
-    schema: &str,
-    score_mode: &str,
-    index_version: &str,
-    dataset_digest: &str,
-    recall_coverage: &RecallCoverageCalibration,
-    abstention: &Option<AbstentionCalibration>,
-) -> Result<String, String> {
-    let body = ProfileDigestBody {
-        schema,
-        score_mode,
-        index_version,
-        dataset_digest,
-        recall_coverage,
-        abstention,
-    };
-    let bytes = serde_json::to_vec(&body)
+fn compute_profile_digest(body: &ProfileDigestBody<'_>) -> Result<String, String> {
+    let bytes = serde_json::to_vec(body)
         .map_err(|error| format!("failed to serialize calibration profile: {error}"))?;
     let hash = blake3::hash(&bytes);
     Ok(format!("b3:{}", hash.to_hex()))
@@ -640,7 +806,10 @@ impl SplitMix64 {
     fn shuffle(&mut self, values: &mut [usize]) {
         for idx in (1..values.len()).rev() {
             let bound = idx.saturating_add(1) as u64;
-            let pick = (self.next_u64() % bound) as usize;
+            let Some(raw) = self.next_u64().checked_rem(bound) else {
+                return;
+            };
+            let pick = usize::try_from(raw).unwrap_or(0);
             values.swap(idx, pick);
         }
     }
@@ -652,7 +821,7 @@ mod tests {
     use super::*;
 
     fn synthetic_benchmark_samples() -> Vec<CalibrationSample> {
-        let mut samples = Vec::new();
+        let mut samples = Vec::with_capacity(150);
         // 120 answerable queries (BEIR / LMEB / LongMemEval_S style):
         // each has 1-2 gold items with strong pre-RRF scores [0.42, 0.95]
         // plus 10 noisy low-score stopword matches [0.02, 0.28].
@@ -661,7 +830,7 @@ mod tests {
             let gold_id = format!("doc-gold-{idx}");
             let mut gold_ids = std::collections::BTreeSet::new();
             gold_ids.insert(gold_id.clone());
-            let mut candidates = Vec::new();
+            let mut candidates = Vec::with_capacity(11);
             // 92% of answerable queries have high gold score in [0.48, 0.94];
             // 8% have harder tail gold scores in [0.18, 0.45].
             let u = (rng.next_u64() % 10_000) as f64 / 10_000.0;
@@ -693,7 +862,7 @@ mod tests {
         // 30 LongMemEval_S `_abs` unanswerable abstention queries:
         // only stopword/partial noise candidates in [0.03, 0.34].
         for idx in 0_u32..30_u32 {
-            let mut candidates = Vec::new();
+            let mut candidates = Vec::with_capacity(8);
             for noise in 0_u32..8_u32 {
                 let nu = (rng.next_u64() % 10_000) as f64 / 10_000.0;
                 candidates.push(ScoredCandidate {
@@ -808,8 +977,8 @@ mod tests {
         .expect("workspace");
         let scope =
             mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "lme").expect("scope");
-        let mut records = Vec::new();
-        let mut blobs = Vec::new();
+        let mut records = Vec::with_capacity(docs.len());
+        let mut blobs = Vec::with_capacity(docs.len());
         for (idx, text) in docs.iter().enumerate() {
             let tag = u8::try_from(idx.saturating_add(1)).expect("tag");
             let (draft, blob) = mneme_memory::build_source(

@@ -33,7 +33,7 @@ pub enum CanvasTarget {
 }
 
 /// Deterministic color for one cluster name via FNV-1a hash.
-pub fn cluster_color(name: &str) -> iced::Color {
+pub fn group_color(name: &str) -> iced::Color {
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
@@ -56,7 +56,7 @@ pub fn legend(
         .map(|summary| {
             (
                 summary.name.clone(),
-                cluster_color(&summary.name),
+                group_color(&summary.name),
                 summary.node_count,
                 summary.proposed_edges,
                 summary.accepted_edges,
@@ -238,14 +238,22 @@ pub fn label_color(theme: &iced::Theme, emphasis: LabelEmphasis) -> iced::Color 
     }
 }
 
-fn label_text(
-    text: &str,
-    is_marked: bool,
+/// Placement and styling inputs for one canvas text label.
+#[derive(Clone, Copy)]
+struct LabelAnchor {
     at: iced::Point,
     size: f32,
     area: iced::Rectangle,
     color: iced::Color,
-) -> iced::widget::canvas::Text {
+}
+
+fn label_text(text: &str, is_marked: bool, anchor: LabelAnchor) -> iced::widget::canvas::Text {
+    let LabelAnchor {
+        at,
+        size,
+        area,
+        color,
+    } = anchor;
     let content: String = if is_marked || text.chars().count() <= LABEL_CHARS {
         text.to_owned()
     } else {
@@ -305,6 +313,216 @@ fn clip_segment(
         iced::Point::new(start.x + low * dx, start.y + low * dy),
         iced::Point::new(start.x + high * dx, start.y + high * dy),
     ))
+}
+
+/// One draw pass over a laid-out graph sharing canvas geometry and theme.
+struct GraphPainter<'a, 'c, Message> {
+    canvas: &'c Canvas<'a, Message>,
+    frame: iced::widget::canvas::Frame,
+    camera: &'c Camera,
+    theme: &'c iced::Theme,
+    bounds: iced::Rectangle,
+    area: iced::Rectangle,
+}
+
+impl<Message> GraphPainter<'_, '_, Message> {
+    fn place(&self, node: &crate::model::cluster::ClusterNode) -> iced::Point {
+        self.camera.place(self.bounds, node.x, node.y)
+    }
+
+    fn tint(&self, alpha: f32) -> iced::Color {
+        iced::Color {
+            a: alpha,
+            ..self.theme.palette().text
+        }
+    }
+
+    fn draw_edges(&mut self) {
+        // Draw edges: solid for accepted/deterministic, dashed for proposed,
+        // dotted for rejected.
+        for edge in &self.canvas.graph.edges {
+            self.draw_edge(edge);
+        }
+    }
+
+    fn draw_edge(&mut self, edge: &crate::model::cluster::ClusterEdge) {
+        let (Ok(from_idx), Ok(to_idx)) = (
+            usize::try_from(edge.from_index),
+            usize::try_from(edge.to_index),
+        ) else {
+            return;
+        };
+        let (Some(from), Some(to)) = (
+            self.canvas.graph.nodes.get(from_idx),
+            self.canvas.graph.nodes.get(to_idx),
+        ) else {
+            return;
+        };
+        let p1 = self.place(from);
+        let p2 = self.place(to);
+        let Some((start, end)) = clip_segment(self.area, p1, p2) else {
+            return;
+        };
+        let is_edge_marked = self.canvas.selected == Some(CanvasTarget::Edge(edge.canonical))
+            || self.camera.hovered == Some(CanvasTarget::Edge(edge.canonical));
+        let is_incident_marked = matches!(
+            self.canvas.selected,
+            Some(CanvasTarget::Node(nid)) if nid == edge.from || nid == edge.to
+        ) || matches!(
+            self.camera.hovered,
+            Some(CanvasTarget::Node(nid)) if nid == edge.from || nid == edge.to
+        );
+        let (color, width, dash) = self.edge_style(edge, (is_edge_marked, is_incident_marked));
+
+        self.frame.stroke(
+            &iced::widget::canvas::Path::line(start, end),
+            iced::widget::canvas::Stroke {
+                style: iced::widget::canvas::Style::Solid(color),
+                width,
+                line_cap: iced::widget::canvas::LineCap::Butt,
+                line_join: iced::widget::canvas::LineJoin::Miter,
+                line_dash: iced::widget::canvas::LineDash {
+                    segments: dash,
+                    offset: 0,
+                },
+            },
+        );
+
+        if is_edge_marked {
+            let mid = iced::Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
+            let tag = format!("{} [{}]", edge.relation_type, edge.status.label());
+            label_text(
+                &tag,
+                true,
+                LabelAnchor {
+                    at: mid,
+                    size: 2.0,
+                    area: self.area,
+                    color: label_color(self.theme, LabelEmphasis::Primary),
+                },
+            )
+            .draw_with(|path, color| {
+                self.frame.fill(&path, color);
+            });
+        }
+    }
+
+    fn edge_style(
+        &self,
+        edge: &crate::model::cluster::ClusterEdge,
+        emphasis: (bool, bool),
+    ) -> (iced::Color, f32, &'static [f32]) {
+        let (is_edge_marked, is_incident_marked) = emphasis;
+        let accent = self.theme.palette().primary;
+        match edge.status {
+            crate::model::cluster::EdgeEpistemicStatus::Accepted => (
+                if is_edge_marked {
+                    accent
+                } else if is_incident_marked {
+                    self.tint(0.65)
+                } else {
+                    self.tint(0.28)
+                },
+                if is_edge_marked { 2.4 } else { 1.15 },
+                &[],
+            ),
+            crate::model::cluster::EdgeEpistemicStatus::Proposed => (
+                if is_edge_marked {
+                    accent
+                } else if is_incident_marked {
+                    PROPOSED_COLOR
+                } else {
+                    iced::Color {
+                        a: 0.78,
+                        ..PROPOSED_COLOR
+                    }
+                },
+                if is_edge_marked { 2.6 } else { 1.6 },
+                &[6.0, 5.0],
+            ),
+            crate::model::cluster::EdgeEpistemicStatus::Rejected => (
+                iced::Color {
+                    a: if is_edge_marked { 0.85 } else { 0.35 },
+                    ..REJECTED_COLOR
+                },
+                if is_edge_marked { 2.0 } else { 1.0 },
+                &[2.0, 4.0],
+            ),
+        }
+    }
+
+    fn draw_nodes(&mut self) {
+        // Draw nodes colored by cluster, with proposal/center rings.
+        for (position, node) in self.canvas.graph.nodes.iter().enumerate() {
+            self.draw_node(position, node);
+        }
+    }
+
+    fn draw_node(&mut self, position: usize, node: &crate::model::cluster::ClusterNode) {
+        let accent = self.theme.palette().primary;
+        let at = self.place(node);
+        let size = radius(node.degree);
+        if !self.area.shrink(size).contains(at) {
+            return;
+        }
+        let is_selected = self.canvas.selected == Some(CanvasTarget::Node(node.canonical));
+        let is_hovered = self.camera.hovered == Some(CanvasTarget::Node(node.canonical));
+        let is_center = self.canvas.graph.center == Some(node.canonical);
+        let is_marked = is_selected || is_hovered || is_center;
+        let fill = if is_marked {
+            accent
+        } else {
+            group_color(&node.cluster)
+        };
+
+        if is_center || is_selected {
+            self.ring(at, size + 3.2, (accent, 1.6));
+        } else if node.proposed_degree > 0 {
+            self.ring(at, size + 2.4, (PROPOSED_COLOR, 1.2));
+        }
+
+        self.frame
+            .fill(&iced::widget::canvas::Path::circle(at, size), fill);
+
+        if is_marked || position < LABELLED {
+            let emphasis = if is_marked {
+                LabelEmphasis::Primary
+            } else {
+                LabelEmphasis::Secondary
+            };
+            let color = label_color(self.theme, emphasis);
+            label_text(
+                &node.label,
+                is_marked,
+                LabelAnchor {
+                    at,
+                    size,
+                    area: self.area,
+                    color,
+                },
+            )
+            .draw_with(|path, color| {
+                self.frame.fill(&path, color);
+            });
+        }
+    }
+
+    fn ring(&mut self, at: iced::Point, radius: f32, stroke: (iced::Color, f32)) {
+        let (color, width) = stroke;
+        self.frame.stroke(
+            &iced::widget::canvas::Path::circle(at, radius),
+            iced::widget::canvas::Stroke {
+                style: iced::widget::canvas::Style::Solid(color),
+                width,
+                line_cap: iced::widget::canvas::LineCap::Butt,
+                line_join: iced::widget::canvas::LineJoin::Miter,
+                line_dash: iced::widget::canvas::LineDash {
+                    segments: &[],
+                    offset: 0,
+                },
+            },
+        );
+    }
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
@@ -387,166 +605,20 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         let area = iced::Rectangle::with_size(bounds.size());
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         frame.fill_rectangle(iced::Point::ORIGIN, area.size(), iced::Color::TRANSPARENT);
-        let ink = theme.palette().text;
-        let accent = theme.palette().primary;
-        let tint = |alpha: f32| iced::Color { a: alpha, ..ink };
-        let place =
-            |node: &crate::model::cluster::ClusterNode| camera.place(bounds, node.x, node.y);
-
-        // Draw edges: solid for accepted/deterministic, dashed for proposed,
-        // dotted for rejected.
-        for edge in &self.graph.edges {
-            let (Ok(from_idx), Ok(to_idx)) = (
-                usize::try_from(edge.from_index),
-                usize::try_from(edge.to_index),
-            ) else {
-                continue;
-            };
-            let (Some(from), Some(to)) =
-                (self.graph.nodes.get(from_idx), self.graph.nodes.get(to_idx))
-            else {
-                continue;
-            };
-            let p1 = place(from);
-            let p2 = place(to);
-            let Some((start, end)) = clip_segment(area, p1, p2) else {
-                continue;
-            };
-            let is_edge_marked = self.selected == Some(CanvasTarget::Edge(edge.canonical))
-                || camera.hovered == Some(CanvasTarget::Edge(edge.canonical));
-            let is_incident_marked = matches!(
-                self.selected,
-                Some(CanvasTarget::Node(nid)) if nid == edge.from || nid == edge.to
-            ) || matches!(
-                camera.hovered,
-                Some(CanvasTarget::Node(nid)) if nid == edge.from || nid == edge.to
-            );
-
-            let (color, width, dash): (iced::Color, f32, &[f32]) = match edge.status {
-                crate::model::cluster::EdgeEpistemicStatus::Accepted => (
-                    if is_edge_marked {
-                        accent
-                    } else if is_incident_marked {
-                        tint(0.65)
-                    } else {
-                        tint(0.28)
-                    },
-                    if is_edge_marked { 2.4 } else { 1.15 },
-                    &[],
-                ),
-                crate::model::cluster::EdgeEpistemicStatus::Proposed => (
-                    if is_edge_marked {
-                        accent
-                    } else if is_incident_marked {
-                        PROPOSED_COLOR
-                    } else {
-                        iced::Color {
-                            a: 0.78,
-                            ..PROPOSED_COLOR
-                        }
-                    },
-                    if is_edge_marked { 2.6 } else { 1.6 },
-                    &[6.0, 5.0],
-                ),
-                crate::model::cluster::EdgeEpistemicStatus::Rejected => (
-                    iced::Color {
-                        a: if is_edge_marked { 0.85 } else { 0.35 },
-                        ..REJECTED_COLOR
-                    },
-                    if is_edge_marked { 2.0 } else { 1.0 },
-                    &[2.0, 4.0],
-                ),
-            };
-
-            frame.stroke(
-                &iced::widget::canvas::Path::line(start, end),
-                iced::widget::canvas::Stroke {
-                    style: iced::widget::canvas::Style::Solid(color),
-                    width,
-                    line_cap: iced::widget::canvas::LineCap::Butt,
-                    line_join: iced::widget::canvas::LineJoin::Miter,
-                    line_dash: iced::widget::canvas::LineDash {
-                        segments: dash,
-                        offset: 0,
-                    },
-                },
-            );
-
-            if is_edge_marked {
-                let mid = iced::Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
-                let tag = format!("{} [{}]", edge.relation_type, edge.status.label());
-                label_text(
-                    &tag,
-                    true,
-                    mid,
-                    2.0,
-                    area,
-                    label_color(theme, LabelEmphasis::Primary),
-                )
-                .draw_with(|path, color| {
-                    frame.fill(&path, color);
-                });
-            }
-        }
-
-        // Draw nodes colored by cluster, with proposal/center rings.
-        for (position, node) in self.graph.nodes.iter().enumerate() {
-            let at = place(node);
-            let size = radius(node.degree);
-            if !area.shrink(size).contains(at) {
-                continue;
-            }
-            let is_selected = self.selected == Some(CanvasTarget::Node(node.canonical));
-            let is_hovered = camera.hovered == Some(CanvasTarget::Node(node.canonical));
-            let is_center = self.graph.center == Some(node.canonical);
-            let is_marked = is_selected || is_hovered || is_center;
-            let fill = if is_marked {
-                accent
-            } else {
-                cluster_color(&node.cluster)
-            };
-
-            if is_center || is_selected {
-                frame.stroke(
-                    &iced::widget::canvas::Path::circle(at, size + 3.2),
-                    iced::widget::canvas::Stroke {
-                        style: iced::widget::canvas::Style::Solid(accent),
-                        width: 1.6,
-                        ..Default::default()
-                    },
-                );
-            } else if node.proposed_degree > 0 {
-                frame.stroke(
-                    &iced::widget::canvas::Path::circle(at, size + 2.4),
-                    iced::widget::canvas::Stroke {
-                        style: iced::widget::canvas::Style::Solid(PROPOSED_COLOR),
-                        width: 1.2,
-                        ..Default::default()
-                    },
-                );
-            }
-
-            frame.fill(&iced::widget::canvas::Path::circle(at, size), fill);
-
-            if is_marked || position < LABELLED {
-                let emphasis = if is_marked {
-                    LabelEmphasis::Primary
-                } else {
-                    LabelEmphasis::Secondary
-                };
-                let color = label_color(theme, emphasis);
-                label_text(&node.label, is_marked, at, size, area, color).draw_with(
-                    |path, color| {
-                        frame.fill(&path, color);
-                    },
-                );
-            }
-        }
-
-        vec![frame.into_geometry()]
+        let mut painter = GraphPainter {
+            canvas: self,
+            frame,
+            camera,
+            theme,
+            bounds,
+            area,
+        };
+        painter.draw_edges();
+        painter.draw_nodes();
+        vec![painter.frame.into_geometry()]
     }
 
     fn mouse_interaction(
@@ -570,6 +642,70 @@ mod tests {
     use super::*;
     use iced::widget::canvas::Program as _;
 
+    fn sample_metadata() -> crate::model::ViewMetadata {
+        crate::model::ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([0x01; 16]),
+            generation: 1,
+            scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar")
+                .expect("scope"),
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "sqlite-projection".to_owned(),
+        }
+    }
+
+    fn sample_nodes(
+        endpoints: (mneme_core::RecordId, mneme_core::RecordId),
+    ) -> Vec<crate::model::cluster::ClusterNode> {
+        let (node_a, node_b) = endpoints;
+        let node = |projection: &str,
+                    canonical: mneme_core::RecordId,
+                    revision: [u8; 16],
+                    label: &str,
+                    depth: u32,
+                    x: f32,
+                    y: f32| crate::model::cluster::ClusterNode {
+            projection: crate::model::ProjectionId(projection.to_owned()),
+            canonical,
+            revision: mneme_core::RevisionId::from_bytes(revision),
+            label: label.to_owned(),
+            entity_type: "paper".to_owned(),
+            external_id: None,
+            cluster: "c0".to_owned(),
+            depth,
+            x,
+            y,
+            degree: 1,
+            proposed_degree: 1,
+        };
+        vec![
+            node("n0", node_a, [0x12; 16], "Alpha", 0, 0.25, 0.5),
+            node("n1", node_b, [0x23; 16], "Beta", 1, 0.75, 0.5),
+        ]
+    }
+
+    fn sample_edge(
+        endpoints: (
+            mneme_core::RecordId,
+            mneme_core::RecordId,
+            mneme_core::RecordId,
+        ),
+    ) -> crate::model::cluster::ClusterEdge {
+        let (node_a, node_b, edge_ab) = endpoints;
+        crate::model::cluster::ClusterEdge {
+            projection: crate::model::ProjectionId("e0".to_owned()),
+            canonical: edge_ab,
+            revision: mneme_core::RevisionId::from_bytes([0x44; 16]),
+            from: node_a,
+            to: node_b,
+            from_index: 0,
+            to_index: 1,
+            relation_type: "lexically_similar".to_owned(),
+            status: crate::model::cluster::EdgeEpistemicStatus::Proposed,
+            summary: "proposed".to_owned(),
+        }
+    }
+
     fn sample_graph() -> (
         crate::model::cluster::ClusterGraph,
         mneme_core::RecordId,
@@ -580,59 +716,11 @@ mod tests {
         let node_b = mneme_core::RecordId::from_bytes([0x22; 16]);
         let edge_ab = mneme_core::RecordId::from_bytes([0x33; 16]);
         let graph = crate::model::cluster::ClusterGraph {
-            metadata: crate::model::ViewMetadata {
-                revision: mneme_core::WorkspaceRevisionId::from_bytes([0x01; 16]),
-                generation: 1,
-                scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar")
-                    .expect("scope"),
-                schema_version: 1,
-                rule_version: "none".to_owned(),
-                index_version: "sqlite-projection".to_owned(),
-            },
+            metadata: sample_metadata(),
             mode: crate::model::cluster::ClusterMode::Clusters,
             center: None,
-            nodes: vec![
-                crate::model::cluster::ClusterNode {
-                    projection: crate::model::ProjectionId("n0".to_owned()),
-                    canonical: node_a,
-                    revision: mneme_core::RevisionId::from_bytes([0x12; 16]),
-                    label: "Alpha".to_owned(),
-                    entity_type: "paper".to_owned(),
-                    external_id: None,
-                    cluster: "c0".to_owned(),
-                    depth: 0,
-                    x: 0.25,
-                    y: 0.5,
-                    degree: 1,
-                    proposed_degree: 1,
-                },
-                crate::model::cluster::ClusterNode {
-                    projection: crate::model::ProjectionId("n1".to_owned()),
-                    canonical: node_b,
-                    revision: mneme_core::RevisionId::from_bytes([0x23; 16]),
-                    label: "Beta".to_owned(),
-                    entity_type: "paper".to_owned(),
-                    external_id: None,
-                    cluster: "c0".to_owned(),
-                    depth: 1,
-                    x: 0.75,
-                    y: 0.5,
-                    degree: 1,
-                    proposed_degree: 1,
-                },
-            ],
-            edges: vec![crate::model::cluster::ClusterEdge {
-                projection: crate::model::ProjectionId("e0".to_owned()),
-                canonical: edge_ab,
-                revision: mneme_core::RevisionId::from_bytes([0x44; 16]),
-                from: node_a,
-                to: node_b,
-                from_index: 0,
-                to_index: 1,
-                relation_type: "lexically_similar".to_owned(),
-                status: crate::model::cluster::EdgeEpistemicStatus::Proposed,
-                summary: "proposed".to_owned(),
-            }],
+            nodes: sample_nodes((node_a, node_b)),
+            edges: vec![sample_edge((node_a, node_b, edge_ab))],
             clusters: vec![crate::model::cluster::ClusterGroupSummary {
                 name: "c0".to_owned(),
                 node_count: 2,
@@ -655,6 +743,8 @@ mod tests {
                 rejected_relations_hidden: 0,
             },
         };
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.edges.len(), 1);
         (graph, node_a, node_b, edge_ab)
     }
 
@@ -675,10 +765,12 @@ mod tests {
         let text = label_text(
             "Sparse Attention Routing",
             true,
-            iced::Point::new(100.0, 100.0),
-            6.0,
-            iced::Rectangle::with_size(iced::Size::new(400.0, 400.0)),
-            primary,
+            LabelAnchor {
+                at: iced::Point::new(100.0, 100.0),
+                size: 6.0,
+                area: iced::Rectangle::with_size(iced::Size::new(400.0, 400.0)),
+                color: primary,
+            },
         );
         assert_eq!(text.color, expected_text);
         assert_ne!(text.color, iced::Color::BLACK);
