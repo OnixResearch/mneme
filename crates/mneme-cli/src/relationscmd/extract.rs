@@ -381,12 +381,12 @@ fn tfidf_vectors(
 
 fn invert_vectors(
     vectors: &[std::collections::BTreeMap<String, f64>],
-) -> std::collections::BTreeMap<String, Vec<(usize, f64)>> {
-    let mut inverted = std::collections::BTreeMap::new();
+) -> std::collections::BTreeMap<&str, Vec<(usize, f64)>> {
+    let mut inverted = std::collections::BTreeMap::<&str, Vec<(usize, f64)>>::new();
     for (idx, vec_map) in vectors.iter().enumerate() {
         for (term, &weight) in vec_map {
             inverted
-                .entry(term.clone())
+                .entry(term.as_str())
                 .or_default()
                 .push((idx, weight));
         }
@@ -397,11 +397,11 @@ fn invert_vectors(
 fn neighbor_dots(
     idx: usize,
     vec_map: &std::collections::BTreeMap<String, f64>,
-    inverted: &std::collections::BTreeMap<String, Vec<(usize, f64)>>,
+    inverted: &std::collections::BTreeMap<&str, Vec<(usize, f64)>>,
 ) -> std::collections::BTreeMap<usize, f64> {
     let mut dots = std::collections::BTreeMap::new();
     for (term, &weight) in vec_map {
-        if let Some(postings) = inverted.get(term) {
+        if let Some(postings) = inverted.get(term.as_str()) {
             for &(other, other_weight) in postings {
                 if other != idx {
                     *dots.entry(other).or_insert(0.0) += weight * other_weight;

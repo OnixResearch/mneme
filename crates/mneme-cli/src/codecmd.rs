@@ -1521,32 +1521,34 @@ fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate
         },
     );
 
-    let mut is_committed = false;
-    let mut revision = ws_status.revision;
-    if !drafts.is_empty() {
+    let records_written = drafts.len();
+    let is_committed = records_written != 0;
+    let scope_text = scope.to_string();
+    let revision = if is_committed {
         let key = req.idempotency_key.unwrap_or_else(|| {
             let digest = mneme_core::ContentDigest::of_source_bytes(raw.as_bytes());
-            format!("ingest-oracle:{}:{}", scope, digest.to_hex())
+            format!("ingest-oracle:{scope_text}:{}", digest.to_hex())
         });
-        revision = commit_oracle(
+        commit_oracle(
             &mut workspace,
             OracleCommitPlan {
                 base: ws_status.revision,
                 actor: req.actor,
-                scope: scope.clone(),
+                scope,
                 idempotency_key: key,
-                records: drafts.clone(),
+                records: drafts,
             },
-        )?;
-        is_committed = true;
-    }
+        )?
+    } else {
+        ws_status.revision
+    };
 
     crate::print_json(&serde_json::json!({
-        "scope": scope.to_string(),
+        "scope": scope_text,
         "committed": is_committed,
         "revision": revision.to_hex(),
         "verdictsIngested": verdict_count,
-        "recordsWritten": drafts.len(),
+        "recordsWritten": records_written,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -1589,7 +1591,7 @@ fn oracle_timestamp(at: Option<&str>) -> Result<mneme_core::Timestamp, crate::Cl
 
 /// Inputs for one `ingest-oracle` commit decision.
 struct OracleCommitPlan {
-    base: mneme_core::RevisionId,
+    base: mneme_core::WorkspaceRevisionId,
     actor: String,
     scope: mneme_core::ScopeId,
     idempotency_key: String,
@@ -1599,7 +1601,7 @@ struct OracleCommitPlan {
 fn commit_oracle(
     workspace: &mut mneme_store::Workspace,
     plan: OracleCommitPlan,
-) -> Result<mneme_core::RevisionId, crate::CliError> {
+) -> Result<mneme_core::WorkspaceRevisionId, crate::CliError> {
     let outcome = workspace
         .commit(mneme_store::CommitCommand {
             base: plan.base,
