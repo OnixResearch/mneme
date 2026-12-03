@@ -5,6 +5,8 @@
 const ACTOR: &str = "salience-test";
 const DAY_NANOS: i64 = 86_400_000_000_000;
 const BASE_EPOCH_NANOS: i64 = 1_760_000_000_000_000_000;
+/// Exact claim count of the priming scenario: 5 foundational + 10 moderate + 85 notes.
+const PRIMING_CLAIM_COUNT: usize = 100;
 
 struct StepClock {
     now_nanos: std::sync::Arc<std::sync::atomic::AtomicI64>,
@@ -182,6 +184,16 @@ fn commit_claim_basis(
             path_hint: None,
         },
     )?;
+    assert_eq!(
+        source.kind,
+        mneme_core::RecordKind::SourceRevision,
+        "claim basis commits a retained source revision"
+    );
+    assert_eq!(
+        blob.bytes,
+        seed.text.as_bytes(),
+        "claim basis stores the claim text as the source payload"
+    );
     commit(
         workspace,
         scope,
@@ -247,6 +259,20 @@ fn build_claim_records(
             superseded_by: None,
         },
     );
+    let expected_assertion =
+        mneme_core::Reference::local(assn_id, mneme_core::RecordKind::Assertion);
+    assert_eq!(
+        evidence.payload.get("assertion"),
+        Some(&expected_assertion.to_value()),
+        "evidence draft points at the assertion it supports"
+    );
+    let evidence_ref = mneme_core::Reference::local(ev_id, mneme_core::RecordKind::Evidence);
+    let expected_evidence = mneme_core::Value::set([evidence_ref.to_value()]);
+    assert_eq!(
+        assertion.payload.get("evidence"),
+        Some(&expected_evidence),
+        "assertion draft cites exactly its evidence record"
+    );
     Ok((evidence, assertion))
 }
 
@@ -285,6 +311,18 @@ fn accept_claim(
         mneme_core::Lifecycle::Accepted,
         mneme_core::Reference::local(dec_id, mneme_core::RecordKind::Decision),
         None,
+    );
+    assert_eq!(
+        accepted.predecessor,
+        Some(current.revision_id),
+        "acceptance revision extends the current assertion revision"
+    );
+    assert_eq!(
+        accepted.payload.get("lifecycle"),
+        Some(&mneme_core::Value::symbol(
+            mneme_core::Lifecycle::Accepted.symbol()
+        )),
+        "acceptance draft declares the accepted lifecycle"
     );
     commit(
         workspace,
@@ -328,6 +366,10 @@ fn commit_referencing_episode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ep_id = rec(7, ep_num);
     let ts = day_ts(occurred_day);
+    let related = [mneme_core::Reference::local(
+        target_claim,
+        mneme_core::RecordKind::Assertion,
+    )];
     let episode = mneme_memory::build_episode(
         ep_id,
         rev(7, ep_num),
@@ -341,11 +383,15 @@ fn commit_referencing_episode(
             },
             summary: &format!("Independent session {ep_num} corroborating claim"),
             source: None,
-            related: &[mneme_core::Reference::local(
-                target_claim,
-                mneme_core::RecordKind::Assertion,
-            )],
+            related: &related,
         },
+    );
+    let expected_related =
+        mneme_core::Value::set(related.iter().map(mneme_core::Reference::to_value));
+    assert_eq!(
+        episode.payload.get("related"),
+        Some(&expected_related),
+        "episode draft cites the corroborating claim"
     );
     commit(
         workspace,
@@ -645,7 +691,8 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() -> Result<(), Box<dyn s
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "priming").expect("scope");
     let subject = commit_entity(&mut workspace, &scope, 1, "workspace")?;
 
-    let mut grades: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut grades: std::collections::HashMap<String, f64> =
+        std::collections::HashMap::with_capacity(PRIMING_CLAIM_COUNT);
     let mut foundational_ids: Vec<mneme_core::RecordId> = Vec::with_capacity(5);
     let mut moderate_ids: Vec<mneme_core::RecordId> = Vec::with_capacity(10);
     let mut ep_counter: u16 = 1;
@@ -740,6 +787,12 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() -> Result<(), Box<dyn s
         )?;
         grades.insert(claim_id.to_hex(), 0.0);
     }
+
+    assert_eq!(
+        grades.len(),
+        PRIMING_CLAIM_COUNT,
+        "priming fixture grades every claim exactly once"
+    );
 
     let req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: String::new(),
