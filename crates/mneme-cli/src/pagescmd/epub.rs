@@ -19,13 +19,68 @@ pub(crate) struct IrSection {
     pub blocks: Vec<IrBlock>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IrBlockKind {
+    Paragraph,
+    MathBlock,
+    CodeBlock,
+    ListItem,
+}
+
+struct Markup {
+    asciidoc_prefix: &'static str,
+    asciidoc_suffix: &'static str,
+    xhtml_prefix: &'static str,
+    xhtml_suffix: &'static str,
+}
+
+impl IrBlockKind {
+    const fn markup(self) -> &'static Markup {
+        match self {
+            Self::Paragraph => &Markup {
+                asciidoc_prefix: "",
+                asciidoc_suffix: "\n\n",
+                xhtml_prefix: "  <p>",
+                xhtml_suffix: "</p>\n",
+            },
+            Self::MathBlock => &Markup {
+                asciidoc_prefix: "[latexmath]\n++++\n",
+                asciidoc_suffix: "\n++++\n\n",
+                xhtml_prefix: "  <pre class=\"math\"><code>",
+                xhtml_suffix: "</code></pre>\n",
+            },
+            Self::CodeBlock => &Markup {
+                asciidoc_prefix: "----\n",
+                asciidoc_suffix: "\n----\n\n",
+                xhtml_prefix: "  <pre><code>",
+                xhtml_suffix: "</code></pre>\n",
+            },
+            Self::ListItem => &Markup {
+                asciidoc_prefix: "* ",
+                asciidoc_suffix: "\n",
+                xhtml_prefix: "    <li>",
+                xhtml_suffix: "</li>\n",
+            },
+        }
+    }
+
+    pub(crate) const fn asciidoc_prefix(self) -> &'static str {
+        self.markup().asciidoc_prefix
+    }
+
+    pub(crate) const fn asciidoc_suffix(self) -> &'static str {
+        self.markup().asciidoc_suffix
+    }
+
+    fn is_list_item(self) -> bool {
+        self == Self::ListItem
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum IrBlock {
-    Paragraph(String),
-    MathBlock(String),
-    CodeBlock(String),
-    ListItem(String),
+pub(crate) struct IrBlock {
+    pub(crate) kind: IrBlockKind,
+    pub(crate) text: String,
 }
 
 /// Build a deterministic, EPUB 3.0-compliant `.epub` archive in memory.
@@ -203,7 +258,10 @@ fn front_matter_chapter(doc: &IrDocument) -> Chapter {
     let body = front_matter_body(doc);
     Chapter {
         title: doc.title.clone(),
-        xhtml: wrap_xhtml(&doc.title, &body),
+        xhtml: wrap_xhtml(XhtmlPage {
+            title: doc.title.as_str(),
+            body: &body,
+        }),
     }
 }
 
@@ -233,7 +291,10 @@ fn section_chapter(doc: &IrDocument, index: usize, section: &IrSection) -> Chapt
     render_blocks(&section.blocks, &mut body);
     Chapter {
         title: section.heading.clone(),
-        xhtml: wrap_xhtml(&section.heading, &body),
+        xhtml: wrap_xhtml(XhtmlPage {
+            title: section.heading.as_str(),
+            body: &body,
+        }),
     }
 }
 
@@ -249,16 +310,12 @@ fn heading_tag(level: u8) -> &'static str {
 fn render_blocks(blocks: &[IrBlock], out: &mut String) {
     let mut is_in_list = false;
     for block in blocks {
-        match block {
-            IrBlock::ListItem(text) => {
-                open_list(out, &mut is_in_list);
-                out.push_str(&format!("    <li>{}</li>\n", escape_xml(text)));
-            }
-            other => {
-                close_list(out, &mut is_in_list);
-                render_block(other, out);
-            }
+        if block.kind.is_list_item() {
+            open_list(out, &mut is_in_list);
+        } else {
+            close_list(out, &mut is_in_list);
         }
+        render_block(block, out);
     }
     close_list(out, &mut is_in_list);
 }
@@ -278,24 +335,18 @@ fn close_list(out: &mut String, is_in_list: &mut bool) {
 }
 
 fn render_block(block: &IrBlock, out: &mut String) {
-    match block {
-        IrBlock::Paragraph(text) => {
-            out.push_str(&format!("  <p>{}</p>\n", escape_xml(text)));
-        }
-        IrBlock::MathBlock(tex) => {
-            out.push_str(&format!(
-                "  <pre class=\"math\"><code>{}</code></pre>\n",
-                escape_xml(tex)
-            ));
-        }
-        IrBlock::CodeBlock(code) => {
-            out.push_str(&format!("  <pre><code>{}</code></pre>\n", escape_xml(code)));
-        }
-        IrBlock::ListItem(_) => {}
-    }
+    let markup = block.kind.markup();
+    out.push_str(markup.xhtml_prefix);
+    out.push_str(&escape_xml(&block.text));
+    out.push_str(markup.xhtml_suffix);
 }
 
-fn wrap_xhtml(title: &str, body: &str) -> String {
+struct XhtmlPage<'a> {
+    title: &'a str,
+    body: &'a str,
+}
+
+fn wrap_xhtml(page: XhtmlPage<'_>) -> String {
     format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
@@ -311,8 +362,8 @@ fn wrap_xhtml(title: &str, body: &str) -> String {
             "</body>\n",
             "</html>\n"
         ),
-        title = escape_xml(title),
-        body = body,
+        title = escape_xml(page.title),
+        body = page.body,
     )
 }
 
@@ -578,9 +629,18 @@ mod tests {
                 heading: "Introduction".to_owned(),
                 level: 2,
                 blocks: vec![
-                    IrBlock::Paragraph("First paragraph with x < y.".to_owned()),
-                    IrBlock::MathBlock("E = mc^2".to_owned()),
-                    IrBlock::ListItem("Item one".to_owned()),
+                    IrBlock {
+                        kind: IrBlockKind::Paragraph,
+                        text: "First paragraph with x < y.".to_owned(),
+                    },
+                    IrBlock {
+                        kind: IrBlockKind::MathBlock,
+                        text: "E = mc^2".to_owned(),
+                    },
+                    IrBlock {
+                        kind: IrBlockKind::ListItem,
+                        text: "Item one".to_owned(),
+                    },
                 ],
             }],
             source_url: None,

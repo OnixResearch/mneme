@@ -64,19 +64,23 @@ pub(crate) fn run(args: &Args) -> Result<std::process::ExitCode, crate::CliError
         &args.actor,
         &scope,
         source_pin,
-        Options {
-            format: args.format,
-            backend: args.backend,
-            out: args.out.as_deref(),
-            allow_network: args.allow_network,
-            source_url: args.source_url.as_deref(),
-            title: args.title.as_deref(),
-            path: args.path.as_deref(),
-            retain_epub: args.retain_epub,
-        },
+        options_from_args(args),
     )?;
     crate::print_json(&result)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn options_from_args(args: &Args) -> Options<'_> {
+    Options {
+        format: args.format,
+        backend: args.backend,
+        out: args.out.as_deref(),
+        allow_network: args.allow_network,
+        source_url: args.source_url.as_deref(),
+        title: args.title.as_deref(),
+        path: args.path.as_deref(),
+        retain_epub: args.retain_epub,
+    }
 }
 
 pub(crate) struct Options<'a> {
@@ -132,122 +136,162 @@ pub(crate) fn export_source(
         ));
     }
 
-    let mut adoc_json = serde_json::Value::Null;
-    if matches!(options.format, Format::Adoc | Format::Both) {
-        let adoc_text = render_asciidoc(&extracted.ir, source_pin, &pdf_sha256, &derivation);
-        let mut workspace = mneme_store::Workspace::open(root, crate::workspace_config())
-            .map_err(super::failure)?;
-        let base_revision = workspace.current_revision().map_err(super::failure)?;
-        let idempotency_key = format!(
-            "pages-convert-adoc:{}:{}:{}:{}:{}",
-            source_pin.source().to_hex(),
-            source_pin.revision().to_hex(),
-            extracted.backend,
-            extracted.backend_version,
-            adoc_path
-        );
-        let request = mneme_doc::ImportRequest {
-            actor: actor.to_owned(),
-            scope: scope.clone(),
-            base_revision,
-            idempotency_key,
-            document_id: None,
-            path: adoc_path.clone(),
-            title: Some(extracted.ir.title.clone()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: "mneme-preview/v1".to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        };
-        let saved = mneme_doc::Documents::new(&mut workspace)
-            .save_derived_source(request, adoc_text.as_bytes(), &derivation)
-            .map_err(super::failure)?;
+    let context = ExportContext {
+        root,
+        actor,
+        scope,
+        source_pin,
+        extracted: &extracted,
+        derivation: &derivation,
+        slug: &slug,
+        out: options.out,
+        retain_epub: options.retain_epub,
+        pdf_sha256: &pdf_sha256,
+    };
+    debug_assert!(pdf_bytes.starts_with(b"%PDF-"));
+    debug_assert!(adoc_path.ends_with(".adoc"));
+    let adoc_json = if matches!(options.format, Format::Adoc | Format::Both) {
+        export_adoc(&context, &adoc_path)?
+    } else {
+        serde_json::Value::Null
+    };
 
-        let out_path = if let Some(out_dir) = options.out {
-            let file_path = out_dir.join(format!("{slug}.adoc"));
-            write_export_file(&file_path, adoc_text.as_bytes())?;
-            Some(file_path)
-        } else {
-            None
-        };
-
-        adoc_json = serde_json::json!({
-            "document": saved.document_id.to_hex(),
-            "source": format!("{}/{}", saved.source.source.to_hex(), saved.source.revision.to_hex()),
-            "path": saved.path,
-            "bytes": adoc_text.len(),
-            "out-path": out_path,
-        });
-    }
-
-    let mut epub_json = serde_json::Value::Null;
-    if matches!(options.format, Format::Epub | Format::Both) {
-        let book_id = format!(
-            "urn:mneme:pages:{}:{}",
-            source_pin.source().to_hex(),
-            source_pin.revision().to_hex()
-        );
-        let epub_bytes =
-            super::epub::build_epub3(&extracted.ir, &book_id).map_err(crate::CliError::Message)?;
-        let epub_sha256 = mneme_recall::inference::input_digest(&epub_bytes);
-
-        let out_path = if let Some(out_dir) = options.out {
-            let file_path = out_dir.join(format!("{slug}.epub"));
-            write_export_file(&file_path, &epub_bytes)?;
-            Some(file_path)
-        } else {
-            None
-        };
-
-        let retained_pin = if options.retain_epub || options.out.is_none() {
-            let pin = retain_derived_epub(
-                root,
-                actor,
-                scope,
-                source_pin,
-                &derivation,
-                &slug,
-                &epub_bytes,
-            )?;
-            Some(format!(
-                "{}/{}",
-                pin.source().to_hex(),
-                pin.revision().to_hex()
-            ))
-        } else {
-            None
-        };
-
-        epub_json = serde_json::json!({
-            "bytes": epub_bytes.len(),
-            "sha256": epub_sha256,
-            "out-path": out_path,
-            "source": retained_pin,
-        });
-    }
+    let epub_json = if matches!(options.format, Format::Epub | Format::Both) {
+        export_epub(&context)?
+    } else {
+        serde_json::Value::Null
+    };
 
     Ok(serde_json::json!({
         "source": format!("{}/{}", source_pin.source().to_hex(), source_pin.revision().to_hex()),
-        "source-sha256": pdf_sha256,
-        "backend": extracted.backend,
-        "backend-version": extracted.backend_version,
-        "title": extracted.ir.title,
+        "source-sha256": &pdf_sha256,
+        "backend": &extracted.backend,
+        "backend-version": &extracted.backend_version,
+        "title": &extracted.ir.title,
         "adoc": adoc_json,
         "epub": epub_json,
         "original-preserved": true,
     }))
 }
 
+struct ExportContext<'a> {
+    root: &'a std::path::Path,
+    actor: &'a str,
+    scope: &'a mneme_core::ScopeId,
+    source_pin: mneme_core::SourcePin,
+    extracted: &'a Extracted,
+    derivation: &'a mneme_core::DerivedAcquisition,
+    slug: &'a str,
+    out: Option<&'a std::path::Path>,
+    retain_epub: bool,
+    pdf_sha256: &'a str,
+}
+
+fn export_adoc(
+    context: &ExportContext<'_>,
+    adoc_path: &str,
+) -> Result<serde_json::Value, crate::CliError> {
+    let adoc_text = render_asciidoc(
+        &context.extracted.ir,
+        context.source_pin,
+        context.pdf_sha256,
+        context.derivation,
+    );
+    let mut workspace = mneme_store::Workspace::open(context.root, crate::workspace_config())
+        .map_err(super::failure)?;
+    let base_revision = workspace.current_revision().map_err(super::failure)?;
+    let idempotency_key = format!(
+        "pages-convert-adoc:{}:{}:{}:{}:{}",
+        context.source_pin.source().to_hex(),
+        context.source_pin.revision().to_hex(),
+        context.extracted.backend,
+        context.extracted.backend_version,
+        adoc_path
+    );
+    let request = mneme_doc::ImportRequest {
+        actor: context.actor.to_owned(),
+        scope: context.scope.clone(),
+        base_revision,
+        idempotency_key,
+        document_id: None,
+        path: adoc_path.to_owned(),
+        title: Some(context.extracted.ir.title.clone()),
+        policy: mneme_doc::DocumentPolicy {
+            allowed_roots: vec![String::new()],
+            max_depth: 8,
+            max_inputs: 64,
+            max_total_source_bytes: 4 * 1024 * 1024,
+            max_expanded_bytes: 8 * 1024 * 1024,
+            max_time_ms: 1_000,
+        },
+        render_config: mneme_doc::RenderConfig {
+            version: "mneme-preview/v1".to_owned(),
+            include_entity_metadata: true,
+            max_output_bytes: 8 * 1024 * 1024,
+            max_time_ms: 1_000,
+        },
+    };
+    let saved = mneme_doc::Documents::new(&mut workspace)
+        .save_derived_source(request, adoc_text.as_bytes(), context.derivation)
+        .map_err(super::failure)?;
+
+    let out_path = if let Some(out_dir) = context.out {
+        let file_path = out_dir.join(format!("{}.adoc", context.slug));
+        write_export_file(&file_path, adoc_text.as_bytes())?;
+        Some(file_path)
+    } else {
+        None
+    };
+
+    debug_assert!(adoc_text.starts_with("= "));
+    debug_assert_eq!(saved.path, adoc_path);
+    Ok(serde_json::json!({
+        "document": saved.document_id.to_hex(),
+        "source": format!("{}/{}", saved.source.source.to_hex(), saved.source.revision.to_hex()),
+        "path": saved.path,
+        "bytes": adoc_text.len(),
+        "out-path": out_path,
+    }))
+}
+
+fn export_epub(context: &ExportContext<'_>) -> Result<serde_json::Value, crate::CliError> {
+    let book_id = format!(
+        "urn:mneme:pages:{}:{}",
+        context.source_pin.source().to_hex(),
+        context.source_pin.revision().to_hex()
+    );
+    let epub_bytes = super::epub::build_epub3(&context.extracted.ir, &book_id)
+        .map_err(crate::CliError::Message)?;
+    let epub_sha256 = mneme_recall::inference::input_digest(&epub_bytes);
+
+    let out_path = if let Some(out_dir) = context.out {
+        let file_path = out_dir.join(format!("{}.epub", context.slug));
+        write_export_file(&file_path, &epub_bytes)?;
+        Some(file_path)
+    } else {
+        None
+    };
+
+    let retained_pin = if context.retain_epub || context.out.is_none() {
+        let pin = retain_derived_epub(context, &epub_bytes)?;
+        Some(format!(
+            "{}/{}",
+            pin.source().to_hex(),
+            pin.revision().to_hex()
+        ))
+    } else {
+        None
+    };
+
+    debug_assert!(epub_bytes.starts_with(b"PK\x03\x04"));
+    debug_assert_eq!(epub_sha256.len(), 64);
+    Ok(serde_json::json!({
+        "bytes": epub_bytes.len(),
+        "sha256": epub_sha256,
+        "out-path": out_path,
+        "source": retained_pin,
+    }))
+}
 fn derived_id_bytes(seed: &str) -> [u8; 16] {
     use sha2::Digest as _;
     let digest = sha2::Sha256::digest(seed.as_bytes());
@@ -257,44 +301,41 @@ fn derived_id_bytes(seed: &str) -> [u8; 16] {
 }
 
 fn retain_derived_epub(
-    root: &std::path::Path,
-    actor: &str,
-    scope: &mneme_core::ScopeId,
-    source_pin: mneme_core::SourcePin,
-    derivation: &mneme_core::DerivedAcquisition,
-    slug: &str,
+    context: &ExportContext<'_>,
     epub_bytes: &[u8],
 ) -> Result<mneme_core::SourcePin, crate::CliError> {
     let seed = format!(
         "pages-convert-epub:{}:{}:{}:{}",
-        source_pin.source().to_hex(),
-        source_pin.revision().to_hex(),
-        derivation.backend().as_str(),
-        derivation.backend_version(),
+        context.source_pin.source().to_hex(),
+        context.source_pin.revision().to_hex(),
+        context.derivation.backend().as_str(),
+        context.derivation.backend_version(),
     );
     let record_id = mneme_core::RecordId::from_bytes(derived_id_bytes(&format!("record:{seed}")));
     let revision_id =
         mneme_core::RevisionId::from_bytes(derived_id_bytes(&format!("revision:{seed}")));
-    let hint = format!("derived/{slug}.epub");
+    let hint = format!("derived/{}.epub", context.slug);
     let (draft, blob) = mneme_memory::build_derived_source(
         record_id,
         revision_id,
-        scope,
+        context.scope,
         mneme_memory::SourceOptions {
             bytes: epub_bytes,
             media_type: "application/epub+zip",
             entity: None,
             path_hint: Some(&hint),
         },
-        derivation,
+        context.derivation,
     )
     .map_err(super::failure)?;
-    let mut workspace =
-        mneme_store::Workspace::open(root, crate::workspace_config()).map_err(super::failure)?;
+    debug_assert_eq!(draft.record_id, record_id);
+    debug_assert_eq!(draft.revision_id, revision_id);
+    let mut workspace = mneme_store::Workspace::open(context.root, crate::workspace_config())
+        .map_err(super::failure)?;
     mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
         .commit(mneme_memory::Batch {
-            actor: actor.to_owned(),
-            scope: scope.clone(),
+            actor: context.actor.to_owned(),
+            scope: context.scope.clone(),
             idempotency_key: seed,
             records: vec![draft],
             source_blobs: vec![blob],
@@ -327,11 +368,22 @@ fn parse_source_pin(named: &str) -> Result<mneme_core::SourcePin, crate::CliErro
                     .to_owned(),
             )
         })?;
-    let record = mneme_core::RecordId::from_hex(source)
+    canonical_source_pin(SourcePinParts { source, revision })
+}
+
+struct SourcePinParts<'a> {
+    source: &'a str,
+    revision: &'a str,
+}
+
+fn canonical_source_pin(
+    parts: SourcePinParts<'_>,
+) -> Result<mneme_core::SourcePin, crate::CliError> {
+    let record = mneme_core::RecordId::from_hex(parts.source)
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    let revision_id = mneme_core::RevisionId::from_hex(revision)
+    let revision_id = mneme_core::RevisionId::from_hex(parts.revision)
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    if source != record.to_hex() || revision != revision_id.to_hex() {
+    if parts.source != record.to_hex() || parts.revision != revision_id.to_hex() {
         return Err(crate::CliError::Message(
             "source IDs must be canonical lowercase hexadecimal".to_owned(),
         ));
@@ -353,22 +405,8 @@ fn extract_ir(
     title_override: Option<&str>,
 ) -> Result<Extracted, crate::CliError> {
     match backend {
-        Backend::ArxivHtml => {
-            if !allow_network {
-                return Err(crate::CliError::Message(
-                    "arxiv-html backend requires --allow-network".to_owned(),
-                ));
-            }
-            let arxiv_id = source_url.and_then(extract_arxiv_id).ok_or_else(|| {
-                crate::CliError::Message(
-                    "arxiv-html backend requires an arXiv ID via --source-url".to_owned(),
-                )
-            })?;
-            extract_via_arxiv_html(&arxiv_id, title_override)
-        }
-        Backend::Pdftotext => {
-            extract_via_pdftotext(pdf_bytes, source_url, title_override)
-        }
+        Backend::ArxivHtml => extract_requested_arxiv(allow_network, source_url, title_override),
+        Backend::Pdftotext => extract_via_pdftotext(pdf_bytes, source_url, title_override),
         Backend::OcriaNano => Err(crate::CliError::Message(
             "OCR backend 'ocria-nano' is not configured; run 'mneme pages recognize' or configure OCRia-nano-1"
                 .to_owned(),
@@ -377,16 +415,41 @@ fn extract_ir(
             "OCR backend 'unlimited-ocr' is not configured; run 'mneme pages recognize' or configure Unlimited-OCR"
                 .to_owned(),
         )),
-        Backend::Auto => {
-            if allow_network
-                && let Some(arxiv_id) = source_url.and_then(extract_arxiv_id)
-                && let Ok(extracted) = extract_via_arxiv_html(&arxiv_id, title_override)
-            {
-                return Ok(extracted);
-            }
-            extract_via_pdftotext(pdf_bytes, source_url, title_override)
-        }
+        Backend::Auto => extract_auto(pdf_bytes, allow_network, source_url, title_override),
     }
+}
+
+fn extract_requested_arxiv(
+    allow_network: bool,
+    source_url: Option<&str>,
+    title_override: Option<&str>,
+) -> Result<Extracted, crate::CliError> {
+    if !allow_network {
+        return Err(crate::CliError::Message(
+            "arxiv-html backend requires --allow-network".to_owned(),
+        ));
+    }
+    let arxiv_id = source_url.and_then(extract_arxiv_id).ok_or_else(|| {
+        crate::CliError::Message(
+            "arxiv-html backend requires an arXiv ID via --source-url".to_owned(),
+        )
+    })?;
+    extract_via_arxiv_html(&arxiv_id, title_override)
+}
+
+fn extract_auto(
+    pdf_bytes: &[u8],
+    allow_network: bool,
+    source_url: Option<&str>,
+    title_override: Option<&str>,
+) -> Result<Extracted, crate::CliError> {
+    if allow_network
+        && let Some(arxiv_id) = source_url.and_then(extract_arxiv_id)
+        && let Ok(extracted) = extract_via_arxiv_html(&arxiv_id, title_override)
+    {
+        return Ok(extracted);
+    }
+    extract_via_pdftotext(pdf_bytes, source_url, title_override)
 }
 
 fn extract_via_pdftotext(
@@ -797,7 +860,10 @@ fn push_section(
 fn flush_paragraph(buf: &mut String, blocks: &mut Vec<super::epub::IrBlock>) {
     let trimmed = buf.trim();
     if !trimmed.is_empty() {
-        blocks.push(super::epub::IrBlock::Paragraph(trimmed.to_owned()));
+        blocks.push(super::epub::IrBlock {
+            kind: super::epub::IrBlockKind::Paragraph,
+            text: trimmed.to_owned(),
+        });
     }
     buf.clear();
 }
@@ -1015,7 +1081,10 @@ fn extract_html_blocks(html: &str) -> Vec<super::epub::IrBlock> {
 
 fn push_paragraph(blocks: &mut Vec<super::epub::IrBlock>, text: String) {
     if !text.is_empty() {
-        blocks.push(super::epub::IrBlock::Paragraph(text));
+        blocks.push(super::epub::IrBlock {
+            kind: super::epub::IrBlockKind::Paragraph,
+            text,
+        });
     }
 }
 
@@ -1154,27 +1223,13 @@ fn render_asciidoc(
             sanitize_single_line(&section.heading)
         ));
         for block in &section.blocks {
-            match block {
-                super::epub::IrBlock::Paragraph(text) => {
-                    out.push_str(text);
-                    out.push_str("\n\n");
-                }
-                super::epub::IrBlock::MathBlock(tex) => {
-                    out.push_str("[latexmath]\n++++\n");
-                    out.push_str(tex);
-                    out.push_str("\n++++\n\n");
-                }
-                super::epub::IrBlock::CodeBlock(code) => {
-                    out.push_str("----\n");
-                    out.push_str(code);
-                    out.push_str("\n----\n\n");
-                }
-                super::epub::IrBlock::ListItem(item) => {
-                    out.push_str(&format!("* {item}\n"));
-                }
-            }
+            out.push_str(block.kind.asciidoc_prefix());
+            out.push_str(&block.text);
+            out.push_str(block.kind.asciidoc_suffix());
         }
     }
+    debug_assert!(out.starts_with("= "));
+    debug_assert!(out.ends_with('\n'));
     out
 }
 
@@ -1239,9 +1294,10 @@ mod tests {
         assert_eq!(ir.sections[0].heading, "1 Introduction");
         assert_eq!(
             ir.sections[0].blocks,
-            vec![crate::pagescmd::epub::IrBlock::Paragraph(
-                r"Inline math stem:[\alpha + \beta] is kept.".to_owned()
-            )]
+            vec![crate::pagescmd::epub::IrBlock {
+                kind: crate::pagescmd::epub::IrBlockKind::Paragraph,
+                text: r"Inline math stem:[\alpha + \beta] is kept.".to_owned(),
+            }]
         );
     }
 
@@ -1261,7 +1317,10 @@ mod tests {
         assert_eq!(ir.sections[1].heading, "1. Introduction");
         assert_eq!(
             ir.sections[1].blocks[0],
-            crate::pagescmd::epub::IrBlock::Paragraph("This is a hyphenated word.".to_owned())
+            crate::pagescmd::epub::IrBlock {
+                kind: crate::pagescmd::epub::IrBlockKind::Paragraph,
+                text: "This is a hyphenated word.".to_owned(),
+            }
         );
     }
 }

@@ -94,7 +94,7 @@ enum LabLayout {
 }
 
 impl LabLayout {
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::Qualification => "qualification",
@@ -111,23 +111,63 @@ enum LabOutcome {
     NoGo,
 }
 
+#[derive(Clone, Copy)]
+struct OutcomeFailure {
+    key_suffix: &'static str,
+    default_reason: &'static str,
+    severity: BlockerSeverity,
+}
+
+struct OutcomePolicy {
+    symbol: &'static str,
+    relation: &'static str,
+    failure: Option<OutcomeFailure>,
+}
+
 impl LabOutcome {
-    fn symbol(self) -> &'static str {
+    const fn policy(self) -> &'static OutcomePolicy {
         match self {
-            Self::Verified => "verified",
-            Self::Falsified => "falsified",
-            Self::Inconclusive => "inconclusive",
-            Self::NoGo => "no_go",
+            Self::Verified => &OutcomePolicy {
+                symbol: "verified",
+                relation: "verifies",
+                failure: None,
+            },
+            Self::Falsified => &OutcomePolicy {
+                symbol: "falsified",
+                relation: "falsifies",
+                failure: Some(OutcomeFailure {
+                    key_suffix: "failed",
+                    default_reason: "arm reported falsified/failed",
+                    severity: BlockerSeverity::Falsified,
+                }),
+            },
+            Self::Inconclusive => &OutcomePolicy {
+                symbol: "inconclusive",
+                relation: "inconclusive_for",
+                failure: None,
+            },
+            Self::NoGo => &OutcomePolicy {
+                symbol: "no_go",
+                relation: "no_go_for",
+                failure: Some(OutcomeFailure {
+                    key_suffix: "no_go",
+                    default_reason: "arm reported no_go",
+                    severity: BlockerSeverity::NoGo,
+                }),
+            },
         }
     }
 
-    fn relation_type(self) -> &'static str {
-        match self {
-            Self::Verified => "verifies",
-            Self::Falsified => "falsifies",
-            Self::Inconclusive => "inconclusive_for",
-            Self::NoGo => "no_go_for",
-        }
+    const fn symbol(self) -> &'static str {
+        self.policy().symbol
+    }
+
+    const fn relation_type(self) -> &'static str {
+        self.policy().relation
+    }
+
+    const fn failure(self) -> Option<OutcomeFailure> {
+        self.policy().failure
     }
 }
 
@@ -141,6 +181,15 @@ enum StalenessPolicy {
 enum BlockerSeverity {
     Falsified,
     NoGo,
+}
+
+impl BlockerSeverity {
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::Falsified => "falsified",
+            Self::NoGo => "no_go",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +216,141 @@ struct LoadedLabRun {
     artifacts: Vec<LoadedArtifact>,
 }
 
+struct PreparedIngest {
+    vault_root: std::path::PathBuf,
+    lab_name: String,
+    scope: mneme_core::ScopeId,
+    actor: String,
+    suite: String,
+    target_repo: Option<String>,
+    target_rev: Option<String>,
+    toolchain_digest: Option<String>,
+    idempotency_key: String,
+    loaded: LoadedLabRun,
+    outcome: LabOutcome,
+    blockers: Vec<DetectedBlocker>,
+    metrics_digest_hex: String,
+}
+
+struct IngestEntityIds {
+    lab: mneme_core::RecordId,
+    target: mneme_core::RecordId,
+    repo: Option<mneme_core::RecordId>,
+    target_revision: Option<mneme_core::RecordId>,
+    verdict: mneme_core::RecordId,
+}
+
+struct IngestOutcome {
+    committed: bool,
+    replayed: bool,
+    base_revision: mneme_core::WorkspaceRevisionId,
+    revision: mneme_core::WorkspaceRevisionId,
+    records_written: usize,
+    blobs_written: usize,
+    artifact_count: usize,
+}
+
+struct DraftHeader<'a> {
+    record_id: mneme_core::RecordId,
+    revision_id: mneme_core::RevisionId,
+    predecessor: Option<mneme_core::RevisionId>,
+    scope: &'a mneme_core::ScopeId,
+}
+
+struct EntityDescriptor<'a> {
+    entity_type: &'static str,
+    label: &'a str,
+}
+
+const DRAFTS_PER_BLOCKER: usize = 4;
+
+struct LabDraftBuilder<'a> {
+    scope: &'a mneme_core::ScopeId,
+    next_sequence: u64,
+    records: &'a [mneme_core::RecordEnvelope],
+    existing_by_id: BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
+    emitted_ids: BTreeSet<mneme_core::RecordId>,
+    drafts: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+    staged_blob_digests: BTreeSet<mneme_core::ContentDigest>,
+}
+
+impl<'a> LabDraftBuilder<'a> {
+    fn new(
+        scope: &'a mneme_core::ScopeId,
+        records: &'a [mneme_core::RecordEnvelope],
+        next_sequence: u64,
+        artifact_count: usize,
+        blocker_count: usize,
+    ) -> Self {
+        let existing_by_id = records
+            .iter()
+            .filter(|record| record.scope == *scope)
+            .map(|record| (record.record_id, record))
+            .collect();
+        let draft_capacity =
+            artifact_count.saturating_add(blocker_count.saturating_mul(DRAFTS_PER_BLOCKER));
+        let builder = Self {
+            scope,
+            next_sequence,
+            records,
+            existing_by_id,
+            emitted_ids: BTreeSet::new(),
+            drafts: Vec::with_capacity(draft_capacity),
+            source_blobs: Vec::with_capacity(artifact_count),
+            staged_blob_digests: BTreeSet::new(),
+        };
+        debug_assert!(builder.drafts.capacity() >= draft_capacity);
+        debug_assert_eq!(
+            builder.existing_by_id.len(),
+            records
+                .iter()
+                .filter(|record| record.scope == *scope)
+                .count()
+        );
+        builder
+    }
+
+    fn should_emit(&mut self, id: mneme_core::RecordId) -> bool {
+        !self.existing_by_id.contains_key(&id) && self.emitted_ids.insert(id)
+    }
+
+    fn is_present(&self, id: mneme_core::RecordId) -> bool {
+        self.existing_by_id.contains_key(&id) || self.emitted_ids.contains(&id)
+    }
+
+    fn add_entity(
+        &mut self,
+        header: DraftHeader<'_>,
+        descriptor: EntityDescriptor<'_>,
+        properties: mneme_core::Value,
+    ) {
+        if self.should_emit(header.record_id) {
+            self.drafts
+                .push(build_entity_draft(header, descriptor, properties));
+        }
+    }
+
+    fn add_relation(
+        &mut self,
+        header: DraftHeader<'_>,
+        relation_type: &str,
+        from: mneme_core::RecordId,
+        to: mneme_core::RecordId,
+        properties: mneme_core::Value,
+    ) {
+        if self.should_emit(header.record_id) {
+            self.drafts.push(build_relation_draft(
+                header,
+                relation_type,
+                from,
+                to,
+                properties,
+            ));
+        }
+    }
+}
+
 /// Dispatch `mneme lab <subcommand>`.
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
@@ -175,649 +359,171 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
     }
 }
 
-fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let lab_name = validate_non_empty("--lab", &args.lab)?;
-    let scope = crate::parse_scope_id(&args.scope)?;
-    let actor = validate_non_empty("--actor", &args.actor)?;
+fn resolve_suite(
+    explicit: Option<String>,
+    loaded: &LoadedLabRun,
+    run_dir: &std::path::Path,
+) -> Result<String, crate::CliError> {
+    match explicit {
+        Some(value) => validate_non_empty(RequiredField {
+            flag: "--suite",
+            value: &value,
+        }),
+        None => Ok(infer_suite(
+            &loaded.inputs_json,
+            &loaded.results_json,
+            run_dir,
+        )),
+    }
+}
+
+fn resolve_target_repo(
+    explicit: Option<String>,
+    loaded: &LoadedLabRun,
+) -> Result<Option<String>, crate::CliError> {
+    match explicit {
+        Some(value) => Ok(Some(validate_non_empty(RequiredField {
+            flag: "--target-repo",
+            value: &value,
+        })?)),
+        None => Ok(infer_target_repo(&loaded.inputs_json, &loaded.results_json)),
+    }
+}
+
+fn resolve_target_rev(
+    explicit: Option<String>,
+    loaded: &LoadedLabRun,
+) -> Result<Option<String>, crate::CliError> {
+    match explicit {
+        Some(value) => Ok(Some(validate_non_empty(RequiredField {
+            flag: "--target-rev",
+            value: &value,
+        })?)),
+        None => Ok(infer_target_rev(&loaded.inputs_json, &loaded.results_json)),
+    }
+}
+fn prepare_ingest(args: IngestArgs) -> Result<PreparedIngest, crate::CliError> {
+    let IngestArgs {
+        vault_root,
+        run_dir,
+        lab,
+        suite,
+        target_repo,
+        target_rev,
+        flake_lock,
+        scope,
+        actor,
+        idempotency_key,
+    } = args;
+    let lab_name = validate_non_empty(RequiredField {
+        flag: "--lab",
+        value: &lab,
+    })?;
+    let scope = crate::parse_scope_id(&scope)?;
+    let actor = validate_non_empty(RequiredField {
+        flag: "--actor",
+        value: &actor,
+    })?;
 
     // Fail closed on all filesystem, COMPLETE-marker, symlink, and JSON checks
     // before opening or touching the Mneme workspace.
-    let loaded = load_and_validate_run_dir(&args.run_dir)?;
-    let toolchain_digest = match &args.flake_lock {
+    let loaded = load_and_validate_run_dir(&run_dir)?;
+    let toolchain_digest = match &flake_lock {
         Some(path) => Some(hash_flake_lock(path)?),
         None => None,
     };
 
-    let suite = match args.suite {
-        Some(explicit) => validate_non_empty("--suite", &explicit)?,
-        None => infer_suite(&loaded.inputs_json, &loaded.results_json, &args.run_dir),
-    };
-    let target_repo = match args.target_repo {
-        Some(explicit) => Some(validate_non_empty("--target-repo", &explicit)?),
-        None => infer_target_repo(&loaded.inputs_json, &loaded.results_json),
-    };
-    let target_rev = match args.target_rev {
-        Some(explicit) => Some(validate_non_empty("--target-rev", &explicit)?),
-        None => infer_target_rev(&loaded.inputs_json, &loaded.results_json),
-    };
+    let suite = resolve_suite(suite, &loaded, &run_dir)?;
+    let target_repo = resolve_target_repo(target_repo, &loaded)?;
+    let target_rev = resolve_target_rev(target_rev, &loaded)?;
 
     let (outcome, blockers) = analyze_results(&loaded.results_json);
     let metrics_digest = compute_metrics_digest(&loaded.inputs_digest, &loaded.results_digest);
-    let idempotency_key = match args.idempotency_key {
-        Some(explicit) => validate_non_empty("--idempotency-key", &explicit)?,
-        None => format!("lab-run:{lab_name}:{suite}:{}", metrics_digest.to_hex()),
+    let metrics_digest_hex = metrics_digest.to_hex();
+    let idempotency_key = match idempotency_key {
+        Some(explicit) => validate_non_empty(RequiredField {
+            flag: "--idempotency-key",
+            value: &explicit,
+        })?,
+        None => format!("lab-run:{lab_name}:{suite}:{metrics_digest_hex}"),
     };
+    debug_assert!(!suite.is_empty());
+    debug_assert!(!idempotency_key.is_empty());
+    Ok(PreparedIngest {
+        vault_root,
+        lab_name,
+        scope,
+        actor,
+        suite,
+        target_repo,
+        target_rev,
+        toolchain_digest,
+        idempotency_key,
+        loaded,
+        outcome,
+        blockers,
+        metrics_digest_hex,
+    })
+}
 
-    let mut workspace = crate::open_workspace(&args.vault_root)?;
+fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut prepared = prepare_ingest(args)?;
+    let mut workspace = crate::open_workspace(&prepared.vault_root)?;
     let snapshot = workspace
         .snapshot()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let artifact_count = prepared.loaded.artifacts.len();
+    let mut builder = LabDraftBuilder::new(
+        &prepared.scope,
+        &snapshot.records,
+        snapshot.sequence.saturating_add(1),
+        artifact_count,
+        prepared.blockers.len(),
+    );
+    let artifacts = std::mem::take(&mut prepared.loaded.artifacts);
 
-    let existing_by_id: BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope> = snapshot
-        .records
-        .iter()
-        .filter(|record| record.scope == scope)
-        .map(|record| (record.record_id, record))
-        .collect();
-
-    let next_sequence = snapshot.sequence.saturating_add(1);
-    let mut drafts: Vec<mneme_store::RecordDraft> = Vec::new();
-    let mut source_blobs = Vec::with_capacity(loaded.artifacts.len());
-    let mut staged_blob_digests: BTreeSet<mneme_core::ContentDigest> = BTreeSet::new();
-    let mut emitted_ids: BTreeSet<mneme_core::RecordId> = BTreeSet::new();
-
-    // 1. Lab Entity (`lab`)
-    let lab_id = det_record_id(&format!("lab:entity:{lab_name}"));
-    if should_emit(lab_id, &existing_by_id, &mut emitted_ids) {
-        let props = mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("external-id"),
-                mneme_core::Value::string(format!("lab:entity:{lab_name}")),
-            ),
-            (
-                mneme_core::Symbol::from("lab"),
-                mneme_core::Value::string(lab_name.clone()),
-            ),
-        ]);
-        drafts.push(build_entity_draft(
-            lab_id,
-            det_revision_id(&format!("lab:rev:{lab_id}:v1")),
-            None,
-            &scope,
-            "lab",
-            &lab_name,
-            props,
-        ));
-    }
-
-    // 2. Target / Suite Entity (`lab_target`)
-    let target_id = det_record_id(&format!("lab:target:{lab_name}:{suite}"));
-    let target_label = match &target_repo {
-        Some(repo) => format!("{lab_name}/{suite} ({repo})"),
-        None => format!("{lab_name}/{suite}"),
-    };
-    if should_emit(target_id, &existing_by_id, &mut emitted_ids) {
-        let mut prop_entries = vec![
-            (
-                mneme_core::Symbol::from("external-id"),
-                mneme_core::Value::string(format!("lab:target:{lab_name}:{suite}")),
-            ),
-            (
-                mneme_core::Symbol::from("lab"),
-                mneme_core::Value::string(lab_name.clone()),
-            ),
-            (
-                mneme_core::Symbol::from("suite"),
-                mneme_core::Value::string(suite.clone()),
-            ),
-        ];
-        if let Some(repo) = &target_repo {
-            prop_entries.push((
-                mneme_core::Symbol::from("target-repo"),
-                mneme_core::Value::string(repo.clone()),
-            ));
-        }
-        drafts.push(build_entity_draft(
-            target_id,
-            det_revision_id(&format!("lab:rev:{target_id}:v1")),
-            None,
-            &scope,
-            "lab_target",
-            &target_label,
-            mneme_core::Value::symbol_dictionary(prop_entries),
-        ));
-    }
-
-    // `owned_by_lab(TargetId, LabId)`
-    let owned_rel_id = det_record_id(&format!("lab:rel:owned_by_lab:{target_id}:{lab_id}"));
-    if should_emit(owned_rel_id, &existing_by_id, &mut emitted_ids) {
-        drafts.push(build_relation_draft(
-            owned_rel_id,
-            det_revision_id(&format!("lab:rev:{owned_rel_id}:v1")),
-            None,
-            &scope,
-            "owned_by_lab",
-            target_id,
-            lab_id,
-            mneme_core::Value::symbol_dictionary([]),
-        ));
-    }
+    // 1-2. Lab and target entities plus their ownership relation.
+    let lab_id = add_lab_entity(&mut builder, &prepared);
+    let target_id = add_target_entity(&mut builder, &prepared, lab_id);
 
     // 3. Optional Repo Entity (`repo`) and `targets_repo(TargetId, RepoId)`
-    let repo_id = if let Some(repo) = &target_repo {
-        let rid = find_existing_repo_entity(&snapshot.records, &scope, repo)
-            .unwrap_or_else(|| det_record_id(&format!("lab:repo:{repo}")));
-        if should_emit(rid, &existing_by_id, &mut emitted_ids) {
-            let props = mneme_core::Value::symbol_dictionary([
-                (
-                    mneme_core::Symbol::from("external-id"),
-                    mneme_core::Value::string(format!("lab:repo:{repo}")),
-                ),
-                (
-                    mneme_core::Symbol::from("repo"),
-                    mneme_core::Value::string(repo.clone()),
-                ),
-            ]);
-            drafts.push(build_entity_draft(
-                rid,
-                det_revision_id(&format!("lab:rev:{rid}:v1")),
-                None,
-                &scope,
-                "repo",
-                repo,
-                props,
-            ));
-        }
-        let targets_repo_id = det_record_id(&format!("lab:rel:targets_repo:{target_id}:{rid}"));
-        if should_emit(targets_repo_id, &existing_by_id, &mut emitted_ids) {
-            drafts.push(build_relation_draft(
-                targets_repo_id,
-                det_revision_id(&format!("lab:rev:{targets_repo_id}:v1")),
-                None,
-                &scope,
-                "targets_repo",
-                target_id,
-                rid,
-                mneme_core::Value::symbol_dictionary([]),
-            ));
-        }
-        Some(rid)
-    } else {
-        None
-    };
+    let repo_id = add_repo_entity(&mut builder, &prepared, target_id);
 
     // 4. Optional Target Revision Entity (`target_revision`)
-    let rev_entity_id = if let Some(rev) = &target_rev {
-        let rev_scope_key = target_repo.as_deref().unwrap_or(lab_name.as_str());
-        let rid = det_record_id(&format!("lab:revision:{rev_scope_key}:{rev}"));
-        let rev_label = format!("{rev_scope_key}@{rev}");
-        if should_emit(rid, &existing_by_id, &mut emitted_ids) {
-            let mut prop_entries = vec![
-                (
-                    mneme_core::Symbol::from("external-id"),
-                    mneme_core::Value::string(format!("lab:revision:{rev_scope_key}:{rev}")),
-                ),
-                (
-                    mneme_core::Symbol::from("target-rev"),
-                    mneme_core::Value::string(rev.clone()),
-                ),
-            ];
-            if let Some(repo) = &target_repo {
-                prop_entries.push((
-                    mneme_core::Symbol::from("target-repo"),
-                    mneme_core::Value::string(repo.clone()),
-                ));
-            }
-            drafts.push(build_entity_draft(
-                rid,
-                det_revision_id(&format!("lab:rev:{rid}:v1")),
-                None,
-                &scope,
-                "target_revision",
-                &rev_label,
-                mneme_core::Value::symbol_dictionary(prop_entries),
-            ));
-        }
-        Some(rid)
-    } else {
-        None
-    };
+    let target_revision_id = add_target_revision_entity(&mut builder, &prepared);
 
     // 5. Verdict / Run Receipt Entity (`oracle_verdict`)
-    let verdict_id = det_record_id(&format!(
-        "lab:verdict:{lab_name}:{suite}:{}",
-        metrics_digest.to_hex()
-    ));
-    let verdict_rev_tag = target_rev.as_deref().unwrap_or("unpinned");
-    let verdict_label = format!(
-        "{lab_name}/{suite}@{verdict_rev_tag} [{}]",
-        outcome.symbol()
-    );
-    let mut source_pins_json = Vec::with_capacity(loaded.artifacts.len());
+    let verdict_id = verdict_record_id(&prepared);
+    let source_pins = add_source_artifacts(&mut builder, &prepared, verdict_id, artifacts)?;
 
-    // 6. Immutable BLAKE3 `SourceRevision` blobs for inputs, results, optional public_tasks & summary.md
-    for artifact in loaded.artifacts {
-        let src_id = det_record_id(&format!(
-            "lab:source:{lab_name}:{suite}:{}:{}",
-            metrics_digest.to_hex(),
-            artifact.filename
-        ));
-        let src_rev = det_revision_id(&format!(
-            "lab:source-rev:{src_id}:{}",
-            artifact.digest.to_hex()
-        ));
-        source_pins_json.push(serde_json::json!({
-            "filename": artifact.filename,
-            "mediaType": artifact.media_type,
-            "recordId": src_id.to_hex(),
-            "revisionId": src_rev.to_hex(),
-            "digest": artifact.digest.to_hex(),
-            "algorithm": artifact.digest.algorithm().symbol(),
-            "bytes": artifact.bytes.len(),
-        }));
-        if should_emit(src_id, &existing_by_id, &mut emitted_ids) {
-            let media_sym = mneme_core::Symbol::from(artifact.media_type);
-            let byte_len = u64::try_from(artifact.bytes.len()).map_err(|_| {
-                crate::CliError::Message(format!(
-                    "artifact {} length exceeds u64",
-                    artifact.filename
-                ))
-            })?;
-            let retained =
-                mneme_core::RetainedSource::new(artifact.digest, byte_len, media_sym.clone())
-                    .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-            let src_payload = mneme_core::Payload::new([
-                (
-                    mneme_core::Symbol::from("content"),
-                    mneme_core::SourceContent::Retained(retained).to_value(),
-                ),
-                (
-                    mneme_core::Symbol::from("acquisition"),
-                    mneme_core::Acquisition::Imported.to_value(),
-                ),
-                (
-                    mneme_core::Symbol::from("entity"),
-                    local_entity_ref(verdict_id),
-                ),
-                (
-                    mneme_core::Symbol::from("path-hint"),
-                    mneme_core::Value::string(format!(
-                        "{lab_name}/{suite}/{}/{}",
-                        metrics_digest.to_hex(),
-                        artifact.filename
-                    )),
-                ),
-            ]);
-            drafts.push(mneme_store::RecordDraft {
-                schema_version: SOURCE_REVISION_SCHEMA_VERSION,
-                kind: mneme_core::RecordKind::SourceRevision,
-                record_id: src_id,
-                revision_id: src_rev,
-                predecessor: None,
-                scope: scope.clone(),
-                payload: src_payload,
-            });
-            if staged_blob_digests.insert(artifact.digest) {
-                source_blobs.push(mneme_store::SourceBlobDraft::inline(
-                    artifact.bytes,
-                    media_sym,
-                ));
-            }
-        }
-    }
+    let ids = IngestEntityIds {
+        lab: lab_id,
+        target: target_id,
+        repo: repo_id,
+        target_revision: target_revision_id,
+        verdict: verdict_id,
+    };
+    add_verdict_entity(&mut builder, &prepared, ids.verdict)?;
 
-    if should_emit(verdict_id, &existing_by_id, &mut emitted_ids) {
-        let blocker_count = i64::try_from(blockers.len()).map_err(|_| {
-            crate::CliError::Message("detected blocker count exceeds i64".to_owned())
-        })?;
-        let mut prop_entries = vec![
-            (
-                mneme_core::Symbol::from("schema"),
-                mneme_core::Value::string(LAB_RUN_SCHEMA),
-            ),
-            (
-                mneme_core::Symbol::from("receipt-kind"),
-                mneme_core::Value::symbol("lab_run"),
-            ),
-            (
-                mneme_core::Symbol::from("oracle-kind"),
-                mneme_core::Value::symbol("lab_run"),
-            ),
-            (
-                mneme_core::Symbol::from("lab"),
-                mneme_core::Value::string(lab_name.clone()),
-            ),
-            (
-                mneme_core::Symbol::from("suite"),
-                mneme_core::Value::string(suite.clone()),
-            ),
-            (
-                mneme_core::Symbol::from("layout"),
-                mneme_core::Value::string(loaded.layout.name()),
-            ),
-            (
-                mneme_core::Symbol::from("outcome"),
-                mneme_core::Value::symbol(outcome.symbol()),
-            ),
-            (
-                mneme_core::Symbol::from("metrics-digest"),
-                mneme_core::Value::string(metrics_digest.to_hex()),
-            ),
-            (
-                mneme_core::Symbol::from("inputs-digest"),
-                mneme_core::Value::string(loaded.inputs_digest.to_hex()),
-            ),
-            (
-                mneme_core::Symbol::from("results-digest"),
-                mneme_core::Value::string(loaded.results_digest.to_hex()),
-            ),
-            (
-                mneme_core::Symbol::from("blocker-count"),
-                mneme_core::Value::integer(blocker_count),
-            ),
-            (
-                mneme_core::Symbol::from("status"),
-                mneme_core::Value::symbol("proposed"),
-            ),
-        ];
-        if let Some(summary_digest) = &loaded.summary_digest {
-            prop_entries.push((
-                mneme_core::Symbol::from("summary-digest"),
-                mneme_core::Value::string(summary_digest.to_hex()),
-            ));
-        }
-        if let Some(repo) = &target_repo {
-            prop_entries.push((
-                mneme_core::Symbol::from("target-repo"),
-                mneme_core::Value::string(repo.clone()),
-            ));
-        }
-        if let Some(rev) = &target_rev {
-            prop_entries.push((
-                mneme_core::Symbol::from("target-rev"),
-                mneme_core::Value::string(rev.clone()),
-            ));
-        }
-        if let Some(toolchain) = &toolchain_digest {
-            prop_entries.push((
-                mneme_core::Symbol::from("toolchain-digest"),
-                mneme_core::Value::string(toolchain.clone()),
-            ));
-        }
-        drafts.push(build_entity_draft(
-            verdict_id,
-            det_revision_id(&format!("lab:rev:{verdict_id}:v1")),
-            None,
-            &scope,
-            "oracle_verdict",
-            &verdict_label,
-            mneme_core::Value::symbol_dictionary(prop_entries),
-        ));
-    }
+    // 7. Relations linking Verdict -> Lab, Verdict -> Target, and Revision lineage.
+    add_verdict_relations(&mut builder, &prepared, &ids);
 
-    // 7. Relations linking Verdict -> Lab, Verdict -> Target, and Revision lineage
-    let published_rel_id = det_record_id(&format!("lab:rel:published_by:{verdict_id}:{lab_id}"));
-    if should_emit(published_rel_id, &existing_by_id, &mut emitted_ids) {
-        drafts.push(build_relation_draft(
-            published_rel_id,
-            det_revision_id(&format!("lab:rev:{published_rel_id}:v1")),
-            None,
-            &scope,
-            "published_by",
-            verdict_id,
-            lab_id,
-            mneme_core::Value::symbol_dictionary([]),
-        ));
-    }
-
-    let outcome_rel_type = outcome.relation_type();
-    let verdict_rel_id = det_record_id(&format!(
-        "lab:rel:{outcome_rel_type}:{verdict_id}:{target_id}"
-    ));
-    if should_emit(verdict_rel_id, &existing_by_id, &mut emitted_ids) {
-        let props = mneme_core::Value::symbol_dictionary([
-            (
-                mneme_core::Symbol::from("metrics-digest"),
-                mneme_core::Value::string(metrics_digest.to_hex()),
-            ),
-            (
-                mneme_core::Symbol::from("outcome"),
-                mneme_core::Value::symbol(outcome.symbol()),
-            ),
-            (
-                mneme_core::Symbol::from("status"),
-                mneme_core::Value::symbol("proposed"),
-            ),
-        ]);
-        drafts.push(build_relation_draft(
-            verdict_rel_id,
-            det_revision_id(&format!("lab:rev:{verdict_rel_id}:v1")),
-            None,
-            &scope,
-            outcome_rel_type,
-            verdict_id,
-            target_id,
-            props,
-        ));
-    }
-
-    if let Some(rev_id) = rev_entity_id {
-        let tested_at_id = det_record_id(&format!("lab:rel:tested_at_rev:{verdict_id}:{rev_id}"));
-        if should_emit(tested_at_id, &existing_by_id, &mut emitted_ids) {
-            drafts.push(build_relation_draft(
-                tested_at_id,
-                det_revision_id(&format!("lab:rev:{tested_at_id}:v1")),
-                None,
-                &scope,
-                "tested_at_rev",
-                verdict_id,
-                rev_id,
-                mneme_core::Value::symbol_dictionary([]),
-            ));
-        }
-
-        // Advance `current_rev(TargetId, RevId)` only when target has no current_rev yet
-        // or its recorded current_rev points to a different revision.
-        let current_rev_rel_id = det_record_id(&format!("lab:rel:current_rev:{target_id}"));
-        let existing_current_rev = existing_by_id.get(&current_rev_rel_id).copied();
-        let previous_rev_target = existing_current_rev.and_then(|env| extract_local_ref(env, "to"));
-        let needs_current_rev_update = previous_rev_target != Some(rev_id);
-        if needs_current_rev_update && emitted_ids.insert(current_rev_rel_id) {
-            let revision_id = det_revision_id(&format!(
-                "lab:rev:{current_rev_rel_id}:to:{rev_id}:seq:{next_sequence}"
-            ));
-            drafts.push(build_relation_draft(
-                current_rev_rel_id,
-                revision_id,
-                existing_current_rev.map(|env| env.revision_id),
-                &scope,
-                "current_rev",
-                target_id,
-                rev_id,
-                mneme_core::Value::symbol_dictionary([]),
-            ));
-            if let Some(prev_rev_id) = previous_rev_target
-                && prev_rev_id != rev_id
-            {
-                let supersedes_id =
-                    det_record_id(&format!("lab:rel:supersedes_rev:{rev_id}:{prev_rev_id}"));
-                if should_emit(supersedes_id, &existing_by_id, &mut emitted_ids) {
-                    drafts.push(build_relation_draft(
-                        supersedes_id,
-                        det_revision_id(&format!("lab:rev:{supersedes_id}:v1")),
-                        None,
-                        &scope,
-                        "supersedes_rev",
-                        rev_id,
-                        prev_rev_id,
-                        mneme_core::Value::symbol_dictionary([]),
-                    ));
-                }
-            }
-        }
-    }
-
-    // 8. Strictly `proposed` `denied_because(TargetId, BlockerId)` + `Proposal` records
-    let mut blockers_json = Vec::new();
-    for blocker in &blockers {
-        let blocker_id = det_record_id(&format!("lab:blocker:{lab_name}:{suite}:{}", blocker.key));
-        let blocker_label = format!("{lab_name}/{suite}: {} ({})", blocker.key, blocker.reason);
-        if should_emit(blocker_id, &existing_by_id, &mut emitted_ids) {
-            let severity_sym = match blocker.severity {
-                BlockerSeverity::NoGo => "no_go",
-                BlockerSeverity::Falsified => "falsified",
-            };
-            let props = mneme_core::Value::symbol_dictionary([
-                (
-                    mneme_core::Symbol::from("blocker-key"),
-                    mneme_core::Value::string(blocker.key.clone()),
-                ),
-                (
-                    mneme_core::Symbol::from("lab"),
-                    mneme_core::Value::string(lab_name.clone()),
-                ),
-                (
-                    mneme_core::Symbol::from("reason"),
-                    mneme_core::Value::string(blocker.reason.clone()),
-                ),
-                (
-                    mneme_core::Symbol::from("severity"),
-                    mneme_core::Value::symbol(severity_sym),
-                ),
-                (
-                    mneme_core::Symbol::from("status"),
-                    mneme_core::Value::symbol("proposed"),
-                ),
-                (
-                    mneme_core::Symbol::from("suite"),
-                    mneme_core::Value::string(suite.clone()),
-                ),
-            ]);
-            drafts.push(build_entity_draft(
-                blocker_id,
-                det_revision_id(&format!("lab:rev:{blocker_id}:v1")),
-                None,
-                &scope,
-                "blocker",
-                &blocker_label,
-                props,
-            ));
-        }
-
-        let denied_rel_id =
-            det_record_id(&format!("lab:rel:denied_because:{target_id}:{blocker_id}"));
-        if should_emit(denied_rel_id, &existing_by_id, &mut emitted_ids) {
-            let props = mneme_core::Value::symbol_dictionary([
-                (
-                    mneme_core::Symbol::from("metrics-digest"),
-                    mneme_core::Value::string(metrics_digest.to_hex()),
-                ),
-                (
-                    mneme_core::Symbol::from("reason"),
-                    mneme_core::Value::string(blocker.reason.clone()),
-                ),
-                // Non-promotion invariant: lab blockers are strictly proposed.
-                (
-                    mneme_core::Symbol::from("status"),
-                    mneme_core::Value::symbol("proposed"),
-                ),
-                (
-                    mneme_core::Symbol::from("verdict"),
-                    mneme_core::Value::string(verdict_id.to_hex()),
-                ),
-            ]);
-            drafts.push(build_relation_draft(
-                denied_rel_id,
-                det_revision_id(&format!("lab:rev:{denied_rel_id}:v1")),
-                None,
-                &scope,
-                "denied_because",
-                target_id,
-                blocker_id,
-                props,
-            ));
-        }
-
-        let evidenced_rel_id = det_record_id(&format!(
-            "lab:rel:blocker_evidenced_by:{blocker_id}:{verdict_id}"
-        ));
-        if should_emit(evidenced_rel_id, &existing_by_id, &mut emitted_ids) {
-            let props = mneme_core::Value::symbol_dictionary([(
-                mneme_core::Symbol::from("status"),
-                mneme_core::Value::symbol("proposed"),
-            )]);
-            drafts.push(build_relation_draft(
-                evidenced_rel_id,
-                det_revision_id(&format!("lab:rev:{evidenced_rel_id}:v1")),
-                None,
-                &scope,
-                "blocker_evidenced_by",
-                blocker_id,
-                verdict_id,
-                props,
-            ));
-        }
-
-        let proposal_id = det_record_id(&format!("lab:proposal:denied_because:{denied_rel_id}"));
-        if should_emit(proposal_id, &existing_by_id, &mut emitted_ids) {
-            let rationale = format!(
-                "lab run {lab_name}/{suite} ({}) detected blocker {}: {}",
-                metrics_digest.to_hex(),
-                blocker.key,
-                blocker.reason
-            );
-            let payload = mneme_core::Payload::new([
-                (
-                    mneme_core::Symbol::from("proposal-kind"),
-                    mneme_core::Value::symbol("denied_because"),
-                ),
-                (
-                    mneme_core::Symbol::from("candidate"),
-                    local_relation_ref(denied_rel_id),
-                ),
-                (
-                    mneme_core::Symbol::from("rationale"),
-                    mneme_core::Value::string(rationale),
-                ),
-                (
-                    mneme_core::Symbol::from("status"),
-                    mneme_core::Value::symbol("proposed"),
-                ),
-            ]);
-            drafts.push(mneme_store::RecordDraft {
-                schema_version: PROPOSAL_SCHEMA_VERSION,
-                kind: mneme_core::RecordKind::Proposal,
-                record_id: proposal_id,
-                revision_id: det_revision_id(&format!("lab:rev:{proposal_id}:v1")),
-                predecessor: None,
-                scope: scope.clone(),
-                payload,
-            });
-        }
-
-        blockers_json.push(serde_json::json!({
-            "key": blocker.key,
-            "reason": blocker.reason,
-            "blockerId": blocker_id.to_hex(),
-            "deniedRelationId": denied_rel_id.to_hex(),
-            "proposalId": proposal_id.to_hex(),
-            "status": "proposed",
-        }));
-    }
-
-    let records_written = drafts.len();
-    let blobs_written = source_blobs.len();
-    let (committed, replayed, final_revision) = if drafts.is_empty() {
+    // 8. Strictly `proposed` blockers, denial relations, and proposals.
+    let blockers_json = add_blockers(&mut builder, &prepared, &ids)?;
+    let records_written = builder.drafts.len();
+    let blobs_written = builder.source_blobs.len();
+    debug_assert!(blobs_written <= artifact_count);
+    let (committed, replayed, final_revision) = if builder.drafts.is_empty() {
         (false, true, snapshot.revision)
     } else {
         let outcome_commit = workspace
             .commit(mneme_store::CommitCommand {
                 base: snapshot.revision,
-                actor: actor.clone(),
-                scope: scope.clone(),
-                idempotency_key: idempotency_key.clone(),
-                records: drafts,
-                source_blobs,
+                actor: prepared.actor.clone(),
+                scope: prepared.scope.clone(),
+                idempotency_key: prepared.idempotency_key.clone(),
+                records: std::mem::take(&mut builder.drafts),
+                source_blobs: std::mem::take(&mut builder.source_blobs),
                 publications: Vec::new(),
                 import_candidates: Vec::new(),
                 retention: None,
@@ -826,42 +532,851 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
         let is_replay = outcome_commit.sequence <= snapshot.sequence;
         (!is_replay, is_replay, outcome_commit.revision)
     };
-
-    let report = serde_json::json!({
-        "schema": LAB_RUN_SCHEMA,
-        "lab": lab_name,
-        "suite": suite,
-        "layout": loaded.layout.name(),
-        "scope": scope.to_string(),
-        "actor": actor,
-        "idempotencyKey": idempotency_key,
-        "targetRepo": target_repo,
-        "targetRev": target_rev,
-        "toolchainDigest": toolchain_digest,
-        "metricsDigest": metrics_digest.to_hex(),
-        "inputsDigest": loaded.inputs_digest.to_hex(),
-        "resultsDigest": loaded.results_digest.to_hex(),
-        "summaryDigest": loaded.summary_digest.map(|d| d.to_hex()),
-        "outcome": outcome.symbol(),
-        "verdictRelation": outcome_rel_type,
-        "committed": committed,
-        "replayed": replayed,
-        "baseRevision": snapshot.revision.to_hex(),
-        "revision": final_revision.to_hex(),
-        "recordsWritten": records_written,
-        "blobsWritten": blobs_written,
-        "entities": {
-            "labId": lab_id.to_hex(),
-            "targetId": target_id.to_hex(),
-            "repoId": repo_id.map(|id| id.to_hex()),
-            "targetRevisionId": rev_entity_id.map(|id| id.to_hex()),
-            "verdictId": verdict_id.to_hex(),
-        },
-        "sources": source_pins_json,
-        "proposedBlockers": blockers_json,
-    });
+    debug_assert!(builder.staged_blob_digests.len() <= source_pins.len());
+    debug_assert!(source_pins.len() >= artifact_count);
+    let outcome = IngestOutcome {
+        committed,
+        replayed,
+        base_revision: snapshot.revision,
+        revision: final_revision,
+        records_written,
+        blobs_written,
+        artifact_count,
+    };
+    let report = ingest_report(&prepared, &ids, &outcome, &source_pins, &blockers_json);
     crate::print_json(&report)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+struct BlockerIds {
+    entity: mneme_core::RecordId,
+    denied_relation: mneme_core::RecordId,
+    proposal: mneme_core::RecordId,
+}
+
+fn draft_header(record_id: mneme_core::RecordId, scope: &mneme_core::ScopeId) -> DraftHeader<'_> {
+    DraftHeader {
+        record_id,
+        revision_id: det_revision_id(&format!("lab:rev:{record_id}:v1")),
+        predecessor: None,
+        scope,
+    }
+}
+
+fn add_lab_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+) -> mneme_core::RecordId {
+    let lab_id = det_record_id(&format!("lab:entity:{}", prepared.lab_name));
+    let props = mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("external-id"),
+            mneme_core::Value::string(format!("lab:entity:{}", prepared.lab_name)),
+        ),
+        (
+            mneme_core::Symbol::from("lab"),
+            mneme_core::Value::string(prepared.lab_name.clone()),
+        ),
+    ]);
+    builder.add_entity(
+        draft_header(lab_id, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "lab",
+            label: prepared.lab_name.as_str(),
+        },
+        props,
+    );
+    debug_assert!(!prepared.lab_name.is_empty());
+    debug_assert!(builder.is_present(lab_id));
+    lab_id
+}
+
+fn add_target_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    lab_id: mneme_core::RecordId,
+) -> mneme_core::RecordId {
+    let target_id = det_record_id(&format!(
+        "lab:target:{}:{}",
+        prepared.lab_name, prepared.suite
+    ));
+    let target_label = match &prepared.target_repo {
+        Some(repo) => format!("{}/{} ({repo})", prepared.lab_name, prepared.suite),
+        None => format!("{}/{}", prepared.lab_name, prepared.suite),
+    };
+    let mut prop_entries = Vec::with_capacity(4);
+    prop_entries.push((
+        mneme_core::Symbol::from("external-id"),
+        mneme_core::Value::string(format!(
+            "lab:target:{}:{}",
+            prepared.lab_name, prepared.suite
+        )),
+    ));
+    prop_entries.push((
+        mneme_core::Symbol::from("lab"),
+        mneme_core::Value::string(prepared.lab_name.clone()),
+    ));
+    prop_entries.push((
+        mneme_core::Symbol::from("suite"),
+        mneme_core::Value::string(prepared.suite.clone()),
+    ));
+    if let Some(repo) = &prepared.target_repo {
+        prop_entries.push((
+            mneme_core::Symbol::from("target-repo"),
+            mneme_core::Value::string(repo.clone()),
+        ));
+    }
+    debug_assert!(target_label.starts_with(prepared.lab_name.as_str()));
+    debug_assert_eq!(
+        prop_entries.len() + usize::from(prepared.target_repo.is_none()),
+        4
+    );
+    builder.add_entity(
+        draft_header(target_id, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "lab_target",
+            label: target_label.as_str(),
+        },
+        mneme_core::Value::symbol_dictionary(prop_entries),
+    );
+    let owned_rel_id = det_record_id(&format!("lab:rel:owned_by_lab:{target_id}:{lab_id}"));
+    builder.add_relation(
+        draft_header(owned_rel_id, &prepared.scope),
+        "owned_by_lab",
+        target_id,
+        lab_id,
+        mneme_core::Value::symbol_dictionary([]),
+    );
+    target_id
+}
+
+fn add_repo_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    target_id: mneme_core::RecordId,
+) -> Option<mneme_core::RecordId> {
+    let repo = prepared.target_repo.as_ref()?;
+    let rid = find_existing_repo_entity(builder.records, &prepared.scope, repo)
+        .unwrap_or_else(|| det_record_id(&format!("lab:repo:{repo}")));
+    let props = mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("external-id"),
+            mneme_core::Value::string(format!("lab:repo:{repo}")),
+        ),
+        (
+            mneme_core::Symbol::from("repo"),
+            mneme_core::Value::string(repo.clone()),
+        ),
+    ]);
+    builder.add_entity(
+        draft_header(rid, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "repo",
+            label: repo.as_str(),
+        },
+        props,
+    );
+    let targets_repo_id = det_record_id(&format!("lab:rel:targets_repo:{target_id}:{rid}"));
+    builder.add_relation(
+        draft_header(targets_repo_id, &prepared.scope),
+        "targets_repo",
+        target_id,
+        rid,
+        mneme_core::Value::symbol_dictionary([]),
+    );
+    debug_assert!(builder.is_present(rid));
+    debug_assert!(builder.is_present(targets_repo_id));
+    Some(rid)
+}
+
+fn add_target_revision_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+) -> Option<mneme_core::RecordId> {
+    let rev = prepared.target_rev.as_ref()?;
+    let rev_scope_key = prepared
+        .target_repo
+        .as_deref()
+        .unwrap_or(prepared.lab_name.as_str());
+    let rid = det_record_id(&format!("lab:revision:{rev_scope_key}:{rev}"));
+    let rev_label = format!("{rev_scope_key}@{rev}");
+    let mut prop_entries = Vec::with_capacity(3);
+    prop_entries.push((
+        mneme_core::Symbol::from("external-id"),
+        mneme_core::Value::string(format!("lab:revision:{rev_scope_key}:{rev}")),
+    ));
+    prop_entries.push((
+        mneme_core::Symbol::from("target-rev"),
+        mneme_core::Value::string(rev.clone()),
+    ));
+    if let Some(repo) = &prepared.target_repo {
+        prop_entries.push((
+            mneme_core::Symbol::from("target-repo"),
+            mneme_core::Value::string(repo.clone()),
+        ));
+    }
+    debug_assert_eq!(
+        prop_entries.len() + usize::from(prepared.target_repo.is_none()),
+        3
+    );
+    builder.add_entity(
+        draft_header(rid, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "target_revision",
+            label: rev_label.as_str(),
+        },
+        mneme_core::Value::symbol_dictionary(prop_entries),
+    );
+    debug_assert!(builder.is_present(rid));
+    Some(rid)
+}
+
+fn verdict_record_id(prepared: &PreparedIngest) -> mneme_core::RecordId {
+    det_record_id(&format!(
+        "lab:verdict:{}:{}:{}",
+        prepared.lab_name, prepared.suite, prepared.metrics_digest_hex
+    ))
+}
+
+fn add_source_artifacts(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    verdict_id: mneme_core::RecordId,
+    artifacts: Vec<LoadedArtifact>,
+) -> Result<Vec<serde_json::Value>, crate::CliError> {
+    let mut pins = Vec::with_capacity(artifacts.len());
+    for artifact in artifacts {
+        pins.push(add_source_artifact(
+            builder, prepared, verdict_id, artifact,
+        )?);
+    }
+    Ok(pins)
+}
+
+fn source_artifact_payload(
+    prepared: &PreparedIngest,
+    verdict_id: mneme_core::RecordId,
+    artifact: &LoadedArtifact,
+    retained: mneme_core::RetainedSource,
+) -> mneme_core::Payload {
+    let payload = mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("content"),
+            mneme_core::SourceContent::Retained(retained).to_value(),
+        ),
+        (
+            mneme_core::Symbol::from("acquisition"),
+            mneme_core::Acquisition::Imported.to_value(),
+        ),
+        (
+            mneme_core::Symbol::from("entity"),
+            local_entity_ref(verdict_id),
+        ),
+        (
+            mneme_core::Symbol::from("path-hint"),
+            mneme_core::Value::string(format!(
+                "{}/{}/{}/{}",
+                prepared.lab_name, prepared.suite, prepared.metrics_digest_hex, artifact.filename
+            )),
+        ),
+    ]);
+    debug_assert!(payload.get("content").is_some());
+    debug_assert!(
+        payload
+            .get("path-hint")
+            .and_then(mneme_core::Value::as_string)
+            .is_some_and(|hint| hint.ends_with(artifact.filename))
+    );
+    payload
+}
+
+fn add_source_artifact(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    verdict_id: mneme_core::RecordId,
+    artifact: LoadedArtifact,
+) -> Result<serde_json::Value, crate::CliError> {
+    let src_id = det_record_id(&format!(
+        "lab:source:{}:{}:{}:{}",
+        prepared.lab_name, prepared.suite, prepared.metrics_digest_hex, artifact.filename
+    ));
+    let src_rev = det_revision_id(&format!(
+        "lab:source-rev:{src_id}:{}",
+        artifact.digest.to_hex()
+    ));
+    let pin = serde_json::json!({
+        "filename": artifact.filename,
+        "mediaType": artifact.media_type,
+        "recordId": src_id.to_hex(),
+        "revisionId": src_rev.to_hex(),
+        "digest": artifact.digest.to_hex(),
+        "algorithm": artifact.digest.algorithm().symbol(),
+        "bytes": artifact.bytes.len(),
+    });
+    if builder.should_emit(src_id) {
+        let media_sym = mneme_core::Symbol::from(artifact.media_type);
+        let byte_len = u64::try_from(artifact.bytes.len()).map_err(|_| {
+            crate::CliError::Message(format!("artifact {} length exceeds u64", artifact.filename))
+        })?;
+        let retained =
+            mneme_core::RetainedSource::new(artifact.digest, byte_len, media_sym.clone())
+                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+        let src_payload = source_artifact_payload(prepared, verdict_id, &artifact, retained);
+        builder.drafts.push(mneme_store::RecordDraft {
+            schema_version: SOURCE_REVISION_SCHEMA_VERSION,
+            kind: mneme_core::RecordKind::SourceRevision,
+            record_id: src_id,
+            revision_id: src_rev,
+            predecessor: None,
+            scope: prepared.scope.clone(),
+            payload: src_payload,
+        });
+        if builder.staged_blob_digests.insert(artifact.digest) {
+            builder
+                .source_blobs
+                .push(mneme_store::SourceBlobDraft::inline(
+                    artifact.bytes,
+                    media_sym,
+                ));
+        }
+        debug_assert!(byte_len <= MAX_ARTIFACT_BYTES);
+    }
+    debug_assert!(!artifact.filename.is_empty());
+    Ok(pin)
+}
+
+fn add_verdict_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    verdict_id: mneme_core::RecordId,
+) -> Result<(), crate::CliError> {
+    let blocker_count = i64::try_from(prepared.blockers.len())
+        .map_err(|_| crate::CliError::Message("detected blocker count exceeds i64".to_owned()))?;
+    let verdict_rev_tag = prepared.target_rev.as_deref().unwrap_or("unpinned");
+    let verdict_label = format!(
+        "{}/{}@{} [{}]",
+        prepared.lab_name,
+        prepared.suite,
+        verdict_rev_tag,
+        prepared.outcome.symbol()
+    );
+    builder.add_entity(
+        draft_header(verdict_id, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "oracle_verdict",
+            label: verdict_label.as_str(),
+        },
+        verdict_properties(prepared, blocker_count),
+    );
+    debug_assert!(blocker_count >= 0);
+    debug_assert!(!verdict_label.is_empty());
+    Ok(())
+}
+
+fn base_verdict_properties(
+    prepared: &PreparedIngest,
+    blocker_count: i64,
+) -> Vec<(mneme_core::Symbol, mneme_core::Value)> {
+    let mut prop_entries = Vec::with_capacity(16);
+    prop_entries.extend([
+        (
+            mneme_core::Symbol::from("schema"),
+            mneme_core::Value::string(LAB_RUN_SCHEMA),
+        ),
+        (
+            mneme_core::Symbol::from("receipt-kind"),
+            mneme_core::Value::symbol("lab_run"),
+        ),
+        (
+            mneme_core::Symbol::from("oracle-kind"),
+            mneme_core::Value::symbol("lab_run"),
+        ),
+        (
+            mneme_core::Symbol::from("lab"),
+            mneme_core::Value::string(prepared.lab_name.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("suite"),
+            mneme_core::Value::string(prepared.suite.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("layout"),
+            mneme_core::Value::string(prepared.loaded.layout.name()),
+        ),
+        (
+            mneme_core::Symbol::from("outcome"),
+            mneme_core::Value::symbol(prepared.outcome.symbol()),
+        ),
+        (
+            mneme_core::Symbol::from("metrics-digest"),
+            mneme_core::Value::string(prepared.metrics_digest_hex.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("inputs-digest"),
+            mneme_core::Value::string(prepared.loaded.inputs_digest.to_hex()),
+        ),
+        (
+            mneme_core::Symbol::from("results-digest"),
+            mneme_core::Value::string(prepared.loaded.results_digest.to_hex()),
+        ),
+        (
+            mneme_core::Symbol::from("blocker-count"),
+            mneme_core::Value::integer(blocker_count),
+        ),
+        (
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol("proposed"),
+        ),
+    ]);
+    debug_assert_eq!(prop_entries.len(), 12);
+    debug_assert!(prop_entries.iter().any(|(key, _)| key.as_str() == "schema"));
+    prop_entries
+}
+
+fn optional_verdict_properties(
+    entries: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
+    prepared: &PreparedIngest,
+) {
+    debug_assert!(entries.len() >= 12);
+    if let Some(summary_digest) = &prepared.loaded.summary_digest {
+        entries.push((
+            mneme_core::Symbol::from("summary-digest"),
+            mneme_core::Value::string(summary_digest.to_hex()),
+        ));
+    }
+    if let Some(repo) = &prepared.target_repo {
+        entries.push((
+            mneme_core::Symbol::from("target-repo"),
+            mneme_core::Value::string(repo.clone()),
+        ));
+    }
+    if let Some(rev) = &prepared.target_rev {
+        entries.push((
+            mneme_core::Symbol::from("target-rev"),
+            mneme_core::Value::string(rev.clone()),
+        ));
+    }
+    if let Some(toolchain) = &prepared.toolchain_digest {
+        entries.push((
+            mneme_core::Symbol::from("toolchain-digest"),
+            mneme_core::Value::string(toolchain.clone()),
+        ));
+    }
+    debug_assert!(entries.len() <= 16);
+}
+
+fn verdict_properties(prepared: &PreparedIngest, blocker_count: i64) -> mneme_core::Value {
+    let mut entries = base_verdict_properties(prepared, blocker_count);
+    optional_verdict_properties(&mut entries, prepared);
+    debug_assert!(entries.len() >= 12);
+    debug_assert!(entries.iter().any(|(key, _)| key.as_str() == "status"));
+    mneme_core::Value::symbol_dictionary(entries)
+}
+
+fn add_verdict_relations(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+) {
+    add_published_relation(builder, prepared, ids);
+    add_outcome_relation(builder, prepared, ids);
+    add_revision_relations(builder, prepared, ids);
+}
+
+fn add_published_relation(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+) {
+    let rel_id = det_record_id(&format!("lab:rel:published_by:{}:{}", ids.verdict, ids.lab));
+    builder.add_relation(
+        draft_header(rel_id, &prepared.scope),
+        "published_by",
+        ids.verdict,
+        ids.lab,
+        mneme_core::Value::symbol_dictionary([]),
+    );
+}
+
+fn add_outcome_relation(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+) {
+    let outcome_rel_type = prepared.outcome.relation_type();
+    let verdict_rel_id = det_record_id(&format!(
+        "lab:rel:{outcome_rel_type}:{}:{}",
+        ids.verdict, ids.target
+    ));
+    let props = mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("metrics-digest"),
+            mneme_core::Value::string(prepared.metrics_digest_hex.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("outcome"),
+            mneme_core::Value::symbol(prepared.outcome.symbol()),
+        ),
+        (
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol("proposed"),
+        ),
+    ]);
+    debug_assert!(!outcome_rel_type.is_empty());
+    debug_assert!(
+        props
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str)
+            == Some("proposed")
+    );
+    builder.add_relation(
+        draft_header(verdict_rel_id, &prepared.scope),
+        outcome_rel_type,
+        ids.verdict,
+        ids.target,
+        props,
+    );
+    debug_assert!(builder.is_present(verdict_rel_id));
+}
+
+fn add_revision_relations(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+) {
+    let Some(rev_id) = ids.target_revision else {
+        return;
+    };
+    let tested_at_id = det_record_id(&format!("lab:rel:tested_at_rev:{}:{rev_id}", ids.verdict));
+    builder.add_relation(
+        draft_header(tested_at_id, &prepared.scope),
+        "tested_at_rev",
+        ids.verdict,
+        rev_id,
+        mneme_core::Value::symbol_dictionary([]),
+    );
+
+    // Advance `current_rev(TargetId, RevId)` only when target has no current_rev yet
+    // or its recorded current_rev points to a different revision.
+    let current_rev_rel_id = det_record_id(&format!("lab:rel:current_rev:{}", ids.target));
+    let existing_current_rev = builder.existing_by_id.get(&current_rev_rel_id).copied();
+    let previous_rev_target = existing_current_rev.and_then(|env| extract_local_ref(env, "to"));
+    debug_assert!(prepared.target_rev.is_some());
+    debug_assert!(builder.is_present(tested_at_id));
+    if previous_rev_target == Some(rev_id) {
+        return;
+    }
+    if builder.emitted_ids.insert(current_rev_rel_id) {
+        let revision_id = det_revision_id(&format!(
+            "lab:rev:{current_rev_rel_id}:to:{rev_id}:seq:{}",
+            builder.next_sequence
+        ));
+        builder.drafts.push(build_relation_draft(
+            DraftHeader {
+                record_id: current_rev_rel_id,
+                revision_id,
+                predecessor: existing_current_rev.map(|env| env.revision_id),
+                scope: &prepared.scope,
+            },
+            "current_rev",
+            ids.target,
+            rev_id,
+            mneme_core::Value::symbol_dictionary([]),
+        ));
+    }
+    let Some(prev_rev_id) = previous_rev_target else {
+        return;
+    };
+    if prev_rev_id == rev_id {
+        return;
+    }
+    let supersedes_id = det_record_id(&format!("lab:rel:supersedes_rev:{rev_id}:{prev_rev_id}"));
+    builder.add_relation(
+        draft_header(supersedes_id, &prepared.scope),
+        "supersedes_rev",
+        rev_id,
+        prev_rev_id,
+        mneme_core::Value::symbol_dictionary([]),
+    );
+}
+
+fn add_blockers(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+) -> Result<Vec<serde_json::Value>, crate::CliError> {
+    let mut reports = Vec::with_capacity(prepared.blockers.len());
+    for blocker in &prepared.blockers {
+        let blocker_id = det_record_id(&format!(
+            "lab:blocker:{}:{}:{}",
+            prepared.lab_name, prepared.suite, blocker.key
+        ));
+        let denied_rel_id = det_record_id(&format!(
+            "lab:rel:denied_because:{}:{blocker_id}",
+            ids.target
+        ));
+        let proposal_id = det_record_id(&format!("lab:proposal:denied_because:{denied_rel_id}"));
+        let blocker_ids = BlockerIds {
+            entity: blocker_id,
+            denied_relation: denied_rel_id,
+            proposal: proposal_id,
+        };
+        add_blocker_entity(builder, prepared, blocker, &blocker_ids);
+        add_blocker_relations(builder, prepared, ids, blocker, &blocker_ids);
+        add_blocker_proposal(builder, prepared, blocker, &blocker_ids);
+        reports.push(blocker_report(blocker, &blocker_ids));
+    }
+    debug_assert_eq!(reports.len(), prepared.blockers.len());
+    debug_assert!(
+        reports
+            .iter()
+            .all(|report| report["status"].as_str() == Some("proposed"))
+    );
+    Ok(reports)
+}
+
+fn add_blocker_entity(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    blocker: &DetectedBlocker,
+    blocker_ids: &BlockerIds,
+) {
+    let blocker_label = format!(
+        "{}/{}: {} ({})",
+        prepared.lab_name, prepared.suite, blocker.key, blocker.reason
+    );
+    let props = mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("blocker-key"),
+            mneme_core::Value::string(blocker.key.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("lab"),
+            mneme_core::Value::string(prepared.lab_name.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("reason"),
+            mneme_core::Value::string(blocker.reason.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("severity"),
+            mneme_core::Value::symbol(blocker.severity.symbol()),
+        ),
+        (
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol("proposed"),
+        ),
+        (
+            mneme_core::Symbol::from("suite"),
+            mneme_core::Value::string(prepared.suite.clone()),
+        ),
+    ]);
+    debug_assert_eq!(
+        props
+            .get("blocker-key")
+            .and_then(mneme_core::Value::as_string),
+        Some(blocker.key.as_str())
+    );
+    debug_assert_eq!(
+        props
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("proposed")
+    );
+    builder.add_entity(
+        draft_header(blocker_ids.entity, &prepared.scope),
+        EntityDescriptor {
+            entity_type: "blocker",
+            label: blocker_label.as_str(),
+        },
+        props,
+    );
+}
+
+fn add_blocker_relations(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+    blocker: &DetectedBlocker,
+    blocker_ids: &BlockerIds,
+) {
+    let verdict_hex = ids.verdict.to_hex();
+    let denied_props = mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("metrics-digest"),
+            mneme_core::Value::string(prepared.metrics_digest_hex.clone()),
+        ),
+        (
+            mneme_core::Symbol::from("reason"),
+            mneme_core::Value::string(blocker.reason.clone()),
+        ),
+        // Non-promotion invariant: lab blockers are strictly proposed.
+        (
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol("proposed"),
+        ),
+        (
+            mneme_core::Symbol::from("verdict"),
+            mneme_core::Value::string(verdict_hex.clone()),
+        ),
+    ]);
+    debug_assert_eq!(
+        denied_props
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("proposed")
+    );
+    debug_assert_eq!(
+        denied_props
+            .get("verdict")
+            .and_then(mneme_core::Value::as_string),
+        Some(verdict_hex.as_str())
+    );
+    builder.add_relation(
+        draft_header(blocker_ids.denied_relation, &prepared.scope),
+        "denied_because",
+        ids.target,
+        blocker_ids.entity,
+        denied_props,
+    );
+
+    let evidenced_props = mneme_core::Value::symbol_dictionary([(
+        mneme_core::Symbol::from("status"),
+        mneme_core::Value::symbol("proposed"),
+    )]);
+    debug_assert!(
+        evidenced_props
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str)
+            == Some("proposed")
+    );
+    let evidenced_rel_id = det_record_id(&format!(
+        "lab:rel:blocker_evidenced_by:{}:{}",
+        blocker_ids.entity, ids.verdict
+    ));
+    builder.add_relation(
+        draft_header(evidenced_rel_id, &prepared.scope),
+        "blocker_evidenced_by",
+        blocker_ids.entity,
+        ids.verdict,
+        evidenced_props,
+    );
+}
+
+fn add_blocker_proposal(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    blocker: &DetectedBlocker,
+    blocker_ids: &BlockerIds,
+) {
+    if !builder.should_emit(blocker_ids.proposal) {
+        return;
+    }
+    let rationale = format!(
+        "lab run {}/{} ({}) detected blocker {}: {}",
+        prepared.lab_name, prepared.suite, prepared.metrics_digest_hex, blocker.key, blocker.reason
+    );
+    let payload = mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("proposal-kind"),
+            mneme_core::Value::symbol("denied_because"),
+        ),
+        (
+            mneme_core::Symbol::from("candidate"),
+            local_relation_ref(blocker_ids.denied_relation),
+        ),
+        (
+            mneme_core::Symbol::from("rationale"),
+            mneme_core::Value::string(rationale),
+        ),
+        (
+            mneme_core::Symbol::from("status"),
+            mneme_core::Value::symbol("proposed"),
+        ),
+    ]);
+    debug_assert_eq!(
+        payload
+            .get("proposal-kind")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("denied_because")
+    );
+    debug_assert_eq!(
+        payload
+            .get("status")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some("proposed")
+    );
+    builder.drafts.push(mneme_store::RecordDraft {
+        schema_version: PROPOSAL_SCHEMA_VERSION,
+        kind: mneme_core::RecordKind::Proposal,
+        record_id: blocker_ids.proposal,
+        revision_id: det_revision_id(&format!("lab:rev:{}:v1", blocker_ids.proposal)),
+        predecessor: None,
+        scope: prepared.scope.clone(),
+        payload,
+    });
+}
+
+fn blocker_report(blocker: &DetectedBlocker, blocker_ids: &BlockerIds) -> serde_json::Value {
+    serde_json::json!({
+        "key": blocker.key,
+        "reason": blocker.reason,
+        "blockerId": blocker_ids.entity.to_hex(),
+        "deniedRelationId": blocker_ids.denied_relation.to_hex(),
+        "proposalId": blocker_ids.proposal.to_hex(),
+        "status": "proposed",
+    })
+}
+
+fn ingest_report(
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+    outcome: &IngestOutcome,
+    source_pins: &[serde_json::Value],
+    blockers_json: &[serde_json::Value],
+) -> serde_json::Value {
+    let report = serde_json::json!({
+        "schema": LAB_RUN_SCHEMA,
+        "lab": &prepared.lab_name,
+        "suite": &prepared.suite,
+        "layout": prepared.loaded.layout.name(),
+        "scope": prepared.scope.to_string(),
+        "actor": &prepared.actor,
+        "idempotencyKey": &prepared.idempotency_key,
+        "targetRepo": &prepared.target_repo,
+        "targetRev": &prepared.target_rev,
+        "toolchainDigest": &prepared.toolchain_digest,
+        "metricsDigest": &prepared.metrics_digest_hex,
+        "inputsDigest": prepared.loaded.inputs_digest.to_hex(),
+        "resultsDigest": prepared.loaded.results_digest.to_hex(),
+        "summaryDigest": prepared.loaded.summary_digest.as_ref().map(|digest| digest.to_hex()),
+        "outcome": prepared.outcome.symbol(),
+        "verdictRelation": prepared.outcome.relation_type(),
+        "committed": outcome.committed,
+        "replayed": outcome.replayed,
+        "baseRevision": outcome.base_revision.to_hex(),
+        "revision": outcome.revision.to_hex(),
+        "recordsWritten": outcome.records_written,
+        "blobsWritten": outcome.blobs_written,
+        "entities": {
+            "labId": ids.lab.to_hex(),
+            "targetId": ids.target.to_hex(),
+            "repoId": ids.repo.as_ref().map(|id| id.to_hex()),
+            "targetRevisionId": ids.target_revision.as_ref().map(|id| id.to_hex()),
+            "verdictId": ids.verdict.to_hex(),
+        },
+        "sources": source_pins,
+        "proposedBlockers": blockers_json,
+    });
+    debug_assert_eq!(source_pins.len(), outcome.artifact_count);
+    debug_assert_eq!(report["schema"].as_str(), Some(LAB_RUN_SCHEMA));
+    report
 }
 
 fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::CliError> {
@@ -911,10 +1426,15 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
     } else {
         StalenessPolicy::RejectStale
     };
+    debug_assert_eq!(
+        pinned_revision.is_some(),
+        staleness == StalenessPolicy::AllowPinnedRevision
+    );
     let relations = read_frontier_relations(&mut service, &build, args.limit, staleness)?;
     let snapshot = workspace
         .snapshot_at(relations.stale_result.served_revision, None)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    debug_assert_eq!(snapshot.revision, relations.stale_result.served_revision);
     let entity_index = index_scope_entities(&snapshot.records, &scope);
     crate::print_json(&frontier_json(&scope, &build, relations, &entity_index))?;
     Ok(std::process::ExitCode::SUCCESS)
@@ -953,23 +1473,50 @@ fn read_frontier_relations(
     })
 }
 
+fn frontier_work_json(
+    build: &mneme_datalog::Build,
+    stale: &mneme_datalog::QueryResult,
+    unblocked: &mneme_datalog::QueryResult,
+    blockers: &mneme_datalog::QueryResult,
+    open_retests: &mneme_datalog::QueryResult,
+) -> serde_json::Value {
+    let build_work = build.work();
+    let total_query_work = stale
+        .work
+        .saturating_add(unblocked.work)
+        .saturating_add(blockers.work)
+        .saturating_add(open_retests.work);
+    serde_json::json!({
+        "build": build_work,
+        "queries": {
+            "stale_lab_verdict": stale.work,
+            "unblocked_lab_retest": unblocked.work,
+            "lab_no_go_blocker": blockers.work,
+            "open_lab_target_retest": open_retests.work,
+        },
+        "total": build_work.saturating_add(total_query_work),
+    })
+}
+
+fn frontier_relations_json(relations: &FrontierRelations) -> serde_json::Value {
+    serde_json::json!({
+        "stale_lab_verdict": relation_honesty_json(&relations.stale_result),
+        "unblocked_lab_retest": relation_honesty_json(&relations.unblocked_result),
+        "lab_no_go_blocker": relation_honesty_json(&relations.blockers_result),
+        "open_lab_target_retest": relation_honesty_json(&relations.open_retests_result),
+    })
+}
+
 fn frontier_json(
     scope: &mneme_core::ScopeId,
     build: &mneme_datalog::Build,
     relations: FrontierRelations,
     entity_index: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> serde_json::Value {
-    let FrontierRelations {
-        stale_result,
-        unblocked_result,
-        blockers_result,
-        open_retests_result,
-    } = relations;
-    let stale_rows = format_stale_verdicts(&stale_result, entity_index);
-    let unblocked_rows = format_unblocked_retests(&unblocked_result, entity_index);
-    let blocker_rows = format_active_blockers(&blockers_result, entity_index);
-    let open_retest_targets = collect_open_retest_pairs(&open_retests_result);
-
+    let stale_rows = format_stale_verdicts(&relations.stale_result, entity_index);
+    let unblocked_rows = format_unblocked_retests(&relations.unblocked_result, entity_index);
+    let blocker_rows = format_active_blockers(&relations.blockers_result, entity_index);
+    let open_retest_targets = collect_open_retest_pairs(&relations.open_retests_result);
     let campaign_candidates = build_campaign_candidates(
         &stale_rows,
         &unblocked_rows,
@@ -977,66 +1524,58 @@ fn frontier_json(
         &open_retest_targets,
         entity_index,
     );
+    let campaign_count = campaign_candidates.len();
 
-    let is_exhaustive = stale_result.exhaustive
-        && unblocked_result.exhaustive
-        && blockers_result.exhaustive
-        && open_retests_result.exhaustive;
-    let is_truncated = stale_result.truncated
-        || unblocked_result.truncated
-        || blockers_result.truncated
-        || open_retests_result.truncated;
+    let is_exhaustive = relations.stale_result.exhaustive
+        && relations.unblocked_result.exhaustive
+        && relations.blockers_result.exhaustive
+        && relations.open_retests_result.exhaustive;
+    let is_truncated = relations.stale_result.truncated
+        || relations.unblocked_result.truncated
+        || relations.blockers_result.truncated
+        || relations.open_retests_result.truncated;
     let overall_status = combine_status(&[
-        stale_result.status.name(),
-        unblocked_result.status.name(),
-        blockers_result.status.name(),
-        open_retests_result.status.name(),
+        relations.stale_result.status.name(),
+        relations.unblocked_result.status.name(),
+        relations.blockers_result.status.name(),
+        relations.open_retests_result.status.name(),
     ]);
-    let build_work = build.work();
-    let total_query_work = stale_result
-        .work
-        .saturating_add(unblocked_result.work)
-        .saturating_add(blockers_result.work)
-        .saturating_add(open_retests_result.work);
 
-    serde_json::json!({
+    let report = serde_json::json!({
         "schema": LAB_FRONTIER_SCHEMA,
         "scope": scope.to_string(),
-        "requestedRevision": stale_result.requested_revision.to_hex(),
-        "servedRevision": stale_result.served_revision.to_hex(),
-        "stale": stale_result.stale,
-        "generation": stale_result.context.eligibility_generation,
+        "requestedRevision": relations.stale_result.requested_revision.to_hex(),
+        "servedRevision": relations.stale_result.served_revision.to_hex(),
+        "stale": relations.stale_result.stale,
+        "generation": relations.stale_result.context.eligibility_generation,
         "ruleBundle": {
-            "id": stale_result.context.rule_bundle_id,
-            "version": stale_result.context.rule_bundle_version,
+            "id": relations.stale_result.context.rule_bundle_id,
+            "version": relations.stale_result.context.rule_bundle_version,
         },
         "status": overall_status,
         "exhaustive": is_exhaustive,
         "truncated": is_truncated,
-        "work": {
-            "build": build_work,
-            "queries": {
-                "stale_lab_verdict": stale_result.work,
-                "unblocked_lab_retest": unblocked_result.work,
-                "lab_no_go_blocker": blockers_result.work,
-                "open_lab_target_retest": open_retests_result.work,
-            },
-            "total": build_work.saturating_add(total_query_work),
-        },
-        "coverage": crate::datalogcmd::coverage_json(&stale_result.coverage),
-        "relations": {
-            "stale_lab_verdict": relation_honesty_json(&stale_result),
-            "unblocked_lab_retest": relation_honesty_json(&unblocked_result),
-            "lab_no_go_blocker": relation_honesty_json(&blockers_result),
-            "open_lab_target_retest": relation_honesty_json(&open_retests_result),
-        },
+        "work": frontier_work_json(
+            build,
+            &relations.stale_result,
+            &relations.unblocked_result,
+            &relations.blockers_result,
+            &relations.open_retests_result,
+        ),
+        "coverage": crate::datalogcmd::coverage_json(&relations.stale_result.coverage),
+        "relations": frontier_relations_json(&relations),
         "staleLabVerdicts": stale_rows,
         "unblockedLabRetests": unblocked_rows,
         "activeNoGoBlockers": blocker_rows,
         "campaignCandidates": campaign_candidates,
-    })
+    });
+    debug_assert_eq!(report["schema"].as_str(), Some(LAB_FRONTIER_SCHEMA));
+    debug_assert_eq!(
+        report["campaignCandidates"].as_array().map(Vec::len),
+        Some(campaign_count)
+    );
+    report
 }
-
 fn query_relation(
     service: &mut mneme_datalog::Service<'_>,
     build: &mneme_datalog::Build,
@@ -1096,6 +1635,8 @@ fn entity_metadata<'a>(
     record: &'a mneme_core::RecordEnvelope,
     keys: &[mneme_core::Value; 4],
 ) -> EntityMeta<'a> {
+    debug_assert_eq!(keys.len(), 4);
+    debug_assert!(record.kind == mneme_core::RecordKind::Entity);
     let props = record
         .payload
         .get("properties")
@@ -1179,6 +1720,20 @@ fn format_stale_verdicts(
             row.head_revision,
         )
     });
+    debug_assert!(rows.len() <= result.rows.len());
+    debug_assert!(rows.windows(2).all(|pair| {
+        (
+            pair[0].target,
+            pair[0].verdict,
+            pair[0].tested_revision,
+            pair[0].head_revision,
+        ) <= (
+            pair[1].target,
+            pair[1].verdict,
+            pair[1].tested_revision,
+            pair[1].head_revision,
+        )
+    }));
     rows
 }
 
@@ -1223,6 +1778,8 @@ fn format_unblocked_retests(
         ));
     }
     rows.sort_by(|left, right| left.0.cmp(&right.0));
+    debug_assert!(rows.len() <= result.rows.len());
+    debug_assert!(rows.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     rows.into_iter().map(|(_, value)| value).collect()
 }
 
@@ -1263,6 +1820,8 @@ fn format_active_blockers(
         ));
     }
     rows.sort_by(|left, right| left.0.cmp(&right.0));
+    debug_assert!(rows.len() <= result.rows.len());
+    debug_assert!(rows.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     rows.into_iter().map(|(_, value)| value).collect()
 }
 
@@ -1304,13 +1863,24 @@ fn build_campaign_candidates(
     });
 
     // Order is part of the report: unblocked retests, stale verdicts, then active blockers.
-    unblocked_rows
+    let candidates: Vec<_> = unblocked_rows
         .iter()
         .map(unblocked_candidate)
         .chain(open)
         .chain(stale.map(|row| stale_candidate(&row.report)))
         .chain(blockers.map(blocker_candidate))
-        .collect()
+        .collect();
+    debug_assert!(
+        candidates
+            .windows(2)
+            .all(|pair| pair[0]["priority"].as_u64() <= pair[1]["priority"].as_u64())
+    );
+    debug_assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate["nonPromotion"].as_str() == Some("proposed_only"))
+    );
+    candidates
 }
 
 fn open_retest_candidate(
@@ -1319,7 +1889,8 @@ fn open_retest_candidate(
 ) -> serde_json::Value {
     let target_meta = entities.get(target);
     let head_meta = entities.get(revision);
-    serde_json::json!({
+    let revision_hex = revision.to_hex();
+    let candidate = serde_json::json!({
         "kind": "stale_verdict_retest",
         "priority": PRIORITY_STALE_VERDICT_RETEST,
         "lab": target_meta.and_then(|m| m.lab),
@@ -1330,11 +1901,17 @@ fn open_retest_candidate(
         "targetRev": head_meta.and_then(|m| m.target_rev).or_else(|| head_meta.map(|m| m.label)),
         "reason": "target head revision has no committed lab verdict yet",
         "evidence": {
-            "headRevId": revision.to_hex(),
+            "headRevId": &revision_hex,
             "headRevLabel": head_meta.map(|m| m.label),
         },
         "nonPromotion": "proposed_only",
-    })
+    });
+    debug_assert_eq!(candidate["kind"].as_str(), Some("stale_verdict_retest"));
+    debug_assert_eq!(
+        candidate["evidence"]["headRevId"].as_str(),
+        Some(revision_hex.as_str())
+    );
+    candidate
 }
 
 fn unblocked_candidate(row: &serde_json::Value) -> serde_json::Value {
@@ -1398,25 +1975,87 @@ fn blocker_candidate(row: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, crate::CliError> {
+#[derive(Default)]
+struct RawRunFiles {
+    inputs: Option<Vec<u8>>,
+    results: Option<Vec<u8>>,
+    qualification: Option<Vec<u8>>,
+    receipt: Option<Vec<u8>>,
+    public_tasks: Option<Vec<u8>>,
+    run: Option<Vec<u8>>,
+    sample: Option<Vec<u8>>,
+    summary: Option<Vec<u8>>,
+}
+
+struct LayoutSelection {
+    layout: LabLayout,
+    primary_inputs_name: &'static str,
+    primary_inputs_bytes: Vec<u8>,
+    primary_results_name: &'static str,
+    primary_results_bytes: Vec<u8>,
+    extra_json: Option<(&'static str, Vec<u8>)>,
+}
+
+fn canonical_run_dir(run_dir: &std::path::Path) -> Result<std::path::PathBuf, crate::CliError> {
     let dir_meta = std::fs::metadata(run_dir).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot access lab run directory {}: {error}",
             run_dir.display()
         ))
     })?;
+    debug_assert!(dir_meta.is_dir());
     if !dir_meta.is_dir() {
         return Err(crate::CliError::Message(format!(
             "lab run path {} is not a directory",
             run_dir.display()
         )));
     }
-    let canonical_dir = std::fs::canonicalize(run_dir).map_err(|error| {
+    let canonical = std::fs::canonicalize(run_dir).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot canonicalize lab run directory {}: {error}",
             run_dir.display()
         ))
     })?;
+    debug_assert!(canonical.is_absolute());
+    Ok(canonical)
+}
+
+fn read_raw_run_files(
+    canonical_dir: &std::path::Path,
+    run_dir: &std::path::Path,
+) -> Result<RawRunFiles, crate::CliError> {
+    let files = RawRunFiles {
+        inputs: read_confined_file(canonical_dir, run_dir, "inputs.json")?,
+        results: read_confined_file(canonical_dir, run_dir, "results.json")?,
+        qualification: read_confined_file(canonical_dir, run_dir, "qualification.json")?,
+        receipt: read_confined_file(canonical_dir, run_dir, "receipt.json")?,
+        public_tasks: read_confined_file(canonical_dir, run_dir, "public_tasks.json")?,
+        run: read_confined_file(canonical_dir, run_dir, "run.json")?,
+        sample: read_confined_file(canonical_dir, run_dir, "sample.json")?,
+        summary: read_confined_file(canonical_dir, run_dir, "summary.md")?,
+    };
+    debug_assert!(canonical_dir.is_absolute());
+    debug_assert!(
+        [
+            &files.inputs,
+            &files.results,
+            &files.qualification,
+            &files.receipt,
+            &files.public_tasks,
+            &files.run,
+            &files.sample,
+            &files.summary,
+        ]
+        .iter()
+        .all(|file| file
+            .as_ref()
+            .is_none_or(|bytes| (*bytes).len() as u64 <= MAX_ARTIFACT_BYTES))
+    );
+    Ok(files)
+}
+
+fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, crate::CliError> {
+    let canonical_dir = canonical_run_dir(run_dir)?;
 
     // Strictly fail closed when COMPLETE marker is absent or escapes `<RUN_DIR>`.
     let complete_marker = read_confined_file(&canonical_dir, run_dir, "COMPLETE")?;
@@ -1426,74 +2065,102 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
             run_dir.display()
         )));
     }
+    debug_assert!(complete_marker.is_some());
+    debug_assert!(canonical_dir.is_absolute());
+    let mut files = read_raw_run_files(&canonical_dir, run_dir)?;
+    let selection = select_layout(run_dir, &mut files)?;
 
-    let inputs_raw = read_confined_file(&canonical_dir, run_dir, "inputs.json")?;
-    let results_raw = read_confined_file(&canonical_dir, run_dir, "results.json")?;
-    let qualification_raw = read_confined_file(&canonical_dir, run_dir, "qualification.json")?;
-    let receipt_raw = read_confined_file(&canonical_dir, run_dir, "receipt.json")?;
-    let public_tasks_raw = read_confined_file(&canonical_dir, run_dir, "public_tasks.json")?;
-    let run_raw = read_confined_file(&canonical_dir, run_dir, "run.json")?;
-    let sample_raw = read_confined_file(&canonical_dir, run_dir, "sample.json")?;
-    let summary_raw = read_confined_file(&canonical_dir, run_dir, "summary.md")?;
+    let loaded = build_loaded_run(run_dir, selection, files)?;
+    debug_assert!(loaded.artifacts.len() >= 2);
+    debug_assert!(
+        loaded
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.bytes.len() as u64 <= MAX_ARTIFACT_BYTES)
+    );
+    Ok(loaded)
+}
 
-    let (
-        layout,
-        primary_inputs_name,
-        primary_inputs_bytes,
-        primary_results_name,
-        primary_results_bytes,
-        extra_json,
-    ) = if let (Some(inputs_bytes), Some(results_bytes)) = (inputs_raw, results_raw) {
-        (
-            LabLayout::Standard,
-            "inputs.json",
-            inputs_bytes,
-            "results.json",
-            results_bytes,
-            None,
-        )
-    } else if let Some(qual_bytes) = qualification_raw {
-        if let Some(receipt_bytes) = receipt_raw {
-            let extra = public_tasks_raw.map(|bytes| ("public_tasks.json", bytes));
-            (
-                LabLayout::Qualification,
-                "receipt.json",
-                receipt_bytes,
-                "qualification.json",
-                qual_bytes,
-                extra,
-            )
-        } else if let Some(tasks_bytes) = public_tasks_raw {
-            (
-                LabLayout::Qualification,
-                "public_tasks.json",
-                tasks_bytes,
-                "qualification.json",
-                qual_bytes,
-                None,
-            )
+fn select_layout(
+    run_dir: &std::path::Path,
+    files: &mut RawRunFiles,
+) -> Result<LayoutSelection, crate::CliError> {
+    let selection = if let (Some(inputs_bytes), Some(results_bytes)) =
+        (files.inputs.take(), files.results.take())
+    {
+        LayoutSelection {
+            layout: LabLayout::Standard,
+            primary_inputs_name: "inputs.json",
+            primary_inputs_bytes: inputs_bytes,
+            primary_results_name: "results.json",
+            primary_results_bytes: results_bytes,
+            extra_json: None,
+        }
+    } else if let Some(qual_bytes) = files.qualification.take() {
+        if let Some(receipt_bytes) = files.receipt.take() {
+            let extra = files
+                .public_tasks
+                .take()
+                .map(|bytes| ("public_tasks.json", bytes));
+            LayoutSelection {
+                layout: LabLayout::Qualification,
+                primary_inputs_name: "receipt.json",
+                primary_inputs_bytes: receipt_bytes,
+                primary_results_name: "qualification.json",
+                primary_results_bytes: qual_bytes,
+                extra_json: extra,
+            }
+        } else if let Some(tasks_bytes) = files.public_tasks.take() {
+            LayoutSelection {
+                layout: LabLayout::Qualification,
+                primary_inputs_name: "public_tasks.json",
+                primary_inputs_bytes: tasks_bytes,
+                primary_results_name: "qualification.json",
+                primary_results_bytes: qual_bytes,
+                extra_json: None,
+            }
         } else {
             return Err(crate::CliError::Message(format!(
                 "lab run directory {} contains qualification.json but is missing receipt.json or public_tasks.json",
                 run_dir.display()
             )));
         }
-    } else if let (Some(run_bytes), Some(sample_bytes)) = (run_raw, sample_raw) {
-        (
-            LabLayout::Trace,
-            "run.json",
-            run_bytes,
-            "sample.json",
-            sample_bytes,
-            None,
-        )
+    } else if let (Some(run_bytes), Some(sample_bytes)) = (files.run.take(), files.sample.take()) {
+        LayoutSelection {
+            layout: LabLayout::Trace,
+            primary_inputs_name: "run.json",
+            primary_inputs_bytes: run_bytes,
+            primary_results_name: "sample.json",
+            primary_results_bytes: sample_bytes,
+            extra_json: None,
+        }
     } else {
         return Err(crate::CliError::Message(format!(
             "lab run directory {} does not match a recognized layout (expected inputs.json+results.json, receipt.json+qualification.json, or run.json+sample.json)",
             run_dir.display()
         )));
     };
+    debug_assert_ne!(
+        selection.primary_inputs_name,
+        selection.primary_results_name
+    );
+    debug_assert!(!selection.primary_inputs_name.is_empty());
+    Ok(selection)
+}
 
+fn build_loaded_run(
+    run_dir: &std::path::Path,
+    selection: LayoutSelection,
+    mut files: RawRunFiles,
+) -> Result<LoadedLabRun, crate::CliError> {
+    let LayoutSelection {
+        layout,
+        primary_inputs_name,
+        primary_inputs_bytes,
+        primary_results_name,
+        primary_results_bytes,
+        extra_json,
+    } = selection;
     let inputs_json = parse_json_object(primary_inputs_name, &primary_inputs_bytes)?;
     let results_json = parse_json_object(primary_results_name, &primary_results_bytes)?;
 
@@ -1528,7 +2195,7 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
         });
     }
 
-    let summary_digest = if let Some(summary_bytes) = summary_raw {
+    let summary_digest = if let Some(summary_bytes) = files.summary.take() {
         std::str::from_utf8(&summary_bytes).map_err(|error| {
             crate::CliError::Message(format!("summary.md is not valid UTF-8: {error}"))
         })?;
@@ -1544,7 +2211,7 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
         None
     };
 
-    Ok(LoadedLabRun {
+    let loaded = LoadedLabRun {
         layout,
         inputs_json,
         results_json,
@@ -1552,9 +2219,16 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
         results_digest,
         summary_digest,
         artifacts,
-    })
+    };
+    debug_assert_eq!(loaded.layout, layout);
+    debug_assert!(
+        loaded
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.bytes.len() as u64 <= MAX_ARTIFACT_BYTES)
+    );
+    Ok(loaded)
 }
-
 fn read_confined_file(
     canonical_dir: &std::path::Path,
     run_dir: &std::path::Path,
@@ -1592,6 +2266,8 @@ fn read_confined_file(
         )));
     }
 
+    debug_assert!(canonical_target.starts_with(canonical_dir));
+
     let target_meta = if symlink_meta.file_type().is_symlink() {
         std::fs::metadata(&canonical_target).map_err(|error| {
             crate::CliError::Message(format!(
@@ -1616,6 +2292,8 @@ fn read_confined_file(
             MAX_ARTIFACT_BYTES
         )));
     }
+
+    debug_assert!(target_meta.len() <= MAX_ARTIFACT_BYTES);
 
     let bytes = std::fs::read(&canonical_target).map_err(|error| {
         crate::CliError::Message(format!(
@@ -1647,11 +2325,18 @@ fn hash_flake_lock(path: &std::path::Path) -> Result<String, crate::CliError> {
     Ok(mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex())
 }
 
-fn validate_non_empty(flag: &str, value: &str) -> Result<String, crate::CliError> {
-    let trimmed = value.trim();
+#[derive(Clone, Copy)]
+struct RequiredField<'a> {
+    flag: &'static str,
+    value: &'a str,
+}
+
+fn validate_non_empty(field: RequiredField<'_>) -> Result<String, crate::CliError> {
+    let trimmed = field.value.trim();
     if trimmed.is_empty() {
         return Err(crate::CliError::Message(format!(
-            "{flag} must not be empty"
+            "{} must not be empty",
+            field.flag
         )));
     }
     Ok(trimmed.to_owned())
@@ -1775,41 +2460,72 @@ fn record_explicit_blockers(
         if let Some(items) = results.get(array_key).and_then(serde_json::Value::as_array) {
             for (idx, item) in items.iter().enumerate() {
                 if let Some(text) = item.as_str() {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        push_blocker(
-                            format!("blocker-{idx}"),
-                            trimmed.to_owned(),
-                            BlockerSeverity::NoGo,
-                        );
-                    }
+                    record_text_blocker(idx, text, push_blocker);
                 } else if let Some(obj) = item.as_object() {
-                    let key = obj
-                        .get("id")
-                        .or_else(|| obj.get("key"))
-                        .or_else(|| obj.get("name"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("blocker-{idx}"));
-                    let reason = obj
-                        .get("reason")
-                        .or_else(|| obj.get("message"))
-                        .or_else(|| obj.get("detail"))
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("explicit lab blocker")
-                        .to_owned();
-                    push_blocker(key, reason, BlockerSeverity::NoGo);
+                    record_object_blocker(idx, obj, push_blocker);
                 }
             }
         }
     }
 }
 
+fn record_text_blocker(
+    idx: usize,
+    text: &str,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        push_blocker(
+            format!("blocker-{idx}"),
+            trimmed.to_owned(),
+            BlockerSeverity::NoGo,
+        );
+    }
+}
+
+fn object_blocker_key(obj: &serde_json::Map<String, serde_json::Value>, idx: usize) -> String {
+    obj.get("id")
+        .or_else(|| obj.get("key"))
+        .or_else(|| obj.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("blocker-{idx}"))
+}
+
+fn object_blocker_reason(obj: &serde_json::Map<String, serde_json::Value>) -> String {
+    obj.get("reason")
+        .or_else(|| obj.get("message"))
+        .or_else(|| obj.get("detail"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("explicit lab blocker")
+        .to_owned()
+}
+
+fn record_object_blocker(
+    idx: usize,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
+    push_blocker(
+        object_blocker_key(obj, idx),
+        object_blocker_reason(obj),
+        BlockerSeverity::NoGo,
+    );
+}
+
 fn record_split_checks(
     results: &serde_json::Value,
     push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
 ) {
-    // Data-lab leakage / quarantine checks.
+    record_held_out_label_leak(results, push_blocker);
+    record_split_quarantine(results, push_blocker);
+}
+
+fn record_held_out_label_leak(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
     if results
         .get("held_out_labels_used_for_ranking")
         .and_then(serde_json::Value::as_bool)
@@ -1821,6 +2537,12 @@ fn record_split_checks(
             BlockerSeverity::NoGo,
         );
     }
+}
+
+fn record_split_quarantine(
+    results: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
     if let Some(quarantined) = results
         .get("population")
         .and_then(|pop| pop.get("quarantined_total"))
@@ -1843,50 +2565,72 @@ fn record_failed_controls(
     for array_key in ["controls", "checks", "invariants"] {
         if let Some(items) = results.get(array_key).and_then(serde_json::Value::as_array) {
             for (idx, item) in items.iter().enumerate() {
-                let id = item
-                    .get("control_id")
-                    .or_else(|| item.get("id"))
-                    .or_else(|| item.get("name"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{array_key}-{idx}"));
-                let explicit_outcome = item
-                    .get("outcome")
-                    .or_else(|| item.get("verdict"))
-                    .or_else(|| item.get("status"))
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(parse_outcome_str);
-                let passed_flag = item.get("passed").and_then(serde_json::Value::as_bool);
-                let has_failed = passed_flag == Some(false)
-                    || matches!(
-                        explicit_outcome,
-                        Some(LabOutcome::NoGo | LabOutcome::Falsified)
-                    );
-                if has_failed {
-                    let severity = if explicit_outcome == Some(LabOutcome::NoGo) {
-                        BlockerSeverity::NoGo
-                    } else {
-                        BlockerSeverity::Falsified
-                    };
-                    let detail = item
-                        .get("reason")
-                        .or_else(|| item.get("detail"))
-                        .or_else(|| item.get("observed_outcome"))
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("control failed")
-                        .to_owned();
-                    push_blocker(format!("control:{id}"), detail, severity);
-                }
+                record_control_item(array_key, idx, item, push_blocker);
             }
         }
     }
 }
 
+fn record_control_item(
+    array_key: &str,
+    idx: usize,
+    item: &serde_json::Value,
+    push_blocker: &mut impl FnMut(String, String, BlockerSeverity),
+) {
+    let id = item
+        .get("control_id")
+        .or_else(|| item.get("id"))
+        .or_else(|| item.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{array_key}-{idx}"));
+    let explicit_outcome = item
+        .get("outcome")
+        .or_else(|| item.get("verdict"))
+        .or_else(|| item.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_outcome_str);
+    let passed_flag = item.get("passed").and_then(serde_json::Value::as_bool);
+    let has_failed = passed_flag == Some(false)
+        || matches!(
+            explicit_outcome,
+            Some(LabOutcome::NoGo | LabOutcome::Falsified)
+        );
+    if has_failed {
+        let severity = if explicit_outcome == Some(LabOutcome::NoGo) {
+            BlockerSeverity::NoGo
+        } else {
+            BlockerSeverity::Falsified
+        };
+        let detail = item
+            .get("reason")
+            .or_else(|| item.get("detail"))
+            .or_else(|| item.get("observed_outcome"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("control failed")
+            .to_owned();
+        debug_assert!(has_failed);
+        debug_assert_eq!(
+            severity == BlockerSeverity::NoGo,
+            explicit_outcome == Some(LabOutcome::NoGo)
+        );
+        push_blocker(format!("control:{id}"), detail, severity);
+    }
+}
 #[derive(Default)]
 struct ArmSummary {
     total: usize,
     failed: usize,
     has_explicit_no_go: bool,
+}
+
+fn arm_name_source(arm: &serde_json::Value) -> Option<&str> {
+    arm.get("profile")
+        .or_else(|| arm.get("policy"))
+        .or_else(|| arm.get("name"))
+        .or_else(|| arm.get("arm"))
+        .or_else(|| arm.get("id"))
+        .and_then(serde_json::Value::as_str)
 }
 
 fn record_arm_checks(
@@ -1902,15 +2646,8 @@ fn record_arm_checks(
         has_explicit_no_go: false,
     };
     for (idx, arm) in arms.iter().enumerate() {
-        let name = arm
-            .get("profile")
-            .or_else(|| arm.get("policy"))
-            .or_else(|| arm.get("name"))
-            .or_else(|| arm.get("arm"))
-            .or_else(|| arm.get("id"))
-            .and_then(serde_json::Value::as_str);
         let synthesized;
-        let arm_name = if let Some(name) = name {
+        let arm_name = if let Some(name) = arm_name_source(arm) {
             name
         } else {
             synthesized = format!("arm-{idx}");
@@ -1925,7 +2662,18 @@ fn record_arm_checks(
         }
         summary.has_explicit_no_go |= has_reported_no_go || has_metric_no_go;
     }
+    debug_assert_eq!(summary.total, arms.len());
+    debug_assert!(summary.failed <= summary.total);
     summary
+}
+
+fn arm_outcome(arm: &serde_json::Value) -> Option<LabOutcome> {
+    arm.get("outcome")
+        .or_else(|| arm.get("verdict"))
+        .or_else(|| arm.get("decision"))
+        .or_else(|| arm.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_outcome_str)
 }
 
 fn record_arm_outcome(
@@ -1935,44 +2683,20 @@ fn record_arm_outcome(
 ) -> (bool, bool) {
     let mut has_explicit_no_go_arm = false;
     let mut has_arm_failed = false;
-    if let Some(arm_outcome) = arm
-        .get("outcome")
-        .or_else(|| arm.get("verdict"))
-        .or_else(|| arm.get("decision"))
-        .or_else(|| arm.get("status"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(parse_outcome_str)
-    {
-        match arm_outcome {
-            LabOutcome::NoGo => {
-                has_arm_failed = true;
-                has_explicit_no_go_arm = true;
-                let reason = arm
-                    .get("reason")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("arm reported no_go")
-                    .to_owned();
-                push_blocker(
-                    format!("arm:{arm_name}:no_go"),
-                    reason,
-                    BlockerSeverity::NoGo,
-                );
-            }
-            LabOutcome::Falsified => {
-                has_arm_failed = true;
-                let reason = arm
-                    .get("reason")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("arm reported falsified/failed")
-                    .to_owned();
-                push_blocker(
-                    format!("arm:{arm_name}:failed"),
-                    reason,
-                    BlockerSeverity::Falsified,
-                );
-            }
-            LabOutcome::Verified | LabOutcome::Inconclusive => {}
-        }
+    if let Some(failure) = arm_outcome(arm).and_then(LabOutcome::failure) {
+        has_arm_failed = true;
+        has_explicit_no_go_arm = failure.severity == BlockerSeverity::NoGo;
+        let reason = arm
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(failure.default_reason)
+            .to_owned();
+        debug_assert!(!failure.key_suffix.is_empty());
+        push_blocker(
+            format!("arm:{arm_name}:{}", failure.key_suffix),
+            reason,
+            failure.severity,
+        );
     }
 
     if arm.get("passed").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -1988,6 +2712,7 @@ fn record_arm_outcome(
             BlockerSeverity::Falsified,
         );
     }
+    debug_assert!(!has_explicit_no_go_arm || has_arm_failed);
     (has_arm_failed, has_explicit_no_go_arm)
 }
 
@@ -2058,6 +2783,7 @@ fn record_arm_metrics(
 ) -> (bool, bool) {
     let mut has_failed = false;
     let mut has_explicit_no_go = false;
+    debug_assert!(ARM_METRICS.iter().all(|metric| !metric.key.is_empty()));
     for metric in ARM_METRICS {
         let count = metric
             .path
@@ -2075,6 +2801,7 @@ fn record_arm_metrics(
             );
         }
     }
+    debug_assert!(!has_explicit_no_go || has_failed);
     (has_failed, has_explicit_no_go)
 }
 
@@ -2084,37 +2811,51 @@ fn choose_outcome(
     arms: ArmSummary,
 ) -> LabOutcome {
     // Determine overall outcome from explicit fields first, then inferred blocker/arm signals.
-    let explicit_top = results
+    if let Some(top) = explicit_outcome(results) {
+        return top;
+    }
+    let has_blocker_veto = blockers
+        .iter()
+        .any(|blocker| blocker.severity == BlockerSeverity::NoGo);
+    if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
+        return outcome_from_passed(has_blocker_veto, passed);
+    }
+    outcome_from_arms(has_blocker_veto, blockers.is_empty(), arms)
+}
+
+fn explicit_outcome(results: &serde_json::Value) -> Option<LabOutcome> {
+    results
         .get("outcome")
         .or_else(|| results.get("verdict"))
         .or_else(|| results.get("decision"))
         .and_then(serde_json::Value::as_str)
-        .and_then(parse_outcome_str);
+        .and_then(parse_outcome_str)
+}
 
-    if let Some(top) = explicit_top {
-        return top;
+fn outcome_from_passed(has_blocker_veto: bool, passed: bool) -> LabOutcome {
+    if has_blocker_veto {
+        LabOutcome::NoGo
+    } else if passed {
+        LabOutcome::Verified
+    } else {
+        LabOutcome::Falsified
     }
-    let has_blocker_veto = || {
-        blockers
-            .iter()
-            .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
-    };
-    if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
-        return match (has_blocker_veto(), passed) {
-            (true, _) => LabOutcome::NoGo,
-            (false, true) => LabOutcome::Verified,
-            (false, false) => LabOutcome::Falsified,
-        };
-    }
+}
+
+fn outcome_from_arms(
+    has_blocker_veto: bool,
+    has_no_blockers: bool,
+    arms: ArmSummary,
+) -> LabOutcome {
     let has_failed_all = arms.total > 0 && arms.failed == arms.total;
-    if arms.has_explicit_no_go || (has_failed_all && has_blocker_veto()) {
+    if arms.has_explicit_no_go || (has_failed_all && has_blocker_veto) {
         LabOutcome::NoGo
     } else if has_failed_all {
         LabOutcome::Falsified
-    } else if blockers.is_empty() || (arms.total > 1 && arms.failed < arms.total) {
+    } else if has_no_blockers || (arms.total > 1 && arms.failed < arms.total) {
         // A clean candidate can still pass when a comparative control recorded a blocker.
         LabOutcome::Verified
-    } else if has_blocker_veto() {
+    } else if has_blocker_veto {
         LabOutcome::NoGo
     } else {
         LabOutcome::Falsified
@@ -2157,14 +2898,6 @@ fn det_revision_id(tag: &str) -> mneme_core::RevisionId {
     mneme_core::RevisionId::from_bytes(bytes)
 }
 
-fn should_emit(
-    id: mneme_core::RecordId,
-    existing_by_id: &BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
-    emitted_ids: &mut BTreeSet<mneme_core::RecordId>,
-) -> bool {
-    !existing_by_id.contains_key(&id) && emitted_ids.insert(id)
-}
-
 fn find_existing_repo_entity(
     records: &[mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
@@ -2194,42 +2927,37 @@ fn find_existing_repo_entity(
 }
 
 fn build_entity_draft(
-    record_id: mneme_core::RecordId,
-    revision_id: mneme_core::RevisionId,
-    predecessor: Option<mneme_core::RevisionId>,
-    scope: &mneme_core::ScopeId,
-    entity_type: &str,
-    label: &str,
+    header: DraftHeader<'_>,
+    descriptor: EntityDescriptor<'_>,
     properties: mneme_core::Value,
 ) -> mneme_store::RecordDraft {
     let payload = mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
-            mneme_core::Value::symbol(entity_type),
+            mneme_core::Value::symbol(descriptor.entity_type),
         ),
         (
             mneme_core::Symbol::from("label"),
-            mneme_core::Value::string(label),
+            mneme_core::Value::string(descriptor.label),
         ),
         (mneme_core::Symbol::from("properties"), properties),
     ]);
-    mneme_store::RecordDraft {
+    let draft = mneme_store::RecordDraft {
         schema_version: ENTITY_SCHEMA_VERSION,
         kind: mneme_core::RecordKind::Entity,
-        record_id,
-        revision_id,
-        predecessor,
-        scope: scope.clone(),
+        record_id: header.record_id,
+        revision_id: header.revision_id,
+        predecessor: header.predecessor,
+        scope: header.scope.clone(),
         payload,
-    }
+    };
+    debug_assert!(draft.kind == mneme_core::RecordKind::Entity);
+    debug_assert!(draft.scope == *header.scope);
+    draft
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_relation_draft(
-    record_id: mneme_core::RecordId,
-    revision_id: mneme_core::RevisionId,
-    predecessor: Option<mneme_core::RevisionId>,
-    scope: &mneme_core::ScopeId,
+    header: DraftHeader<'_>,
     relation_type: &str,
     from: mneme_core::RecordId,
     to: mneme_core::RecordId,
@@ -2244,15 +2972,25 @@ fn build_relation_draft(
         (mneme_core::Symbol::from("to"), local_entity_ref(to)),
         (mneme_core::Symbol::from("properties"), properties),
     ]);
-    mneme_store::RecordDraft {
+    let draft = mneme_store::RecordDraft {
         schema_version: RELATION_SCHEMA_VERSION,
         kind: mneme_core::RecordKind::Relation,
-        record_id,
-        revision_id,
-        predecessor,
-        scope: scope.clone(),
+        record_id: header.record_id,
+        revision_id: header.revision_id,
+        predecessor: header.predecessor,
+        scope: header.scope.clone(),
         payload,
-    }
+    };
+    debug_assert!(draft.kind == mneme_core::RecordKind::Relation);
+    debug_assert_eq!(
+        draft
+            .payload
+            .get("relation-type")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str),
+        Some(relation_type)
+    );
+    draft
 }
 
 fn local_entity_ref(id: mneme_core::RecordId) -> mneme_core::Value {
