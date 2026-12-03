@@ -92,6 +92,14 @@ pub(crate) struct ImportArgs {
 }
 
 impl ImportArgs {
+    fn open_workspace(&self) -> Result<mneme_store::Workspace, crate::CliError> {
+        if self.dry_run {
+            open_read_only(&self.root)
+        } else {
+            open(&self.root)
+        }
+    }
+
     fn into_request(
         self,
         workspace: &mneme_store::Workspace,
@@ -115,11 +123,7 @@ impl ImportArgs {
 
 fn run_import(args: ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let is_dry_run = args.dry_run;
-    let mut workspace = if is_dry_run {
-        open_read_only(&args.root)?
-    } else {
-        open(&args.root)?
-    };
+    let mut workspace = args.open_workspace()?;
     let request = args.into_request(&workspace)?;
     let mut documents = mneme_doc::Documents::new(&mut workspace);
     if is_dry_run {

@@ -16,9 +16,9 @@
 
 use serde::{Deserialize, Serialize};
 
-mod profile;
+mod schema;
 
-pub use profile::{
+pub use schema::{
     AbstentionCalibration, CalibrationProfile, CalibrationSample, ProfileInputs,
     RecallCoverageCalibration, ScoredCandidate,
 };

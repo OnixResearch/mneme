@@ -8,8 +8,6 @@
 
 pub(crate) mod extract;
 
-use std::collections::{BTreeMap, BTreeSet};
-
 const MAX_SHARED_TERMS: usize = 5;
 const MIN_MENTION_LEN: usize = 4;
 
@@ -70,14 +68,14 @@ pub(crate) struct DiscoverOptions {
 
 struct CollectedEntities {
     inputs: Vec<extract::EntityInput>,
-    by_external_id: BTreeMap<String, mneme_core::RecordId>,
+    by_external_id: std::collections::BTreeMap<String, mneme_core::RecordId>,
 }
 
 #[derive(Default)]
 struct CollectedDocuments {
     inputs: Vec<extract::DocumentInput>,
     fallback_entity_documents: usize,
-    document_endpoint_ids: BTreeSet<mneme_core::RecordId>,
+    document_endpoint_ids: std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 impl CollectedDocuments {
@@ -85,7 +83,7 @@ impl CollectedDocuments {
         &mut self,
         workspace: &mneme_store::Workspace,
         doc: mneme_store::DocumentMetadata,
-        entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+        entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
     ) -> Result<(), crate::CliError> {
         let Some((input, fallback_entity)) =
             resolved_document_input(workspace, doc, entities_by_external_id)
@@ -104,7 +102,7 @@ impl CollectedDocuments {
 fn resolved_document_input(
     workspace: &mneme_store::Workspace,
     doc: mneme_store::DocumentMetadata,
-    entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+    entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<(extract::DocumentInput, Option<mneme_core::RecordId>)> {
     let record = workspace.current_record(doc.record_id).ok()??;
     let text = read_document_utf8(workspace, &doc)?;
@@ -127,7 +125,7 @@ struct AttachedVault {
     documents: CollectedDocuments,
 }
 
-type BridgeProperties = BTreeMap<&'static str, String>;
+type BridgeProperties = std::collections::BTreeMap<&'static str, String>;
 
 struct CrossVaultEntity {
     record_id: mneme_core::RecordId,
@@ -155,9 +153,9 @@ struct CrossVaultPlan {
 
 #[derive(Default)]
 struct DocIdentifiers {
-    arxiv: BTreeSet<String>,
-    doi: BTreeSet<String>,
-    repos: BTreeSet<String>,
+    arxiv: std::collections::BTreeSet<String>,
+    doi: std::collections::BTreeSet<String>,
+    repos: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -193,8 +191,8 @@ impl<'a> AttachedTarget<'a> {
 
 #[derive(Default)]
 struct CrossVaultAccumulator {
-    entities: BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
-    relations: BTreeMap<mneme_core::RecordId, CrossVaultRelation>,
+    entities: std::collections::BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
+    relations: std::collections::BTreeMap<mneme_core::RecordId, CrossVaultRelation>,
 }
 
 /// Execute `mneme memory discover-relations`.
@@ -315,7 +313,7 @@ struct ReportInputs<'a> {
 struct CommitContext<'a> {
     scope: &'a mneme_core::ScopeId,
     base_revision: mneme_core::WorkspaceRevisionId,
-    document_endpoint_ids: &'a BTreeSet<mneme_core::RecordId>,
+    document_endpoint_ids: &'a std::collections::BTreeSet<mneme_core::RecordId>,
     attached_vaults: &'a [AttachedVault],
 }
 
@@ -490,7 +488,9 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
     })
 }
 
-fn relation_type_counts<'a>(pending: &'a PendingDiscoveries<'_>) -> BTreeMap<&'a str, usize> {
+fn relation_type_counts<'a>(
+    pending: &'a PendingDiscoveries<'_>,
+) -> std::collections::BTreeMap<&'a str, usize> {
     let relation_types = pending
         .relations
         .iter()
@@ -501,7 +501,7 @@ fn relation_type_counts<'a>(pending: &'a PendingDiscoveries<'_>) -> BTreeMap<&'a
                 .iter()
                 .map(|entry| entry.relation_type.as_str()),
         );
-    let mut counts_by_type = BTreeMap::new();
+    let mut counts_by_type = std::collections::BTreeMap::new();
     for relation_type in relation_types {
         increment(&mut counts_by_type, relation_type);
     }
@@ -523,7 +523,7 @@ fn attached_vaults_json(attached_vaults: &[AttachedVault]) -> Vec<serde_json::Va
         .collect()
 }
 
-fn increment<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
+fn increment<K: Ord>(counts: &mut std::collections::BTreeMap<K, usize>, key: K) {
     let count = counts.entry(key).or_insert(0);
     *count = count.saturating_add(1);
 }
@@ -621,7 +621,7 @@ fn collect_entities_indexed(
     scope: &mneme_core::ScopeId,
 ) -> Result<CollectedEntities, crate::CliError> {
     let mut inputs = Vec::new();
-    let mut by_external_id = BTreeMap::new();
+    let mut by_external_id = std::collections::BTreeMap::new();
     let mut query = entity_page_query(scope);
     loop {
         let page = workspace.query_entities(&query).map_err(store_error)?;
@@ -640,7 +640,7 @@ fn collect_entities_indexed(
 fn index_entity_page(
     items: Vec<mneme_store::EntityMetadata>,
     inputs: &mut Vec<extract::EntityInput>,
-    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+    by_external_id: &mut std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) {
     inputs.reserve(items.len());
     for row in items {
@@ -651,7 +651,7 @@ fn index_entity_page(
 fn index_entity_row(
     row: mneme_store::EntityMetadata,
     inputs: &mut Vec<extract::EntityInput>,
-    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+    by_external_id: &mut std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) {
     if let Some(ext) = trimmed_external_id(row.external_id.as_deref()) {
         record_external_entity(by_external_id, ext, row.record_id);
@@ -673,7 +673,7 @@ fn trimmed_external_id(external_id: Option<&str>) -> Option<&str> {
 }
 
 fn record_external_entity(
-    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+    by_external_id: &mut std::collections::BTreeMap<String, mneme_core::RecordId>,
     external_id: &str,
     record_id: mneme_core::RecordId,
 ) {
@@ -694,7 +694,7 @@ fn document_page_query(scope: &mneme_core::ScopeId) -> mneme_store::DocumentQuer
 fn collect_documents_indexed(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+    entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Result<CollectedDocuments, crate::CliError> {
     let mut documents = CollectedDocuments::default();
     let mut query = document_page_query(scope);
@@ -736,7 +736,7 @@ fn read_document_utf8(
 fn resolve_document_entity(
     doc: &mneme_store::DocumentMetadata,
     record: &mneme_core::RecordEnvelope,
-    entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+    entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> (mneme_core::RecordId, bool) {
     if let Some(entity_id) = extract_local_ref(record, "entity") {
         return (entity_id, false);
@@ -819,7 +819,7 @@ fn discover_cross_vault_relations(
 #[derive(Clone, Copy)]
 struct PrimaryDocuments<'a> {
     documents: &'a [extract::DocumentInput],
-    endpoint_ids: &'a BTreeSet<mneme_core::RecordId>,
+    endpoint_ids: &'a std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 impl PrimaryDocuments<'_> {
@@ -841,7 +841,7 @@ fn bounded_docs(
 
 fn endpoint_kind(
     id: mneme_core::RecordId,
-    document_endpoint_ids: &BTreeSet<mneme_core::RecordId>,
+    document_endpoint_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) -> mneme_core::RecordKind {
     if document_endpoint_ids.contains(&id) {
         mneme_core::RecordKind::Document
@@ -861,7 +861,7 @@ fn attached_locator(target: &AttachedTarget<'_>) -> String {
 }
 
 fn ensure_cross_vault_entity(
-    entities: &mut BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
     target: &AttachedTarget<'_>,
 ) -> mneme_core::RecordId {
     let (external_id, record_id) = cross_vault_identity(target);
@@ -889,7 +889,7 @@ fn new_cross_vault_entity(external_id: &str, target: &AttachedTarget<'_>) -> Cro
     } else {
         target.label.chars().take(200).collect()
     };
-    let mut properties = BTreeMap::new();
+    let mut properties = std::collections::BTreeMap::new();
     properties.insert("external-id", external_id.to_owned());
     set_bridge_provenance(&mut properties, target);
     CrossVaultEntity {
@@ -983,7 +983,7 @@ fn discover_attached_identifier_bridges(
 }
 
 struct IdentifierMatch<'a> {
-    ids: &'a BTreeSet<String>,
+    ids: &'a std::collections::BTreeSet<String>,
     index: &'a IdentifierPostings<'a>,
     relation_type: &'static str,
     display_prefix: IdentifierDisplay,
@@ -1033,13 +1033,13 @@ fn identifier_properties(
     id: &str,
     display_prefix: IdentifierDisplay,
 ) -> BridgeProperties {
-    let mut props = BTreeMap::new();
+    let mut props = std::collections::BTreeMap::new();
     props.insert("source-document", primary_doc.document_id.to_hex());
     props.insert("shared-identifier", format!("{}{id}", display_prefix.0));
     props
 }
 
-type IdentifierPostings<'a> = BTreeMap<String, Vec<AttachedTarget<'a>>>;
+type IdentifierPostings<'a> = std::collections::BTreeMap<String, Vec<AttachedTarget<'a>>>;
 
 #[derive(Default)]
 struct IdentifierIndex<'a> {
@@ -1087,7 +1087,7 @@ impl<'a> IdentifierIndex<'a> {
                 .iter()
                 .all(|matched| !matched.display_prefix.0.is_empty())
         );
-        let relation_types: BTreeSet<&str> = matches
+        let relation_types: std::collections::BTreeSet<&str> = matches
             .iter()
             .map(|matched| matched.relation_type)
             .collect();
@@ -1097,7 +1097,7 @@ impl<'a> IdentifierIndex<'a> {
 }
 
 fn identifier_match<'a>(
-    ids: &'a BTreeSet<String>,
+    ids: &'a std::collections::BTreeSet<String>,
     index: &'a IdentifierPostings<'a>,
     relation_type: &'static str,
     display_prefix: IdentifierDisplay,
@@ -1234,7 +1234,7 @@ fn attached_mention_properties(
     span: MatchedSpan,
     label: &str,
 ) -> BridgeProperties {
-    let mut props = BTreeMap::new();
+    let mut props = std::collections::BTreeMap::new();
     props.insert("source-document", doc.document_id.to_hex());
     props.insert("span-start", span.start.to_string());
     props.insert("span-end", span.end.to_string());
@@ -1243,7 +1243,7 @@ fn attached_mention_properties(
 }
 
 fn primary_mention_properties(span: MatchedSpan, label: &str) -> BridgeProperties {
-    let mut props = BTreeMap::new();
+    let mut props = std::collections::BTreeMap::new();
     props.insert("matched-label", label.to_owned());
     props.insert("attached-span-start", span.start.to_string());
     props.insert("attached-span-end", span.end.to_string());
@@ -1321,7 +1321,7 @@ struct LexicalScan<'a> {
     primary: PrimaryDocuments<'a>,
     attached: &'a AttachedVault,
     attached_docs: &'a [extract::DocumentInput],
-    attached_vectors: &'a [BTreeMap<String, f64>],
+    attached_vectors: &'a [std::collections::BTreeMap<String, f64>],
     attached_norms: &'a [f64],
     config: &'a extract::DiscoveryConfig,
 }
@@ -1330,9 +1330,9 @@ impl<'a> LexicalScan<'a> {
     fn emit(
         &self,
         doc: &extract::DocumentInput,
-        vector: &BTreeMap<String, f64>,
+        vector: &std::collections::BTreeMap<String, f64>,
         norm: f64,
-        inverted: &BTreeMap<&str, Vec<(usize, f64)>>,
+        inverted: &std::collections::BTreeMap<&str, Vec<(usize, f64)>>,
         acc: &mut CrossVaultAccumulator,
     ) {
         if norm == 0.0 {
@@ -1352,7 +1352,7 @@ impl<'a> LexicalScan<'a> {
     fn record_match(
         &self,
         doc: &extract::DocumentInput,
-        vector: &BTreeMap<String, f64>,
+        vector: &std::collections::BTreeMap<String, f64>,
         cosine: f64,
         attached_idx: usize,
         acc: &mut CrossVaultAccumulator,
@@ -1379,7 +1379,7 @@ fn lexical_properties(
     cosine: f64,
     shared: &[String],
 ) -> BridgeProperties {
-    let mut props = BTreeMap::new();
+    let mut props = std::collections::BTreeMap::new();
     props.insert("source-document", doc.document_id.to_hex());
     props.insert("cosine", format!("{cosine:.3}"));
     props.insert("shared-terms", shared.join(", "));
@@ -1387,10 +1387,10 @@ fn lexical_properties(
 }
 
 fn lexical_dots(
-    vector: &BTreeMap<String, f64>,
-    inverted: &BTreeMap<&str, Vec<(usize, f64)>>,
-) -> BTreeMap<usize, f64> {
-    let mut dots = BTreeMap::new();
+    vector: &std::collections::BTreeMap<String, f64>,
+    inverted: &std::collections::BTreeMap<&str, Vec<(usize, f64)>>,
+) -> std::collections::BTreeMap<usize, f64> {
+    let mut dots = std::collections::BTreeMap::new();
     for (term, &weight) in vector {
         if let Some(postings) = inverted.get(term.as_str()) {
             for &(attached_idx, other_weight) in postings {
@@ -1409,7 +1409,7 @@ struct CosineQuery {
 }
 
 fn ranked_lexical(
-    dots: BTreeMap<usize, f64>,
+    dots: std::collections::BTreeMap<usize, f64>,
     query: CosineQuery,
     attached_norms: &[f64],
 ) -> Vec<(f64, usize)> {
@@ -1435,8 +1435,10 @@ fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering
         .then_with(|| left.1.cmp(&right.1))
 }
 
-fn invert_attached(vectors: &[BTreeMap<String, f64>]) -> BTreeMap<&str, Vec<(usize, f64)>> {
-    let mut inverted = BTreeMap::<&str, Vec<(usize, f64)>>::new();
+fn invert_attached(
+    vectors: &[std::collections::BTreeMap<String, f64>],
+) -> std::collections::BTreeMap<&str, Vec<(usize, f64)>> {
+    let mut inverted = std::collections::BTreeMap::<&str, Vec<(usize, f64)>>::new();
     for (idx, vector) in vectors.iter().enumerate() {
         for (term, &weight) in vector {
             inverted
@@ -1458,7 +1460,7 @@ struct TfidfBounds {
 fn build_cross_vault_tfidf(
     primary_docs: &[extract::DocumentInput],
     attached_docs: &[extract::DocumentInput],
-) -> (Vec<BTreeMap<String, f64>>, Vec<f64>) {
+) -> (Vec<std::collections::BTreeMap<String, f64>>, Vec<f64>) {
     let term_freqs: Vec<_> = primary_docs
         .iter()
         .chain(attached_docs)
@@ -1471,7 +1473,7 @@ fn build_cross_vault_tfidf(
         max_df: total_docs.div_ceil(2),
         n_f64: total_docs as f64,
     };
-    let mut vectors: Vec<BTreeMap<String, f64>> = Vec::with_capacity(total_docs);
+    let mut vectors: Vec<std::collections::BTreeMap<String, f64>> = Vec::with_capacity(total_docs);
     let mut norms: Vec<f64> = Vec::with_capacity(total_docs);
     for tf in term_freqs {
         let (vector, norm) = cross_vault_vector(tf, &doc_freq, bounds);
@@ -1483,9 +1485,11 @@ fn build_cross_vault_tfidf(
     (vectors, norms)
 }
 
-fn document_frequencies(term_freqs: &[BTreeMap<String, usize>]) -> BTreeMap<String, usize> {
-    let mut frequencies = BTreeMap::new();
-    for term in term_freqs.iter().flat_map(BTreeMap::keys) {
+fn document_frequencies(
+    term_freqs: &[std::collections::BTreeMap<String, usize>],
+) -> std::collections::BTreeMap<String, usize> {
+    let mut frequencies = std::collections::BTreeMap::new();
+    for term in term_freqs.iter().flat_map(std::collections::BTreeMap::keys) {
         accumulate_term(&mut frequencies, term);
     }
     debug_assert!(frequencies.values().all(|&count| count <= term_freqs.len()));
@@ -1493,12 +1497,12 @@ fn document_frequencies(term_freqs: &[BTreeMap<String, usize>]) -> BTreeMap<Stri
 }
 
 fn cross_vault_vector(
-    tf: BTreeMap<String, usize>,
-    doc_freq: &BTreeMap<String, usize>,
+    tf: std::collections::BTreeMap<String, usize>,
+    doc_freq: &std::collections::BTreeMap<String, usize>,
     bounds: TfidfBounds,
-) -> (BTreeMap<String, f64>, f64) {
+) -> (std::collections::BTreeMap<String, f64>, f64) {
     let max_terms = tf.len();
-    let mut vector = BTreeMap::new();
+    let mut vector = std::collections::BTreeMap::new();
     vector.extend(
         tf.into_iter()
             .filter_map(|(term, count)| cross_vault_weight(term, count, doc_freq, bounds)),
@@ -1512,7 +1516,7 @@ fn cross_vault_vector(
 fn cross_vault_weight(
     term: String,
     count: usize,
-    doc_freq: &BTreeMap<String, usize>,
+    doc_freq: &std::collections::BTreeMap<String, usize>,
     bounds: TfidfBounds,
 ) -> Option<(String, f64)> {
     let df = doc_freq.get(&term).copied().unwrap_or(0);
@@ -1525,7 +1529,10 @@ fn cross_vault_weight(
     (weight > 0.0).then_some((term, weight))
 }
 
-fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> Vec<String> {
+fn top_shared_terms(
+    left: &std::collections::BTreeMap<String, f64>,
+    right: &std::collections::BTreeMap<String, f64>,
+) -> Vec<String> {
     let mut pairs: Vec<(f64, &str)> = left
         .iter()
         .filter_map(|(term, &lw)| right.get(term).map(|&rw| (lw * rw, term.as_str())))
@@ -1538,8 +1545,8 @@ fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>)
         .collect()
 }
 
-fn term_frequencies(doc: &extract::DocumentInput) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::<String, usize>::new();
+fn term_frequencies(doc: &extract::DocumentInput) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut lowercase = String::new();
     for word in words_in(&doc.title).chain(words_in(&doc.text)) {
         let term = normalized_term(word, &mut lowercase);
@@ -1565,7 +1572,7 @@ fn is_cross_vault_stop_word(term: &str) -> bool {
     CROSS_VAULT_STOP_WORDS.binary_search(&term).is_ok()
 }
 
-fn accumulate_term(counts: &mut BTreeMap<String, usize>, term: &str) {
+fn accumulate_term(counts: &mut std::collections::BTreeMap<String, usize>, term: &str) {
     if let Some(count) = counts.get_mut(term) {
         *count = count.saturating_add(1);
     } else {
@@ -1619,7 +1626,7 @@ fn identifier_tails(text: &str, marker: IdentifierMarker) -> impl Iterator<Item 
         .filter_map(|(head, tail)| follows_ascii_boundary(head).then_some(tail))
 }
 
-fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
+fn extract_arxiv_ids(lower: &str, out: &mut std::collections::BTreeSet<String>) {
     let url_prefixes = [
         IdentifierMarker("arxiv.org/abs/"),
         IdentifierMarker("arxiv.org/pdf/"),
@@ -1656,7 +1663,7 @@ fn parse_arxiv_digits(tail: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_doi_ids(lower: &str, out: &mut BTreeSet<String>) {
+fn extract_doi_ids(lower: &str, out: &mut std::collections::BTreeSet<String>) {
     for prefix in [
         IdentifierMarker("doi.org/"),
         IdentifierMarker("dx.doi.org/"),
@@ -1677,7 +1684,7 @@ fn parse_doi_token(tail: &str) -> Option<String> {
     (is_registrant_valid && !suffix.is_empty()).then(|| format!("10.{token}"))
 }
 
-fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
+fn extract_github_repos(lower: &str, out: &mut std::collections::BTreeSet<String>) {
     out.extend(
         identifier_tails(lower, IdentifierMarker("github.com/"))
             .filter_map(|tail| parse_github_owner_repo(link_token(tail))),
@@ -1831,7 +1838,9 @@ fn record_draft(
     }
 }
 
-fn relation_properties_value<K: AsRef<str>>(properties: &BTreeMap<K, String>) -> mneme_core::Value {
+fn relation_properties_value<K: AsRef<str>>(
+    properties: &std::collections::BTreeMap<K, String>,
+) -> mneme_core::Value {
     mneme_core::Value::symbol_dictionary(properties.iter().map(|(k, v)| {
         let key = k.as_ref();
         let val = if key == "status" {
@@ -1846,7 +1855,7 @@ fn relation_properties_value<K: AsRef<str>>(properties: &BTreeMap<K, String>) ->
 fn build_relation_draft(
     relation: &extract::ProposedRelation,
     scope: &mneme_core::ScopeId,
-    document_endpoint_ids: &BTreeSet<mneme_core::RecordId>,
+    document_endpoint_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) -> mneme_store::RecordDraft {
     debug_assert_ne!(relation.from, relation.to);
     debug_assert!(relation.properties.contains_key("status"));
@@ -1942,7 +1951,7 @@ fn datalog_build_request(
         bundle,
         limits: limits.limits(),
         publish: false,
-        incomplete_extents: BTreeSet::new(),
+        incomplete_extents: std::collections::BTreeSet::new(),
         cancellation: None,
         access: mneme_memory::Access::Operator,
         at: None,

@@ -13,17 +13,17 @@ pub struct DocumentLink {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeInspector {
     pub metadata: super::super::ViewMetadata,
-    pub node: super::graph::ExplorerNode,
+    pub node: super::surface::ExplorerNode,
     pub properties: Vec<super::super::PropertyControl>,
     pub documents: Vec<DocumentLink>,
-    pub incident_edges: Vec<super::graph::ExplorerEdge>,
+    pub incident_edges: Vec<super::surface::ExplorerEdge>,
 }
 
 /// Detailed read-only provenance inspector for one selected edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeInspector {
     pub metadata: super::super::ViewMetadata,
-    pub edge: super::graph::ExplorerEdge,
+    pub edge: super::surface::ExplorerEdge,
     pub from_label: String,
     pub to_label: String,
     pub recorded: mneme_core::RecordedTime,

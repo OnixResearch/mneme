@@ -6,15 +6,15 @@
 //! generation. Viewing a `proposed` edge never promotes it; acceptance or
 //! rejection commits a new relation revision only on explicit user action.
 
-mod graph;
 mod review;
-pub use graph::{
-    ExplorerCoverage, ExplorerEdge, ExplorerGraph, ExplorerMode, ExplorerNode, ExplorerQuery,
-    GroupSummary,
-};
+mod surface;
 pub use review::{
     DocumentLink, EdgeDecisionKind, EdgeDecisionOutcome, EdgeDecisionRequest, EdgeInspector,
     NodeInspector,
+};
+pub use surface::{
+    ExplorerCoverage, ExplorerEdge, ExplorerGraph, ExplorerMode, ExplorerNode, ExplorerQuery,
+    GroupSummary,
 };
 
 /// Default node cap for bounded graph/cluster views.

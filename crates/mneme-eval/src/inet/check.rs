@@ -55,7 +55,7 @@ pub(super) fn admit(
 ) -> Result<Admitted, String> {
     validate_request(request)?;
     let (source_bytes, graph_bytes) = read_bound_artifacts(request, directory)?;
-    check_bound_artifacts(request, &source_bytes, &graph_bytes)?;
+    validate_bound_inputs(request, &source_bytes, &graph_bytes)?;
     let graph = graph_summary(&graph_bytes)?;
     if graph.inputs != 2 || graph.outputs != 1 || graph.input_nodes != 2 {
         return Err("the selected profile requires two I64 inputs and one I64 output".to_owned());
@@ -81,7 +81,7 @@ fn read_bound_artifacts(
 }
 
 /// Require the read source and graph bytes to match the request's bindings.
-fn check_bound_artifacts(
+fn validate_bound_inputs(
     request: &super::protocol::Request,
     source_bytes: &[u8],
     graph_bytes: &[u8],

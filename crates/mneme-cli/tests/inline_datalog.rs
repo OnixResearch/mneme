@@ -84,12 +84,10 @@ fn relation_record_json(record: RelationRecord<'_>, ts: i64) -> serde_json::Valu
         Some(8),
         "mneme-record envelope must have eight envelope slots"
     );
-    let entries = value["fields"][7]["entries"]
-        .as_array()
-        .expect("relation payload entries");
+    let entries = &value["fields"][7]["entries"];
     assert_eq!(
-        entries.len(),
-        4,
+        entries.as_array().map(Vec::len),
+        Some(4),
         "relation payload must carry relation-type, from, to and properties"
     );
     assert_eq!(

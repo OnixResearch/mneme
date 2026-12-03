@@ -422,14 +422,16 @@ impl<'a> Scorer<'a> {
         query: &str,
         retrievers: &[super::Retriever],
     ) -> std::collections::BTreeMap<String, super::report::QueryResult> {
-        let mut results = std::collections::BTreeMap::new();
-        for retriever in retrievers {
-            if let Some(tokenizer) = retriever.tokenizer() {
-                let result = self.bm25(texts, query, tokenizer);
-                results.insert(retriever.id().to_owned(), result);
-            }
-        }
-        results
+        retrievers
+            .iter()
+            .filter_map(|retriever| {
+                let tokenizer = retriever.tokenizer()?;
+                Some((
+                    retriever.id().to_owned(),
+                    self.bm25(texts, query, tokenizer),
+                ))
+            })
+            .collect()
     }
 
     fn bm25(
