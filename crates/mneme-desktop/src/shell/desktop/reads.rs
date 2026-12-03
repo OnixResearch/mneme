@@ -803,7 +803,14 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
             sequence,
             edit_sequence,
         } => {
-            apply_history_comparison(state, outcome, sequence, edit_sequence);
+            apply_history_comparison(
+                state,
+                outcome,
+                ComparisonPin {
+                    sequence,
+                    edit_sequence,
+                },
+            );
             iced::Task::none()
         }
         ReadOutcome::HistoryRestore { outcome, action } => {
@@ -888,11 +895,18 @@ fn discard_oldest_history_page(state: &mut State) {
     }
 }
 
+struct ComparisonPin {
+    sequence: u64,
+    edit_sequence: u64,
+}
+
 fn apply_history_comparison(
     state: &mut State,
     outcome: Result<mneme_desktop::notes::revisions::NoteHistoryComparison, String>,
-    sequence: u64,
-    edit_sequence: u64,
+    ComparisonPin {
+        sequence,
+        edit_sequence,
+    }: ComparisonPin,
 ) {
     if state.edit_sequence != edit_sequence || state.history_selected_sequence != Some(sequence) {
         state.history_comparison = None;
@@ -908,6 +922,14 @@ fn apply_history_comparison(
             return;
         }
     };
+    admit_history_comparison(state, comparison, sequence);
+}
+
+fn admit_history_comparison(
+    state: &mut State,
+    comparison: mneme_desktop::notes::revisions::NoteHistoryComparison,
+    sequence: u64,
+) {
     let is_current = state.controller.as_ref().is_some_and(|controller| {
         controller.state().revision == comparison.revision
             && controller.state().generation == comparison.generation
