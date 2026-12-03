@@ -1381,7 +1381,13 @@ fn stage_source_revision(
         media,
         payload,
     } = staged;
-    acc.drafts.push(source_revision_draft(record_id, revision_id, existing, payload, scope));
+    acc.drafts.push(source_revision_draft(
+        record_id,
+        revision_id,
+        existing,
+        payload,
+        scope,
+    ));
     stage_source_blob(digest, bytes, media, acc);
 }
 
@@ -3456,10 +3462,7 @@ fn file_identity_properties(
         ),
         (
             mneme_core::Symbol::from("external-id"),
-            mneme_core::Value::string(format!(
-                "code:file:{repo_name}:{}",
-                parsed.path.as_str()
-            )),
+            mneme_core::Value::string(format!("code:file:{repo_name}:{}", parsed.path.as_str())),
         ),
         (
             mneme_core::Symbol::from("git-rev"),
