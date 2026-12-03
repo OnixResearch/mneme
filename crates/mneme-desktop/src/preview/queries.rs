@@ -16,23 +16,11 @@ pub fn of_blocks(
 ) -> std::collections::BTreeMap<String, Shown> {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            super::Block::View { definition } => Some(definition),
-            super::Block::Heading { .. }
-            | super::Block::Paragraph(_)
-            | super::Block::List { .. }
-            | super::Block::Code { .. }
-            | super::Block::Math { .. }
-            | super::Block::Diagram { .. }
-            | super::Block::Footnotes { .. }
-            | super::Block::Fallback { .. }
-            | super::Block::Quote(_)
-            | super::Block::Admonition { .. }
-            | super::Block::Image { .. }
-            | super::Block::Rule
-            | super::Block::Embed { .. }
-            | super::Block::Query { .. }
-            | super::Block::Table { .. } => None,
+        .filter_map(|block| {
+            let super::Block::View { definition } = block else {
+                return None;
+            };
+            Some(definition)
         })
         .take(PER_NOTE_LIMIT)
         .map(|definition| {
@@ -59,23 +47,58 @@ pub fn of_datalog_blocks_with_cache(
     cache: mneme_store::SharedRecordCache,
     blocks: &[super::Block],
 ) -> std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome> {
-    let query_blocks: Vec<(
-        &str,
-        &Result<mneme_doc::datalog::QuerySpec, String>,
-        Option<&str>,
-    )> = blocks
-        .iter()
-        .filter_map(|block| match block {
-            super::Block::Query { key, spec, body } => Some((key.as_str(), spec, body.as_deref())),
-            _ => None,
-        })
-        .collect();
+    let query_blocks = query_blocks(blocks);
     if query_blocks.is_empty() {
         return std::collections::BTreeMap::new();
     }
     let Some(vault) = vault else {
         return std::collections::BTreeMap::new();
     };
+    let Some((mut workspace, ctx)) = open_evaluation(vault, cache) else {
+        return std::collections::BTreeMap::new();
+    };
+    query_blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let outcome = evaluate_query_block(&mut workspace, &ctx, index, &block);
+            (block.key.to_owned(), outcome)
+        })
+        .collect()
+}
+
+/// One `[mneme-query]` block: its key and parsed definition.
+struct QueryBlock<'a> {
+    key: &'a str,
+    spec: &'a Result<mneme_doc::datalog::QuerySpec, String>,
+    body: Option<&'a str>,
+}
+
+/// Every query block of `blocks`, in source order.
+fn query_blocks(blocks: &[super::Block]) -> Vec<QueryBlock<'_>> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let super::Block::Query { key, spec, body } = block else {
+                return None;
+            };
+            Some(QueryBlock {
+                key: key.as_str(),
+                spec,
+                body: body.as_deref(),
+            })
+        })
+        .collect()
+}
+
+/// The read-only workspace and the evaluation context for one preview pass.
+fn open_evaluation(
+    vault: &crate::notes::Vault,
+    cache: mneme_store::SharedRecordCache,
+) -> Option<(
+    mneme_store::Workspace,
+    mneme_doc::datalog::EvaluationContext,
+)> {
     let Ok(mut workspace) = mneme_store::Workspace::open_read_only_with_cache(
         vault.root(),
         mneme_store::WorkspaceConfig::new(
@@ -84,46 +107,65 @@ pub fn of_datalog_blocks_with_cache(
         ),
         cache,
     ) else {
-        return std::collections::BTreeMap::new();
+        return None;
     };
-    let Ok(revision) = workspace.current_revision() else {
-        return std::collections::BTreeMap::new();
-    };
+    let revision = workspace.current_revision().ok()?;
     let ctx = mneme_doc::datalog::EvaluationContext {
         revision,
         scope: vault.scope().clone(),
         allow_stale: false,
     };
-    let mut outcomes = std::collections::BTreeMap::new();
-    for (idx, (key, spec_res, body)) in query_blocks.into_iter().enumerate() {
-        let outcome = if idx >= PER_NOTE_LIMIT {
-            let (relation, layout) = match spec_res {
-                Ok(spec) => (spec.relation.as_deref().unwrap_or("unknown"), spec.layout),
-                Err(_) => ("unknown", mneme_doc::datalog::QueryLayout::Table),
-            };
-            limit_exceeded_outcome(relation, layout, revision)
-        } else {
-            match spec_res {
-                Ok(spec) => match mneme_doc::datalog::prepare(spec, body) {
-                    Ok(prepared) => mneme_doc::datalog::evaluate(&mut workspace, &ctx, &prepared),
-                    Err(msg) => failed_outcome(
-                        spec.relation.as_deref().unwrap_or("unknown"),
-                        spec.layout,
-                        revision,
-                        msg,
-                    ),
-                },
-                Err(msg) => failed_outcome(
-                    "unknown",
-                    mneme_doc::datalog::QueryLayout::Table,
-                    revision,
-                    msg.clone(),
-                ),
-            }
-        };
-        outcomes.insert(key.to_owned(), outcome);
+    Some((workspace, ctx))
+}
+
+/// One query block's outcome, honouring the per-note query limit.
+fn evaluate_query_block(
+    workspace: &mut mneme_store::Workspace,
+    ctx: &mneme_doc::datalog::EvaluationContext,
+    index: usize,
+    block: &QueryBlock<'_>,
+) -> mneme_doc::datalog::QueryOutcome {
+    if index >= PER_NOTE_LIMIT {
+        return limit_outcome(block, ctx.revision);
     }
-    outcomes
+    within_limit_outcome(workspace, ctx, block)
+}
+
+/// The outcome of a query block beyond the per-note limit.
+fn limit_outcome(
+    block: &QueryBlock<'_>,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> mneme_doc::datalog::QueryOutcome {
+    let (relation, layout) = match block.spec {
+        Ok(spec) => (spec.relation.as_deref().unwrap_or("unknown"), spec.layout),
+        Err(_) => ("unknown", mneme_doc::datalog::QueryLayout::Table),
+    };
+    limit_exceeded_outcome(relation, layout, revision)
+}
+
+/// The outcome of a query block within the per-note limit.
+fn within_limit_outcome(
+    workspace: &mut mneme_store::Workspace,
+    ctx: &mneme_doc::datalog::EvaluationContext,
+    block: &QueryBlock<'_>,
+) -> mneme_doc::datalog::QueryOutcome {
+    match block.spec {
+        Ok(spec) => match mneme_doc::datalog::prepare(spec, block.body) {
+            Ok(prepared) => mneme_doc::datalog::evaluate(workspace, ctx, &prepared),
+            Err(msg) => failed_outcome(
+                spec.relation.as_deref().unwrap_or("unknown"),
+                spec.layout,
+                ctx.revision,
+                msg,
+            ),
+        },
+        Err(msg) => failed_outcome(
+            "unknown",
+            mneme_doc::datalog::QueryLayout::Table,
+            ctx.revision,
+            msg.clone(),
+        ),
+    }
 }
 
 fn limit_exceeded_outcome(

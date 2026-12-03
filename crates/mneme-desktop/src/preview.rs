@@ -138,13 +138,12 @@ impl Block {
 
     /// Whether any inline span of the block's text is one `is_link` accepts.
     fn has_span(&self, is_link: impl Fn(&Span) -> bool) -> bool {
-        let is_link = &is_link;
         match self {
-            Block::Paragraph(spans) | Block::Admonition { spans, .. } => spans.iter().any(is_link),
-            Block::List { items, .. } => items.iter().any(|item| item.spans.iter().any(is_link)),
-            Block::Quote(lines) => lines.iter().flatten().any(is_link),
+            Block::Paragraph(spans) | Block::Admonition { spans, .. } => spans.iter().any(&is_link),
+            Block::List { items, .. } => items.iter().any(|item| item.spans.iter().any(&is_link)),
+            Block::Quote(lines) => lines.iter().flatten().any(&is_link),
             Block::Table { header, rows, .. } => {
-                header.iter().chain(rows).flatten().flatten().any(is_link)
+                header.iter().chain(rows).flatten().flatten().any(&is_link)
             }
             Block::Heading { .. }
             | Block::Code { .. }
@@ -723,6 +722,35 @@ struct Parser {
     line: usize,
 }
 
+/// One source line: its raw text and the trimmed form the parser matches.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    raw: &'a str,
+    trimmed: &'a str,
+}
+
+impl<'a> Line<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            trimmed: raw.trim(),
+        }
+    }
+}
+
+/// The fence language a pending block names, consuming the pending state.
+fn take_pending_language(pending: &mut Pending) -> Option<String> {
+    match std::mem::replace(pending, Pending::None) {
+        Pending::Source(language) => language,
+        Pending::None
+        | Pending::Quote
+        | Pending::Math(_)
+        | Pending::Admonition(_)
+        | Pending::TableHeader
+        | Pending::Query { .. } => None,
+    }
+}
+
 impl Parser {
     fn new() -> Self {
         Parser {
@@ -741,30 +769,34 @@ impl Parser {
         }
     }
 
-    fn parse_line(&mut self, line: &str, steps: &mut usize) {
-        let trimmed = line.trim();
-        *steps = steps.saturating_add(line.len());
-        if self.parse_math_line(line, trimmed, steps)
-            || self.parse_table_line(trimmed, steps)
-            || self.parse_query_body_line(line, trimmed, steps)
-            || self.parse_code_line(line, trimmed, steps)
-            || self.parse_quote_line(line, trimmed, steps)
-            || self.parse_comment_line(trimmed)
-        {
+    fn parse_line(&mut self, source: &str, steps: &mut usize) {
+        let line = Line::new(source);
+        *steps = steps.saturating_add(line.raw.len());
+        if self.parse_open_line(line, steps) {
             return;
         }
-        if !is_delimiter(trimmed, '-', steps) && !trimmed.starts_with("//") {
+        if !is_delimiter(line.trimmed, '-', steps) && !line.trimmed.starts_with("//") {
             self.flush_pending_query();
         }
-        if self.parse_directive_line(trimmed, steps) {
+        if self.parse_directive_line(line.trimmed, steps) {
             return;
         }
         // An inline `[[id]]` anchor names the block; only its text shows.
-        let shown = mneme_notes::linking::blocks::without_anchor(line);
+        let shown = mneme_notes::linking::blocks::without_anchor(line.raw);
         if self.parse_heading_list_line(&shown, shown.trim(), steps) {
             return;
         }
         self.parse_paragraph_line(shown.trim(), steps);
+    }
+
+    /// Collect a line of an open block, or open one, in parse order.
+    fn parse_open_line(&mut self, line: Line<'_>, steps: &mut usize) -> bool {
+        self.parse_math_line(line.raw, line.trimmed, steps)
+            || self.parse_table_line(line.trimmed, steps)
+            || self.parse_query_body_line(line, steps)
+            || self.parse_code_line(line.raw, line.trimmed, steps)
+            || self.parse_quote_line(line.raw, line.trimmed, steps)
+            || self.parse_comment_line(line.trimmed)
     }
 
     fn parse_math_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
@@ -833,11 +865,11 @@ impl Parser {
         }
     }
 
-    fn parse_query_body_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
+    fn parse_query_body_line(&mut self, line: Line<'_>, steps: &mut usize) -> bool {
         if self.query_body.is_none() {
             return false;
         }
-        if is_delimiter(trimmed, '-', steps) {
+        if is_delimiter(line.trimmed, '-', steps) {
             if let Some((raw, spec, lines)) = self.query_body.take() {
                 let body_text = lines.join("\n");
                 let key = format!("{raw}\n----\n{body_text}\n----");
@@ -848,7 +880,7 @@ impl Parser {
                 });
             }
         } else if let Some((_, _, lines)) = self.query_body.as_mut() {
-            lines.push(line.to_owned());
+            lines.push(line.raw.to_owned());
         }
         true
     }
@@ -897,8 +929,7 @@ impl Parser {
             return true;
         }
         if trimmed.starts_with("////") {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.is_in_comment = true;
             return true;
         }
@@ -906,70 +937,81 @@ impl Parser {
             // A line comment is not rendered and does not end a paragraph.
             return true;
         }
-        if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
-            if is_delimiter(trimmed, '-', steps) && matches!(self.pending, Pending::Query { .. }) {
-                if let Pending::Query { raw, spec } =
-                    std::mem::replace(&mut self.pending, Pending::None)
-                {
-                    self.query_body = Some((raw, spec, Vec::new()));
-                }
-                return true;
-            }
-            let language = match std::mem::replace(&mut self.pending, Pending::None) {
-                Pending::Source(language) => language,
-                Pending::None
-                | Pending::Quote
-                | Pending::Math(_)
-                | Pending::Admonition(_)
-                | Pending::TableHeader
-                | Pending::Query { .. } => None,
-            };
-            self.code = Some((language, Vec::new()));
-            return true;
-        }
-        if is_delimiter(trimmed, '_', steps) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
-            self.pending = Pending::None;
-            self.quote = Some(Vec::new());
+        if self.parse_delimiter_directive(trimmed, steps) {
             return true;
         }
         self.parse_directive_tail(trimmed, steps)
     }
 
+    /// The open code fence, query body fence or quote fence a delimiter starts.
+    fn parse_delimiter_directive(&mut self, trimmed: &str, steps: &mut usize) -> bool {
+        if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
+            self.flush_open_blocks(steps);
+            if is_delimiter(trimmed, '-', steps) && matches!(self.pending, Pending::Query { .. }) {
+                self.open_query_body();
+                return true;
+            }
+            let language = take_pending_language(&mut self.pending);
+            self.code = Some((language, Vec::new()));
+            return true;
+        }
+        if is_delimiter(trimmed, '_', steps) {
+            self.flush_open_blocks(steps);
+            self.pending = Pending::None;
+            self.quote = Some(Vec::new());
+            return true;
+        }
+        false
+    }
+
+    /// Start collecting the body of a pending query.
+    fn open_query_body(&mut self) {
+        let Pending::Query { raw, spec } = std::mem::replace(&mut self.pending, Pending::None)
+        else {
+            return;
+        };
+        self.query_body = Some((raw, spec, Vec::new()));
+    }
+
     fn parse_directive_tail(&mut self, trimmed: &str, steps: &mut usize) -> bool {
         if is_delimiter(trimmed, '=', steps) || is_delimiter(trimmed, '*', steps) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.pending = Pending::None;
             return true;
         }
         if trimmed == "'''" {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.blocks.push(Block::Rule);
             return true;
         }
+        if self.parse_attribute_directive(trimmed, steps) {
+            return true;
+        }
+        self.parse_media_directive(trimmed, steps)
+    }
+
+    /// A Datalog `[mneme-query, ...]` or AsciiDoc attribute line.
+    fn parse_attribute_directive(&mut self, trimmed: &str, steps: &mut usize) -> bool {
         if let Some(parsed) = mneme_doc::datalog::parse_attribute_line(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.pending = Pending::Query {
                 raw: trimmed.to_owned(),
                 spec: parsed,
             };
             return true;
         }
-        if let Some(attribute) = parse_attribute_line(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
-            self.pending = attribute;
-            return true;
-        }
+        let Some(attribute) = parse_attribute_line(trimmed) else {
+            return false;
+        };
+        self.flush_open_blocks(steps);
+        self.pending = attribute;
+        true
+    }
+
+    /// An AsciiDoc image macro, document attribute, or block macro line.
+    fn parse_media_directive(&mut self, trimmed: &str, steps: &mut usize) -> bool {
         if let Some((target, pin, caption)) = parse_image_macro(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.pending = Pending::None;
             self.blocks.push(Block::Image {
                 target,
@@ -979,12 +1021,17 @@ impl Parser {
             return true;
         }
         if is_document_attribute(trimmed) || is_block_macro(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
-            flush_list(&mut self.list, &mut self.blocks);
+            self.flush_open_blocks(steps);
             self.pending = Pending::None;
             return true;
         }
         false
+    }
+
+    /// Close the open paragraph and list, keeping their order in `blocks`.
+    fn flush_open_blocks(&mut self, steps: &mut usize) {
+        flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+        flush_list(&mut self.list, &mut self.blocks);
     }
 
     fn parse_heading_list_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
@@ -1064,29 +1111,40 @@ impl Parser {
     fn finish(mut self, steps: &mut usize) -> (Vec<Block>, Vec<FootnoteDefinition>) {
         flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
         flush_list(&mut self.list, &mut self.blocks);
-        if let Some((raw, spec, lines)) = self.query_body.take() {
-            let body_text = lines.join("\n");
-            let key = format!("{raw}\n----\n{body_text}");
-            self.blocks.push(Block::Query {
-                key,
-                spec,
-                body: Some(body_text),
-            });
-        }
+        self.finish_query_body();
         self.flush_pending_query();
-        if let Some((language, lines)) = self.code {
+        self.finish_open_blocks(steps);
+        (self.blocks, self.footnotes)
+    }
+
+    /// Close an unterminated query body at the end of the source.
+    fn finish_query_body(&mut self) {
+        let Some((raw, spec, lines)) = self.query_body.take() else {
+            return;
+        };
+        let body_text = lines.join("\n");
+        let key = format!("{raw}\n----\n{body_text}");
+        self.blocks.push(Block::Query {
+            key,
+            spec,
+            body: Some(body_text),
+        });
+    }
+
+    /// Close every block still open at the end of the source.
+    fn finish_open_blocks(&mut self, steps: &mut usize) {
+        if let Some((language, lines)) = self.code.take() {
             self.blocks.push(code_block(language, lines, steps));
         }
-        if let Some((kind, lines)) = self.math {
+        if let Some((kind, lines)) = self.math.take() {
             self.blocks.push(math_block(&kind, &lines, steps, true));
         }
-        if let Some(lines) = self.quote {
+        if let Some(lines) = self.quote.take() {
             self.blocks.push(Block::Quote(quote_lines(&lines, steps)));
         }
-        if let Some(table) = self.table {
+        if let Some(table) = self.table.take() {
             self.blocks.push(table.into_block(steps));
         }
-        (self.blocks, self.footnotes)
     }
 }
 
@@ -2230,7 +2288,7 @@ Visible
     }
 
     #[test]
-    fn asciidoc_mneme_query_blocks_parse_standing_inline_and_invalid() {
+    fn asciidoc_query_blocks_parse_standing_inline_and_invalid() {
         let source = "= MOC\n\n[mneme-query, relation=proposed_links, limit=25]\n\n[mneme-query, relation=shared, layout=list]\n----\nshared(A, B) :- relation(:links_repo, A, T), relation(:links_repo, B, T), A != B.\n----\n\n[mneme-query, bogus=1]\n\nAfter.\n";
         let blocks = parse(source);
         assert!(matches!(

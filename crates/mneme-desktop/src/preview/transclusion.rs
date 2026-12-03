@@ -32,23 +32,11 @@ pub fn of_blocks(
 ) -> std::collections::BTreeMap<String, Embedded> {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            super::Block::Embed { target } => Some(target),
-            super::Block::View { .. }
-            | super::Block::Query { .. }
-            | super::Block::Heading { .. }
-            | super::Block::Paragraph(_)
-            | super::Block::List { .. }
-            | super::Block::Code { .. }
-            | super::Block::Math { .. }
-            | super::Block::Diagram { .. }
-            | super::Block::Footnotes { .. }
-            | super::Block::Fallback { .. }
-            | super::Block::Quote(_)
-            | super::Block::Admonition { .. }
-            | super::Block::Image { .. }
-            | super::Block::Rule
-            | super::Block::Table { .. } => None,
+        .filter_map(|block| {
+            let super::Block::Embed { target } = block else {
+                return None;
+            };
+            Some(target)
         })
         .take(PER_NOTE_LIMIT)
         .map(|target| (target.clone(), resolve(index, target)))
@@ -185,69 +173,129 @@ pub fn labelled(
     index: &mneme_notes::vault::NoteIndex,
     from: mneme_core::RecordId,
 ) -> Vec<super::Block> {
-    let relabel = |spans: Vec<super::Span>| -> Vec<super::Span> {
-        spans
-            .into_iter()
-            .map(|span| match span {
-                super::Span::Link {
-                    target,
-                    wiki: true,
-                    label,
-                } if target.starts_with("((") => super::Span::Link {
-                    label: reference_label(index, from, &target).unwrap_or(label),
-                    target,
-                    wiki: true,
-                },
-                other => other,
-            })
-            .collect()
-    };
     blocks
         .into_iter()
-        .map(|block| match block {
-            super::Block::Paragraph(spans) => super::Block::Paragraph(relabel(spans)),
-            super::Block::List { kind, items } => super::Block::List {
-                kind,
-                items: items
-                    .into_iter()
-                    .map(|item| super::ListItem {
-                        spans: relabel(item.spans),
-                        ..item
-                    })
-                    .collect(),
-            },
-            super::Block::Quote(lines) => {
-                super::Block::Quote(lines.into_iter().map(&relabel).collect())
-            }
-            super::Block::Admonition { kind, spans } => super::Block::Admonition {
-                kind,
-                spans: relabel(spans),
-            },
-            super::Block::Table {
-                header,
-                rows,
-                is_truncated,
-            } => super::Block::Table {
-                header: header.map(|cells| cells.into_iter().map(&relabel).collect()),
-                rows: rows
-                    .into_iter()
-                    .map(|row| row.into_iter().map(&relabel).collect())
-                    .collect(),
-                is_truncated,
-            },
-            other @ (super::Block::Heading { .. }
-            | super::Block::Code { .. }
-            | super::Block::Math { .. }
-            | super::Block::Diagram { .. }
-            | super::Block::Footnotes { .. }
-            | super::Block::Fallback { .. }
-            | super::Block::Image { .. }
-            | super::Block::Rule
-            | super::Block::Embed { .. }
-            | super::Block::View { .. }
-            | super::Block::Query { .. }) => other,
+        .map(|block| relabel_block(block, index, from))
+        .collect()
+}
+
+/// One block with every `((id))` reference labelled.
+fn relabel_block(
+    block: super::Block,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> super::Block {
+    match block {
+        super::Block::Paragraph(spans) => {
+            super::Block::Paragraph(relabel_spans(spans, index, from))
+        }
+        super::Block::List { kind, items } => super::Block::List {
+            kind,
+            items: relabel_items(items, index, from),
+        },
+        super::Block::Quote(lines) => super::Block::Quote(
+            lines
+                .into_iter()
+                .map(|spans| relabel_spans(spans, index, from))
+                .collect(),
+        ),
+        super::Block::Admonition { kind, spans } => super::Block::Admonition {
+            kind,
+            spans: relabel_spans(spans, index, from),
+        },
+        super::Block::Table {
+            header,
+            rows,
+            is_truncated,
+        } => relabel_table(header, rows, is_truncated, index, from),
+        other @ (super::Block::Heading { .. }
+        | super::Block::Code { .. }
+        | super::Block::Math { .. }
+        | super::Block::Diagram { .. }
+        | super::Block::Footnotes { .. }
+        | super::Block::Fallback { .. }
+        | super::Block::Image { .. }
+        | super::Block::Rule
+        | super::Block::Embed { .. }
+        | super::Block::View { .. }
+        | super::Block::Query { .. }) => other,
+    }
+}
+
+/// One list item with every `((id))` reference labelled.
+fn relabel_items(
+    items: Vec<super::ListItem>,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> Vec<super::ListItem> {
+    items
+        .into_iter()
+        .map(|item| super::ListItem {
+            spans: relabel_spans(item.spans, index, from),
+            ..item
         })
         .collect()
+}
+
+/// One table with every `((id))` reference labelled.
+fn relabel_table(
+    header: Option<Vec<Vec<super::Span>>>,
+    rows: Vec<Vec<Vec<super::Span>>>,
+    is_truncated: bool,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> super::Block {
+    super::Block::Table {
+        header: header.map(|cells| relabel_row(cells, index, from)),
+        rows: rows
+            .into_iter()
+            .map(|row| relabel_row(row, index, from))
+            .collect(),
+        is_truncated,
+    }
+}
+
+/// One table row's cells with every `((id))` reference labelled.
+fn relabel_row(
+    row: Vec<Vec<super::Span>>,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> Vec<Vec<super::Span>> {
+    row.into_iter()
+        .map(|cell| relabel_spans(cell, index, from))
+        .collect()
+}
+
+/// Inline spans with every `((id))` reference labelled.
+fn relabel_spans(
+    spans: Vec<super::Span>,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> Vec<super::Span> {
+    spans
+        .into_iter()
+        .map(|span| relabel_span(span, index, from))
+        .collect()
+}
+
+/// One inline span with a `((id))` reference labelled.
+fn relabel_span(
+    span: super::Span,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> super::Span {
+    match span {
+        super::Span::Link {
+            target,
+            wiki: true,
+            label,
+        } if target.starts_with("((") => super::Span::Link {
+            label: reference_label(index, from, &target).unwrap_or(label),
+            target,
+            wiki: true,
+        },
+        other => other,
+    }
 }
 
 /// The first line of text of the block a `((id))` target names, shortened.
@@ -278,24 +326,10 @@ fn reference_label(
 
 /// The level and text of a heading block.
 fn heading_of(block: &super::Block) -> Option<(u8, &str)> {
-    match block {
-        super::Block::Heading { level, text } => Some((*level, text.as_str())),
-        super::Block::Paragraph(_)
-        | super::Block::List { .. }
-        | super::Block::Code { .. }
-        | super::Block::Math { .. }
-        | super::Block::Diagram { .. }
-        | super::Block::Footnotes { .. }
-        | super::Block::Fallback { .. }
-        | super::Block::Quote(_)
-        | super::Block::Admonition { .. }
-        | super::Block::Image { .. }
-        | super::Block::Rule
-        | super::Block::Embed { .. }
-        | super::Block::View { .. }
-        | super::Block::Query { .. }
-        | super::Block::Table { .. } => None,
-    }
+    let super::Block::Heading { level, text } = block else {
+        return None;
+    };
+    Some((*level, text.as_str()))
 }
 
 /// The blocks from the heading named `heading` up to the next heading of

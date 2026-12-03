@@ -1037,63 +1037,87 @@ pub(super) fn main_pane(
 
 /// The graph pane's title, counts, scope switch and way back.
 fn graph_heading(state: &State) -> iced::Element<'static, Message> {
-    let scope = state.navigation.link_graph;
-    let scope_button = |label: &'static str, choice: navigation::GraphScope| {
-        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
-            .padding([4, 9])
-            .style(mneme_desktop::design::selectable(
-                if scope == Some(choice) {
-                    mneme_desktop::design::Selected::Yes
-                } else {
-                    mneme_desktop::design::Selected::No
-                },
-            ))
-            .on_press(Message::Structured(navigation::Structured::SetGraphScope(
-                choice,
-            )))
-    };
-    let summary = if scope == Some(navigation::GraphScope::Cluster) {
-        cluster::summary_text(state)
-    } else {
-        match state.link_graph.as_ref() {
-            Some(graph) if graph.is_truncated() => format!(
-                "{} notes · {} links · the {} most linked of {}",
-                graph.nodes.len(),
-                graph.edges.len(),
-                graph.nodes.len(),
-                graph.total
-            ),
-            Some(graph) => format!("{} notes · {} links", graph.nodes.len(), graph.edges.len()),
-            None => "Indexing the notes …".to_owned(),
-        }
-    };
-    let title = if scope == Some(navigation::GraphScope::Cluster) {
-        "Graph & Clusters"
-    } else {
-        "Graph"
-    };
-    let heading = iced::widget::row![
-        iced::widget::column![
-            iced::widget::text(title)
-                .size(mneme_desktop::design::TEXT_XL)
-                .font(bold_font()),
-            iced::widget::text(summary)
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::muted_text),
-        ]
-        .spacing(2)
-        .width(iced::Length::Fill),
-        scope_button("Clusters & Entities", navigation::GraphScope::Cluster),
-        scope_button("This note", navigation::GraphScope::Around),
-        scope_button("Whole vault", navigation::GraphScope::Whole),
+    iced::widget::row![
+        graph_title(state),
+        graph_scope_button(
+            state,
+            "Clusters & Entities",
+            navigation::GraphScope::Cluster
+        ),
+        graph_scope_button(state, "This note", navigation::GraphScope::Around),
+        graph_scope_button(state, "Whole vault", navigation::GraphScope::Whole),
         iced::widget::button("Back to notes")
             .padding([5, 10])
             .style(mneme_desktop::design::secondary_button)
             .on_press(Message::Structured(navigation::Structured::CloseGraph)),
     ]
     .spacing(mneme_desktop::design::SPACE_SM)
-    .align_y(iced::Alignment::Center);
-    heading.into()
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// The heading's title and summary column.
+fn graph_title(state: &State) -> iced::Element<'static, Message> {
+    let is_cluster = state.navigation.link_graph == Some(navigation::GraphScope::Cluster);
+    let title = if is_cluster {
+        "Graph & Clusters"
+    } else {
+        "Graph"
+    };
+    graph_title_column(title, graph_summary(state, is_cluster))
+}
+
+/// The title and summary as one column.
+fn graph_title_column(title: &'static str, summary: String) -> iced::Element<'static, Message> {
+    iced::widget::column![
+        iced::widget::text(title)
+            .size(mneme_desktop::design::TEXT_XL)
+            .font(bold_font()),
+        iced::widget::text(summary)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(2)
+    .width(iced::Length::Fill)
+    .into()
+}
+
+/// The counts under the graph title, for the cluster or link graph scope.
+fn graph_summary(state: &State, is_cluster: bool) -> String {
+    if is_cluster {
+        return cluster::summary_text(state);
+    }
+    match state.link_graph.as_ref() {
+        Some(graph) if graph.is_truncated() => format!(
+            "{} notes · {} links · the {} most linked of {}",
+            graph.nodes.len(),
+            graph.edges.len(),
+            graph.nodes.len(),
+            graph.total
+        ),
+        Some(graph) => format!("{} notes · {} links", graph.nodes.len(), graph.edges.len()),
+        None => "Indexing the notes …".to_owned(),
+    }
+}
+
+/// One graph scope switch button.
+fn graph_scope_button(
+    state: &State,
+    label: &'static str,
+    choice: navigation::GraphScope,
+) -> iced::Element<'static, Message> {
+    let is_selected = state.navigation.link_graph == Some(choice);
+    iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+        .padding([4, 9])
+        .style(mneme_desktop::design::selectable(if is_selected {
+            mneme_desktop::design::Selected::Yes
+        } else {
+            mneme_desktop::design::Selected::No
+        }))
+        .on_press(Message::Structured(navigation::Structured::SetGraphScope(
+            choice,
+        )))
+        .into()
 }
 
 /// The graph's filter, the orphan and archive switches, the groups, the
@@ -1195,28 +1219,38 @@ fn graph_legend(state: &State) -> Option<iced::Element<'_, Message>> {
 pub(in crate::shell::desktop) fn graph_pane(state: &State) -> iced::Element<'_, Message> {
     let heading = graph_heading(state);
     if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
-        return iced::widget::container(
-            iced::widget::column![heading, cluster::view(state)]
-                .spacing(mneme_desktop::design::SPACE_MD)
-                .padding(mneme_desktop::design::SPACE_LG),
-        )
-        .width(iced::Length::Fill)
-        .height(iced::Length::Fill)
-        .style(mneme_desktop::design::card)
-        .into();
+        return graph_cluster_pane(state, heading);
     }
-    let controls = graph_controls(state);
+    graph_canvas_pane(state, heading, graph_controls(state))
+}
+
+/// The cluster explorer, with the graph heading above it.
+fn graph_cluster_pane<'a>(
+    state: &'a State,
+    heading: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
+    iced::widget::container(
+        iced::widget::column![heading, cluster::view(state)]
+            .spacing(mneme_desktop::design::SPACE_MD)
+            .padding(mneme_desktop::design::SPACE_LG),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
+    .into()
+}
+
+/// The link graph, with the heading, controls and canvas stacked.
+fn graph_canvas_pane<'a>(
+    state: &'a State,
+    heading: iced::Element<'a, Message>,
+    controls: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
     let open = state
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
-    let body: iced::Element<'_, Message> = match state.link_graph.as_ref() {
-        Some(graph) if !graph.nodes.is_empty() => graph_canvas(state, graph, open),
-        Some(_) | None => iced::widget::text("No notes to draw yet.")
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text)
-            .into(),
-    };
+    let body = graph_body(state, open);
     iced::widget::container(
         iced::widget::column![heading, controls, body]
             .spacing(mneme_desktop::design::SPACE_MD)
@@ -1226,6 +1260,20 @@ pub(in crate::shell::desktop) fn graph_pane(state: &State) -> iced::Element<'_, 
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
+}
+
+/// The graph canvas, or the notice that there is nothing to draw.
+fn graph_body<'a>(
+    state: &'a State,
+    open: Option<mneme_core::RecordId>,
+) -> iced::Element<'a, Message> {
+    match state.link_graph.as_ref() {
+        Some(graph) if !graph.nodes.is_empty() => graph_canvas(state, graph, open),
+        Some(_) | None => iced::widget::text("No notes to draw yet.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into(),
+    }
 }
 
 /// The graph canvas, with the hover card of the note under the pointer in
@@ -3543,30 +3591,18 @@ fn card_block<'a>(
     state: &'a State,
     block: &'a mneme_desktop::preview::Block,
 ) -> iced::Element<'a, Message> {
-    let named = |label: String| -> iced::Element<'a, Message> {
-        iced::widget::text(label)
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text)
-            .into()
-    };
+    match card_block_label(block) {
+        Some(label) => card_named(label),
+        None => block_element(state, block),
+    }
+}
+
+/// The hover card's own name for a block it does not load, when it has one.
+fn card_block_label(block: &mneme_desktop::preview::Block) -> Option<String> {
     match block {
-        mneme_desktop::preview::Block::Image {
-            caption, target, ..
-        } => named(
-            if mneme_desktop::model::media::ink::parse_target(target).is_ok() {
-                format!("Editable ink: {caption}")
-            } else if mneme_notes::linking::media::is_audio_target(target) {
-                format!("Audio: {caption}")
-            } else if mneme_notes::linking::media::is_pages_target(target) {
-                format!("Retained pages: {caption}")
-            } else {
-                format!("Image: {caption}")
-            },
-        ),
-        mneme_desktop::preview::Block::Embed { target } => {
-            named(format!("Embedded note: {target}"))
-        }
-        mneme_desktop::preview::Block::View { .. } => named("A table or board view".to_owned()),
+        mneme_desktop::preview::Block::Image { .. } => card_image_label(block),
+        mneme_desktop::preview::Block::Embed { target } => Some(format!("Embedded note: {target}")),
+        mneme_desktop::preview::Block::View { .. } => Some("A table or board view".to_owned()),
         mneme_desktop::preview::Block::Heading { .. }
         | mneme_desktop::preview::Block::Paragraph(_)
         | mneme_desktop::preview::Block::List { .. }
@@ -3579,8 +3615,37 @@ fn card_block<'a>(
         | mneme_desktop::preview::Block::Admonition { .. }
         | mneme_desktop::preview::Block::Rule
         | mneme_desktop::preview::Block::Query { .. }
-        | mneme_desktop::preview::Block::Table { .. } => block_element(state, block),
+        | mneme_desktop::preview::Block::Table { .. } => None,
     }
+}
+
+/// The one-line name of an image block.
+fn card_image_label(block: &mneme_desktop::preview::Block) -> Option<String> {
+    let mneme_desktop::preview::Block::Image {
+        caption, target, ..
+    } = block
+    else {
+        return None;
+    };
+    Some(
+        if mneme_desktop::model::media::ink::parse_target(target).is_ok() {
+            format!("Editable ink: {caption}")
+        } else if mneme_notes::linking::media::is_audio_target(target) {
+            format!("Audio: {caption}")
+        } else if mneme_notes::linking::media::is_pages_target(target) {
+            format!("Retained pages: {caption}")
+        } else {
+            format!("Image: {caption}")
+        },
+    )
+}
+
+/// One muted line of text in a hover card.
+fn card_named(label: String) -> iced::Element<'static, Message> {
+    iced::widget::text(label)
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text)
+        .into()
 }
 
 /// The note's own properties: front matter fields or header attributes, each
@@ -4144,18 +4209,7 @@ pub(super) fn datalog_status_pills(
     outcome: &mneme_doc::datalog::QueryOutcome,
 ) -> Vec<(&'static str, mneme_desktop::design::Role)> {
     let mut pills = Vec::with_capacity(3);
-    if outcome.status == mneme_datalog::ExecutionStatus::Failed {
-        pills.push(("Failed", mneme_desktop::design::Role::Danger));
-    } else if !outcome.exhaustive {
-        pills.push((
-            "Partial / Non-exhaustive",
-            mneme_desktop::design::Role::Warning,
-        ));
-    } else if outcome.truncated {
-        pills.push(("Truncated", mneme_desktop::design::Role::Warning));
-    } else {
-        pills.push(("Complete", mneme_desktop::design::Role::Success));
-    }
+    pills.push(datalog_status_pill(outcome));
     if outcome.truncated
         && (!outcome.exhaustive || outcome.status == mneme_datalog::ExecutionStatus::Failed)
     {
@@ -4170,6 +4224,24 @@ pub(super) fn datalog_status_pills(
         ));
     }
     pills
+}
+
+/// The completion-state pill of a query outcome.
+fn datalog_status_pill(
+    outcome: &mneme_doc::datalog::QueryOutcome,
+) -> (&'static str, mneme_desktop::design::Role) {
+    if outcome.status == mneme_datalog::ExecutionStatus::Failed {
+        ("Failed", mneme_desktop::design::Role::Danger)
+    } else if !outcome.exhaustive {
+        (
+            "Partial / Non-exhaustive",
+            mneme_desktop::design::Role::Warning,
+        )
+    } else if outcome.truncated {
+        ("Truncated", mneme_desktop::design::Role::Warning)
+    } else {
+        ("Complete", mneme_desktop::design::Role::Success)
+    }
 }
 
 /// Explicit revision, work, and coverage diagnostics line for an inline query.
@@ -4191,109 +4263,8 @@ pub(super) fn datalog_metadata_line(outcome: &mneme_doc::datalog::QueryOutcome) 
 /// A bounded, read-only inline Datalog query block (`[mneme-query, ...]`).
 fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, Message> {
     let content: iced::Element<'a, Message> = match state.datalog_queries.get(key) {
-        Some(outcome) => {
-            let mut pills_row = iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
-            for (label, role) in datalog_status_pills(outcome) {
-                pills_row = pills_row.push(mneme_desktop::design::badge(label, role));
-            }
-            let mut column = iced::widget::column![
-                iced::widget::row![
-                    iced::widget::text(format!(
-                        "Datalog: {} ({})",
-                        outcome.relation,
-                        outcome.status.name()
-                    ))
-                    .size(mneme_desktop::design::TEXT_SM)
-                    .font(bold_font())
-                    .style(mneme_desktop::design::muted_text),
-                    pills_row.wrap(),
-                ]
-                .spacing(mneme_desktop::design::SPACE_SM)
-                .align_y(iced::Alignment::Center)
-                .wrap(),
-                iced::widget::text(datalog_metadata_line(outcome))
-                    .size(mneme_desktop::design::TEXT_XS)
-                    .style(mneme_desktop::design::faint_text),
-            ]
-            .spacing(mneme_desktop::design::SPACE_XS);
-            if let Some(diag) = &outcome.diagnostic {
-                column = column.push(
-                    iced::widget::text(format!("{}: {}", diag.code, diag.message))
-                        .size(mneme_desktop::design::TEXT_SM)
-                        .style(mneme_desktop::design::danger_text),
-                );
-            }
-            if outcome.rows.is_empty() {
-                let is_honest_empty =
-                    outcome.exhaustive && outcome.absence_established && !outcome.truncated;
-                column = column.push(
-                    iced::widget::text(datalog_empty_rows_message(outcome))
-                        .size(mneme_desktop::design::TEXT_SM)
-                        .style(if is_honest_empty {
-                            mneme_desktop::design::muted_text
-                        } else {
-                            mneme_desktop::design::danger_text
-                        }),
-                );
-            } else {
-                match outcome.layout {
-                    mneme_doc::datalog::QueryLayout::Table => {
-                        if !outcome.columns.is_empty() {
-                            let mut header =
-                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
-                            for col in &outcome.columns {
-                                header = header.push(
-                                    iced::widget::container(
-                                        iced::widget::text(col.as_str())
-                                            .size(mneme_desktop::design::TEXT_SM)
-                                            .font(bold_font()),
-                                    )
-                                    .width(iced::Length::FillPortion(1)),
-                                );
-                            }
-                            column = column.push(header);
-                        }
-                        for row in &outcome.rows {
-                            let mut line =
-                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
-                            for cell in row {
-                                line = line.push(
-                                    iced::widget::container(datalog_cell_element(state, cell))
-                                        .width(iced::Length::FillPortion(1)),
-                                );
-                            }
-                            column = column.push(line);
-                        }
-                    }
-                    mneme_doc::datalog::QueryLayout::List => {
-                        for row in &outcome.rows {
-                            let mut line =
-                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
-                            for (idx, cell) in row.iter().enumerate() {
-                                if idx > 0 {
-                                    line = line.push(
-                                        iced::widget::text("|")
-                                            .size(mneme_desktop::design::TEXT_SM)
-                                            .style(mneme_desktop::design::muted_text),
-                                    );
-                                }
-                                line = line.push(datalog_cell_element(state, cell));
-                            }
-                            column = column.push(line);
-                        }
-                    }
-                }
-            }
-            column.into()
-        }
-        None => iced::widget::text(if state.datalog_preview.is_busy() {
-            "Evaluating Datalog query …"
-        } else {
-            "The Datalog query runs once the workspace is loaded."
-        })
-        .size(mneme_desktop::design::TEXT_SM)
-        .style(mneme_desktop::design::muted_text)
-        .into(),
+        Some(outcome) => datalog_outcome(state, outcome),
+        None => datalog_pending(state),
     };
     iced::widget::container(content)
         .padding(mneme_desktop::design::SPACE_SM)
@@ -4302,28 +4273,210 @@ fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, 
         .into()
 }
 
+/// The block before its query has an outcome.
+fn datalog_pending(state: &State) -> iced::Element<'static, Message> {
+    iced::widget::text(if state.datalog_preview.is_busy() {
+        "Evaluating Datalog query …"
+    } else {
+        "The Datalog query runs once the workspace is loaded."
+    })
+    .size(mneme_desktop::design::TEXT_SM)
+    .style(mneme_desktop::design::muted_text)
+    .into()
+}
+
+/// One executed query block: status, metadata, diagnostics and rows.
+fn datalog_outcome<'a>(
+    state: &'a State,
+    outcome: &'a mneme_doc::datalog::QueryOutcome,
+) -> iced::Element<'a, Message> {
+    let mut column = datalog_outcome_header(outcome);
+    if let Some(diagnostic) = &outcome.diagnostic {
+        column = column.push(datalog_diagnostic_line(diagnostic));
+    }
+    datalog_rows(state, outcome, column).into()
+}
+
+/// The query's name, status pills and coverage metadata.
+fn datalog_outcome_header<'a>(
+    outcome: &'a mneme_doc::datalog::QueryOutcome,
+) -> iced::widget::Column<'a, Message> {
+    iced::widget::column![
+        iced::widget::row![
+            iced::widget::text(format!(
+                "Datalog: {} ({})",
+                outcome.relation,
+                outcome.status.name()
+            ))
+            .size(mneme_desktop::design::TEXT_SM)
+            .font(bold_font())
+            .style(mneme_desktop::design::muted_text),
+            datalog_pills_row(outcome),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .align_y(iced::Alignment::Center)
+        .wrap(),
+        iced::widget::text(datalog_metadata_line(outcome))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+}
+
+/// The status pills as one wrapping row.
+fn datalog_pills_row(
+    outcome: &mneme_doc::datalog::QueryOutcome,
+) -> iced::Element<'static, Message> {
+    let mut row = iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
+    for (label, role) in datalog_status_pills(outcome) {
+        row = row.push(mneme_desktop::design::badge(label, role));
+    }
+    row.wrap().into()
+}
+
+/// The diagnostic line of a failed query.
+fn datalog_diagnostic_line(diagnostic: &mneme_doc::Diagnostic) -> iced::Element<'static, Message> {
+    iced::widget::text(format!("{}: {}", diagnostic.code, diagnostic.message))
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::danger_text)
+        .into()
+}
+
+/// Append the query's empty notice or rows to `column`.
+fn datalog_rows<'a>(
+    state: &'a State,
+    outcome: &'a mneme_doc::datalog::QueryOutcome,
+    mut column: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    if outcome.rows.is_empty() {
+        return column.push(datalog_empty_rows(outcome));
+    }
+    match outcome.layout {
+        mneme_doc::datalog::QueryLayout::Table => datalog_table_rows(state, outcome, column),
+        mneme_doc::datalog::QueryLayout::List => datalog_list_rows(state, outcome, column),
+    }
+}
+
+/// The honest empty-row notice or refusal explanation.
+fn datalog_empty_rows(
+    outcome: &mneme_doc::datalog::QueryOutcome,
+) -> iced::Element<'static, Message> {
+    let is_honest_empty = outcome.exhaustive && outcome.absence_established && !outcome.truncated;
+    iced::widget::text(datalog_empty_rows_message(outcome))
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(if is_honest_empty {
+            mneme_desktop::design::muted_text
+        } else {
+            mneme_desktop::design::danger_text
+        })
+        .into()
+}
+
+/// Append the table header and rows to `column`.
+fn datalog_table_rows<'a>(
+    state: &'a State,
+    outcome: &'a mneme_doc::datalog::QueryOutcome,
+    mut column: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    if !outcome.columns.is_empty() {
+        column = column.push(datalog_table_header(outcome));
+    }
+    for row in &outcome.rows {
+        column = column.push(datalog_table_row(state, row));
+    }
+    column
+}
+
+/// The table's column headings.
+fn datalog_table_header(outcome: &mneme_doc::datalog::QueryOutcome) -> iced::Element<'_, Message> {
+    let mut header = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+    for column in &outcome.columns {
+        header = header.push(
+            iced::widget::container(
+                iced::widget::text(column.as_str())
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .font(bold_font()),
+            )
+            .width(iced::Length::FillPortion(1)),
+        );
+    }
+    header.into()
+}
+
+/// One table row, each cell in an equal-width column.
+fn datalog_table_row<'a>(
+    state: &'a State,
+    row: &'a [mneme_doc::datalog::QueryCell],
+) -> iced::Element<'a, Message> {
+    let mut line = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+    for cell in row {
+        line = line.push(
+            iced::widget::container(datalog_cell_element(state, cell))
+                .width(iced::Length::FillPortion(1)),
+        );
+    }
+    line.into()
+}
+
+/// Append the list rows to `column`.
+fn datalog_list_rows<'a>(
+    state: &'a State,
+    outcome: &'a mneme_doc::datalog::QueryOutcome,
+    mut column: iced::widget::Column<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    for row in &outcome.rows {
+        column = column.push(datalog_list_row(state, row));
+    }
+    column
+}
+
+/// One list row, cells separated by a vertical bar.
+fn datalog_list_row<'a>(
+    state: &'a State,
+    row: &'a [mneme_doc::datalog::QueryCell],
+) -> iced::Element<'a, Message> {
+    let mut line = iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
+    for (index, cell) in row.iter().enumerate() {
+        if index > 0 {
+            line = line.push(
+                iced::widget::text("|")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+            );
+        }
+        line = line.push(datalog_cell_element(state, cell));
+    }
+    line.into()
+}
+
 fn datalog_cell_element<'a>(
     state: &'a State,
     cell: &'a mneme_doc::datalog::QueryCell,
 ) -> iced::Element<'a, Message> {
-    let target_doc = cell.document_id.filter(|id| {
+    let Some(document) = datalog_cell_target(state, cell) else {
+        return iced::widget::text(cell.display.as_str())
+            .size(mneme_desktop::design::TEXT_SM)
+            .into();
+    };
+    iced::widget::button(
+        iced::widget::text(cell.display.as_str()).size(mneme_desktop::design::TEXT_SM),
+    )
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::OpenNote(document))
+    .into()
+}
+
+/// The note a query cell opens, when it names an indexed note.
+fn datalog_cell_target(
+    state: &State,
+    cell: &mneme_doc::datalog::QueryCell,
+) -> Option<mneme_core::RecordId> {
+    cell.document_id.filter(|id| {
         state
             .index
             .as_ref()
             .is_some_and(|index| index.note(*id).is_some())
-    });
-    if let Some(doc_id) = target_doc {
-        iced::widget::button(
-            iced::widget::text(cell.display.as_str()).size(mneme_desktop::design::TEXT_SM),
-        )
-        .style(mneme_desktop::design::ghost_button)
-        .on_press(Message::OpenNote(doc_id))
-        .into()
-    } else {
-        iced::widget::text(cell.display.as_str())
-            .size(mneme_desktop::design::TEXT_SM)
-            .into()
-    }
+    })
 }
 
 /// A table or board view: its notes from the committed index, each opening
