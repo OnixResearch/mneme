@@ -2709,6 +2709,14 @@ fn empty_note_content(state: &State) -> iced::Element<'_, Message> {
             .style(mneme_desktop::design::muted_text),
         );
     }
+    if onboarding::is_offered(state) {
+        content = content.push(
+            iced::widget::button(onboarding::LABEL)
+                .padding([6, 12])
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::FolderOpen(onboarding::Action::Begin)),
+        );
+    }
     if let Some(vault) = state.vault.as_ref() {
         content = content.push(
             iced::widget::text(format!("Vault: {}", vault.root().display()))

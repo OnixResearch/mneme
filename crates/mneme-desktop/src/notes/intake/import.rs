@@ -80,7 +80,8 @@ impl crate::notes::Vault {
         Ok(report)
     }
 
-    /// Commit already-converted source at an explicit logical path.
+    /// Commit and publish already-converted source at an explicit logical path.
+    /// An error can describe an already committed note whose file was not published.
     pub fn commit_source(
         &self,
         title: &str,
@@ -89,63 +90,7 @@ impl crate::notes::Vault {
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = crate::notes::validate_title(title)?;
         let path = crate::notes::validate_note_path(path)?;
-        if source.len() as u64 > mneme_store::payload::MAX_WORKING_FILE_BYTES {
-            return Err(crate::model::UiError::State(format!(
-                "{path} is larger than a note may be"
-            )));
-        }
-        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        crate::notes::ensure_available(&path, &mut workspace)?;
-        let base = workspace.current_revision()?;
-        let digest = mneme_core::ContentDigest::of_source_bytes(source.as_bytes());
-        let working = mneme_store::payload::working_directory(&self.root)?.join(&path);
-        let mut needs_working_file_cleanup = false;
-        match std::fs::read(&working) {
-            Ok(bytes) if bytes == source.as_bytes() => {}
-            Ok(_) => {
-                return Err(crate::model::UiError::Conflict(format!(
-                    "a working file already exists at {path}"
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                mneme_store::payload::publish_working_file(&self.root, &path, source.as_bytes())
-                    .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
-                needs_working_file_cleanup = true;
-            }
-            Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
-        }
-        let request = mneme_doc::ImportRequest {
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-            base_revision: base,
-            idempotency_key: format!("ui-import-{}-{}-{}", path, base.to_hex(), digest.to_hex()),
-            document_id: None,
-            path: path.clone(),
-            title: Some(title),
-            policy: crate::notes::import_policy(),
-            render_config: crate::notes::import_render_config(),
-        };
-        let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request.clone());
-        let result = match result {
-            Err(error) if crate::model::may_have_committed(&error) => {
-                mneme_doc::Documents::new(&mut workspace).import_working_file(request)
-            }
-            other => other,
-        };
-        match result {
-            Ok(revision) if revision.path == path => Ok(revision.document_id),
-            Ok(_) => Err(crate::model::UiError::Conflict(
-                "the imported note was not committed at its own path".to_owned(),
-            )),
-            Err(error) => {
-                if needs_working_file_cleanup {
-                    #[allow(unknown_lints, ignored_result)]
-                    // Best-effort cleanup after the import failure is reported.
-                    let _ = std::fs::remove_file(&working);
-                }
-                Err(error.into())
-            }
-        }
+        self.create_source(&title, &path, source)
     }
 }
 

@@ -42,6 +42,7 @@ pub struct ProvisionalConsolidationInput {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposeConsolidationRequest {
     pub input: ProvisionalConsolidationInput,
+    /// Durable proposer identity, recorded verbatim. Authenticated adapters supply their principal.
     pub actor: String,
     pub idempotency_key: Option<String>,
     pub at: mneme_core::Timestamp,
@@ -122,6 +123,7 @@ impl ReviewAction {
 pub struct ReviewConsolidationRequest {
     pub proposal_id: mneme_core::RecordId,
     pub action: ReviewAction,
+    /// Durable reviewer identity, recorded verbatim. Authenticated adapters supply their principal.
     pub actor: String,
     pub policy: String,
     pub rationale: String,
@@ -559,7 +561,7 @@ impl ProposalPlan {
                 value: mneme_core::Value::string(request.input.claim_text.trim()),
                 stance: mneme_memory::Stance::Affirm,
                 origin: mneme_core::Origin::ModelExtraction,
-                asserted_by: request.actor.trim(),
+                asserted_by: &request.actor,
                 valid_time: self.validity.valid_time,
                 evidence: &[evidence_ref],
                 extraction: Some(tags),
@@ -580,7 +582,7 @@ impl ProposalPlan {
         let mut memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
         let outcome = memory
             .commit(mneme_memory::Batch {
-                actor: request.actor.trim().to_owned(),
+                actor: request.actor.clone(),
                 scope: self.target.scope.clone(),
                 idempotency_key,
                 records,
@@ -1045,7 +1047,7 @@ fn review_transition_tag(transition: &ReviewTransition<'_>) -> String {
         transition.assertion.record.revision_id.to_hex(),
         transition.base_revision.to_hex(),
         transition.request.action.name(),
-        transition.request.actor.trim()
+        transition.request.actor
     )
 }
 
@@ -1085,7 +1087,7 @@ fn review_decision_draft(
         mneme_memory::DecisionOptions {
             kind: transition.decision_kind.clone(),
             target: transition.assertion.record.record_id,
-            actor: transition.request.actor.trim(),
+            actor: &transition.request.actor,
             policy: transition.request.policy.trim(),
             input_revision: transition.base_revision,
             outcome: transition.outcome_word,
@@ -1161,7 +1163,7 @@ fn review_transition_batch(
     plan: ReviewCommitPlan,
 ) -> mneme_memory::Batch {
     mneme_memory::Batch {
-        actor: transition.request.actor.trim().to_owned(),
+        actor: transition.request.actor.clone(),
         scope: transition.assertion.record.scope.clone(),
         idempotency_key: plan.idempotency_key,
         records: plan.records,

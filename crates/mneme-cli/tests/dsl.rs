@@ -1140,6 +1140,68 @@ extract mul("y", 2) stratum accepted weight mul=10 weight shl=1
 }
 
 #[test]
+fn check_vault_egglog_joins_overlay_with_vault_claim_grounded_in_retained_history() {
+    let (vault, mut workspace, _) = init_test_vault();
+    propose_and_optionally_accept(
+        &mut workspace,
+        "vault-input",
+        (0x10, 0x11),
+        "vault_input",
+        "base",
+        Some((0x12, 0x13)),
+    );
+    // Move the source head; the assertion's evidence still pins the older retained revision.
+    let (mut source, blob) = mneme_memory::build_source(
+        rid(0x02),
+        rev(0x53),
+        &scope(),
+        mneme_memory::SourceOptions {
+            bytes: b"A new synthetic source revision.",
+            media_type: "text/asciidoc",
+            entity: Some(mneme_core::fixtures::entity_id()),
+            path_hint: Some("project.adoc"),
+        },
+    )
+    .expect("source");
+    source.predecessor = Some(rev(0x52));
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
+        .commit(mneme_memory::Batch {
+            actor: "test-author".to_owned(),
+            scope: scope(),
+            idempotency_key: "revise-vault-input-source".to_owned(),
+            records: vec![source],
+            source_blobs: vec![blob],
+            publications: Vec::new(),
+        })
+        .expect("revise source");
+    let before = workspace.snapshot().expect("snapshot before check");
+    let report = mneme_cli::dsl::check::eval_text(
+        mneme_cli::dsl::SourceInput {
+            file: "overlay.mneme",
+            text: r#"
+scope project:cedar
+assert local_input: node overlay_input "local" valid 2026-01-01T00:00:00Z.. source doc:local
+ratify local_input by test-author because "synthetic local input"
+rule union(pair(X, Y), "joined") :- assertion(S, vault_input, X, A), assertion(T, overlay_input, Y, B).
+extract pair("base", "local") stratum accepted
+"#,
+            format: mneme_cli::dsl::SourceFormat::Mneme,
+        },
+        &mneme_cli::dsl::check::Options {
+            vault: Some(vault.path().to_path_buf()),
+            layer: mneme_memory::QueryLayer::Certain,
+            strict: mneme_cli::dsl::check::StrictMode::Normal,
+            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+        },
+    ).expect("check overlay");
+    assert!(report.consistent, "{report:?}");
+    let extraction = report.extractions.first().expect("pair extraction");
+    assert_eq!(extraction.extracted_call.as_deref(), Some("\"joined\""));
+    assert_eq!(extraction.status.as_deref(), Some("accepted"));
+    assert_eq!(workspace.snapshot().expect("snapshot after check"), before);
+}
+
+#[test]
 fn cli_memory_eclasses_and_extract_and_mcp_repl_egglog() {
     let (vault_dir, mut workspace, subj) = init_test_vault();
     let seed_src = r#"
@@ -1277,6 +1339,11 @@ ratify a_y by test-author because "ratify y"
                         "kind": "union",
                         "left": { "var": "L" },
                         "right": { "var": "R" }
+                    },
+                    {
+                        "kind": "union_expr",
+                        "left": { "const": "z" },
+                        "right": { "const": "y" }
                     }
                 ]
             }
@@ -1362,6 +1429,53 @@ ratify a_y by test-author because "ratify y"
         "ext_prop_json={ext_prop_json}"
     );
     assert_eq!(ext_prop_json["extracted"]["status"], "proposed");
+
+    let nested = r#"add(add("z", 0), 0)"#;
+    let cli_nested = run_mneme(&[
+        "memory",
+        "extract",
+        vault_dir.path().to_str().expect("root"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        bundle_path.to_str().expect("rules"),
+        "--target",
+        nested,
+        "--stratum",
+        "proposed",
+    ]);
+    assert!(cli_nested.status.success(), "{:?}", cli_nested.stderr);
+    let cli_nested: serde_json::Value =
+        serde_json::from_slice(&cli_nested.stdout).expect("extract JSON");
+    assert_eq!(cli_nested["extracted"]["call"], "\"y\"");
+    assert_eq!(cli_nested["extracted"]["status"], "proposed");
+
+    let dsl = mneme_cli::dsl::check::eval_text(
+        mneme_cli::dsl::SourceInput {
+            file: "nested.mneme",
+            text: r#"
+scope project:cedar
+rule union(add(X, 0), X) :- assertion(S, expr, X, A).
+rule union("z", "y") :- relation(same_as, L, R).
+extract add(add("z", 0), 0) stratum proposed
+extract add(add("y", 0), 0) stratum proposed
+extract add(add("z", 0), 0) stratum accepted
+"#,
+            format: mneme_cli::dsl::SourceFormat::Mneme,
+        },
+        &mneme_cli::dsl::check::Options {
+            vault: Some(vault_dir.path().to_path_buf()),
+            layer: mneme_memory::QueryLayer::Certain,
+            strict: mneme_cli::dsl::check::StrictMode::Normal,
+            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+        },
+    )
+    .expect("check nested targets");
+    assert!(dsl.consistent, "{dsl:?}");
+    assert_eq!(dsl.extractions[0].extracted_call.as_deref(), Some("\"y\""));
+    assert_eq!(dsl.extractions[0].status.as_deref(), Some("proposed"));
+    assert_eq!(dsl.extractions[1].status.as_deref(), Some("accepted"));
+    assert_eq!(dsl.extractions[2].extracted_call, None);
 
     // 2. MCP `mneme_datalog_repl`: open -> add_rule (union_expr + proposed union) -> eclasses -> extract -> close.
     let session_path = vault_dir.path().join("egglog-mcp-session.json");
@@ -1453,6 +1567,11 @@ ratify a_y by test-author because "ratify y"
                                 "kind": "union",
                                 "left": { "var": "L" },
                                 "right": { "var": "R" }
+                            },
+                            {
+                                "kind": "union_expr",
+                                "left": { "const": "z" },
+                                "right": { "const": "y" }
                             }
                         ]
                     }
@@ -1518,6 +1637,23 @@ ratify a_y by test-author because "ratify y"
                     "contract_version": 1,
                     "request_id": "eg-6",
                     "scope": "project:cedar",
+                    "action": "extract",
+                    "session_id": "datalog-repl-1",
+                    "target": nested,
+                    "stratum": "proposed"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "mneme_datalog_repl",
+                "arguments": {
+                    "contract_version": 1,
+                    "request_id": "eg-7",
+                    "scope": "project:cedar",
                     "action": "close",
                     "session_id": "datalog-repl-1"
                 }
@@ -1554,7 +1690,7 @@ ratify a_y by test-author because "ratify y"
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).expect("parse rpc line"))
         .collect();
-    assert_eq!(lines.len(), 7, "expected 7 RPC responses, got {lines:?}");
+    assert_eq!(lines.len(), reqs.len(), "RPC responses: {lines:?}");
 
     let parse_tool_payload = |resp: &serde_json::Value| -> serde_json::Value {
         assert_eq!(
@@ -1595,4 +1731,6 @@ ratify a_y by test-author because "ratify y"
         "ext_prop_payload={ext_prop_payload}"
     );
     assert_eq!(ext_prop_payload["extracted"]["status"], "proposed");
+    let mcp_nested = parse_tool_payload(&lines[6]);
+    assert_eq!(mcp_nested["extracted"], cli_nested["extracted"]);
 }

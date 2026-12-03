@@ -8,9 +8,14 @@ controller; it does not define a second gate set.
 
 | Event | Job | Gate |
 | --- | --- | --- |
-| Pull request to `main` | Specifications | `npm run check`, the controller's `specifications` argv |
-| Push to `main` | Specifications | the same command |
+| Pull request or push to `main`, or manual dispatch | Specifications | `npm run check`, the controller's `specifications` argv |
+| Same events, no deploy key needed | PR fast checks | `node scripts/verify-core-dependency.mjs verify`, Node tooling tests, and Rats-free Nix format, loop-control, and `mneme-notes` Rust tests |
+| Same events, with `MNEME_RATS_DEPLOY_KEY` available | Headless Rust fast lane | Scoped Rust format, Clippy, tests, and strict Octet checks |
 | Push or manual dispatch on `main`, with `MNEME_RATS_DEPLOY_KEY` set and Specifications passing | Ten completion gates | `nix develop --command node scripts/loop-state.mjs verify` |
+
+The pin check reads the root Cargo manifest and lock, the Android Cargo lock,
+and the Nix flake and lock. It runs before Nix is installed and does not fetch
+the engine, change a pin, or require credentials.
 
 The full job invokes the same controller as the local loop. The controller runs
 its ten fixed gates in order: `specifications`, `format`, `clippy`, `tests`,
@@ -22,8 +27,9 @@ that fails fails the job; a skipped or unrun gate is never reported as passed.
 
 ## The documented subset
 
-`specifications` is the only gate that always runs. The controller's fixed
-ten-gate sequence cannot complete without read-only access to the private
+`specifications` is the only controller gate run independently on every event.
+The PR fast checks are not a completion verdict. The fixed ten-gate sequence
+cannot complete without read-only access to the private
 `brittonr/rats` repository:
 
 - the desktop crate consumes `ratcore` and `iced-widgets` through the
@@ -34,14 +40,48 @@ ten-gate sequence cannot complete without read-only access to the private
   `nix-checks` all resolve that workspace member;
 - the other two, `headless-engine-checks` and `kernel-proofs`, read the public
   engine rather than Rats, but the controller reaches them only after the
-  earlier application gates in its fixed order. The workflow runs either that
-  controller or the independent `specifications` gate, not a third, hand-copied
-  order.
+  earlier application gates in its fixed order. The independent Specifications
+  job and fast lanes do not stand in for that sequence.
 
 The workflow's `GITHUB_TOKEN` is scoped to `OnixResearch/mneme` and cannot read
-`brittonr/rats`; no deploy key is configured in the repository today. Without
-that key the workflow reports only `specifications`; the other nine names are
-listed here as omitted, not as passed.
+`brittonr/rats`. Without a deploy key, the Rats-dependent jobs are omitted,
+not passed; Specifications and PR fast checks still run.
+
+### Notes tests without a Rats key
+
+`checks.x86_64-linux.notes-tests` builds the real `mneme-notes` sources and
+fixtures with `rust-toolchain.toml`. The check projects a single-member Cargo
+workspace with the root workspace inheritance intact; `cargo test -p` in the
+original workspace would still resolve Rats. Crane vendors only the dependency
+closure rooted at `mneme-notes` from the committed `Cargo.lock`, using crates.io
+and the pinned public engine. Cargo can prune optional edges from other
+workspace members offline, but the resulting lock must not add a package or
+edge or change a checksum. The check then runs
+`cargo test --locked --offline --all-features -p mneme-notes`. Nix may download
+public inputs and dependencies before running Cargo. No private checkout or
+package stubs are needed. This does not test desktop, CLI, eval, or the engine's
+own test suite.
+
+To reproduce the Nix portion of the PR fast checks on x86_64 Linux, run from a
+disposable `git archive` export of the revision being verified. Set up the
+public HTTPS rewrites below in a temporary `GIT_CONFIG_GLOBAL`, as in the
+workflow, then run:
+
+```sh
+unset MNEME_RATS_DEPLOY_KEY SSH_AUTH_SOCK
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false
+test ! -e vendor/rats && nix build --no-link --no-update-lock-file --print-build-logs \
+  path:.#checks.x86_64-linux.rust-format \
+  path:.#checks.x86_64-linux.loop-control \
+  path:.#checks.x86_64-linux.notes-tests
+```
+
+For a negative control, in that export only, change `parse_wiki_target` in
+`crates/mneme-notes/src/linking.rs` so `is_anchor` is `format == crate::Format::AsciiDoc && !raw.contains('|')`
+(remove the comma check). Rebuild just `path:.#checks.x86_64-linux.notes-tests`
+with the same flags. The check must fail at the existing
+`linking::tests::wiki_links_skip_anchors_code_and_comments` assertion, not at
+dependency resolution or compilation. Discard the altered export.
 
 ## Administrator setup for the full ten gates
 
@@ -54,12 +94,12 @@ listed here as omitted, not as passed.
    → New repository secret**, name it `MNEME_RATS_DEPLOY_KEY`, and paste the
    private `mneme-rats-deploy` file's contents.
 4. Do not add the private key to another repository or secret, commit it, or
-   grant it write access. The workflow reads it only in the full job, which is
-   restricted to pushes and manual runs on `main`.
+   grant it write access. Only the two Rats-dependent jobs install the key;
+   the full job is restricted to pushes and manual runs on `main`.
 
 The next push to `main` after the secret exists runs the full job once the
 Specifications job passes. Removing the secret returns the workflow to the
-specifications subset.
+Rats-free subset.
 
 Branch protection is repository administration and is not changed by this
 workflow. An administrator may require the Specifications job on pull requests.
@@ -68,10 +108,9 @@ while the key exists.
 
 ## Public OnixResearch inputs
 
-`mneme-core`, `octet`, `cairn`, `valence`, `onix-artifact` and `bounded-exec`
-are public, but their pins use SSH URLs. Hosted runners have no SSH identity for
-those repositories, so the full job rewrites the whole `OnixResearch` SSH
-namespace in the runner's global Git config:
+`mneme-core` is pinned over public HTTPS. For public inputs that still use
+SSH URLs, such as `octet`, the hosted jobs that need Git fetches rewrite the
+`OnixResearch` SSH namespace to HTTPS in the runner's global Git config:
 
 ```text
 ssh://git@github.com/OnixResearch/      -> https://github.com/OnixResearch/
@@ -92,11 +131,9 @@ the workflow edits no manifest, lockfile or pin.
 engine's Crane checks fetch it as a Cargo Git dependency at the engine lock's
 revision, which is why the rewrite is by namespace rather than by an app
 lockfile list. Before any gate runs, the full job asserts that this URL and the
-five flake-lock inputs resolve to HTTPS and that `brittonr/rats` still resolves
-to SSH. The Specifications-only lane never evaluates Crane or Octet, so it is
-unchanged and remains available without a secret. The engine's own workflow
-needs the same rewrite; it lives in the engine repository, and this app does
-not change that pin.
+other listed URL forms resolve to HTTPS and that `brittonr/rats` still resolves
+to SSH. The Specifications job never evaluates Crane or Octet and remains
+available without a secret.
 
 Nix is installed by the pinned `cachix/install-nix-action` revision, which
 installs Nix 2.36.0. That fetcher runs Git for Git inputs, so the same rewrites
@@ -104,15 +141,6 @@ and `GIT_SSH_COMMAND` apply. Nix's own access token from the install action is
 used only by Nix's GitHub archive fetcher for rate limits; Nix does not pass it
 to Git, so the Git inputs are fetched over anonymous HTTPS. No token or key is
 written into a URL or a log.
-
-If the transports were changed in the repository instead, the required edits
-would be: the three SSH URLs in `flake.nix` (`octet`, `mnemeCore`, and the
-`ratsSrc` fetch), a regenerated `flake.lock`, the eleven `mneme-core` entries in
-`Cargo.toml` and their `Cargo.lock` sources, and `CORE_REPO_URL` in
-`scripts/verify-core-dependency.mjs`, which currently requires the exact SSH
-spelling. `ratsSrc` must remain SSH while Rats is private, and the engine's
-`bounded-exec` Cargo pin is outside this repository. The runner-local rewrite
-covers both for a hosted run and avoids touching those pins.
 
 ## Delegated credentials
 

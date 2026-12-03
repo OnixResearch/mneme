@@ -8,12 +8,16 @@ mod cluster;
 mod commands;
 mod direction;
 mod editing;
+mod launch;
 mod navigation;
+mod onboarding;
 mod plugins;
 mod reads;
 mod research;
 mod table;
 mod views;
+
+use launch::*;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
 /// The scrollable that holds the rendered view's parts.
@@ -107,6 +111,20 @@ enum ContextTab {
     Direction,
 }
 
+/// How the shell dispatches workspace reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LoadDispatch {
+    /// Reads run synchronously inside the update handler.
+    ///
+    /// Unit tests and `--render-shell` have no running executor, so a load
+    /// completes before the handler returns and the result reaches the screen
+    /// through the same apply function the background path uses.
+    #[default]
+    Inline,
+    /// Reads run in an iced task and report back with their generation.
+    Background,
+}
+
 enum PreviewImage {
     Loading,
     Ready {
@@ -116,22 +134,15 @@ enum PreviewImage {
     Unavailable,
 }
 
-const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --folder <DIR>           Open a folder of Markdown or AsciiDoc files in\n                                place, keeping the workspace in DIR/.mneme\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
-
-#[derive(Debug)]
-enum Startup {
-    Run(Config),
-    RenderShell(Config),
-    Help,
-    Version,
-}
-
 pub fn run() -> iced::Result {
-    let config = match parse_args() {
-        Ok(Startup::Run(config)) => Config {
-            settings: mneme_desktop::notes::prefs::Store::directory(),
-            ..config
-        },
+    let (config, workspace_choice) = match launch::parse_args() {
+        Ok(Startup::Run(config, choice)) => (
+            Config {
+                settings: mneme_desktop::notes::prefs::Store::directory(),
+                ..config
+            },
+            choice,
+        ),
         Ok(Startup::RenderShell(config)) => {
             match render_headless_report(&config) {
                 Ok(report) => println!("{report}"),
@@ -155,140 +166,20 @@ pub fn run() -> iced::Result {
             std::process::exit(2);
         }
     };
-    iced::application(move || State::start(config.clone()), update, view)
-        .title("Mneme")
-        .theme(navigation::remembered::window_theme)
-        .window(window_settings())
-        // The generic sans-serif family may resolve to no registered face; the
-        // embedded face then keeps every label readable.
-        .default_font(mneme_desktop::design::typeface::support().body())
-        .scale_factor(|state: &State| state.zoom.factor())
-        .subscription(subscription)
-        .run()
-}
-
-/// The window the shell asks for.
-///
-/// The requested size is a preference: a tiling compositor assigns its own,
-/// which is why the shell lays itself out per width (see [`view`]).
-fn window_settings() -> iced::window::Settings {
-    // Every field other than size, minimum size and identity keeps the value
-    // iced's own default gives it.
-    iced::window::Settings {
-        size: iced::Size::new(1360.0, 860.0),
-        maximized: false,
-        fullscreen: false,
-        position: iced::window::Position::Default,
-        min_size: Some(iced::Size::new(
-            mneme_desktop::design::MIN_WINDOW_WIDTH,
-            mneme_desktop::design::MIN_WINDOW_HEIGHT,
-        )),
-        max_size: None,
-        visible: true,
-        resizable: true,
-        minimizable: true,
-        closeable: true,
-        decorations: true,
-        transparent: false,
-        blur: false,
-        level: iced::window::Level::Normal,
-        icon: None,
-        exit_on_close_request: true,
-        platform_specific: platform_window(),
-    }
-}
-
-/// Name the window after the installed desktop entry, so launchers, task
-/// switchers and compositor rules can match it.
-#[cfg(target_os = "linux")]
-fn platform_window() -> iced::window::settings::PlatformSpecific {
-    iced::window::settings::PlatformSpecific {
-        application_id: mneme_desktop::APP_ID.to_owned(),
-        override_redirect: false,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn platform_window() -> iced::window::settings::PlatformSpecific {
-    iced::window::settings::PlatformSpecific::default()
-}
-
-#[allow(unknown_lints, ambient_env)] // process argument boundary for the launcher
-fn parse_args() -> Result<Startup, String> {
-    parse_arguments(std::env::args().skip(1))
-}
-
-/// Parse the launcher arguments after the program name.
-fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, String> {
-    let mut workspace: Option<std::path::PathBuf> = None;
-    let mut scope = "user:default".to_owned();
-    let mut document: Option<String> = None;
-    let mut is_render_shell = false;
-    let mut is_folder = false;
-    let mut arguments = arguments;
-    while let Some(argument) = arguments.next() {
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_owned())),
-            None => (argument.as_str(), None),
-        };
-        let mut take_value = |flag: &str| -> Result<String, String> {
-            if let Some(value) = inline.clone() {
-                return accept_value(flag, value);
-            }
-            let value = arguments
-                .next()
-                .ok_or_else(|| format!("{flag} requires a value"))?;
-            accept_value(flag, value)
-        };
-        match name {
-            "-h" | "--help" => return Ok(Startup::Help),
-            "-V" | "--version" => return Ok(Startup::Version),
-            "--workspace" => workspace = Some(std::path::PathBuf::from(take_value("--workspace")?)),
-            "--folder" => {
-                workspace = Some(std::path::PathBuf::from(take_value("--folder")?));
-                is_folder = true;
-            }
-            "--scope" => scope = take_value("--scope")?,
-            "--document" => document = Some(take_value("--document")?),
-            "--render-shell" => {
-                workspace = Some(std::path::PathBuf::from(take_value("--render-shell")?));
-                is_render_shell = true;
-            }
-            other => return Err(format!("unknown argument {other:?}")),
-        }
-    }
-    let scope = parse_scope(&scope)?;
-    let document = match document {
-        Some(document) => Some(parse_document(&document)?),
-        None => None,
-    };
-    let config = Config {
-        workspace: workspace.unwrap_or_else(mneme_desktop::notes::default_workspace_path),
-        scope,
-        document,
-        is_folder,
-        settings: None,
-    };
-    Ok(if is_render_shell {
-        Startup::RenderShell(config)
-    } else {
-        Startup::Run(config)
-    })
-}
-
-/// Validate one flag value.
-///
-/// A flag followed by another flag or an empty token is a missing value, not a
-/// path: accepting it would create a workspace named `--help` in the launch
-/// directory (DesktopAudit-12).
-fn accept_value(flag: &str, value: String) -> Result<String, String> {
-    if value.is_empty() {
-        return Err(format!("{flag} requires a value"));
-    }
-    if value.starts_with('-') {
-        return Err(format!("{flag} requires a value, not {value:?}"));
-    }
-    Ok(value)
+    iced::application(
+        move || State::start(config.clone(), workspace_choice),
+        update,
+        view,
+    )
+    .title("Mneme")
+    .theme(navigation::remembered::window_theme)
+    .window(launch::window_settings())
+    // The generic sans-serif family may resolve to no registered face; the
+    // embedded face then keeps every label readable.
+    .default_font(mneme_desktop::design::typeface::support().body())
+    .scale_factor(|state: &State| state.zoom.factor())
+    .subscription(subscription)
+    .run()
 }
 
 /// The periodic revalidation poll, the window's size and dropped files.
@@ -350,10 +241,13 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
             None
         }
     });
-    let mut subscriptions = vec![revalidate, resized, dropped];
+    let mut subscriptions = vec![revalidate, resized];
+    if !state.folder_open.has_dialog() {
+        subscriptions.push(dropped);
+    }
     // With no note open no editor takes Ctrl+V, so a paste no field captured
     // takes in a clipboard image or copied files as a new note.
-    if state.controller.is_none() {
+    if state.controller.is_none() && !state.folder_open.has_dialog() {
         subscriptions.push(iced::event::listen_with(uncaptured_paste));
     }
     // Autosave asks on a short timer only while there is a draft to save.
@@ -407,32 +301,6 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         );
     }
     iced::Subscription::batch(subscriptions)
-}
-
-#[derive(Clone, Debug)]
-struct Config {
-    workspace: std::path::PathBuf,
-    scope: mneme_core::ScopeId,
-    document: Option<mneme_core::RecordId>,
-    /// Whether `workspace` is a folder of notes opened in place.
-    is_folder: bool,
-    /// Mneme's configuration directory, which keeps each vault's settings;
-    /// without one, settings last only while the window is open.
-    settings: Option<std::path::PathBuf>,
-}
-
-/// How the shell dispatches workspace reads.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum LoadDispatch {
-    /// Reads run synchronously inside the update handler.
-    ///
-    /// Unit tests and `--render-shell` have no running executor, so a load
-    /// completes before the handler returns and the result reaches the screen
-    /// through the same apply function the background path uses.
-    #[default]
-    Inline,
-    /// Reads run in an iced task and report back with their generation.
-    Background,
 }
 
 /// The newest storage read this shell dispatched.
@@ -584,6 +452,7 @@ struct State {
     dark: bool,
     vault_created: bool,
     vault: Option<mneme_desktop::notes::Vault>,
+    folder_open: onboarding::Session,
     /// The open vault's settings in the configuration directory, when there
     /// is one and it could be read.
     prefs: Option<mneme_desktop::notes::prefs::Store>,
@@ -821,28 +690,35 @@ impl State {
         let (keymap, _) =
             mneme_desktop::keys::Keymap::resolve(mneme_desktop::keys::DEFAULT_SHORTCUTS, None);
         State {
-            dark: true,
-            backlink_limit: BACKLINK_PAGE,
-            table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
-            graph_detail_limit: GRAPH_DETAIL_PAGE,
-            checkpoint_limit: CHECKPOINT_PAGE,
             local_today: local_today_from_system_clock(),
             dictionary,
             dictionary_location,
             dictionary_problem,
             keymap,
+            ..Self::shell_defaults()
+        }
+    }
+
+    fn shell_defaults() -> Self {
+        State {
+            dark: true,
+            backlink_limit: BACKLINK_PAGE,
+            table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
+            graph_detail_limit: GRAPH_DETAIL_PAGE,
+            checkpoint_limit: CHECKPOINT_PAGE,
             ..State::default()
         }
     }
 
     fn new(config: Config) -> Self {
-        let (state, _task) = Self::with_dispatch(config, LoadDispatch::Inline);
+        let (state, _task) =
+            Self::with_dispatch(config, LoadDispatch::Inline, WorkspaceChoice::ExplicitPath);
         state
     }
 
     /// Start the running window: storage reads run in background tasks.
-    fn start(config: Config) -> (Self, iced::Task<Message>) {
-        let (state, task) = Self::with_dispatch(config, LoadDispatch::Background);
+    fn start(config: Config, choice: WorkspaceChoice) -> (Self, iced::Task<Message>) {
+        let (state, task) = Self::with_dispatch(config, LoadDispatch::Background, choice);
         // The window reports its size only when it changes, so the zoom bound
         // reads the size it opened with.
         let size = iced::window::latest()
@@ -856,9 +732,16 @@ impl State {
     /// Opening a workspace may run recovery over all of it, so the running
     /// window dispatches it and shows its first frame at once; the inline path
     /// opens it before returning.
-    fn with_dispatch(config: Config, dispatch: LoadDispatch) -> (Self, iced::Task<Message>) {
+    fn with_dispatch(
+        config: Config,
+        dispatch: LoadDispatch,
+        choice: WorkspaceChoice,
+    ) -> (Self, iced::Task<Message>) {
         let mut state = State::initial();
         state.work.dispatch = dispatch;
+        if choice == WorkspaceChoice::DefaultPath {
+            state.folder_open = onboarding::Session::AwaitingDefault;
+        }
         state.canvas.directory = if config.is_folder {
             Some(config.workspace.clone())
         } else {
@@ -876,15 +759,16 @@ impl State {
         navigation::remembered::load_assistant_settings(&mut state, config.settings.as_deref());
         match dispatch {
             LoadDispatch::Inline => {
-                let task = apply_boot(&mut state, boot(config));
+                let task = apply_boot(&mut state, boot(config, choice));
                 (state, task)
             }
             LoadDispatch::Background => {
                 state.message = format!("opening workspace {} …", config.workspace.display());
-                let task =
-                    iced::Task::perform(async move { boot(config) }, |result| Message::Booted {
+                let task = iced::Task::perform(async move { boot(config, choice) }, |result| {
+                    Message::Booted {
                         result: Delivery::new(result),
-                    });
+                    }
+                });
                 (state, task)
             }
         }
@@ -1205,6 +1089,9 @@ impl mneme_desktop::preview::view::Messages for Message {
 
 #[derive(Debug, Clone)]
 enum Message {
+    FolderOpen(onboarding::Action),
+    /// Work dispatched before the provisional default vault may have changed.
+    InitialVaultReply(Box<Message>),
     Research(research::Event),
     Direction(direction::Action),
     NoteFilter(String),
@@ -1631,6 +1518,7 @@ struct BootResult {
     requested: Option<mneme_core::RecordId>,
     /// Whether no ledger existed before this start.
     was_missing: bool,
+    initial_revision: Option<mneme_core::WorkspaceRevisionId>,
     opened: Result<Opened, String>,
     /// The first sync of a folder vault, when the vault keeps its notes in a
     /// folder.
@@ -1643,7 +1531,7 @@ struct BootResult {
 ///
 /// This may run recovery over the whole workspace, so the running window calls
 /// it off the UI thread.
-fn boot(config: Config) -> BootResult {
+fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
     let is_folder = config.is_folder;
     let settings = config.settings.clone();
     let root = config.workspace;
@@ -1667,6 +1555,7 @@ fn boot(config: Config) -> BootResult {
     };
     let mut synced = None;
     let mut prefs = None;
+    let mut initial_revision = None;
     let opened = vault.map_err(|error| error.to_string()).map(|vault| {
         let vault = match canvas_directory.as_deref() {
             Some(directory) if !is_folder => vault.with_canvas_directory(directory),
@@ -1681,12 +1570,21 @@ fn boot(config: Config) -> BootResult {
             synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
         }
         let index = vault.index().map_err(|error| error.to_string());
+        let is_first_default_open = choice == WorkspaceChoice::DefaultPath
+            && was_missing
+            && !is_folder
+            && config.document.is_none();
+        if is_first_default_open && let Ok(index) = &index {
+            initial_revision = onboarding::pristine_revision(&vault)
+                .filter(|revision| *revision == index.key().revision);
+        }
         Opened { vault, index }
     });
     BootResult {
         root,
         requested: config.document,
         was_missing,
+        initial_revision,
         opened,
         synced,
         prefs,
@@ -1703,6 +1601,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
             return iced::Task::none();
         }
     };
+    state.folder_open.complete_startup(result.initial_revision);
     adopt_vault_paths(state, &vault);
     state.message.clear();
     state.vault_created = result.was_missing;
@@ -2963,16 +2862,40 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) -> iced::T
 }
 
 fn update(state: &mut State, message: Message) -> iced::Task<Message> {
+    let message = match message {
+        Message::InitialVaultReply(_) if state.folder_open.is_adopted() => {
+            return iced::Task::none();
+        }
+        Message::InitialVaultReply(message) => *message,
+        message => message,
+    };
     let task = update_message(state, message);
     let fence = editing::dictating::guard(state);
     let task = iced::Task::batch([task, fence]);
-    match plugins::due(state) {
+    let task = match plugins::due(state) {
         Some(layouts) => iced::Task::batch([task, layouts]),
         None => task,
+    };
+    if state.folder_open.is_initial() {
+        task.map(|message| match message {
+            Message::InitialVaultReply(_) => message,
+            message => Message::InitialVaultReply(Box::new(message)),
+        })
+    } else {
+        task
     }
 }
 
 fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
+    match message {
+        Message::FolderOpen(action) => return onboarding::update(state, action),
+        Message::Escape if state.folder_open.has_dialog() => {
+            return onboarding::update(state, onboarding::Action::Cancel);
+        }
+        Message::WindowResized(_) | Message::ReadFinished { .. } => {}
+        _ if state.folder_open.has_dialog() => return iced::Task::none(),
+        _ => onboarding::observe(state, &message),
+    }
     if let Message::Research(event) = message {
         return research::update(state, event);
     }
@@ -3029,8 +2952,8 @@ fn update_export_form(state: &mut State, message: &Message) -> Option<iced::Task
 fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
     if let Message::Booted { result } = message {
         return Some(match result.take() {
-            Some(result) => apply_boot(state, result),
-            None => iced::Task::none(),
+            Some(result) if state.vault.is_none() => apply_boot(state, result),
+            Some(_) | None => iced::Task::none(),
         });
     }
     if let Message::NoteLoaded {
@@ -3070,7 +2993,9 @@ fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<
 fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::Direction(action) => direction::update(state, action),
-        Message::Booted { .. }
+        Message::FolderOpen(_)
+        | Message::InitialVaultReply(_)
+        | Message::Booted { .. }
         | Message::NoteLoaded { .. }
         | Message::PanelsLoaded { .. }
         | Message::ReadFinished { .. }
@@ -4881,6 +4806,9 @@ fn handle_recall_finished(
 }
 
 fn view(state: &State) -> iced::Element<'_, Message> {
+    if let Some(dialog) = onboarding::view(state) {
+        return dialog;
+    }
     // The pane arrangement follows the width the compositor actually gives the
     // window, not the width it asked for.
     let shell = iced::widget::responsive(move |size| {

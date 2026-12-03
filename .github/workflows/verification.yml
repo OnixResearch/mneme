@@ -1,6 +1,7 @@
 name: Verification
 
-# The specifications and PR fast checks always run with zero secrets.
+# The specifications and PR fast checks (including mneme-notes Rust tests)
+# always run without a Rats deploy key.
 # The headless Rust fast lane runs on pull requests, pushes, and manual
 # dispatches whenever MNEME_RATS_DEPLOY_KEY is configured (`mneme-cli` and
 # `mneme-eval` currently depend on `mneme-desktop` -> private `vendor/rats`).
@@ -64,17 +65,7 @@ jobs:
         with:
           node-version: "22.12.0"
       - name: Verify mneme-core pin consistency
-        run: |
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { pinnedCoreRevision } from "./scripts/verify-core-dependency.mjs";
-            const pin = pinnedCoreRevision({
-              cargoManifest: readFileSync("Cargo.toml", "utf8"),
-              cargoLock: readFileSync("Cargo.lock", "utf8"),
-              flakeLock: JSON.parse(readFileSync("flake.lock", "utf8")),
-            });
-            console.log(`Verified mneme-core pin: ${pin.revision} (${pin.narHash})`);
-          '
+        run: node scripts/verify-core-dependency.mjs verify
       - name: Run candidate gate and loop-control tests
         run: node --test scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs
       - name: Install Nix
@@ -92,6 +83,10 @@ jobs:
           nix build --no-link --no-update-lock-file --print-build-logs
           .#checks.x86_64-linux.rust-format
           .#checks.x86_64-linux.loop-control
+      - name: Run locked offline mneme-notes tests without Rats
+        run: >-
+          nix build --no-link --no-update-lock-file --print-build-logs
+          .#checks.x86_64-linux.notes-tests
       - name: Remove temporary git config
         if: always()
         run: rm -f "$RUNNER_TEMP/mneme_gitconfig"

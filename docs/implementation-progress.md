@@ -4513,6 +4513,36 @@ This verifies the candidate engine pin and CLI behavior. Keep the capture
 changes active: held-out recognition quality, physical Android and
 microphone qualification remain outstanding.
 
+### First-launch folder and installed recall verification
+
+Application `7f46dc7f` adds the first-launch folder chooser and extends both
+candidate-only gates. The four `first_folder` tests exercised keyboard focus,
+cancellation, path validation, durable draft custody and late replies. The
+packaged `installed-package` gate passed exact source-revision and byte-span
+recall before and after scoped restore, and denied a foreign scope. The same
+package passed `native-ui` under Xvfb: zero-argument startup, keyboard folder
+open, three in-place imports with byte-identical originals, a persisted draft,
+and Ctrl+S publication before the autosave threshold.
+
+The new no-key `notes-tests` check at `9c5c23cc` passed all 177 tests in an
+export without `vendor/rats` or SSH access, using the exact engine source
+already in the local Nix store. A disposable wiki-link regression compiled and
+failed 12 tests, including the anchor case. `npm run check` passed all 63
+tooling tests. Hosted Actions and the full completion controller were not run.
+This candidate initially used a local engine audit pin, so hosted verification
+was not available for it. The engine repairs are now published at
+`6917da342c` and pinned across both Cargo workspaces and Nix. The
+[packaged keyboard and publication pilot](benchmarks.md#packaged-keyboard-and-publication-pilot)
+and controller traces are loaded-host measurements, separate from the
+[frozen comparison](benchmarks.md#frozen-latency-result) that rejected
+scratch reuse for issue #17.
+
+The exact-pinned `7fb71171` package passed the installed and native Xvfb gates
+again. Strict acceptance passed 538 cases with no failures, skips or missing
+cases. The pinned `6917da342c` proof check replayed 416 theorems. The keyless
+lane passed after changing the signal-test readiness line to plain bytes:
+forced terminal colors no longer interfere with the PID assertion.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

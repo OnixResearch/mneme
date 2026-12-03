@@ -7,6 +7,7 @@ use super::*;
 mod cancel;
 mod canvas;
 mod enginepanels;
+mod firstlaunch;
 mod hover;
 mod ink;
 mod keystrokes;
@@ -1613,7 +1614,7 @@ fn a_deleted_notes_snippets_are_cleared_when_the_next_note_loads() {
 }
 
 fn parse(items: &[&str]) -> Result<Startup, String> {
-    parse_arguments(items.iter().map(|item| (*item).to_owned()))
+    launch::parse_arguments(items.iter().map(|item| (*item).to_owned()))
 }
 
 #[test]
@@ -1641,30 +1642,38 @@ fn arguments_refuse_a_flag_with_a_missing_value() {
 #[test]
 fn arguments_accept_real_values_in_either_form() {
     let startup = parse(&["--workspace", "/tmp/ws", "--scope=project:cedar"]).expect("run");
-    assert!(matches!(startup, Startup::Run(_)), "{startup:?}");
-    if let Startup::Run(config) = startup {
+    assert!(
+        matches!(startup, Startup::Run(_, WorkspaceChoice::ExplicitPath)),
+        "{startup:?}"
+    );
+    if let Startup::Run(config, _) = startup {
         assert_eq!(config.workspace, std::path::PathBuf::from("/tmp/ws"));
         assert_eq!(config.scope.to_string(), "project:cedar");
         assert!(config.document.is_none());
         assert!(!config.is_folder);
     }
     let folder = parse(&["--folder", "/tmp/notes"]).expect("folder");
-    if let Startup::Run(config) = folder {
+    assert!(
+        matches!(folder, Startup::Run(_, WorkspaceChoice::ExplicitPath)),
+        "expected an explicit folder launch: {folder:?}"
+    );
+    if let Startup::Run(config, WorkspaceChoice::ExplicitPath) = folder {
         assert_eq!(config.workspace, std::path::PathBuf::from("/tmp/notes"));
         assert!(config.is_folder, "--folder opens the folder in place");
-    } else {
-        assert!(matches!(folder, Startup::Run(_)), "{folder:?}");
     }
     assert!(matches!(
         parse(&["--workspace=/tmp/ws"]).expect("run"),
-        Startup::Run(_)
+        Startup::Run(_, WorkspaceChoice::ExplicitPath)
     ));
     assert!(matches!(parse(&["--help"]).expect("help"), Startup::Help));
     assert!(matches!(
         parse(&["--render-shell=/tmp/ws"]).expect("render"),
         Startup::RenderShell(_)
     ));
-    assert!(matches!(parse(&[]).expect("defaults"), Startup::Run(_)));
+    assert!(matches!(
+        parse(&[]).expect("defaults"),
+        Startup::Run(_, WorkspaceChoice::DefaultPath)
+    ));
 }
 
 #[test]
@@ -4282,7 +4291,11 @@ fn the_window_starts_before_the_workspace_is_opened() {
         drop(state);
         (temp, config)
     };
-    let (mut state, _task) = State::with_dispatch(state_config.clone(), LoadDispatch::Background);
+    let (mut state, _task) = State::with_dispatch(
+        state_config.clone(),
+        LoadDispatch::Background,
+        WorkspaceChoice::ExplicitPath,
+    );
     assert!(
         state.vault.is_none(),
         "the workspace was opened before the window started"
@@ -4317,7 +4330,11 @@ fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
         is_folder: false,
         settings: None,
     };
-    let (mut state, _task) = State::with_dispatch(config.clone(), LoadDispatch::Background);
+    let (mut state, _task) = State::with_dispatch(
+        config.clone(),
+        LoadDispatch::Background,
+        WorkspaceChoice::ExplicitPath,
+    );
     deliver_boot(&mut state, config);
     assert!(state.vault.is_none());
     assert!(state.message.contains("workspace"), "{}", state.message);
@@ -4327,7 +4344,7 @@ fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
 /// Run the startup read a background dispatch would run and deliver its message.
 fn deliver_boot(state: &mut State, config: Config) {
     let message = Message::Booted {
-        result: Delivery::new(boot(config)),
+        result: Delivery::new(boot(config, WorkspaceChoice::ExplicitPath)),
     };
     let clone = message.clone();
     let _ = update(state, clone);

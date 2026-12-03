@@ -7,6 +7,27 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
+## First use
+
+1. Launch **Mneme** from your app launcher, or run `mneme-desktop`.
+2. On first launch, before working in the new vault, choose **Open existing
+   folder…**. You can also press **Ctrl+K**, type `Open existing folder`, and
+   press **Enter**. Enter the full path to your Markdown folder. To reopen the
+   folder later, use `mneme-desktop --folder "/absolute/path/to/notes"`. Mneme
+   opens the files in place and keeps its workspace in the folder's `.mneme`
+   directory.
+3. To connect a trusted local agent, create a private `session.json` (mode `0600`)
+   with the absolute path to that workspace and only the scope you intend to share:
+
+   ```json
+   {"principal":"local-agent","workspace_root":"/absolute/path/to/notes/.mneme","scopes":["user:default"]}
+   ```
+
+   Configure the client to launch `mneme agent mcp --session /absolute/path/to/session.json`
+   over stdio. Only do this for a client you trust with that scope: the local
+   session file supplies the scope allowlist, not a login or read-only restriction.
+   See [typed MCP tools](docs/api-evaluation.md#typed-mcp-operation-tools).
+
 **Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json)
 tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping
 the 88 implemented and archived changes separate from the 5 active capture

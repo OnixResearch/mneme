@@ -430,6 +430,12 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
     let mut commands = Vec::with_capacity(36);
     commands.extend(primary_commands(state));
+    if onboarding::is_offered(state) {
+        commands.push(Command {
+            label: onboarding::LABEL,
+            message: Message::FolderOpen(onboarding::Action::Begin),
+        });
+    }
     commands.push(Command {
         label: "Research workspace…",
         message: Message::Research(research::Event::Open),

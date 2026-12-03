@@ -780,13 +780,10 @@ impl Vault {
     /// Create a new note in `format` and return its canonical document
     /// identity.
     ///
-    /// The working file is the source of truth for the import. A pre-existing
-    /// working file is reused only when it is byte-identical to the initial
-    /// source, so an interrupted creation can be retried without overwriting
-    /// someone else's file. The command identity covers the path, the revision
-    /// the attempt was based on and the initial bytes, so creating a title that
-    /// an earlier, since-moved note used is a new command; a working file this
-    /// attempt created is removed when the import fails.
+    /// The coordinator refuses an occupied path and commits the initial bytes
+    /// before publishing the working file.
+    /// If publication is not confirmed, the error reports that the note was
+    /// committed rather than implying that creation was rolled back.
     pub fn create_note(
         &self,
         title: &str,
@@ -808,14 +805,6 @@ impl Vault {
         source: &str,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
-        let source_length = u64::try_from(source.len()).map_err(|_| {
-            crate::model::UiError::State("source is larger than a note may be".to_owned())
-        })?;
-        if source_length > mneme_store::payload::MAX_WORKING_FILE_BYTES {
-            return Err(crate::model::UiError::State(
-                "source is larger than a note may be".to_owned(),
-            ));
-        }
         let path = format!(
             "{}.{}",
             mneme_notes::linking::slug(&title),
@@ -859,69 +848,49 @@ impl Vault {
             .map(|document| (document, true))
     }
 
-    /// Import exact initial bytes as one new note at `path`.
+    /// Commit and publish exact initial bytes as one new note at `path`.
     fn create_source(
         &self,
         title: &str,
         path: &str,
-        initial: &str,
+        source: &str,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        ensure_available(path, &mut workspace)?;
         let base = workspace.current_revision()?;
-        let digest = mneme_core::ContentDigest::of_source_bytes(initial.as_bytes());
-        let idempotency_key = format!("ui-create-{}-{}-{}", path, base.to_hex(), digest.to_hex());
-        let working = mneme_store::payload::working_directory(&self.root)?.join(path);
-        let mut needs_working_file_cleanup = false;
-        match std::fs::read(&working) {
-            Ok(bytes) if bytes == initial.as_bytes() => {}
-            Ok(_) => {
-                return Err(crate::model::UiError::Conflict(format!(
-                    "a working file already exists at {path}"
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                mneme_store::payload::publish_working_file(&self.root, path, initial.as_bytes())
-                    .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
-                needs_working_file_cleanup = true;
-            }
-            Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
-        }
-        let request = mneme_doc::ImportRequest {
+        let bytes = source.as_bytes();
+        let digest = mneme_core::ContentDigest::of_source_bytes(bytes);
+        let path_digest = mneme_core::ContentDigest::of_source_bytes(path.as_bytes());
+        let request = || mneme_doc::ImportRequest {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             base_revision: base,
-            idempotency_key,
+            idempotency_key: format!(
+                "ui-create-{}-{}-{}",
+                path_digest.to_hex(),
+                base.to_hex(),
+                digest.to_hex()
+            ),
             document_id: None,
             path: path.to_owned(),
             title: Some(title.to_owned()),
             policy: import_policy(),
             render_config: import_render_config(),
         };
-        let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request.clone());
+        let mut documents = mneme_doc::Documents::new(&mut workspace);
+        let result = documents.create_source(request(), bytes);
         let result = match result {
             Err(error) if crate::model::may_have_committed(&error) => {
-                mneme_doc::Documents::new(&mut workspace).import_working_file(request)
+                documents.create_source(request(), bytes)
             }
             other => other,
         };
-        match result {
-            Ok(revision) if revision.path == path => Ok(revision.document_id),
-            Ok(_) => Err(crate::model::UiError::Conflict(
-                "the created note was not committed at its own path".to_owned(),
-            )),
-            Err(error) => {
-                if needs_working_file_cleanup {
-                    // The import failure is the outcome the caller acts on;
-                    // removing the working file this attempt created is
-                    // best-effort cleanup.
-                    #[allow(unknown_lints, ignored_result)]
-                    // best-effort cleanup after the reported import failure
-                    let _ = std::fs::remove_file(&working);
-                }
-                Err(error.into())
+        let revision = result.map_err(|error| match error {
+            mneme_doc::DocumentError::Conflict(reason) => {
+                crate::model::UiError::Conflict(format!("{reason} at {path}"))
             }
-        }
+            error => error.into(),
+        })?;
+        created_document(path, &revision)
     }
 
     /// Rename a note's title and logical path in one committed revision.
@@ -2500,19 +2469,30 @@ impl HistorySourceReader {
     }
 }
 
-fn ensure_available(
+fn created_document(
     path: &str,
-    workspace: &mut mneme_store::Workspace,
-) -> Result<(), crate::model::UiError> {
-    if mneme_doc::Documents::new(workspace)
-        .document_by_path(path)?
-        .is_some()
-    {
-        return Err(crate::model::UiError::Conflict(format!(
-            "a note already exists at {path}"
+    revision: &mneme_doc::DocumentRevision,
+) -> Result<mneme_core::RecordId, crate::model::UiError> {
+    let [publication] = revision.publications.as_slice() else {
+        return Err(crate::model::UiError::State(format!(
+            "note committed, but there is no single publication receipt for {path}"
+        )));
+    };
+    if publication.path != path || revision.path != path {
+        return Err(crate::model::UiError::State(format!(
+            "note committed, but the publication receipt does not match {path}"
         )));
     }
-    Ok(())
+    match publication.state {
+        mneme_store::PublicationState::Published => Ok(revision.document_id),
+        mneme_store::PublicationState::Diverged => Err(crate::model::UiError::Conflict(format!(
+            "note committed but not published: an external edit was kept at {path}"
+        ))),
+        state => Err(crate::model::UiError::State(format!(
+            "note committed, but publication is {} at {path}",
+            state.as_str()
+        ))),
+    }
 }
 
 fn note_change(

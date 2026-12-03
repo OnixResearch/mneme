@@ -98,7 +98,8 @@ pub(crate) fn run_workspace_query(
     let bounded =
         mneme_cli::globalworkspace::workspace_query(&mut workspace, &request).map_err(gw_error)?;
 
-    // Emit the exact compact bytes covered by the response budget.
+    // The library rechecks after packing. Write those exact bytes immediately,
+    // without a newline or any further framing; the check does not lock stdout.
     crate::write_stdout(&bounded.serialized_json)?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -146,7 +147,7 @@ fn proposal_request(
     let at = parse_optional_timestamp(options.at.as_deref())?;
     Ok(mneme_cli::globalworkspace::ProposeConsolidationRequest {
         input,
-        actor: options.actor,
+        actor: options.actor.trim().to_owned(),
         idempotency_key: options.idempotency_key,
         at,
     })
@@ -181,7 +182,7 @@ fn review_request(
     Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
         proposal_id,
         action,
-        actor: options.actor,
+        actor: options.actor.trim().to_owned(),
         policy: options.policy,
         rationale,
         at,
@@ -212,5 +213,13 @@ fn parse_optional_timestamp(raw: Option<&str>) -> Result<mneme_core::Timestamp, 
 }
 
 fn gw_error(error: mneme_cli::globalworkspace::WorkspaceError) -> crate::CliError {
-    crate::CliError::Message(error.to_string())
+    let message = match error {
+        mneme_cli::globalworkspace::WorkspaceError::StaleEligibility { pinned, current } => {
+            // The CLI's standard `error:` stderr line; never emit a bundle on stdout.
+            serde_json::json!({ "code": "stale-eligibility", "pinned": pinned, "current": current })
+                .to_string()
+        }
+        other => other.to_string(),
+    };
+    crate::CliError::Message(message)
 }

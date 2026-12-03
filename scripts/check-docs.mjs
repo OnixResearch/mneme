@@ -133,19 +133,10 @@ const plan = JSON.parse(await read('docs/plan.json'));
 const optionalPlanning = await loadOptionalPlanning(root, plan, expectedCapabilities);
 for (const error of optionalPlanning.errors) fail(error);
 
-// Eval-graduation index: load registered mneme-eval suites from
-// `fixtures/evaluation/manifest.json` and `acceptance/required-capabilities.json`.
-// Any non-tooling capability promoted to `docs/plan.json` (either implemented
-// or explicitly marked `graduatedFrom: "experiments"`) must register at least
-// one `mneme-eval` suite with an existing fixture file.
-const manifestSuites = new Set();
-const evalSuitesByCapability = new Map();
-const addCapabilitySuite = (capabilityName, suiteId) => {
-  if (!capabilityName || !suiteId) return;
-  const set = evalSuitesByCapability.get(capabilityName) ?? new Set();
-  set.add(suiteId);
-  evalSuitesByCapability.set(capabilityName, set);
-};
+// Fixture registrations locate cases; only the acceptance manifest binds them
+// to product capabilities. Fixture labels and suite names do not imply a binding.
+const fixturePathsBySuite = new Map();
+const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const evalManifestPath = 'fixtures/evaluation/manifest.json';
 const evalManifestStat = await exists(path.join(root, evalManifestPath));
 if (!evalManifestStat?.isFile()) {
@@ -154,8 +145,8 @@ if (!evalManifestStat?.isFile()) {
   let evalManifest;
   try { evalManifest = JSON.parse(await read(evalManifestPath)); }
   catch (error) { fail(`${evalManifestPath}: ${error.message}`); }
-  if (evalManifest) {
-    if (evalManifest.format !== 'mneme.evaluation-fixtures' || evalManifest.version !== 1 || !Array.isArray(evalManifest.fixtures)) {
+  if (evalManifest !== undefined) {
+    if (evalManifest?.format !== 'mneme.evaluation-fixtures' || evalManifest.version !== 1 || !Array.isArray(evalManifest.fixtures)) {
       fail(`${evalManifestPath}: invalid evaluation fixture manifest envelope`);
     } else {
       for (const entry of evalManifest.fixtures) {
@@ -174,47 +165,84 @@ if (!evalManifestStat?.isFile()) {
           fail(`${evalManifestPath}: missing fixture file fixtures/evaluation/${entry.path} for suite ${entry.suite}`);
           continue;
         }
-        manifestSuites.add(entry.suite);
-        if (typeof entry.capability === 'string' && entry.capability.trim()) {
-          addCapabilitySuite(entry.capability.trim(), entry.suite);
+        if (entry.capabilities !== undefined
+          && (!Array.isArray(entry.capabilities) || !entry.capabilities.every(nonempty))) {
+          fail(`${evalManifestPath}: fixture entry ${entry.id ?? entry.suite} has invalid capabilities list`);
         }
-        if (entry.capabilities !== undefined) {
-          if (!Array.isArray(entry.capabilities) || !entry.capabilities.every((c) => typeof c === 'string' && c.trim())) {
-            fail(`${evalManifestPath}: fixture entry ${entry.id ?? entry.suite} has invalid capabilities list`);
-          } else {
-            for (const cap of entry.capabilities) addCapabilitySuite(cap.trim(), entry.suite);
-          }
-        }
-        if (typeof entry.id === 'string' && entry.id.trim()) {
-          addCapabilitySuite(entry.id.trim(), entry.suite);
-        }
-        addCapabilitySuite(entry.suite, entry.suite);
-        const slash = entry.suite.indexOf('/');
-        if (slash >= 0 && slash + 1 < entry.suite.length) {
-          addCapabilitySuite(entry.suite.slice(slash + 1), entry.suite);
-        }
+        const paths = fixturePathsBySuite.get(entry.suite) ?? [];
+        paths.push(relative(fixtureFile));
+        fixturePathsBySuite.set(entry.suite, paths);
       }
     }
   }
 }
 
+// Check that declared IDs resolve to actual fixtures. The evaluator owns runner
+// recognition, exact case coverage, and whether the cases pass.
+const fixtureCasesBySuite = new Map();
+async function fixtureCaseIds(suite) {
+  if (fixtureCasesBySuite.has(suite)) return fixtureCasesBySuite.get(suite);
+  const ids = new Set();
+  for (const file of fixturePathsBySuite.get(suite)) {
+    try {
+      const fixture = JSON.parse(await read(file));
+      if (fixture?.format !== 'mneme.fixture-file' || fixture.version !== 1
+        || fixture.suite !== suite || !Array.isArray(fixture.cases)) {
+        fail(`${file}: invalid fixture envelope for suite ${suite}`);
+        continue;
+      }
+      for (const entry of fixture.cases) ids.add(entry?.id);
+    } catch (error) {
+      fail(`${file}: ${error.message}`);
+    }
+  }
+  fixtureCasesBySuite.set(suite, ids);
+  return ids;
+}
+
 const requiredCapsPath = 'acceptance/required-capabilities.json';
+const acceptanceByCapability = new Map();
 if ((await exists(path.join(root, requiredCapsPath)))?.isFile()) {
   let requiredCaps;
   try { requiredCaps = JSON.parse(await read(requiredCapsPath)); }
   catch (error) { fail(`${requiredCapsPath}: ${error.message}`); }
-  if (requiredCaps) {
-    if (requiredCaps.format !== 'mneme.required-capabilities' || requiredCaps.version !== 1 || !Array.isArray(requiredCaps.capabilities)) {
+  if (requiredCaps !== undefined) {
+    if (requiredCaps?.format !== 'mneme.required-capabilities' || requiredCaps.version !== 1 || !Array.isArray(requiredCaps.capabilities)) {
       fail(`${requiredCapsPath}: invalid required-capabilities envelope`);
     } else {
       for (const entry of requiredCaps.capabilities) {
-        if (!entry || typeof entry.capability !== 'string' || !Array.isArray(entry.suites)) continue;
-        for (const suite of entry.suites) {
-          if (typeof suite !== 'string' || !suite.trim()) continue;
-          if (!manifestSuites.has(suite)) {
-            fail(`${requiredCapsPath}: capability ${entry.capability} references unregistered suite ${suite}`);
-          } else {
-            addCapabilitySuite(entry.capability, suite);
+        if (!nonempty(entry?.capability) || !nonempty(entry.change)) {
+          fail(`${requiredCapsPath}: each binding must name a capability and change`);
+          continue;
+        }
+        const { capability, change, suites, cases } = entry;
+        const label = `${requiredCapsPath}: capability ${capability}`;
+        if (acceptanceByCapability.has(capability)) fail(`${label} has duplicate bindings`);
+        acceptanceByCapability.set(capability, change);
+        if (!Array.isArray(suites) || !suites.length || !suites.every(nonempty)
+          || new Set(suites).size !== suites.length) {
+          fail(`${label} must name at least one required suite without duplicates`);
+          continue;
+        }
+        if (!cases || typeof cases !== 'object' || Array.isArray(cases)
+          || Object.keys(cases).some((suite) => !suites.includes(suite))) {
+          fail(`${label} must declare cases keyed by its required suites only`);
+          continue;
+        }
+        for (const suite of suites) {
+          if (!fixturePathsBySuite.has(suite)) {
+            fail(`${label} references unregistered suite ${suite}`);
+            continue;
+          }
+          const ids = cases[suite];
+          if (!Object.hasOwn(cases, suite) || !Array.isArray(ids) || !ids.length
+            || !ids.every(nonempty) || new Set(ids).size !== ids.length) {
+            fail(`${label} suite ${suite} must declare at least one case ID without duplicates`);
+            continue;
+          }
+          const fixtureIds = await fixtureCaseIds(suite);
+          for (const id of ids) {
+            if (!fixtureIds.has(id)) fail(`${label} suite ${suite} references missing fixture case ${id}`);
           }
         }
       }
@@ -249,9 +277,8 @@ for (const change of plan.changes) {
     fail(`${change.id}: complete plan requires implemented status`);
   }
   if (change.kind !== 'tooling' && (status === 'implemented' || change.graduatedFrom === 'experiments')) {
-    const registered = evalSuitesByCapability.get(change.capability);
-    if (!registered || registered.size === 0) {
-      fail(`${change.id}: capability ${change.capability} in docs/plan.json requires at least one registered mneme-eval suite in fixtures/evaluation/manifest.json (eval-graduation gate)`);
+    if (acceptanceByCapability.get(change.capability) !== change.id) {
+      fail(`${change.id}: capability ${change.capability} requires an explicit suite/case binding for its owning change in ${requiredCapsPath}`);
     }
   }
   changes.set(change.id, change);

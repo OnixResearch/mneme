@@ -2108,6 +2108,17 @@ fn empty_term_expr_error(loc: &SourceLoc) -> Box<Diagnostic> {
     Diagnostic::boxed_syntax(loc, "invalid-rule-term", "empty term expression")
 }
 
+/// Return the first unbound variable in a parsed extraction target.
+pub fn extract_target_variable(expr: &mneme_datalog::TermExpr) -> Option<&str> {
+    match expr {
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(name)) => Some(name),
+        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(_)) => None,
+        mneme_datalog::TermExpr::Apply { args, .. } => {
+            args.iter().find_map(extract_target_variable)
+        }
+    }
+}
+
 fn parse_datalog_literal(
     text: &str,
     loc: &SourceLoc,

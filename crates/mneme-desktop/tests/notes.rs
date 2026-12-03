@@ -238,6 +238,50 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
 }
 
 #[test]
+fn converted_note_creation_refuses_collisions_and_preserves_exact_bytes() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let mut workspace = test_workspace(temp.path());
+    let path = "team/plan.md";
+    let original = "# Team plan\r\n\r\nAn existing draft.";
+    write_note(temp.path(), path, original);
+    let base = workspace.current_revision().expect("base");
+
+    for source in ["# Team plan\n\nConverted text.\n", original] {
+        let collision = vault.commit_source("Team plan", path, source);
+        assert!(matches!(
+            collision,
+            Err(mneme_desktop::model::UiError::Conflict(_))
+        ));
+    }
+    assert_eq!(workspace.current_revision().expect("head"), base);
+    assert_eq!(
+        mneme_store::payload::read_working_file(temp.path(), path).expect("working file"),
+        Some(original.as_bytes().to_vec())
+    );
+
+    let new_path = "team/plan-copy.md";
+    let document = vault
+        .commit_source("Team plan", new_path, original)
+        .expect("create at unoccupied path");
+    assert_eq!(
+        mneme_doc::Documents::new(&mut workspace)
+            .source_bytes(document)
+            .expect("source"),
+        original.as_bytes()
+    );
+    assert_eq!(
+        mneme_store::payload::read_working_file(temp.path(), new_path).expect("working file"),
+        Some(original.as_bytes().to_vec())
+    );
+    let intents = workspace.publication_intents().expect("publication state");
+    assert_eq!(intents.len(), 1, "expected a single recorded publication");
+    let publication = intents.first().expect("recorded publication");
+    assert_eq!(publication.path, new_path);
+    assert_eq!(publication.state, mneme_store::PublicationState::Published);
+}
+
+#[test]
 fn links_and_backlinks_come_from_committed_sources_only() {
     let temp = workspace();
     let vault = vault(temp.path());

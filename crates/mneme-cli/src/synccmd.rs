@@ -2,6 +2,8 @@
 
 use clap::{Subcommand, ValueEnum};
 
+mod staging;
+
 /// Address lookup / discovery mode for `mneme sync`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum DiscoveryArg {
@@ -383,6 +385,7 @@ fn run_peer_allow(args: PeerAllowArgs) -> Result<std::process::ExitCode, crate::
     let paths = sync_paths(&args.root, args.state_dir);
     let node_id = mneme_sync::parse_endpoint_id(&args.peer).map_err(sync_error)?;
     let allowance = scope_allowance(&args.scopes)?;
+    let _policy_lock = paths.lock_policy().map_err(sync_error)?;
     let mut list = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
     list.allow(mneme_sync::AllowedPeer {
         node_id,
@@ -428,6 +431,7 @@ fn scope_allowance(scopes: &[String]) -> Result<mneme_sync::ScopeAllowance, crat
 fn run_peer_revoke(args: PeerRevokeArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
     let node_id = mneme_sync::parse_endpoint_id(&args.peer).map_err(sync_error)?;
+    let _policy_lock = paths.lock_policy().map_err(sync_error)?;
     let mut list = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
     let was_removed = list.revoke(node_id);
     list.save(&paths.allowlist_path()).map_err(sync_error)?;
@@ -702,6 +706,7 @@ fn delegated_json(
 
 fn run_cap_revoke(args: RevokeArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
+    let _policy_lock = paths.lock_policy().map_err(sync_error)?;
     let key = mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
     let target_id = mneme_sync::TokenId::from_hex(&args.token_id).map_err(sync_error)?;
     let store = load_capability_store(&paths)?;
@@ -897,6 +902,7 @@ fn run_cap_merge_revocations(
     args: MergeRevocationsArgs,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
+    let _policy_lock = paths.lock_policy().map_err(sync_error)?;
     let incoming = mneme_sync::RevocationSet::load(&args.from).map_err(sync_error)?;
     let mut local = load_revocations(&paths)?;
     let inserted = local.merge(&incoming).map_err(sync_error)?;
@@ -994,8 +1000,7 @@ fn open_sync_security(
     paths: &mneme_sync::SyncPaths,
     identity: Option<std::path::PathBuf>,
 ) -> Result<SyncSecurity, crate::CliError> {
-    let identity_path = identity.unwrap_or_else(|| paths.identity_path());
-    let secret_key = mneme_sync::load_or_create_secret_key(&identity_path).map_err(sync_error)?;
+    let secret_key = load_sync_identity(paths, identity)?;
     let allowlist = mneme_sync::SharedAllowlist::new(
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?,
     );
@@ -1006,6 +1011,29 @@ fn open_sync_security(
         secret_key,
         allowlist,
         revocations,
+    })
+}
+
+fn load_sync_identity(
+    paths: &mneme_sync::SyncPaths,
+    identity: Option<std::path::PathBuf>,
+) -> Result<iroh::SecretKey, crate::CliError> {
+    let identity_path = identity.unwrap_or_else(|| paths.identity_path());
+    mneme_sync::load_or_create_secret_key(&identity_path).map_err(sync_error)
+}
+
+struct ServeSecurity {
+    secret_key: iroh::SecretKey,
+    paths: mneme_sync::SyncPaths,
+}
+
+fn open_serve_security(
+    paths: &mneme_sync::SyncPaths,
+    identity: Option<std::path::PathBuf>,
+) -> Result<ServeSecurity, crate::CliError> {
+    Ok(ServeSecurity {
+        secret_key: load_sync_identity(paths, identity)?,
+        paths: paths.clone(),
     })
 }
 
@@ -1060,7 +1088,7 @@ fn open_serve_workspace(
 }
 
 struct ServeNode {
-    security: SyncSecurity,
+    security: ServeSecurity,
     trusted_roots: std::collections::BTreeSet<iroh::EndpointId>,
     discovery: mneme_sync::DiscoveryMode,
     relay: mneme_sync::RelayPreference,
@@ -1068,16 +1096,19 @@ struct ServeNode {
 
 impl ServeNode {
     async fn bind(self) -> Result<mneme_sync::SyncNode, crate::CliError> {
-        mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
-            secret_key: self.security.secret_key,
-            allowlist: self.security.allowlist,
-            revocations: self.security.revocations,
-            trusted_roots: self.trusted_roots,
-            clock: sync_clock(),
-            discovery: self.discovery,
-            relay: self.relay,
-            bind_addrs: Vec::new(),
-        })
+        mneme_sync::SyncNode::bind_with_live_policy(
+            mneme_sync::SyncNodeConfig {
+                secret_key: self.security.secret_key,
+                allowlist: mneme_sync::SharedAllowlist::new(mneme_sync::PeerAllowlist::new()),
+                revocations: mneme_sync::SharedRevocationSet::new(mneme_sync::RevocationSet::new()),
+                trusted_roots: self.trusted_roots,
+                clock: sync_clock(),
+                discovery: self.discovery,
+                relay: self.relay,
+                bind_addrs: Vec::new(),
+            },
+            &self.security.paths,
+        )
         .await
         .map_err(sync_error)
     }
@@ -1101,7 +1132,7 @@ fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError>
 fn prepare_serve(args: ServeArgs) -> Result<ServeInputs, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
     let scope = crate::parse_scope_id(&args.scope)?;
-    let security = open_sync_security(&paths, args.identity)?;
+    let security = open_serve_security(&paths, args.identity)?;
     let trusted_roots = trusted_root_set(&args.trusted_roots)?;
     // `publish_workspace` exports a portable bundle pinned by the workspace's shared commit lock.
     let served = open_serve_workspace(&args.root, &paths, scope)?;
@@ -1117,7 +1148,7 @@ fn prepare_serve(args: ServeArgs) -> Result<ServeInputs, crate::CliError> {
 }
 
 fn serve_node(
-    security: SyncSecurity,
+    security: ServeSecurity,
     trusted_roots: std::collections::BTreeSet<iroh::EndpointId>,
     discovery: mneme_sync::DiscoveryMode,
     relay: mneme_sync::RelayPreference,
@@ -1266,27 +1297,43 @@ fn parse_sync_peer_addr(
 }
 
 fn run_pull(mut args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let has_custom_state_dir = args.state_dir.is_some();
     let state_dir = args.state_dir.take();
     let paths = sync_paths(&args.destination, state_dir);
     let target = open_pull_target(&args)?;
+    let staging = (paths.state_dir == args.destination.join("sync"))
+        .then(|| staging::PullCustody::open(&args.destination))
+        .transpose()?
+        .flatten();
     let security = open_sync_security(&paths, args.identity.take())?;
     let cap_token = load_pull_capability(args.cap.as_deref())?;
     let (discovery, relay) = transport_modes(args.discovery, args.no_relay);
-
-    // If `destination` was pre-initialized only with `<destination>/sync` before
-    // the initial restore, move `sync/` aside so `portability::restore` can
-    // atomically create a fresh workspace at `destination`, then restore `sync/`.
-    let (staged_sync, state_dir) =
-        stage_pull_destination(&args.destination, has_custom_state_dir, &paths)?;
-
-    let peer = target.peer;
-    let peer_addrs = target.peer_addrs;
-    let request = pull_request(&args.destination, peer, target.scope, state_dir);
-    let node = pull_node(security, discovery, relay);
     let rt = runtime()?;
-    let result = rt.block_on(pull_from_peer(node, peer, peer_addrs, cap_token, request));
-    finish_pull(result, staged_sync)
+    // A first restore needs the destination path to be absent. Keep the
+    // original sync state and the new receipt in durable sibling custody.
+    let staged_dir = match &staging {
+        Some(staging) => staging.prepare()?,
+        None => None,
+    };
+    let is_restore_required = staged_dir.is_some();
+    let state_dir = staged_dir.unwrap_or(paths.state_dir);
+    let request = pull_request(&args.destination, target.peer, target.scope, state_dir);
+    let node = pull_node(security, discovery, relay);
+    let result = rt.block_on(pull_from_peer(
+        node,
+        target.peer,
+        target.peer_addrs,
+        cap_token,
+        request,
+    ));
+    let outcome = if let Some(staging) = &staging
+        && is_restore_required
+    {
+        staging.restore_after(result)?
+    } else {
+        result?
+    };
+    crate::print_json(&pull_outcome_json(&outcome))?;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 struct PullTarget {
@@ -1312,22 +1359,6 @@ fn load_pull_capability(
     cap.map(mneme_sync::CapabilityToken::load)
         .transpose()
         .map_err(sync_error)
-}
-
-fn stage_pull_destination(
-    destination: &std::path::Path,
-    custom_state_dir: bool,
-    paths: &mneme_sync::SyncPaths,
-) -> Result<(Option<StagedSyncDir>, std::path::PathBuf), crate::CliError> {
-    if custom_state_dir {
-        return Ok((None, paths.state_dir.clone()));
-    }
-    let staged = stage_preexisting_sync_dir(destination)?;
-    let state_dir = staged
-        .as_ref()
-        .map(|item| item.temp_sync_dir.clone())
-        .unwrap_or_else(|| paths.state_dir.clone());
-    Ok((staged, state_dir))
 }
 
 fn pull_request(
@@ -1435,35 +1466,6 @@ async fn pull_scope(
     result.map_err(sync_error)
 }
 
-fn restore_after_pull(
-    result: Result<mneme_sync::PullOutcome, crate::CliError>,
-    staged_sync: Option<StagedSyncDir>,
-) -> Result<mneme_sync::PullOutcome, crate::CliError> {
-    match (result, staged_sync) {
-        (Ok(outcome), Some(staged)) => {
-            restore_staged_sync_dir(staged)?;
-            Ok(outcome)
-        }
-        (Ok(outcome), None) => Ok(outcome),
-        (Err(error), Some(staged)) => match restore_staged_sync_dir(staged) {
-            Ok(()) => Err(error),
-            Err(restore_error) => Err(crate::CliError::Message(format!(
-                "{error}\nrestore staged sync directory: {restore_error}"
-            ))),
-        },
-        (Err(error), None) => Err(error),
-    }
-}
-
-fn finish_pull(
-    result: Result<mneme_sync::PullOutcome, crate::CliError>,
-    staged_sync: Option<StagedSyncDir>,
-) -> Result<std::process::ExitCode, crate::CliError> {
-    let outcome = restore_after_pull(result, staged_sync)?;
-    crate::print_json(&pull_outcome_json(&outcome))?;
-    Ok(std::process::ExitCode::SUCCESS)
-}
-
 fn pull_outcome_json(outcome: &mneme_sync::PullOutcome) -> serde_json::Value {
     serde_json::json!({
         "disposition": outcome.disposition.symbol(),
@@ -1482,76 +1484,6 @@ fn pull_outcome_json(outcome: &mneme_sync::PullOutcome) -> serde_json::Value {
         "blobsFetched": outcome.stats.blobs_fetched,
         "blobBytesFetched": outcome.stats.blob_bytes_fetched,
     })
-}
-
-struct StagedSyncDir {
-    _temp: tempfile::TempDir,
-    temp_sync_dir: std::path::PathBuf,
-    destination: std::path::PathBuf,
-}
-
-fn stage_preexisting_sync_dir(
-    destination: &std::path::Path,
-) -> Result<Option<StagedSyncDir>, crate::CliError> {
-    let Some(sync_dir) = solo_sync_dir(destination)? else {
-        return Ok(None);
-    };
-    Ok(Some(stage_sync_dir(destination, &sync_dir)?))
-}
-
-fn solo_sync_dir(
-    destination: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, crate::CliError> {
-    if !destination.is_dir() || destination.join(mneme_store::LEDGER_FILE).exists() {
-        return Ok(None);
-    }
-    let sync_dir = destination.join("sync");
-    if !sync_dir.is_dir() {
-        return Ok(None);
-    }
-    let entries: Vec<_> = std::fs::read_dir(destination)
-        .map_err(|error| crate::CliError::Message(format!("read destination: {error}")))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| crate::CliError::Message(format!("scan destination: {error}")))?;
-    if entries.len() != 1 || entries[0].file_name() != "sync" {
-        return Ok(None);
-    }
-    Ok(Some(sync_dir))
-}
-
-fn stage_sync_dir(
-    destination: &std::path::Path,
-    sync_dir: &std::path::Path,
-) -> Result<StagedSyncDir, crate::CliError> {
-    let parent = destination
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let temp = tempfile::Builder::new()
-        .prefix(".mneme-sync-stage-")
-        .tempdir_in(parent)
-        .map_err(|error| crate::CliError::Message(format!("stage sync tempdir: {error}")))?;
-    let temp_sync_dir = temp.path().join("sync");
-    std::fs::rename(sync_dir, &temp_sync_dir)
-        .map_err(|error| crate::CliError::Message(format!("move sync dir: {error}")))?;
-    std::fs::remove_dir(destination)
-        .map_err(|error| crate::CliError::Message(format!("clean pre-restore dir: {error}")))?;
-    Ok(StagedSyncDir {
-        _temp: temp,
-        temp_sync_dir,
-        destination: destination.to_path_buf(),
-    })
-}
-
-fn restore_staged_sync_dir(staged: StagedSyncDir) -> Result<(), crate::CliError> {
-    std::fs::create_dir_all(&staged.destination)
-        .map_err(|error| crate::CliError::Message(format!("ensure destination dir: {error}")))?;
-    let target_sync = staged.destination.join("sync");
-    if !target_sync.exists() {
-        std::fs::rename(&staged.temp_sync_dir, &target_sync)
-            .map_err(|error| crate::CliError::Message(format!("restore sync dir: {error}")))?;
-    }
-    Ok(())
 }
 
 fn write_ready_file(

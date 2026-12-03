@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -71,6 +72,37 @@ test('installed-package gate reports a host without Nix as unavailable', () => {
   });
   assert.equal(result.status, 77);
   assert.match(result.stderr, /^unavailable: nix is not on PATH/);
+});
+
+test('a timed-out command that ignores SIGTERM receives SIGKILL without procfs', async (t) => {
+  const readFile = fs.readFile;
+  const stat = t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (typeof file === 'string' && /^\/proc\/\d+\/stat$/.test(file)) {
+      throw Object.assign(new Error('no procfs'), { code: 'ENOENT' });
+    }
+    return readFile(file, ...args);
+  });
+  t.after(() => {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+
+  // Arm the deadline only after the child installs its handler. Its own timer
+  // bounds the test even if escalation regresses and the child is left alive.
+  await assert.rejects(runCommand(process.execPath, ['-e', `
+    process.on('SIGTERM', () => console.log('received SIGTERM'));
+    setTimeout(() => process.exit(0), 4_000);
+    process.stdout.write('ready ' + process.pid + '\\n');
+  `], { timeoutMs: 100, startTimeoutOnStdoutLine: true }), (error) => {
+    assert.match(error.message, /timed out/);
+    const output = /^ready (\d+)\nreceived SIGTERM\n$/.exec(error.result.stdout);
+    assert.ok(output, `expected readiness and SIGTERM receipt, got ${error.result.stdout}`);
+    assert.ok(stat.mock.calls.some(({ arguments: [file] }) => file === `/proc/${output[1]}/stat`),
+      'the command was observed with no procfs stat file');
+    assert.equal(error.result.signal, 'SIGKILL');
+    return true;
+  });
 });
 
 test('a command past its own deadline is stopped with everything it started', { skip: process.platform !== 'linux' }, async () => {

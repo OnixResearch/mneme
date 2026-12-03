@@ -57,7 +57,15 @@ pub struct SourceRef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceError {
     InvalidInput(String),
-    BudgetTooSmall { min_bytes: u64, max_bytes: u64 },
+    BudgetTooSmall {
+        min_bytes: u64,
+        max_bytes: u64,
+    },
+    /// The result must be discarded because its eligibility generation is stale.
+    StaleEligibility {
+        pinned: u64,
+        current: u64,
+    },
     NotFound(String),
     PolicyRefused(String),
     Store(String),
@@ -76,6 +84,10 @@ impl std::fmt::Display for WorkspaceError {
             } => write!(
                 formatter,
                 "max_bytes ({max_bytes}) is smaller than the minimal workspace bundle ({min_bytes} bytes)"
+            ),
+            WorkspaceError::StaleEligibility { pinned, current } => write!(
+                formatter,
+                "workspace eligibility generation changed from {pinned} to {current}; rerun the query"
             ),
             WorkspaceError::NotFound(message) => write!(formatter, "not found: {message}"),
             WorkspaceError::PolicyRefused(message) => {

@@ -18,6 +18,13 @@ and refuse a non-empty directory without a ledger without modifying it.
 - **THEN** it creates the workspace and opens the notes shell
 - **AND** the empty state names the created vault path and prompts for the first note
 
+#### Scenario: First run opens an existing folder instead
+
+- **WHEN** a user chooses **Open existing folder…** from the first-launch empty state or its command palette
+- **THEN** the shell focuses a directory path input that can be submitted or cancelled using the keyboard
+- **AND** a valid existing directory opens through the same in-place folder-vault path as `--folder`, without rewriting the imported note files
+- **AND** cancellation or an invalid path leaves the active vault in place
+
 #### Scenario: Non-empty unrelated directory is refused
 
 - **WHEN** the default or explicit workspace is a non-empty directory without a ledger

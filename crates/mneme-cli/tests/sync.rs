@@ -148,6 +148,10 @@ fn cli_sync_peer_management_serve_pull_repull_and_verify() {
     assert!(list_a.status.success());
     let list_a_json: serde_json::Value = serde_json::from_str(&stdout(&list_a)).unwrap();
     assert_eq!(list_a_json["peers"][0]["nodeId"], node_b);
+    let identity_path = dest.join("sync/identity.key");
+    let peers_path = dest.join("sync/peers.json");
+    let original_identity = std::fs::read(&identity_path).unwrap();
+    let original_peers = std::fs::read(&peers_path).unwrap();
 
     // 4. Spawn `mneme sync serve` on source workspace.
     let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
@@ -212,6 +216,8 @@ fn cli_sync_peer_management_serve_pull_repull_and_verify() {
     let pull_1_json: serde_json::Value = serde_json::from_str(&stdout(&pull_1)).unwrap();
     assert_eq!(pull_1_json["disposition"], "restored");
     assert_eq!(pull_1_json["verifyHealthy"], true);
+    assert_eq!(std::fs::read(&identity_path).unwrap(), original_identity);
+    assert_eq!(std::fs::read(&peers_path).unwrap(), original_peers);
 
     // 6. Verify destination via `mneme workspace verify`.
     let verify = run(&["workspace", "verify", dest_str]);

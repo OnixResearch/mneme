@@ -2866,6 +2866,89 @@ fn datalog_repl_mcp_enforces_pinning_stratification_limits_and_authority() {
 }
 
 #[test]
+fn datalog_repl_cached_replies_follow_retention_barrier() {
+    let environment = Environment::new();
+    let recorded = environment.api_execute(&record_command(environment.revision()));
+    assert!(recorded.ok, "{:?}", recorded.value);
+    let mut mcp = Session::start(&environment);
+    let mut call = |id, action: &str, fields: serde_json::Value| {
+        let mut args = serde_json::json!({
+            "contract_version": 1,
+            "request_id": format!("retention-repl-{id}"),
+            "scope": "project:cedar",
+            "action": action,
+        });
+        if action != "open" {
+            args["session_id"] = serde_json::json!("datalog-repl-1");
+        }
+        args.as_object_mut()
+            .expect("args")
+            .extend(fields.as_object().expect("fields").clone());
+        mcp.call(id, "mneme_datalog_repl", args)
+    };
+    let opened = call(720, "open", serde_json::json!({}));
+    assert_eq!(opened["result"]["isError"], false, "{opened}");
+    let terms = ["Id", "Kind", "Label"].map(|name| {
+        serde_json::json!({
+            "kind": { "$symbol": "variable" }, "name": name
+        })
+    });
+    let rule = serde_json::json!({
+        "id": "wrap-entity-label",
+        "body": [{ "kind": { "$symbol": "positive" }, "atom": {
+            "predicate": "entity",
+            "terms": terms
+        }}],
+        "actions": [{ "kind": "union_expr", "left": { "apply": "wrap", "args": [{ "var": "Label" }] },
+                     "right": { "var": "Label" } }]
+    });
+    let added = call(721, "add_rule", serde_json::json!({"rule": rule.clone()}));
+    assert_eq!(added["result"]["isError"], false, "{added}");
+    let classes = call(722, "eclasses", serde_json::json!({}));
+    assert_eq!(classes["result"]["isError"], false, "{classes}");
+    let classes: serde_json::Value = serde_json::from_str(&tool_text(&classes)).expect("classes");
+    assert!(
+        classes["eclasses"]["acceptedUnions"]
+            .as_u64()
+            .expect("count")
+            > 0
+    );
+
+    let before = environment.snapshot().eligibility_generation;
+    let forgotten = environment.api_execute(&forget_command(response_revision(&recorded.value)));
+    assert!(forgotten.ok, "{:?}", forgotten.value);
+    assert!(environment.snapshot().eligibility_generation > before);
+
+    for (id, action, fields) in [
+        (
+            723,
+            "query_relation",
+            serde_json::json!({"relation": "entity"}),
+        ),
+        (724, "eclasses", serde_json::json!({})),
+        (
+            725,
+            "extract",
+            serde_json::json!({"target": "wrap(\"sample\")"}),
+        ),
+        (726, "status", serde_json::json!({})),
+        (727, "add_rule", serde_json::json!({"rule": rule})),
+        (
+            728,
+            "retract_rule",
+            serde_json::json!({"rule_id": "wrap-entity-label"}),
+        ),
+    ] {
+        let reply = call(id, action, fields);
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(api_error_code(&typed_result(&reply)), "conflict", "{reply}");
+    }
+    let closed = call(729, "close", serde_json::json!({}));
+    assert_eq!(closed["result"]["isError"], false, "{closed}");
+    assert!(mcp.finish());
+}
+
+#[test]
 fn datalog_repl_mcp_advance_steps_across_commits_incrementally() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("workspace");

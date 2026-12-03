@@ -783,6 +783,43 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced()
         "64",
     ])?;
     assert!(!too_small.status.success());
+    assert!(too_small.stdout.is_empty());
+    Ok(())
+}
+
+#[test]
+fn workspace_query_rechecks_read_only_bundle_against_current_generation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("ws");
+    init_workspace(&root)?;
+    let mut reader = mneme_store::Workspace::open_read_only(&root, Default::default())
+        .expect("open read-only workspace");
+    let request = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+        query: String::new(),
+        scope: Some(mneme_cli::globalworkspace::parse_scope_id("project:demo").expect("scope")),
+        at: mneme_core::Timestamp::parse("2026-11-24T18:00:00Z").expect("time"),
+        max_items: 1,
+        max_bytes: 1024,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        actor: "test-reader".to_owned(),
+    };
+    let packed =
+        mneme_cli::globalworkspace::workspace_query(&mut reader, &request).expect("current query");
+    let pinned = packed.bundle.eligibility_generation;
+    assert_eq!(packed.recheck_eligibility(&reader), Ok(()));
+
+    // Begin a writer after the reader opened and leave its WAL live.
+    let mut writer = mneme_store::Workspace::open(&root, Default::default()).expect("open writer");
+    let current = writer
+        .advance_eligibility_barrier()
+        .expect("advance barrier");
+    let stale = mneme_cli::globalworkspace::WorkspaceError::StaleEligibility { pinned, current };
+    assert_eq!(packed.recheck_eligibility(&reader), Err(stale.clone()));
+    match mneme_cli::globalworkspace::workspace_query(&mut reader, &request) {
+        Ok(fresh) => assert_eq!(fresh.bundle.eligibility_generation, current),
+        Err(error) => assert_eq!(error, stale),
+    }
     Ok(())
 }
 

@@ -183,11 +183,12 @@ fn extract_target(
     weights: &[String],
 ) -> Result<Option<mneme_datalog::ExtractedTerm>, crate::CliError> {
     let epistemic_stratum = stratum.to_epistemic_status();
-    let target_value = resolve_target_value(target, build.eclasses(), epistemic_stratum)?;
+    let target_expr = parse_extract_target(target)?;
     let parsed_weights = parse_cli_weights(weights)?;
+    let table = build.eclasses();
     if parsed_weights.is_empty() {
-        return Ok(build.extract_term(
-            &target_value,
+        return Ok(table.extract_expr(
+            &target_expr,
             epistemic_stratum,
             &mneme_datalog::AstSizeCost,
         ));
@@ -197,7 +198,7 @@ fn extract_target(
         default_node_weight: 1,
         leaf_weight: 1,
     };
-    Ok(build.extract_term(&target_value, epistemic_stratum, &model))
+    Ok(table.extract_expr(&target_expr, epistemic_stratum, &model))
 }
 
 fn extract_payload(
@@ -1245,14 +1246,10 @@ pub(crate) fn extracted_json(
     }
 }
 
-pub(crate) fn resolve_target_value(
-    raw: &str,
-    table: &mneme_datalog::EClassTable,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> Result<mneme_core::Value, crate::CliError> {
+pub(crate) fn parse_extract_target(raw: &str) -> Result<mneme_datalog::TermExpr, crate::CliError> {
     let trimmed = raw.trim();
     if has_tagged_value_prefix(trimmed) || trimmed.starts_with('"') {
-        return parse_cli_value(trimmed);
+        return parse_cli_value(trimmed).map(mneme_datalog::TermExpr::constant);
     }
     if trimmed.contains('(') {
         let loc = mneme_cli::dsl::SourceLoc {
@@ -1262,99 +1259,14 @@ pub(crate) fn resolve_target_value(
         };
         let expr = mneme_cli::dsl::parser::parse_term_expr(trimmed, 0, &loc)
             .map_err(|diag| crate::CliError::Message(diag.message))?;
-        return resolve_term_expr_against_table(&expr, table, stratum);
-    }
-    parse_atom_text_term(trimmed)
-}
-
-fn resolve_term_expr_against_table(
-    expr: &mneme_datalog::TermExpr,
-    table: &mneme_datalog::EClassTable,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> Result<mneme_core::Value, crate::CliError> {
-    let mut nodes = None;
-    terms::fold(
-        expr,
-        |expr, _ancestors| split_target_term(expr),
-        |constructor, args| {
-            let nodes = nodes.get_or_insert_with(|| table.enodes());
-            resolve_application(constructor, args, nodes, table, stratum)
-        },
-    )
-}
-
-type TargetTerm<'a> =
-    std::ops::ControlFlow<mneme_core::Value, terms::Application<'a, mneme_datalog::TermExpr>>;
-
-fn split_target_term(expr: &mneme_datalog::TermExpr) -> Result<TargetTerm<'_>, crate::CliError> {
-    match expr {
-        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(name)) => {
-            Err(crate::CliError::Message(format!(
+        if let Some(name) = mneme_cli::dsl::parser::extract_target_variable(&expr) {
+            return Err(crate::CliError::Message(format!(
                 "extract target must be ground; found variable `{name}`"
-            )))
+            )));
         }
-        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(value)) => {
-            Ok(std::ops::ControlFlow::Break(value.clone()))
-        }
-        mneme_datalog::TermExpr::Apply { constructor, args } => {
-            Ok(std::ops::ControlFlow::Continue(terms::Application {
-                constructor,
-                args,
-            }))
-        }
+        return Ok(expr);
     }
-}
-
-fn resolve_application(
-    constructor: &str,
-    mut args: Vec<mneme_core::Value>,
-    nodes: &[mneme_datalog::StoredENode],
-    table: &mneme_datalog::EClassTable,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> mneme_core::Value {
-    for arg in &mut args {
-        let canonical = canonical_target(table, arg, stratum);
-        if canonical != arg {
-            *arg = canonical.clone();
-        }
-    }
-    let found = nodes.iter().find(|stored| {
-        let is_visible = stratum != mneme_datalog::EpistemicStatus::Accepted
-            || stored.status == mneme_datalog::EpistemicStatus::Accepted;
-        is_visible
-            && stored.node.constructor == constructor
-            && same_target_args(&stored.node.args, &args, table, stratum)
-    });
-    match found {
-        Some(stored) => stored.eclass.clone(),
-        None => mneme_datalog::skolem_eclass_id(constructor, &args),
-    }
-}
-
-fn same_target_args(
-    stored: &[mneme_core::Value],
-    target: &[mneme_core::Value],
-    table: &mneme_datalog::EClassTable,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> bool {
-    stored.len() == target.len()
-        && stored
-            .iter()
-            .zip(target)
-            .all(|(arg, value)| canonical_target(table, arg, stratum) == value)
-}
-
-fn canonical_target<'a>(
-    table: &'a mneme_datalog::EClassTable,
-    value: &'a mneme_core::Value,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> &'a mneme_core::Value {
-    match stratum {
-        mneme_datalog::EpistemicStatus::Accepted => table.find_accepted(value),
-        mneme_datalog::EpistemicStatus::Proposed | mneme_datalog::EpistemicStatus::Rejected => {
-            table.find_proposed(value)
-        }
-    }
+    parse_atom_text_term(trimmed).map(mneme_datalog::TermExpr::constant)
 }
 
 fn parse_cli_weights(

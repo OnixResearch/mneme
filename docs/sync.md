@@ -47,6 +47,26 @@ their histories. Each device rebuilds its own from the files.
 | Renames and moves, as moved files | Images attached through Mneme (`mneme-image:` references) |
 | | A note whose file was deleted on another device stays committed until addressed in the Inbox |
 
+## Peer-to-peer sync policy and first-pull recovery
+
+`mneme sync serve` rechecks `peers.json` and `revocations.json` for new
+authorization decisions, including checks on cached capability leases. A
+successful `sync peer revoke` removes allowlist access; a separate valid
+capability remains valid until it expires or is revoked with `sync cap revoke`.
+Use the same state directory for the server and policy commands. If either
+policy file goes missing or becomes unreadable or invalid after initialization,
+restore it from a known-good copy. The server does not substitute an empty
+policy or roll back revocations it already merged.
+
+During the first `mneme sync pull DEST` with default state, existing `DEST/sync`
+is kept in the private sibling `.mneme-sync-stage-DEST/.saved-sync` (where `DEST`
+in the sibling name is the destination's basename). An interrupted pull checks
+this location before loading or creating an identity on retry. If `DEST/sync`
+was recreated, the retry reports a conflict and leaves both copies alone. Stop
+other sync commands and inspect or back up both copies before restoring the
+intended state to `DEST/sync`. Do not delete the stage as temporary download
+data: it may contain the only copy of your identity, policy, and pull receipts.
+
 ## Scoped vault backup and restore
 
 A file sync is not a backup: it carries the notes, but not the history,

@@ -45,6 +45,11 @@ The candidate verifier SHALL launch the production `mneme-desktop` against a syn
 - **WHEN** Linux and the Nix-provided Xvfb tools are available
 - **THEN** the gate SHALL create a note, exercise keyboard focus and source editing, observe its persisted draft, save new text with Ctrl+S, and verify the note file contains that text before autosave could have saved it
 
+#### Scenario: First launch opens an existing folder through the keyboard
+- **WHEN** the gate starts the production desktop without arguments in a fresh data directory
+- **THEN** it SHALL use the command palette and the focused folder path input to open a synthetic Markdown folder in place
+- **AND** it SHALL verify that the notes are committed in `DIR/.mneme` and that the original note files keep their bytes
+
 #### Scenario: Ctrl+S is ignored
 - **WHEN** the desktop ignores Ctrl+S and only autosave writes the typed text
 - **THEN** the gate SHALL fail because the save cannot be attributed to Ctrl+S
@@ -59,6 +64,11 @@ The candidate verifier SHALL build `.#default`, record and validate its Nix stor
 #### Scenario: Installed binaries run outside the development runtime environment
 - **WHEN** the package contains both executables
 - **THEN** the gate SHALL initialize and inspect a temporary workspace and run `mneme-desktop --help` under the scrubbed environment, retaining the store path and bounded logs
+
+#### Scenario: Installed recall still cites the committed source after restore
+- **WHEN** the packaged CLI imports synthetic Markdown, recalls it through a scoped MCP session, and restores a scoped backup into a fresh workspace
+- **THEN** the gate SHALL verify the cited source identity, exact revision and quoted bytes in both workspaces
+- **AND** it SHALL refuse an out-of-scope recall and distinguish committed source bytes from an uncommitted working-file edit
 
 #### Scenario: Installed binary is missing
 - **WHEN** either packaged executable is absent or not executable

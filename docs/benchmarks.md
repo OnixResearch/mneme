@@ -94,8 +94,8 @@ commit's manifest build. It does not cache record digests across commits or
 change the manifest format. The isolated source snapshot `readonly-source.ldCmzL`
 uses engine baseline `cfd7c548`, driver source `caa0cb9`, and the retained scratch
 patch. Byte/digest reuse regressions and 59 store tests passed, including stale
-base, idempotent replay and injected publication faults. The prototype remains
-out of the production engine.
+base, idempotent replay and injected publication faults. That isolated
+prototype did not change the production engine at the time.
 
 The [frozen rule](../openspec/changes/archive/2026-11-14-scale-retained-workloads/design.md#frozen-acceptance-rule)
 is unchanged: at least 10% lower pooled median and no more than 10% higher p95,
@@ -116,6 +116,18 @@ allocation receipt `allocations.pUgMGq/profile.json` has SHA-256
 The baseline was measured earlier; this is not a matched timing comparison
 or a measured claim about live heap, throughput, or total memory.
 
+Later engine revisions already contain operation-local encoder scratch reuse
+([`6983575`](https://github.com/OnixResearch/mneme-core/commit/69835759f2d74d853765a801cf45750f8fbc6f77))
+and the dictionary sizing correction
+([`9c70af9`](https://github.com/OnixResearch/mneme-core/commit/9c70af9dc523072769860e3dc8e161f922d73bff)).
+Their presence in a production pin is not a performance qualification.
+The retained matched setup compares `9e412dab` with `9c70af9` using the same
+`c1b76534` driver. Its `paired-final/qualify.sh frozen` verifies the source and
+binary digests and admits the tmpfs/ZFS comparison only below a one-minute
+load of 4. The companion `decide.mjs` requires all 66 phases and applies the
+frozen budget separately to both media. A newer desktop build's note switching
+and saving latencies are separate observations, not that comparison.
+
 Actual release-driver builds for both arms are retained under
 `~/.cache/mneme-bench/sustained/readonly-source.ldCmzL/paired-build.gZ6NnM`.
 Their binary digests, exact source inventory, metadata and build logs are
@@ -126,15 +138,176 @@ The `2026-11-22T03-33-06-790Z-pilot/manifest.json` SHA-256 is
 `2b095e843f165846bce5d852e43796608dde5337e604023a0b78ae2678c62625`.
 This is a pipeline check, not a performance result or an adoption decision.
 
-While the isolated source exports still exist, the quiet-window run is:
+Use the later matched build, rather than the earlier prototype, for the
+`9e412dab` versus `9c70af9` comparison:
 
 ```bash
-receipt="$HOME/.cache/mneme-bench/sustained/readonly-source.ldCmzL/paired-build.gZ6NnM"
-cd /dev/shm/mneme-scaling-replay.Qqn9Ac/baseline
-NIX_CONFIG=$'min-free = 0\nmax-free = 0\nauto-optimise-store = false\nbuilders =\nsubstituters = https://cache.nixos.org' \
-  env -u LD_LIBRARY_PATH nix develop --no-write-lock-file -c node \
-  "$receipt/run-frozen.mjs" frozen "$receipt/baseline-sustained" "$receipt/candidate-sustained"
+pair="$HOME/.cache/mneme-bench/scaling-scratch-main.tgT23J"
+bash "$pair/paired-final/qualify.sh" frozen
 ```
+
+After a successful run, pass the `manifest.json` from the printed `ROOT` to
+`node "$pair/decide.mjs"`. The frozen decision does not accept a pilot receipt.
+
+#### Frozen latency result
+
+The first eight-minute wait recorded 49 readings above the start limit
+(6.20–14.84). In the next attempt the watcher saw 3.94, but the runner saw 5.29
+after Nix shell startup and refused. Neither attempt collected latency
+samples. Their admission and refusal records are under `sustained/` in the
+local `~/.cache/mneme-bench` cache (`admission-9c70af9.nwoixdO5` and
+`admission-9c70af9.GTxlJJPl`).
+
+The completed run initialized the pinned Nix shell before waiting, then
+executed the unchanged runner. It started at one-minute load 3.94 on aspen3;
+phase-boundary readings ranged from 2.84 to 3.94. All 66 phases completed
+without failure, including the five ZFS sensitivity cells (live records,
+history, source count, source bytes, scopes). The primary comparison pools
+120 warm-private single-record commits per arm and medium from three
+alternating pairs, using nearest-rank quantiles.
+
+| Medium | Baseline p50 | Scratch p50 | Change | Baseline p95 | Scratch p95 | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tmpfs | 65.444 ms | 59.661 ms | −8.84% | 71.969 ms | 68.270 ms | −5.14% |
+| ZFS | 78.328 ms | 81.115 ms | +3.56% | 95.861 ms | 93.254 ms | −2.72% |
+
+**Verdict: reject.** Both media met the p95 budget, but neither reached the
+required 10% median reduction. This comparison does not qualify scratch reuse
+as the performance improvement required by
+[#17](https://github.com/OnixResearch/mneme/issues/17). The issue stays open;
+this measurement does not change the engine pin.
+
+Raw phase reports and logs are retained under
+`sustained/2026-12-02T22-06-54-561Z-frozen` in the benchmark cache. The run's
+`manifest.json` SHA-256 is
+`80f1edf8475d2f2c5794c00dcee8e6af9099705dbf22d7102ce980b10f365bfc`;
+`verdict.json` SHA-256 is
+`cb1f794c7c9b01e60d8696a5adaf911bd89e9f2368e622a7e2539bd9840afa23`.
+The wrapper, exact launch arguments, toolchain receipts, and admission log
+are in `sustained/admission-warm-9c70af9.VJ94KCjg`.
+
+### Desktop controller observation on ZFS
+
+A release build of the desktop controller from application `1fd6c881`, engine
+`9d3c899b`, and Rats `6be26efd` opened a synthetic folder containing 10,000
+Markdown notes. The harness timed each call, then checked the returned note or
+reopened the committed revision and checked its published working bytes. Each
+endpoint completed five warmups and 20 measured calls; p50 and p95 use nearest
+rank, excluding warmups.
+
+| Endpoint | p50 | p95 |
+| --- | ---: | ---: |
+| `Vault::open_note` | 0.766 s | 0.982 s |
+| `WorkspaceController::apply(SaveDraft)` | 3.208 s | 3.529 s |
+
+One-minute host load ranged from 13.72 to 17.46. These are observed controller
+latencies under load, not input-to-render measurements, an A/B comparison, or
+evidence of a regression from the earlier desktop run. The raw receipt
+`desktop-loaded-zfs.eXw7rjRZ/raw.jsonl` under the local `mneme-bench` cache has
+SHA-256 `ebc9bd3dc1f5cf94f316a81e0387b26ded0ac594ab0513d647ef7a6f97983a2c`.
+
+### Packaged keyboard and publication pilot
+
+The `a3af7304` package (engine `9d3c899b`) ran against isolated 1,000- and
+10,000-note Markdown vaults on ZFS under Xvfb. Alt+Down was timed to the
+first rendered destination barcode, confirmed by a second capture. Ctrl+S
+was timed to the ledger's `published` intent and exact working-file bytes.
+After timing, the packaged CLI confirmed that the source revision advanced
+and matched the workspace revision and BLAKE3 digest of those bytes.
+
+| Notes | Key to visible note, 3 samples (range) | Ctrl+S to publication, 2 samples (range) |
+| ---: | ---: | ---: |
+| 1,000 | 0.341–0.601 s | 0.346–1.808 s |
+| 10,000 | 0.922–1.125 s | 1.466–1.494 s |
+
+This was a loaded-host pilot, not an admitted quiet-host run: one-minute
+load around measured endpoints ranged from 29.67 to 39.70. The endpoint does
+not time the UI acknowledgment. If publication took more than 1.5 s from
+the end of typing, the timing alone does not rule out autosave. These
+sample counts do not establish tail latency or a product regression. Raw
+events, screenshots, exact argv and binary/script hashes are retained in
+`first-journey-profile/native/large-vault-pilot.GAhP8AEr` under the local
+`mneme-bench` cache (`raw.jsonl` SHA-256
+`e5a35a4bcfc0f780f08db9147539ffbcc31c92082a6bea28d58acac5c0d0cd96`).
+
+A separate instrumented build of the same source traced eight controller calls
+after two warmups at each size. Median `open_note` was 68 ms and 900 ms;
+one workspace snapshot accounted for 53 ms and 734 ms. Median `save_draft`
+was 366 ms and 3,362 ms, with three full snapshots per save (719 ms median
+per snapshot at 10,000 notes). At 10,000 notes, commit preparation alone had a
+664 ms median, including 347 ms for the prior snapshot and 209 ms to build
+the manifest. Working-file publication was 1.5 ms. A separate refresh loaded
+another snapshot (706 ms median); this is a controller refresh, not a paint
+measurement. A selected history-page lookup was below 0.1 ms per call, but
+the endpoint still loaded a full snapshot. Nested medians are not additive.
+One-minute load was 14.28–23.38 across these measured controller calls. The
+stage traces and call counts are retained in
+`first-journey-profile/stages/zfs-desktop-diagnostic.TMJ4z0N8`.
+
+### Admitted packaged desktop run
+
+Packaged app `eb197efb` (engine `6917da342c`) ran against synthetic ZFS
+Markdown vaults under isolated Xvfb. Each timed endpoint started below 4.0
+one-minute load; load was sampled, not controlled. Startup and note switch
+used the confirmed painted destination barcode. The save clock stopped at a
+terminal publication intent with the exact working-file bytes; CLI preview
+then matched the advanced source revision, workspace revision and digest.
+
+| Notes | Startup p50 / p95 (3) | Alt+Down to destination paint p50 / p95 (20) | Ctrl+S to durable publication p50 / p95 (20) |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 0.560 / 0.585 s | 0.188 / 0.213 s | 0.107 / 0.123 s |
+| 10,000 | 5.584 / 5.711 s | 0.682 / 0.751 s | 1.333 / 3.242 s |
+
+No endpoint failed. Six 10,000-note publications fell outside the conservative
+autosave exclusion window; the endpoint measures keypress to publication, not
+the UI acknowledgement or proof of the initiating command in those samples.
+The separate controller trace above points to repeated full workspace snapshots
+and commit preparation, not the final working-file publication, as the scaling
+cost. It is not a stage breakdown of this packaged run or a before/after test.
+Raw samples and package/script digests are retained under the local `mneme-bench`
+cache at `first-journey-profile/native/quiet-package.iOansxRy`; the run's
+`raw.jsonl` SHA-256 is
+`9faf4f2005c053ddec301e0cd95ca61670fa2faa2f25181effcc3382056cecbe`.
+
+### Verified parent blob journal candidate
+
+A separate loaded-host diagnostic with 4,000 live records put median commit
+time at 84.8 ms: building the prior snapshot and constructing the new manifest
+were the largest timed preparation stages. The source folds the parent blob
+journal there, during manifest construction, and again while writing the delta.
+The trace did not time those folds separately.
+
+Experimental engine `c85d4bb1` retains the already-verified digest set for
+one commit. It reuses the set for legacy digest selection and the next
+journal delta. The write still checks the base revision, erasure generation,
+and physical blob presence. The candidate does not change the on-disk format
+or carry state across commits. All 169 store tests passed; both arms passed
+the six-invocation functional pilot. Neither result qualifies performance.
+
+The matched arm binaries, exact source inventory and preregistered rule live
+in `first-journey-profile/parent-journal-frozen.2IAHCs2E` under the local
+`mneme-bench` cache. The control is published engine `6917da342c`; both use the
+same `c1b76534` driver and the unchanged tmpfs/ZFS workload and budgets. The
+candidate is not published or used by the application.
+
+The frozen run started at one-minute load 3.92 and all 66 commands completed.
+The original scorer refused the receipt because v1's `executableSha256` and
+`cargoLockSha256` fields actually contain BLAKE3 digests. The retained scorer
+erratum (`identity-erratum.mwIDNZAU`) verifies both digests against the original
+bytes, with SHA-256 still binding the locked builds and raw reports. It scored
+the same 120 warm-private commits per arm and medium, unchanged thresholds,
+and no rerun. The frozen run manifest SHA-256 is
+`5826bba48cab525357d64592224d7c6fd7b26117d281e5bc27623031877e8840`.
+
+| Medium | Baseline p50 / p95 | Candidate p50 / p95 | Median gain |
+| --- | ---: | ---: | ---: |
+| tmpfs | 69.833 / 78.494 ms | 65.942 / 75.304 ms | 5.6% |
+| ZFS | 86.050 / 100.754 ms | 82.044 / 96.816 ms | 4.7% |
+
+The candidate failed the 10% median requirement on both media, despite
+improving p95. ZFS sensitivity cells were mixed: medians improved with 1,000
+live records and 1 MiB sources, but worsened with 400 historical revisions,
+32 sources, and eight scopes. These cells do not affect the decision.
 
 ## What is measured
 

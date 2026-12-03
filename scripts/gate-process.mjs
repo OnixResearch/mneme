@@ -4,8 +4,7 @@
 // The verification runner starts each gate as the leader of its own process
 // group and kills that whole group when the gate's deadline passes, so commands
 // spawned here stay in the gate's group (never detached). A command with its own
-// deadline is stopped together with every process it started, so nothing it
-// launched outlives a gate that then reports its result.
+// deadline is stopped together with descendants discoverable through procfs.
 import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -38,8 +37,9 @@ export async function isProcessTerminated(pid) {
     const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
     const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
     return state === 'Z' || state === 'X' || state === 'x';
-  } catch (error) {
-    return Boolean(error && (error.code === 'ENOENT' || error.code === 'ESRCH'));
+  } catch {
+    // Signal 0 reached the PID. Missing or unreadable procfs cannot prove exit.
+    return false;
   }
 }
 
@@ -111,8 +111,8 @@ function signalAll(pids, signal) {
 }
 
 /**
- * Stop `child` and everything it started: SIGTERM first, so programs such as
- * Xvfb can remove their lock files, then poll briefly until descendants are
+ * Stop `child` and its observed descendants: SIGTERM first, so programs such as
+ * Xvfb can remove their lock files, then poll briefly until processes are
  * gone or zombie (`Z`) before escalating any survivors to SIGKILL. The tree is
  * captured before the first signal because descendants are reparented once
  * their parent exits.
@@ -130,10 +130,10 @@ async function stopTree(child) {
 
 /**
  * Run a command with bounded output. With `timeoutMs` null the deadline is the
- * verification runner's; otherwise the command's whole process tree is stopped
- * when its own deadline passes. When `startTimeoutOnStdoutLine` is true, the
- * `timeoutMs` deadline is armed once stdout emits its first newline (bounded by
- * `startupTimeoutMs`). A rejection carries the captured `result`.
+ * verification runner's; otherwise the command and its observed descendants
+ * are stopped at the deadline. When `startTimeoutOnStdoutLine` is true, the
+ * `timeoutMs` deadline is armed once stdout emits its first newline (bounded
+ * by `startupTimeoutMs`). A rejection carries the captured `result`.
  */
 export function runCommand(
   program,

@@ -5,10 +5,10 @@
     # Pinned Octet checked path: lint runner, Dylint library, and its toolchain.
     # Octet remains a development/CI tool; it is not linked into Mneme.
     octet.url = "git+ssh://git@github.com/OnixResearch/octet?rev=2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee";
-    # Private engine source is fetched during flake evaluation and content-pinned
+    # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
-      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=5ca5c7be856654c5520d034bcdf6b62496f58872";
+      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=6917da342cb8157d08bfb4b99adc7635f5612cda";
       flake = false;
     };
     crane.url = "github:ipetkov/crane";
@@ -314,6 +314,71 @@
             ++ nativeAudioLibraries;
           };
           craneLib = (crane.mkLib pkgs).overrideToolchain (toolchainFor pkgs);
+          # Cargo resolves the entire workspace even for `cargo test -p`.
+          # Keep the real notes manifest and its workspace inheritance, but
+          # leave out other members and workspace-wide desktop patches.
+          cargoToml = (pkgs.formats.toml { }).generate;
+          rootManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+          notesManifest = cargoToml "mneme-notes-Cargo.toml" {
+            workspace = (builtins.removeAttrs rootManifest.workspace [ "default-members" ]) // {
+              members = [ "crates/mneme-notes" ];
+            };
+            inherit (rootManifest) profile;
+          };
+          rootLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+          lockedByName = builtins.groupBy (package: package.name) rootLock.package;
+          # Cargo lock edges name a package, with version and source qualifiers
+          # when the name alone would be ambiguous.
+          resolveLocked =
+            reference:
+            let
+              parts = builtins.match "([^ ]+)( ([^ ]+))?( \\(([^)]+)\\))?" reference;
+              name = builtins.elemAt parts 0;
+              version = builtins.elemAt parts 2;
+              source = builtins.elemAt parts 4;
+              matches = builtins.filter (
+                package:
+                (version == null || package.version == version)
+                && (source == null || (package.source or null) == source)
+              ) (lockedByName.${name} or [ ]);
+            in
+            if parts != null && builtins.length matches == 1 then
+              builtins.head matches
+            else
+              throw "cannot resolve notes Cargo.lock dependency: ${reference}";
+          lockNode = package: {
+            key = builtins.toJSON [
+              package.name
+              package.version
+              (package.source or null)
+            ];
+            inherit package;
+          };
+          notesClosure = builtins.genericClosure {
+            startSet = [ (lockNode (resolveLocked "mneme-notes")) ];
+            operator = node: map (ref: lockNode (resolveLocked ref)) (node.package.dependencies or [ ]);
+          };
+          notesLock = {
+            inherit (rootLock) version;
+            package = map (
+              { package, ... }:
+              let
+                source = package.source or null;
+              in
+              if
+                (source == null && package.name == "mneme-notes")
+                || source == "registry+https://github.com/rust-lang/crates.io-index"
+                || source == coreCargoSource
+              then
+                package
+              else
+                throw "unexpected source in notes Cargo.lock closure: ${package.name}"
+            ) notesClosure;
+          };
+          notesVendor = craneLib.vendorCargoDeps {
+            cargoLockParsed = notesLock;
+            overrideVendorGitCheckout = coreGitCheckout;
+          };
           octetVendor = craneLib.vendorCargoDeps {
             cargoLock = ./Cargo.lock;
             overrideVendorGitCheckout = coreGitCheckout;
@@ -441,6 +506,60 @@
                 chmod -R u+w source
                 cd source
                 cargo fmt -p mneme-notes -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet -- --check
+                touch "$out"
+              '';
+          notes-tests =
+            pkgs.runCommand "mneme-notes-tests"
+              {
+                nativeBuildInputs = [
+                  rustToolchain
+                  pkgs.python3
+                ];
+                CARGO_INCREMENTAL = "0";
+              }
+              ''
+                export HOME="$TMPDIR/home"
+                export CARGO_HOME="$HOME/.cargo"
+                mkdir -p "$CARGO_HOME" crates
+                cp ${notesVendor}/config.toml "$CARGO_HOME/config.toml"
+                cp -R ${./crates/mneme-notes} crates/mneme-notes
+                cp ${notesManifest} Cargo.toml
+                cp ${cargoToml "mneme-notes-seed-Cargo.lock" notesLock} seed.lock
+                cp seed.lock Cargo.lock
+                chmod u+w Cargo.lock
+
+                # A full-workspace lock can include optional edges activated
+                # by other members. Let Cargo prune them offline, then reject
+                # any added package, checksum change, or added dependency edge.
+                cargo metadata --offline --all-features --format-version 1 > /dev/null
+                python3 - <<'PY'
+                import sys
+                import tomllib
+
+                def graph(path):
+                    with open(path, "rb") as lockfile:
+                        packages = tomllib.load(lockfile)["package"]
+                    ids = [(p["name"], p["version"], p.get("source")) for p in packages]
+
+                    def resolve(reference):
+                        fields = tuple(reference.split(maxsplit=2))
+                        (identity,) = (
+                            (name, version, source) for name, version, source in ids
+                            if (name, version, f"({source})")[:len(fields)] == fields
+                        )
+                        return identity
+
+                    return {
+                        key: (p.get("checksum"), {resolve(d) for d in p.get("dependencies", [])})
+                        for key, p in zip(ids, packages)
+                    }
+
+                seed = graph("seed.lock")
+                for key, (checksum, deps) in graph("Cargo.lock").items():
+                    if key not in seed or checksum != seed[key][0] or not deps <= seed[key][1]:
+                        sys.exit(f"notes dependency resolution differs from root Cargo.lock: {key}")
+                PY
+                cargo test --locked --offline --all-features -p mneme-notes
                 touch "$out"
               '';
           # Clippy and the locked workspace tests compile the real application

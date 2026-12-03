@@ -3,19 +3,8 @@
 //! Queries one pinned committed revision, filters strictly through active
 //! non-retracted beliefs at the requested point-in-time, attaches explicit
 //! conflict and recent-retraction flags, and strictly bounds both returned item
-//! count and serialized byte length.
-
-fn memory_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
-    crate::globalworkspace::WorkspaceError::Memory(error.to_string())
-}
-
-fn recall_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
-    crate::globalworkspace::WorkspaceError::Recall(error.to_string())
-}
-
-fn store_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
-    crate::globalworkspace::WorkspaceError::Store(error.to_string())
-}
+//! count and serialized byte length. A final eligibility recheck rejects stale
+//! results; it does not keep the generation fixed during delivery.
 
 fn serialization_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
     crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
@@ -229,6 +218,20 @@ pub struct BoundedWorkspaceBundle {
     pub serialized_json: String,
 }
 
+impl BoundedWorkspaceBundle {
+    /// Recheck a packed result against the same workspace before deferred release.
+    ///
+    /// This is a point-in-time eligibility check, not a lock spanning delivery
+    /// or a guarantee that the pinned revision is still the head. Discard the
+    /// entire result if the check fails.
+    pub fn recheck_eligibility(
+        &self,
+        workspace: &mneme_store::Workspace,
+    ) -> Result<(), crate::globalworkspace::WorkspaceError> {
+        recheck_eligibility(workspace, self.bundle.eligibility_generation)
+    }
+}
+
 #[derive(Clone)]
 struct RetractedMeta {
     claim_id: String,
@@ -385,6 +388,7 @@ struct BundleInputs<'a> {
 }
 
 /// Execute one bounded Global-Workspace epistemic query against a committed Mneme workspace.
+/// Rechecks eligibility after packing; see [`BoundedWorkspaceBundle::recheck_eligibility`].
 pub fn workspace_query(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
@@ -394,7 +398,7 @@ pub fn workspace_query(
 
 /// Execute one bounded Global-Workspace epistemic query with explicit ranking
 /// policy (`RankingPolicy::SalienceActR`) and/or opt-in Conformal Risk Control
-/// calibration (`WorkspaceQueryOptions::calibration`).
+/// calibration (`WorkspaceQueryOptions::calibration`). Rechecks eligibility after packing.
 pub fn workspace_query_with_options(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
@@ -403,7 +407,10 @@ pub fn workspace_query_with_options(
     let snapshot = snapshot_pinned_policy(workspace, request)?;
     let selection = select_candidates(workspace, &snapshot, request, options)?;
     let ranking = rank_active_claims(&snapshot, &selection, request, options)?;
-    materialize_workspace_bundle(&snapshot, &selection, ranking, request, options)
+    let pinned = snapshot.eligibility_generation;
+    let packed = materialize_workspace_bundle(&snapshot, &selection, ranking, request, options);
+    recheck_eligibility(workspace, pinned)?;
+    packed
 }
 
 /// Pin the committed revision and resolve the scopes and policies once per query.
@@ -417,8 +424,6 @@ fn snapshot_pinned_policy(
         ));
     }
 
-    let suppressions = workspace.active_suppressions().map_err(store_error)?;
-
     let view = {
         let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
         memory.view().map_err(memory_error)?
@@ -426,6 +431,7 @@ fn snapshot_pinned_policy(
 
     let revision = view.revision();
     let eligibility_generation = view.snapshot().eligibility_generation;
+    let suppressions = workspace.active_suppressions().map_err(store_error)?;
     let target_scopes = resolve_target_scopes(&view, request.scope.as_ref());
     let scope_set: std::collections::BTreeSet<mneme_core::ScopeId> =
         target_scopes.iter().cloned().collect();
@@ -850,10 +856,10 @@ fn materialize_workspace_bundle(
         items,
         abstention_signal,
     };
-    let mut bundle = build_workspace_bundle(bundle_inputs)?;
+    let bundle = build_workspace_bundle(bundle_inputs)?;
     debug_assert_eq!(bundle.budget.truncated_by_items, window.truncated_by_items);
     debug_assert!(bundle.items.len() <= window.max_items_usize);
-    pack_bundle_within_budget(&mut bundle, request.max_bytes)
+    pack_bundle_within_budget(bundle, request.max_bytes)
 }
 
 fn select_report_window(
@@ -1017,6 +1023,59 @@ fn build_epistemic_summary(
         provisional_excluded: exclusions.provisional_excluded,
         conflicted_items: 0,
         items_with_recent_retractions: 0,
+    }
+}
+
+fn recheck_eligibility(
+    workspace: &mneme_store::Workspace,
+    pinned: u64,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    // Read-only handles can use SQLite's immutable mode when opened without a
+    // live WAL. Reopen so a WAL created since the original open is visible.
+    let current = if workspace.is_read_only() {
+        mneme_store::Workspace::open_read_only(workspace.root(), read_only_config())
+            .and_then(|live| live.eligibility_generation())
+    } else {
+        workspace.eligibility_generation()
+    }
+    .map_err(store_error)?;
+    if current != pinned {
+        return Err(crate::globalworkspace::WorkspaceError::StaleEligibility { pinned, current });
+    }
+    Ok(())
+}
+
+fn read_only_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+fn store_error(error: mneme_store::Failure) -> crate::globalworkspace::WorkspaceError {
+    match error {
+        mneme_store::Failure::BarrierAdvanced { pinned, current } => {
+            crate::globalworkspace::WorkspaceError::StaleEligibility { pinned, current }
+        }
+        other => crate::globalworkspace::WorkspaceError::Store(other.to_string()),
+    }
+}
+
+fn memory_error(error: mneme_memory::EvidenceError) -> crate::globalworkspace::WorkspaceError {
+    match error {
+        mneme_memory::EvidenceError::Store(error) => store_error(error),
+        other => crate::globalworkspace::WorkspaceError::Memory(other.to_string()),
+    }
+}
+
+fn recall_error(error: mneme_recall::QueryError) -> crate::globalworkspace::WorkspaceError {
+    match error {
+        mneme_recall::QueryError::BarrierAdvanced { pinned, current } => {
+            crate::globalworkspace::WorkspaceError::StaleEligibility { pinned, current }
+        }
+        mneme_recall::QueryError::Store(error) => store_error(error),
+        mneme_recall::QueryError::Engine(error) => memory_error(error),
+        other => crate::globalworkspace::WorkspaceError::Recall(other.to_string()),
     }
 }
 
@@ -1934,17 +1993,17 @@ fn valid_time_info(valid_time: mneme_core::ValidTime) -> ValidTimeInfo {
 /// Strictly enforce `bundle.items.len() <= max_items` and
 /// `serialized_json.len() <= max_bytes` with exact `serialized_bytes` fixed-point accounting.
 fn pack_bundle_within_budget(
-    bundle: &mut WorkspaceBundle,
+    mut bundle: WorkspaceBundle,
     max_bytes: u64,
 ) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     loop {
-        refresh_bundle_counts(bundle)?;
-        let serialized = stabilize_serialized_bytes(bundle)?;
+        refresh_bundle_counts(&mut bundle)?;
+        let serialized = stabilize_serialized_bytes(&mut bundle)?;
         let current_len = crate::globalworkspace::usize_to_u64(serialized.len())?;
 
         if current_len <= max_bytes {
             return Ok(BoundedWorkspaceBundle {
-                bundle: bundle.clone(),
+                bundle,
                 serialized_json: serialized,
             });
         }
@@ -2076,7 +2135,7 @@ mod tests {
 
     #[test]
     fn pack_bundle_rejects_impossibly_small_budget() {
-        let mut bundle = WorkspaceBundle {
+        let bundle = WorkspaceBundle {
             schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
             non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
             workspace_revision: "0".repeat(64),
@@ -2102,7 +2161,7 @@ mod tests {
             abstention_signal: None,
             items: Vec::new(),
         };
-        let result = pack_bundle_within_budget(&mut bundle, 32);
+        let result = pack_bundle_within_budget(bundle, 32);
         assert!(matches!(
             result,
             Err(crate::globalworkspace::WorkspaceError::BudgetTooSmall { .. })

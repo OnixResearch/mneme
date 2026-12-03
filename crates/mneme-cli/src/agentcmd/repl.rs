@@ -20,6 +20,7 @@ pub(super) struct Registry {
 
 struct Entry {
     scope: mneme_core::ScopeId,
+    root: std::path::PathBuf,
     session: mneme_datalog::ReplSession,
 }
 
@@ -216,7 +217,7 @@ pub(super) fn call(
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
     match execute_call(server.session, server.cache, registry, &arguments) {
-        Ok(payload) => encode_payload(payload),
+        Ok(reply) => Ok(reply),
         Err(error) => super::structured_tool_error(error, server.diagnostics),
     }
 }
@@ -235,10 +236,11 @@ fn parse_arguments(raw: &str) -> Result<serde_json::Value, mneme_api::ApiError> 
     }
 }
 
-fn encode_payload(payload: serde_json::Value) -> Result<serde_json::Value, (i64, &'static str)> {
-    serde_json::to_string(&payload)
-        .map(|text| super::tool_result(&text, false))
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))
+fn encode_reply(payload: serde_json::Value) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let text = serde_json::to_string(&payload).map_err(|_| {
+        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, "cannot encode result")
+    })?;
+    Ok(super::tool_result(&text, false))
 }
 
 /// One validated REPL action under an authorized scope.
@@ -344,20 +346,84 @@ fn dispatch(
     request: Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     match request.action {
-        "open" => open_session(local_session, cache, registry, request),
-        "add_rule" => add_rule_action(registry, request),
-        "retract_rule" => retract_rule_action(registry, request),
-        "query_relation" => query_relation_action(local_session, cache, registry, request),
-        "explain_missing" => explain_missing_action(local_session, cache, registry, request),
-        "eclasses" => eclasses_action(registry, request),
-        "extract" => extract_action(registry, request),
-        "advance" => advance_action(local_session, cache, registry, request),
-        "status" => status_action(registry, request),
-        "close" => close_action(registry, request),
+        "open" => open_session(local_session, cache, registry, request).and_then(encode_reply),
+        "close" => close_action(registry, request).and_then(encode_reply),
+        _ => fenced_action(local_session, cache, registry, request),
+    }
+}
+
+/// Run one action against a cached REPL session behind the retention fence.
+///
+/// Opening the caller workspace on every call keeps cached session state
+/// usable only while its pinned eligibility generation is still current. The
+/// same fence is checked again after the reply bytes are fixed, so a barrier
+/// that advances mid-action never yields a reply built from ineligible data.
+fn fenced_action(
+    local_session: &mneme_api::LocalSession,
+    cache: &mneme_store::SharedRecordCache,
+    registry: &mut Registry,
+    request: Request<'_>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let session_id = required_non_empty_str(request.object, "session_id")?;
+    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
+    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+    check_session_root(entry, &workspace)?;
+    verify_eligibility(entry, &workspace)?;
+    let reply =
+        run_session_action(local_session, &mut workspace, entry, &request).and_then(encode_reply);
+    // Compare after encoding, not just before reading the cache.
+    verify_eligibility(entry, &workspace)?;
+    reply
+}
+
+fn run_session_action(
+    local_session: &mneme_api::LocalSession,
+    workspace: &mut mneme_store::Workspace,
+    entry: &mut Entry,
+    request: &Request<'_>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    match request.action {
+        "add_rule" => add_rule_action(entry, request),
+        "retract_rule" => retract_rule_action(entry, request),
+        "query_relation" => query_relation_action(entry, workspace, request),
+        "explain_missing" => explain_missing_action(local_session, workspace, entry, request),
+        "eclasses" => eclasses_action(entry, request),
+        "extract" => extract_action(entry, request),
+        "advance" => advance_action(entry, workspace, request),
+        "status" => status_action(entry, request),
         other => Err(mneme_api::ApiError::invalid(format!(
             "unsupported action {other}"
         ))),
     }
+}
+
+fn check_session_root(
+    entry: &Entry,
+    workspace: &mneme_store::Workspace,
+) -> Result<(), mneme_api::ApiError> {
+    if workspace.root() != entry.root.as_path() {
+        return Err(mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            "session workspace does not match the caller workspace",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_eligibility(
+    entry: &Entry,
+    workspace: &mneme_store::Workspace,
+) -> Result<(), mneme_api::ApiError> {
+    verify_session(&entry.session, workspace)
+}
+
+fn verify_session(
+    session: &mneme_datalog::ReplSession,
+    workspace: &mneme_store::Workspace,
+) -> Result<(), mneme_api::ApiError> {
+    session
+        .verify_eligibility(workspace)
+        .map_err(mneme_api::ApiError::from_datalog)
 }
 
 fn open_session(
@@ -375,7 +441,13 @@ fn open_session(
     let summary = session
         .summary()
         .map_err(mneme_api::ApiError::from_datalog)?;
-    let session_id = register_session(registry, request.scope, session);
+    verify_session(&session, &workspace)?;
+    let session_id = register_session(
+        registry,
+        request.scope,
+        workspace.root().to_path_buf(),
+        session,
+    );
     Ok(serde_json::json!({
         "requestId": request.request_id,
         "sessionId": session_id,
@@ -434,19 +506,25 @@ fn initialize_session(
 fn register_session(
     registry: &mut Registry,
     scope: mneme_core::ScopeId,
+    root: std::path::PathBuf,
     session: mneme_datalog::ReplSession,
 ) -> String {
     registry.next_id = registry.next_id.saturating_add(1);
     let session_id = format!("datalog-repl-{}", registry.next_id);
-    registry
-        .sessions
-        .insert(session_id.clone(), Entry { scope, session });
+    registry.sessions.insert(
+        session_id.clone(),
+        Entry {
+            scope,
+            root,
+            session,
+        },
+    );
     session_id
 }
 
 fn add_rule_action(
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let rule_value = request
@@ -454,7 +532,6 @@ fn add_rule_action(
         .get("rule")
         .ok_or_else(|| mneme_api::ApiError::invalid("rule is required for add_rule"))?;
     let rule = crate::datalogcmd::parse_rule_json_with_egraph(rule_value)?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     let summary = entry
         .session
         .add_rule(rule)
@@ -468,12 +545,11 @@ fn add_rule_action(
 }
 
 fn retract_rule_action(
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let rule_id = required_non_empty_str(request.object, "rule_id")?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     let summary = entry
         .session
         .retract_rule(rule_id)
@@ -487,23 +563,20 @@ fn retract_rule_action(
 }
 
 fn query_relation_action(
-    local_session: &mneme_api::LocalSession,
-    cache: &mneme_store::SharedRecordCache,
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    workspace: &mut mneme_store::Workspace,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let relation = required_non_empty_str(request.object, "relation")?;
     let constants = parse_constants(request.object.get("constants"))?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     let max_rows = entry.session.limits().per_step.max_result_rows;
     let rows = query_rows(request.object.get("limit"), max_rows)?;
-    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let mut query = mneme_datalog::Query::all(relation, rows);
     query.constants = constants;
     let result = entry
         .session
-        .query_relation(Some(&mut workspace), query)
+        .query_relation(Some(workspace), query)
         .map_err(mneme_api::ApiError::from_datalog)?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
@@ -527,11 +600,10 @@ fn query_result_json(
 }
 
 fn eclasses_action(
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
         "sessionId": session_id,
@@ -541,18 +613,15 @@ fn eclasses_action(
 }
 
 fn advance_action(
-    local_session: &mneme_api::LocalSession,
-    cache: &mneme_store::SharedRecordCache,
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    workspace: &mut mneme_store::Workspace,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let revision = parse_optional_revision(request.object.get("revision"))?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
-    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let summary = entry
         .session
-        .advance_to_revision(&mut workspace, revision)
+        .advance_to_revision(workspace, revision)
         .map_err(mneme_api::ApiError::from_datalog)?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
@@ -563,11 +632,10 @@ fn advance_action(
 }
 
 fn status_action(
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     let SessionStatus {
         summary,
         row_counts,
@@ -624,6 +692,7 @@ fn close_action(
     request: Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
+    // Closing releases no cached data and must work even after a barrier.
     let _ = authorized_entry_mut(registry, session_id, &request.scope)?;
     registry.sessions.remove(session_id);
     Ok(serde_json::json!({
@@ -878,8 +947,8 @@ fn summary_json(summary: &mneme_datalog::ReplStepSummary) -> serde_json::Value {
 }
 
 fn extract_action(
-    registry: &mut Registry,
-    request: Request<'_>,
+    entry: &mut Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let target_raw = request
@@ -888,7 +957,6 @@ fn extract_action(
         .ok_or_else(|| mneme_api::ApiError::invalid("target is required for extract"))?;
     let stratum = parse_stratum(request.object.get("stratum"))?;
     let weights = parse_cost_weights(request.object.get("cost_weights"))?;
-    let entry = authorized_entry_mut(registry, session_id, &request.scope)?;
     let extracted = extract_target(entry, weights, target_raw, stratum)?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
@@ -905,16 +973,17 @@ fn extract_target(
     target_raw: &serde_json::Value,
     stratum: mneme_datalog::EpistemicStatus,
 ) -> Result<Option<mneme_datalog::ExtractedTerm>, mneme_api::ApiError> {
-    let target_value = parse_target_value(entry, target_raw, stratum)?;
-    Ok(if weights.is_empty() {
+    let target = parse_target_expr(target_raw)?;
+    let extracted = if weights.is_empty() {
         entry
             .session
-            .extract_term(&target_value, stratum, &mneme_datalog::AstSizeCost)
+            .extract_expr(&target, stratum, &mneme_datalog::AstSizeCost)
     } else {
         entry
             .session
-            .extract_term(&target_value, stratum, &weighted_cost(weights))
-    })
+            .extract_expr(&target, stratum, &weighted_cost(weights))
+    };
+    extracted.map_err(mneme_api::ApiError::from_datalog)
 }
 
 fn parse_stratum(
@@ -929,16 +998,14 @@ fn parse_stratum(
     }
 }
 
-fn parse_target_value(
-    entry: &mut Entry,
+fn parse_target_expr(
     target_raw: &serde_json::Value,
-    stratum: mneme_datalog::EpistemicStatus,
-) -> Result<mneme_core::Value, mneme_api::ApiError> {
+) -> Result<mneme_datalog::TermExpr, mneme_api::ApiError> {
     if let Some(text) = target_raw.as_str() {
-        crate::datalogcmd::resolve_target_value(text, entry.session.eclasses(), stratum)
-            .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))
+        crate::datalogcmd::parse_extract_target(text)
+            .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))
     } else {
-        decode_json_value(target_raw)
+        decode_json_value(target_raw).map(mneme_datalog::TermExpr::constant)
     }
 }
 
@@ -983,13 +1050,25 @@ fn parse_cost_weight(
 
 fn explain_missing_action(
     local_session: &mneme_api::LocalSession,
-    cache: &mneme_store::SharedRecordCache,
-    registry: &mut Registry,
-    request: Request<'_>,
+    workspace: &mut mneme_store::Workspace,
+    entry: &Entry,
+    request: &Request<'_>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let session_id = required_non_empty_str(request.object, "session_id")?;
     let input = parse_explain_input(request.object)?;
-    let explanation = explain_missing(local_session, cache, registry, &request, input)?;
+    let explanation = explain_missing_explanation(
+        local_session,
+        workspace,
+        ExplanationInput {
+            scope: request.scope.clone(),
+            context: entry.session.context(),
+            rules: entry.session.rules().to_vec(),
+            limits: entry.session.limits().per_step.clone(),
+            relation: input.relation,
+            terms: input.terms,
+            explain_limits: input.limits,
+        },
+    )?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
         "sessionId": session_id,
@@ -1015,66 +1094,6 @@ fn parse_explain_input(
         terms,
         limits,
     })
-}
-
-fn explain_missing(
-    local_session: &mneme_api::LocalSession,
-    cache: &mneme_store::SharedRecordCache,
-    registry: &mut Registry,
-    request: &Request<'_>,
-    input: ExplainInput<'_>,
-) -> Result<mneme_datalog::MissingExplanation, mneme_api::ApiError> {
-    let session_id = required_non_empty_str(request.object, "session_id")?;
-    let state = session_snapshot(registry, session_id, &request.scope)?;
-    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    check_generation(&workspace, state.context.eligibility_generation)?;
-    explain_missing_explanation(
-        local_session,
-        &mut workspace,
-        ExplanationInput {
-            scope: request.scope.clone(),
-            context: &state.context,
-            rules: state.rules,
-            limits: state.limits,
-            relation: input.relation,
-            terms: input.terms,
-            explain_limits: input.limits,
-        },
-    )
-}
-
-struct SessionSnapshot {
-    context: mneme_datalog::BuildContext,
-    rules: Vec<mneme_datalog::Rule>,
-    limits: mneme_datalog::Limits,
-}
-
-fn session_snapshot(
-    registry: &mut Registry,
-    session_id: &str,
-    scope: &mneme_core::ScopeId,
-) -> Result<SessionSnapshot, mneme_api::ApiError> {
-    let entry = authorized_entry_mut(registry, session_id, scope)?;
-    Ok(SessionSnapshot {
-        context: entry.session.context().clone(),
-        rules: entry.session.rules().to_vec(),
-        limits: entry.session.limits().per_step.clone(),
-    })
-}
-
-fn check_generation(
-    workspace: &mneme_store::Workspace,
-    pinned: u64,
-) -> Result<(), mneme_api::ApiError> {
-    let current = workspace
-        .eligibility_generation()
-        .map_err(mneme_api::ApiError::from_store)?;
-    if current != pinned {
-        return Err(mneme_api::ApiError::from_store(
-            mneme_store::Failure::BarrierAdvanced { pinned, current },
-        ));
-    }
-    Ok(())
 }
 
 struct ExplanationInput<'a> {

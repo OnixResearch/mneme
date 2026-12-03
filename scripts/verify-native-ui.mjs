@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Candidate-only native UI gate: builds the production desktop, runs it under
-// Xvfb, and drives it with real X keyboard input through a note's lifecycle.
+// Candidate-only native UI gate: runs the production desktop under Xvfb and
+// drives it with real X keyboard input from first launch through a note save.
 import { spawn } from 'node:child_process';
-import { access, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { constants as fsConstants } from 'node:fs';
@@ -12,6 +12,13 @@ import { executableInPath, runCommand, unavailableExitCode } from './gate-proces
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopLogLimit = 3 * 1024 * 1024;
 const requiredUiTools = ['Xvfb', 'xvfb-run', 'xdotool'];
+const folderQuery = 'open EXISTING folder';
+const folderLedger = path.join('.mneme', 'ledger.sqlite3');
+const seedNotes = [
+  { file: 'Seed note.md', title: 'Seed note', body: 'Synthetic notes for the native UI gate.' },
+  { file: 'Field notes.md', title: 'Observations', body: 'A second source, with a title distinct from its filename.' },
+  { file: 'Reference/Trail map.md', title: 'Trail map', body: 'A third source, in a nested working directory.' },
+].map(({ file, title, body }) => ({ file, title, bytes: Buffer.from(`# ${title}\n\n${body}\n`) }));
 const noteTitle = 'Mneme Xvfb Draft Probe';
 const noteFile = 'mneme-xvfb-draft-probe.md';
 const draftText = 'Typed through Xvfb, focused in the production editor, and kept as a draft.';
@@ -139,9 +146,9 @@ function xdotool(args, timeoutMs = 5_000) {
   return runCommand('xdotool', args, { cwd: project, timeoutMs });
 }
 
-function startDesktop(vault, desktopBinary) {
-  const child = spawn(desktopBinary, ['--folder', vault], {
-    cwd: project,
+function startDesktop(desktopBinary) {
+  const child = spawn(desktopBinary, [], {
+    cwd: process.env.HOME,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -179,6 +186,53 @@ async function focusMainWindow() {
   const window = search.stdout.trim().split(/\s+/)[0];
   if (!window || !/^\d+$/.test(window)) throw new Error('Mneme window identity is missing');
   await xdotool(['windowfocus', '--sync', window]);
+}
+
+async function openExistingFolder(vault) {
+  if ((await readdir(vault)).includes('.mneme')) {
+    throw new Error('the synthetic folder already has a workspace before keyboard input');
+  }
+  await xdotool(['key', '--clearmodifiers', 'ctrl+k']);
+  await delay(250); // Let Iced mount and focus the palette's text input.
+  await xdotool(['type', '--clearmodifiers', '--delay', '20', folderQuery]);
+  await xdotool(['key', 'Return']);
+  // Let Iced apply the picker transition; no click or Tab may supply focus.
+  await delay(250);
+  await xdotool(['type', '--clearmodifiers', '--delay', '20', vault]);
+  await xdotool(['key', 'Return']);
+  await waitFor(async () => {
+    try {
+      return (await stat(path.join(vault, folderLedger))).isFile();
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  }, `Ctrl+K → ${folderQuery} → absolute path to create ${folderLedger}`, 30_000);
+}
+
+async function verifyFolderImports(vault, cliBinary) {
+  const workspace = path.dirname(path.join(vault, folderLedger));
+  const layout = await readFile(path.join(workspace, 'working-tree'), 'utf8');
+  if (layout.trim() !== '..') throw new Error('the opened workspace does not use the folder as its working tree');
+  // This is a read-only query of the desktop-created ledger, not a CLI import.
+  const { stdout } = await runCommand(cliBinary, ['document', 'list', workspace, '--scope', 'user:default'], {
+    cwd: process.env.HOME,
+    timeoutMs: 15_000,
+  });
+  const { documents } = JSON.parse(stdout);
+  const importedNotes = [];
+  for (const { file, title, bytes } of seedNotes) {
+    if (!(await readFile(path.join(vault, file))).equals(bytes)) {
+      throw new Error(`opening and editing the folder changed the original bytes of ${file}`);
+    }
+    const document = documents.find((item) => item.path === file);
+    if (document?.title !== title || !document.recordId || !document.sourceRevisionId) {
+      throw new Error(`no committed import for ${file} with title ${JSON.stringify(title)}; documents: ${JSON.stringify(documents)}`);
+    }
+    const { recordId, sourceRevisionId } = document;
+    importedNotes.push({ path: file, title, recordId, sourceRevisionId });
+  }
+  return importedNotes;
 }
 
 /**
@@ -253,23 +307,32 @@ async function saveWithCtrlS(vault, notePath) {
   );
 }
 
-async function driveDesktop(vault, desktopBinary) {
-  if (!process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
-    throw new Error('native UI driver requires DISPLAY and an unset WAYLAND_DISPLAY');
+async function driveDesktop(vault, desktopBinary, cliBinary) {
+  if (!process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.WAYLAND_SOCKET) {
+    throw new Error('native UI driver requires DISPLAY with Wayland disabled');
   }
-  const desktop = startDesktop(vault, desktopBinary);
+  const desktop = startDesktop(desktopBinary);
   try {
     await focusMainWindow();
+    await openExistingFolder(vault);
     const notePath = await createNote(vault);
     // The note opens rendered; prove the editor takes input before toggling.
     const probe = await typeUntilDrafted(vault, notePath, probeText);
     await xdotool(['key', '--clearmodifiers', 'ctrl+e']);
     const draft = await typeUntilDrafted(vault, notePath, draftText);
     const save = await saveWithCtrlS(vault, notePath);
+    await desktop.stop();
+    const importedNotes = await verifyFolderImports(vault, cliBinary);
     console.log(JSON.stringify({
       gate: 'native-ui',
       disposition: 'passed',
-      input: 'xdotool Ctrl+N/title/Return, Ctrl+1/Ctrl+A/probe, Ctrl+E, Ctrl+1/Ctrl+A/text, Ctrl+A/text/Ctrl+S',
+      desktopBinary,
+      cliBinary,
+      desktopArgs: [],
+      input: `xdotool Ctrl+K/${folderQuery}/Return/absolute folder path/Return, Ctrl+N/title/Return, Ctrl+1/Ctrl+A/probe, Ctrl+E, Ctrl+1/Ctrl+A/text, Ctrl+A/text/Ctrl+S`,
+      folderLedger,
+      importedNotes,
+      originalsByteIdentical: true,
       probeAttempts: probe.attempts,
       draftAttempts: draft.attempts,
       draftArtifact: path.relative(vault, draft.draft),
@@ -286,32 +349,32 @@ async function driveDesktop(vault, desktopBinary) {
   }
 }
 
-async function buildDesktop() {
+async function buildBinaries() {
   // No own deadline: the verification runner times the gate and kills its group.
-  const build = await runCommand('cargo', ['build', '--locked', '-p', 'mneme-desktop'], { cwd: project });
+  const build = await runCommand('cargo', ['build', '--locked', '-p', 'mneme-desktop', '-p', 'mneme-cli'], { cwd: project });
   process.stdout.write(build.stdout);
   process.stderr.write(build.stderr);
-  const target = process.env.CARGO_TARGET_DIR || path.join(project, 'target');
-  const desktopBinary = path.join(target, 'debug', 'mneme-desktop');
-  await access(desktopBinary, fsConstants.X_OK);
-  return desktopBinary;
+  return path.resolve(project, process.env.CARGO_TARGET_DIR || 'target', 'debug', 'mneme-desktop');
 }
 
 function isolatedEnvironment(temporary) {
   const environment = { ...process.env };
   delete environment.WAYLAND_DISPLAY;
+  delete environment.WAYLAND_SOCKET;
   delete environment.MNEME_WORKSPACE;
   return Object.assign(environment, {
     HOME: path.join(temporary, 'home'),
     TMPDIR: path.join(temporary, 'tmp'),
+    XDG_CACHE_HOME: path.join(temporary, 'cache'),
     XDG_CONFIG_HOME: path.join(temporary, 'config'),
     XDG_DATA_HOME: path.join(temporary, 'data'),
+    XDG_RUNTIME_DIR: path.join(temporary, 'runtime'),
     XDG_STATE_HOME: path.join(temporary, 'state'),
   });
 }
 
-async function runUnderXvfb(vault, desktopBinary, environment) {
-  const args = ['-a', '-s', '-screen 0 1440x1000x24', process.execPath, fileURLToPath(import.meta.url), '--drive', vault, desktopBinary];
+async function runUnderXvfb(vault, desktopBinary, cliBinary, environment) {
+  const args = ['-a', '-s', '-screen 0 1440x1000x24', process.execPath, fileURLToPath(import.meta.url), '--drive', vault, desktopBinary, cliBinary];
   try {
     const ui = await runCommand('xvfb-run', args, { cwd: project, env: environment, timeoutMs: 360_000 });
     process.stdout.write(ui.stdout);
@@ -338,20 +401,32 @@ async function main() {
     process.exitCode = unavailableExitCode;
     return;
   }
-  if (process.argv[2] === '--drive') {
-    await driveDesktop(process.argv[3], process.argv[4]);
+  const args = process.argv.slice(2);
+  if (args[0] === '--drive') {
+    await driveDesktop(args[1], args[2], args[3]);
     return;
   }
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'mneme-native-ui-'));
+  if (args.length > 0 && !(args.length === 2 && args[0] === '--desktop-bin' && args[1])) {
+    throw new Error('usage: node scripts/verify-native-ui.mjs [--desktop-bin PATH_TO_PACKAGED_MNEME_DESKTOP]');
+  }
+  const temporary = await mkdtemp(path.join(path.resolve(os.tmpdir()), 'mneme-native-ui-'));
   try {
     const environment = isolatedEnvironment(temporary);
-    const vault = path.join(temporary, 'vault');
-    for (const directory of [vault, environment.HOME, environment.TMPDIR, environment.XDG_CONFIG_HOME, environment.XDG_DATA_HOME, environment.XDG_STATE_HOME]) {
-      await mkdir(directory, { recursive: true });
+    const vault = path.join(temporary, 'Existing Markdown Notes');
+    for (const directory of [environment.HOME, environment.TMPDIR, environment.XDG_CACHE_HOME,
+      environment.XDG_CONFIG_HOME, environment.XDG_DATA_HOME, environment.XDG_RUNTIME_DIR, environment.XDG_STATE_HOME]) {
+      await mkdir(directory, { mode: 0o700 });
     }
-    await writeFile(path.join(vault, 'Seed note.md'), '# Seed note\n\nSynthetic folder vault for native UI verification.\n');
-    const desktopBinary = await buildDesktop();
-    await runUnderXvfb(vault, desktopBinary, environment);
+    for (const { file, bytes } of seedNotes) {
+      const original = path.join(vault, file);
+      await mkdir(path.dirname(original), { recursive: true });
+      await writeFile(original, bytes);
+    }
+    const desktopBinary = args.length === 0 ? await buildBinaries() : path.resolve(args[1]);
+    const cliBinary = path.join(path.dirname(desktopBinary), 'mneme');
+    await access(desktopBinary, fsConstants.X_OK);
+    await access(cliBinary, fsConstants.X_OK);
+    await runUnderXvfb(vault, desktopBinary, cliBinary, environment);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

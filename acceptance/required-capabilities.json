@@ -1299,6 +1299,39 @@
           "scope-and-forgetting-fence-and-clean-session-state"
         ]
       }
+    },
+    {
+      "capability": "datalog-mcp-repl",
+      "change": "add-datalog-mcp-repl",
+      "suites": ["datalog/ivm"],
+      "cases": {
+        "datalog/ivm": [
+          "repl-session-advance-matches-full-rebuild",
+          "repl-session-retract-rule-and-limits"
+        ]
+      }
+    },
+    {
+      "capability": "dbsp-datalog-ivm",
+      "change": "add-dbsp-datalog-ivm",
+      "suites": ["datalog/ivm"],
+      "cases": {
+        "datalog/ivm": [
+          "repl-session-advance-matches-full-rebuild",
+          "repl-session-retract-rule-and-limits"
+        ]
+      }
+    },
+    {
+      "capability": "identifier-ingest",
+      "change": "add-identifier-ingest",
+      "suites": ["ingest/acquisition"],
+      "cases": {
+        "ingest/acquisition": [
+          "identifier-ingest-offline-derived-provenance",
+          "pages-convert-synthetic-pdf-derived-provenance"
+        ]
+      }
     }
   ]
 }

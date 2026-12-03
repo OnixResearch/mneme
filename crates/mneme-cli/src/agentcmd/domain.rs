@@ -154,12 +154,48 @@ fn run_workspace_query(
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
     let input = parse_workspace_query(object, local_session.principal.as_str())?;
-    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let response = workspace_query_response(&mut workspace, scope, input)?;
-    Ok(serde_json::json!({
-        "requestId": request_id,
-        "result": response,
-    }))
+    let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
+    let bounded = workspace_query_bundle(&mut workspace, scope, input)?;
+    workspace_query_result(&workspace, request_id, &bounded)
+}
+
+fn workspace_query_result(
+    workspace: &mneme_store::Workspace,
+    request_id: &str,
+    bounded: &mneme_cli::globalworkspace::BoundedWorkspaceBundle,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let id = serde_json::to_string(request_id).map_err(|_| {
+        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, "cannot encode request ID")
+    })?;
+    // Only the nested bundle is budgeted; embed its prepacked bytes verbatim.
+    let text = format!(
+        r#"{{"requestId":{id},"result":{}}}"#,
+        bounded.serialized_json
+    );
+    let result = super::tool_result(&text, false);
+    // Framing is complete. Never hand a stale bundle to the stdio adapter.
+    bounded
+        .recheck_eligibility(workspace)
+        .map_err(gw_api_error)?;
+    Ok(result)
+}
+
+/// Bind consolidation and review attribution to the authenticated session.
+///
+/// An explicit actor is accepted only when it names the same principal; the
+/// principal itself is always what the receipt records.
+fn consolidation_actor<'a>(
+    session: &'a mneme_api::LocalSession,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<&'a str, mneme_api::ApiError> {
+    let actor = optional_non_empty_str(object, "actor")?;
+    if actor.is_some_and(|actor| actor != session.principal.as_str()) {
+        return Err(mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            "actor must match the authenticated session principal",
+        ));
+    }
+    Ok(&session.principal)
 }
 
 fn parse_workspace_query(
@@ -196,12 +232,12 @@ fn parse_disputed_policy(
     }
 }
 
-fn workspace_query_response(
+fn workspace_query_bundle(
     workspace: &mut mneme_store::Workspace,
     scope: mneme_core::ScopeId,
     input: WorkspaceQueryInput,
-) -> Result<serde_json::Value, mneme_api::ApiError> {
-    let bounded = mneme_cli::globalworkspace::workspace_query(
+) -> Result<mneme_cli::globalworkspace::BoundedWorkspaceBundle, mneme_api::ApiError> {
+    mneme_cli::globalworkspace::workspace_query(
         workspace,
         &mneme_cli::globalworkspace::WorkspaceQueryRequest {
             query: input.query,
@@ -213,10 +249,7 @@ fn workspace_query_response(
             actor: input.actor,
         },
     )
-    .map_err(gw_api_error)?;
-    serde_json::from_str(&bounded.serialized_json).map_err(|error| {
-        mneme_api::ApiError::invalid(format!("invalid workspace response: {error}"))
-    })
+    .map_err(gw_api_error)
 }
 
 fn run_propose_consolidation(
@@ -226,7 +259,8 @@ fn run_propose_consolidation(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
-    let proposal = parse_proposal(object, scope, local_session.principal.as_str())?;
+    let actor = consolidation_actor(local_session, object)?;
+    let proposal = parse_proposal(object, scope, actor)?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let receipt = mneme_cli::globalworkspace::propose_consolidation(&mut workspace, &proposal)
         .map_err(gw_api_error)?;
@@ -241,20 +275,17 @@ fn run_propose_consolidation(
 fn parse_proposal(
     object: &serde_json::Map<String, serde_json::Value>,
     scope: mneme_core::ScopeId,
-    default_actor: &str,
+    actor: &str,
 ) -> Result<mneme_cli::globalworkspace::ProposeConsolidationRequest, mneme_api::ApiError> {
     let proposal_value = object
         .get("proposal")
         .ok_or_else(|| mneme_api::ApiError::invalid("proposal object is required"))?;
     let input = parse_proposal_input(proposal_value, scope)?;
     let at = parse_optional_timestamp(object.get("at"))?;
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(default_actor)
-        .to_owned();
     let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
     Ok(mneme_cli::globalworkspace::ProposeConsolidationRequest {
         input,
-        actor,
+        actor: actor.to_owned(),
         idempotency_key,
         at,
     })
@@ -287,7 +318,8 @@ fn run_review_consolidation(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
-    let review = parse_review(object, local_session.principal.as_str())?;
+    let actor = consolidation_actor(local_session, object)?;
+    let review = parse_review(object, actor)?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     // Fail closed if the target proposal does not exist in the authorized scope.
     let target = workspace
@@ -309,11 +341,11 @@ fn run_review_consolidation(
 
 fn parse_review(
     object: &serde_json::Map<String, serde_json::Value>,
-    default_actor: &str,
+    actor: &str,
 ) -> Result<mneme_cli::globalworkspace::ReviewConsolidationRequest, mneme_api::ApiError> {
     let proposal_id = parse_record_id(required_non_empty_str(object, "proposal_id")?)?;
     let action = parse_review_action(required_non_empty_str(object, "action")?)?;
-    let options = parse_review_options(object, action, default_actor)?;
+    let options = parse_review_options(object, action, actor)?;
     Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
         proposal_id,
         action,
@@ -336,19 +368,16 @@ struct ReviewOptions {
 fn parse_review_options(
     object: &serde_json::Map<String, serde_json::Value>,
     action: mneme_cli::globalworkspace::ReviewAction,
-    default_actor: &str,
+    actor: &str,
 ) -> Result<ReviewOptions, mneme_api::ApiError> {
     let at = parse_optional_timestamp(object.get("at"))?;
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(default_actor)
-        .to_owned();
     let policy = optional_non_empty_str(object, "policy")?
         .unwrap_or(DEFAULT_REVIEW_POLICY)
         .to_owned();
     let rationale = review_rationale(object, action)?;
     let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
     Ok(ReviewOptions {
-        actor,
+        actor: actor.to_owned(),
         policy,
         rationale,
         at,
@@ -647,6 +676,18 @@ fn open_workspace(
         .map_err(mneme_api::ApiError::from_store)
 }
 
+fn open_read_only_workspace(
+    root: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+) -> Result<mneme_store::Workspace, mneme_api::ApiError> {
+    mneme_store::Workspace::open_read_only_with_cache(
+        root,
+        crate::workspace_config(),
+        cache.clone(),
+    )
+    .map_err(mneme_api::ApiError::from_store)
+}
+
 fn required_str<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     field: &str,
@@ -756,6 +797,12 @@ fn gw_api_error(error: mneme_cli::globalworkspace::WorkspaceError) -> mneme_api:
         error @ mneme_cli::globalworkspace::WorkspaceError::BudgetTooSmall { .. } => {
             mneme_api::ApiError::new(mneme_api::ApiErrorCode::Limit, error.to_string())
         }
+        mneme_cli::globalworkspace::WorkspaceError::StaleEligibility { pinned, current } => {
+            mneme_api::ApiError::from_store(mneme_store::Failure::BarrierAdvanced {
+                pinned,
+                current,
+            })
+        }
         mneme_cli::globalworkspace::WorkspaceError::NotFound(_) => mneme_api::ApiError::missing(),
         mneme_cli::globalworkspace::WorkspaceError::PolicyRefused(message) => {
             mneme_api::ApiError::new(mneme_api::ApiErrorCode::Conflict, message)
@@ -806,7 +853,7 @@ fn propose_consolidation_tool() -> serde_json::Value {
                     "type": "object",
                     "description": "ProvisionalConsolidationInput object (source_digest, session_id, surprise_score, claim_text, scope, evidence_refs, optional subject/predicate/valid_from/valid_until)."
                 },
-                "actor": { "type": "string", "minLength": 1 },
+                "actor": { "type": "string", "minLength": 1, "description": "Optional; must exactly match the authenticated session principal, which is recorded as the actor." },
                 "idempotency_key": { "type": "string", "minLength": 1 },
                 "at": { "type": "string", "description": "Optional RFC 3339 timestamp." }
             },
@@ -828,7 +875,7 @@ fn review_consolidation_tool() -> serde_json::Value {
                 "scope": { "type": "string", "description": "Authorized class:local scope owning the proposal." },
                 "proposal_id": { "type": "string", "minLength": 1, "description": "32-hex provisional proposal record ID." },
                 "action": { "type": "string", "enum": ["validate", "promote", "reject"] },
-                "actor": { "type": "string", "minLength": 1 },
+                "actor": { "type": "string", "minLength": 1, "description": "Optional; must exactly match the authenticated session principal, which is recorded as the actor." },
                 "policy": { "type": "string", "minLength": 1 },
                 "rationale": { "type": "string", "minLength": 1 },
                 "at": { "type": "string", "description": "Optional RFC 3339 timestamp." },
@@ -1306,4 +1353,74 @@ fn document_list_tool() -> serde_json::Value {
             "additionalProperties": false
         }
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)] // assertion context for synthetic fixtures
+mod tests {
+    #[test]
+    fn consolidation_actor_must_match_authenticated_principal() {
+        let scope = mneme_cli::globalworkspace::parse_scope_id("project:demo").expect("scope");
+        let principal = " session-operator ";
+        let session =
+            mneme_api::LocalSession::for_scope(principal, "unused", scope).expect("session");
+        let mut args = serde_json::Map::new();
+        assert_eq!(
+            super::consolidation_actor(&session, &args).expect("omitted actor"),
+            principal
+        );
+
+        args.insert("actor".to_owned(), serde_json::json!(principal));
+        assert_eq!(
+            super::consolidation_actor(&session, &args).expect("match"),
+            principal
+        );
+
+        args.insert("actor".to_owned(), serde_json::json!(principal.trim()));
+        let error = super::consolidation_actor(&session, &args).expect_err("actor mismatch");
+        assert_eq!(error.code, mneme_api::ApiErrorCode::Denied);
+    }
+
+    #[test]
+    fn workspace_query_result_preserves_bytes_and_refuses_stale_output() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut workspace = mneme_store::Workspace::create(temp.path(), crate::workspace_config())
+            .expect("workspace");
+        let query = "synthetic workspace query";
+        let request = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+            query: query.to_owned(),
+            scope: Some(mneme_cli::globalworkspace::parse_scope_id("project:demo").expect("scope")),
+            at: mneme_core::Timestamp::parse("2026-11-24T18:00:00Z").expect("time"),
+            max_items: 1,
+            max_bytes: 1024,
+            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+            actor: "session-operator".to_owned(),
+        };
+        let packed =
+            mneme_cli::globalworkspace::workspace_query(&mut workspace, &request).expect("query");
+        let result =
+            super::workspace_query_result(&workspace, "q1", &packed).expect("current result");
+        assert_eq!(result["isError"], false);
+        let text = result["content"][0]["text"].as_str().expect("tool text");
+        assert!(text.contains(packed.serialized_json.as_str()));
+        let response: serde_json::Value = serde_json::from_str(text).expect("response envelope");
+        assert_eq!(
+            response["result"]["budget"]["serialized_bytes"],
+            packed.serialized_json.len() as u64
+        );
+
+        workspace
+            .advance_eligibility_barrier()
+            .expect("advance barrier");
+        let error =
+            super::workspace_query_result(&workspace, "q1", &packed).expect_err("stale result");
+        assert_eq!(error.code, mneme_api::ApiErrorCode::Conflict);
+        let diagnostics = super::super::DiagnosticOutput::new();
+        let result =
+            super::super::structured_tool_error(error, &diagnostics).expect("encode tool error");
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().expect("tool text");
+        assert!(!text.contains(mneme_cli::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA));
+        assert!(!text.contains(query));
+    }
 }
