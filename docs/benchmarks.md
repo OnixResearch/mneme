@@ -385,8 +385,8 @@ The package and script hashes, exact argv and raw results are in
 `first-journey-profile/save-base-67b0d7db/manual-lane/quiet-run` under the
 local `mneme-bench` cache. The admitted `raw.jsonl` SHA-256 is
 `54f5f08bf71cd8ad7a9155171a092a858aff2ad77b08d492734bfafb9da6e024`.
-This result advances the local candidate to release review; the app pin and
-installed package are unchanged, and the #17 engine gate remains separate.
+These timings describe the instrumented pair, not an unmodified release
+binary. The #17 retained-workload engine gate remains separate.
 
 ## What is measured
 

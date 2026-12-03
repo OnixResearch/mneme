@@ -16,18 +16,18 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 # Headless libraries are consumed from one reviewed upstream Git revision.
-mneme-kernel = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-core = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-store = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-memory = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-consolidation = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-prolog = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-retention = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-doc = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-datalog = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-recall = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-api = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
-mneme-sync = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "6917da342cb8157d08bfb4b99adc7635f5612cda" }
+mneme-kernel = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-core = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-store = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-memory = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-consolidation = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-prolog = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-retention = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-doc = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-datalog = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-recall = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-api = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
+mneme-sync = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "50aa72f2b0cacd6a512cebe9f7f9315c2c4043eb" }
 mneme-desktop = { path = "crates/mneme-desktop" }
 mneme-eval = { path = "crates/mneme-eval" }
 mneme-notes = { path = "crates/mneme-notes" }
