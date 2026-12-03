@@ -6,26 +6,15 @@
 //! count and serialized byte length. A final eligibility recheck rejects stale
 //! results; it does not keep the generation fixed during delivery.
 
+mod support;
+
+pub use support::{
+    AbstentionSignal, ConflictFlag, DisputedPolicy, EpistemicSummary, RankingPolicy,
+    WorkspaceBudget,
+};
+
 fn serialization_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
     crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
-}
-
-/// Whether explicitly disputed assertions are included alongside accepted beliefs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DisputedPolicy {
-    Exclude,
-    Include,
-}
-
-/// Opt-in ranking policy for Global-Workspace queries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RankingPolicy {
-    /// Legacy lexical score with LIFO recorded-timestamp tie-breaking.
-    #[default]
-    Default,
-    /// Snapshot-pure ACT-R/FSRS base-level activation salience computed purely
-    /// from ancestry-root-deduplicated committed timestamps `<= request.at`.
-    SalienceActR,
 }
 
 /// Optional extensions for [`workspace_query_with_options`].
@@ -33,21 +22,6 @@ pub enum RankingPolicy {
 pub struct WorkspaceQueryOptions {
     pub ranking_policy: RankingPolicy,
     pub calibration: Option<mneme_recall::CalibrationConfig>,
-}
-
-/// Statistical abstention signal derived from an opt-in Conformal Risk Control profile.
-///
-/// Statistical abstention indicates insufficient pre-RRF score support under the
-/// calibrated profile; it NEVER establishes factual absence (`absence_established`
-/// is always `false`).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct AbstentionSignal {
-    pub abstained: bool,
-    pub profile_digest: String,
-    pub threshold: f64,
-    pub top_pre_rrf_score: f64,
-    pub omitted_below_threshold: u64,
-    pub absence_established: bool,
 }
 
 /// ACT-R/FSRS salience scale `Delta_0 = 1 day` in nanoseconds.
@@ -74,36 +48,6 @@ pub struct WorkspaceQueryRequest {
     pub max_bytes: u64,
     pub disputed_policy: DisputedPolicy,
     pub actor: String,
-}
-
-/// Hard budget accounting emitted in every workspace bundle.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkspaceBudget {
-    pub max_items: u64,
-    pub max_bytes: u64,
-    pub items_returned: u64,
-    pub serialized_bytes: u64,
-    pub truncated_by_items: bool,
-    pub truncated_by_bytes: bool,
-}
-
-/// Aggregate epistemic signals for the queried scope(s) and instant.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct EpistemicSummary {
-    pub total_active_matches: u64,
-    pub retracted_or_superseded_excluded: u64,
-    pub provisional_excluded: u64,
-    pub conflicted_items: u64,
-    pub items_with_recent_retractions: u64,
-}
-
-/// Explicit active-claim conflict marker attached to a workspace item.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct ConflictFlag {
-    pub kind: String,
-    pub conflicting_claim_id: String,
-    pub subject_id: String,
-    pub predicate: String,
 }
 
 /// Metadata-only marker noting a retracted/superseded related claim or withdrawn source.
@@ -1033,7 +977,7 @@ fn recheck_eligibility(
     // Read-only handles can use SQLite's immutable mode when opened without a
     // live WAL. Reopen so a WAL created since the original open is visible.
     let current = if workspace.is_read_only() {
-        mneme_store::Workspace::open_read_only(workspace.root(), read_only_config())
+        mneme_store::Workspace::open_read_only(workspace.root(), reopen_config())
             .and_then(|live| live.eligibility_generation())
     } else {
         workspace.eligibility_generation()
@@ -1045,7 +989,7 @@ fn recheck_eligibility(
     Ok(())
 }
 
-fn read_only_config() -> mneme_store::WorkspaceConfig {
+fn reopen_config() -> mneme_store::WorkspaceConfig {
     mneme_store::WorkspaceConfig::new(
         Box::new(mneme_store::SystemClock),
         Box::new(mneme_store::NoFaults),

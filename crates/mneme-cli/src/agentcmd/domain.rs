@@ -219,24 +219,25 @@ fn parse_workspace_query(
     object: &serde_json::Map<String, serde_json::Value>,
     default_actor: &str,
 ) -> Result<WorkspaceQueryInput, mneme_api::ApiError> {
-    let query = required_str(object, "query")?.to_owned();
-    let at = parse_optional_timestamp(object.get("at"))?;
-    let max_items =
-        optional_positive_u64(object, "max_items")?.unwrap_or(DEFAULT_WORKSPACE_MAX_ITEMS);
-    let max_bytes =
-        optional_positive_u64(object, "max_bytes")?.unwrap_or(DEFAULT_WORKSPACE_MAX_BYTES);
-    let disputed_policy = parse_disputed_policy(object)?;
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(default_actor)
-        .to_owned();
     Ok(WorkspaceQueryInput {
-        query,
-        at,
-        max_items,
-        max_bytes,
-        disputed_policy,
-        actor,
+        query: required_str(object, "query")?.to_owned(),
+        at: parse_optional_timestamp(object.get("at"))?,
+        max_items: optional_positive_u64(object, "max_items")?
+            .unwrap_or(DEFAULT_WORKSPACE_MAX_ITEMS),
+        max_bytes: optional_positive_u64(object, "max_bytes")?
+            .unwrap_or(DEFAULT_WORKSPACE_MAX_BYTES),
+        disputed_policy: parse_disputed_policy(object)?,
+        actor: workspace_query_actor(object, default_actor)?,
     })
+}
+
+fn workspace_query_actor(
+    object: &serde_json::Map<String, serde_json::Value>,
+    default_actor: &str,
+) -> Result<String, mneme_api::ApiError> {
+    Ok(optional_non_empty_str(object, "actor")?
+        .unwrap_or(default_actor)
+        .to_owned())
 }
 
 fn parse_disputed_policy(
@@ -338,14 +339,7 @@ fn run_review_consolidation(
     let actor = consolidation_actor(local_session, object)?;
     let review = parse_review(object, actor)?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    // Fail closed if the target proposal does not exist in the authorized scope.
-    let target = workspace
-        .current_record(review.proposal_id)
-        .map_err(mneme_api::ApiError::from_store)?
-        .ok_or_else(mneme_api::ApiError::missing)?;
-    if target.scope != scope {
-        return Err(mneme_api::ApiError::missing());
-    }
+    ensure_review_target_in_scope(&workspace, review.proposal_id, scope)?;
     let receipt = mneme_cli::globalworkspace::review_consolidation(&mut workspace, &review)
         .map_err(gw_api_error)?;
     let receipt_json = serde_json::to_value(&receipt)
@@ -354,6 +348,22 @@ fn run_review_consolidation(
         "requestId": request_id,
         "receipt": receipt_json,
     }))
+}
+
+/// Fail closed if the target proposal does not exist in the authorized scope.
+fn ensure_review_target_in_scope(
+    workspace: &mneme_store::Workspace,
+    proposal_id: mneme_core::RecordId,
+    scope: mneme_core::ScopeId,
+) -> Result<(), mneme_api::ApiError> {
+    let target = workspace
+        .current_record(proposal_id)
+        .map_err(mneme_api::ApiError::from_store)?
+        .ok_or_else(mneme_api::ApiError::missing)?;
+    if target.scope != scope {
+        return Err(mneme_api::ApiError::missing());
+    }
+    Ok(())
 }
 
 fn parse_review(
@@ -931,6 +941,20 @@ fn run_check_dsl(
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
+    let report = check_dsl_report(local_session, object, scope)?;
+    let report_json = serde_json::to_value(&report)
+        .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?;
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "report": report_json,
+    }))
+}
+
+fn check_dsl_report(
+    local_session: &mneme_api::LocalSession,
+    object: &serde_json::Map<String, serde_json::Value>,
+    scope: mneme_core::ScopeId,
+) -> Result<mneme_cli::dsl::check::Report, mneme_api::ApiError> {
     let source = required_str(object, "source")?;
     let file = optional_non_empty_str(object, "file")?.unwrap_or("<mcp-inline>.mneme");
     let (options, format) = parse_check_options(object, &local_session.workspace_root)?;
@@ -940,14 +964,8 @@ fn run_check_dsl(
         text: &scoped_source,
         format,
     };
-    let report = mneme_cli::dsl::check::eval_text(input, &options)
-        .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err))?;
-    let report_json = serde_json::to_value(&report)
-        .map_err(|err| mneme_api::ApiError::invalid(err.to_string()))?;
-    Ok(serde_json::json!({
-        "requestId": request_id,
-        "report": report_json,
-    }))
+    mneme_cli::dsl::check::eval_text(input, &options)
+        .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err))
 }
 
 fn parse_check_options(

@@ -75,6 +75,10 @@ fn insert_envelope_properties(properties: &mut serde_json::Map<String, serde_jso
             "description": "Authorized class:local scope."
         }),
     );
+    // These three keys are the envelope required by every action below; the
+    // advertised schema is unusable if any insertion is dropped in a refactor.
+    debug_assert!(properties.contains_key("contract_version"));
+    debug_assert!(properties.contains_key("request_id") && properties.contains_key("scope"));
 }
 
 fn insert_action_properties(properties: &mut serde_json::Map<String, serde_json::Value>) {
@@ -138,6 +142,11 @@ fn insert_rule_properties(properties: &mut serde_json::Map<String, serde_json::V
             "description": "Relation name to query on query_relation or explain on explain_missing."
         }),
     );
+    // add_rule, retract_rule, and the relation queries each read one of these
+    // action-specific keys; a missing declaration would make the tool schema
+    // reject the very fields the dispatcher parses.
+    debug_assert!(properties.contains_key("rule"));
+    debug_assert!(properties.contains_key("rule_id") && properties.contains_key("relation"));
 }
 
 fn insert_value_properties(properties: &mut serde_json::Map<String, serde_json::Value>) {
@@ -438,9 +447,7 @@ fn open_session(
     let open = parse_open_request(request.object, request.scope.clone())?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let session = initialize_session(local_session, &mut workspace, open)?;
-    let summary = session
-        .summary()
-        .map_err(mneme_api::ApiError::from_datalog)?;
+    let summary = session_summary(&session)?;
     verify_session(&session, &workspace)?;
     let session_id = register_session(
         registry,
@@ -448,12 +455,26 @@ fn open_session(
         workspace.root().to_path_buf(),
         session,
     );
-    Ok(serde_json::json!({
-        "requestId": request.request_id,
+    Ok(open_session_reply(request.request_id, session_id, &summary))
+}
+
+fn session_summary(
+    session: &mneme_datalog::ReplSession,
+) -> Result<mneme_datalog::ReplStepSummary, mneme_api::ApiError> {
+    session.summary().map_err(mneme_api::ApiError::from_datalog)
+}
+
+fn open_session_reply(
+    request_id: &str,
+    session_id: String,
+    summary: &mneme_datalog::ReplStepSummary,
+) -> serde_json::Value {
+    serde_json::json!({
+        "requestId": request_id,
         "sessionId": session_id,
         "action": "open",
-        "summary": summary_json(&summary),
-    }))
+        "summary": summary_json(summary),
+    })
 }
 
 fn session_limit_error() -> mneme_api::ApiError {
@@ -1059,15 +1080,7 @@ fn explain_missing_action(
     let explanation = explain_missing_explanation(
         local_session,
         workspace,
-        ExplanationInput {
-            scope: request.scope.clone(),
-            context: entry.session.context(),
-            rules: entry.session.rules().to_vec(),
-            limits: entry.session.limits().per_step.clone(),
-            relation: input.relation,
-            terms: input.terms,
-            explain_limits: input.limits,
-        },
+        explanation_input(entry, request, input),
     )?;
     Ok(serde_json::json!({
         "requestId": request.request_id,
@@ -1075,6 +1088,24 @@ fn explain_missing_action(
         "action": "explain_missing",
         "explanation": crate::datalogcmd::explain_missing_json(&explanation),
     }))
+}
+
+fn explanation_input<'a>(
+    entry: &'a Entry,
+    request: &Request<'_>,
+    input: ExplainInput<'a>,
+) -> ExplanationInput<'a> {
+    ExplanationInput {
+        build: BuildInput {
+            scope: request.scope.clone(),
+            context: entry.session.context(),
+            rules: entry.session.rules().to_vec(),
+            limits: entry.session.limits().per_step.clone(),
+        },
+        relation: input.relation,
+        terms: input.terms,
+        explain_limits: input.limits,
+    }
 }
 
 struct ExplainInput<'a> {
@@ -1097,10 +1128,7 @@ fn parse_explain_input(
 }
 
 struct ExplanationInput<'a> {
-    scope: mneme_core::ScopeId,
-    context: &'a mneme_datalog::BuildContext,
-    rules: Vec<mneme_datalog::Rule>,
-    limits: mneme_datalog::Limits,
+    build: BuildInput<'a>,
     relation: &'a str,
     terms: Vec<mneme_core::Value>,
     explain_limits: mneme_datalog::ExplainLimits,
@@ -1112,23 +1140,39 @@ fn explain_missing_explanation(
     input: ExplanationInput<'_>,
 ) -> Result<mneme_datalog::MissingExplanation, mneme_api::ApiError> {
     let mut service = mneme_datalog::Service::new(workspace);
-    let build = service
-        .build(build_request(
-            local_session,
-            BuildInput {
-                scope: input.scope,
-                context: input.context,
-                rules: input.rules,
-                limits: input.limits,
-            },
-        ))
-        .map_err(mneme_api::ApiError::from_datalog)?;
+    let build = explanation_build(&mut service, local_session, input.build)?;
+    explanation_for(
+        &mut service,
+        &build,
+        input.relation,
+        input.terms,
+        input.explain_limits,
+    )
+}
+
+fn explanation_build(
+    service: &mut mneme_datalog::Service<'_>,
+    local_session: &mneme_api::LocalSession,
+    input: BuildInput<'_>,
+) -> Result<mneme_datalog::Build, mneme_api::ApiError> {
     service
-        .explain_missing_build(
-            &build,
-            explain_request(input.relation, input.terms, input.explain_limits),
-        )
+        .build(build_request(local_session, input))
         .map_err(mneme_api::ApiError::from_datalog)
+}
+
+fn explanation_for(
+    service: &mut mneme_datalog::Service<'_>,
+    build: &mneme_datalog::Build,
+    relation: &str,
+    terms: Vec<mneme_core::Value>,
+    explain_limits: mneme_datalog::ExplainLimits,
+) -> Result<mneme_datalog::MissingExplanation, mneme_api::ApiError> {
+    let explanation = service
+        .explain_missing_build(build, explain_request(relation, terms, explain_limits))
+        .map_err(mneme_api::ApiError::from_datalog)?;
+    debug_assert_eq!(explanation.context.scope, build.context().scope);
+    debug_assert_eq!(explanation.served_revision, build.context().served_revision);
+    Ok(explanation)
 }
 
 struct BuildInput<'a> {

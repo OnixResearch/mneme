@@ -4,117 +4,30 @@
 //! Strictly framed as a durable external memory and truth-maintenance interface
 //! for fast recurrent/agent loops, with zero consciousness or sentience claims.
 
-pub mod consolidation;
-pub mod query;
+pub mod proposals;
+pub mod read;
+mod schemas;
+mod types;
 
 use sha2::Digest as _;
 
-pub use consolidation::{
+pub use proposals::{
     ConsolidationReviewReceipt, ProposeConsolidationRequest, ProvisionalConsolidationInput,
     ProvisionalConsolidationReceipt, ReviewAction, ReviewConsolidationRequest,
     propose_consolidation, review_consolidation,
 };
-pub use query::{
+pub use read::{
     AbstentionSignal, BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary,
     RankingPolicy, RecentRetractionFlag, ValidTimeInfo, WorkspaceArgumentationVerdict,
     WorkspaceBudget, WorkspaceBundle, WorkspaceClaimItem, WorkspaceOpinion, WorkspaceQueryOptions,
     WorkspaceQueryRequest, workspace_query, workspace_query_with_options,
 };
-
-/// Schema identifier for bounded Global-Workspace read bundles.
-pub const GLOBAL_WORKSPACE_BUNDLE_SCHEMA: &str = "mneme.global-workspace-bundle.v1";
-
-/// Schema identifier for provisional consolidation submission receipts.
-pub const PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA: &str = "mneme.provisional-consolidation-receipt.v1";
-
-/// Schema identifier for the retained canonical provenance source blob.
-pub const PROVISIONAL_SOURCE_SCHEMA: &str = "mneme.provisional-consolidation-source.v1";
-
-/// Schema identifier for consolidation review (`validate` / `promote` / `reject`) receipts.
-pub const CONSOLIDATION_REVIEW_RECEIPT_SCHEMA: &str = "mneme.consolidation-review-receipt.v1";
-
-/// Explicit engineering non-claims marker emitted in every workspace bundle.
-pub const NON_CLAIMS_STATEMENT: &str =
-    "durable_external_memory_and_truth_maintenance_only_no_sentience_claims";
-
-/// Default assertion predicate for provisional consolidation claims.
-pub const DEFAULT_PREDICATE: &str = "workspace-claim";
-
-/// Maximum accepted byte length for one provisional claim text.
-pub const MAX_CLAIM_TEXT_BYTES: u64 = 65_536;
-
-/// Source attribution reference attached to returned workspace claims and validation receipts.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SourceRef {
-    pub evidence_id: String,
-    pub source_id: String,
-    pub source_revision: String,
-    pub availability: String,
-    pub content_digest: Option<String>,
-}
-
-/// Errors produced by the Global-Workspace read and provisional-consolidation write ports.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkspaceError {
-    InvalidInput(String),
-    BudgetTooSmall {
-        min_bytes: u64,
-        max_bytes: u64,
-    },
-    /// The result must be discarded because its eligibility generation is stale.
-    StaleEligibility {
-        pinned: u64,
-        current: u64,
-    },
-    NotFound(String),
-    PolicyRefused(String),
-    Store(String),
-    Memory(String),
-    Recall(String),
-    Serialization(String),
-}
-
-impl std::fmt::Display for WorkspaceError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            WorkspaceError::InvalidInput(message) => write!(formatter, "invalid input: {message}"),
-            WorkspaceError::BudgetTooSmall {
-                min_bytes,
-                max_bytes,
-            } => write!(
-                formatter,
-                "max_bytes ({max_bytes}) is smaller than the minimal workspace bundle ({min_bytes} bytes)"
-            ),
-            WorkspaceError::StaleEligibility { pinned, current } => write!(
-                formatter,
-                "workspace eligibility generation changed from {pinned} to {current}; rerun the query"
-            ),
-            WorkspaceError::NotFound(message) => write!(formatter, "not found: {message}"),
-            WorkspaceError::PolicyRefused(message) => {
-                write!(formatter, "policy refused: {message}")
-            }
-            WorkspaceError::Store(message) => write!(formatter, "store error: {message}"),
-            WorkspaceError::Memory(message) => write!(formatter, "memory error: {message}"),
-            WorkspaceError::Recall(message) => write!(formatter, "recall error: {message}"),
-            WorkspaceError::Serialization(message) => {
-                write!(formatter, "serialization error: {message}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for WorkspaceError {}
-
-/// Parse one `<class>:<local>` scope identifier.
-pub fn parse_scope_id(text: &str) -> Result<mneme_core::ScopeId, WorkspaceError> {
-    let (class, local) = text.split_once(':').ok_or_else(|| {
-        WorkspaceError::InvalidInput(format!("scope {text:?} must use <class>:<local> syntax"))
-    })?;
-    let class = mneme_core::ScopeClass::parse(class)
-        .ok_or_else(|| WorkspaceError::InvalidInput(format!("unknown scope class {class:?}")))?;
-    mneme_core::ScopeId::new(class, local)
-        .map_err(|message| WorkspaceError::InvalidInput(message.to_owned()))
-}
+pub use schemas::{
+    CONSOLIDATION_REVIEW_RECEIPT_SCHEMA, DEFAULT_PREDICATE, GLOBAL_WORKSPACE_BUNDLE_SCHEMA,
+    MAX_CLAIM_TEXT_BYTES, NON_CLAIMS_STATEMENT, PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA,
+    PROVISIONAL_SOURCE_SCHEMA,
+};
+pub use types::{SourceRef, WorkspaceError, parse_scope_id};
 
 /// Deterministically derive a 16-byte `RecordId` from a domain-separated key.
 pub(crate) fn deterministic_record_id(tag: &str) -> mneme_core::RecordId {
@@ -302,6 +215,14 @@ pub(crate) fn check_ancestry_eligible(
 
     withdrawn_sources.sort();
     withdrawn_sources.dedup();
+    debug_assert!(
+        visited.len() <= MAX_WALK_NODES || !is_eligible,
+        "an eligible ancestry result never exceeds the walk bound"
+    );
+    debug_assert!(
+        withdrawn_sources.windows(2).all(|pair| pair[0] < pair[1]),
+        "withdrawn sources are sorted and deduplicated"
+    );
     AncestryEligibility {
         eligible: is_eligible,
         withdrawn_sources,

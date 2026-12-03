@@ -79,13 +79,8 @@ fn execute(
     let service = configured_service(session, semantic).map_err(api_error)?;
     let text = crate::read_input(input)?;
     let diagnostics = DiagnosticOutput::new();
-    let command = match mneme_api::decode(&text) {
-        Ok(command) => command,
-        Err(error) => {
-            diagnostics.line(format_args!("error: {}", crate::api_error_text(&error)));
-            print_value(&mneme_api::error_document(error.code, &error.message))?;
-            return diagnostics.finish(Ok(std::process::ExitCode::from(2)));
-        }
+    let Some(command) = decode_command(&text, &diagnostics)? else {
+        return diagnostics.finish(Ok(std::process::ExitCode::from(2)));
     };
     let response = service.execute(&command);
     print_value(&response.value)?;
@@ -96,6 +91,24 @@ fn execute(
         std::process::ExitCode::from(2)
     };
     diagnostics.finish(Ok(code))
+}
+
+/// Decode one agent command, reporting a decode failure on stderr and stdout.
+///
+/// A refused document is not a command: the caller exits with status 2 after
+/// the error document has been written, without executing anything.
+fn decode_command(
+    text: &str,
+    diagnostics: &DiagnosticOutput,
+) -> Result<Option<mneme_api::ApiCommand>, crate::CliError> {
+    match mneme_api::decode(text) {
+        Ok(command) => Ok(Some(command)),
+        Err(error) => {
+            diagnostics.line(format_args!("error: {}", crate::api_error_text(&error)));
+            print_value(&mneme_api::error_document(error.code, &error.message))?;
+            Ok(None)
+        }
+    }
 }
 
 fn capabilities(
@@ -170,30 +183,41 @@ fn recover_at_startup(
         }
     };
     match workspace.recover() {
-        Ok(recovery) => {
-            if recovery.staged_files_removed
-                + recovery.orphan_blobs_removed
-                + recovery.working_temporaries_removed
-                > 0
-            {
-                diagnostics.line(format_args!(
-                    "MCP: recovery removed {} staged file(s), {} orphan blob(s) and {} working temporary file(s)",
-                    recovery.staged_files_removed,
-                    recovery.orphan_blobs_removed,
-                    recovery.working_temporaries_removed
-                ));
-            }
-            // An interrupted publication intent is completed by recovery; the
-            // operator sees which path was settled and how.
-            for publication in &recovery.publications {
-                diagnostics.line(format_args!(
-                    "MCP: recovery settled publication {} as {}",
-                    publication.path,
-                    publication.state.as_str()
-                ));
-            }
-        }
+        Ok(recovery) => report_recovery(&recovery, diagnostics),
         Err(error) => diagnostics.line(format_args!("MCP: recovery failed: {error}")),
+    }
+}
+
+fn report_recovery(recovery: &mneme_store::RecoveryReport, diagnostics: &DiagnosticOutput) {
+    if recovery_removals(recovery) > 0 {
+        diagnostics.line(format_args!(
+            "MCP: recovery removed {} staged file(s), {} orphan blob(s) and {} working temporary file(s)",
+            recovery.staged_files_removed,
+            recovery.orphan_blobs_removed,
+            recovery.working_temporaries_removed
+        ));
+    }
+    report_recovery_publications(recovery, diagnostics);
+}
+
+fn recovery_removals(recovery: &mneme_store::RecoveryReport) -> usize {
+    recovery.staged_files_removed
+        + recovery.orphan_blobs_removed
+        + recovery.working_temporaries_removed
+}
+
+fn report_recovery_publications(
+    recovery: &mneme_store::RecoveryReport,
+    diagnostics: &DiagnosticOutput,
+) {
+    // An interrupted publication intent is completed by recovery; the
+    // operator sees which path was settled and how.
+    for publication in &recovery.publications {
+        diagnostics.line(format_args!(
+            "MCP: recovery settled publication {} as {}",
+            publication.path,
+            publication.state.as_str()
+        ));
     }
 }
 
@@ -288,15 +312,31 @@ fn read_request_line<'a, B: BufRead>(
     input: &mut B,
     buffer: &'a mut Vec<u8>,
 ) -> Result<Option<RequestLine<'a>>, crate::CliError> {
-    buffer.clear();
-    let read = input
-        .by_ref()
-        .take(MAX_REQUEST_LINE_BYTES as u64 + 1)
-        .read_until(b'\n', buffer)
-        .map_err(|error| crate::CliError::Message(format!("MCP stdin: {error}")))?;
+    let read = read_bounded_line(input, buffer)?;
     if read == 0 {
         return Ok(None);
     }
+    classify_request_line(input, buffer)
+}
+
+/// Read one line while holding at most `MAX_REQUEST_LINE_BYTES` plus one byte.
+fn read_bounded_line<B: BufRead>(
+    input: &mut B,
+    buffer: &mut Vec<u8>,
+) -> Result<usize, crate::CliError> {
+    buffer.clear();
+    input
+        .by_ref()
+        .take(MAX_REQUEST_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', buffer)
+        .map_err(|error| crate::CliError::Message(format!("MCP stdin: {error}")))
+}
+
+/// Classify one non-empty buffered line, discarding the rest of an over-long one.
+fn classify_request_line<'a, B: BufRead>(
+    input: &mut B,
+    buffer: &'a mut Vec<u8>,
+) -> Result<Option<RequestLine<'a>>, crate::CliError> {
     if buffer.len() > MAX_REQUEST_LINE_BYTES {
         discard_over_long_remainder(input, buffer)?;
         return Ok(Some(RequestLine::TooLong));
@@ -451,6 +491,21 @@ fn request_envelope(
     message: &serde_json::Value,
 ) -> Result<Option<Envelope<'_>>, (serde_json::Value, i64, &'static str)> {
     let object = request_object(message)?;
+    check_jsonrpc_version(object)?;
+    let Some(id) = request_id(object)? else {
+        return Ok(None);
+    };
+    let method = request_method(object, &id)?;
+    Ok(Some(Envelope {
+        id,
+        method,
+        params: object.get("params"),
+    }))
+}
+
+fn check_jsonrpc_version(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), (serde_json::Value, i64, &'static str)> {
     if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
         return Err((
             serde_json::Value::Null,
@@ -458,17 +513,17 @@ fn request_envelope(
             "jsonrpc must be \"2.0\"",
         ));
     }
-    let Some(id) = request_id(object)? else {
-        return Ok(None);
-    };
-    let Some(method) = object.get("method").and_then(serde_json::Value::as_str) else {
-        return Err((id, INVALID_REQUEST, "method must be a string"));
-    };
-    Ok(Some(Envelope {
-        id,
-        method,
-        params: object.get("params"),
-    }))
+    Ok(())
+}
+
+fn request_method<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    id: &serde_json::Value,
+) -> Result<&'a str, (serde_json::Value, i64, &'static str)> {
+    object
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| (id.clone(), INVALID_REQUEST, "method must be a string"))
 }
 
 impl Server<'_> {
@@ -672,13 +727,7 @@ fn structured_tool_error(
 /// Protocol stdout stays machine-readable; an operator reading stderr still
 /// gets the error class and every field diagnostic the request produced.
 fn report_error_document(value: &mneme_core::Value, output: &DiagnosticOutput) {
-    let Some(entries) = value.as_dictionary() else {
-        return;
-    };
-    let Some(error) = entries.get(&mneme_core::Value::symbol("error")) else {
-        return;
-    };
-    let Some(fields) = error.as_dictionary() else {
+    let Some(fields) = error_fields(value) else {
         return;
     };
     let code = fields
@@ -690,14 +739,31 @@ fn report_error_document(value: &mneme_core::Value, output: &DiagnosticOutput) {
         .and_then(mneme_core::Value::as_string)
         .unwrap_or("request failed");
     output.line(format_args!("error: {code}: {message}"));
-    if let Some(diagnostics) = fields
+    report_field_diagnostics(fields, output);
+}
+
+fn error_fields(
+    value: &mneme_core::Value,
+) -> Option<&std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>> {
+    let entries = value.as_dictionary()?;
+    entries
+        .get(&mneme_core::Value::symbol("error"))?
+        .as_dictionary()
+}
+
+fn report_field_diagnostics(
+    fields: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+    output: &DiagnosticOutput,
+) {
+    let Some(diagnostics) = fields
         .get(&mneme_core::Value::symbol("diagnostics"))
         .and_then(mneme_core::Value::as_sequence)
-    {
-        for diagnostic in diagnostics {
-            if let Some(text) = diagnostic.as_string() {
-                output.line(format_args!("  {text}"));
-            }
+    else {
+        return;
+    };
+    for diagnostic in diagnostics {
+        if let Some(text) = diagnostic.as_string() {
+            output.line(format_args!("  {text}"));
         }
     }
 }
@@ -887,19 +953,45 @@ fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<()
     }
 }
 
+type JsonDictionary = std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>;
+
+struct ImageArguments<'a> {
+    scope: &'a str,
+    target: &'a str,
+    revision: Option<&'a serde_json::Value>,
+}
+
+struct ImageResult<'a> {
+    fields: &'a JsonDictionary,
+    data: &'a JsonDictionary,
+    bytes: &'a [u8],
+    media_type: &'a str,
+}
+
 fn image_tool(
     server: &Server<'_>,
     arguments: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
-    let arguments = arguments
-        .and_then(serde_json::Value::as_object)
-        .ok_or((INVALID_PARAMS, "image arguments must be an object"))?;
-    if arguments
-        .keys()
-        .any(|key| !["scope", "target", "revision"].contains(&key.as_str()))
-    {
-        return Err((INVALID_PARAMS, "unknown image argument"));
-    }
+    let arguments = parse_image_arguments(arguments)?;
+    let pin = mneme_doc::images::parse_target(arguments.target)
+        .map_err(|_| (INVALID_PARAMS, "invalid pinned image target"))?;
+    let revision = parse_image_revision(arguments.revision)?;
+    let command = mneme_api::ApiCommand::ImageRead {
+        request_id: "mcp-image".to_owned(),
+        scope: crate::parse_scope_id(arguments.scope)
+            .map_err(|_| (INVALID_PARAMS, "invalid image scope"))?,
+        source: pin.source,
+        source_revision: pin.revision,
+        revision,
+    };
+    image_content(server.execute(&command)?, server.diagnostics)
+}
+
+fn parse_image_arguments(
+    arguments: Option<&serde_json::Value>,
+) -> Result<ImageArguments<'_>, (i64, &'static str)> {
+    let arguments = image_argument_map(arguments)?;
+    check_image_argument_names(arguments)?;
     let scope = arguments
         .get("scope")
         .and_then(serde_json::Value::as_str)
@@ -908,27 +1000,45 @@ fn image_tool(
         .get("target")
         .and_then(serde_json::Value::as_str)
         .ok_or((INVALID_PARAMS, "image target is required"))?;
-    let pin = mneme_doc::images::parse_target(target)
-        .map_err(|_| (INVALID_PARAMS, "invalid pinned image target"))?;
-    let revision = match arguments.get("revision") {
-        None => None,
-        Some(value) => Some(
-            mneme_core::WorkspaceRevisionId::from_hex(
-                value
-                    .as_str()
-                    .ok_or((INVALID_PARAMS, "revision must be text"))?,
-            )
-            .map_err(|_| (INVALID_PARAMS, "invalid workspace revision"))?,
-        ),
+    Ok(ImageArguments {
+        scope,
+        target,
+        revision: arguments.get("revision"),
+    })
+}
+
+fn image_argument_map(
+    arguments: Option<&serde_json::Value>,
+) -> Result<&serde_json::Map<String, serde_json::Value>, (i64, &'static str)> {
+    arguments
+        .and_then(serde_json::Value::as_object)
+        .ok_or((INVALID_PARAMS, "image arguments must be an object"))
+}
+
+fn check_image_argument_names(
+    arguments: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), (i64, &'static str)> {
+    if arguments
+        .keys()
+        .any(|key| !["scope", "target", "revision"].contains(&key.as_str()))
+    {
+        return Err((INVALID_PARAMS, "unknown image argument"));
+    }
+    Ok(())
+}
+
+fn parse_image_revision(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<mneme_core::WorkspaceRevisionId>, (i64, &'static str)> {
+    let Some(value) = value else {
+        return Ok(None);
     };
-    let command = mneme_api::ApiCommand::ImageRead {
-        request_id: "mcp-image".to_owned(),
-        scope: crate::parse_scope_id(scope).map_err(|_| (INVALID_PARAMS, "invalid image scope"))?,
-        source: pin.source,
-        source_revision: pin.revision,
-        revision,
-    };
-    image_content(server.execute(&command)?, server.diagnostics)
+    let text = value
+        .as_str()
+        .ok_or((INVALID_PARAMS, "revision must be text"))?;
+    mneme_core::WorkspaceRevisionId::from_hex(text)
+        .map(Some)
+        .map_err(|_| (INVALID_PARAMS, "invalid workspace revision"))
 }
 
 fn image_content(
@@ -936,56 +1046,85 @@ fn image_content(
     diagnostics: &DiagnosticOutput,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     if !response.ok {
-        report_error_document(&response.value, diagnostics);
-        let text = serde_json::to_string(&mneme_core::encode_document(&response.value))
-            .map_err(|_| (INTERNAL_ERROR, "cannot encode image refusal"))?;
-        return Ok(tool_result(&text, true));
+        return image_refusal(&response.value, diagnostics);
     }
-    let fields = response
-        .value
-        .as_dictionary()
-        .ok_or((INTERNAL_ERROR, "invalid image result"))?;
-    let data = fields
-        .get(&mneme_core::Value::symbol("data"))
-        .and_then(mneme_core::Value::as_dictionary)
-        .ok_or((INTERNAL_ERROR, "missing image result"))?;
-    let bytes = data
-        .get(&mneme_core::Value::symbol("bytes"))
-        .and_then(mneme_core::Value::as_bytes)
-        .ok_or((INTERNAL_ERROR, "missing image bytes"))?;
-    let media_type = data
-        .get(&mneme_core::Value::symbol("media-type"))
-        .and_then(mneme_core::Value::as_string)
-        .ok_or((INTERNAL_ERROR, "missing image media type"))?;
-    // The generic command carries bytes in tagged JSON. This convenience tool
-    // carries them once as MCP image content, with the same metadata beside it.
-    let metadata = mneme_core::Value::dictionary(fields.iter().map(|(key, value)| {
-        let value = if key
-            .as_symbol()
-            .is_some_and(|symbol| symbol.as_str() == "data")
-        {
-            mneme_core::Value::dictionary(
-                data.iter()
-                    .filter(|(key, _)| {
-                        !key.as_symbol()
-                            .is_some_and(|symbol| symbol.as_str() == "bytes")
-                    })
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            )
-        } else {
-            value.clone()
-        };
-        (key.clone(), value)
-    }));
+    let image = image_result(&response.value)?;
+    let metadata = image_metadata(image.fields, image.data);
     let text = serde_json::to_string(&mneme_core::encode_document(&metadata))
         .map_err(|_| (INTERNAL_ERROR, "cannot encode image metadata"))?;
     Ok(serde_json::json!({
         "content": [
             { "type": "text", "text": text },
-            { "type": "image", "mimeType": media_type, "data": mneme_core::base64::encode(bytes) }
+            { "type": "image", "mimeType": image.media_type, "data": mneme_core::base64::encode(image.bytes) }
         ],
         "isError": false
     }))
+}
+
+fn image_refusal(
+    value: &mneme_core::Value,
+    diagnostics: &DiagnosticOutput,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    report_error_document(value, diagnostics);
+    let text = serde_json::to_string(&mneme_core::encode_document(value))
+        .map_err(|_| (INTERNAL_ERROR, "cannot encode image refusal"))?;
+    Ok(tool_result(&text, true))
+}
+
+fn image_result(value: &mneme_core::Value) -> Result<ImageResult<'_>, (i64, &'static str)> {
+    let fields = value
+        .as_dictionary()
+        .ok_or((INTERNAL_ERROR, "invalid image result"))?;
+    let data = image_data(fields)?;
+    Ok(ImageResult {
+        fields,
+        data,
+        bytes: image_bytes(data)?,
+        media_type: image_media_type(data)?,
+    })
+}
+
+fn image_data(fields: &JsonDictionary) -> Result<&JsonDictionary, (i64, &'static str)> {
+    fields
+        .get(&mneme_core::Value::symbol("data"))
+        .and_then(mneme_core::Value::as_dictionary)
+        .ok_or((INTERNAL_ERROR, "missing image result"))
+}
+
+fn image_bytes(data: &JsonDictionary) -> Result<&[u8], (i64, &'static str)> {
+    data.get(&mneme_core::Value::symbol("bytes"))
+        .and_then(mneme_core::Value::as_bytes)
+        .ok_or((INTERNAL_ERROR, "missing image bytes"))
+}
+
+fn image_media_type(data: &JsonDictionary) -> Result<&str, (i64, &'static str)> {
+    data.get(&mneme_core::Value::symbol("media-type"))
+        .and_then(mneme_core::Value::as_string)
+        .ok_or((INTERNAL_ERROR, "missing image media type"))
+}
+
+fn image_metadata(fields: &JsonDictionary, data: &JsonDictionary) -> mneme_core::Value {
+    // The generic command carries bytes in tagged JSON. This convenience tool
+    // carries them once as MCP image content, with the same metadata beside it.
+    let without_bytes = mneme_core::Value::dictionary(
+        data.iter()
+            .filter(|(key, _)| !is_symbol_named(key, "bytes"))
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    mneme_core::Value::dictionary(fields.iter().map(|(key, value)| {
+        let value = if is_symbol_named(key, "data") {
+            without_bytes.clone()
+        } else {
+            value.clone()
+        };
+        (key.clone(), value)
+    }))
+}
+
+fn is_symbol_named(value: &mneme_core::Value, name: &str) -> bool {
+    value
+        .as_symbol()
+        .is_some_and(|symbol| symbol.as_str() == name)
 }
 
 fn tool_result(text: &str, is_error: bool) -> serde_json::Value {
