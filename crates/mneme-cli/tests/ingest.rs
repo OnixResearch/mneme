@@ -30,9 +30,9 @@ const CROSSREF_JSON: &str = r#"{
   }
 }"#;
 
-fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-    let addr = listener.local_addr().expect("local addr");
+fn spawn_mock_server() -> std::io::Result<(String, std::thread::JoinHandle<()>)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
     let base_url = format!("http://{addr}");
 
     let handle = std::thread::spawn(move || {
@@ -88,7 +88,7 @@ fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
         }
     });
 
-    (base_url, handle)
+    Ok((base_url, handle))
 }
 
 fn shutdown_mock_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
@@ -105,26 +105,25 @@ fn shutdown_mock_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
     }
 }
 
-fn run_mneme(args: &[&str]) -> std::process::Output {
+fn run_mneme(args: &[&str]) -> std::io::Result<std::process::Output> {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
-        .expect("run mneme binary")
 }
 
 #[test]
-fn ingest_arxiv_and_doi_end_to_end_offline() {
+fn ingest_arxiv_and_doi_end_to_end_offline() -> std::io::Result<()> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root_str = dir.path().to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str])?;
     assert!(
         init.status.success(),
         "workspace init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
 
-    let (base_url, server_handle) = spawn_mock_server();
+    let (base_url, server_handle) = spawn_mock_server()?;
     let arxiv_api = format!("{base_url}/api/query");
     let doi_api = format!("{base_url}/works");
     let pdf_base = format!("{base_url}/pdf");
@@ -142,7 +141,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         &arxiv_api,
         "--arxiv-pdf-base",
         &pdf_base,
-    ]);
+    ])?;
     assert!(
         first.status.success(),
         "first ingest failed: {}",
@@ -168,7 +167,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         &arxiv_api,
         "--arxiv-pdf-base",
         &pdf_base,
-    ]);
+    ])?;
     assert!(
         second.status.success(),
         "second ingest failed: {}",
@@ -193,7 +192,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         "--dry-run",
         "--doi-api-base",
         &doi_api,
-    ]);
+    ])?;
     assert!(
         doi_dry.status.success(),
         "doi dry-run failed: {}",
@@ -215,7 +214,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         "user:papers",
         "--doi-api-base",
         &doi_api,
-    ]);
+    ])?;
     assert!(
         doi_commit.status.success(),
         "doi commit failed: {}",
@@ -234,7 +233,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         "not-an-arxiv-id",
         "--scope",
         "user:papers",
-    ]);
+    ])?;
     assert!(!bad_id.status.success());
 
     let http_err = run_mneme(&[
@@ -246,7 +245,7 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         "user:papers",
         "--arxiv-api-base",
         &arxiv_api,
-    ]);
+    ])?;
     assert!(!http_err.status.success());
 
     let convert_without_pdf = run_mneme(&[
@@ -260,8 +259,9 @@ fn ingest_arxiv_and_doi_end_to_end_offline() {
         &doi_api,
         "--convert",
         "epub",
-    ]);
+    ])?;
     assert!(!convert_without_pdf.status.success());
 
     shutdown_mock_server(&base_url, server_handle);
+    Ok(())
 }

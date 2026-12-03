@@ -147,7 +147,7 @@ fn spawn_pdf_server(pdf_bytes: Vec<u8>) -> (String, std::thread::JoinHandle<()>)
             let path = first_line.split_whitespace().nth(1).unwrap_or("/");
 
             if path == "/shutdown" {
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                // This fixture control connection is a one-way stop request.
                 break;
             }
 
@@ -168,21 +168,32 @@ fn spawn_pdf_server(pdf_bytes: Vec<u8>) -> (String, std::thread::JoinHandle<()>)
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body);
+            if let Err(error) = stream
+                .write_all(header.as_bytes())
+                .and_then(|()| stream.write_all(body))
+                && !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                )
+            {
+                eprintln!("PDF fixture reply failed: {error}");
+            }
         }
     });
 
     (base_url, handle)
 }
 
-fn shutdown_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
-    if let Some(host_port) = base_url.strip_prefix("http://")
-        && let Ok(mut stream) = std::net::TcpStream::connect(host_port)
-    {
-        let _ = stream.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
-    }
-    let _ = handle.join();
+fn shutdown_server(base_url: &str, handle: std::thread::JoinHandle<()>) -> std::io::Result<()> {
+    let host_port = base_url.strip_prefix("http://").ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid fixture URL")
+    })?;
+    let mut stream = std::net::TcpStream::connect(host_port)?;
+    stream.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    drop(stream);
+    handle
+        .join()
+        .map_err(|_| std::io::Error::other("PDF fixture listener panicked"))
 }
 
 #[test]
@@ -373,7 +384,7 @@ fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source(
         serde_json::from_slice(&verify.stdout).expect("verify json");
     assert_eq!(verify_json["healthy"], true);
 
-    shutdown_server(&base_url, server_handle);
+    shutdown_server(&base_url, server_handle).expect("stop PDF fixture listener");
 }
 
 fn git_cmd(repo: &std::path::Path, args: &[&str]) {
@@ -696,28 +707,41 @@ fn code_index_tombstones_removed_doc_symbol_refs_across_user_scopes() {
 fn read_only_vault_commands_and_mcp_repl_succeed_with_zero_writes() {
     use std::os::unix::fs::PermissionsExt;
 
-    fn set_tree_mode(path: &std::path::Path, dir_mode: u32, file_mode: u32) {
-        if path.is_dir() {
-            if dir_mode & 0o200 != 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
-            }
-            if let Ok(entries) = std::fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    set_tree_mode(&entry.path(), dir_mode, file_mode);
-                }
-            }
-            if dir_mode & 0o200 == 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
-            }
-        } else {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(file_mode));
+    #[derive(Clone, Copy)]
+    struct Modes {
+        directory: u32,
+        file: u32,
+    }
+
+    fn set_tree_mode(path: &std::path::Path, mode: Modes) -> std::io::Result<()> {
+        if !std::fs::metadata(path)?.is_dir() {
+            return std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.file));
         }
+        let is_restoring = mode.directory & 0o200 != 0;
+        if is_restoring {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.directory))?;
+        }
+        for entry in std::fs::read_dir(path)? {
+            set_tree_mode(&entry?.path(), mode)?;
+        }
+        if !is_restoring {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.directory))?;
+        }
+        Ok(())
     }
 
     struct RestorePerms<'a>(&'a std::path::Path);
     impl Drop for RestorePerms<'_> {
         fn drop(&mut self) {
-            set_tree_mode(self.0, 0o755, 0o644);
+            if let Err(error) = set_tree_mode(
+                self.0,
+                Modes {
+                    directory: 0o755,
+                    file: 0o644,
+                },
+            ) {
+                eprintln!("restore scratch vault permissions: {error}");
+            }
         }
     }
 
@@ -813,7 +837,14 @@ fn read_only_vault_commands_and_mcp_repl_succeed_with_zero_writes() {
     .expect("write session");
 
     let _guard = RestorePerms(&vault);
-    set_tree_mode(&vault, 0o555, 0o444);
+    set_tree_mode(
+        &vault,
+        Modes {
+            directory: 0o555,
+            file: 0o444,
+        },
+    )
+    .expect("make the scratch vault read-only");
 
     // 1. `mneme sync status` succeeds, reports `"identity": null`, and creates no identity.key.
     let sync_status = run_mneme(&["sync", "status", vault_str]);
