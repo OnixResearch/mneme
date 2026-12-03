@@ -50,7 +50,7 @@ pub fn group_color(name: &str) -> iced::Color {
 /// Legend entries for the clusters currently in `graph`:
 /// `(cluster_name, color, node_count, proposed_edges, accepted_edges)`.
 pub fn legend(
-    graph: &crate::model::cluster::ExplorerGraph,
+    graph: &crate::model::cluster::surface::ExplorerGraph,
 ) -> Vec<(String, iced::Color, u32, u32, u32)> {
     graph
         .clusters
@@ -69,7 +69,7 @@ pub fn legend(
 
 /// Interactive Iced canvas program for a laid-out `ExplorerGraph`.
 pub struct Canvas<'a, Message> {
-    graph: &'a crate::model::cluster::ExplorerGraph,
+    graph: &'a crate::model::cluster::surface::ExplorerGraph,
     selected: Option<CanvasTarget>,
     on_select_node: fn(mneme_core::RecordId) -> Message,
     on_select_edge: fn(mneme_core::RecordId) -> Message,
@@ -79,7 +79,7 @@ pub struct Canvas<'a, Message> {
 impl<'a, Message> Canvas<'a, Message> {
     /// Create a canvas program over `graph` with node and edge click callbacks.
     pub fn new(
-        graph: &'a crate::model::cluster::ExplorerGraph,
+        graph: &'a crate::model::cluster::surface::ExplorerGraph,
         selected: Option<CanvasTarget>,
         on_select_node: fn(mneme_core::RecordId) -> Message,
         on_select_edge: fn(mneme_core::RecordId) -> Message,
@@ -355,7 +355,7 @@ struct GraphPainter<'a, 'c, Message> {
 }
 
 impl<Message> GraphPainter<'_, '_, Message> {
-    fn place(&self, node: &crate::model::cluster::ExplorerNode) -> iced::Point {
+    fn place(&self, node: &crate::model::cluster::surface::ExplorerNode) -> iced::Point {
         self.camera.place(self.bounds, node.x, node.y)
     }
 
@@ -374,7 +374,7 @@ impl<Message> GraphPainter<'_, '_, Message> {
         }
     }
 
-    fn draw_edge(&mut self, edge: &crate::model::cluster::ExplorerEdge) {
+    fn draw_edge(&mut self, edge: &crate::model::cluster::surface::ExplorerEdge) {
         let (Ok(from_idx), Ok(to_idx)) = (
             usize::try_from(edge.from_index),
             usize::try_from(edge.to_index),
@@ -441,7 +441,7 @@ impl<Message> GraphPainter<'_, '_, Message> {
 
     fn edge_style(
         &self,
-        edge: &crate::model::cluster::ExplorerEdge,
+        edge: &crate::model::cluster::surface::ExplorerEdge,
         emphasis: (bool, bool),
     ) -> (iced::Color, f32, &'static [f32]) {
         let (is_edge_marked, is_incident_marked) = emphasis;
@@ -494,7 +494,7 @@ impl<Message> GraphPainter<'_, '_, Message> {
         }
     }
 
-    fn draw_node(&mut self, position: usize, node: &crate::model::cluster::ExplorerNode) {
+    fn draw_node(&mut self, position: usize, node: &crate::model::cluster::surface::ExplorerNode) {
         // The painter walks every node exactly once, and a proposed ring can
         // never exceed the node's full degree tally.
         debug_assert!(position < self.canvas.graph.nodes.len());
@@ -699,7 +699,7 @@ mod tests {
 
     fn sample_nodes(
         endpoints: (mneme_core::RecordId, mneme_core::RecordId),
-    ) -> Vec<crate::model::cluster::ExplorerNode> {
+    ) -> Vec<crate::model::cluster::surface::ExplorerNode> {
         let (node_a, node_b) = endpoints;
         // The fixture edge connects two distinct nodes.
         assert_ne!(node_a, node_b);
@@ -709,7 +709,7 @@ mod tests {
                     label: &str,
                     depth: u32,
                     x: f32,
-                    y: f32| crate::model::cluster::ExplorerNode {
+                    y: f32| crate::model::cluster::surface::ExplorerNode {
             projection: crate::model::ProjectionId(projection.to_owned()),
             canonical,
             revision: mneme_core::RevisionId::from_bytes(revision),
@@ -737,9 +737,9 @@ mod tests {
             mneme_core::RecordId,
             mneme_core::RecordId,
         ),
-    ) -> crate::model::cluster::ExplorerEdge {
+    ) -> crate::model::cluster::surface::ExplorerEdge {
         let (node_a, node_b, edge_ab) = endpoints;
-        crate::model::cluster::ExplorerEdge {
+        crate::model::cluster::surface::ExplorerEdge {
             projection: crate::model::ProjectionId("e0".to_owned()),
             canonical: edge_ab,
             revision: mneme_core::RevisionId::from_bytes([0x44; 16]),
@@ -754,7 +754,7 @@ mod tests {
     }
 
     fn sample_graph() -> (
-        crate::model::cluster::ExplorerGraph,
+        crate::model::cluster::surface::ExplorerGraph,
         mneme_core::RecordId,
         mneme_core::RecordId,
         mneme_core::RecordId,
@@ -762,13 +762,13 @@ mod tests {
         let node_a = mneme_core::RecordId::from_bytes([0x11; 16]);
         let node_b = mneme_core::RecordId::from_bytes([0x22; 16]);
         let edge_ab = mneme_core::RecordId::from_bytes([0x33; 16]);
-        let graph = crate::model::cluster::ExplorerGraph {
+        let graph = crate::model::cluster::surface::ExplorerGraph {
             metadata: sample_metadata(),
-            mode: crate::model::cluster::ExplorerMode::Clusters,
+            mode: crate::model::cluster::surface::ExplorerMode::Clusters,
             center: None,
             nodes: sample_nodes((node_a, node_b)),
             edges: vec![sample_edge((node_a, node_b, edge_ab))],
-            clusters: vec![crate::model::cluster::GroupSummary {
+            clusters: vec![crate::model::cluster::surface::GroupSummary {
                 name: "c0".to_owned(),
                 node_count: 2,
                 accepted_edges: 0,
@@ -780,7 +780,7 @@ mod tests {
             max_nodes: 256,
             max_edges: 512,
             max_depth: 2,
-            coverage: crate::model::cluster::ExplorerCoverage {
+            coverage: crate::model::cluster::surface::ExplorerCoverage {
                 node_limit_reached: false,
                 edge_limit_reached: false,
                 depth_limit_reached: false,

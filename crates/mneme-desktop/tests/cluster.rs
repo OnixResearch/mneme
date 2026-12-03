@@ -458,7 +458,7 @@ fn setup_demo_vault() -> DemoFixture {
 #[test]
 fn cluster_graph_is_deterministic_and_distinguishes_epistemic_status() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
+    let query = mneme_desktop::model::cluster::surface::ExplorerQuery::default();
     let g1 = fx.vault.cluster_graph(&query).expect("cluster graph 1");
     let g2 = fx.vault.cluster_graph(&query).expect("cluster graph 2");
 
@@ -507,7 +507,7 @@ fn cluster_graph_is_deterministic_and_distinguishes_epistemic_status() {
 #[test]
 fn inspecting_proposed_edge_extracts_provenance_without_promoting() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
+    let query = mneme_desktop::model::cluster::surface::ExplorerQuery::default();
     let graph = fx.vault.cluster_graph(&query).expect("graph");
 
     let insp = fx
@@ -559,7 +559,7 @@ fn inspecting_proposed_edge_extracts_provenance_without_promoting() {
 #[test]
 fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
+    let query = mneme_desktop::model::cluster::surface::ExplorerQuery::default();
     let graph = fx.vault.cluster_graph(&query).expect("graph");
     let lex_insp = fx
         .vault
@@ -573,28 +573,32 @@ fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
     // Accept lexical edge.
     let accepted = fx
         .vault
-        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
-            edge: fx.rel_lexical,
-            expected_revision: lex_insp.edge.revision,
-            base: lex_insp.metadata.clone(),
-            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Accept,
-            rationale: "confirmed shared routing mechanism".to_owned(),
-            blocker_id: None,
-        })
+        .decide_cluster_edge(
+            &mneme_desktop::model::cluster::review::EdgeDecisionRequest {
+                edge: fx.rel_lexical,
+                expected_revision: lex_insp.edge.revision,
+                base: lex_insp.metadata.clone(),
+                decision: mneme_desktop::model::cluster::review::EdgeDecisionKind::Accept,
+                rationale: "confirmed shared routing mechanism".to_owned(),
+                blocker_id: None,
+            },
+        )
         .expect("accept edge");
     assert!(accepted.status_message.contains("Accepted relation"));
 
     // Stale base on bridge_insp must fail closed with Conflict.
     let stale_err = fx
         .vault
-        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
-            edge: fx.rel_bridge,
-            expected_revision: bridge_insp.edge.revision,
-            base: bridge_insp.metadata.clone(),
-            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Reject,
-            rationale: "stale attempt".to_owned(),
-            blocker_id: Some("blk-stale".to_owned()),
-        })
+        .decide_cluster_edge(
+            &mneme_desktop::model::cluster::review::EdgeDecisionRequest {
+                edge: fx.rel_bridge,
+                expected_revision: bridge_insp.edge.revision,
+                base: bridge_insp.metadata.clone(),
+                decision: mneme_desktop::model::cluster::review::EdgeDecisionKind::Reject,
+                rationale: "stale attempt".to_owned(),
+                blocker_id: Some("blk-stale".to_owned()),
+            },
+        )
         .expect_err("stale base conflict");
     assert!(matches!(
         stale_err,
@@ -618,14 +622,16 @@ fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
         .expect("bridge refreshed");
     let rejected = fx
         .vault
-        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
-            edge: fx.rel_bridge,
-            expected_revision: bridge_now.edge.revision,
-            base: bridge_now.metadata.clone(),
-            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Reject,
-            rationale: "requires full-sequence benchmark".to_owned(),
-            blocker_id: Some("blk-oom-128k".to_owned()),
-        })
+        .decide_cluster_edge(
+            &mneme_desktop::model::cluster::review::EdgeDecisionRequest {
+                edge: fx.rel_bridge,
+                expected_revision: bridge_now.edge.revision,
+                base: bridge_now.metadata.clone(),
+                decision: mneme_desktop::model::cluster::review::EdgeDecisionKind::Reject,
+                rationale: "requires full-sequence benchmark".to_owned(),
+                blocker_id: Some("blk-oom-128k".to_owned()),
+            },
+        )
         .expect("reject edge");
     assert!(rejected.status_message.contains("blk-oom-128k"));
 
@@ -639,7 +645,7 @@ fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
     );
     let with_rejected = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::IncludeRejected,
             ..query
         })
@@ -661,8 +667,8 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
     let fx = setup_demo_vault();
     let hop1 = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
-            mode: mneme_desktop::model::cluster::ExplorerMode::Neighborhood,
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::surface::ExplorerMode::Neighborhood,
             center: Some(fx.author_1),
             depth: 1,
             ..Default::default()
@@ -682,7 +688,7 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
 
     let filtered = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             filter_text: "rel:lexically_similar status:proposed".to_owned(),
             ..Default::default()
         })
@@ -693,7 +699,7 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
 
     let capped = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             max_nodes: 2,
             max_edges: 1,
             ..Default::default()
@@ -790,8 +796,8 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
 
     let t0 = std::time::Instant::now();
     let ego = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
-            mode: mneme_desktop::model::cluster::ExplorerMode::Neighborhood,
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::surface::ExplorerMode::Neighborhood,
             center: Some(seed),
             depth: 2,
             max_nodes: 40,
@@ -803,8 +809,8 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
 
     let t1 = std::time::Instant::now();
     let clusters = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
-            mode: mneme_desktop::model::cluster::ExplorerMode::Clusters,
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::surface::ExplorerMode::Clusters,
             max_nodes: 40,
             max_edges: 80,
             ..Default::default()
@@ -989,7 +995,7 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
     drop(ws);
 
     let vault = open_vault(root);
-    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
+    let query = mneme_desktop::model::cluster::surface::ExplorerQuery::default();
 
     // Accept the first ast_clone_of edge -> both relation and companion Proposal become `accepted`.
     let graph = vault.cluster_graph(&query).expect("graph");
@@ -997,14 +1003,16 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
         .inspect_cluster_edge(&graph, rel_accept)
         .expect("inspect accept edge");
     vault
-        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
-            edge: rel_accept,
-            expected_revision: insp_accept.edge.revision,
-            base: insp_accept.metadata.clone(),
-            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Accept,
-            rationale: "verified structural duplicate".to_owned(),
-            blocker_id: None,
-        })
+        .decide_cluster_edge(
+            &mneme_desktop::model::cluster::review::EdgeDecisionRequest {
+                edge: rel_accept,
+                expected_revision: insp_accept.edge.revision,
+                base: insp_accept.metadata.clone(),
+                decision: mneme_desktop::model::cluster::review::EdgeDecisionKind::Accept,
+                rationale: "verified structural duplicate".to_owned(),
+                blocker_id: None,
+            },
+        )
         .expect("accept clone");
 
     let ws_check = mneme_store::Workspace::open_read_only(root, ws_config()).expect("ro open");
@@ -1047,14 +1055,16 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
         .inspect_cluster_edge(&graph2, rel_reject)
         .expect("inspect reject edge");
     vault
-        .decide_cluster_edge(&mneme_desktop::model::cluster::EdgeDecisionRequest {
-            edge: rel_reject,
-            expected_revision: insp_reject.edge.revision,
-            base: insp_reject.metadata.clone(),
-            decision: mneme_desktop::model::cluster::EdgeDecisionKind::Reject,
-            rationale: "incidental boilerplate".to_owned(),
-            blocker_id: Some("blk-false-positive".to_owned()),
-        })
+        .decide_cluster_edge(
+            &mneme_desktop::model::cluster::review::EdgeDecisionRequest {
+                edge: rel_reject,
+                expected_revision: insp_reject.edge.revision,
+                base: insp_reject.metadata.clone(),
+                decision: mneme_desktop::model::cluster::review::EdgeDecisionKind::Reject,
+                rationale: "incidental boilerplate".to_owned(),
+                blocker_id: Some("blk-false-positive".to_owned()),
+            },
+        )
         .expect("reject clone");
 
     let ws_check2 = mneme_store::Workspace::open_read_only(root, ws_config()).expect("ro open 2");
@@ -1226,7 +1236,7 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
 
     let vault = mneme_desktop::notes::Vault::open(root, "reviewer", scope());
     let graph = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery::default())
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery::default())
         .expect("cluster graph on read-only vault");
     let insp = vault
         .inspect_cluster_edge(&graph, rel_id)
@@ -1399,7 +1409,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
 
     let vault = open_vault(root);
     let graph = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
             max_nodes: 200,
             max_edges: 400,
@@ -1466,7 +1476,7 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     drop(ws);
 
     let vault = open_vault(root);
-    let community_query = mneme_desktop::model::cluster::ExplorerQuery {
+    let community_query = mneme_desktop::model::cluster::surface::ExplorerQuery {
         grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
         epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
         max_nodes: 200,
@@ -1521,7 +1531,7 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     // Community grouping keeps the Accepted partition bit-identical and
     // surfaces all 10 proposed cross-cluster bridges.
     let collapsed = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             grouping: mneme_desktop::model::cluster::ExplorerGrouping::Component,
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
             max_nodes: 200,
@@ -1544,7 +1554,7 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 
     // Under ProposedOnly, proposed edges receive weight 0.35 and do form clusters.
     let proposed_only = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::surface::ExplorerQuery {
             grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::ProposedOnly,
             max_nodes: 200,

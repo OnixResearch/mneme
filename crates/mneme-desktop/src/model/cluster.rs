@@ -6,16 +6,8 @@
 //! generation. Viewing a `proposed` edge never promotes it; acceptance or
 //! rejection commits a new relation revision only on explicit user action.
 
-mod review;
-mod surface;
-pub use review::{
-    DocumentLink, EdgeDecisionKind, EdgeDecisionOutcome, EdgeDecisionRequest, EdgeInspector,
-    NodeInspector,
-};
-pub use surface::{
-    ExplorerCoverage, ExplorerEdge, ExplorerGraph, ExplorerMode, ExplorerNode, ExplorerQuery,
-    GroupSummary,
-};
+pub mod review;
+pub mod surface;
 
 /// Default node cap for bounded graph/cluster views.
 pub const CLUSTER_DEFAULT_NODES: u32 = 40;
@@ -176,7 +168,10 @@ impl super::ViewReader {
 
     /// Build one bounded graph/cluster view using SQLite metadata projection
     /// indexes without scanning unrelated record blobs.
-    pub fn cluster_graph(&self, query: &ExplorerQuery) -> Result<ExplorerGraph, super::UiError> {
+    pub fn cluster_graph(
+        &self,
+        query: &surface::ExplorerQuery,
+    ) -> Result<surface::ExplorerGraph, super::UiError> {
         let workspace = self.read_only_workspace()?;
         build_graph(&workspace, &self.scope, query)
     }
@@ -184,9 +179,9 @@ impl super::ViewReader {
     /// Inspect one node's properties, bound documents, and incident edges.
     pub fn inspect_cluster_node(
         &self,
-        graph: &ExplorerGraph,
+        graph: &surface::ExplorerGraph,
         node_id: mneme_core::RecordId,
-    ) -> Result<NodeInspector, super::UiError> {
+    ) -> Result<review::NodeInspector, super::UiError> {
         let workspace = self.read_only_workspace()?;
         inspect_node_in(&workspace, &self.scope, graph, node_id)
     }
@@ -195,9 +190,9 @@ impl super::ViewReader {
     /// cosine/shared terms, Datalog `supports`) without promoting proposals.
     pub fn inspect_cluster_edge(
         &self,
-        graph: &ExplorerGraph,
+        graph: &surface::ExplorerGraph,
         edge_id: mneme_core::RecordId,
-    ) -> Result<EdgeInspector, super::UiError> {
+    ) -> Result<review::EdgeInspector, super::UiError> {
         let workspace = self.read_only_workspace()?;
         inspect_edge_in(&workspace, &self.scope, graph, edge_id)
     }
@@ -205,39 +200,42 @@ impl super::ViewReader {
 
 impl crate::notes::Vault {
     /// Build one bounded graph/cluster view over this vault's scope.
-    pub fn cluster_graph(&self, query: &ExplorerQuery) -> Result<ExplorerGraph, super::UiError> {
+    pub fn cluster_graph(
+        &self,
+        query: &surface::ExplorerQuery,
+    ) -> Result<surface::ExplorerGraph, super::UiError> {
         self.view_reader().cluster_graph(query)
     }
 
     /// Inspect one node in the cluster graph.
     pub fn inspect_cluster_node(
         &self,
-        graph: &ExplorerGraph,
+        graph: &surface::ExplorerGraph,
         node_id: mneme_core::RecordId,
-    ) -> Result<NodeInspector, super::UiError> {
+    ) -> Result<review::NodeInspector, super::UiError> {
         self.view_reader().inspect_cluster_node(graph, node_id)
     }
 
     /// Inspect one edge in the cluster graph.
     pub fn inspect_cluster_edge(
         &self,
-        graph: &ExplorerGraph,
+        graph: &surface::ExplorerGraph,
         edge_id: mneme_core::RecordId,
-    ) -> Result<EdgeInspector, super::UiError> {
+    ) -> Result<review::EdgeInspector, super::UiError> {
         self.view_reader().inspect_cluster_edge(graph, edge_id)
     }
 
     /// Commit an explicit Accept or Reject decision on a `proposed` relation edge.
     pub fn decide_cluster_edge(
         &self,
-        request: &EdgeDecisionRequest,
-    ) -> Result<EdgeDecisionOutcome, super::UiError> {
+        request: &review::EdgeDecisionRequest,
+    ) -> Result<review::EdgeDecisionOutcome, super::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         decide_edge_in(&mut workspace, self.scope(), self.actor(), request)
     }
 }
 
-/// Parsed filter tokens from `ExplorerQuery::filter_text`.
+/// Parsed filter tokens from `surface::ExplorerQuery::filter_text`.
 #[derive(Default)]
 struct ParsedFilter {
     words: Vec<String>,
@@ -248,7 +246,7 @@ struct ParsedFilter {
 }
 
 impl ParsedFilter {
-    fn parse(query: &ExplorerQuery) -> Self {
+    fn parse(query: &surface::ExplorerQuery) -> Self {
         let mut parsed = ParsedFilter {
             relation_type: query.relation_type.as_ref().map(|s| s.to_lowercase()),
             cluster: query.cluster_filter.as_ref().map(|s| s.to_lowercase()),
@@ -339,7 +337,7 @@ struct CandidateEdge {
     summary: String,
 }
 
-fn clamp_bounds(query: &ExplorerQuery) -> Result<(u32, u32, u32), super::UiError> {
+fn clamp_bounds(query: &surface::ExplorerQuery) -> Result<(u32, u32, u32), super::UiError> {
     if query.max_nodes == 0 {
         return Err(super::UiError::State(
             "graph node cap must be positive".to_owned(),
@@ -668,7 +666,7 @@ struct WalkSelection {
     edges: Vec<CandidateEdge>,
     available_types: std::collections::BTreeSet<String>,
     center: Option<mneme_core::RecordId>,
-    coverage: ExplorerCoverage,
+    coverage: surface::ExplorerCoverage,
 }
 
 /// Traversal caps after `clamp_bounds` validation.
@@ -685,7 +683,7 @@ struct SelectionRequest<'a> {
     workspace: &'a mneme_store::Workspace,
     scope: &'a mneme_core::ScopeId,
     suppressions: &'a [mneme_store::RetentionSuppression],
-    query: &'a ExplorerQuery,
+    query: &'a surface::ExplorerQuery,
     filter: &'a ParsedFilter,
     bounds: GraphBounds,
 }
@@ -693,8 +691,8 @@ struct SelectionRequest<'a> {
 fn build_graph(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    query: &ExplorerQuery,
-) -> Result<ExplorerGraph, super::UiError> {
+    query: &surface::ExplorerQuery,
+) -> Result<surface::ExplorerGraph, super::UiError> {
     let (max_nodes, max_edges, max_depth) = clamp_bounds(query)?;
     let bounds = GraphBounds {
         max_nodes,
@@ -714,8 +712,10 @@ fn build_graph(
     };
 
     let mut selection = match query.mode {
-        ExplorerMode::Neighborhood => select_neighborhood(&request)?,
-        ExplorerMode::Clusters | ExplorerMode::Proposals => select_clusters_or_proposals(&request)?,
+        surface::ExplorerMode::Neighborhood => select_neighborhood(&request)?,
+        surface::ExplorerMode::Clusters | surface::ExplorerMode::Proposals => {
+            select_clusters_or_proposals(&request)?
+        }
     };
     // Every selected node carries one depth, and every admitted edge already
     // references two selected nodes.
@@ -759,7 +759,7 @@ struct NeighborhoodWalk<'a> {
     workspace: &'a mneme_store::Workspace,
     scope: &'a mneme_core::ScopeId,
     suppressions: &'a [mneme_store::RetentionSuppression],
-    query: &'a ExplorerQuery,
+    query: &'a surface::ExplorerQuery,
     filter: &'a ParsedFilter,
     max_nodes_usize: usize,
     max_edges_usize: usize,
@@ -771,7 +771,7 @@ struct NeighborhoodWalk<'a> {
     seen_relations: std::collections::BTreeSet<mneme_core::RecordId>,
     available_types: std::collections::BTreeSet<String>,
     queue: std::collections::VecDeque<(mneme_core::RecordId, u32)>,
-    coverage: ExplorerCoverage,
+    coverage: surface::ExplorerCoverage,
 }
 
 impl NeighborhoodWalk<'_> {
@@ -951,7 +951,7 @@ fn empty_neighborhood(candidate_entities_seen: u32) -> WalkSelection {
         edges: Vec::new(),
         available_types: std::collections::BTreeSet::new(),
         center: None,
-        coverage: ExplorerCoverage {
+        coverage: surface::ExplorerCoverage {
             node_limit_reached: false,
             edge_limit_reached: false,
             depth_limit_reached: false,
@@ -1005,7 +1005,7 @@ fn select_neighborhood(request: &SelectionRequest<'_>) -> Result<WalkSelection, 
         seen_relations: std::collections::BTreeSet::new(),
         available_types: std::collections::BTreeSet::new(),
         queue: std::collections::VecDeque::from([(center_id, 0_u32)]),
-        coverage: ExplorerCoverage {
+        coverage: surface::ExplorerCoverage {
             node_limit_reached: false,
             edge_limit_reached: false,
             depth_limit_reached: false,
@@ -1222,14 +1222,14 @@ fn candidate_degree(
 }
 
 fn order_candidates(
-    query: &ExplorerQuery,
+    query: &surface::ExplorerQuery,
     mut valid_meta: Vec<mneme_store::RelationMetadata>,
     degree_map: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) -> Vec<mneme_store::RelationMetadata> {
     let candidate_count = valid_meta.len();
     // Prioritize proposal-heavy relation types when in Proposals mode so
     // `lexically_similar` / `analogical_bridge` / `retest_candidate` surface first.
-    if query.mode == ExplorerMode::Proposals {
+    if query.mode == surface::ExplorerMode::Proposals {
         valid_meta.sort_by(|left, right| {
             proposal_priority(&right.relation_type)
                 .cmp(&proposal_priority(&left.relation_type))
@@ -1400,7 +1400,7 @@ fn fill_isolated_entities(
                 state.nodes.insert(entity_id, meta);
             }
         }
-    } else if state.nodes.is_empty() && query.mode == ExplorerMode::Clusters {
+    } else if state.nodes.is_empty() && query.mode == surface::ExplorerMode::Clusters {
         // Vault has entities but no edges yet: show bounded first page of entities.
         let (found, seen) = find_matching_entities(
             workspace,
@@ -1444,7 +1444,7 @@ impl GraphSelection {
             edges: self.edges,
             available_types: self.available_types,
             center,
-            coverage: ExplorerCoverage {
+            coverage: surface::ExplorerCoverage {
                 node_limit_reached: self.node_limit_reached,
                 edge_limit_reached: self.edge_limit_reached,
                 depth_limit_reached: false,
@@ -1474,7 +1474,7 @@ fn select_clusters_or_proposals(
     let pool = collect_candidate_relations(request, max_nodes_usize, max_edges)?;
     let ranked = rank_candidates(request, pool.raw_relations);
     let valid_meta = order_candidates(query, ranked.valid_meta, &ranked.degree_map);
-    let wanted_epistemic = if query.mode == ExplorerMode::Proposals {
+    let wanted_epistemic = if query.mode == surface::ExplorerMode::Proposals {
         EpistemicFilter::ProposedOnly
     } else {
         query.epistemic
@@ -1834,7 +1834,7 @@ fn node_index(
 fn materialize_edges(
     candidates: Vec<CandidateEdge>,
     index_of: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
-) -> Vec<ExplorerEdge> {
+) -> Vec<surface::ExplorerEdge> {
     let candidate_count = candidates.len();
     let mut edges = Vec::with_capacity(candidates.len());
     for cand in candidates {
@@ -1843,7 +1843,7 @@ fn materialize_edges(
         else {
             continue;
         };
-        edges.push(ExplorerEdge {
+        edges.push(surface::ExplorerEdge {
             projection: super::ProjectionId(format!("edge.{}", cand.meta.record_id)),
             canonical: cand.meta.record_id,
             revision: cand.meta.revision_id,
@@ -1870,11 +1870,11 @@ fn materialize_edges(
 
 fn finalize_graph(
     metadata: super::ViewMetadata,
-    query: &ExplorerQuery,
+    query: &surface::ExplorerQuery,
     bounds: GraphBounds,
     selection: WalkSelection,
     cluster_map: &std::collections::BTreeMap<mneme_core::RecordId, String>,
-) -> Result<ExplorerGraph, super::UiError> {
+) -> Result<surface::ExplorerGraph, super::UiError> {
     let GraphBounds {
         max_nodes,
         max_edges,
@@ -1900,7 +1900,7 @@ fn finalize_graph(
     let mut nodes = Vec::with_capacity(ordered_ids.len());
     for ((id, cluster), (x, y)) in ordered_ids.iter().zip(node_clusters.iter()).zip(positions) {
         let meta = &selection.nodes[id];
-        nodes.push(ExplorerNode {
+        nodes.push(surface::ExplorerNode {
             projection: super::ProjectionId(format!("node.{id}")),
             canonical: *id,
             revision: meta.revision_id,
@@ -1925,7 +1925,7 @@ fn finalize_graph(
     }));
     let clusters = summarize_clusters(&nodes, &edges, query.epistemic);
 
-    Ok(ExplorerGraph {
+    Ok(surface::ExplorerGraph {
         metadata,
         mode: query.mode,
         center: selection.center,
@@ -1950,8 +1950,8 @@ struct EdgeCounts<'a> {
 }
 
 fn count_edges<'a>(
-    nodes: &'a [ExplorerNode],
-    edges: &[ExplorerEdge],
+    nodes: &'a [surface::ExplorerNode],
+    edges: &[surface::ExplorerEdge],
     epistemic: EpistemicFilter,
 ) -> EdgeCounts<'a> {
     let node_counts = count_nodes(nodes);
@@ -1968,7 +1968,7 @@ fn count_edges<'a>(
     }
 }
 
-fn count_nodes(nodes: &[ExplorerNode]) -> std::collections::BTreeMap<&str, u32> {
+fn count_nodes(nodes: &[surface::ExplorerNode]) -> std::collections::BTreeMap<&str, u32> {
     let mut node_counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
     for node in nodes {
         node_counts
@@ -1999,8 +1999,8 @@ impl<'a> EdgeTally<'a> {
 
     fn record(
         &mut self,
-        nodes: &'a [ExplorerNode],
-        edge: &ExplorerEdge,
+        nodes: &'a [surface::ExplorerNode],
+        edge: &surface::ExplorerEdge,
         epistemic: EpistemicFilter,
     ) {
         let (Ok(from_idx), Ok(to_idx)) = (
@@ -2065,10 +2065,10 @@ impl<'a> EdgeTally<'a> {
 }
 
 fn summarize_clusters(
-    nodes: &[ExplorerNode],
-    edges: &[ExplorerEdge],
+    nodes: &[surface::ExplorerNode],
+    edges: &[surface::ExplorerEdge],
     epistemic: EpistemicFilter,
-) -> Vec<GroupSummary> {
+) -> Vec<surface::GroupSummary> {
     let EdgeCounts {
         node_counts,
         proposed_counts,
@@ -2076,7 +2076,7 @@ fn summarize_clusters(
         proposed_bridges,
         internal_pairs,
     } = count_edges(nodes, edges, epistemic);
-    let mut summaries: Vec<GroupSummary> = node_counts
+    let mut summaries: Vec<surface::GroupSummary> = node_counts
         .into_iter()
         .map(|(name, node_count)| {
             let internal_density = if node_count < 2 {
@@ -2089,7 +2089,7 @@ fn summarize_clusters(
                     .map_or(0_usize, std::collections::BTreeSet::len);
                 (DENSITY_NUMERATOR_FACTOR * (internal_edges as f64) / possible).min(1.0)
             };
-            GroupSummary {
+            surface::GroupSummary {
                 name: name.to_owned(),
                 node_count,
                 proposed_edges: proposed_counts.get(name).copied().unwrap_or(0),
@@ -2210,7 +2210,7 @@ fn accumulate_repulsion(points: &[(f32, f32)], pushes: &mut [(f32, f32)], spacin
 
 fn accumulate_edge_attraction(
     points: &[(f32, f32)],
-    edges: &[ExplorerEdge],
+    edges: &[surface::ExplorerEdge],
     spacing: f32,
     pushes: &mut [(f32, f32)],
 ) {
@@ -2261,7 +2261,11 @@ fn apply_gravity(
 }
 
 /// Deterministic seeded force + cluster layout returning normalized `(x, y)` in `[0, 1]^2`.
-fn layout_graph(count: usize, clusters: &[String], edges: &[ExplorerEdge]) -> Vec<(f32, f32)> {
+fn layout_graph(
+    count: usize,
+    clusters: &[String],
+    edges: &[surface::ExplorerEdge],
+) -> Vec<(f32, f32)> {
     if count == 0 {
         return Vec::new();
     }
@@ -2349,9 +2353,9 @@ fn referenced_document_id(
 fn inspect_node_in(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    graph: &ExplorerGraph,
+    graph: &surface::ExplorerGraph,
     node_id: mneme_core::RecordId,
-) -> Result<NodeInspector, super::UiError> {
+) -> Result<review::NodeInspector, super::UiError> {
     let metadata = super::ViewMetadata::capture(workspace, scope)?;
     let node = graph
         .nodes
@@ -2369,7 +2373,7 @@ fn inspect_node_in(
     }
     let properties = super::entity_property_controls(&envelope);
 
-    let incident_edges: Vec<ExplorerEdge> = graph
+    let incident_edges: Vec<surface::ExplorerEdge> = graph
         .edges
         .iter()
         .filter(|edge| edge.from == node_id || edge.to == node_id)
@@ -2397,7 +2401,7 @@ fn inspect_node_in(
         }
     }
 
-    Ok(NodeInspector {
+    Ok(review::NodeInspector {
         metadata,
         node,
         properties,
@@ -2410,7 +2414,7 @@ fn load_document_link(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     doc_id: mneme_core::RecordId,
-) -> Result<Option<DocumentLink>, super::UiError> {
+) -> Result<Option<review::DocumentLink>, super::UiError> {
     let Some(doc_env) = (match workspace.current_record(doc_id) {
         Ok(found) => found,
         Err(mneme_store::Failure::RetentionSuppressed { .. }) => return Ok(None),
@@ -2436,7 +2440,7 @@ fn load_document_link(
         .payload
         .get("source-revision")
         .and_then(super::reference_target);
-    let link = DocumentLink {
+    let link = review::DocumentLink {
         record_id: doc_env.record_id,
         title,
         path,
@@ -2452,9 +2456,9 @@ fn load_document_link(
 fn inspect_edge_in(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    graph: &ExplorerGraph,
+    graph: &surface::ExplorerGraph,
     edge_id: mneme_core::RecordId,
-) -> Result<EdgeInspector, super::UiError> {
+) -> Result<review::EdgeInspector, super::UiError> {
     let metadata = super::ViewMetadata::capture(workspace, scope)?;
     let edge = graph
         .edges
@@ -2484,7 +2488,7 @@ fn inspect_edge_in(
         debug_assert!(start <= end);
     }
 
-    Ok(EdgeInspector {
+    Ok(review::EdgeInspector {
         metadata,
         edge,
         from_label,
@@ -2506,7 +2510,7 @@ fn inspect_edge_in(
     })
 }
 
-fn edge_labels(graph: &ExplorerGraph, edge: &ExplorerEdge) -> (String, String) {
+fn edge_labels(graph: &surface::ExplorerGraph, edge: &surface::ExplorerEdge) -> (String, String) {
     let from_label = graph
         .nodes
         .iter()
@@ -2523,7 +2527,7 @@ fn edge_labels(graph: &ExplorerGraph, edge: &ExplorerEdge) -> (String, String) {
 /// Decoded provenance fields shown for one relation edge.
 struct EdgeProvenance {
     source_revision: Option<mneme_core::RecordId>,
-    source_document: Option<DocumentLink>,
+    source_document: Option<review::DocumentLink>,
     span: Option<(u64, u64)>,
     quote: Option<String>,
     cosine: Option<String>,
@@ -2737,7 +2741,7 @@ struct DecisionStamp<'a> {
 fn validate_edge_decision(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    request: &EdgeDecisionRequest,
+    request: &review::EdgeDecisionRequest,
 ) -> Result<(mneme_core::RecordEnvelope, String), super::UiError> {
     let current_meta = super::ViewMetadata::capture(workspace, scope)?;
     if current_meta.revision != request.base.revision
@@ -2779,7 +2783,7 @@ fn validate_edge_decision(
     Ok((current, relation_type))
 }
 
-fn decision_stamp<'a>(request: &EdgeDecisionRequest, actor: &'a str) -> DecisionStamp<'a> {
+fn decision_stamp<'a>(request: &review::EdgeDecisionRequest, actor: &'a str) -> DecisionStamp<'a> {
     let (action_name, status_symbol) = request.decision.stamp();
     DecisionStamp {
         actor,
@@ -2790,7 +2794,7 @@ fn decision_stamp<'a>(request: &EdgeDecisionRequest, actor: &'a str) -> Decision
 
 fn decision_payload(
     current: &mneme_core::RecordEnvelope,
-    request: &EdgeDecisionRequest,
+    request: &review::EdgeDecisionRequest,
     stamp: &DecisionStamp<'_>,
 ) -> mneme_core::Payload {
     let mut props = current
@@ -2814,7 +2818,7 @@ fn decision_payload(
             mneme_core::Value::string(request.rationale.trim().to_owned()),
         );
     }
-    if request.decision == EdgeDecisionKind::Reject
+    if request.decision == review::EdgeDecisionKind::Reject
         && let Some(blocker) = request
             .blocker_id
             .as_deref()
@@ -2851,7 +2855,7 @@ fn decision_payload(
 fn decision_draft(
     current: &mneme_core::RecordEnvelope,
     scope: &mneme_core::ScopeId,
-    request: &EdgeDecisionRequest,
+    request: &review::EdgeDecisionRequest,
     stamp: &DecisionStamp<'_>,
     payload: mneme_core::Payload,
 ) -> Result<mneme_store::RecordDraft, super::UiError> {
@@ -2875,7 +2879,7 @@ fn decision_draft(
 fn companion_proposal_drafts(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    request: &EdgeDecisionRequest,
+    request: &review::EdgeDecisionRequest,
     stamp: &DecisionStamp<'_>,
 ) -> Result<Vec<mneme_store::RecordDraft>, super::UiError> {
     let companion_proposals = collect_companion_proposals(workspace, scope, request.edge)?;
@@ -2906,7 +2910,7 @@ fn companion_proposal_drafts(
                 rationale.clone(),
             );
         }
-        if request.decision == EdgeDecisionKind::Reject
+        if request.decision == review::EdgeDecisionKind::Reject
             && let Some(blocker) = blocker_value.as_ref()
         {
             proposal_payload.insert(mneme_core::Symbol::from("blocker-id"), blocker.clone());
@@ -2936,10 +2940,12 @@ fn companion_proposal_drafts(
     Ok(drafts)
 }
 
-fn decision_status_message(request: &EdgeDecisionRequest, relation_type: &str) -> String {
+fn decision_status_message(request: &review::EdgeDecisionRequest, relation_type: &str) -> String {
     match request.decision {
-        EdgeDecisionKind::Accept => format!("Accepted relation {relation_type} ({})", request.edge),
-        EdgeDecisionKind::Reject => match request
+        review::EdgeDecisionKind::Accept => {
+            format!("Accepted relation {relation_type} ({})", request.edge)
+        }
+        review::EdgeDecisionKind::Reject => match request
             .blocker_id
             .as_deref()
             .map(str::trim)
@@ -2960,8 +2966,8 @@ fn decide_edge_in(
     workspace: &mut mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     actor: &str,
-    request: &EdgeDecisionRequest,
-) -> Result<EdgeDecisionOutcome, super::UiError> {
+    request: &review::EdgeDecisionRequest,
+) -> Result<review::EdgeDecisionOutcome, super::UiError> {
     let (current, relation_type) = validate_edge_decision(workspace, scope, request)?;
     let stamp = decision_stamp(request, actor);
     let payload = decision_payload(&current, request, &stamp);
@@ -2996,7 +3002,7 @@ fn decide_edge_in(
         retention: None,
     })?;
 
-    Ok(EdgeDecisionOutcome {
+    Ok(review::EdgeDecisionOutcome {
         revision: outcome.revision,
         generation: outcome.eligibility_generation,
         status_message: decision_status_message(request, &relation_type),

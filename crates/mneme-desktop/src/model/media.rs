@@ -9,7 +9,7 @@
 //! alternative is a correction of it.
 
 /// Bytes of one medium read for playback or display.
-pub const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 const TEXT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
 pub mod ink;
@@ -652,7 +652,7 @@ fn shown(
 /// undid, its block coverage, and each region it detected but could not
 /// read. Detection is not exhaustive coverage, and no detection is not a
 /// blank page.
-pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+pub(crate) fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
     report_lines(page, "input", "outlined on the original")
 }
 
@@ -765,7 +765,7 @@ pub enum Request {
 }
 
 /// The most deliberate reprocess requests one recognizer configuration keeps.
-pub const MAX_REPROCESS_REQUESTS: u32 = 128;
+const MAX_REPROCESS_REQUESTS: u32 = 128;
 
 /// Address a recognition job's durable request. The base job is the shared
 /// initial request and each deliberate reprocess takes the next suffix, so

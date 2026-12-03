@@ -13,12 +13,12 @@ pub(super) const FILTER_TICK: std::time::Duration = std::time::Duration::from_mi
 
 #[derive(Default)]
 pub(super) struct Panel {
-    pub(super) query: mneme_desktop::model::cluster::ExplorerQuery,
-    pub(super) graph: Option<mneme_desktop::model::cluster::ExplorerGraph>,
+    pub(super) query: mneme_desktop::model::cluster::surface::ExplorerQuery,
+    pub(super) graph: Option<mneme_desktop::model::cluster::surface::ExplorerGraph>,
     pub(super) selection: Option<mneme_desktop::notes::cluster::CanvasTarget>,
     pub(super) hover: Option<mneme_desktop::notes::cluster::CanvasTarget>,
-    pub(super) node_inspector: Option<mneme_desktop::model::cluster::NodeInspector>,
-    pub(super) edge_inspector: Option<mneme_desktop::model::cluster::EdgeInspector>,
+    pub(super) node_inspector: Option<mneme_desktop::model::cluster::review::NodeInspector>,
+    pub(super) edge_inspector: Option<mneme_desktop::model::cluster::review::EdgeInspector>,
     pub(super) rationale: String,
     pub(super) blocker_id: String,
     pub(super) message: String,
@@ -43,7 +43,7 @@ impl Panel {
 pub(in crate::shell::desktop) enum Action {
     Open,
     Reload,
-    SetMode(mneme_desktop::model::cluster::ExplorerMode),
+    SetMode(mneme_desktop::model::cluster::surface::ExplorerMode),
     SetGrouping(mneme_desktop::model::cluster::ExplorerGrouping),
     SetEpistemic(mneme_desktop::model::cluster::EpistemicFilter),
     SetDepth(u32),
@@ -65,19 +65,19 @@ pub(in crate::shell::desktop) enum Action {
     StepSelection(bool),
     Loaded(
         u64,
-        Delivery<Result<mneme_desktop::model::cluster::ExplorerGraph, String>>,
+        Delivery<Result<mneme_desktop::model::cluster::surface::ExplorerGraph, String>>,
     ),
     NodeInspected(
         u64,
-        Delivery<Result<mneme_desktop::model::cluster::NodeInspector, String>>,
+        Delivery<Result<mneme_desktop::model::cluster::review::NodeInspector, String>>,
     ),
     EdgeInspected(
         u64,
-        Delivery<Result<mneme_desktop::model::cluster::EdgeInspector, String>>,
+        Delivery<Result<mneme_desktop::model::cluster::review::EdgeInspector, String>>,
     ),
     DecisionCommitted(
         u64,
-        Delivery<Result<mneme_desktop::model::cluster::EdgeDecisionOutcome, String>>,
+        Delivery<Result<mneme_desktop::model::cluster::review::EdgeDecisionOutcome, String>>,
     ),
 }
 
@@ -117,11 +117,11 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         }
         Action::AcceptEdge => commit_edge_decision(
             state,
-            mneme_desktop::model::cluster::EdgeDecisionKind::Accept,
+            mneme_desktop::model::cluster::review::EdgeDecisionKind::Accept,
         ),
         Action::RejectEdge => commit_edge_decision(
             state,
-            mneme_desktop::model::cluster::EdgeDecisionKind::Reject,
+            mneme_desktop::model::cluster::review::EdgeDecisionKind::Reject,
         ),
         Action::StepSelection(forward) => step_selection(state, forward),
         Action::Loaded(serial, result) => apply_loaded(state, serial, result),
@@ -143,7 +143,7 @@ fn open(state: &mut State) -> iced::Task<Message> {
 /// Change one query field and reload the bounded projection.
 fn reload_query(
     state: &mut State,
-    apply: impl FnOnce(&mut mneme_desktop::model::cluster::ExplorerQuery),
+    apply: impl FnOnce(&mut mneme_desktop::model::cluster::surface::ExplorerQuery),
 ) -> iced::Task<Message> {
     apply(&mut state.cluster.query);
     load_graph(state)
@@ -188,7 +188,7 @@ fn toggle_group_filter(state: &mut State, name: String) -> iced::Task<Message> {
 fn clear_filters(state: &mut State) -> iced::Task<Message> {
     let mode = state.cluster.query.mode;
     let grouping = state.cluster.query.grouping;
-    state.cluster.query = mneme_desktop::model::cluster::ExplorerQuery {
+    state.cluster.query = mneme_desktop::model::cluster::surface::ExplorerQuery {
         mode,
         grouping,
         ..Default::default()
@@ -210,7 +210,7 @@ fn forget_inspectors(state: &mut State) {
 
 fn center_on_node(state: &mut State, node_id: mneme_core::RecordId) -> iced::Task<Message> {
     state.cluster.query.center = Some(node_id);
-    state.cluster.query.mode = mneme_desktop::model::cluster::ExplorerMode::Neighborhood;
+    state.cluster.query.mode = mneme_desktop::model::cluster::surface::ExplorerMode::Neighborhood;
     load_graph(state)
 }
 
@@ -222,7 +222,7 @@ fn jump_to_document(state: &mut State, document: mneme_core::RecordId) -> iced::
 fn apply_loaded(
     state: &mut State,
     serial: u64,
-    result: Delivery<Result<mneme_desktop::model::cluster::ExplorerGraph, String>>,
+    result: Delivery<Result<mneme_desktop::model::cluster::surface::ExplorerGraph, String>>,
 ) -> iced::Task<Message> {
     if serial != state.cluster.graph_serial {
         return iced::Task::none();
@@ -239,7 +239,7 @@ fn apply_loaded(
 
 fn apply_loaded_graph(
     state: &mut State,
-    graph: mneme_desktop::model::cluster::ExplorerGraph,
+    graph: mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Task<Message> {
     // The loaded graph honors the declared caps its coverage line advertises.
     debug_assert!(u32::try_from(graph.nodes.len()).is_ok_and(|count| count <= graph.max_nodes));
@@ -277,7 +277,7 @@ fn apply_load_error(state: &mut State, error: String) -> iced::Task<Message> {
 fn apply_node_inspected(
     state: &mut State,
     serial: u64,
-    result: Delivery<Result<mneme_desktop::model::cluster::NodeInspector, String>>,
+    result: Delivery<Result<mneme_desktop::model::cluster::review::NodeInspector, String>>,
 ) -> iced::Task<Message> {
     if serial != state.cluster.inspect_serial {
         return iced::Task::none();
@@ -298,7 +298,7 @@ fn apply_node_inspected(
 fn apply_edge_inspected(
     state: &mut State,
     serial: u64,
-    result: Delivery<Result<mneme_desktop::model::cluster::EdgeInspector, String>>,
+    result: Delivery<Result<mneme_desktop::model::cluster::review::EdgeInspector, String>>,
 ) -> iced::Task<Message> {
     if serial != state.cluster.inspect_serial {
         return iced::Task::none();
@@ -319,7 +319,7 @@ fn apply_edge_inspected(
 fn apply_decision_committed(
     state: &mut State,
     serial: u64,
-    result: Delivery<Result<mneme_desktop::model::cluster::EdgeDecisionOutcome, String>>,
+    result: Delivery<Result<mneme_desktop::model::cluster::review::EdgeDecisionOutcome, String>>,
 ) -> iced::Task<Message> {
     if serial != state.cluster.commit_serial {
         return iced::Task::none();
@@ -339,7 +339,7 @@ fn apply_decision_committed(
 
 fn apply_decision_outcome(
     state: &mut State,
-    outcome: mneme_desktop::model::cluster::EdgeDecisionOutcome,
+    outcome: mneme_desktop::model::cluster::review::EdgeDecisionOutcome,
 ) -> iced::Task<Message> {
     state.cluster.rationale.clear();
     state.cluster.blocker_id.clear();
@@ -520,7 +520,7 @@ fn inspect_edge_background(
 
 fn commit_edge_decision(
     state: &mut State,
-    decision: mneme_desktop::model::cluster::EdgeDecisionKind,
+    decision: mneme_desktop::model::cluster::review::EdgeDecisionKind,
 ) -> iced::Task<Message> {
     if state.cluster.commit_in_flight {
         state.cluster.message = "wait for the current edge decision to finish".to_owned();
@@ -547,15 +547,15 @@ fn commit_edge_decision(
 
 fn edge_decision_request(
     state: &State,
-    decision: mneme_desktop::model::cluster::EdgeDecisionKind,
-) -> Result<mneme_desktop::model::cluster::EdgeDecisionRequest, &'static str> {
+    decision: mneme_desktop::model::cluster::review::EdgeDecisionKind,
+) -> Result<mneme_desktop::model::cluster::review::EdgeDecisionRequest, &'static str> {
     let Some(inspector) = state.cluster.edge_inspector.as_ref() else {
         return Err("select a proposed edge before deciding");
     };
     if inspector.edge.status != mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed {
         return Err("only proposed edges can be accepted or rejected");
     }
-    Ok(mneme_desktop::model::cluster::EdgeDecisionRequest {
+    Ok(mneme_desktop::model::cluster::review::EdgeDecisionRequest {
         edge: inspector.edge.canonical,
         expected_revision: inspector.edge.revision,
         base: inspector.metadata.clone(),
@@ -568,7 +568,7 @@ fn edge_decision_request(
 fn dispatch_decision(
     state: &mut State,
     serial: u64,
-    request: mneme_desktop::model::cluster::EdgeDecisionRequest,
+    request: mneme_desktop::model::cluster::review::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
     let dispatch = state.work.dispatch;
     dispatch.dispatch_with(
@@ -582,7 +582,7 @@ fn dispatch_decision(
 fn commit_decision_inline(
     state: &mut State,
     serial: u64,
-    request: mneme_desktop::model::cluster::EdgeDecisionRequest,
+    request: mneme_desktop::model::cluster::review::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
     let Some(vault) = state.vault.as_ref() else {
         return iced::Task::none();
@@ -599,7 +599,7 @@ fn commit_decision_inline(
 fn commit_decision_background(
     state: &mut State,
     serial: u64,
-    request: mneme_desktop::model::cluster::EdgeDecisionRequest,
+    request: mneme_desktop::model::cluster::review::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
     let Some(vault) = state.vault.clone() else {
         return iced::Task::none();
@@ -619,7 +619,7 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
         state.cluster.message = "no cluster graph loaded".to_owned();
         return iced::Task::none();
     };
-    if state.cluster.query.mode == mneme_desktop::model::cluster::ExplorerMode::Proposals
+    if state.cluster.query.mode == mneme_desktop::model::cluster::surface::ExplorerMode::Proposals
         && let Some(edge_id) = stepped_proposed_edge(graph, state.cluster.selection, forward)
     {
         return select_edge(state, edge_id);
@@ -631,7 +631,7 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
 }
 
 fn stepped_proposed_edge(
-    graph: &mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &mneme_desktop::model::cluster::surface::ExplorerGraph,
     selection: Option<mneme_desktop::notes::cluster::CanvasTarget>,
     forward: bool,
 ) -> Option<mneme_core::RecordId> {
@@ -696,7 +696,7 @@ fn proposal_step_preserves_wraparound_and_first_matching_id() {
 }
 
 fn stepped_node(
-    graph: &mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &mneme_desktop::model::cluster::surface::ExplorerGraph,
     selection: Option<mneme_desktop::notes::cluster::CanvasTarget>,
     forward: bool,
 ) -> Option<mneme_core::RecordId> {
@@ -784,7 +784,7 @@ fn controls_panel(state: &State) -> iced::Element<'_, Message> {
 }
 
 fn filter_input<'a>(
-    query: &'a mneme_desktop::model::cluster::ExplorerQuery,
+    query: &'a mneme_desktop::model::cluster::surface::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
     iced::widget::row![
         iced::widget::text_input(
@@ -820,20 +820,20 @@ fn selected(is_chosen: bool) -> mneme_desktop::design::Selected {
 
 fn mode_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
-    query: &mneme_desktop::model::cluster::ExplorerQuery,
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
     let modes = [
         (
             "Clusters",
-            mneme_desktop::model::cluster::ExplorerMode::Clusters,
+            mneme_desktop::model::cluster::surface::ExplorerMode::Clusters,
         ),
         (
             "Neighborhood",
-            mneme_desktop::model::cluster::ExplorerMode::Neighborhood,
+            mneme_desktop::model::cluster::surface::ExplorerMode::Neighborhood,
         ),
         (
             "Proposals",
-            mneme_desktop::model::cluster::ExplorerMode::Proposals,
+            mneme_desktop::model::cluster::surface::ExplorerMode::Proposals,
         ),
     ];
     // Every mode has exactly one chip and the active mode is always lit.
@@ -854,7 +854,7 @@ fn mode_buttons<'a>(
 
 fn grouping_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
-    query: &mneme_desktop::model::cluster::ExplorerQuery,
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
     let groupings = [
         (
@@ -889,7 +889,7 @@ fn grouping_buttons<'a>(
 
 fn epistemic_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
-    query: &mneme_desktop::model::cluster::ExplorerQuery,
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
     let filters = [
         (
@@ -930,9 +930,9 @@ fn epistemic_buttons<'a>(
 
 fn depth_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
-    query: &mneme_desktop::model::cluster::ExplorerQuery,
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
-    if query.mode == mneme_desktop::model::cluster::ExplorerMode::Neighborhood {
+    if query.mode == mneme_desktop::model::cluster::surface::ExplorerMode::Neighborhood {
         for depth in 1..=4_u32 {
             row = row.push(choice(
                 format!("{depth} hop{}", if depth == 1 { "" } else { "s" }),
@@ -970,7 +970,7 @@ fn graph_filters<'a>(
 }
 
 fn relation_buttons<'a>(
-    query: &mneme_desktop::model::cluster::ExplorerQuery,
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
     relation_types: &[String],
 ) -> iced::widget::Row<'a, Message> {
     let mut row = iced::widget::row![choice(
@@ -1003,7 +1003,7 @@ fn message_row(state: &State) -> Option<iced::Element<'_, Message>> {
 
 fn legend_panel<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> Option<iced::Element<'a, Message>> {
     let entries = mneme_desktop::notes::cluster::legend(graph);
     if entries.is_empty() {
@@ -1055,7 +1055,7 @@ fn legend_button<'a>(
 
 fn workspace_body<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
     let canvas = canvas_stack(state, graph);
     let inspector = side_inspector(state, graph);
@@ -1067,7 +1067,7 @@ fn workspace_body<'a>(
 
 fn canvas_stack<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
     // The canvas stacks the live panel graph, and callers only reach it with
     // a populated, laid-out graph.
@@ -1101,7 +1101,7 @@ fn canvas_stack<'a>(
 
 fn hover_badge<'a>(
     hover: Option<mneme_desktop::notes::cluster::CanvasTarget>,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
     match hover {
         Some(mneme_desktop::notes::cluster::CanvasTarget::Node(id)) => graph
@@ -1122,7 +1122,9 @@ fn empty_badge<'a>() -> iced::Element<'a, Message> {
     iced::widget::space().into()
 }
 
-fn node_badge(node: &mneme_desktop::model::cluster::ExplorerNode) -> iced::Element<'_, Message> {
+fn node_badge(
+    node: &mneme_desktop::model::cluster::surface::ExplorerNode,
+) -> iced::Element<'_, Message> {
     iced::widget::container(
         iced::widget::text(format!(
             "{} · {} · {}",
@@ -1135,7 +1137,9 @@ fn node_badge(node: &mneme_desktop::model::cluster::ExplorerNode) -> iced::Eleme
     .into()
 }
 
-fn edge_badge(edge: &mneme_desktop::model::cluster::ExplorerEdge) -> iced::Element<'_, Message> {
+fn edge_badge(
+    edge: &mneme_desktop::model::cluster::surface::ExplorerEdge,
+) -> iced::Element<'_, Message> {
     iced::widget::container(
         iced::widget::text(format!(
             "{} · {} · {}",
@@ -1152,7 +1156,7 @@ fn edge_badge(edge: &mneme_desktop::model::cluster::ExplorerEdge) -> iced::Eleme
 
 fn side_inspector<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
     iced::widget::container(
         iced::widget::scrollable(inspector_body(state, graph))
@@ -1168,7 +1172,7 @@ fn side_inspector<'a>(
 
 fn inspector_body<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
     if let Some(edge) = state.cluster.edge_inspector.as_ref() {
         edge_inspector_view(state, edge)
@@ -1180,7 +1184,7 @@ fn inspector_body<'a>(
 }
 
 fn queue_overview(
-    graph: &mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &mneme_desktop::model::cluster::surface::ExplorerGraph,
 ) -> iced::Element<'_, Message> {
     let proposed_count = proposed_edges(graph).count();
     let mut col = queue_heading();
@@ -1200,8 +1204,8 @@ fn queue_overview(
 }
 
 fn proposed_edges(
-    graph: &mneme_desktop::model::cluster::ExplorerGraph,
-) -> impl Iterator<Item = &mneme_desktop::model::cluster::ExplorerEdge> {
+    graph: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+) -> impl Iterator<Item = &mneme_desktop::model::cluster::surface::ExplorerEdge> {
     graph
         .edges
         .iter()
@@ -1230,8 +1234,8 @@ fn queue_count<'a>(count: usize) -> iced::Element<'a, Message> {
 }
 
 fn proposed_edge_button<'a>(
-    graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
-    edge: &'a mneme_desktop::model::cluster::ExplorerEdge,
+    graph: &'a mneme_desktop::model::cluster::surface::ExplorerGraph,
+    edge: &'a mneme_desktop::model::cluster::surface::ExplorerEdge,
 ) -> iced::Element<'a, Message> {
     iced::widget::button(
         iced::widget::text(format!(
@@ -1251,7 +1255,7 @@ fn proposed_edge_button<'a>(
 }
 
 fn edge_label(
-    graph: &mneme_desktop::model::cluster::ExplorerGraph,
+    graph: &mneme_desktop::model::cluster::surface::ExplorerGraph,
     id: mneme_core::RecordId,
 ) -> String {
     graph
@@ -1262,7 +1266,7 @@ fn edge_label(
 }
 
 fn node_inspector_view(
-    insp: &mneme_desktop::model::cluster::NodeInspector,
+    insp: &mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::Element<'_, Message> {
     let mut col = node_inspector_header(insp);
     if let Some(external) = external_id_line(insp) {
@@ -1281,7 +1285,7 @@ fn node_inspector_view(
 }
 
 fn node_inspector_header<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::widget::Column<'a, Message> {
     iced::widget::column![
         node_title_row(insp),
@@ -1293,7 +1297,7 @@ fn node_inspector_header<'a>(
 }
 
 fn node_title_row<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::row![
         iced::widget::text(&insp.node.label)
@@ -1310,7 +1314,7 @@ fn node_title_row<'a>(
 }
 
 fn node_summary<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::text(format!(
         "type {} · cluster {} · degree {} ({} proposed)",
@@ -1322,7 +1326,7 @@ fn node_summary<'a>(
 }
 
 fn node_id_line<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::text(format!("id {}", insp.node.canonical))
         .size(mneme_desktop::design::TEXT_XS)
@@ -1331,7 +1335,7 @@ fn node_id_line<'a>(
 }
 
 fn node_center_button<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::button(
         iced::widget::text("Center neighborhood here").size(mneme_desktop::design::TEXT_SM),
@@ -1343,7 +1347,7 @@ fn node_center_button<'a>(
 }
 
 fn external_id_line<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     let external = insp.node.external_id.as_ref()?;
     Some(
@@ -1354,7 +1358,7 @@ fn external_id_line<'a>(
 }
 
 fn node_documents<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     if insp.documents.is_empty() {
         return None;
@@ -1368,7 +1372,7 @@ fn node_documents<'a>(
 }
 
 fn document_button(
-    doc: &mneme_desktop::model::cluster::DocumentLink,
+    doc: &mneme_desktop::model::cluster::review::DocumentLink,
 ) -> iced::Element<'_, Message> {
     iced::widget::button(
         iced::widget::text(format!("Open document: {}", doc.title))
@@ -1395,7 +1399,7 @@ fn small_text<'a>(content: impl Into<String>) -> iced::Element<'a, Message> {
 }
 
 fn node_properties<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     if insp.properties.is_empty() {
         return None;
@@ -1416,7 +1420,7 @@ fn node_properties<'a>(
 }
 
 fn node_incident_edges<'a>(
-    insp: &'a mneme_desktop::model::cluster::NodeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::NodeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     if insp.incident_edges.is_empty() {
         return None;
@@ -1433,7 +1437,7 @@ fn node_incident_edges<'a>(
 }
 
 fn incident_edge_button(
-    edge: &mneme_desktop::model::cluster::ExplorerEdge,
+    edge: &mneme_desktop::model::cluster::surface::ExplorerEdge,
 ) -> iced::Element<'_, Message> {
     iced::widget::button(
         iced::widget::text(format!(
@@ -1453,7 +1457,7 @@ fn incident_edge_button(
 
 fn edge_inspector_view<'a>(
     state: &'a State,
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::Element<'a, Message> {
     let mut col = edge_inspector_header(insp);
     if let Some(section) = edge_source_section(insp) {
@@ -1475,7 +1479,7 @@ fn edge_inspector_view<'a>(
 }
 
 fn edge_inspector_header<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::widget::Column<'a, Message> {
     iced::widget::column![
         edge_title_row(insp),
@@ -1486,7 +1490,7 @@ fn edge_inspector_header<'a>(
 }
 
 fn edge_title_row<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::row![
         iced::widget::text(format!(
@@ -1507,7 +1511,7 @@ fn edge_title_row<'a>(
 }
 
 fn edge_endpoints_row<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::row![
         iced::widget::button(
@@ -1530,7 +1534,7 @@ fn edge_endpoints_row<'a>(
 }
 
 fn edge_meta_line<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::Element<'a, Message> {
     iced::widget::text(format!(
         "relation {} · rev {} · recorded {}",
@@ -1544,7 +1548,7 @@ fn edge_meta_line<'a>(
 }
 
 fn edge_source_section<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     let mut col = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);
     if let Some(doc) = &insp.source_document {
@@ -1561,7 +1565,7 @@ fn edge_source_section<'a>(
 }
 
 fn source_document_button(
-    doc: &mneme_desktop::model::cluster::DocumentLink,
+    doc: &mneme_desktop::model::cluster::review::DocumentLink,
 ) -> iced::Element<'_, Message> {
     iced::widget::button(
         iced::widget::text(format!("Jump to document: {}", doc.title))
@@ -1575,7 +1579,7 @@ fn source_document_button(
 }
 
 fn availability_line(
-    insp: &mneme_desktop::model::cluster::EdgeInspector,
+    insp: &mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> iced::Element<'_, Message> {
     iced::widget::text(&insp.availability_note)
         .size(mneme_desktop::design::TEXT_XS)
@@ -1584,7 +1588,7 @@ fn availability_line(
 }
 
 fn edge_quote_section<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     let is_empty = insp.quote.is_none() && insp.cosine.is_none() && insp.shared_terms.is_empty();
     if is_empty {
@@ -1617,7 +1621,7 @@ fn quote_block(quote: &str) -> iced::Element<'_, Message> {
 }
 
 fn edge_support_section<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     if insp.datalog_supports.is_empty() {
         return None;
@@ -1632,7 +1636,7 @@ fn edge_support_section<'a>(
 }
 
 fn edge_decision_section<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     let blocker = insp.blocker_id.as_deref();
     let decided_by = insp.decided_by.as_deref();
@@ -1653,7 +1657,7 @@ fn edge_decision_section<'a>(
 }
 
 fn decision_line<'a>(
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
     by: &'a str,
 ) -> iced::Element<'a, Message> {
     iced::widget::text(format!(
@@ -1668,7 +1672,7 @@ fn decision_line<'a>(
 
 fn edge_review_section<'a>(
     state: &'a State,
-    insp: &'a mneme_desktop::model::cluster::EdgeInspector,
+    insp: &'a mneme_desktop::model::cluster::review::EdgeInspector,
 ) -> Option<iced::Element<'a, Message>> {
     if insp.edge.status != mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed {
         return None;

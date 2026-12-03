@@ -246,44 +246,52 @@ pub(super) struct BootResult {
 /// it off the UI thread.
 pub(super) fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
     let was_missing = ledger_missing(&config);
-    let opened = open_workspace(&config);
-    let initial_revision = first_open_revision(&config, choice, was_missing, &opened);
+    let is_first_open = is_first_default_open(&config, choice, was_missing);
+    let attempt = open_workspace(config);
+    let initial_revision = attempt
+        .opened
+        .as_ref()
+        .ok()
+        .filter(|_| is_first_open)
+        .and_then(Opened::pristine_revision);
     BootResult {
-        root: config.workspace,
-        requested: config.document,
+        root: attempt.root,
+        requested: attempt.requested,
         was_missing,
         initial_revision,
+        opened: attempt.opened,
+    }
+}
+
+struct OpenAttempt {
+    root: std::path::PathBuf,
+    requested: Option<mneme_core::RecordId>,
+    opened: Result<Opened, String>,
+}
+
+fn open_workspace(config: Config) -> OpenAttempt {
+    let canvas = canvas_directory(&config);
+    let opened = ensure_vault(&config.workspace, config.scope, config.is_folder).map(|vault| {
+        read_initial_state(
+            vault,
+            config.is_folder,
+            canvas.as_deref(),
+            config.settings.as_deref(),
+        )
+    });
+    OpenAttempt {
+        root: config.workspace,
+        requested: config.document,
         opened,
     }
 }
 
-fn open_workspace(config: &Config) -> Result<Opened, String> {
-    let canvas = canvas_directory(config);
-    let vault = ensure_vault(&config.workspace, config.scope, config.is_folder)?;
-    Ok(read_initial_state(
-        vault,
-        config.is_folder,
-        canvas.as_deref(),
-        config.settings.as_deref(),
-    ))
-}
-
-/// The pristine revision only for the first open of a fresh default workspace.
-fn first_open_revision(
-    config: &Config,
-    choice: WorkspaceChoice,
-    was_missing: bool,
-    opened: &Result<Opened, String>,
-) -> Option<mneme_core::WorkspaceRevisionId> {
-    let is_first_default_open = choice == WorkspaceChoice::DefaultPath
+/// Only a fresh default workspace may establish a pristine revision at boot.
+fn is_first_default_open(config: &Config, choice: WorkspaceChoice, was_missing: bool) -> bool {
+    choice == WorkspaceChoice::DefaultPath
         && was_missing
         && !config.is_folder
-        && config.document.is_none();
-    opened
-        .as_ref()
-        .ok()
-        .filter(|_| is_first_default_open)
-        .and_then(Opened::pristine_revision)
+        && config.document.is_none()
 }
 
 fn ledger_missing(config: &Config) -> bool {

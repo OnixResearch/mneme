@@ -630,7 +630,7 @@ fn cluster_explorer_independent_serials_allow_interleaved_node_inspect_during_lo
 
     // Deliver DecisionCommitted -> must clear commit_in_flight and trigger post-commit reload!
     let pre_commit_graph_serial = state.cluster.graph_serial;
-    let fake_outcome = mneme_desktop::model::cluster::EdgeDecisionOutcome {
+    let fake_outcome = mneme_desktop::model::cluster::review::EdgeDecisionOutcome {
         revision: mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]),
         generation: 1,
         status_message: "accepted proposed edge".to_owned(),
@@ -897,7 +897,7 @@ fn cluster_explorer_proposals_mode_keyboard_edge_stepping_and_legend() {
     let _ = update(
         &mut state,
         Message::Cluster(cluster::Action::SetMode(
-            mneme_desktop::model::cluster::ExplorerMode::Proposals,
+            mneme_desktop::model::cluster::surface::ExplorerMode::Proposals,
         )),
     );
 
