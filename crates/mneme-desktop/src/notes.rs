@@ -251,6 +251,13 @@ pub struct NoteHistorySource {
     pub source: String,
 }
 
+/// Author-supplied identity and source for one new note.
+pub struct AuthoredNote<'a> {
+    pub title: &'a str,
+    pub format: mneme_notes::Format,
+    pub source: &'a str,
+}
+
 /// A workspace-level notes controller.
 #[derive(Clone)]
 pub struct Vault {
@@ -804,10 +811,13 @@ impl Vault {
     /// source larger than a note may be.
     pub fn create_note_from_source(
         &self,
-        title: &str,
-        format: mneme_notes::Format,
-        source: &str,
+        note: AuthoredNote<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let AuthoredNote {
+            title,
+            format,
+            source,
+        } = note;
         let title = validate_title(title)?;
         let path = format!(
             "{}.{}",
@@ -824,11 +834,14 @@ impl Vault {
     /// Create a new note at one validated relative path with authored source.
     pub fn create_note_at_path(
         &self,
-        title: &str,
         path: &str,
-        format: mneme_notes::Format,
-        source: &str,
+        note: AuthoredNote<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let AuthoredNote {
+            title,
+            format,
+            source,
+        } = note;
         let title = validate_title(title)?;
         let path = validate_note_path(path)?;
         if mneme_notes::Format::of_path(&path) != format {
@@ -856,8 +869,15 @@ impl Vault {
         if let Some(note) = self.index()?.at_path(path) {
             return Ok((note.document, false));
         }
-        self.create_note_at_path(title, path, mneme_notes::Format::Markdown, source)
-            .map(|document| (document, true))
+        self.create_note_at_path(
+            path,
+            AuthoredNote {
+                title,
+                format: mneme_notes::Format::Markdown,
+                source,
+            },
+        )
+        .map(|document| (document, true))
     }
 
     /// The commit identity for exact initial bytes at one logical path.

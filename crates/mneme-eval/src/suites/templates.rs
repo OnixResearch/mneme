@@ -117,11 +117,11 @@ fn creation_case(case: &crate::cases::Case) -> Result<(), String> {
     }
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let document = vault
-        .create_note_from_source(
-            &expectation.title,
-            format_named(&expectation.format)?,
-            &filled.text,
-        )
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: &expectation.title,
+            format: format_named(&expectation.format)?,
+            source: &filled.text,
+        })
         .map_err(|error| error.to_string())?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let note = index
@@ -172,14 +172,16 @@ fn projection_case(case: &crate::cases::Case) -> Result<(), String> {
     for note in [&expectation.template, &expectation.ordinary] {
         vault
             .create_note_at_path(
-                &note.title,
                 &note.path,
-                format_named(if note.path.ends_with(".md") {
-                    "markdown"
-                } else {
-                    "asciidoc"
-                })?,
-                &note.source,
+                mneme_desktop::notes::AuthoredNote {
+                    title: &note.title,
+                    format: format_named(if note.path.ends_with(".md") {
+                        "markdown"
+                    } else {
+                        "asciidoc"
+                    })?,
+                    source: &note.source,
+                },
             )
             .map_err(|error| error.to_string())?;
     }

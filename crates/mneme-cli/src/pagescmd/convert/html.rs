@@ -94,33 +94,41 @@ fn extract_section_at(
 }
 
 fn scan_section(html: &str, from: usize) -> Option<SectionScan> {
-    let (tag_end, level, close_tag) = find_next_heading(html, from)?;
-    let (content_start, heading_end) = heading_bounds(html, tag_end, close_tag)?;
+    let tag = find_next_heading(html, from)?;
+    let (content_start, heading_end) = tag.content_bounds(html)?;
     let heading = collapse_ws(&strip_tags_preserving_math(
         &html[content_start..heading_end],
     ));
-    let body_start = heading_end.saturating_add(close_tag.len());
+    let body_start = heading_end.saturating_add(tag.close.len());
     Some(SectionScan {
         heading,
-        level,
+        level: tag.level,
         body_start,
         next_pos: section_end(html, body_start),
     })
 }
 
-/// Content bounds of the heading tag whose opening `<` index is `tag_start`.
-fn heading_bounds(html: &str, tag_start: usize, close_tag: &str) -> Option<(usize, usize)> {
-    let content_start = tag_start
-        .saturating_add(html[tag_start..].find('>')?)
-        .saturating_add(1);
-    let close_rel = html[content_start..].find(close_tag)?;
-    Some((content_start, content_start.saturating_add(close_rel)))
+struct HeadingTag {
+    start: usize,
+    level: u8,
+    close: &'static str,
+}
+
+impl HeadingTag {
+    fn content_bounds(&self, html: &str) -> Option<(usize, usize)> {
+        let content_start = self
+            .start
+            .saturating_add(html[self.start..].find('>')?)
+            .saturating_add(1);
+        let close_rel = html[content_start..].find(self.close)?;
+        Some((content_start, content_start.saturating_add(close_rel)))
+    }
 }
 
 /// The first byte of the next heading, or the end of the document.
 fn section_end(html: &str, body_start: usize) -> usize {
     find_next_heading(html, body_start)
-        .map(|(index, _, _)| index)
+        .map(|tag| tag.start)
         .unwrap_or(html.len())
 }
 
@@ -133,18 +141,19 @@ fn fallback_section(html: &str) -> crate::pagescmd::epub::IrSection {
     }
 }
 
-fn find_next_heading(html: &str, from: usize) -> Option<(usize, u8, &'static str)> {
+fn find_next_heading(html: &str, from: usize) -> Option<HeadingTag> {
     let slice = &html[from..];
-    let h2 = slice
-        .find("<h2")
-        .map(|index| (from.saturating_add(index), 2_u8, "</h2>"));
-    let h3 = slice
-        .find("<h3")
-        .map(|index| (from.saturating_add(index), 3_u8, "</h3>"));
-    [h2, h3]
-        .into_iter()
-        .flatten()
-        .min_by_key(|(index, _, _)| *index)
+    let h2 = slice.find("<h2").map(|index| HeadingTag {
+        start: from.saturating_add(index),
+        level: 2,
+        close: "</h2>",
+    });
+    let h3 = slice.find("<h3").map(|index| HeadingTag {
+        start: from.saturating_add(index),
+        level: 3,
+        close: "</h3>",
+    });
+    [h2, h3].into_iter().flatten().min_by_key(|tag| tag.start)
 }
 
 fn extract_tag_text(html: &str, tags: TagPair<'_>) -> Option<String> {

@@ -232,10 +232,12 @@ fn vault_with(
     for note in notes {
         vault
             .create_note_at_path(
-                &note.title,
                 &note.path,
-                mneme_notes::Format::of_path(&note.path),
-                &note.source,
+                mneme_desktop::notes::AuthoredNote {
+                    title: &note.title,
+                    format: mneme_notes::Format::of_path(&note.path),
+                    source: &note.source,
+                },
             )
             .map_err(|error| error.to_string())?;
     }

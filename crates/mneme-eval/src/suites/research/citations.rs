@@ -37,11 +37,11 @@ fn article(
     let imported =
         mneme_desktop::notes::workers::clip::import_html(&data.html, &data.url, &data.captured)?;
     let document = vault
-        .create_note_from_source(
-            &imported.title,
-            mneme_notes::Format::Markdown,
-            &imported.source,
-        )
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: &imported.title,
+            format: mneme_notes::Format::Markdown,
+            source: &imported.source,
+        })
         .map_err(text)?;
     Ok((document, imported.source))
 }

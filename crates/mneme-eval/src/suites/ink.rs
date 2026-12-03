@@ -552,8 +552,12 @@ fn exchange() -> Result<(), String> {
         .state()
         .source
         .clone();
-    b.create_note_from_source(&note.title, mneme_notes::Format::Markdown, &source)
-        .map_err(err)?;
+    b.create_note_from_source(mneme_desktop::notes::AuthoredNote {
+        title: &note.title,
+        format: mneme_notes::Format::Markdown,
+        source: &source,
+    })
+    .map_err(err)?;
     let workspace = a.open_workspace_handle().map_err(err)?;
     let secret = [91; 32];
     let exported = mneme_memory::exchange::export_workspace(

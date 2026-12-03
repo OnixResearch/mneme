@@ -610,9 +610,11 @@ impl State {
         let title = self.capture_title.trim().to_owned();
         let source = self.capture_source.text();
         let created = match self.vault.as_ref() {
-            Some(vault) => {
-                vault.create_note_from_source(&title, mneme_notes::Format::Markdown, &source)
-            }
+            Some(vault) => vault.create_note_from_source(crate::notes::AuthoredNote {
+                title: &title,
+                format: mneme_notes::Format::Markdown,
+                source: &source,
+            }),
             None => {
                 self.status = Some("Open a folder vault before capturing a note.".to_owned());
                 return;

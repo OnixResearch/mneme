@@ -263,7 +263,13 @@ impl crate::notes::Vault {
         )?;
         let source = format!("# {title}\n\n![Ink]({})\n", target(capture));
         let document = super::intake::patiently(
-            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            || {
+                self.create_note_from_source(crate::notes::AuthoredNote {
+                    title: &title,
+                    format: mneme_notes::Format::Markdown,
+                    source: &source,
+                })
+            },
             &format!(
                 "ink retained at {}; its note was not created",
                 target(capture)

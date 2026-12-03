@@ -190,11 +190,11 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
     let receipt_text = serde_json::to_string(&receipt).map_err(text)?;
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let doc = vault
-        .create_note_from_source(
-            "Synthetic native receipt",
-            mneme_notes::Format::Markdown,
-            &receipt_text,
-        )
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: "Synthetic native receipt",
+            format: mneme_notes::Format::Markdown,
+            source: &receipt_text,
+        })
         .map_err(text)?;
     let selection = citations::select(&vault, doc, "adr-reader", 0, 0..receipt_text.len())?;
     let adr = mneme_desktop::model::research::native::receipt(&receipt_text, selection.citation)
@@ -227,11 +227,11 @@ fn native_work() -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let report = "{\"schema\":\"mneme.local-verification-observation\",\"version\":1,\"status\":\"unavailable\",\"accepted\":false,\"candidateCommit\":\"synthetic-candidate\",\"work\":{\"workVersion\":\"synthetic-version\"}}";
     let doc = vault
-        .create_note_from_source(
-            "Synthetic captured verifier observation",
-            mneme_notes::Format::Markdown,
-            report,
-        )
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: "Synthetic captured verifier observation",
+            format: mneme_notes::Format::Markdown,
+            source: report,
+        })
         .map_err(text)?;
     let source = vault.scoped_document(doc).map_err(text)?;
     let mut data = investigation();

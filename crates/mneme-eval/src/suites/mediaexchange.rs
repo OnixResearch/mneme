@@ -176,11 +176,11 @@ impl Devices {
         let note_on_b = self
             .b
             .vault
-            .create_note_from_source(
+            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
                 title,
-                mneme_notes::Format::Markdown,
-                &format!("# {title}\n\n![{title}]({target})\n"),
-            )
+                format: mneme_notes::Format::Markdown,
+                source: &format!("# {title}\n\n![{title}]({target})\n"),
+            })
             .map_err(super::voicenotes::err)?;
         Ok(Shared {
             capture: imported.capture,

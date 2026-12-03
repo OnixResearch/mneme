@@ -306,11 +306,11 @@ impl Space {
     ) -> Result<mneme_core::RecordId, String> {
         let target = mneme_notes::linking::media::target(medium, capture);
         self.vault
-            .create_note_from_source(
+            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
                 title,
-                mneme_notes::Format::Markdown,
-                &format!("# {title}\n\n![{title}]({target})\n"),
-            )
+                format: mneme_notes::Format::Markdown,
+                source: &format!("# {title}\n\n![{title}]({target})\n"),
+            })
             .map_err(err)
     }
 

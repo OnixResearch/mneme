@@ -1410,7 +1410,11 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     let vault = mneme_desktop::notes::Vault::open(&root, "cli", scope);
     let source = "# Captured source\n\nFirst é é. Second é é.\n";
     let document = vault
-        .create_note_from_source("CLI citation", mneme_notes::Format::Markdown, source)
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: "CLI citation",
+            format: mneme_notes::Format::Markdown,
+            source,
+        })
         .expect("capture");
     let prepared = run(&[
         "research",

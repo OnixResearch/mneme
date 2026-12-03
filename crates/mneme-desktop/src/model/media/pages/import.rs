@@ -241,7 +241,7 @@ fn create_note(
     );
     let source = format!("# {title}\n\n![{caption}]({target})\n");
     super::super::intake::patiently(
-        || vault.create_note_from_source(title, mneme_notes::Format::Markdown, &source),
+        || vault.create_note_from_source(crate::notes::AuthoredNote { title, format: mneme_notes::Format::Markdown, source: &source }),
         "the vault kept changing while the note was saved",
     )
     .map_err(|error| {

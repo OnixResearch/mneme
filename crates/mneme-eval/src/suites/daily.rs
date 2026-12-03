@@ -180,10 +180,12 @@ fn adjacent_case(case: &crate::cases::Case) -> Result<(), String> {
             .ok_or_else(|| "daily settings refused a listed date".to_owned())?;
         vault
             .create_note_at_path(
-                &date.iso(),
                 &path,
-                mneme_notes::Format::Markdown,
-                &date.iso(),
+                mneme_desktop::notes::AuthoredNote {
+                    title: &date.iso(),
+                    format: mneme_notes::Format::Markdown,
+                    source: &date.iso(),
+                },
             )
             .map_err(|error| error.to_string())?;
     }
@@ -221,18 +223,22 @@ fn link_case(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let source = vault
         .create_note_at_path(
-            "Source",
             "source.md",
-            mneme_notes::Format::Markdown,
-            &expectation.source,
+            mneme_desktop::notes::AuthoredNote {
+                title: "Source",
+                format: mneme_notes::Format::Markdown,
+                source: &expectation.source,
+            },
         )
         .map_err(|error| error.to_string())?;
     let daily = vault
         .create_note_at_path(
-            &date.iso(),
             &path,
-            mneme_notes::Format::Markdown,
-            &date.iso(),
+            mneme_desktop::notes::AuthoredNote {
+                title: &date.iso(),
+                format: mneme_notes::Format::Markdown,
+                source: &date.iso(),
+            },
         )
         .map_err(|error| error.to_string())?;
     let index = vault.index().map_err(|error| error.to_string())?;

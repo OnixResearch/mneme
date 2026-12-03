@@ -521,7 +521,14 @@ mod tests {
             .map(|(title, source)| {
                 let path = format!("{}.md", mneme_notes::linking::slug(title));
                 vault
-                    .create_note_at_path(title, &path, mneme_notes::Format::Markdown, source)
+                    .create_note_at_path(
+                        &path,
+                        mneme_desktop::notes::AuthoredNote {
+                            title,
+                            format: mneme_notes::Format::Markdown,
+                            source,
+                        },
+                    )
                     .expect("note")
             })
             .collect();

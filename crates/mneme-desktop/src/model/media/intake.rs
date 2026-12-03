@@ -82,7 +82,13 @@ impl crate::notes::Vault {
         );
         let source = format!("# {title}\n\n![{title}]({target})\n");
         let document = patiently(
-            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            || {
+                self.create_note_from_source(crate::notes::AuthoredNote {
+                    title: &title,
+                    format: mneme_notes::Format::Markdown,
+                    source: &source,
+                })
+            },
             "the original was saved, but its note was not: the vault kept changing for two minutes, most likely by a running transcription",
         )?;
         Ok(ImportedAudio {
@@ -131,7 +137,13 @@ impl crate::notes::Vault {
         );
         let source = format!("# {title}\n\n![{title}]({target})\n");
         let document = patiently(
-            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            || {
+                self.create_note_from_source(crate::notes::AuthoredNote {
+                    title: &title,
+                    format: mneme_notes::Format::Markdown,
+                    source: &source,
+                })
+            },
             "the original was saved; retry creating its note",
         )?;
         Ok(ImportedAudio {

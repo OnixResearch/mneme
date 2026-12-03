@@ -184,11 +184,11 @@ impl crate::notes::Vault {
             ));
         }
         let identity = mneme_core::ContentDigest::of_source_bytes(text.as_bytes()).to_hex();
-        let note = self.create_note_from_source(
-            &format!("Cairn ADR {document} status {}", &identity[..16]),
-            mneme_notes::Format::Markdown,
-            &text,
-        )?;
+        let note = self.create_note_from_source(crate::notes::AuthoredNote {
+            title: &format!("Cairn ADR {document} status {}", &identity[..16]),
+            format: mneme_notes::Format::Markdown,
+            source: &text,
+        })?;
         let workspace = self.open_workspace_handle()?;
         let selected = self.select_passage(&super::Select {
             document: note.to_hex(),

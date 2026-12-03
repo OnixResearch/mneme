@@ -14,21 +14,21 @@ impl crate::notes::Vault {
                 "the supplied retained README does not contain the reviewed 18.3%/10% report, or exceeds the source bound",
             ));
         }
-        let note = self.create_note_from_source(
-            "Manifest reuse retained README",
-            mneme_notes::Format::Markdown,
-            readme,
-        )?;
+        let note = self.create_note_from_source(crate::notes::AuthoredNote {
+            title: "Manifest reuse retained README",
+            format: mneme_notes::Format::Markdown,
+            source: readme,
+        })?;
         let mut artifacts = Vec::new();
         if let Some(result) = result_artifact {
             if result.len() > super::passage::MAX_SOURCE {
                 return Err(super::invalid("retained result artifact exceeds 4 MiB"));
             }
-            let id = self.create_note_from_source(
-                "Manifest reuse retained result (not rerun)",
-                mneme_notes::Format::Markdown,
-                result,
-            )?;
+            let id = self.create_note_from_source(crate::notes::AuthoredNote {
+                title: "Manifest reuse retained result (not rerun)",
+                format: mneme_notes::Format::Markdown,
+                source: result,
+            })?;
             let doc = self.scoped_document(id)?;
             artifacts.push(super::RecordPin::new(
                 doc.source.source,

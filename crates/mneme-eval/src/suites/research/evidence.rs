@@ -65,11 +65,11 @@ fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, S
     let mut pins = Vec::with_capacity(titles.len());
     for (index, title) in titles.iter().enumerate() {
         let doc = vault
-            .create_note_from_source(
+            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
                 title,
-                mneme_notes::Format::Markdown,
-                &format!("# Source {index}\n\nRetained observation {index}.\n"),
-            )
+                format: mneme_notes::Format::Markdown,
+                source: &format!("# Source {index}\n\nRetained observation {index}.\n"),
+            })
             .map_err(text)?;
         let doc = vault.scoped_document(doc).map_err(text)?;
         sources.push(doc.source.source);

@@ -1280,11 +1280,11 @@ fn web_clip_command(
         ));
     }
     let document = vault
-        .create_note_from_source(
-            &clipped.title,
-            mneme_notes::Format::Markdown,
-            &clipped.source,
-        )
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: &clipped.title,
+            format: mneme_notes::Format::Markdown,
+            source: &clipped.source,
+        })
         .map_err(|error| failure(error.to_string(), false))?;
     Ok(CommandOutcome::Opened {
         document,
@@ -1340,7 +1340,11 @@ fn create_from_template_command(
     note: TemplateNote,
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
-        .create_note_from_source(&note.title, note.format, &note.source)
+        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            title: &note.title,
+            format: note.format,
+            source: &note.source,
+        })
         .map(|document| CommandOutcome::Opened {
             document,
             announcement: NoteAnnouncement {

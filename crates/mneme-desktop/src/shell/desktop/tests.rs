@@ -535,19 +535,16 @@ fn template_daily_state() -> (tempfile::TempDir, State) {
     let scope = parse_scope("project:cedar").expect("scope");
     let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", scope.clone());
     vault
-        .create_note_at_path(
-            "Daily",
-            "templates/Daily.md",
-            mneme_notes::Format::Markdown,
-            "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n",
-        )
+        .create_note_at_path("templates/Daily.md", mneme_desktop::notes::AuthoredNote { title: "Daily", format: mneme_notes::Format::Markdown, source: "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n" })
         .expect("daily template");
     let document = vault
         .create_note_at_path(
-            "Source",
             "source.md",
-            mneme_notes::Format::Markdown,
-            "# Source\n\nEnd.\n",
+            mneme_desktop::notes::AuthoredNote {
+                title: "Source",
+                format: mneme_notes::Format::Markdown,
+                source: "# Source\n\nEnd.\n",
+            },
         )
         .expect("source note");
     let state = State::new(Config {
@@ -603,18 +600,22 @@ fn daily_previous_and_next_skip_missing_dates() {
     let later_path = settings.date_path(later_date).expect("later path");
     let earlier = vault
         .create_note_at_path(
-            &earlier_date.iso(),
             &earlier_path,
-            mneme_notes::Format::Markdown,
-            "earlier\n",
+            mneme_desktop::notes::AuthoredNote {
+                title: &earlier_date.iso(),
+                format: mneme_notes::Format::Markdown,
+                source: "earlier\n",
+            },
         )
         .expect("earlier daily note");
     let later = vault
         .create_note_at_path(
-            &later_date.iso(),
             &later_path,
-            mneme_notes::Format::Markdown,
-            "later\n",
+            mneme_desktop::notes::AuthoredNote {
+                title: &later_date.iso(),
+                format: mneme_notes::Format::Markdown,
+                source: "later\n",
+            },
         )
         .expect("later daily note");
     navigate(&mut state, navigation::Action::OpenToday);

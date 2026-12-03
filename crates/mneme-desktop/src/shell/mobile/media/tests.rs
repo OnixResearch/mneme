@@ -219,7 +219,11 @@ fn a_seek_on_one_original_never_moves_playback_of_another() {
         target(second.capture)
     );
     let document = vault
-        .create_note_from_source("Both", mneme_notes::Format::Markdown, &source)
+        .create_note_from_source(crate::notes::AuthoredNote {
+            title: "Both",
+            format: mneme_notes::Format::Markdown,
+            source: &source,
+        })
         .expect("combined");
     fixture.state.open_note(document);
     fixture.state.update(Message::Media(media::Event::Seek {
@@ -258,7 +262,11 @@ fn a_late_page_result_and_failed_note_open_cannot_reuse_the_previous_note() {
         .vault
         .as_ref()
         .expect("vault")
-        .create_note_from_source("Note", mneme_notes::Format::Markdown, "# Note\n")
+        .create_note_from_source(crate::notes::AuthoredNote {
+            title: "Note",
+            format: mneme_notes::Format::Markdown,
+            source: "# Note\n",
+        })
         .expect("note");
     fixture.state.open_note(document);
     let previous = "abcdef0123456789abcdef0123456789";
@@ -286,7 +294,11 @@ fn request_pdf(state: &mut State, title: &str, key: &str) -> PendingPage {
     let vault = state.vault.as_ref().expect("vault");
     let source = format!("# {title}\n\nSynthetic page.\n");
     let note = vault
-        .create_note_from_source(title, mneme_notes::Format::Markdown, &source)
+        .create_note_from_source(crate::notes::AuthoredNote {
+            title,
+            format: mneme_notes::Format::Markdown,
+            source: &source,
+        })
         .expect("PDF seed note");
     let pdf = crate::preview::export::pdf(&vault.index().expect("scoped index"), note)
         .expect("synthetic PDF");
@@ -392,7 +404,11 @@ fn changing_scope_clears_originals_and_a_previous_exchanges_report() {
         .vault
         .as_ref()
         .expect("vault")
-        .create_note_from_source("Private", mneme_notes::Format::Markdown, "# Private\n")
+        .create_note_from_source(crate::notes::AuthoredNote {
+            title: "Private",
+            format: mneme_notes::Format::Markdown,
+            source: "# Private\n",
+        })
         .expect("note");
     fixture.state.open_note(document);
     fixture.state.transport.report = "private peer progress".to_owned();

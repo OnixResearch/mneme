@@ -43,7 +43,10 @@ where
     loop {
         let token = pattern.next();
         if token.is_some_and(&is_star) {
-            retry = Some((pattern.clone(), input.clone()));
+            retry = Some(Retry {
+                pattern: pattern.clone(),
+                input: input.clone(),
+            });
             continue;
         }
         match (token, input.next()) {
@@ -51,14 +54,26 @@ where
             (Some(token), Some(item)) if accepts(token, item) => continue,
             (Some(_) | None, Some(_) | None) => {}
         }
-        let Some((suffix, remaining)) = &mut retry else {
+        let Some(next) = retry.as_mut().and_then(Retry::advance) else {
             return false;
         };
-        if remaining.next().is_none() {
-            return false;
-        }
-        pattern = suffix.clone();
-        input = remaining.clone();
+        (pattern, input) = (next.pattern, next.input);
+    }
+}
+
+/// The cursors just after the last wildcard, held independently of the scan.
+struct Retry<I> {
+    pattern: I,
+    input: I,
+}
+
+impl<I: Iterator + Clone> Retry<I> {
+    fn advance(&mut self) -> Option<Self> {
+        self.input.next()?;
+        Some(Self {
+            pattern: self.pattern.clone(),
+            input: self.input.clone(),
+        })
     }
 }
 

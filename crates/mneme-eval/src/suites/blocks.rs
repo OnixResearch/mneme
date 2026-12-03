@@ -130,7 +130,14 @@ fn vault_with(
     for note in notes.iter().take(FIXTURE_NOTE_LIMIT) {
         let format = mneme_notes::Format::of_path(&note.path);
         let document = vault
-            .create_note_at_path(&note.title, &note.path, format, &note.source)
+            .create_note_at_path(
+                &note.path,
+                mneme_desktop::notes::AuthoredNote {
+                    title: &note.title,
+                    format,
+                    source: &note.source,
+                },
+            )
             .map_err(|error| error.to_string())?;
         documents.insert(note.title.clone(), document);
     }
