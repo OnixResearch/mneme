@@ -3342,12 +3342,7 @@ fn is_code_symbol_token(token: &str) -> bool {
     }
     token.contains('_')
         || token.contains("::")
-        || token.ends_with(".rs")
-        || token.ends_with(".ts")
-        || token.ends_with(".tsx")
-        || token.ends_with(".js")
-        || token.ends_with(".py")
-        || token.ends_with(".nix")
+        || treesitter::LanguageKind::is_doc_symbol_token(token)
 }
 
 fn symbol_record_id(

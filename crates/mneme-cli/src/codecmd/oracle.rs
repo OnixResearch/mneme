@@ -1993,6 +1993,19 @@ fn verdict_entity_props(
     push_optional_integer(&mut props, "line", v.line);
     push_optional_integer(&mut props, "column", v.column);
     push_optional_string(&mut props, "code", v.code.as_deref());
+    debug_assert!(
+        props.len() >= 4,
+        "episode properties always carry identity, kind, summary, and verdict"
+    );
+    debug_assert!(
+        props
+            .iter()
+            .map(|(key, _)| key)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == props.len(),
+        "episode property keys are unique"
+    );
     props
 }
 

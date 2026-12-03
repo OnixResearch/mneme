@@ -1,119 +1,260 @@
 //! Pure Tree-sitter symbol/relation extraction for Rust, TypeScript/JavaScript,
 //! Python, and Nix, plus optional SCIP JSON import.
 
-use std::collections::{BTreeMap, BTreeSet};
+type Grammar = fn() -> tree_sitter::Language;
 
-/// Source language supported by the Tree-sitter indexer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum LanguageKind {
-    Rust,
-    TypeScript,
-    Tsx,
-    JavaScript,
-    Python,
-    Nix,
-    Other,
-}
+type Extractor = fn(&mut ExtractCtx<'_>, tree_sitter::Node<'_>);
 
-struct LanguageLabels {
+type ImportResolver = fn(
+    &ParsedFile,
+    &str,
+    &std::collections::BTreeMap<String, mneme_core::RecordId>,
+) -> Option<String>;
+
+/// Metadata and behavior owned by one supported source language.
+///
+/// `define_languages!` lists each variant once and derives both the enum and
+/// this table from that list, so a new language cannot be classified without
+/// also supplying its labels, extensions, grammar, extractor, and import
+/// resolver.
+struct LanguageSpec {
     tag: &'static str,
     media_type: &'static str,
+    extensions: &'static [&'static str],
+    doc_extension: Option<&'static str>,
+    grammar: Option<Grammar>,
+    extractor: Option<Extractor>,
+    resolver: Option<ImportResolver>,
 }
 
-impl LanguageKind {
-    const EXTENSIONS: [(&'static str, LanguageKind); 11] = [
-        ("rs", LanguageKind::Rust),
-        ("tsx", LanguageKind::Tsx),
-        ("ts", LanguageKind::TypeScript),
-        ("mts", LanguageKind::TypeScript),
-        ("cts", LanguageKind::TypeScript),
-        ("js", LanguageKind::JavaScript),
-        ("mjs", LanguageKind::JavaScript),
-        ("cjs", LanguageKind::JavaScript),
-        ("jsx", LanguageKind::JavaScript),
-        ("py", LanguageKind::Python),
-        ("nix", LanguageKind::Nix),
-    ];
-
-    /// Classify a repository-relative path by extension.
-    pub(crate) fn from_path(path: &str) -> Self {
-        path.rsplit_once('.')
-            .and_then(|(_, suffix)| Self::from_extension(suffix))
-            .unwrap_or(Self::Other)
-    }
-
-    fn from_extension(extension: &str) -> Option<Self> {
-        Self::EXTENSIONS.iter().find_map(|(candidate, language)| {
-            extension
-                .eq_ignore_ascii_case(candidate)
-                .then_some(*language)
-        })
-    }
-
-    /// Stable lowercase language tag.
-    pub(crate) const fn as_str(self) -> &'static str {
-        self.labels().tag
-    }
-
-    /// Canonical media type for the retained source blob.
-    pub(crate) const fn media_type(self) -> &'static str {
-        self.labels().media_type
-    }
-
-    const fn labels(self) -> LanguageLabels {
-        let (tag, media_type) = match self {
-            Self::Rust => ("rust", "text/rust"),
-            Self::TypeScript => ("typescript", "text/typescript"),
-            Self::Tsx => ("tsx", "text/typescript"),
-            Self::JavaScript => ("javascript", "text/javascript"),
-            Self::Python => ("python", "text/x-python"),
-            Self::Nix => ("nix", "text/x-nix"),
-            Self::Other => ("other", "text/plain"),
-        };
-        LanguageLabels { tag, media_type }
-    }
+fn rust_grammar() -> tree_sitter::Language {
+    tree_sitter_rust::LANGUAGE.into()
 }
 
-/// Extracted code symbol kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SymbolKind {
-    Module,
-    Fn,
-    Struct,
-    Trait,
-    Enum,
-    Type,
-    Test,
+fn typescript_grammar() -> tree_sitter::Language {
+    tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
 }
 
-impl SymbolKind {
-    /// Entity-type symbol emitted into Mneme records.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Module => "module",
-            Self::Fn => "fn",
-            Self::Struct => "struct",
-            Self::Trait => "trait",
-            Self::Enum => "enum",
-            Self::Type => "type",
-            Self::Test => "test",
+fn tsx_grammar() -> tree_sitter::Language {
+    tree_sitter_typescript::LANGUAGE_TSX.into()
+}
+
+fn javascript_grammar() -> tree_sitter::Language {
+    tree_sitter_javascript::LANGUAGE.into()
+}
+
+fn python_grammar() -> tree_sitter::Language {
+    tree_sitter_python::LANGUAGE.into()
+}
+
+fn nix_grammar() -> tree_sitter::Language {
+    tree_sitter_nix::LANGUAGE.into()
+}
+
+fn extract_ts_js_root(ctx: &mut ExtractCtx<'_>, root: tree_sitter::Node<'_>) {
+    extract_ts_js(ctx, root, &[], None, Visibility::Private);
+}
+
+fn extract_python_root(ctx: &mut ExtractCtx<'_>, root: tree_sitter::Node<'_>) {
+    extract_python(ctx, root, &[], None);
+}
+
+fn extract_nix_root(ctx: &mut ExtractCtx<'_>, root: tree_sitter::Node<'_>) {
+    extract_nix(ctx, root, &[]);
+}
+
+macro_rules! define_languages {
+    (
+        $(
+            $variant:ident {
+                tag: $tag:literal,
+                media_type: $media_type:literal,
+                extensions: [$($extension:literal),* $(,)?],
+                doc_extension: $doc_extension:expr,
+                grammar: $grammar:expr,
+                extractor: $extractor:expr,
+                resolver: $resolver:expr,
+            }
+        ),+ $(,)?
+    ) => {
+        /// Source language supported by the Tree-sitter indexer.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum LanguageKind {
+            $($variant),+
         }
+
+        const LANGUAGE_SPECS: &[LanguageSpec] = &[
+            $(
+                LanguageSpec {
+                    tag: $tag,
+                    media_type: $media_type,
+                    extensions: &[$($extension),*],
+                    doc_extension: $doc_extension,
+                    grammar: $grammar,
+                    extractor: $extractor,
+                    resolver: $resolver,
+                }
+            ),+
+        ];
+
+        const LANGUAGE_KIND_COUNT: usize = [$(stringify!($variant)),+].len();
+
+        impl LanguageKind {
+            const ALL: [Self; LANGUAGE_KIND_COUNT] = [$(Self::$variant),+];
+
+            /// Classify a repository-relative path by extension.
+            pub(crate) fn from_path(path: &str) -> Self {
+                path.rsplit_once('.')
+                    .and_then(|(_, suffix)| Self::from_extension(suffix))
+                    .unwrap_or(Self::Other)
+            }
+
+            fn from_extension(extension: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|language| {
+                    language
+                        .spec()
+                        .extensions
+                        .iter()
+                        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+                })
+            }
+
+            /// Whether `token` ends in a language extension admitted from
+            /// inline documentation.
+            pub(crate) fn is_doc_symbol_token(token: &str) -> bool {
+                let Some((_, extension)) = token.rsplit_once('.') else {
+                    return false;
+                };
+                Self::ALL
+                    .iter()
+                    .any(|language| language.spec().doc_extension == Some(extension))
+            }
+
+            /// Stable lowercase language tag.
+            pub(crate) const fn as_str(self) -> &'static str {
+                self.spec().tag
+            }
+
+            /// Canonical media type for the retained source blob.
+            pub(crate) const fn media_type(self) -> &'static str {
+                self.spec().media_type
+            }
+
+            const fn spec(self) -> &'static LanguageSpec {
+                &LANGUAGE_SPECS[self as usize]
+            }
+        }
+    };
+}
+
+define_languages! {
+    Rust {
+        tag: "rust",
+        media_type: "text/rust",
+        extensions: ["rs"],
+        doc_extension: Some("rs"),
+        grammar: Some(rust_grammar),
+        extractor: Some(extract_rust_root),
+        resolver: Some(resolve_rust_import),
+    },
+    TypeScript {
+        tag: "typescript",
+        media_type: "text/typescript",
+        extensions: ["ts", "mts", "cts"],
+        doc_extension: Some("ts"),
+        grammar: Some(typescript_grammar),
+        extractor: Some(extract_ts_js_root),
+        resolver: Some(resolve_relative_js_import),
+    },
+    Tsx {
+        tag: "tsx",
+        media_type: "text/typescript",
+        extensions: ["tsx"],
+        doc_extension: Some("tsx"),
+        grammar: Some(tsx_grammar),
+        extractor: Some(extract_ts_js_root),
+        resolver: Some(resolve_relative_js_import),
+    },
+    JavaScript {
+        tag: "javascript",
+        media_type: "text/javascript",
+        extensions: ["js", "mjs", "cjs", "jsx"],
+        doc_extension: Some("js"),
+        grammar: Some(javascript_grammar),
+        extractor: Some(extract_ts_js_root),
+        resolver: Some(resolve_relative_js_import),
+    },
+    Python {
+        tag: "python",
+        media_type: "text/x-python",
+        extensions: ["py"],
+        doc_extension: Some("py"),
+        grammar: Some(python_grammar),
+        extractor: Some(extract_python_root),
+        resolver: Some(resolve_python_import),
+    },
+    Nix {
+        tag: "nix",
+        media_type: "text/x-nix",
+        extensions: ["nix"],
+        doc_extension: Some("nix"),
+        grammar: Some(nix_grammar),
+        extractor: Some(extract_nix_root),
+        resolver: Some(resolve_nix_import),
+    },
+    Other {
+        tag: "other",
+        media_type: "text/plain",
+        extensions: [],
+        doc_extension: None,
+        grammar: None,
+        extractor: None,
+        resolver: None,
+    },
+}
+
+macro_rules! string_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $variant:ident => $text:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        $vis enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            const TEXTS: [&'static str; [$(stringify!($variant)),+].len()] = [$($text),+];
+
+            /// Stable lowercase text form emitted into Mneme records.
+            $vis const fn as_str(self) -> &'static str {
+                Self::TEXTS[self as usize]
+            }
+        }
+    };
+}
+
+string_enum! {
+    /// Extracted code symbol kind.
+    pub(crate) enum SymbolKind {
+        Module => "module",
+        Fn => "fn",
+        Struct => "struct",
+        Trait => "trait",
+        Enum => "enum",
+        Type => "type",
+        Test => "test",
     }
 }
 
-/// Extracted symbol visibility.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Visibility {
-    Public,
-    Private,
-}
-
-impl Visibility {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Public => "public",
-            Self::Private => "private",
-        }
+string_enum! {
+    /// Extracted symbol visibility.
+    pub(crate) enum Visibility {
+        Public => "public",
+        Private => "private",
     }
 }
 
@@ -171,7 +312,7 @@ impl ParsedFile {
 /// Parse `bytes` for `path` using the appropriate Tree-sitter grammar.
 pub(crate) fn parse_file(path: &str, bytes: &[u8]) -> Result<ParsedFile, String> {
     let language = LanguageKind::from_path(path);
-    if language == LanguageKind::Other {
+    if language.spec().extractor.is_none() {
         return Ok(ParsedFile::empty(path, language));
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -188,8 +329,11 @@ fn parse_tree(
     bytes: &[u8],
     language: LanguageKind,
 ) -> Result<tree_sitter::Tree, String> {
-    let ts_lang =
-        ts_language(language).ok_or_else(|| format!("no tree-sitter grammar for {path}"))?;
+    let grammar = language
+        .spec()
+        .grammar
+        .ok_or_else(|| format!("no tree-sitter grammar for {path}"))?;
+    let ts_lang = grammar();
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_lang)
@@ -199,28 +343,9 @@ fn parse_tree(
         .ok_or_else(|| format!("tree-sitter failed to parse {path}"))
 }
 
-fn ts_language(language: LanguageKind) -> Option<tree_sitter::Language> {
-    let grammar = match language {
-        LanguageKind::Rust => tree_sitter_rust::LANGUAGE.into(),
-        LanguageKind::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        LanguageKind::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        LanguageKind::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-        LanguageKind::Python => tree_sitter_python::LANGUAGE.into(),
-        LanguageKind::Nix => tree_sitter_nix::LANGUAGE.into(),
-        LanguageKind::Other => return None,
-    };
-    Some(grammar)
-}
-
 fn extract_tree(ctx: &mut ExtractCtx<'_>, language: LanguageKind, root: tree_sitter::Node<'_>) {
-    match language {
-        LanguageKind::Rust => extract_rust_root(ctx, root),
-        LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
-            extract_ts_js(ctx, root, &[], None, Visibility::Private);
-        }
-        LanguageKind::Python => extract_python(ctx, root, &[], None),
-        LanguageKind::Nix => extract_nix(ctx, root, &[]),
-        LanguageKind::Other => {}
+    if let Some(extractor) = language.spec().extractor {
+        extractor(ctx, root);
     }
 }
 
@@ -248,7 +373,7 @@ struct ExtractCtx<'a> {
     source: &'a str,
     symbols: Vec<ParsedSymbol>,
     references: Vec<ParsedReference>,
-    seen_symbols: BTreeSet<(String, String)>,
+    seen_symbols: std::collections::BTreeSet<(String, String)>,
 }
 
 impl<'a> ExtractCtx<'a> {
@@ -257,7 +382,7 @@ impl<'a> ExtractCtx<'a> {
             source,
             symbols: Vec::new(),
             references: Vec::new(),
-            seen_symbols: BTreeSet::new(),
+            seen_symbols: std::collections::BTreeSet::new(),
         }
     }
 
@@ -926,8 +1051,16 @@ fn extract_ts_js(
     if !cursor.goto_first_child() {
         return;
     }
+    debug_assert!(
+        cursor.depth() >= 1,
+        "the walk started at a descendant of the container"
+    );
     loop {
         let node = cursor.node();
+        debug_assert!(
+            node.start_byte() <= node.end_byte(),
+            "tree-sitter nodes carry ordered byte spans"
+        );
         if node.kind() == "export_statement" {
             if let Some(decl) = node.child_by_field_name("declaration") {
                 extract_ts_js_node(ctx, decl, prefix, parent_qualified, Visibility::Public);
@@ -1713,15 +1846,16 @@ pub(crate) struct ResolvedEdge {
 
 /// Lookup index across all files and symbols in a repository.
 pub(crate) struct RepoSymbolTable {
-    pub(crate) files: BTreeMap<String, mneme_core::RecordId>,
-    pub(crate) by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>>,
-    pub(crate) by_qname: BTreeMap<String, Vec<IndexedSymbolRef>>,
-    pub(crate) by_name: BTreeMap<String, Vec<IndexedSymbolRef>>,
+    pub(crate) files: std::collections::BTreeMap<String, mneme_core::RecordId>,
+    pub(crate) by_file_qname:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, IndexedSymbolRef>>,
+    pub(crate) by_qname: std::collections::BTreeMap<String, Vec<IndexedSymbolRef>>,
+    pub(crate) by_name: std::collections::BTreeMap<String, Vec<IndexedSymbolRef>>,
 }
 
 impl RepoSymbolTable {
     pub(crate) fn build(
-        files: BTreeMap<String, mneme_core::RecordId>,
+        files: std::collections::BTreeMap<String, mneme_core::RecordId>,
         symbols: Vec<IndexedSymbolRef>,
     ) -> Self {
         let by_file_qname = index_file_qnames(&symbols);
@@ -1739,7 +1873,7 @@ impl RepoSymbolTable {
         let Some(&file_id) = self.files.get(&parsed.path) else {
             return Vec::new();
         };
-        let mut edges = BTreeSet::new();
+        let mut edges = std::collections::BTreeSet::new();
         let mut imported_files: Vec<String> = Vec::with_capacity(parsed.references.len());
         // First pass: resolve imports so calls can prefer symbols in imported files.
         self.resolve_import_edges(parsed, file_id, &mut imported_files, &mut edges);
@@ -1753,7 +1887,7 @@ impl RepoSymbolTable {
         parsed: &ParsedFile,
         file_id: mneme_core::RecordId,
         imported_files: &mut Vec<String>,
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         for r in &parsed.references {
             if r.kind == ReferenceKind::Imports {
@@ -1768,7 +1902,7 @@ impl RepoSymbolTable {
         file_id: mneme_core::RecordId,
         r: &ParsedReference,
         imported_files: &mut Vec<String>,
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         if let Some(target_file_id) = self.resolve_import_file(parsed, file_id, r, imported_files) {
             if let Some(target_file_id) = target_file_id {
@@ -1790,7 +1924,7 @@ impl RepoSymbolTable {
         file_id: mneme_core::RecordId,
         r: &ParsedReference,
         imported_files: &[String],
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         let Some(target_sym) = self.resolve_symbol(parsed, imported_files, &r.target) else {
             return;
@@ -1844,7 +1978,7 @@ impl RepoSymbolTable {
         &self,
         parsed: &ParsedFile,
         imported_files: &[String],
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         for r in &parsed.references {
             match r.kind {
@@ -1864,7 +1998,7 @@ impl RepoSymbolTable {
         parsed: &ParsedFile,
         imported_files: &[String],
         r: &ParsedReference,
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         let Some((src_sym, dst_sym)) = self.call_edge_symbols(parsed, imported_files, r) else {
             return;
@@ -1880,7 +2014,7 @@ impl RepoSymbolTable {
         parsed: &ParsedFile,
         src_sym: &IndexedSymbolRef,
         dst_sym: &IndexedSymbolRef,
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         edges.insert(ResolvedEdge {
             relation_type: "calls",
@@ -1918,7 +2052,7 @@ impl RepoSymbolTable {
         parsed: &ParsedFile,
         imported_files: &[String],
         r: &ParsedReference,
-        edges: &mut BTreeSet<ResolvedEdge>,
+        edges: &mut std::collections::BTreeSet<ResolvedEdge>,
     ) {
         let Some(owner_name) = r.source_override.as_deref() else {
             return;
@@ -1996,8 +2130,11 @@ impl RepoSymbolTable {
 
 fn index_file_qnames(
     symbols: &[IndexedSymbolRef],
-) -> BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> {
-    let mut by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> = BTreeMap::new();
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, IndexedSymbolRef>> {
+    let mut by_file_qname: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, IndexedSymbolRef>,
+    > = std::collections::BTreeMap::new();
     for symbol in symbols {
         by_file_qname
             .entry(symbol.file_path.clone())
@@ -2010,11 +2147,13 @@ fn index_file_qnames(
 fn index_symbol_names(
     symbols: Vec<IndexedSymbolRef>,
 ) -> (
-    BTreeMap<String, Vec<IndexedSymbolRef>>,
-    BTreeMap<String, Vec<IndexedSymbolRef>>,
+    std::collections::BTreeMap<String, Vec<IndexedSymbolRef>>,
+    std::collections::BTreeMap<String, Vec<IndexedSymbolRef>>,
 ) {
-    let mut by_qname: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
-    let mut by_name: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
+    let mut by_qname: std::collections::BTreeMap<String, Vec<IndexedSymbolRef>> =
+        std::collections::BTreeMap::new();
+    let mut by_name: std::collections::BTreeMap<String, Vec<IndexedSymbolRef>> =
+        std::collections::BTreeMap::new();
     for symbol in symbols {
         by_qname
             .entry(symbol.qualified_name.clone())
@@ -2028,23 +2167,16 @@ fn index_symbol_names(
 fn resolve_import_to_file(
     parsed: &ParsedFile,
     target: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
-    match parsed.language {
-        LanguageKind::Rust => resolve_rust_import(parsed, target, files),
-        LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
-            resolve_relative_js_import(parsed, target, files)
-        }
-        LanguageKind::Python => resolve_python_import(parsed, target, files),
-        LanguageKind::Nix => resolve_nix_import(parsed, target, files),
-        LanguageKind::Other => None,
-    }
+    let resolve = parsed.language.spec().resolver?;
+    resolve(parsed, target, files)
 }
 
 fn resolve_rust_import(
     parsed: &ParsedFile,
     target: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let importer_path = parsed.path.as_str();
     if let Some(mod_name) = target.strip_prefix("mod::") {
@@ -2057,7 +2189,7 @@ fn resolve_rust_import(
 
 fn resolve_rust_mod_import(
     field: (&str, &str),
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let (importer_path, mod_name) = field;
     let mod_base = rust_module_dir(importer_path);
@@ -2083,7 +2215,7 @@ fn rust_module_dir(importer_path: &str) -> &str {
 fn rust_import_base<'a>(
     parts: &'a [&'a str],
     importer_path: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<(String, &'a [&'a str])> {
     let first = *parts.first()?;
     if first == "crate" {
@@ -2103,7 +2235,7 @@ fn rust_import_base<'a>(
 fn resolve_rust_joined(
     base_dir: &str,
     rest: &[&str],
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     for prefix_len in (1..=rest.len()).rev() {
         let joined = rest[..prefix_len].join("/");
@@ -2119,7 +2251,10 @@ fn resolve_rust_joined(
     None
 }
 
-fn crate_src_root(importer_path: &str, files: &BTreeMap<String, mneme_core::RecordId>) -> String {
+fn crate_src_root(
+    importer_path: &str,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
+) -> String {
     let mut cur = importer_path
         .rsplit_once('/')
         .map_or("", |(parent, _)| parent);
@@ -2139,7 +2274,7 @@ fn crate_src_root(importer_path: &str, files: &BTreeMap<String, mneme_core::Reco
 fn resolve_relative_js_import(
     parsed: &ParsedFile,
     target: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     if !target.starts_with("./") && !target.starts_with("../") {
         return None;
@@ -2162,7 +2297,7 @@ fn resolve_relative_js_import(
 fn resolve_python_import(
     parsed: &ParsedFile,
     target: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let dots = target.chars().take_while(|ch| *ch == '.').count();
     let rest = &target[dots..];
@@ -2174,7 +2309,7 @@ fn resolve_python_import(
 fn python_import_candidate(
     field: (&str, &str),
     dots: usize,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let (base, rel_mod) = field;
     let search_base = if dots > 0 { base } else { "" };
@@ -2204,7 +2339,7 @@ fn python_import_base(importer_path: &str, dots: usize) -> &str {
 fn resolve_nix_import(
     parsed: &ParsedFile,
     target: &str,
-    files: &BTreeMap<String, mneme_core::RecordId>,
+    files: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     if !target.starts_with("./") && !target.starts_with("../") {
         return None;
@@ -2304,13 +2439,13 @@ pub(crate) struct ScipIndex {
 /// edges against `symbols_by_file` and `table`.
 pub(crate) fn extract_scip_edges(
     scip_json: &str,
-    symbols_by_file: &BTreeMap<String, Vec<ParsedSymbol>>,
+    symbols_by_file: &std::collections::BTreeMap<String, Vec<ParsedSymbol>>,
     table: &RepoSymbolTable,
 ) -> Result<Vec<ResolvedEdge>, String> {
     let index: ScipIndex =
         serde_json::from_str(scip_json).map_err(|error| format!("invalid SCIP JSON: {error}"))?;
     let def_map = scip_definition_map(&index, symbols_by_file, table);
-    let mut edges = BTreeSet::new();
+    let mut edges = std::collections::BTreeSet::new();
     for doc in &index.documents {
         collect_scip_document_edges(doc, table, symbols_by_file, &def_map, &mut edges);
     }
@@ -2320,9 +2455,9 @@ pub(crate) fn extract_scip_edges(
 fn collect_scip_document_edges(
     doc: &ScipDocument,
     table: &RepoSymbolTable,
-    symbols_by_file: &BTreeMap<String, Vec<ParsedSymbol>>,
-    def_map: &BTreeMap<&str, mneme_core::RecordId>,
-    edges: &mut BTreeSet<ResolvedEdge>,
+    symbols_by_file: &std::collections::BTreeMap<String, Vec<ParsedSymbol>>,
+    def_map: &std::collections::BTreeMap<&str, mneme_core::RecordId>,
+    edges: &mut std::collections::BTreeSet<ResolvedEdge>,
 ) {
     let Some(&file_id) = table.files.get(&doc.relative_path) else {
         return;
@@ -2341,9 +2476,9 @@ fn collect_scip_document_edges(
 /// Map each SCIP definition symbol to the indexed symbol it names.
 fn scip_definition_map<'a>(
     index: &'a ScipIndex,
-    symbols_by_file: &BTreeMap<String, Vec<ParsedSymbol>>,
+    symbols_by_file: &std::collections::BTreeMap<String, Vec<ParsedSymbol>>,
     table: &RepoSymbolTable,
-) -> BTreeMap<&'a str, mneme_core::RecordId> {
+) -> std::collections::BTreeMap<&'a str, mneme_core::RecordId> {
     index
         .documents
         .iter()
@@ -2364,7 +2499,7 @@ fn scip_definition_map<'a>(
 fn scip_occurrence_definition<'a>(
     occ: &'a ScipOccurrence,
     file_syms: &[ParsedSymbol],
-    by_qname: Option<&BTreeMap<String, IndexedSymbolRef>>,
+    by_qname: Option<&std::collections::BTreeMap<String, IndexedSymbolRef>>,
 ) -> Option<(&'a str, mneme_core::RecordId)> {
     if (occ.symbol_roles & 1) == 0 {
         return None;
@@ -2379,8 +2514,8 @@ fn scip_occurrence_definition<'a>(
 
 fn collect_scip_symbol_edges(
     doc: &ScipDocument,
-    def_map: &BTreeMap<&str, mneme_core::RecordId>,
-    edges: &mut BTreeSet<ResolvedEdge>,
+    def_map: &std::collections::BTreeMap<&str, mneme_core::RecordId>,
+    edges: &mut std::collections::BTreeSet<ResolvedEdge>,
 ) {
     for info in &doc.symbols {
         let Some(&src_id) = def_map.get(info.symbol.as_str()) else {
@@ -2394,10 +2529,10 @@ fn collect_scip_symbol_edges(
 
 fn push_scip_relationship_edge(
     doc: &ScipDocument,
-    def_map: &BTreeMap<&str, mneme_core::RecordId>,
+    def_map: &std::collections::BTreeMap<&str, mneme_core::RecordId>,
     src_id: mneme_core::RecordId,
     rel: &ScipRelationship,
-    edges: &mut BTreeSet<ResolvedEdge>,
+    edges: &mut std::collections::BTreeSet<ResolvedEdge>,
 ) {
     if !rel.is_implementation {
         return;
@@ -2418,14 +2553,14 @@ fn push_scip_relationship_edge(
 struct ScipOccurrenceContext<'a, 'k> {
     doc: &'a ScipDocument,
     file_id: mneme_core::RecordId,
-    symbols_by_file: &'a BTreeMap<String, Vec<ParsedSymbol>>,
+    symbols_by_file: &'a std::collections::BTreeMap<String, Vec<ParsedSymbol>>,
     table: &'a RepoSymbolTable,
-    def_map: &'a BTreeMap<&'k str, mneme_core::RecordId>,
+    def_map: &'a std::collections::BTreeMap<&'k str, mneme_core::RecordId>,
 }
 
 fn collect_scip_occurrence_edges(
     context: &ScipOccurrenceContext<'_, '_>,
-    edges: &mut BTreeSet<ResolvedEdge>,
+    edges: &mut std::collections::BTreeSet<ResolvedEdge>,
 ) {
     let file_syms = context
         .symbols_by_file
@@ -2459,7 +2594,7 @@ fn push_scip_occurrence_edge(
     occ: &ScipOccurrence,
     enclosing_id: mneme_core::RecordId,
     dst_id: mneme_core::RecordId,
-    edges: &mut BTreeSet<ResolvedEdge>,
+    edges: &mut std::collections::BTreeSet<ResolvedEdge>,
 ) {
     edges.insert(ResolvedEdge {
         relation_type: scip_occurrence_relation(occ),
