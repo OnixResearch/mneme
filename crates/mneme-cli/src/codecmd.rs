@@ -492,9 +492,11 @@ fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliErro
     let mut opened = open_index_workspace(&req, &inputs.scope, &inputs.repo_name)?;
     let loaded = load_index_changes(&inputs, &opened, &req)?;
     let build = assemble_index(&inputs, &opened, &loaded, req.scip.as_deref())?;
-    let dry_run = req.commit_mode == CommitMode::DryRun;
+    let is_dry_run = req.commit_mode == CommitMode::DryRun;
     let outcome = commit_index_if_requested(req, &inputs, &mut opened, build)?;
-    print_index_summary(index_summary(&inputs, &opened, &loaded, dry_run, outcome))?;
+    print_index_summary(index_summary(
+        &inputs, &opened, &loaded, is_dry_run, outcome,
+    ))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -541,30 +543,16 @@ fn commit_index_if_requested(
     opened: &mut OpenedIndex,
     build: IndexBuild,
 ) -> Result<IndexOutcome, crate::CliError> {
-    let records_written = build.accum.drafts.len();
-    let tombstoned_records = build.accum.tombstones.len();
     let has_changes = !build.accum.drafts.is_empty() || build.retention.is_some();
     if req.commit_mode != CommitMode::Apply || !has_changes {
-        return Ok(skipped_index_outcome(
-            opened.ws_status.revision,
-            records_written,
-            tombstoned_records,
-        ));
+        return Ok(IndexOutcome {
+            committed: false,
+            revision: opened.ws_status.revision,
+            records_written: build.accum.drafts.len(),
+            tombstoned_records: build.accum.tombstones.len(),
+        });
     }
     commit_index_build(req, inputs, opened, build)
-}
-
-fn skipped_index_outcome(
-    revision: mneme_core::WorkspaceRevisionId,
-    records_written: usize,
-    tombstoned_records: usize,
-) -> IndexOutcome {
-    IndexOutcome {
-        committed: false,
-        revision,
-        records_written,
-        tombstoned_records,
-    }
 }
 
 fn commit_index_build(
@@ -801,9 +789,9 @@ fn build_repo_symbol_table(
     deleted_files: &[String],
 ) -> treesitter::RepoSymbolTable {
     let deleted_set = deleted_path_set(deleted_files);
-    let symbol_capacity = retained_symbol_count(state, &deleted_set, parsed_files)
+    let expected_symbols = retained_symbol_count(state, &deleted_set, parsed_files)
         .saturating_add(parsed_symbol_count(parsed_files));
-    let mut all_symbols: Vec<treesitter::IndexedSymbolRef> = Vec::with_capacity(symbol_capacity);
+    let mut all_symbols: Vec<treesitter::IndexedSymbolRef> = Vec::with_capacity(expected_symbols);
     let mut all_files = retained_file_ids(state, &deleted_set, parsed_files);
     all_files.extend(parsed_file_ids(repo_name, parsed_files));
     push_retained_symbols(&mut all_symbols, state, &deleted_set, parsed_files);
@@ -1978,12 +1966,12 @@ struct RetentionOutput {
 }
 
 impl RetentionOutput {
-    fn new(operation_id: String, generation: u64, capacity: usize) -> Self {
+    fn new(operation_id: String, generation: u64, item_count: usize) -> Self {
         Self {
             operation_id,
             generation,
-            selectors: Vec::with_capacity(capacity),
-            suppressions: Vec::with_capacity(capacity),
+            selectors: Vec::with_capacity(item_count),
+            suppressions: Vec::with_capacity(item_count),
         }
     }
 

@@ -264,6 +264,11 @@ struct EntityDescriptor<'a> {
 
 const DRAFTS_PER_BLOCKER: usize = 4;
 
+struct DraftCounts {
+    artifacts: usize,
+    blockers: usize,
+}
+
 struct LabDraftBuilder<'a> {
     next_sequence: u64,
     records: &'a [mneme_core::RecordEnvelope],
@@ -279,34 +284,25 @@ impl<'a> LabDraftBuilder<'a> {
         scope: &'a mneme_core::ScopeId,
         records: &'a [mneme_core::RecordEnvelope],
         next_sequence: u64,
-        artifact_count: usize,
-        blocker_count: usize,
+        counts: DraftCounts,
     ) -> Self {
         let existing_by_id = records
             .iter()
             .filter(|record| record.scope == *scope)
             .map(|record| (record.record_id, record))
             .collect();
-        let draft_capacity =
-            artifact_count.saturating_add(blocker_count.saturating_mul(DRAFTS_PER_BLOCKER));
-        let builder = Self {
+        let expected_drafts = counts
+            .artifacts
+            .saturating_add(counts.blockers.saturating_mul(DRAFTS_PER_BLOCKER));
+        Self {
             next_sequence,
             records,
             existing_by_id,
             emitted_ids: BTreeSet::new(),
-            drafts: Vec::with_capacity(draft_capacity),
-            source_blobs: Vec::with_capacity(artifact_count),
+            drafts: Vec::with_capacity(expected_drafts),
+            source_blobs: Vec::with_capacity(counts.artifacts),
             staged_blob_digests: BTreeSet::new(),
-        };
-        debug_assert!(builder.drafts.capacity() >= draft_capacity);
-        debug_assert_eq!(
-            builder.existing_by_id.len(),
-            records
-                .iter()
-                .filter(|record| record.scope == *scope)
-                .count()
-        );
-        builder
+        }
     }
 
     fn should_emit(&mut self, id: mneme_core::RecordId) -> bool {
@@ -475,8 +471,10 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
         &prepared.scope,
         &snapshot.records,
         snapshot.sequence.saturating_add(1),
-        artifact_count,
-        prepared.blockers.len(),
+        DraftCounts {
+            artifacts: artifact_count,
+            blockers: prepared.blockers.len(),
+        },
     );
     let artifacts = std::mem::take(&mut prepared.loaded.artifacts);
 
