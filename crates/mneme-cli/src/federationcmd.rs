@@ -379,7 +379,7 @@ async fn start_server(
 ) -> Result<(iroh::protocol::Router, Option<QuinnListener>), crate::CliError> {
     let server = mneme_api::federation::VaultFederationServer::spawn(config)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let identity = server_identity(secret_key)?;
+    let identity = server_identity(secret_key, getrandom::fill)?;
     let endpoint = bind_iroh_endpoint(Some(identity.clone()), args.no_relay).await?;
     let router = server.serve_iroh(endpoint.clone());
     let quinn = args
@@ -396,11 +396,18 @@ async fn start_server(
 
 fn server_identity(
     secret_key: Option<iroh::SecretKey>,
+    fill_seed: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<iroh::SecretKey, crate::CliError> {
     if let Some(key) = secret_key {
         return Ok(key);
     }
-    Ok(iroh::SecretKey::from_bytes(&random_seed_bytes()?))
+    let mut seed = [0_u8; 32];
+    fill_seed(&mut seed).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot generate ephemeral federation identity: {error}"
+        ))
+    })?;
+    Ok(iroh::SecretKey::from_bytes(&seed))
 }
 
 async fn stop_server(
@@ -573,16 +580,6 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
-}
-
-fn random_seed_bytes() -> Result<[u8; 32], crate::CliError> {
-    let mut seed = [0_u8; 32];
-    getrandom::fill(&mut seed).map_err(|error| {
-        crate::CliError::Message(format!(
-            "cannot generate ephemeral federation identity: {error}"
-        ))
-    })?;
-    Ok(seed)
 }
 
 fn datalog_to_federation_limits(

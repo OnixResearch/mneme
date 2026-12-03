@@ -2,74 +2,74 @@
 #![allow(unknown_lints, module_file_count)] // intentional top-level module layout
 // intentional suite module layout
 
-pub mod api;
-pub mod assistant;
-pub mod attaching;
-pub mod authimport;
-pub mod auxiliary;
-pub mod baselines;
-pub mod blocks;
-pub mod bookmarks;
-pub mod branching;
-pub mod canvas;
-pub mod capabilities;
-pub mod clip;
-pub mod comments;
-pub mod companion;
-pub mod consolidation;
-pub mod continuation;
-pub mod daily;
-pub mod datalog;
-pub mod dictation;
-pub mod direction;
-pub mod documents;
-pub mod editor;
-pub mod evaluation;
-pub mod evidence;
-pub mod exchange;
-pub mod exporting;
-pub mod folders;
-pub mod glancing;
-pub mod handwriting;
-pub mod history;
-pub mod images;
-pub mod import;
-pub mod inbox;
-pub mod ink;
-pub mod keys;
-pub mod lensing;
-pub mod markdown;
-pub mod mediaexchange;
-pub mod mentions;
+mod api;
+mod assistant;
+mod attaching;
+mod authimport;
+mod auxiliary;
+mod baselines;
+mod blocks;
+mod bookmarks;
+mod branching;
+mod canvas;
+mod capabilities;
+mod clip;
+mod comments;
+mod companion;
+mod consolidation;
+mod continuation;
+mod daily;
+mod datalog;
+mod dictation;
+mod direction;
+mod documents;
+mod editor;
+mod evaluation;
+mod evidence;
+mod exchange;
+mod exporting;
+mod folders;
+mod glancing;
+mod handwriting;
+mod history;
+mod images;
+mod import;
+mod inbox;
+mod ink;
+mod keys;
+mod lensing;
+mod markdown;
+mod mediaexchange;
+mod mentions;
 pub mod metamorphic;
-pub mod modelconsolidation;
-pub mod navigation;
-pub mod plugins;
-pub mod prolog;
-pub mod ranking;
-pub mod reach;
-pub mod reading;
-pub mod reasoning;
-pub mod recall;
-pub mod recognition;
-pub mod remembering;
-pub mod rendering;
-pub mod reporting;
-pub mod research;
-pub mod retention;
-pub mod rich;
-pub mod richviews;
-pub mod semanticrecall;
-pub mod storage;
-pub mod structured;
-pub mod syncing;
-pub mod tasks;
-pub mod templates;
-pub mod theming;
-pub mod typedrecords;
-pub mod ui;
-pub mod voicenotes;
-pub mod workspace;
+mod modelconsolidation;
+mod navigation;
+mod plugins;
+mod prolog;
+mod ranking;
+mod reach;
+mod reading;
+mod reasoning;
+mod recall;
+mod recognition;
+mod remembering;
+mod rendering;
+mod reporting;
+mod research;
+mod retention;
+mod rich;
+mod richviews;
+mod semanticrecall;
+mod storage;
+mod structured;
+mod syncing;
+mod tasks;
+mod templates;
+mod theming;
+mod typedrecords;
+mod ui;
+mod voicenotes;
+mod workspace;
 
 /// A registered suite runner.
 pub type Executor = fn(
@@ -210,7 +210,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
 ];
 
 /// Find a runner by suite id.
-pub fn runner_for(suite: &str) -> Option<Executor> {
+pub(crate) fn runner_for(suite: &str) -> Option<Executor> {
     REGISTERED
         .iter()
         .find(|(id, _)| *id == suite)
@@ -218,7 +218,7 @@ pub fn runner_for(suite: &str) -> Option<Executor> {
 }
 
 /// Load and validate one fixture file.
-pub fn load_cases(
+pub(crate) fn load_cases(
     path: &std::path::Path,
     suite: &str,
 ) -> Result<Vec<crate::cases::Case>, crate::HarnessError> {
@@ -240,19 +240,21 @@ pub fn load_cases(
 }
 
 /// Decode one tagged JSON value from a fixture.
-pub fn decode_tagged(json: &serde_json::Value) -> Result<mneme_core::Value, String> {
+pub(crate) fn decode_tagged(json: &serde_json::Value) -> Result<mneme_core::Value, String> {
     mneme_core::decode_value(json, &mneme_core::Path::root())
         .map_err(|diagnostic| render(&[diagnostic]))
 }
 
 /// Decode one tagged envelope from a fixture.
-pub fn decode_envelope(json: &serde_json::Value) -> Result<mneme_core::RecordEnvelope, String> {
+pub(crate) fn decode_envelope(
+    json: &serde_json::Value,
+) -> Result<mneme_core::RecordEnvelope, String> {
     let value = decode_tagged(json)?;
     mneme_core::RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
 }
 
 /// Decode a fixture array of envelopes.
-pub fn decode_envelopes(
+pub(crate) fn decode_envelopes(
     json: &[serde_json::Value],
 ) -> Result<Vec<mneme_core::RecordEnvelope>, String> {
     json.iter().map(decode_envelope).collect()
@@ -263,7 +265,7 @@ pub fn decode_envelopes(
 /// Crate and document diagnostics are distinct types that both display their
 /// code, position and message, so one renderer serves both without converting
 /// either into the other.
-pub fn render<T: std::fmt::Display>(diagnostics: &[T]) -> String {
+pub(crate) fn render<T: std::fmt::Display>(diagnostics: &[T]) -> String {
     diagnostics
         .iter()
         .map(ToString::to_string)
@@ -271,29 +273,12 @@ pub fn render<T: std::fmt::Display>(diagnostics: &[T]) -> String {
         .join("; ")
 }
 
-/// Whether a diagnostic matches the declared error code and path.
-///
-/// A case that declares no error code never matches a diagnostic: silence in
-/// the fixture must not accept an arbitrary rejection.
-pub fn matches_expected(diagnostics: &[mneme_core::Diagnostic], case: &crate::cases::Case) -> bool {
-    let Some(code) = case.error_code.as_ref() else {
-        return false;
-    };
-    diagnostics.iter().any(|diagnostic| {
-        diagnostic.code.as_str() == code
-            && case
-                .error_path
-                .as_ref()
-                .is_none_or(|path| &diagnostic.path.to_string() == path)
-    })
-}
-
 /// Resolve one case result together with its declared skip.
 ///
 /// A declared skip never hides a failure: the decision kernel's `case_status`
 /// decides, so a skipped case whose check failed is reported `failed` with the
 /// concrete detail instead of reading like pending work.
-pub fn finish(
+pub(crate) fn finish(
     case: &crate::cases::Case,
     result: Result<(), String>,
 ) -> crate::summary::CaseOutcome {
@@ -306,7 +291,10 @@ pub fn finish(
 /// A suite dispatches on the case id, so a swapped or corrupted `expect` cannot
 /// silently route a case to a different scenario; it must name the scenario the
 /// id selects or the case fails.
-pub fn declared_expectation(case: &crate::cases::Case, scenario: &str) -> Result<(), String> {
+pub(crate) fn declared_expectation(
+    case: &crate::cases::Case,
+    scenario: &str,
+) -> Result<(), String> {
     if case.expect != scenario {
         return Err(format!(
             "fixture case {} declares expectation {:?} but its id selects {scenario:?}",
@@ -317,7 +305,7 @@ pub fn declared_expectation(case: &crate::cases::Case, scenario: &str) -> Result
 }
 
 /// Require a JSON member, render an invalid fixture.
-pub fn required<'a>(
+pub(crate) fn required<'a>(
     value: Option<&'a serde_json::Value>,
     name: &str,
     case: &crate::cases::Case,
@@ -344,7 +332,7 @@ pub(crate) fn checked_path(
 }
 
 /// Load a tagged transport document from a fixture support file.
-pub fn load_document_value(
+pub(crate) fn load_document_value(
     root: &std::path::Path,
     file: &str,
 ) -> Result<mneme_core::Value, String> {
@@ -355,13 +343,13 @@ pub fn load_document_value(
 }
 
 /// Load raw bytes from a fixture support file.
-pub fn load_fixture_bytes(root: &std::path::Path, file: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn load_fixture_bytes(root: &std::path::Path, file: &str) -> Result<Vec<u8>, String> {
     let path = checked_path(root, file)?;
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 /// Load one envelope from a support file.
-pub fn load_envelope(
+pub(crate) fn load_envelope(
     root: &std::path::Path,
     file: &str,
 ) -> Result<mneme_core::RecordEnvelope, String> {
@@ -370,7 +358,7 @@ pub fn load_envelope(
 }
 
 /// Load a sequence of envelopes from a support file.
-pub fn load_envelopes(
+pub(crate) fn load_envelopes(
     root: &std::path::Path,
     file: &str,
 ) -> Result<Vec<mneme_core::RecordEnvelope>, String> {
@@ -391,7 +379,7 @@ pub fn load_envelopes(
 }
 
 /// Resolve an inline value or a referenced support file.
-pub fn resolve_value(
+pub(crate) fn resolve_value(
     root: &std::path::Path,
     inline: Option<&serde_json::Value>,
     file: Option<&String>,
@@ -405,7 +393,7 @@ pub fn resolve_value(
 }
 
 /// Resolve an inline envelope or a referenced support file.
-pub fn resolve_envelope(
+pub(crate) fn resolve_envelope(
     root: &std::path::Path,
     inline: Option<&serde_json::Value>,
     file: Option<&String>,
@@ -419,7 +407,7 @@ pub fn resolve_envelope(
 }
 
 /// Resolve an inline envelope array or a referenced support file.
-pub fn resolve_envelopes(
+pub(crate) fn resolve_envelopes(
     root: &std::path::Path,
     inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,
@@ -457,7 +445,7 @@ fn load_values(root: &std::path::Path, file: &str) -> Result<Vec<mneme_core::Val
 ///
 /// This is the path used by schema and identity suites so envelope-level
 /// diagnostics carry their batch position.
-pub fn resolve_values(
+pub(crate) fn resolve_values(
     root: &std::path::Path,
     inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,

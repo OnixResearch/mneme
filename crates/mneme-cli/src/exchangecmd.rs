@@ -5,6 +5,8 @@ mod aspen;
 use super::*;
 
 #[derive(Subcommand)]
+// Every parsed exchange subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Export this workspace's authored records to its device directory.
     Export(ExportArgs),

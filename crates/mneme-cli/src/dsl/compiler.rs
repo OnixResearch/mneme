@@ -8,6 +8,8 @@ const DEFAULT_POLICY: &str = "mneme-dsl-ratify/v1";
 /// Explicit ratification gate controlling whether `assert` / `ratify` statements
 /// may emit `Accepted` promotion decisions (`#71` non-promotion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Every ratification mode specifies how eligible source evidence is treated.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum RatificationMode {
     /// Strict non-promotion: `propose` and `assert` emit `Proposed`; only
     /// explicit `ratify <label>` statements emit `Accepted` promotion decisions.

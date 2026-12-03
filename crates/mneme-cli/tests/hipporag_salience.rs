@@ -461,24 +461,27 @@ fn salience_actr_bit_exact_time_travel_determinism() -> Result<(), Box<dyn std::
         },
     )?;
 
-    let req_early = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let req_early = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope.clone()),
         at: day_ts(6),
         max_items: 10,
         max_bytes: 32_768,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let opts = mneme_cli::globalworkspace::WorkspaceQueryOptions {
-        ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
+    let opts = mneme_cli::globalworkspace::read::WorkspaceQueryOptions {
+        ranking_policy: mneme_cli::globalworkspace::read::support::RankingPolicy::SalienceActR,
         calibration: None,
     };
 
     let rev_before = workspace.current_revision().expect("rev before");
-    let first =
-        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req_early, &opts)
-            .expect("first query");
+    let first = mneme_cli::globalworkspace::read::workspace_query_with_options(
+        &mut workspace,
+        &req_early,
+        &opts,
+    )
+    .expect("first query");
     let rev_after = workspace.current_revision().expect("rev after");
     assert_eq!(rev_before, rev_after);
 
@@ -506,11 +509,14 @@ fn salience_actr_bit_exact_time_travel_determinism() -> Result<(), Box<dyn std::
     )?;
 
     // Query AGAIN at `at = day 6`: future events > day 6 must have ZERO effect!
-    let second =
-        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req_early, &opts)
-            .expect("second query");
+    let second = mneme_cli::globalworkspace::read::workspace_query_with_options(
+        &mut workspace,
+        &req_early,
+        &opts,
+    )
+    .expect("second query");
 
-    let extract = |bundle: &mneme_cli::globalworkspace::WorkspaceBundle| {
+    let extract = |bundle: &mneme_cli::globalworkspace::read::dto::WorkspaceBundle| {
         bundle
             .items
             .iter()
@@ -547,22 +553,22 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies()
         },
     )?;
 
-    let req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let req = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope.clone()),
         at: day_ts(15),
         max_items: 8,
         max_bytes: 32_768,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let opts = mneme_cli::globalworkspace::WorkspaceQueryOptions {
-        ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
+    let opts = mneme_cli::globalworkspace::read::WorkspaceQueryOptions {
+        ranking_policy: mneme_cli::globalworkspace::read::support::RankingPolicy::SalienceActR,
         calibration: None,
     };
 
     let baseline =
-        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req, &opts)
+        mneme_cli::globalworkspace::read::workspace_query_with_options(&mut workspace, &req, &opts)
             .expect("baseline");
     assert_eq!(baseline.bundle.items.len(), 1);
     let base_item = &baseline.bundle.items[0];
@@ -672,7 +678,7 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies()
     )?;
 
     let after =
-        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req, &opts)
+        mneme_cli::globalworkspace::read::workspace_query_with_options(&mut workspace, &req, &opts)
             .expect("after");
     assert_eq!(after.bundle.items.len(), 1);
     let after_item = &after.bundle.items[0];
@@ -794,23 +800,23 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() -> Result<(), Box<dyn s
         "priming fixture grades every claim exactly once"
     );
 
-    let req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let req = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope),
         at: day_ts(30),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
 
-    let lifo =
-        mneme_cli::globalworkspace::workspace_query(&mut workspace, &req).expect("lifo query");
-    let actr = mneme_cli::globalworkspace::workspace_query_with_options(
+    let lifo = mneme_cli::globalworkspace::read::workspace_query(&mut workspace, &req)
+        .expect("lifo query");
+    let actr = mneme_cli::globalworkspace::read::workspace_query_with_options(
         &mut workspace,
         &req,
-        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
-            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
+        &mneme_cli::globalworkspace::read::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::read::support::RankingPolicy::SalienceActR,
             calibration: None,
         },
     )
@@ -937,20 +943,20 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
         .expect("abstention config");
 
     // 1. Answerable query returns evidence with abstained == false.
-    let answerable_req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let answerable_req = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: "storage engine BLAKE3 digests Zstd frames".to_owned(),
         scope: Some(scope.clone()),
         at: day_ts(2),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let ans_bundle = mneme_cli::globalworkspace::workspace_query_with_options(
+    let ans_bundle = mneme_cli::globalworkspace::read::workspace_query_with_options(
         &mut workspace,
         &answerable_req,
-        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
-            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::Default,
+        &mneme_cli::globalworkspace::read::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::read::support::RankingPolicy::Default,
             calibration: Some(abs_config.clone()),
         },
     )
@@ -967,20 +973,20 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
 
     // 2. Unanswerable `_abs`-style query matching only a weak stopword/partial term abstains
     //    cleanly while strictly keeping absence_established == false.
-    let unanswerable_req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let unanswerable_req = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: "the quantum unicorn telemetry zephyr mars schedule".to_owned(),
         scope: Some(scope),
         at: day_ts(2),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let abs_bundle = mneme_cli::globalworkspace::workspace_query_with_options(
+    let abs_bundle = mneme_cli::globalworkspace::read::workspace_query_with_options(
         &mut workspace,
         &unanswerable_req,
-        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
-            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::Default,
+        &mneme_cli::globalworkspace::read::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::read::support::RankingPolicy::Default,
             calibration: Some(abs_config),
         },
     )

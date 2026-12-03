@@ -55,6 +55,8 @@ const GOLDEN_ANGLE_RAD: f32 = 2.399_963;
 
 /// How nodes are grouped and colored into clusters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Every graph grouping computes an explicit group key.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum ExplorerGrouping {
     /// Connected components (e.g. topic cliques and `lexically_similar` communities).
     #[default]
@@ -69,6 +71,8 @@ pub enum ExplorerGrouping {
 
 /// Which epistemic statuses are admitted into the graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Each rendered filter decides which status it includes.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum EpistemicFilter {
     /// Show both `accepted` and `proposed` edges; hide `rejected` edges.
     #[default]
@@ -104,6 +108,8 @@ macro_rules! define_epistemic_status {
     ) => {
         /// Epistemic status of one canonical relation edge.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        // Each epistemic variant has an explicit presentation and retention treatment.
+        #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
         pub enum EdgeEpistemicStatus {
             $(
                 $(#[$variant_doc])*

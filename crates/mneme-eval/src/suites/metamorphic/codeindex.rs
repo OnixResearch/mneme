@@ -25,10 +25,15 @@ struct CodeGraphSnapshot {
 }
 
 static MNEME_BINARY: std::sync::LazyLock<Result<std::path::PathBuf, String>> =
-    std::sync::LazyLock::new(|| {
-        let override_path = process_env("MNEME_BIN").map(std::path::PathBuf::from);
-        resolve_cli_binary(override_path, || process_env("CARGO"))
-    });
+    std::sync::LazyLock::new(|| resolve_process_binary(std::env::var));
+
+/// Bind the process configuration at the CLI launch boundary.
+fn resolve_process_binary(
+    read: impl Fn(&'static str) -> Result<String, std::env::VarError>,
+) -> Result<std::path::PathBuf, String> {
+    let override_path = read("MNEME_BIN").ok().map(std::path::PathBuf::from);
+    resolve_cli_binary(override_path, || read("CARGO").ok())
+}
 
 /// Locate (or build once if running `cargo test -p mneme-eval` standalone) the `mneme` CLI binary.
 pub(crate) fn cli_binary() -> Result<std::path::PathBuf, String> {
@@ -58,11 +63,6 @@ fn resolve_cli_binary(
         return Ok(found);
     }
     build_cli_binary(cargo_program)
-}
-
-/// Read one process environment variable at the suite's shell boundary.
-fn process_env(name: &str) -> Option<String> {
-    std::env::var(name).ok()
 }
 
 fn executable_or_sibling_binary() -> Option<std::path::PathBuf> {

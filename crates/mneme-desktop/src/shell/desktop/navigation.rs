@@ -141,6 +141,8 @@ pub(super) enum MissingChoice {
 
 /// Which notes or entities the graph pane shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Each scope selects a distinct graph traversal boundary.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum GraphScope {
     /// The notes within two links of the open note.
     Around,

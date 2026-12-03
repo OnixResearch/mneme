@@ -4,9 +4,3 @@
 pub mod check;
 pub mod compiler;
 pub mod parser;
-
-pub use compiler::{CompileOptions, CompiledProgram, ExtractRequest, RatificationMode, compile};
-pub use parser::{
-    ClaimVerb, Diagnostic, EventAction, EventAuthority, SourceFormat, SourceInput, SourceLoc,
-    Statement, parse_scope_str, parse_source,
-};

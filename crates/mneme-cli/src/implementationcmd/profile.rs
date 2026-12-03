@@ -646,22 +646,33 @@ fn required<'a>(texts: &'a [(&str, String)], path: &str) -> Result<&'a str, Stri
 }
 
 fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
-    let revisions = cargo_manifest
+    let mut revisions = cargo_manifest
         .lines()
         .filter(|line| is_engine_pin(line))
-        .map(|line| parse_quoted_field(line, "rev = "))
-        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-    if revisions.len() != 1 {
-        return Err(
-            "Cargo.toml must pin one exact mneme-core revision across all engine crates".to_owned(),
-        );
-    }
-    let revision = revisions
-        .into_iter()
-        .next()
-        .ok_or_else(|| "Cargo.toml has no mneme-core revision".to_owned())?;
-    if !super::source::is_hex_digest(&revision, 40) {
+        .map(|line| PinField::REVISION.read(line));
+    let revision = unique_engine_revision(&mut revisions)?;
+    if !super::source::is_hex_digest(revision, 40) {
         return Err("Cargo.toml mneme-core revision must be a full lowercase Git id".to_owned());
+    }
+    Ok(revision.to_owned())
+}
+
+const ENGINE_PIN_MISMATCH: &str =
+    "Cargo.toml must pin one exact mneme-core revision across all engine crates";
+
+fn unique_engine_revision<'a>(
+    revisions: &mut impl Iterator<Item = Result<&'a str, String>>,
+) -> Result<&'a str, String> {
+    let revision = revisions
+        .next()
+        .transpose()?
+        .ok_or_else(|| ENGINE_PIN_MISMATCH.to_owned())?;
+    // Read all rows so a malformed pin is diagnosed before disagreement.
+    let is_consistent = revisions.try_fold(true, |is_consistent, next| {
+        Ok::<_, String>(next? == revision && is_consistent)
+    })?;
+    if !is_consistent {
+        return Err(ENGINE_PIN_MISMATCH.to_owned());
     }
     Ok(revision)
 }
@@ -686,10 +697,10 @@ fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
     let mut nar_hash = None;
     for line in lines.iter().skip(starts[0]).take(12) {
         if line.contains("rev = ") {
-            revision = Some(parse_quoted_field(line, "rev = ")?);
+            revision = Some(PinField::REVISION.read(line)?);
         }
         if line.contains("narHash = ") {
-            nar_hash = Some(parse_quoted_field(line, "narHash = ")?);
+            nar_hash = Some(PinField::NAR_HASH.read(line)?);
         }
         if line.trim() == "};" {
             break;
@@ -697,13 +708,13 @@ fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
     }
     let revision = revision.ok_or_else(|| "flake.nix Rats pin has no revision".to_owned())?;
     let nar_hash = nar_hash.ok_or_else(|| "flake.nix Rats pin has no NAR hash".to_owned())?;
-    if !super::source::is_hex_digest(&revision, 40)
+    if !super::source::is_hex_digest(revision, 40)
         || !nar_hash.starts_with("sha256-")
         || nar_hash.len() > 128
     {
         return Err("flake.nix Rats revision or NAR hash is invalid".to_owned());
     }
-    Ok((revision, nar_hash))
+    Ok((revision.to_owned(), nar_hash.to_owned()))
 }
 
 fn parse_iced_revision(cargo_lock: &str) -> Result<String, String> {
@@ -739,23 +750,31 @@ fn parse_rust_toolchain(toolchain: &str) -> Result<String, String> {
         .lines()
         .find(|line| line.trim_start().starts_with("channel = "))
         .ok_or_else(|| "rust-toolchain.toml has no channel".to_owned())?;
-    let channel = parse_quoted_field(channel, "channel = ")?;
+    let channel = PinField::CHANNEL.read(channel)?;
     if channel.is_empty() || channel.len() > 128 {
         return Err("rust-toolchain.toml channel is invalid".to_owned());
     }
-    Ok(channel)
+    Ok(channel.to_owned())
 }
 
-fn parse_quoted_field(line: &str, prefix: &str) -> Result<String, String> {
-    let value = line
-        .split_once(prefix)
-        .map(|(_, remainder)| remainder.trim())
-        .ok_or_else(|| format!("expected {prefix} in source identity"))?;
-    let value = value
-        .strip_prefix('"')
-        .and_then(|text| text.split_once('"').map(|(found, _)| found))
-        .ok_or_else(|| format!("expected a quoted value after {prefix}"))?;
-    Ok(value.to_owned())
+struct PinField(&'static str);
+
+impl PinField {
+    const REVISION: Self = Self("rev = ");
+    const NAR_HASH: Self = Self("narHash = ");
+    const CHANNEL: Self = Self("channel = ");
+
+    fn read(self, line: &str) -> Result<&str, String> {
+        let Self(prefix) = self;
+        let value = line
+            .split_once(prefix)
+            .map(|(_, remainder)| remainder.trim())
+            .ok_or_else(|| format!("expected {prefix} in source identity"))?;
+        value
+            .strip_prefix('"')
+            .and_then(|text| text.split_once('"').map(|(found, _)| found))
+            .ok_or_else(|| format!("expected a quoted value after {prefix}"))
+    }
 }
 
 fn validate_source_identities(identities: &SourceIdentities) -> Result<(), String> {

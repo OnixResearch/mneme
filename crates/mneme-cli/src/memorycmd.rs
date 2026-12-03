@@ -566,12 +566,7 @@ impl RetentionArgs {
     ) -> Result<mneme_retention::Request, crate::CliError> {
         let operation = parse_operation(&self.operation)?;
         let scope = parse_scope(&self.scope)?;
-        let selector = parse_selector(
-            operation,
-            self.selector.source,
-            self.selector.assertion,
-            self.selector.digest,
-        )?;
+        let selector = parse_selector(operation, self.selector)?;
         let effective = parse_effective(operation, self.effective)?;
         Ok(mneme_retention::Request {
             actor: self.actor,
@@ -667,13 +662,11 @@ fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {
 
 fn parse_selector(
     operation: mneme_retention::OperationKind,
-    source: Option<String>,
-    assertion: Option<String>,
-    digest: Option<String>,
+    selector: crate::RetentionSelector,
 ) -> Result<mneme_retention::Selector, crate::CliError> {
     // Every selector the chosen operation does not read is refused rather than
     // dropped, so an operator never believes content was erased that was not.
-    let choice = SelectorChoice::parse(source, assertion, digest)?;
+    let choice = SelectorChoice::parse(selector)?;
     bind_selector(operation, choice)
 }
 
@@ -722,11 +715,12 @@ enum SelectorChoice {
 
 impl SelectorChoice {
     /// Take exactly one selector from the three flags.
-    fn parse(
-        source: Option<String>,
-        assertion: Option<String>,
-        digest: Option<String>,
-    ) -> Result<SelectorChoice, crate::CliError> {
+    fn parse(selector: crate::RetentionSelector) -> Result<SelectorChoice, crate::CliError> {
+        let crate::RetentionSelector {
+            source,
+            assertion,
+            digest,
+        } = selector;
         match (source, assertion, digest) {
             (Some(source), None, None) => Ok(SelectorChoice::Source(source)),
             (None, Some(assertion), None) => Ok(SelectorChoice::Assertion(assertion)),

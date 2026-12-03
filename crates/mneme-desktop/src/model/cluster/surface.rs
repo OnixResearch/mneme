@@ -2,6 +2,8 @@
 
 /// Exploration mode for the interactive graph & cluster pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Each explorer mode chooses an explicit rendering path.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum ExplorerMode {
     /// Ego neighborhood within `depth` hops of a center entity.
     Neighborhood,

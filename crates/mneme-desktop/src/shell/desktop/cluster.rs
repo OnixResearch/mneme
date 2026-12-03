@@ -38,6 +38,8 @@ impl Panel {
 }
 
 #[derive(Clone, Debug)]
+// Every cluster action must select an explicit message transition.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(in crate::shell::desktop) enum Action {
     Open,
     Reload,

@@ -20,6 +20,8 @@ pub(crate) struct IrSection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each IR block kind has an explicit versioned EPUB spelling.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum IrBlockKind {
     Paragraph,
     // Synthetic rendering fixture; current converters do not emit math blocks.

@@ -15,6 +15,8 @@ pub struct SourceRef {
 /// Deliberately closed: `Display` maps every variant to its exact message, so a
 /// new failure mode must define its user-facing text at that site.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Each error variant must have an explicit reported diagnosis.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum WorkspaceError {
     InvalidInput(String),
     BudgetTooSmall {

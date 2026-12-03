@@ -20,6 +20,8 @@ pub(super) enum Session {
     Adopted,
 }
 
+// Every dialog variant must render its own controls.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum Dialog {
     Entry { path: String, error: String },
     Opening { path: String },
@@ -58,6 +60,8 @@ impl Session {
 }
 
 #[derive(Clone, Debug)]
+// Every available picker action requires an explicit transition.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum Action {
     Begin,
     Path(String),

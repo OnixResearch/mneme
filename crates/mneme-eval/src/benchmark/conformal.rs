@@ -24,9 +24,9 @@ pub use schema::{
 };
 
 /// Schema identifier for serialized conformal calibration profiles.
-pub const CALIBRATION_PROFILE_SCHEMA: &str = "mneme.conformal-calibration-profile.v1";
+pub(crate) const CALIBRATION_PROFILE_SCHEMA: &str = "mneme.conformal-calibration-profile.v1";
 /// Maximum bounded per-query loss `B = 1.0`.
-pub const BOUNDED_LOSS_MAX: f64 = 1.0;
+pub(crate) const BOUNDED_LOSS_MAX: f64 = 1.0;
 /// Minimum finite epsilon nudging an abstention threshold strictly above a
 /// calibration order statistic.
 const THRESHOLD_STEP_EPS: f64 = 1e-12;
@@ -92,7 +92,7 @@ impl CalibrationProfile {
 /// Evaluation metrics for one held-out test split at a fixed score threshold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SplitMetrics {
+pub(crate) struct SplitMetrics {
     pub answerable_queries: u64,
     pub abstention_queries: u64,
     pub empirical_recall_risk: f64,
@@ -364,7 +364,7 @@ fn profile_digest_body<'a>(
 }
 
 /// Evaluate a calibrated threshold on a held-out test set.
-pub fn evaluate_split<'a>(
+pub(crate) fn evaluate_split<'a>(
     samples: impl IntoIterator<Item = &'a CalibrationSample>,
     score_threshold: f64,
 ) -> SplitMetrics {

@@ -1259,7 +1259,7 @@ pub(crate) fn parse_extract_target(raw: &str) -> Result<mneme_datalog::TermExpr,
 
 /// Parse a parenthesized CLI term target and reject unbound variables.
 fn parse_ground_term_expr(trimmed: &str) -> Result<mneme_datalog::TermExpr, crate::CliError> {
-    let loc = mneme_cli::dsl::SourceLoc {
+    let loc = mneme_cli::dsl::parser::SourceLoc {
         file: "<cli-target>".to_owned(),
         line: 1,
         col: 1,

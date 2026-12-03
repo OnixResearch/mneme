@@ -301,20 +301,27 @@ pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate:
     let entries = list_peer_entries(options.socket, options.device, options.authority_refs)?;
     let staging = staging_directory()?;
     let tally = fetch_pull_entries(&options, staging.path(), &entries)?;
-    let import_report = mneme_desktop::notes::exchange::import(
-        options.config,
-        options.root,
-        staging.path(),
-        options.device,
-        options.actor,
-    )
-    .map_err(exchange_failure)?;
+    let import_report = import_staged_exchange(&options, staging.path())?;
     Ok(pull_report(
         options.socket,
         options.device,
         tally,
         import_report,
     ))
+}
+
+fn import_staged_exchange(
+    options: &PullOptions<'_>,
+    staging: &std::path::Path,
+) -> Result<serde_json::Value, crate::CliError> {
+    mneme_desktop::notes::exchange::import(
+        options.config,
+        options.root,
+        staging,
+        options.device,
+        options.actor,
+    )
+    .map_err(exchange_failure)
 }
 
 fn fetch_pull_entries(

@@ -52,6 +52,8 @@ pub enum ClaimVerb {
 
 /// Requested authority stratum on an `event` declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each authored authority must map to an explicit commit policy.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum EventAuthority {
     Proposed,
     Accepted,
@@ -69,6 +71,8 @@ pub struct EventAction {
 
 /// Parsed `.mneme` DSL statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// A grammar addition must be handled by both declaration and compilation.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum Statement {
     Scope {
         scope: String,
@@ -123,6 +127,8 @@ pub enum Statement {
 
 /// Source format selector for DSL parsing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Every authored source format must map to its own parser boundary.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum SourceFormat {
     Mneme,
     AsciiDoc,

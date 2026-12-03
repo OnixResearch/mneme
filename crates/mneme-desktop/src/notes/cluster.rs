@@ -27,6 +27,8 @@ const GROUP_COLORS: [iced::Color; 8] = [
 
 /// What the pointer is currently over or what is selected on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Every canvas target must retain and resolve its own record identity.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum CanvasTarget {
     Node(mneme_core::RecordId),
     Edge(mneme_core::RecordId),

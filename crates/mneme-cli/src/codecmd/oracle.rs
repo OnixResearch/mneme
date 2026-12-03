@@ -25,6 +25,8 @@ impl std::fmt::Display for LineTag {
 /// reviewed set; every variant either parses through its own reader or is
 /// deliberately empty at this stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+// Each admitted oracle format has its own verification route.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum InputFormat {
     Auto,
     Vein,
@@ -473,18 +475,17 @@ const KERNEL_RECEIPT_LABEL: &str = "mneme-kernel-proof-receipt-v2";
 /// The command shell captures this once; receipt parsing and signature checks
 /// receive the captured values and never read process state themselves.
 #[derive(Debug)]
-struct ProofEnvironment {
+pub(super) struct ProofEnvironment {
     source_root: Option<std::path::PathBuf>,
     trusted_signers: Option<String>,
 }
 
 impl ProofEnvironment {
-    fn capture() -> Self {
-        let source_root = std::env::var_os("MNEME_KERNEL_SOURCE_ROOT");
-        let trusted_signers = std::env::var("MNEME_TRUSTED_PROOF_SIGNERS");
+    pub(super) fn capture(read: impl Fn(&'static str) -> Option<std::ffi::OsString>) -> Self {
         Self {
-            source_root: source_root.map(std::path::PathBuf::from),
-            trusted_signers: trusted_signers.ok(),
+            source_root: read("MNEME_KERNEL_SOURCE_ROOT").map(std::path::PathBuf::from),
+            trusted_signers: read("MNEME_TRUSTED_PROOF_SIGNERS")
+                .and_then(|signers| signers.into_string().ok()),
         }
     }
 }
@@ -498,11 +499,7 @@ impl ProofEnvironment {
 /// fail closed (`Err`), while unsigned/legacy JSON (including forged
 /// `{"ok": true}`) is downgraded to `unverified-claim` and never admitted as
 /// `verified` or `passed`.
-pub(crate) fn parse_just_proofs(text: &str) -> Result<Vec<ParsedVerdict>, String> {
-    parse_just_proofs_with_environment(text, &ProofEnvironment::capture())
-}
-
-fn parse_just_proofs_with_environment(
+pub(super) fn parse_just_proofs(
     text: &str,
     environment: &ProofEnvironment,
 ) -> Result<Vec<ParsedVerdict>, String> {

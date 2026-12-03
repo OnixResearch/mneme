@@ -5,6 +5,7 @@
 //! binary.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 pub mod dsl;
 pub mod globalworkspace;

@@ -153,15 +153,7 @@ impl Arguments {
             .as_deref()
             .map(super::parse_document)
             .transpose()?;
-        let (workspace, choice) = self.workspace.map_or_else(
-            || {
-                (
-                    mneme_desktop::notes::default_workspace_path(),
-                    WorkspaceChoice::DefaultPath,
-                )
-            },
-            |path| (path, WorkspaceChoice::ExplicitPath),
-        );
+        let (workspace, choice) = workspace_choice(self.workspace);
         let config = Config {
             workspace,
             scope,
@@ -169,11 +161,30 @@ impl Arguments {
             is_folder: self.is_folder,
             settings: None,
         };
-        Ok(if self.is_render_shell {
-            Startup::RenderShell(config)
-        } else {
-            Startup::Run(config, choice)
-        })
+        Ok(startup_from(self.is_render_shell, config, choice))
+    }
+}
+
+/// Resolve an explicit workspace path, or the default path for a fresh start.
+fn workspace_choice(
+    workspace: Option<std::path::PathBuf>,
+) -> (std::path::PathBuf, WorkspaceChoice) {
+    workspace.map_or_else(
+        || {
+            (
+                mneme_desktop::notes::default_workspace_path(),
+                WorkspaceChoice::DefaultPath,
+            )
+        },
+        |path| (path, WorkspaceChoice::ExplicitPath),
+    )
+}
+
+fn startup_from(is_render_shell: bool, config: Config, choice: WorkspaceChoice) -> Startup {
+    if is_render_shell {
+        Startup::RenderShell(config)
+    } else {
+        Startup::Run(config, choice)
     }
 }
 
@@ -234,26 +245,9 @@ pub(super) struct BootResult {
 /// This may run recovery over the whole workspace, so the running window calls
 /// it off the UI thread.
 pub(super) fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
-    let canvas_directory = canvas_directory(&config);
     let was_missing = ledger_missing(&config);
-    let vault = ensure_vault(&config.workspace, config.scope, config.is_folder);
-    let opened = vault.map(|vault| {
-        read_initial_state(
-            vault,
-            config.is_folder,
-            canvas_directory.as_deref(),
-            config.settings.as_deref(),
-        )
-    });
-    let is_first_default_open = choice == WorkspaceChoice::DefaultPath
-        && was_missing
-        && !config.is_folder
-        && config.document.is_none();
-    let initial_revision = opened
-        .as_ref()
-        .ok()
-        .filter(|_| is_first_default_open)
-        .and_then(Opened::pristine_revision);
+    let opened = open_workspace(&config);
+    let initial_revision = first_open_revision(&config, choice, was_missing, &opened);
     BootResult {
         root: config.workspace,
         requested: config.document,
@@ -261,6 +255,35 @@ pub(super) fn boot(config: Config, choice: WorkspaceChoice) -> BootResult {
         initial_revision,
         opened,
     }
+}
+
+fn open_workspace(config: &Config) -> Result<Opened, String> {
+    let canvas = canvas_directory(config);
+    let vault = ensure_vault(&config.workspace, config.scope, config.is_folder)?;
+    Ok(read_initial_state(
+        vault,
+        config.is_folder,
+        canvas.as_deref(),
+        config.settings.as_deref(),
+    ))
+}
+
+/// The pristine revision only for the first open of a fresh default workspace.
+fn first_open_revision(
+    config: &Config,
+    choice: WorkspaceChoice,
+    was_missing: bool,
+    opened: &Result<Opened, String>,
+) -> Option<mneme_core::WorkspaceRevisionId> {
+    let is_first_default_open = choice == WorkspaceChoice::DefaultPath
+        && was_missing
+        && !config.is_folder
+        && config.document.is_none();
+    opened
+        .as_ref()
+        .ok()
+        .filter(|_| is_first_default_open)
+        .and_then(Opened::pristine_revision)
 }
 
 fn ledger_missing(config: &Config) -> bool {
@@ -320,10 +343,7 @@ pub(super) fn apply_boot(
 ) -> iced::Task<super::Message> {
     let opened = match result.opened {
         Ok(opened) => opened,
-        Err(error) => {
-            state.message = format!("workspace {}: {error}", result.root.display());
-            return iced::Task::none();
-        }
+        Err(error) => return report_open_error(state, &result.root, &error),
     };
     state.folder_open.complete_startup(result.initial_revision);
     state.vault_created = result.was_missing;
@@ -331,13 +351,26 @@ pub(super) fn apply_boot(
     if let Some(document) = result.requested.or(first) {
         return open_first_note(state, document, inbox, messages);
     }
-    let headline = if result.was_missing {
-        format!("workspace created at {}", result.root.display())
-    } else {
-        "no notes yet".to_owned()
-    };
+    let headline = empty_headline(&result.root, result.was_missing);
     apply_empty_boot(state, headline, messages);
     inbox
+}
+
+fn report_open_error(
+    state: &mut super::State,
+    root: &std::path::Path,
+    error: &str,
+) -> iced::Task<super::Message> {
+    state.message = format!("workspace {}: {error}", root.display());
+    iced::Task::none()
+}
+
+fn empty_headline(root: &std::path::Path, was_missing: bool) -> String {
+    if was_missing {
+        format!("workspace created at {}", root.display())
+    } else {
+        "no notes yet".to_owned()
+    }
 }
 
 fn adopt_opened(
@@ -357,10 +390,7 @@ fn adopt_opened(
     super::adopt_vault_paths(state, &vault);
     state.message.clear();
     state.recovery = vault.recovery().map(str::to_owned);
-    let synced = synced.and_then(|synced| super::apply_folder_report(state, synced));
-    if let Some(summary) = synced.as_ref() {
-        state.folder_status = summary.clone();
-    }
+    let synced = adopt_folder_sync(state, synced);
     let settings_problem = super::navigation::remembered::adopt_prefs(state, prefs);
     super::plugins::load(state);
     let (spell_problem, inbox, first) = super::adopt_vault(state, vault, index);
@@ -373,6 +403,17 @@ fn adopt_opened(
             spell_problem,
         },
     )
+}
+
+fn adopt_folder_sync(
+    state: &mut super::State,
+    synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
+) -> Option<String> {
+    let synced = synced.and_then(|synced| super::apply_folder_report(state, synced));
+    if let Some(summary) = synced.as_ref() {
+        state.folder_status = summary.clone();
+    }
+    synced
 }
 
 fn open_first_note(

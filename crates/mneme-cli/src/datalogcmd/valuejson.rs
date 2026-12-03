@@ -24,6 +24,8 @@ struct Child<'a> {
     waiting: Container<'a>,
 }
 
+// Every container kind sets the shape of the decoded value.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Container<'a> {
     Sequence {
         tail: &'a [serde_json::Value],

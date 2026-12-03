@@ -6,6 +6,8 @@ mod staging;
 
 /// Address lookup / discovery mode for `mneme sync`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+// Every discovery choice maps to a concrete discovery mode.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum DiscoveryArg {
     /// Local-first LAN discovery via mDNS with relays disabled.
     Mdns,
@@ -36,6 +38,8 @@ impl DiscoveryArg {
 
 /// Capability authority level for `mneme sync cap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+// Each accepted authority selects an engine authority policy.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum AuthorityArg {
     /// Read-only head metadata and query inspection.
     ReadOnly,
@@ -56,6 +60,8 @@ impl AuthorityArg {
 }
 
 #[derive(Subcommand)]
+// Every parsed sync subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Print or initialize this node's Ed25519 Iroh NodeId.
     Identity {
@@ -90,6 +96,8 @@ pub(crate) enum Command {
 }
 
 #[derive(Subcommand)]
+// Every parsed capability subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum CapCommand {
     /// Grant a new root Ed25519 capability token to a peer NodeId.
     Grant(GrantArgs),
@@ -209,6 +217,8 @@ pub(crate) struct MergeRevocationsArgs {
 }
 
 #[derive(Subcommand)]
+// Every parsed peer subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum PeerCommand {
     /// Add an Ed25519 NodeId to the explicit peer allowlist.
     Allow(PeerAllowArgs),

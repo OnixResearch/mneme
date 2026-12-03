@@ -24,6 +24,8 @@ pub(crate) struct CheckArgs {
 
 /// CLI layer selector shared by `check`, `memory beliefs`, and `memory diff`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+// Every accepted check layer must map to an engine profile.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum LayerArg {
     Certain,
     Shadow,
@@ -61,9 +63,9 @@ fn evaluate(args: CheckArgs) -> Result<mneme_cli::dsl::check::Report, crate::Cli
             mneme_cli::dsl::check::StrictMode::Normal
         },
         ratification: if args.accept {
-            mneme_cli::dsl::RatificationMode::AcceptAllAsserts
+            mneme_cli::dsl::compiler::RatificationMode::AcceptAllAsserts
         } else {
-            mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly
+            mneme_cli::dsl::compiler::RatificationMode::ExplicitRatifyOnly
         },
     };
     mneme_cli::dsl::check::eval_path(&args.path, &options).map_err(crate::CliError::Message)

@@ -16,6 +16,8 @@ pub struct WeightPair {
 /// Binary semiring operator for an internal justification node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+// Each operation must have a concrete semiring implementation.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum SemiringOp {
     /// Conjunctive premises: `min(lhs, rhs)` (absorbing `0` on retraction).
     And,
@@ -58,6 +60,8 @@ impl SemiringOp {
 
 /// One node in a topologically ordered justification provenance DAG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each DAG node kind must declare its canonical interpretation.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum DagNode {
     /// Canonical source leaf with base epistemic weight (set to `0` when retracted).
     Source { source_index: u32, base_weight: u64 },

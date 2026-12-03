@@ -395,24 +395,31 @@ pub(crate) fn summarize(
 
 fn summarize_one(rows: &[report::QueryRow], retriever: Retriever) -> report::RetrieverSummary {
     let id = retriever.id();
-    let Samples {
-        statuses,
-        micros,
-        counted,
-    } = collect_results(rows, id);
-    let metrics = means(counted.iter().map(|(_, result)| *result));
-    let subsets = subset_summaries(&counted);
-    let returned: usize = counted.iter().map(|(_, result)| result.returned).sum();
+    summarize_samples(id, retriever, collect_results(rows, id))
+}
+
+fn summarize_samples(
+    id: &str,
+    retriever: Retriever,
+    samples: Samples<'_>,
+) -> report::RetrieverSummary {
+    let metrics = means(samples.counted.iter().map(|(_, result)| *result));
+    let subsets = subset_summaries(&samples.counted);
+    let returned: usize = samples
+        .counted
+        .iter()
+        .map(|(_, result)| result.returned)
+        .sum();
     report::RetrieverSummary {
         id: id.to_owned(),
         configuration: retriever.configuration(),
-        averaged: counted.len(),
-        statuses,
-        mean_returned: mean(metrics::count(returned), counted.len()),
+        averaged: samples.counted.len(),
+        statuses: samples.statuses,
+        mean_returned: mean(metrics::count(returned), samples.counted.len()),
         subset_mean: subset_means(&subsets),
         metrics,
         subsets,
-        timing: report::Timing::from_samples(&micros),
+        timing: report::Timing::from_samples(&samples.micros),
     }
 }
 
@@ -426,6 +433,21 @@ fn collect_results<'a>(rows: &'a [report::QueryRow], id: &str) -> Samples<'a> {
     let mut statuses = std::collections::BTreeMap::new();
     let mut micros = Vec::with_capacity(rows.len());
     let mut counted = Vec::with_capacity(rows.len());
+    record_results(rows, id, &mut statuses, &mut micros, &mut counted);
+    Samples {
+        statuses,
+        micros,
+        counted,
+    }
+}
+
+fn record_results<'a>(
+    rows: &'a [report::QueryRow],
+    id: &str,
+    statuses: &mut std::collections::BTreeMap<String, usize>,
+    micros: &mut Vec<u64>,
+    counted: &mut Vec<(&'a str, &'a report::QueryResult)>,
+) {
     for row in rows {
         let Some(result) = row.results.get(id) else {
             continue;
@@ -435,11 +457,6 @@ fn collect_results<'a>(rows: &'a [report::QueryRow], id: &str) -> Samples<'a> {
         if row.excluded.is_none() {
             counted.push((row.subset.as_str(), result));
         }
-    }
-    Samples {
-        statuses,
-        micros,
-        counted,
     }
 }
 

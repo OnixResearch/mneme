@@ -9,13 +9,7 @@ pub mod codeindex;
 pub mod datalog;
 pub mod recall;
 
-mod budgets;
-
-pub use budgets::{
-    DEFAULT_CODE_INCREMENTAL_SEEDS, DEFAULT_CODE_TRIVIA_SEEDS, DEFAULT_DATALOG_FEDERATION_SEEDS,
-    DEFAULT_DATALOG_PERMUTATION_SEEDS, DEFAULT_DATALOG_TLP_SEEDS, DEFAULT_RECALL_COMMUTATION_SEEDS,
-    DEFAULT_RECALL_MONOTONIC_SEEDS, DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
-};
+pub mod budgets;
 
 /// Fixed timestamp used by deterministic metamorphic workspaces.
 pub(crate) const FIXED_TIME_NANOS: i64 = 10_000;
@@ -251,17 +245,17 @@ fn dispatch_suite(
 fn run_recall_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "foreign-scope-non-interference" => recall::verify_foreign_scope_non_interference(
-            DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
+            budgets::DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
         "commit-order-commutation" => recall::verify_commit_order_commutation(
-            DEFAULT_RECALL_COMMUTATION_SEEDS,
+            budgets::DEFAULT_RECALL_COMMUTATION_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
         "monotonic-boost-and-retraction" => recall::verify_monotonic_boost_and_retraction(
-            DEFAULT_RECALL_MONOTONIC_SEEDS,
+            budgets::DEFAULT_RECALL_MONOTONIC_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
@@ -272,17 +266,17 @@ fn run_recall_case(case: &crate::cases::Case) -> Result<(), String> {
 fn run_datalog_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "permutation-and-alpha-renaming" => datalog::verify_permutation_and_alpha_renaming(
-            DEFAULT_DATALOG_PERMUTATION_SEEDS,
+            budgets::DEFAULT_DATALOG_PERMUTATION_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
         "ternary-logic-partitioning" => datalog::verify_ternary_logic_partitioning(
-            DEFAULT_DATALOG_TLP_SEEDS,
+            budgets::DEFAULT_DATALOG_TLP_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
         "federation-sharding-invariance" => datalog::verify_federation_sharding_invariance(
-            DEFAULT_DATALOG_FEDERATION_SEEDS,
+            budgets::DEFAULT_DATALOG_FEDERATION_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
@@ -293,20 +287,21 @@ fn run_datalog_case(case: &crate::cases::Case) -> Result<(), String> {
 fn run_code_index_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "incremental-full-confluence" => codeindex::verify_incremental_full_confluence(
-            DEFAULT_CODE_INCREMENTAL_SEEDS,
+            budgets::DEFAULT_CODE_INCREMENTAL_SEEDS,
             FaultInjection::None,
         )
         .map(|_| ()),
-        "trivia-invariance" => {
-            codeindex::verify_trivia_invariance(DEFAULT_CODE_TRIVIA_SEEDS, FaultInjection::None)
-                .map(|_| ())
-        }
+        "trivia-invariance" => codeindex::verify_trivia_invariance(
+            budgets::DEFAULT_CODE_TRIVIA_SEEDS,
+            FaultInjection::None,
+        )
+        .map(|_| ()),
         other => Err(format!("unknown metamorphic/code-index case {other}")),
     }
 }
 
 /// Registered suite entrypoint for `metamorphic/recall`.
-pub fn recall_suite(
+pub(crate) fn recall_suite(
     _root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
@@ -321,7 +316,7 @@ pub fn recall_suite(
 }
 
 /// Registered suite entrypoint for `metamorphic/datalog`.
-pub fn datalog_suite(
+pub(crate) fn datalog_suite(
     _root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
@@ -336,7 +331,7 @@ pub fn datalog_suite(
 }
 
 /// Registered suite entrypoint for `metamorphic/code-index`.
-pub fn code_index_suite(
+pub(crate) fn code_index_suite(
     _root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {

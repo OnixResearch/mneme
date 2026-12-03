@@ -30,6 +30,8 @@ const OPEN_GUARD_FLAGS: i32 = 0x0100 | 0x0004;
 
 /// Subcommands under `mneme miner`.
 #[derive(clap::Subcommand)]
+// Each parsed miner subcommand needs an explicit execution route.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Execute an external miner and commit its validated proposals atomically.
     Run(RunArgs),
@@ -85,20 +87,27 @@ struct CursorState<T> {
 ///
 /// The match stays exhaustive without a wildcard arm: a new subcommand must be
 /// routed explicitly instead of being silently ignored.
-pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
+pub(crate) fn run(
+    command: Command,
+    read_env: impl FnOnce(&'static str) -> Option<std::ffi::OsString>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        Command::Run(args) => run_miner(args),
+        Command::Run(args) => run_miner(args, read_env("PATH")),
     }
 }
 
-fn run_miner(args: RunArgs) -> Result<std::process::ExitCode, crate::CliError> {
+fn run_miner(
+    args: RunArgs,
+    operator_path: Option<std::ffi::OsString>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     let session = MinerSession::open(&args)?;
     let request = session.build_request(&args)?;
     let allowed_roots =
         resolve_allowed_file_roots(&args.root, &args.attachments, &args.allow_file_roots)?;
     let request_json = serde_json::to_string(&request)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let stdout_text = execute_miner(&args.exec, &args.args, request_json, &session.limits)?;
+    let command = miner_command(&args.exec, &args.args, operator_path);
+    let stdout_text = execute_miner(command, &args.exec, request_json, &session.limits)?;
     let validated = validate_miner_proposal(&session, &stdout_text)?;
     let (blob_drafts, resolved_blobs) = build_blob_drafts(
         &validated.source_blobs,
@@ -366,12 +375,14 @@ fn print_miner_report(
 }
 
 fn execute_miner(
+    mut command: std::process::Command,
     exec: &str,
-    args: &[String],
     request_json: String,
     limits: &mneme_core::miner::Limits,
 ) -> Result<String, crate::CliError> {
-    let mut child = spawn_miner(exec, args)?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| crate::CliError::Message(format!("failed to spawn {exec:?}: {error}")))?;
     let pipes = MinerPipes {
         request: spawn_request_writer(child.stdin.take(), request_json),
         stdout: spawn_stdout_reader(child.stdout.take(), limits.max_bytes),
@@ -459,10 +470,14 @@ impl PollBudget {
 /// The child environment is cleared so ambient credentials never reach the
 /// untrusted miner binary; only the operator's `PATH` (so the miner resolves the
 /// same tools as the operator) plus a deterministic locale are forwarded.
-fn miner_command(exec: &str, args: &[String]) -> std::process::Command {
+fn miner_command(
+    exec: &str,
+    args: &[String],
+    operator_path: Option<std::ffi::OsString>,
+) -> std::process::Command {
     let mut command = std::process::Command::new(exec);
     command.env_clear();
-    if let Some(path) = operator_path() {
+    if let Some(path) = operator_path {
         command.env("PATH", path);
     }
     command.env("LANG", "C.UTF-8");
@@ -473,17 +488,6 @@ fn miner_command(exec: &str, args: &[String]) -> std::process::Command {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     command
-}
-
-/// The operator `PATH` forwarded to the untrusted miner process.
-fn operator_path() -> Option<std::ffi::OsString> {
-    std::env::var_os("PATH")
-}
-
-fn spawn_miner(exec: &str, args: &[String]) -> Result<std::process::Child, crate::CliError> {
-    miner_command(exec, args)
-        .spawn()
-        .map_err(|error| crate::CliError::Message(format!("failed to spawn {exec:?}: {error}")))
 }
 
 fn spawn_request_writer(
@@ -632,6 +636,8 @@ fn miner_stderr_text(stderr: (Option<std::io::Error>, Vec<u8>)) -> String {
     }
 }
 
+// Inline and file-backed bytes require different materialization paths.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum ResolvedBlob {
     Inline,
     FilePath(std::path::PathBuf),

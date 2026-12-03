@@ -12,6 +12,8 @@ pub enum DisputedPolicy {
 /// Deliberately closed: salience computation maps every variant explicitly, so
 /// a new policy must decide its activation semantics at that site.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// Each admitted ranking policy must name an explicit ranking path.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum RankingPolicy {
     /// Legacy lexical score with LIFO recorded-timestamp tie-breaking.
     #[default]

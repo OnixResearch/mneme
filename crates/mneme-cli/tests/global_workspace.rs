@@ -795,17 +795,17 @@ fn workspace_query_rechecks_read_only_bundle_against_current_generation()
     init_workspace(&root)?;
     let mut reader = mneme_store::Workspace::open_read_only(&root, Default::default())
         .expect("open read-only workspace");
-    let request = mneme_cli::globalworkspace::WorkspaceQueryRequest {
+    let request = mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(mneme_cli::globalworkspace::parse_scope_id("project:demo").expect("scope")),
         at: mneme_core::Timestamp::parse("2026-11-24T18:00:00Z").expect("time"),
         max_items: 1,
         max_bytes: 1024,
-        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
         actor: "test-reader".to_owned(),
     };
-    let packed =
-        mneme_cli::globalworkspace::workspace_query(&mut reader, &request).expect("current query");
+    let packed = mneme_cli::globalworkspace::read::workspace_query(&mut reader, &request)
+        .expect("current query");
     let pinned = packed.bundle.eligibility_generation;
     assert_eq!(packed.recheck_eligibility(&reader), Ok(()));
 
@@ -816,7 +816,7 @@ fn workspace_query_rechecks_read_only_bundle_against_current_generation()
         .expect("advance barrier");
     let stale = mneme_cli::globalworkspace::WorkspaceError::StaleEligibility { pinned, current };
     assert_eq!(packed.recheck_eligibility(&reader), Err(stale.clone()));
-    match mneme_cli::globalworkspace::workspace_query(&mut reader, &request) {
+    match mneme_cli::globalworkspace::read::workspace_query(&mut reader, &request) {
         Ok(fresh) => assert_eq!(fresh.bundle.eligibility_generation, current),
         Err(error) => assert_eq!(error, stale),
     }
@@ -838,10 +838,10 @@ fn point_in_time_filtering_and_direct_library_api_contract()
     .expect("create workspace");
 
     let t1 = mneme_core::Timestamp::parse("2026-11-24T12:00:00Z").expect("t1");
-    let r_early = mneme_cli::globalworkspace::propose_consolidation(
+    let r_early = mneme_cli::globalworkspace::proposals::propose_consolidation(
         &mut workspace,
-        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
-            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::proposals::ProvisionalConsolidationInput {
                 source_digest: "early-digest".to_owned(),
                 session_id: "sess-time".to_owned(),
                 surprise_score: 0.55,
@@ -860,10 +860,10 @@ fn point_in_time_filtering_and_direct_library_api_contract()
     )
     .expect("propose early");
 
-    let r_late = mneme_cli::globalworkspace::propose_consolidation(
+    let r_late = mneme_cli::globalworkspace::proposals::propose_consolidation(
         &mut workspace,
-        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
-            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::proposals::ProvisionalConsolidationInput {
                 source_digest: "late-digest".to_owned(),
                 session_id: "sess-time".to_owned(),
                 surprise_score: 0.60,
@@ -886,11 +886,11 @@ fn point_in_time_filtering_and_direct_library_api_contract()
     let late_id = mneme_core::RecordId::from_hex(&r_late.proposal_id).expect("late id");
 
     for pid in [early_id, late_id] {
-        let promoted = mneme_cli::globalworkspace::review_consolidation(
+        let promoted = mneme_cli::globalworkspace::proposals::review_consolidation(
             &mut workspace,
-            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
                 proposal_id: pid,
-                action: mneme_cli::globalworkspace::ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::proposals::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "test-policy".to_owned(),
                 rationale: "verified".to_owned(),
@@ -904,15 +904,15 @@ fn point_in_time_filtering_and_direct_library_api_contract()
 
     // Query across all non-hypothetical scopes (scope = None) at 12:30 -> only early claim.
     let mid_early = mneme_core::Timestamp::parse("2026-11-24T12:30:00Z").expect("mid_early");
-    let q_early = mneme_cli::globalworkspace::workspace_query(
+    let q_early = mneme_cli::globalworkspace::read::workspace_query(
         &mut workspace,
-        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
+        &mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
             query: "release active".to_owned(),
             scope: None,
             at: mid_early,
             max_items: 4,
             max_bytes: 4096,
-            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+            disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
             actor: "agent-loop".to_owned(),
         },
     )
@@ -926,15 +926,15 @@ fn point_in_time_filtering_and_direct_library_api_contract()
 
     // Query at 14:30 -> early claim expired, only late claim returned.
     let mid_late = mneme_core::Timestamp::parse("2026-11-24T14:30:00Z").expect("mid_late");
-    let q_late = mneme_cli::globalworkspace::workspace_query(
+    let q_late = mneme_cli::globalworkspace::read::workspace_query(
         &mut workspace,
-        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
+        &mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
             query: "release active".to_owned(),
             scope: None,
             at: mid_late,
             max_items: 4,
             max_bytes: 4096,
-            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
+            disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude,
             actor: "agent-loop".to_owned(),
         },
     )
@@ -994,10 +994,10 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly()
     let t = mneme_core::Timestamp::parse("2026-11-24T18:00:00Z").expect("ts");
 
     // Proposal derived from the upstream source (passing its RecordId in evidence_refs).
-    let derived = mneme_cli::globalworkspace::propose_consolidation(
+    let derived = mneme_cli::globalworkspace::proposals::propose_consolidation(
         &mut workspace,
-        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
-            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::proposals::ProvisionalConsolidationInput {
                 source_digest: "derived-from-upstream".to_owned(),
                 session_id: "sess-ancestry".to_owned(),
                 surprise_score: 0.77,
@@ -1017,10 +1017,10 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly()
     .expect("propose derived");
 
     // Unrelated independent proposal in the same scope.
-    let independent = mneme_cli::globalworkspace::propose_consolidation(
+    let independent = mneme_cli::globalworkspace::proposals::propose_consolidation(
         &mut workspace,
-        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
-            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::proposals::ProvisionalConsolidationInput {
                 source_digest: "independent-source".to_owned(),
                 session_id: "sess-independent".to_owned(),
                 surprise_score: 0.61,
@@ -1041,11 +1041,11 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly()
 
     for pid_hex in [&derived.proposal_id, &independent.proposal_id] {
         let pid = mneme_core::RecordId::from_hex(pid_hex).expect("pid");
-        mneme_cli::globalworkspace::review_consolidation(
+        mneme_cli::globalworkspace::proposals::review_consolidation(
             &mut workspace,
-            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
                 proposal_id: pid,
-                action: mneme_cli::globalworkspace::ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::proposals::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "manual-review".to_owned(),
                 rationale: "approved".to_owned(),
@@ -1605,11 +1605,11 @@ fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelate
     }
 
     for aid in [a1, a2] {
-        mneme_cli::globalworkspace::review_consolidation(
+        mneme_cli::globalworkspace::proposals::review_consolidation(
             &mut ws,
-            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
                 proposal_id: aid,
-                action: mneme_cli::globalworkspace::ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::proposals::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "manual".to_owned(),
                 rationale: "ok".to_owned(),

@@ -13,6 +13,8 @@ pub(crate) enum Format {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+// Each backend specifies an explicit conversion path.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Backend {
     Auto,
     ArxivHtml,

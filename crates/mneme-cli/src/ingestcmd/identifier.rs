@@ -2,6 +2,8 @@
 
 /// Canonical bibliographic identifier supported by `mneme ingest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Each identifier kind specifies both canonical spelling and metadata service.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum PaperId {
     Arxiv {
         /// Version-stripped canonical arXiv ID (e.g. `2611.18859` or `hep-th/9901001`).

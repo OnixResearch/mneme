@@ -55,6 +55,8 @@ struct FootnoteDefinition {
 
 /// One rendered reading block.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Every supported block must be handled by each renderer and exporter.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum Block {
     Heading {
         level: u8,

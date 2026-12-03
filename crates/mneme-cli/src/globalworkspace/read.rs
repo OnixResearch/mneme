@@ -6,17 +6,8 @@
 //! count and serialized byte length. A final eligibility recheck rejects stale
 //! results; it does not keep the generation fixed during delivery.
 
-mod dto;
-mod support;
-
-pub use dto::{
-    BoundedWorkspaceBundle, RecentRetractionFlag, ValidTimeInfo, WorkspaceArgumentationVerdict,
-    WorkspaceBundle, WorkspaceClaimItem, WorkspaceOpinion,
-};
-pub use support::{
-    AbstentionSignal, ConflictFlag, DisputedPolicy, EpistemicSummary, RankingPolicy,
-    WorkspaceBudget,
-};
+pub mod dto;
+pub mod support;
 
 fn serialization_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
     crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
@@ -25,7 +16,7 @@ fn serialization_error(error: impl std::fmt::Display) -> crate::globalworkspace:
 /// Optional extensions for [`workspace_query_with_options`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkspaceQueryOptions {
-    pub ranking_policy: RankingPolicy,
+    pub ranking_policy: support::RankingPolicy,
     pub calibration: Option<mneme_recall::CalibrationConfig>,
 }
 
@@ -51,11 +42,11 @@ pub struct WorkspaceQueryRequest {
     pub at: mneme_core::Timestamp,
     pub max_items: u64,
     pub max_bytes: u64,
-    pub disputed_policy: DisputedPolicy,
+    pub disputed_policy: support::DisputedPolicy,
     pub actor: String,
 }
 
-impl BoundedWorkspaceBundle {
+impl dto::BoundedWorkspaceBundle {
     /// Recheck a packed result against the same workspace before deferred release.
     ///
     /// This is a point-in-time eligibility check, not a lock spanning delivery
@@ -129,7 +120,7 @@ struct CandidateSelection {
     episode_refs: EpisodeRefMap,
     assertion_count: usize,
     exclusions: LifecycleExclusions,
-    conflict_map: std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    conflict_map: std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
 }
 
 /// Lifecycle scan totals with metadata-only retraction indexes.
@@ -157,8 +148,8 @@ struct RankedClaim {
 }
 
 struct ClaimEpistemics {
-    argumentation: WorkspaceArgumentationVerdict,
-    opinion: WorkspaceOpinion,
+    argumentation: dto::WorkspaceArgumentationVerdict,
+    opinion: dto::WorkspaceOpinion,
 }
 
 /// Completed ranking pass plus the calibration counters reported in abstention.
@@ -193,7 +184,7 @@ struct RankingContext<'a> {
 
 /// Read-only context for materializing ranked claims into wire items.
 struct MaterializationContext<'a> {
-    conflict_map: &'a std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    conflict_map: &'a std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     retracted_by_subject_pred: &'a std::collections::BTreeMap<
         (mneme_core::ScopeId, mneme_core::RecordId, String),
         Vec<RetractedMeta>,
@@ -220,27 +211,27 @@ struct BundleInputs<'a> {
     request: &'a WorkspaceQueryRequest,
     window: &'a ReportWindow,
     exclusions: &'a LifecycleExclusions,
-    items: Vec<WorkspaceClaimItem>,
-    abstention_signal: Option<AbstentionSignal>,
+    items: Vec<dto::WorkspaceClaimItem>,
+    abstention_signal: Option<support::AbstentionSignal>,
 }
 
 /// Execute one bounded Global-Workspace epistemic query against a committed Mneme workspace.
-/// Rechecks eligibility after packing; see [`BoundedWorkspaceBundle::recheck_eligibility`].
+/// Rechecks eligibility after packing; see [`dto::BoundedWorkspaceBundle::recheck_eligibility`].
 pub fn workspace_query(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
-) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     workspace_query_with_options(workspace, request, &WorkspaceQueryOptions::default())
 }
 
 /// Execute one bounded Global-Workspace epistemic query with explicit ranking
-/// policy (`RankingPolicy::SalienceActR`) and/or opt-in Conformal Risk Control
+/// policy (`support::RankingPolicy::SalienceActR`) and/or opt-in Conformal Risk Control
 /// calibration (`WorkspaceQueryOptions::calibration`). Rechecks eligibility after packing.
 pub fn workspace_query_with_options(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
-) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     let snapshot = snapshot_pinned_policy(workspace, request)?;
     let selection = select_candidates(workspace, &snapshot, request, options)?;
     let ranking = rank_active_claims(&snapshot, &selection, request, options)?;
@@ -285,7 +276,10 @@ fn snapshot_pinned_policy(
         eligibility_generation,
         target_scopes,
         scope_set,
-        should_include_disputed: matches!(request.disputed_policy, DisputedPolicy::Include),
+        should_include_disputed: matches!(
+            request.disputed_policy,
+            support::DisputedPolicy::Include
+        ),
         suppressions,
     })
 }
@@ -320,7 +314,8 @@ fn select_candidates(
     );
     let conflict_map = collect_conflict_map(&snapshot.view, &snapshot.target_scopes, request.at)?;
     debug_assert!(
-        episode_refs.is_empty() || matches!(options.ranking_policy, RankingPolicy::SalienceActR)
+        episode_refs.is_empty()
+            || matches!(options.ranking_policy, support::RankingPolicy::SalienceActR)
     );
     debug_assert_eq!(snapshot.scope_set.len(), snapshot.target_scopes.len());
     Ok(CandidateSelection {
@@ -340,7 +335,7 @@ fn collect_ranked_episode_refs(
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
 ) -> EpisodeRefMap {
-    if matches!(options.ranking_policy, RankingPolicy::SalienceActR) {
+    if matches!(options.ranking_policy, support::RankingPolicy::SalienceActR) {
         collect_episode_references(view, scopes, request.at)
     } else {
         std::collections::BTreeMap::new()
@@ -582,7 +577,10 @@ fn score_claim(
     debug_assert!(score.is_finite());
     debug_assert_eq!(
         salience.is_some(),
-        matches!(context.options.ranking_policy, RankingPolicy::SalienceActR)
+        matches!(
+            context.options.ranking_policy,
+            support::RankingPolicy::SalienceActR
+        )
     );
     // A malformed opinion must fail the same query regardless of the item budget.
     let epistemics = claim_epistemics(&context.snapshot.view, assertion.record.record_id)?;
@@ -609,7 +607,7 @@ fn claim_epistemics(
     let raw_opinion = view.opinion(claim).map_err(memory_error)?;
     Ok(ClaimEpistemics {
         argumentation,
-        opinion: WorkspaceOpinion {
+        opinion: dto::WorkspaceOpinion {
             b: raw_opinion.b(),
             d: raw_opinion.d(),
             u: raw_opinion.u(),
@@ -644,8 +642,8 @@ fn salience_for(
     assertion: &mneme_memory::AssertionView,
 ) -> Option<SalienceMetrics> {
     match context.options.ranking_policy {
-        RankingPolicy::Default => None,
-        RankingPolicy::SalienceActR => Some(compute_salience_actr(
+        support::RankingPolicy::Default => None,
+        support::RankingPolicy::SalienceActR => Some(compute_salience_actr(
             &context.snapshot.view,
             assertion,
             &context.selection.episode_refs,
@@ -670,7 +668,7 @@ fn materialize_workspace_bundle(
     ranking: RankedClaims,
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
-) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     let RankedClaims {
         claims,
         top_pre_rrf_score,
@@ -678,7 +676,7 @@ fn materialize_workspace_bundle(
     } = ranking;
     let window = select_report_window(claims.len(), request)?;
     let context = materialization_context(selection);
-    let items: Vec<WorkspaceClaimItem> = claims
+    let items: Vec<dto::WorkspaceClaimItem> = claims
         .into_iter()
         .take(window.max_items_usize)
         .map(|claim| materialize_claim(&context, claim))
@@ -729,7 +727,7 @@ fn materialization_context(selection: &CandidateSelection) -> MaterializationCon
 fn materialize_claim(
     context: &MaterializationContext<'_>,
     claim: RankedClaim,
-) -> WorkspaceClaimItem {
+) -> dto::WorkspaceClaimItem {
     let RankedClaim {
         score,
         recorded_at,
@@ -755,7 +753,7 @@ fn materialize_claim(
             .windows(2)
             .all(|pair| pair[0] < pair[1])
     );
-    WorkspaceClaimItem {
+    dto::WorkspaceClaimItem {
         claim_id,
         revision_id: assertion.record.revision_id.to_hex(),
         subject_id: assertion.subject.to_hex(),
@@ -781,9 +779,9 @@ fn materialize_claim(
 }
 
 fn build_conflict_flags(
-    conflict_map: &std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    conflict_map: &std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     assertion: &mneme_memory::AssertionView,
-) -> Vec<ConflictFlag> {
+) -> Vec<support::ConflictFlag> {
     let mut flags = conflict_map
         .get(&assertion.record.record_id)
         .cloned()
@@ -798,14 +796,14 @@ fn build_conflict_flags(
 
 fn build_abstention_signal(
     options: &WorkspaceQueryOptions,
-    items: &[WorkspaceClaimItem],
+    items: &[dto::WorkspaceClaimItem],
     top_pre_rrf_score: f64,
     omitted_below_threshold: u64,
-) -> Option<AbstentionSignal> {
+) -> Option<support::AbstentionSignal> {
     options
         .calibration
         .as_ref()
-        .map(|calibration| AbstentionSignal {
+        .map(|calibration| support::AbstentionSignal {
             abstained: items.is_empty(),
             profile_digest: calibration.profile_digest.clone(),
             threshold: calibration.score_threshold(),
@@ -818,9 +816,9 @@ fn build_abstention_signal(
 
 fn build_workspace_bundle(
     inputs: BundleInputs<'_>,
-) -> Result<WorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::WorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     let items_returned = inputs.items.len();
-    Ok(WorkspaceBundle {
+    Ok(dto::WorkspaceBundle {
         schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
         non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
         workspace_revision: inputs.snapshot.revision.to_hex(),
@@ -839,8 +837,8 @@ fn build_workspace_budget(
     request: &WorkspaceQueryRequest,
     window: &ReportWindow,
     items_len: usize,
-) -> Result<WorkspaceBudget, crate::globalworkspace::WorkspaceError> {
-    Ok(WorkspaceBudget {
+) -> Result<support::WorkspaceBudget, crate::globalworkspace::WorkspaceError> {
+    Ok(support::WorkspaceBudget {
         max_items: request.max_items,
         max_bytes: request.max_bytes,
         items_returned: crate::globalworkspace::usize_to_u64(items_len)?,
@@ -853,8 +851,8 @@ fn build_workspace_budget(
 fn build_epistemic_summary(
     window: &ReportWindow,
     exclusions: &LifecycleExclusions,
-) -> EpistemicSummary {
-    EpistemicSummary {
+) -> support::EpistemicSummary {
+    support::EpistemicSummary {
         total_active_matches: window.total_active_matches,
         retracted_or_superseded_excluded: exclusions.retracted_or_superseded_excluded,
         provisional_excluded: exclusions.provisional_excluded,
@@ -937,7 +935,7 @@ struct RecallInput<'a> {
     request: &'a WorkspaceQueryRequest,
     revision: mneme_core::WorkspaceRevisionId,
     scopes: &'a [mneme_core::ScopeId],
-    disputed_policy: DisputedPolicy,
+    disputed_policy: support::DisputedPolicy,
     calibration: Option<&'a mneme_recall::CalibrationConfig>,
 }
 
@@ -976,10 +974,10 @@ fn recall_request(query: &RecallInput<'_>, scope: &mneme_core::ScopeId) -> mneme
 fn configure_recall_request(
     request: &mut mneme_recall::Request,
     calibration: Option<&mneme_recall::CalibrationConfig>,
-    disputed_policy: DisputedPolicy,
+    disputed_policy: support::DisputedPolicy,
 ) {
     request.access = mneme_memory::Access::Operator;
-    request.include_disputed = matches!(disputed_policy, DisputedPolicy::Include);
+    request.include_disputed = matches!(disputed_policy, support::DisputedPolicy::Include);
     request.include_hypothetical = false;
     request.max_items = 256;
     request.max_context_bytes = 262_144;
@@ -1430,10 +1428,10 @@ fn collect_conflict_map(
     scopes: &[mneme_core::ScopeId],
     at: mneme_core::Timestamp,
 ) -> Result<
-    std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     crate::globalworkspace::WorkspaceError,
 > {
-    let mut map: std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>> =
+    let mut map: std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>> =
         std::collections::BTreeMap::new();
     for scope in scopes {
         collect_scope_conflicts(view, scope, at, &mut map)?;
@@ -1445,7 +1443,7 @@ fn collect_scope_conflicts(
     view: &mneme_memory::View,
     scope: &mneme_core::ScopeId,
     at: mneme_core::Timestamp,
-    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
 ) -> Result<(), crate::globalworkspace::WorkspaceError> {
     let belief = mneme_memory::BeliefView {
         scope: scope.clone(),
@@ -1484,7 +1482,7 @@ fn evidence_basis_eligible(
 }
 
 fn append_group_conflicts(
-    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     active_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
@@ -1498,7 +1496,7 @@ fn append_group_conflicts(
 }
 
 fn append_pair_conflicts(
-    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     active_group: &[&mneme_memory::AssertionView],
 ) {
@@ -1513,14 +1511,14 @@ fn append_pair_conflicts(
 }
 
 fn push_pair_conflict(
-    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     left: &mneme_memory::AssertionView,
     right: &mneme_memory::AssertionView,
 ) {
     map.entry(left.record.record_id)
         .or_default()
-        .push(ConflictFlag {
+        .push(support::ConflictFlag {
             kind: flag_kind_text(conflict_kind(left.stance, right.stance)),
             conflicting_claim_id: right.record.record_id.to_hex(),
             subject_id: group.subject.to_hex(),
@@ -1537,19 +1535,21 @@ fn conflict_kind(left: mneme_memory::Stance, right: mneme_memory::Stance) -> &'s
 }
 
 fn append_defeat_conflicts(
-    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<support::ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     active_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
     for defeat in &group.argumentation.defeats {
         if defeat.kind == mneme_memory::DefeatKind::Undercut && active_ids.contains(&defeat.target)
         {
-            map.entry(defeat.target).or_default().push(ConflictFlag {
-                kind: flag_kind_text("challenged_evidence"),
-                conflicting_claim_id: defeat.attacker.to_hex(),
-                subject_id: group.subject.to_hex(),
-                predicate: group.predicate.clone(),
-            });
+            map.entry(defeat.target)
+                .or_default()
+                .push(support::ConflictFlag {
+                    kind: flag_kind_text("challenged_evidence"),
+                    conflicting_claim_id: defeat.attacker.to_hex(),
+                    subject_id: group.subject.to_hex(),
+                    predicate: group.predicate.clone(),
+                });
         }
     }
 }
@@ -1567,7 +1567,7 @@ fn build_retraction_flags(
         Vec<RetractedMeta>,
     >,
     withdrawn_sources: &std::collections::BTreeSet<mneme_core::RecordId>,
-) -> Vec<RecentRetractionFlag> {
+) -> Vec<dto::RecentRetractionFlag> {
     let claim_key = (
         assertion.record.scope.clone(),
         assertion.subject,
@@ -1623,7 +1623,7 @@ fn retraction_flag_capacity(
 }
 
 fn push_retracted_claim_flags(
-    flags: &mut Vec<RecentRetractionFlag>,
+    flags: &mut Vec<dto::RecentRetractionFlag>,
     entries: Option<&[RetractedMeta]>,
     claim_hex: &str,
     tag: &RetractionFlagTag<'_>,
@@ -1648,7 +1648,7 @@ fn push_retracted_claim_flags(
 }
 
 fn push_withdrawn_claim_source_flags(
-    flags: &mut Vec<RecentRetractionFlag>,
+    flags: &mut Vec<dto::RecentRetractionFlag>,
     withdrawn_claim_sources: &[mneme_core::RecordId],
     tag: &RetractionFlagTag<'_>,
     recorded_at: &str,
@@ -1659,7 +1659,7 @@ fn push_withdrawn_claim_source_flags(
 }
 
 fn push_withdrawn_source_ref_flags(
-    flags: &mut Vec<RecentRetractionFlag>,
+    flags: &mut Vec<dto::RecentRetractionFlag>,
     source_refs: &[crate::globalworkspace::SourceRef],
     withdrawn_sources: &std::collections::BTreeSet<mneme_core::RecordId>,
     tag: &RetractionFlagTag<'_>,
@@ -1689,7 +1689,7 @@ fn source_retraction(
     tag: &RetractionFlagTag<'_>,
     source_id: String,
     recorded_at: &str,
-) -> RecentRetractionFlag {
+) -> dto::RecentRetractionFlag {
     retraction_flag(
         tag,
         RetractionPayload {
@@ -1704,8 +1704,8 @@ fn source_retraction(
 fn retraction_flag(
     tag: &RetractionFlagTag<'_>,
     payload: RetractionPayload<'_>,
-) -> RecentRetractionFlag {
-    RecentRetractionFlag {
+) -> dto::RecentRetractionFlag {
+    dto::RecentRetractionFlag {
         kind: flag_kind_text(payload.kind),
         retracted_claim_id: payload.claim_id,
         retracted_source_id: payload.source_id,
@@ -1715,18 +1715,23 @@ fn retraction_flag(
     }
 }
 
-fn is_active_lifecycle(lifecycle: mneme_core::Lifecycle, disputed_policy: DisputedPolicy) -> bool {
+fn is_active_lifecycle(
+    lifecycle: mneme_core::Lifecycle,
+    disputed_policy: support::DisputedPolicy,
+) -> bool {
     match lifecycle {
         mneme_core::Lifecycle::Accepted => true,
-        mneme_core::Lifecycle::Disputed => matches!(disputed_policy, DisputedPolicy::Include),
+        mneme_core::Lifecycle::Disputed => {
+            matches!(disputed_policy, support::DisputedPolicy::Include)
+        }
         mneme_core::Lifecycle::Proposed
         | mneme_core::Lifecycle::Superseded
         | mneme_core::Lifecycle::Retracted => false,
     }
 }
 
-fn disputed_conflict_flag(assertion: &mneme_memory::AssertionView) -> ConflictFlag {
-    ConflictFlag {
+fn disputed_conflict_flag(assertion: &mneme_memory::AssertionView) -> support::ConflictFlag {
+    support::ConflictFlag {
         kind: "disputed_lifecycle".to_owned(),
         conflicting_claim_id: assertion.record.record_id.to_hex(),
         subject_id: assertion.subject.to_hex(),
@@ -1737,9 +1742,9 @@ fn disputed_conflict_flag(assertion: &mneme_memory::AssertionView) -> ConflictFl
 fn claim_argumentation(
     view: &mneme_memory::View,
     claim_id: mneme_core::RecordId,
-) -> Result<WorkspaceArgumentationVerdict, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::WorkspaceArgumentationVerdict, crate::globalworkspace::WorkspaceError> {
     let raw = view.argumentation_verdict(claim_id).map_err(memory_error)?;
-    Ok(WorkspaceArgumentationVerdict {
+    Ok(dto::WorkspaceArgumentationVerdict {
         status: raw.status.name().to_owned(),
         defeats: raw.defeats.iter().map(defeat_label).collect(),
     })
@@ -1826,14 +1831,14 @@ fn scope_text(scope: &mneme_core::ScopeId) -> String {
     scope.to_string()
 }
 
-fn valid_time_info(valid_time: mneme_core::ValidTime) -> ValidTimeInfo {
+fn valid_time_info(valid_time: mneme_core::ValidTime) -> dto::ValidTimeInfo {
     match valid_time {
-        mneme_core::ValidTime::Unknown => ValidTimeInfo {
+        mneme_core::ValidTime::Unknown => dto::ValidTimeInfo {
             kind: "unknown".to_owned(),
             start: None,
             end: None,
         },
-        mneme_core::ValidTime::Bounded { start, end } => ValidTimeInfo {
+        mneme_core::ValidTime::Bounded { start, end } => dto::ValidTimeInfo {
             kind: "bounded".to_owned(),
             start: start.map(mneme_core::Timestamp::to_rfc3339),
             end: end.map(mneme_core::Timestamp::to_rfc3339),
@@ -1844,16 +1849,16 @@ fn valid_time_info(valid_time: mneme_core::ValidTime) -> ValidTimeInfo {
 /// Strictly enforce `bundle.items.len() <= max_items` and
 /// `serialized_json.len() <= max_bytes` with exact `serialized_bytes` fixed-point accounting.
 fn pack_bundle_within_budget(
-    mut bundle: WorkspaceBundle,
+    mut bundle: dto::WorkspaceBundle,
     max_bytes: u64,
-) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+) -> Result<dto::BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     loop {
         refresh_bundle_counts(&mut bundle)?;
         let serialized = stabilize_serialized_bytes(&mut bundle)?;
         let current_len = crate::globalworkspace::usize_to_u64(serialized.len())?;
 
         if current_len <= max_bytes {
-            return Ok(BoundedWorkspaceBundle {
+            return Ok(dto::BoundedWorkspaceBundle {
                 bundle,
                 serialized_json: serialized,
             });
@@ -1886,7 +1891,7 @@ fn pack_bundle_within_budget(
 }
 
 fn refresh_bundle_counts(
-    bundle: &mut WorkspaceBundle,
+    bundle: &mut dto::WorkspaceBundle,
 ) -> Result<(), crate::globalworkspace::WorkspaceError> {
     bundle.budget.items_returned = crate::globalworkspace::usize_to_u64(bundle.items.len())?;
     let conflicted = conflicted_item_count(&bundle.items);
@@ -1901,14 +1906,14 @@ fn refresh_bundle_counts(
     Ok(())
 }
 
-fn conflicted_item_count(items: &[WorkspaceClaimItem]) -> usize {
+fn conflicted_item_count(items: &[dto::WorkspaceClaimItem]) -> usize {
     items
         .iter()
         .filter(|item| !item.conflict_flags.is_empty())
         .count()
 }
 
-fn retracted_item_count(items: &[WorkspaceClaimItem]) -> usize {
+fn retracted_item_count(items: &[dto::WorkspaceClaimItem]) -> usize {
     items
         .iter()
         .filter(|item| !item.recent_retraction_flags.is_empty())
@@ -1918,7 +1923,7 @@ fn retracted_item_count(items: &[WorkspaceClaimItem]) -> usize {
 /// Converge `bundle.budget.serialized_bytes` so it equals the exact UTF-8 byte length
 /// of the emitted compact JSON.
 fn stabilize_serialized_bytes(
-    bundle: &mut WorkspaceBundle,
+    bundle: &mut dto::WorkspaceBundle,
 ) -> Result<String, crate::globalworkspace::WorkspaceError> {
     let mut rendered = serde_json::to_string(bundle).map_err(serialization_error)?;
     for _ in 0..8 {
@@ -1986,7 +1991,7 @@ mod tests {
 
     #[test]
     fn pack_bundle_rejects_impossibly_small_budget() {
-        let bundle = WorkspaceBundle {
+        let bundle = dto::WorkspaceBundle {
             schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
             non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
             workspace_revision: "0".repeat(64),
@@ -1994,7 +1999,7 @@ mod tests {
             query: "test".to_owned(),
             scope: Some("project:demo".to_owned()),
             at: "2026-11-24T18:00:00Z".to_owned(),
-            budget: WorkspaceBudget {
+            budget: support::WorkspaceBudget {
                 max_items: 4,
                 max_bytes: 32,
                 items_returned: 0,
@@ -2002,7 +2007,7 @@ mod tests {
                 truncated_by_items: false,
                 truncated_by_bytes: false,
             },
-            epistemic_summary: EpistemicSummary {
+            epistemic_summary: support::EpistemicSummary {
                 total_active_matches: 0,
                 retracted_or_superseded_excluded: 0,
                 provisional_excluded: 0,

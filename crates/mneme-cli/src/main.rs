@@ -6,6 +6,7 @@
 //! MCP, and UI adapters use. Diagnostics go to stderr; machine data goes to
 //! stdout.
 #![allow(unknown_lints, module_file_count)] // one module per command family keeps the dispatch table readable
+#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 use std::io::{Read, Write};
 
@@ -57,6 +58,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Every parsed top-level subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Command {
     /// Bounded engineering investigations and revision-pinned passage citations.
     Research {
@@ -202,6 +205,8 @@ pub(crate) enum AgentCmd {
 }
 
 #[derive(Subcommand)]
+// Every parsed memory subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum MemoryCmd {
     /// Import one signed assertion bundle under an explicit local issuer policy.
     ImportAuthenticated(authimportcmd::ImportArgs),
@@ -453,6 +458,8 @@ pub(crate) struct ExplainMissingOptions {
 
 /// Epistemic stratum selector for `memory extract`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+// Every accepted CLI stratum must map to an engine epistemic status.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum ExtractStratumArg {
     Accepted,
     Proposed,
@@ -619,6 +626,8 @@ impl ProveLimits {
 }
 
 #[derive(Subcommand)]
+// Every parsed workspace subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum WorkspaceCmd {
     /// Create a fresh workspace with a genesis revision.
     Init { root: std::path::PathBuf },
@@ -706,6 +715,8 @@ enum TransportCommand {
 }
 
 #[derive(Subcommand)]
+// Every parsed record subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum RecordCommand {
     /// Validate a tagged document containing a sequence of record envelopes.
     Validate {
@@ -878,6 +889,8 @@ pub(crate) struct BenchmarkArgs {
 }
 
 #[derive(Subcommand)]
+// Every parsed document subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum DocumentCmd {
     /// Validate or import the exact current working file.
     Import(documentcmd::ImportArgs),
@@ -1092,7 +1105,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Exchange { command } => exchangecmd::run(command),
         Command::Sync { command } => synccmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
-        Command::Miner { command } => minercmd::run(command),
+        Command::Miner { command } => minercmd::run(command, std::env::var_os),
         Command::Implementation { command } => implementationcmd::run(command),
         Command::Code { command } => codecmd::run(command),
         Command::Lab { command } => labcmd::run(command),
@@ -1476,23 +1489,14 @@ fn source_summary_fields(
         .as_ref()
         .map(|pin| format!("{}@{}", pin.source(), pin.revision()));
     [
-        (
-            "acquisition",
-            serde_json::Value::from(source.acquisition.symbol()),
-        ),
-        (
-            "reproducible",
-            serde_json::Value::Bool(source.acquisition.is_reproducible()),
-        ),
+        ("acquisition", source.acquisition.symbol().into()),
+        ("reproducible", source.acquisition.is_reproducible().into()),
         ("derivation", derivation.unwrap_or(serde_json::Value::Null)),
         (
             "derivedFrom",
             derived_from.map_or(serde_json::Value::Null, serde_json::Value::String),
         ),
-        (
-            "availability",
-            serde_json::Value::from(source.availability.name()),
-        ),
+        ("availability", source.availability.name().into()),
     ]
 }
 

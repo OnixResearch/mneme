@@ -6,6 +6,8 @@ mod jobs;
 mod paddle;
 
 #[derive(clap::Subcommand)]
+// Every parsed pages subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Retain an exact PNG/JPEG or PDF and create its note, without inference.
     Import(ImportArgs),

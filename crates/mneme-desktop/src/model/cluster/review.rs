@@ -52,6 +52,8 @@ macro_rules! define_edge_decision_kind {
     ) => {
         /// User decision committed on a `proposed` relation edge.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        // Each edge decision requires a committed action and status.
+        #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
         pub enum EdgeDecisionKind {
             $($variant,)+
         }

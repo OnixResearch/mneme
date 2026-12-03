@@ -1035,7 +1035,7 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
 
 #[test]
 fn constructor_depth_accepts_the_declared_limit_and_rejects_the_next_level() {
-    let loc = mneme_cli::dsl::SourceLoc {
+    let loc = mneme_cli::dsl::parser::SourceLoc {
         file: "depth.mneme".to_owned(),
         line: 7,
         col: 3,
@@ -1178,7 +1178,7 @@ fn check_vault_egglog_joins_overlay_with_vault_claim_grounded_in_retained_histor
         .expect("revise source");
     let before = workspace.snapshot().expect("snapshot before check");
     let report = mneme_cli::dsl::check::eval_text(
-        mneme_cli::dsl::SourceInput {
+        mneme_cli::dsl::parser::SourceInput {
             file: "overlay.mneme",
             text: r#"
 scope project:cedar
@@ -1187,13 +1187,13 @@ ratify local_input by test-author because "synthetic local input"
 rule union(pair(X, Y), "joined") :- assertion(S, vault_input, X, A), assertion(T, overlay_input, Y, B).
 extract pair("base", "local") stratum accepted
 "#,
-            format: mneme_cli::dsl::SourceFormat::Mneme,
+            format: mneme_cli::dsl::parser::SourceFormat::Mneme,
         },
         &mneme_cli::dsl::check::Options {
             vault: Some(vault.path().to_path_buf()),
             layer: mneme_memory::QueryLayer::Certain,
             strict: mneme_cli::dsl::check::StrictMode::Normal,
-            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+            ratification: mneme_cli::dsl::compiler::RatificationMode::ExplicitRatifyOnly,
         },
     ).expect("check overlay");
     assert!(report.consistent, "{report:?}");
@@ -1212,23 +1212,23 @@ propose p_x: node_x expr "x" valid 2026-01-01T00:00:00Z.. source doc:prop
 assert a_y: node_y expr "y" valid 2026-01-01T00:00:00Z.. source doc:acc
 ratify a_y by test-author because "ratify y"
 "#;
-    let stmts = mneme_cli::dsl::parse_source(mneme_cli::dsl::SourceInput {
+    let stmts = mneme_cli::dsl::parser::parse_source(mneme_cli::dsl::parser::SourceInput {
         file: "seed.mneme",
         text: seed_src,
-        format: mneme_cli::dsl::SourceFormat::Mneme,
+        format: mneme_cli::dsl::parser::SourceFormat::Mneme,
     })
     .expect("parse seed");
     let head_rev = workspace.current_revision().expect("head rev");
-    let compiled = mneme_cli::dsl::compile(
+    let compiled = mneme_cli::dsl::compiler::compile(
         &stmts,
-        &mneme_cli::dsl::CompileOptions {
+        &mneme_cli::dsl::compiler::CompileOptions {
             file: "seed.mneme".to_owned(),
             source_bytes: seed_src.as_bytes().to_vec(),
             actor: "test-author".to_owned(),
             default_scope: scope(),
             base_revision: head_rev,
             base_sequence: 1,
-            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+            ratification: mneme_cli::dsl::compiler::RatificationMode::ExplicitRatifyOnly,
         },
     );
     assert!(
@@ -1453,7 +1453,7 @@ ratify a_y by test-author because "ratify y"
     assert_eq!(cli_nested["extracted"]["status"], "proposed");
 
     let dsl = mneme_cli::dsl::check::eval_text(
-        mneme_cli::dsl::SourceInput {
+        mneme_cli::dsl::parser::SourceInput {
             file: "nested.mneme",
             text: r#"
 scope project:cedar
@@ -1463,13 +1463,13 @@ extract add(add("z", 0), 0) stratum proposed
 extract add(add("y", 0), 0) stratum proposed
 extract add(add("z", 0), 0) stratum accepted
 "#,
-            format: mneme_cli::dsl::SourceFormat::Mneme,
+            format: mneme_cli::dsl::parser::SourceFormat::Mneme,
         },
         &mneme_cli::dsl::check::Options {
             vault: Some(vault_dir.path().to_path_buf()),
             layer: mneme_memory::QueryLayer::Certain,
             strict: mneme_cli::dsl::check::StrictMode::Normal,
-            ratification: mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly,
+            ratification: mneme_cli::dsl::compiler::RatificationMode::ExplicitRatifyOnly,
         },
     )
     .expect("check nested targets");

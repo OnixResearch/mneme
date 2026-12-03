@@ -277,6 +277,8 @@ pub(crate) struct ParsedSymbol {
 /// The extracted reference taxonomy is deliberately
 /// closed; an added kind must state how it resolves to graph edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+// Every supported reference kind owns a distinct relation label.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum ReferenceKind {
     Imports,
     Calls,
@@ -834,6 +836,8 @@ fn collect_rust_use_paths(
 ///
 /// Traversal frames are either a node visit or a prefix
 /// pop; the same walk loop must handle any added frame kind.
+// Every traversal frame specifies its next scanner step.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum RustUseFrame<'a> {
     Visit(tree_sitter::Node<'a>),
     PopPrefix(usize),
@@ -1614,6 +1618,8 @@ fn collect_nix_node(
 ///
 /// Traversal frames are either a node visit or a prefix
 /// pop; the same walk loop must handle any added frame kind.
+// Every Nix traversal frame specifies its own binding transition.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum NixFrame<'a> {
     Visit {
         node: tree_sitter::Node<'a>,

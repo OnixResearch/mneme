@@ -9,6 +9,8 @@
 /// set; an unrecognized status is rejected by the reader instead of being
 /// mapped to a default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each supported Git diff kind declares its indexing effect.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum DiffKind {
     Added,
     Modified,
@@ -102,6 +104,8 @@ pub(crate) fn diff_revisions(
 /// and each shape consumes a different number of following NUL-terminated
 /// fields.
 #[derive(Clone, Copy)]
+// Each status accounts for exactly the applicable old and new paths.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum PathStatus {
     Single(DiffKind),
     Renamed,

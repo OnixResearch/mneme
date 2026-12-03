@@ -78,6 +78,8 @@ pub struct ProvisionalConsolidationReceipt {
 /// action cannot be added without updating each dispatch site; there is no
 /// wildcard default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each review action specifies both its wire label and its lifecycle change.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum ReviewAction {
     Validate,
     Promote,

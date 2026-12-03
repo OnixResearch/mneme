@@ -7,12 +7,12 @@ const FAULT_SELF_TEST_SEEDS: u64 = 2;
 #[test]
 fn mr1_recall_foreign_scope_non_interference() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::recall::verify_foreign_scope_non_interference(
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_NONINTERFERENCE_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_NONINTERFERENCE_SEEDS
     );
     Ok(())
 }
@@ -20,12 +20,12 @@ fn mr1_recall_foreign_scope_non_interference() -> Result<(), String> {
 #[test]
 fn mr2_recall_commit_order_commutation() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::recall::verify_commit_order_commutation(
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_COMMUTATION_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_COMMUTATION_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_COMMUTATION_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_COMMUTATION_SEEDS
     );
     Ok(())
 }
@@ -33,12 +33,12 @@ fn mr2_recall_commit_order_commutation() -> Result<(), String> {
 #[test]
 fn mr3_recall_monotonic_boost_and_retraction() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::recall::verify_monotonic_boost_and_retraction(
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_MONOTONIC_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_MONOTONIC_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_RECALL_MONOTONIC_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_MONOTONIC_SEEDS
     );
     Ok(())
 }
@@ -46,12 +46,12 @@ fn mr3_recall_monotonic_boost_and_retraction() -> Result<(), String> {
 #[test]
 fn mr4_datalog_permutation_and_alpha_renaming() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::datalog::verify_permutation_and_alpha_renaming(
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_PERMUTATION_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_PERMUTATION_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_PERMUTATION_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_PERMUTATION_SEEDS
     );
     Ok(())
 }
@@ -59,12 +59,12 @@ fn mr4_datalog_permutation_and_alpha_renaming() -> Result<(), String> {
 #[test]
 fn mr5_datalog_ternary_logic_partitioning() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::datalog::verify_ternary_logic_partitioning(
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_TLP_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_TLP_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_TLP_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_TLP_SEEDS
     );
     Ok(())
 }
@@ -72,12 +72,12 @@ fn mr5_datalog_ternary_logic_partitioning() -> Result<(), String> {
 #[test]
 fn mr6_datalog_federation_sharding_invariance() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::datalog::verify_federation_sharding_invariance(
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_FEDERATION_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_FEDERATION_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_DATALOG_FEDERATION_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_FEDERATION_SEEDS
     );
     Ok(())
 }
@@ -85,12 +85,12 @@ fn mr6_datalog_federation_sharding_invariance() -> Result<(), String> {
 #[test]
 fn mr7_code_index_incremental_full_confluence() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::codeindex::verify_incremental_full_confluence(
-        mneme_eval::suites::metamorphic::DEFAULT_CODE_INCREMENTAL_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_INCREMENTAL_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_CODE_INCREMENTAL_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_INCREMENTAL_SEEDS
     );
     Ok(())
 }
@@ -98,26 +98,26 @@ fn mr7_code_index_incremental_full_confluence() -> Result<(), String> {
 #[test]
 fn mr8_code_index_trivia_invariance() -> Result<(), String> {
     let report = mneme_eval::suites::metamorphic::codeindex::verify_trivia_invariance(
-        mneme_eval::suites::metamorphic::DEFAULT_CODE_TRIVIA_SEEDS,
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_TRIVIA_SEEDS,
         mneme_eval::suites::metamorphic::FaultInjection::None,
     )?;
     assert_eq!(
         report.seeds_run,
-        mneme_eval::suites::metamorphic::DEFAULT_CODE_TRIVIA_SEEDS
+        mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_TRIVIA_SEEDS
     );
     Ok(())
 }
 
 #[test]
 fn seed_budget_exceeds_hundred_workspaces() {
-    let total = mneme_eval::suites::metamorphic::DEFAULT_RECALL_NONINTERFERENCE_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_RECALL_COMMUTATION_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_RECALL_MONOTONIC_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_DATALOG_PERMUTATION_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_DATALOG_TLP_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_DATALOG_FEDERATION_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_CODE_INCREMENTAL_SEEDS
-        + mneme_eval::suites::metamorphic::DEFAULT_CODE_TRIVIA_SEEDS;
+    let total = mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_NONINTERFERENCE_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_COMMUTATION_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_RECALL_MONOTONIC_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_PERMUTATION_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_TLP_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_DATALOG_FEDERATION_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_INCREMENTAL_SEEDS
+        + mneme_eval::suites::metamorphic::budgets::DEFAULT_CODE_TRIVIA_SEEDS;
     assert!(
         total >= MIN_TOTAL_SEEDS,
         "total metamorphic seed budget {total} must be >= {MIN_TOTAL_SEEDS}"

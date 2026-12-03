@@ -30,8 +30,8 @@ impl<'a> Pattern<'a> {
 /// most recent star by one item and retry its suffix. An earlier star cannot
 /// give a suffix more room than the earliest match of the intervening tokens.
 fn scan<I>(
-    mut pattern: I,
-    mut input: I,
+    pattern: I,
+    input: I,
     is_star: impl Fn(I::Item) -> bool,
     accepts: impl Fn(I::Item, I::Item) -> bool,
 ) -> bool
@@ -39,41 +39,53 @@ where
     I: Iterator + Clone,
     I::Item: Copy,
 {
+    let mut cursor = Cursor { pattern, input };
     let mut retry = None;
     loop {
-        let token = pattern.next();
-        if token.is_some_and(&is_star) {
-            retry = Some(Retry {
-                pattern: pattern.clone(),
-                input: input.clone(),
-            });
-            continue;
+        if cursor.matches_to_end(&mut retry, &is_star, &accepts) {
+            return true;
         }
-        match (token, input.next()) {
-            (None, None) => return true,
-            (Some(token), Some(item)) if accepts(token, item) => continue,
-            (Some(_) | None, Some(_) | None) => {}
-        }
-        let Some(next) = retry.as_mut().and_then(Retry::advance) else {
+        let Some(next) = retry.as_mut().and_then(Cursor::extend_star) else {
             return false;
         };
-        (pattern, input) = (next.pattern, next.input);
+        cursor = next;
     }
 }
 
-/// The cursors just after the last wildcard, held independently of the scan.
-struct Retry<I> {
+/// A position in both streams, also used to retain the last wildcard's suffix.
+#[derive(Clone)]
+struct Cursor<I> {
     pattern: I,
     input: I,
 }
 
-impl<I: Iterator + Clone> Retry<I> {
-    fn advance(&mut self) -> Option<Self> {
+impl<I: Iterator + Clone> Cursor<I>
+where
+    I::Item: Copy,
+{
+    fn matches_to_end(
+        &mut self,
+        retry: &mut Option<Self>,
+        is_star: &impl Fn(I::Item) -> bool,
+        accepts: &impl Fn(I::Item, I::Item) -> bool,
+    ) -> bool {
+        loop {
+            let token = self.pattern.next();
+            if token.is_some_and(is_star) {
+                *retry = Some(self.clone());
+                continue;
+            }
+            match (token, self.input.next()) {
+                (None, None) => return true,
+                (Some(token), Some(item)) if accepts(token, item) => {}
+                (Some(_) | None, Some(_) | None) => return false,
+            }
+        }
+    }
+
+    fn extend_star(&mut self) -> Option<Self> {
         self.input.next()?;
-        Some(Self {
-            pattern: self.pattern.clone(),
-            input: self.input.clone(),
-        })
+        Some(self.clone())
     }
 }
 

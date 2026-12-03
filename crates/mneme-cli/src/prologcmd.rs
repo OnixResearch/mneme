@@ -60,28 +60,23 @@ struct PreparedProof {
 }
 
 fn prepare(mut command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
-    let attachments = crate::federationcmd::parse_attachments(&command.attach)?;
-    let primary_revision = parse_revision(command.at.as_deref())?;
+    let bindings = SourceBindings {
+        attachments: crate::federationcmd::parse_attachments(&command.attach)?,
+        primary_revision: parse_revision(command.at.as_deref())?,
+    };
     let engine = configured_engine()?;
-    let (scope, metadata, query) = command.prepare_goal(&engine)?;
-    let sources = crate::federationcmd::resolve_reason_sources(
-        attachments,
-        &command.remote_attach,
-        &scope,
-        &query.limits,
-    )?;
+    let (metadata, request) = command.prepare_request(&engine, bindings)?;
     Ok(PreparedProof {
         root: command.root,
         engine,
         metadata,
-        request: mneme_api::FederatedReasonWithSourcesRequest {
-            request_id: "memory-prove".to_owned(),
-            scope,
-            primary_revision,
-            sources,
-            query,
-        },
+        request,
     })
+}
+
+struct SourceBindings {
+    attachments: Vec<mneme_api::federation::ParsedAttachment>,
+    primary_revision: Option<mneme_core::WorkspaceRevisionId>,
 }
 
 fn parse_revision(
@@ -93,6 +88,34 @@ fn parse_revision(
 }
 
 impl ProveCommand {
+    fn prepare_request(
+        &mut self,
+        engine: &std::path::Path,
+        bindings: SourceBindings,
+    ) -> Result<
+        (
+            mneme_prolog::CapabilityMetadata,
+            mneme_api::FederatedReasonWithSourcesRequest,
+        ),
+        crate::CliError,
+    > {
+        let (scope, metadata, query) = self.prepare_goal(engine)?;
+        let sources = crate::federationcmd::resolve_reason_sources(
+            bindings.attachments,
+            &self.remote_attach,
+            &scope,
+            &query.limits,
+        )?;
+        let request = mneme_api::FederatedReasonWithSourcesRequest {
+            request_id: "memory-prove".to_owned(),
+            scope,
+            primary_revision: bindings.primary_revision,
+            sources,
+            query,
+        };
+        Ok((metadata, request))
+    }
+
     fn prepare_goal(
         &mut self,
         engine: &std::path::Path,

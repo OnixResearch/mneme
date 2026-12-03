@@ -52,6 +52,7 @@ const MAX_PREVIEW_IMAGES: usize = 8;
 const MAX_PREVIEW_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum FocusTarget {
     NoteFilter,
     NewNote,
@@ -96,6 +97,7 @@ impl FocusTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum ContextTab {
     #[default]
     Links,
@@ -111,6 +113,7 @@ enum ContextTab {
 
 /// How the shell dispatches workspace reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum LoadDispatch {
     /// Reads run synchronously inside the update handler.
     ///
@@ -2893,19 +2896,14 @@ fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<
 
 fn update_loaded(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
     if let Message::Booted { result } = message {
-        let result = result.take().filter(|_| state.vault.is_none());
-        return Some(
-            result.map_or_else(iced::Task::none, |result| launch::apply_boot(state, result)),
-        );
+        return Some(boot_delivery(state, result));
     }
     if let Message::NoteLoaded {
         result,
         announcement,
     } = message
     {
-        return Some(result.take().map_or_else(iced::Task::none, |result| {
-            apply_note_load(state, result, announcement)
-        }));
+        return Some(note_delivery(state, result, announcement));
     }
     if let Message::PanelsLoaded { result } = message {
         if let Some(result) = result.take() {
@@ -2914,6 +2912,22 @@ fn update_loaded(state: &mut State, message: &Message) -> Option<iced::Task<Mess
         return Some(iced::Task::none());
     }
     None
+}
+
+/// Adopt a finished boot unless the workspace was already opened.
+fn boot_delivery(state: &mut State, result: &Delivery<launch::BootResult>) -> iced::Task<Message> {
+    let result = result.take().filter(|_| state.vault.is_none());
+    result.map_or_else(iced::Task::none, |result| launch::apply_boot(state, result))
+}
+
+fn note_delivery(
+    state: &mut State,
+    result: &Delivery<NoteLoadResult>,
+    announcement: &NoteAnnouncement,
+) -> iced::Task<Message> {
+    result.take().map_or_else(iced::Task::none, |result| {
+        apply_note_load(state, result, announcement)
+    })
 }
 
 fn update_finished(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
@@ -3835,15 +3849,17 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
-    append_main_targets(state, has_note, &mut targets);
+    append_context_targets(state, has_note, &mut targets);
     if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
         targets.push(FocusTarget::ClusterFilter);
     }
     targets
 }
 
-fn append_main_targets(state: &State, has_note: bool, targets: &mut Vec<FocusTarget>) {
-    const SIDEBAR: [FocusTarget; 2] = [FocusTarget::NoteFilter, FocusTarget::NewNote];
+const SIDEBAR: [FocusTarget; 2] = [FocusTarget::NoteFilter, FocusTarget::NewNote];
+
+/// The focusable controls the selected context tab renders, in tab order.
+fn append_context_targets(state: &State, has_note: bool, targets: &mut Vec<FocusTarget>) {
     match state.context_tab {
         ContextTab::Links
         | ContextTab::Outline

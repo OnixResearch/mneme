@@ -13,6 +13,7 @@
 
 #![allow(unknown_lints, module_file_count)] // intentional evaluation module layout
 #![forbid(unsafe_code)]
+#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod benchmark;

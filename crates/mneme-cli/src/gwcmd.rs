@@ -48,6 +48,8 @@ pub(crate) struct ProposeConsolidationOptions {
 // Deliberately closed: each CLI action maps to exactly one reviewed
 // Global-Workspace review action.
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
+// All accepted review choices map to distinct typed actions.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum ReviewActionArg {
     Validate,
     Promote,
@@ -55,11 +57,11 @@ pub(crate) enum ReviewActionArg {
 }
 
 impl ReviewActionArg {
-    fn into_action(self) -> mneme_cli::globalworkspace::ReviewAction {
+    fn into_action(self) -> mneme_cli::globalworkspace::proposals::ReviewAction {
         match self {
-            Self::Validate => mneme_cli::globalworkspace::ReviewAction::Validate,
-            Self::Promote => mneme_cli::globalworkspace::ReviewAction::Promote,
-            Self::Reject => mneme_cli::globalworkspace::ReviewAction::Reject,
+            Self::Validate => mneme_cli::globalworkspace::proposals::ReviewAction::Validate,
+            Self::Promote => mneme_cli::globalworkspace::proposals::ReviewAction::Promote,
+            Self::Reject => mneme_cli::globalworkspace::proposals::ReviewAction::Reject,
         }
     }
 }
@@ -97,8 +99,8 @@ pub(crate) fn run_workspace_query(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let request = read_request(options)?;
     let mut workspace = open_read_only(&root)?;
-    let bounded =
-        mneme_cli::globalworkspace::workspace_query(&mut workspace, &request).map_err(gw_error)?;
+    let bounded = mneme_cli::globalworkspace::read::workspace_query(&mut workspace, &request)
+        .map_err(gw_error)?;
 
     // The library rechecks after packing. Write those exact bytes immediately,
     // without a newline or any further framing; the check does not lock stdout.
@@ -108,8 +110,8 @@ pub(crate) fn run_workspace_query(
 
 fn read_request(
     options: WorkspaceQueryOptions,
-) -> Result<mneme_cli::globalworkspace::WorkspaceQueryRequest, crate::CliError> {
-    Ok(mneme_cli::globalworkspace::WorkspaceQueryRequest {
+) -> Result<mneme_cli::globalworkspace::read::WorkspaceQueryRequest, crate::CliError> {
+    Ok(mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
         query: options.query,
         scope: options
             .scope
@@ -120,9 +122,9 @@ fn read_request(
         max_items: options.max_items,
         max_bytes: options.max_bytes,
         disputed_policy: if options.include_disputed {
-            mneme_cli::globalworkspace::DisputedPolicy::Include
+            mneme_cli::globalworkspace::read::support::DisputedPolicy::Include
         } else {
-            mneme_cli::globalworkspace::DisputedPolicy::Exclude
+            mneme_cli::globalworkspace::read::support::DisputedPolicy::Exclude
         },
         actor: options.actor,
     })
@@ -135,24 +137,27 @@ pub(crate) fn run_propose_consolidation(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let request = proposal_request(options)?;
     let mut workspace = crate::open_workspace(&root)?;
-    let receipt = mneme_cli::globalworkspace::propose_consolidation(&mut workspace, &request)
-        .map_err(gw_error)?;
+    let receipt =
+        mneme_cli::globalworkspace::proposals::propose_consolidation(&mut workspace, &request)
+            .map_err(gw_error)?;
     print_receipt(&receipt)
 }
 
 fn proposal_request(
     options: ProposeConsolidationOptions,
-) -> Result<mneme_cli::globalworkspace::ProposeConsolidationRequest, crate::CliError> {
+) -> Result<mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest, crate::CliError> {
     let raw = crate::read_input(options.input.as_deref())?;
     let input = serde_json::from_str(&raw)
         .map_err(|error| crate::CliError::Message(format!("invalid proposal JSON: {error}")))?;
     let at = parse_optional_timestamp(options.at.as_deref())?;
-    Ok(mneme_cli::globalworkspace::ProposeConsolidationRequest {
-        input,
-        actor: options.actor.trim().to_owned(),
-        idempotency_key: options.idempotency_key,
-        at,
-    })
+    Ok(
+        mneme_cli::globalworkspace::proposals::ProposeConsolidationRequest {
+            input,
+            actor: options.actor.trim().to_owned(),
+            idempotency_key: options.idempotency_key,
+            at,
+        },
+    )
 }
 
 /// Execute `mneme memory review-consolidation`.
@@ -162,18 +167,21 @@ pub(crate) fn run_review_consolidation(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let request = review_request(options)?;
     let mut workspace = match request.action {
-        mneme_cli::globalworkspace::ReviewAction::Validate => open_read_only(&root)?,
-        mneme_cli::globalworkspace::ReviewAction::Promote
-        | mneme_cli::globalworkspace::ReviewAction::Reject => crate::open_workspace(&root)?,
+        mneme_cli::globalworkspace::proposals::ReviewAction::Validate => open_read_only(&root)?,
+        mneme_cli::globalworkspace::proposals::ReviewAction::Promote
+        | mneme_cli::globalworkspace::proposals::ReviewAction::Reject => {
+            crate::open_workspace(&root)?
+        }
     };
-    let receipt = mneme_cli::globalworkspace::review_consolidation(&mut workspace, &request)
-        .map_err(gw_error)?;
+    let receipt =
+        mneme_cli::globalworkspace::proposals::review_consolidation(&mut workspace, &request)
+            .map_err(gw_error)?;
     print_receipt(&receipt)
 }
 
 fn review_request(
     options: ReviewConsolidationOptions,
-) -> Result<mneme_cli::globalworkspace::ReviewConsolidationRequest, crate::CliError> {
+) -> Result<mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest, crate::CliError> {
     let proposal_id = mneme_core::RecordId::from_hex(&options.proposal)
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
     let at = parse_optional_timestamp(options.at.as_deref())?;
@@ -181,15 +189,17 @@ fn review_request(
     let rationale = options
         .rationale
         .unwrap_or_else(|| action.default_rationale().to_owned());
-    Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
-        proposal_id,
-        action,
-        actor: options.actor.trim().to_owned(),
-        policy: options.policy,
-        rationale,
-        at,
-        idempotency_key: options.idempotency_key,
-    })
+    Ok(
+        mneme_cli::globalworkspace::proposals::ReviewConsolidationRequest {
+            proposal_id,
+            action,
+            actor: options.actor.trim().to_owned(),
+            policy: options.policy,
+            rationale,
+            at,
+            idempotency_key: options.idempotency_key,
+        },
+    )
 }
 
 fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {

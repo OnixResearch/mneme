@@ -185,16 +185,16 @@ fn withdraw_evidence(
 fn query_bundle(
     workspace: &mut mneme_store::Workspace,
     query: &str,
-) -> Result<mneme_cli::globalworkspace::WorkspaceBundle, Box<dyn std::error::Error>> {
-    Ok(mneme_cli::globalworkspace::workspace_query(
+) -> Result<mneme_cli::globalworkspace::read::dto::WorkspaceBundle, Box<dyn std::error::Error>> {
+    Ok(mneme_cli::globalworkspace::read::workspace_query(
         workspace,
-        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
+        &mneme_cli::globalworkspace::read::WorkspaceQueryRequest {
             query: query.to_owned(),
             scope: Some(scope()?),
             at: mneme_core::Timestamp::from_nanos(2_000),
             max_items: 16,
             max_bytes: 32_768,
-            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Include,
+            disputed_policy: mneme_cli::globalworkspace::read::support::DisputedPolicy::Include,
             actor: "test-author".to_owned(),
         },
     )?

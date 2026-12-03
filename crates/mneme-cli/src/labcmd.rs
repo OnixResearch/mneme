@@ -26,6 +26,8 @@ const DEFAULT_RULES_JSON: &str = include_str!("../../../examples/labs-knowledge-
 
 // Deliberately closed: each lab subcommand has exactly one dispatch arm.
 #[derive(clap::Subcommand)]
+// Every parsed lab subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Atomically ingest one completed Onix lab run directory (`mneme.lab-run.v1`).
     Ingest(IngestArgs),
@@ -88,6 +90,8 @@ pub(crate) struct FrontierArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Deliberately closed: every layout names itself in receipts, so a new layout
 // must define its stable receipt label here.
+// Every declared layout chooses an explicit report composition.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum LabLayout {
     Standard,
     Qualification,
@@ -107,6 +111,8 @@ impl LabLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Deliberately closed: every outcome selects one verification policy, so a new
 // outcome must define its relation and blocker behavior here.
+// Every qualification outcome has an explicit wire name.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum LabOutcome {
     Verified,
     Falsified,
@@ -183,6 +189,8 @@ enum StalenessPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Deliberately closed: every severity maps to one receipt symbol, so a new
 // severity must define its stable label here.
+// Each blocker severity has a distinct qualification result.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum BlockerSeverity {
     Falsified,
     NoGo,

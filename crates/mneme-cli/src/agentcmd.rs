@@ -34,6 +34,8 @@ struct ToolCall<'a> {
 }
 
 /// One line read from MCP stdin.
+// Each line admission result decides how framing continues or terminates.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum RequestLine<'a> {
     Blank,
     Text(&'a str),

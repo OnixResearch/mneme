@@ -2,6 +2,8 @@
 
 /// Entity subcommands.
 #[derive(clap::Subcommand)]
+// Every parsed entity subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Find indexed entities by scope, `external-id`, or `entity-type`.
     Find {

@@ -11,6 +11,8 @@ pub(crate) mod treesitter;
 /// The code-command surface is deliberately closed; every
 /// variant must be wired to exactly one reviewed dispatch arm.
 #[derive(clap::Subcommand)]
+// Every parsed code subcommand requires its own handler.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Index a Git repository into Mneme source blobs, symbol entities, and
     /// typed code-graph relations via Tree-sitter (with incremental git diff).
@@ -2550,7 +2552,8 @@ fn parse_oracle_verdicts(
             oracle::parse_cargo_octet(raw).map_err(crate::CliError::Message)
         }
         oracle::InputFormat::JustProofs => {
-            oracle::parse_just_proofs(raw).map_err(crate::CliError::Message)
+            let environment = oracle::ProofEnvironment::capture(std::env::var_os);
+            oracle::parse_just_proofs(raw, &environment).map_err(crate::CliError::Message)
         }
         oracle::InputFormat::Auto | oracle::InputFormat::Vein => Ok(Vec::new()),
     }
@@ -2736,6 +2739,8 @@ fn oracle_verdict_seed(verdict: &oracle::ParsedVerdict, rev_tag: &str, idx: usiz
 /// A filter is either one exact scope or one scope class,
 /// and both forms are matched explicitly.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Exact scope and scope class must be checked separately.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum DocScopeFilter {
     Exact(mneme_core::ScopeId),
     Class(mneme_core::ScopeClass),
@@ -3254,6 +3259,8 @@ fn doc_rel_properties() -> mneme_core::Value {
 ///
 /// The scanner must distinguish a complete span, an
 /// unterminated tail, and ordinary text for every scanned position.
+// The reference scanner must consume or stop on each token kind.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum InlineSpan<'a> {
     Complete { end: usize, content: &'a str },
     Unterminated,
@@ -3296,6 +3303,8 @@ fn fenced_block_end(bytes: &[u8], text: &str, idx: usize) -> Option<Option<usize
 ///
 /// The scan loop consumes exactly these three decisions,
 /// so a new step must be handled by the loop rather than fall through.
+// Each scanner step selects a distinct cursor transition.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum ScanStep {
     Continue(usize),
     Stop,

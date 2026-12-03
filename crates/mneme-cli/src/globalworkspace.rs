@@ -11,17 +11,6 @@ mod types;
 
 use sha2::Digest as _;
 
-pub use proposals::{
-    ConsolidationReviewReceipt, ProposeConsolidationRequest, ProvisionalConsolidationInput,
-    ProvisionalConsolidationReceipt, ReviewAction, ReviewConsolidationRequest,
-    propose_consolidation, review_consolidation,
-};
-pub use read::{
-    AbstentionSignal, BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary,
-    RankingPolicy, RecentRetractionFlag, ValidTimeInfo, WorkspaceArgumentationVerdict,
-    WorkspaceBudget, WorkspaceBundle, WorkspaceClaimItem, WorkspaceOpinion, WorkspaceQueryOptions,
-    WorkspaceQueryRequest, workspace_query, workspace_query_with_options,
-};
 pub use schemas::{
     CONSOLIDATION_REVIEW_RECEIPT_SCHEMA, DEFAULT_PREDICATE, GLOBAL_WORKSPACE_BUNDLE_SCHEMA,
     MAX_CLAIM_TEXT_BYTES, NON_CLAIMS_STATEMENT, PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA,

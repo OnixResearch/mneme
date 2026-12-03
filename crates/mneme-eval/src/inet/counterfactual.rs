@@ -37,6 +37,8 @@ impl ArenaConfig {
 
 /// Active-pair selection policy for testing Lafont strong confluence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Every schedule policy specifies its own ordering rule.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum SchedulePolicy {
     /// Pop most recently created active pair.
     Lifo,
@@ -367,6 +369,8 @@ impl ActivePair {
 /// Lafont Interaction Combinators (`Con`/`Dup`/`Era`) extended with exact
 /// epistemic semiring agents (`Val`/`Op2`/`Op1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each interaction-net agent has its own reduction semantics.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Agent {
     Free,
     Root,
@@ -885,6 +889,8 @@ fn build_compressed_con_tree(
     values: &[u64],
     start_level: u32,
 ) -> Result<Port, String> {
+    // Every construction frame must preserve its own stack transition.
+    #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
     enum Step<'a> {
         Emit(&'a [u64], u32),
         Join(u32),

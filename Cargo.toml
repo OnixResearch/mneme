@@ -66,6 +66,8 @@ wat = "1.261"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Dylint sets this only for the pinned Octet compiler. Native builds stay on stable Rust.
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(dylint_lib, values("octet"))'] }
 
 [workspace.lints.clippy]
 panic = "deny"

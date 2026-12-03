@@ -382,6 +382,8 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
 }
 
 #[derive(Clone, Copy)]
+// Existing and fresh communities have distinct move semantics.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum MoveTarget {
     Existing(usize),
     NewSingleton,
