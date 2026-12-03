@@ -18,6 +18,14 @@ pub(crate) struct DiffEntry {
     pub(crate) path: String,
 }
 
+/// A git revision expression or resolved commit id passed to git plumbing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rev<'a>(pub(crate) &'a str);
+
+/// A repository-relative path whose bytes are read at a pinned revision.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RepoPath<'a>(pub(crate) &'a str);
+
 /// Resolve `rev` (for example `"HEAD"`) to its full 40-hex commit SHA.
 pub(crate) fn rev_parse(repo_root: &std::path::Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
@@ -38,9 +46,9 @@ pub(crate) fn rev_parse(repo_root: &std::path::Path, rev: &str) -> Result<String
 /// `.gitignore`d files and skips submodules/symlinks.
 pub(crate) fn list_tracked_files(
     repo_root: &std::path::Path,
-    rev: &str,
+    rev: Rev<'_>,
 ) -> Result<Vec<String>, String> {
-    let output = run(repo_root, &["ls-tree", "-r", "-z", rev])?;
+    let output = run(repo_root, &["ls-tree", "-r", "-z", rev.0])?;
     let mut paths = Vec::with_capacity(output.iter().filter(|byte| **byte == 0).count());
     for entry in output.split(|byte| *byte == 0) {
         if entry.is_empty() {
@@ -66,20 +74,20 @@ pub(crate) fn list_tracked_files(
 /// Read exact blob bytes for `rel_path` at `rev`.
 pub(crate) fn read_blob_at_rev(
     repo_root: &std::path::Path,
-    rev: &str,
-    rel_path: &str,
+    rev: Rev<'_>,
+    rel_path: RepoPath<'_>,
 ) -> Result<Vec<u8>, String> {
-    let spec = format!("{rev}:{rel_path}");
+    let spec = format!("{}:{}", rev.0, rel_path.0);
     run(repo_root, &["cat-file", "blob", &spec])
 }
 
 /// Compute file changes between `prev_rev` and `new_rev`.
 pub(crate) fn diff_revisions(
     repo_root: &std::path::Path,
-    prev_rev: &str,
-    new_rev: &str,
+    prev_rev: Rev<'_>,
+    new_rev: Rev<'_>,
 ) -> Result<Vec<DiffEntry>, String> {
-    let range = format!("{prev_rev}..{new_rev}");
+    let range = format!("{}..{}", prev_rev.0, new_rev.0);
     let output = run(repo_root, &["diff", "--name-status", "-M", "-z", &range])?;
     let tokens: Vec<&str> = output
         .split(|byte| *byte == 0)
