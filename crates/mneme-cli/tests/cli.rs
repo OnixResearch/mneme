@@ -1612,7 +1612,7 @@ fn workspace_commit_streams_large_file_path_blob_and_refuses_ambiguous_blob() {
 
     // 21 MiB payload written to disk and referenced via `filePath`.
     let bytes: Vec<u8> = (0_u32..21 * 1024 * 1024)
-        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()[0])
         .collect();
     let blob_file = temp.path().join("large.pdf");
     std::fs::write(&blob_file, &bytes).expect("write large blob");
@@ -2220,6 +2220,7 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
         ],
     );
     let make_entity = |idx: u128, etype: &str, label: &str| {
+        let recorded = i64::try_from(idx).expect("fixture index fits recorded time");
         let val = mneme_core::Value::record_named(
             "mneme-record",
             vec![
@@ -2240,9 +2241,9 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
                     vec![
                         mneme_core::Value::record_named(
                             "instant",
-                            vec![mneme_core::Value::integer(idx as i64)],
+                            vec![mneme_core::Value::integer(recorded)],
                         ),
-                        mneme_core::Value::integer(idx as i64),
+                        mneme_core::Value::integer(recorded),
                     ],
                 ),
                 value_dictionary(vec![

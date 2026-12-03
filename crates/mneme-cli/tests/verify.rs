@@ -1,6 +1,6 @@
 //! Subprocess tests for `mneme workspace verify`.
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)] // invalid fixture setup fails the test immediately
 
 fn repository() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -22,7 +22,7 @@ fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn workspace_command(base: &str, key: &str) -> serde_json::Value {
+fn workspace_command(base: &str) -> serde_json::Value {
     let records: Vec<serde_json::Value> = mneme_core::fixtures::fixture_batch()
         .iter()
         .map(|record| mneme_core::encode_value(&record.to_value()))
@@ -34,7 +34,7 @@ fn workspace_command(base: &str, key: &str) -> serde_json::Value {
         "baseRevision": base,
         "actor": "cli-author",
         "scope": { "class": "project", "local": "cedar" },
-        "idempotencyKey": key,
+        "idempotencyKey": "verify-cli-1",
         "records": records,
         "sourceBlobs": [
             { "bytes": source, "mediaType": "text/asciidoc" }
@@ -52,7 +52,7 @@ fn init_populated_workspace(root: &std::path::Path) -> (String, String) {
     let cmd_file = root.parent().unwrap().join("commit.json");
     std::fs::write(
         &cmd_file,
-        serde_json::to_string(&workspace_command(&base, "verify-cli-1")).unwrap(),
+        serde_json::to_string(&workspace_command(&base)).unwrap(),
     )
     .unwrap();
     let commit = run(&["workspace", "commit", root_str, cmd_file.to_str().unwrap()]);
@@ -159,8 +159,8 @@ fn workspace_verify_audits_bao_tree_outboards_for_large_blake3_blobs() {
         .to_owned();
 
     // Large BLAKE3 source (>= 64 KiB) triggers `.obao4` outboard creation.
-    let large_bytes: Vec<u8> = (0..(160 * 1024 + 123))
-        .map(|i| ((i * 29 + (i >> 7)) & 0xff) as u8)
+    let large_bytes: Vec<u8> = (0_u32..(160 * 1024 + 123))
+        .map(|i| i.wrapping_mul(29).wrapping_add(i >> 7).to_le_bytes()[0])
         .collect();
     let content_digest = mneme_core::ContentDigest::of_source_bytes(&large_bytes);
     let digest = content_digest.to_hex();
