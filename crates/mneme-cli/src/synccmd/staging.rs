@@ -9,7 +9,7 @@ pub(super) struct PullCustody {
     parent: PathBuf,
     stage: PathBuf,
     // Keep the stable lock inode; an interrupted pull releases the lock, not the stage.
-    _lock: std::fs::File,
+    lock: std::fs::File,
 }
 
 impl PullCustody {
@@ -74,7 +74,7 @@ impl PullCustody {
             destination,
             stage,
             parent,
-            _lock: lock,
+            lock,
         };
         // Repair interrupted pulls before reading (or generating) any local identity.
         staging.restore()?;
@@ -199,6 +199,19 @@ impl PullCustody {
     }
 }
 
+impl Drop for PullCustody {
+    fn drop(&mut self) {
+        // With flock, a forked child can keep the open file description
+        // alive after this descriptor closes, even with close-on-exec set.
+        if let Err(error) = self.lock.unlock() {
+            eprintln!(
+                "unlock sync pull at {}: {error}",
+                self.destination.display()
+            );
+        }
+    }
+}
+
 fn inspect(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -248,51 +261,78 @@ fn rename_noreplace(_source: &Path, _destination: &Path) -> std::io::Result<()> 
     test,
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
-#[allow(unknown_lints, no_unwrap, assertion_density, clippy::unwrap_used)] // local fixtures, not production paths
 mod tests {
-    #[test]
-    fn failed_pull_restores_original_sync_state() {
-        let root = tempfile::tempdir().unwrap();
-        let destination = root.path().join("vault");
-        let identity = destination.join("sync/identity.key");
-        std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
-        std::fs::write(&identity, b"synthetic identity").unwrap();
-        let staging = super::PullCustody::open(&destination).unwrap().unwrap();
-        let saved = staging.prepare().unwrap().unwrap();
-        let failure = crate::CliError::Message("synthetic pull failure".to_owned());
-        let result = staging.restore_after::<()>(Err(failure));
-        assert_eq!(result.unwrap_err().to_string(), "synthetic pull failure");
-        assert_eq!(std::fs::read(identity).unwrap(), b"synthetic identity");
-        assert!(!saved.parent().unwrap().exists());
+    type TestOutcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn open_stage(destination: &std::path::Path) -> TestOutcome<super::PullCustody> {
+        super::PullCustody::open(destination)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "expected sync custody for an uninitialized workspace".into())
+    }
+
+    fn prepare_stage(staging: &super::PullCustody) -> TestOutcome<std::path::PathBuf> {
+        staging
+            .prepare()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "expected staged sync state".into())
     }
 
     #[test]
-    fn interrupted_pull_retry_preserves_both_sides_of_sync_collision() {
-        let root = tempfile::tempdir().unwrap();
+    fn failed_pull_restores_original_sync_state() -> TestOutcome {
+        let root = tempfile::tempdir()?;
+        let destination = root.path().join("vault");
+        let sync = destination.join("sync");
+        let identity = sync.join("identity.key");
+        std::fs::create_dir_all(sync)?;
+        std::fs::write(&identity, b"synthetic identity")?;
+        let staging = open_stage(&destination)?;
+        let saved = prepare_stage(&staging)?;
+        let failure = crate::CliError::Message("synthetic pull failure".to_owned());
+        let result = staging.restore_after::<()>(Err(failure));
+        let error = result.err().ok_or("expected the pull error")?;
+        assert_eq!(error.to_string(), "synthetic pull failure");
+        assert_eq!(std::fs::read(identity)?, b"synthetic identity");
+        assert!(!std::fs::exists(
+            saved.parent().ok_or("missing recovery directory")?
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_pull_retry_preserves_both_sides_of_sync_collision() -> TestOutcome {
+        let root = tempfile::tempdir()?;
         let destination = root.path().join("vault");
         let target = destination.join("sync");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("state.json"), b"synthetic state").unwrap();
-        let staging = super::PullCustody::open(&destination).unwrap().unwrap();
-        let saved = staging.prepare().unwrap().unwrap();
+        std::fs::create_dir_all(&target)?;
+        std::fs::write(target.join("state.json"), b"synthetic state")?;
+        let staging = open_stage(&destination)?;
+        let saved = prepare_stage(&staging)?;
+        // A descriptor copy must not extend custody beyond its owner.
+        let inherited_lock = staging.lock.try_clone()?;
         // Dropping without finalization models an interrupted pull. The next
         // pull must not replace even an empty sync directory at the destination.
         drop(staging);
-        std::fs::create_dir_all(&target).unwrap();
-        let error = super::PullCustody::open(&destination).err().unwrap();
-        assert!(error.to_string().contains(".mneme-sync-stage-vault"));
+        std::fs::create_dir_all(&target)?;
+        let error = super::PullCustody::open(&destination)
+            .err()
+            .ok_or("expected a sync collision")?;
+        assert!(
+            error.to_string().contains(".mneme-sync-stage-vault"),
+            "{error}"
+        );
         assert!(target.is_dir());
-        assert_eq!(
-            std::fs::read(saved.join("state.json")).unwrap(),
-            b"synthetic state"
-        );
-        std::fs::remove_dir(&target).unwrap();
+        assert_eq!(std::fs::read(saved.join("state.json"))?, b"synthetic state");
+        std::fs::remove_dir(&target)?;
 
-        let _retry = super::PullCustody::open(&destination).unwrap();
+        let _retry = open_stage(&destination)?;
         assert_eq!(
-            std::fs::read(target.join("state.json")).unwrap(),
+            std::fs::read(target.join("state.json"))?,
             b"synthetic state"
         );
-        assert!(!saved.parent().unwrap().exists());
+        assert!(!std::fs::exists(
+            saved.parent().ok_or("missing recovery directory")?
+        )?);
+        drop(inherited_lock);
+        Ok(())
     }
 }
