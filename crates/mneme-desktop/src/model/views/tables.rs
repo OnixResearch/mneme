@@ -214,7 +214,8 @@ fn validate_table_query(
     let filter = match query.filter.as_ref() {
         Some(filter) if filter.text.chars().count() > super::limits::TABLE_MAX_FILTER_CHARS => {
             return Err(super::super::UiError::State(format!(
-                "table filter exceeds {super::limits::TABLE_MAX_FILTER_CHARS} characters"
+                "table filter exceeds {} characters",
+                super::limits::TABLE_MAX_FILTER_CHARS
             )));
         }
         Some(filter) if !filter.text.trim().is_empty() => Some(filter.text.to_lowercase()),
