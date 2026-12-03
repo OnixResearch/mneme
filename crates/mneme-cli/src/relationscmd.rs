@@ -73,10 +73,50 @@ struct CollectedEntities {
     by_external_id: BTreeMap<String, mneme_core::RecordId>,
 }
 
+#[derive(Default)]
 struct CollectedDocuments {
     inputs: Vec<extract::DocumentInput>,
     fallback_entity_documents: usize,
     document_endpoint_ids: BTreeSet<mneme_core::RecordId>,
+}
+
+impl CollectedDocuments {
+    fn push_document(
+        &mut self,
+        workspace: &mneme_store::Workspace,
+        doc: mneme_store::DocumentMetadata,
+        entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+    ) -> Result<(), crate::CliError> {
+        let Some((input, fallback_entity)) =
+            resolved_document_input(workspace, doc, entities_by_external_id)
+        else {
+            return Ok(());
+        };
+        if let Some(entity_id) = fallback_entity {
+            self.fallback_entity_documents = self.fallback_entity_documents.saturating_add(1);
+            self.document_endpoint_ids.insert(entity_id);
+        }
+        self.inputs.push(input);
+        Ok(())
+    }
+}
+
+fn resolved_document_input(
+    workspace: &mneme_store::Workspace,
+    doc: mneme_store::DocumentMetadata,
+    entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
+) -> Option<(extract::DocumentInput, Option<mneme_core::RecordId>)> {
+    let record = workspace.current_record(doc.record_id).ok()??;
+    let text = read_document_utf8(workspace, &doc)?;
+    let (entity_id, used_fallback) =
+        resolve_document_entity(&doc, &record, entities_by_external_id);
+    let input = extract::DocumentInput {
+        entity_id,
+        document_id: doc.record_id,
+        title: doc.title,
+        text,
+    };
+    Some((input, used_fallback.then_some(entity_id)))
 }
 
 struct AttachedVault {
@@ -122,6 +162,7 @@ struct DocIdentifiers {
 
 #[derive(Clone, Copy)]
 struct AttachedTarget<'a> {
+    vault: &'a AttachedVault,
     record_id: mneme_core::RecordId,
     entity_type: &'static str,
     label: &'a str,
@@ -129,8 +170,9 @@ struct AttachedTarget<'a> {
 }
 
 impl<'a> AttachedTarget<'a> {
-    fn document(doc: &'a extract::DocumentInput) -> Self {
+    fn document(vault: &'a AttachedVault, doc: &'a extract::DocumentInput) -> Self {
         Self {
+            vault,
             record_id: doc.entity_id,
             entity_type: "external_document",
             label: &doc.title,
@@ -138,8 +180,9 @@ impl<'a> AttachedTarget<'a> {
         }
     }
 
-    fn entity(entity: &'a extract::EntityInput) -> Self {
+    fn entity(vault: &'a AttachedVault, entity: &'a extract::EntityInput) -> Self {
         Self {
+            vault,
             record_id: entity.entity_id,
             entity_type: "external_entity",
             label: &entity.label,
@@ -164,12 +207,7 @@ pub(crate) fn run(
     let scope = crate::parse_scope_id(&options.scope)?;
     let attached_vaults = load_attached_vaults(&options.attach)?;
 
-    let mut workspace = if options.dry_run {
-        mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
-            .map_err(|error| crate::CliError::Message(error.to_string()))?
-    } else {
-        crate::open_workspace(&root)?
-    };
+    let mut workspace = open_discovery_workspace(&root, &options)?;
     let base_revision = workspace
         .current_revision()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
@@ -178,14 +216,8 @@ pub(crate) fn run(
     let documents =
         collect_documents_indexed(&workspace, &scope, &existing_entities.by_external_id)?;
 
-    let config = extract::DiscoveryConfig {
-        min_cosine: options.min_cosine,
-        top_k: options.top_k,
-        max_documents: 4096,
-    };
-    let plan = extract::discover_relations(&documents.inputs, &existing_entities.inputs, &config);
-    let cross_vault =
-        discover_cross_vault_relations(&documents, &existing_entities, &attached_vaults, &config);
+    let (plan, cross_vault) =
+        discovery_plan(&documents, &existing_entities, &attached_vaults, &options);
 
     let pending = PendingDiscoveries::collect(&workspace, &plan, &cross_vault)?;
     let (committed_revision, committed) = maybe_commit_discoveries(
@@ -199,7 +231,6 @@ pub(crate) fn run(
             attached_vaults: &attached_vaults,
         },
     )?;
-
     let datalog_summary = if options.run_datalog {
         Some(run_builtin_datalog(
             &mut workspace,
@@ -211,6 +242,8 @@ pub(crate) fn run(
         None
     };
 
+    debug_assert!(committed || committed_revision == base_revision);
+    debug_assert!(!options.dry_run || !committed);
     let output = build_report_json(ReportInputs {
         scope: &scope,
         base_revision,
@@ -226,6 +259,34 @@ pub(crate) fn run(
     });
     crate::print_json(&output)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn open_discovery_workspace(
+    root: &std::path::Path,
+    options: &DiscoverOptions,
+) -> Result<mneme_store::Workspace, crate::CliError> {
+    if options.dry_run {
+        mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+            .map_err(|error| crate::CliError::Message(error.to_string()))
+    } else {
+        crate::open_workspace(root)
+    }
+}
+
+fn discovery_plan(
+    documents: &CollectedDocuments,
+    entities: &CollectedEntities,
+    attached_vaults: &[AttachedVault],
+    options: &DiscoverOptions,
+) -> (extract::DiscoveryPlan, CrossVaultPlan) {
+    let config = extract::DiscoveryConfig {
+        min_cosine: options.min_cosine,
+        top_k: options.top_k,
+        max_documents: 4096,
+    };
+    let plan = extract::discover_relations(&documents.inputs, &entities.inputs, &config);
+    let cross_vault = discover_cross_vault_relations(documents, entities, attached_vaults, &config);
+    (plan, cross_vault)
 }
 
 fn validate_min_cosine(value: f64) -> Result<(), crate::CliError> {
@@ -297,7 +358,8 @@ impl<'a> PendingDiscoveries<'a> {
 
     fn drafts(&self, context: &CommitContext<'_>) -> Vec<mneme_store::RecordDraft> {
         let scope = context.scope;
-        self.entities
+        let drafts: Vec<mneme_store::RecordDraft> = self
+            .entities
             .iter()
             .map(|entry| build_entity_draft(entry, scope))
             .chain(
@@ -315,7 +377,18 @@ impl<'a> PendingDiscoveries<'a> {
                     .iter()
                     .map(|entry| build_cross_vault_relation_draft(entry, scope)),
             )
-            .collect()
+            .collect();
+        debug_assert_eq!(
+            drafts.len(),
+            self.entity_count().saturating_add(self.relation_count())
+        );
+        debug_assert_eq!(
+            self.entities
+                .len()
+                .saturating_add(self.external_entities.len()),
+            self.entity_count()
+        );
+        drafts
     }
 }
 
@@ -325,10 +398,17 @@ fn maybe_commit_discoveries(
     pending: &PendingDiscoveries<'_>,
     context: CommitContext<'_>,
 ) -> Result<(mneme_core::WorkspaceRevisionId, bool), crate::CliError> {
-    if options.dry_run || (pending.entity_count() == 0 && pending.relation_count() == 0) {
+    let has_discoveries = pending.entity_count() > 0 || pending.relation_count() > 0;
+    if options.dry_run || !has_discoveries {
         return Ok((context.base_revision, false));
     }
     let drafts = pending.drafts(&context);
+    debug_assert_eq!(
+        drafts.len(),
+        pending
+            .entity_count()
+            .saturating_add(pending.relation_count())
+    );
     let key = options.idempotency_key.clone().unwrap_or_else(|| {
         default_idempotency_key(
             context.scope,
@@ -349,6 +429,7 @@ fn maybe_commit_discoveries(
             retention: None,
         })
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    debug_assert!(pending.entity_count() > 0 || pending.relation_count() > 0);
     Ok((outcome.revision, true))
 }
 
@@ -375,14 +456,47 @@ fn default_idempotency_key(
 }
 
 fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
-    let relation_types = inputs
-        .pending
+    let counts_by_type = relation_type_counts(inputs.pending);
+    let attached_json = attached_vaults_json(inputs.attached_vaults);
+    let discovered_entities = inputs
+        .plan
+        .entities
+        .len()
+        .saturating_add(inputs.cross_vault.entities.len());
+    let discovered_relations = inputs
+        .plan
+        .relations
+        .len()
+        .saturating_add(inputs.cross_vault.relations.len());
+    debug_assert!(inputs.pending.entity_count() <= discovered_entities);
+    debug_assert!(inputs.pending.relation_count() <= discovered_relations);
+    serde_json::json!({
+        "scope": inputs.scope.to_string(),
+        "baseRevision": inputs.base_revision.to_hex(),
+        "revision": inputs.committed_revision.to_hex(),
+        "dryRun": inputs.dry_run,
+        "committed": inputs.committed,
+        "documentsScanned": inputs.documents.inputs.len(),
+        "fallbackEntityDocuments": inputs.documents.fallback_entity_documents,
+        "discoveredEntities": discovered_entities,
+        "discoveredRelations": discovered_relations,
+        "newEntities": inputs.pending.entity_count(),
+        "newRelations": inputs.pending.relation_count(),
+        "newRelationsByType": counts_by_type,
+        "attachedVaults": attached_json,
+        "crossVaultRelations": inputs.cross_vault.relations.len(),
+        "newCrossVaultRelations": inputs.pending.external_relations.len(),
+        "datalog": inputs.datalog_summary,
+    })
+}
+
+fn relation_type_counts(pending: &PendingDiscoveries<'_>) -> BTreeMap<&str, usize> {
+    let relation_types = pending
         .relations
         .iter()
         .map(|entry| entry.relation_type.as_str())
         .chain(
-            inputs
-                .pending
+            pending
                 .external_relations
                 .iter()
                 .map(|entry| entry.relation_type.as_str()),
@@ -391,8 +505,11 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
     for relation_type in relation_types {
         increment(&mut counts_by_type, relation_type);
     }
-    let attached_json: Vec<serde_json::Value> = inputs
-        .attached_vaults
+    counts_by_type
+}
+
+fn attached_vaults_json(attached_vaults: &[AttachedVault]) -> Vec<serde_json::Value> {
+    attached_vaults
         .iter()
         .map(|vault| {
             serde_json::json!({
@@ -403,25 +520,7 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
                 "fallbackEntityDocuments": vault.documents.fallback_entity_documents,
             })
         })
-        .collect();
-    serde_json::json!({
-        "scope": inputs.scope.to_string(),
-        "baseRevision": inputs.base_revision.to_hex(),
-        "revision": inputs.committed_revision.to_hex(),
-        "dryRun": inputs.dry_run,
-        "committed": inputs.committed,
-        "documentsScanned": inputs.documents.inputs.len(),
-        "fallbackEntityDocuments": inputs.documents.fallback_entity_documents,
-        "discoveredEntities": inputs.plan.entities.len().saturating_add(inputs.cross_vault.entities.len()),
-        "discoveredRelations": inputs.plan.relations.len().saturating_add(inputs.cross_vault.relations.len()),
-        "newEntities": inputs.pending.entity_count(),
-        "newRelations": inputs.pending.relation_count(),
-        "newRelationsByType": counts_by_type,
-        "attachedVaults": attached_json,
-        "crossVaultRelations": inputs.cross_vault.relations.len(),
-        "newCrossVaultRelations": inputs.pending.external_relations.len(),
-        "datalog": inputs.datalog_summary,
-    })
+        .collect()
 }
 
 fn increment<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
@@ -479,25 +578,42 @@ fn parse_attach_spec(
 fn load_attached_vaults(specs: &[String]) -> Result<Vec<AttachedVault>, crate::CliError> {
     let mut attached = Vec::with_capacity(specs.len());
     for spec in specs {
-        let (root, scope) = parse_attach_spec(spec)?;
-        let workspace = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
-            .map_err(|error| {
-                crate::CliError::Message(format!("attach {}: {error}", root.display()))
-            })?;
-        let revision = workspace.current_revision().map_err(|error| {
-            crate::CliError::Message(format!("attach {}: {error}", root.display()))
-        })?;
-        let entities = collect_entities_indexed(&workspace, &scope)?;
-        let documents = collect_documents_indexed(&workspace, &scope, &entities.by_external_id)?;
-        attached.push(AttachedVault {
-            root_display: root.display().to_string(),
-            scope,
-            revision,
-            entities,
-            documents,
-        });
+        attached.push(load_attached_vault(spec)?);
     }
+    debug_assert_eq!(attached.len(), specs.len());
     Ok(attached)
+}
+
+fn load_attached_vault(spec: &str) -> Result<AttachedVault, crate::CliError> {
+    let (root, scope) = parse_attach_spec(spec)?;
+    let workspace = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(format!("attach {}: {error}", root.display())))?;
+    let revision = workspace
+        .current_revision()
+        .map_err(|error| crate::CliError::Message(format!("attach {}: {error}", root.display())))?;
+    let entities = collect_entities_indexed(&workspace, &scope)?;
+    let documents = collect_documents_indexed(&workspace, &scope, &entities.by_external_id)?;
+    Ok(AttachedVault {
+        root_display: root.display().to_string(),
+        scope,
+        revision,
+        entities,
+        documents,
+    })
+}
+
+fn entity_page_query(scope: &mneme_core::ScopeId) -> mneme_store::EntityQuery {
+    mneme_store::EntityQuery {
+        scope: Some(scope.clone()),
+        entity_type: None,
+        external_id: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    }
+}
+
+fn store_error(error: impl std::fmt::Display) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
 }
 
 fn collect_entities_indexed(
@@ -506,44 +622,14 @@ fn collect_entities_indexed(
 ) -> Result<CollectedEntities, crate::CliError> {
     let mut inputs = Vec::new();
     let mut by_external_id = BTreeMap::new();
-    let mut after = None;
+    let mut query = entity_page_query(scope);
     loop {
-        let page = workspace
-            .query_entities(&mneme_store::EntityQuery {
-                scope: Some(scope.clone()),
-                entity_type: None,
-                external_id: None,
-                after,
-                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
-            })
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        inputs.reserve(page.items.len());
-        for row in page.items {
-            if let Some(ext) = row
-                .external_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                by_external_id
-                    .entry(ext.to_owned())
-                    .or_insert(row.record_id);
-            }
-            if !matches!(
-                row.entity_type.as_str(),
-                "external_document" | "external_entity"
-            ) {
-                inputs.push(extract::EntityInput {
-                    entity_id: row.record_id,
-                    entity_type: row.entity_type,
-                    label: row.label,
-                });
-            }
-        }
+        let page = workspace.query_entities(&query).map_err(store_error)?;
+        index_entity_page(page.items, &mut inputs, &mut by_external_id);
         if !page.has_more {
             break;
         }
-        after = page.next_after;
+        query.after = page.next_after;
     }
     Ok(CollectedEntities {
         inputs,
@@ -551,55 +637,79 @@ fn collect_entities_indexed(
     })
 }
 
+fn index_entity_page(
+    items: Vec<mneme_store::EntityMetadata>,
+    inputs: &mut Vec<extract::EntityInput>,
+    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+) {
+    inputs.reserve(items.len());
+    for row in items {
+        index_entity_row(row, inputs, by_external_id);
+    }
+}
+
+fn index_entity_row(
+    row: mneme_store::EntityMetadata,
+    inputs: &mut Vec<extract::EntityInput>,
+    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+) {
+    if let Some(ext) = trimmed_external_id(row.external_id.as_deref()) {
+        record_external_entity(by_external_id, ext, row.record_id);
+    }
+    if !matches!(
+        row.entity_type.as_str(),
+        "external_document" | "external_entity"
+    ) {
+        inputs.push(extract::EntityInput {
+            entity_id: row.record_id,
+            entity_type: row.entity_type,
+            label: row.label,
+        });
+    }
+}
+
+fn trimmed_external_id(external_id: Option<&str>) -> Option<&str> {
+    external_id.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn record_external_entity(
+    by_external_id: &mut BTreeMap<String, mneme_core::RecordId>,
+    external_id: &str,
+    record_id: mneme_core::RecordId,
+) {
+    if !by_external_id.contains_key(external_id) {
+        by_external_id.insert(external_id.to_owned(), record_id);
+    }
+}
+
+fn document_page_query(scope: &mneme_core::ScopeId) -> mneme_store::DocumentQuery {
+    mneme_store::DocumentQuery {
+        scope: Some(scope.clone()),
+        path: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    }
+}
+
 fn collect_documents_indexed(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     entities_by_external_id: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Result<CollectedDocuments, crate::CliError> {
-    let mut inputs = Vec::new();
-    let mut fallback_entity_documents = 0_usize;
-    let mut document_endpoint_ids = BTreeSet::new();
-    let mut after = None;
+    let mut documents = CollectedDocuments::default();
+    let mut query = document_page_query(scope);
     loop {
-        let page = workspace
-            .query_documents(&mneme_store::DocumentQuery {
-                scope: Some(scope.clone()),
-                path: None,
-                after,
-                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
-            })
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        inputs.reserve(page.items.len());
+        let page = workspace.query_documents(&query).map_err(store_error)?;
+        documents.inputs.reserve(page.items.len());
         for doc in page.items {
-            let Ok(Some(record)) = workspace.current_record(doc.record_id) else {
-                continue;
-            };
-            let Some(text) = read_document_utf8(workspace, &doc) else {
-                continue;
-            };
-            let (entity_id, used_fallback) =
-                resolve_document_entity(&doc, &record, entities_by_external_id);
-            if used_fallback {
-                fallback_entity_documents = fallback_entity_documents.saturating_add(1);
-                document_endpoint_ids.insert(entity_id);
-            }
-            inputs.push(extract::DocumentInput {
-                entity_id,
-                document_id: doc.record_id,
-                title: doc.title,
-                text,
-            });
+            documents.push_document(workspace, doc, entities_by_external_id)?;
         }
         if !page.has_more {
             break;
         }
-        after = page.next_after;
+        query.after = page.next_after;
     }
-    Ok(CollectedDocuments {
-        inputs,
-        fallback_entity_documents,
-        document_endpoint_ids,
-    })
+    Ok(documents)
 }
 
 fn read_document_utf8(
@@ -671,40 +781,50 @@ fn discover_cross_vault_relations(
         return CrossVaultPlan::default();
     }
     let primary_slice = bounded_docs(&primary_docs.inputs, config.max_documents);
+    let primary = PrimaryDocuments {
+        documents: primary_slice,
+        endpoint_ids: &primary_docs.document_endpoint_ids,
+    };
+    debug_assert!(primary.documents.len() <= config.max_documents);
     let primary_ids: Vec<DocIdentifiers> =
         primary_slice.iter().map(extract_doc_identifiers).collect();
     let mut acc = CrossVaultAccumulator::default();
 
     for attached in attached_vaults {
         let attached_slice = bounded_docs(&attached.documents.inputs, config.max_documents);
+        debug_assert!(attached_slice.len() <= config.max_documents);
         discover_attached_identifier_bridges(
-            primary_slice,
+            primary,
             &primary_ids,
-            &primary_docs.document_endpoint_ids,
             attached,
             attached_slice,
             &mut acc,
         );
         discover_attached_entity_bridges(
-            primary_slice,
-            &primary_docs.document_endpoint_ids,
+            primary,
             &primary_entities.inputs,
             attached,
             attached_slice,
             &mut acc,
         );
-        discover_attached_lexical_bridges(
-            primary_slice,
-            &primary_docs.document_endpoint_ids,
-            attached,
-            attached_slice,
-            config,
-            &mut acc,
-        );
+        discover_attached_lexical_bridges(primary, attached, attached_slice, config, &mut acc);
     }
     CrossVaultPlan {
         entities: acc.entities.into_values().collect(),
         relations: acc.relations.into_values().collect(),
+    }
+}
+
+/// Primary documents and the endpoint kind assigned to each.
+#[derive(Clone, Copy)]
+struct PrimaryDocuments<'a> {
+    documents: &'a [extract::DocumentInput],
+    endpoint_ids: &'a BTreeSet<mneme_core::RecordId>,
+}
+
+impl PrimaryDocuments<'_> {
+    fn kind_of(self, id: mneme_core::RecordId) -> mneme_core::RecordKind {
+        endpoint_kind(id, self.endpoint_ids)
     }
 }
 
@@ -730,45 +850,55 @@ fn endpoint_kind(
     }
 }
 
-fn attached_locator(attached: &AttachedVault, target_id: mneme_core::RecordId) -> String {
+fn attached_locator(target: &AttachedTarget<'_>) -> String {
+    let attached = target.vault;
     format!(
         "mneme-vault:{}:{}@{}",
         attached.scope,
-        target_id.to_hex(),
+        target.record_id.to_hex(),
         attached.revision.to_hex()
     )
 }
 
 fn ensure_cross_vault_entity(
     entities: &mut BTreeMap<mneme_core::RecordId, CrossVaultEntity>,
-    attached: &AttachedVault,
     target: &AttachedTarget<'_>,
 ) -> mneme_core::RecordId {
+    let (external_id, record_id) = cross_vault_identity(target);
+    entities
+        .entry(record_id)
+        .or_insert_with(|| new_cross_vault_entity(&external_id, target));
+    record_id
+}
+
+fn cross_vault_identity(target: &AttachedTarget<'_>) -> (String, mneme_core::RecordId) {
     let external_id = format!(
         "mneme-vault:{}:{}",
-        attached.scope,
+        target.vault.scope,
         target.record_id.to_hex()
     );
     let key = format!("auto-xentity:{external_id}");
     let record_id = extract::deterministic_record_id(&key);
-    entities.entry(record_id).or_insert_with(|| {
-        let label = if target.label.trim().is_empty() {
-            target.record_id.to_hex()
-        } else {
-            target.label.chars().take(200).collect()
-        };
-        let mut properties = BTreeMap::new();
-        properties.insert("external-id", external_id);
-        set_bridge_provenance(&mut properties, attached, target);
-        CrossVaultEntity {
-            record_id,
-            revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
-            entity_type: target.entity_type.to_owned(),
-            label,
-            properties,
-        }
-    });
-    record_id
+    (external_id, record_id)
+}
+
+fn new_cross_vault_entity(external_id: &str, target: &AttachedTarget<'_>) -> CrossVaultEntity {
+    let key = format!("auto-xentity:{external_id}");
+    let label = if target.label.trim().is_empty() {
+        target.record_id.to_hex()
+    } else {
+        target.label.chars().take(200).collect()
+    };
+    let mut properties = BTreeMap::new();
+    properties.insert("external-id", external_id.to_owned());
+    set_bridge_provenance(&mut properties, target);
+    CrossVaultEntity {
+        record_id: extract::deterministic_record_id(&key),
+        revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
+        entity_type: target.entity_type.to_owned(),
+        label,
+        properties,
+    }
 }
 
 struct Bridge<'a> {
@@ -778,11 +908,8 @@ struct Bridge<'a> {
     from_kind: mneme_core::RecordKind,
 }
 
-fn set_bridge_provenance(
-    properties: &mut BridgeProperties,
-    attached: &AttachedVault,
-    target: &AttachedTarget<'_>,
-) {
+fn set_bridge_provenance(properties: &mut BridgeProperties, target: &AttachedTarget<'_>) {
+    let attached = target.vault;
     properties.insert("status", "proposed".to_owned());
     properties.insert("attached-vault", attached.root_display.clone());
     properties.insert("attached-scope", attached.scope.to_string());
@@ -795,53 +922,62 @@ fn set_bridge_provenance(
 
 fn insert_cross_vault_relation(
     acc: &mut CrossVaultAccumulator,
-    attached: &AttachedVault,
     target: &AttachedTarget<'_>,
     bridge: Bridge<'_>,
     mut properties: BridgeProperties,
 ) {
-    let stub_id = ensure_cross_vault_entity(&mut acc.entities, attached, target);
-    let key = format!(
+    let stub_id = ensure_cross_vault_entity(&mut acc.entities, target);
+    let key = cross_vault_relation_key(&bridge, target);
+    let record_id = extract::deterministic_record_id(&key);
+    acc.relations
+        .entry(record_id)
+        .or_insert_with(|| cross_vault_relation(&key, bridge, stub_id, target, properties));
+}
+
+fn cross_vault_relation_key(bridge: &Bridge<'_>, target: &AttachedTarget<'_>) -> String {
+    format!(
         "auto-xrel:{}:{}:{}:{}:{}",
         bridge.relation_type,
         bridge.from.to_hex(),
-        attached.scope,
+        target.vault.scope,
         target.record_id.to_hex(),
         bridge.key,
-    );
-    let record_id = extract::deterministic_record_id(&key);
-    acc.relations.entry(record_id).or_insert_with(|| {
-        set_bridge_provenance(&mut properties, attached, target);
-        properties.insert(
-            "attached-locator",
-            attached_locator(attached, target.record_id),
-        );
-        CrossVaultRelation {
-            record_id,
-            revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
-            relation_type: bridge.relation_type.to_owned(),
-            from: bridge.from,
-            from_kind: bridge.from_kind,
-            to: stub_id,
-            properties,
-        }
-    });
+    )
+}
+
+fn cross_vault_relation(
+    key: &str,
+    bridge: Bridge<'_>,
+    stub_id: mneme_core::RecordId,
+    target: &AttachedTarget<'_>,
+    mut properties: BridgeProperties,
+) -> CrossVaultRelation {
+    set_bridge_provenance(&mut properties, target);
+    properties.insert("attached-locator", attached_locator(target));
+    CrossVaultRelation {
+        record_id: extract::deterministic_record_id(key),
+        revision_id: extract::deterministic_revision_id(&format!("{key}:1")),
+        relation_type: bridge.relation_type.to_owned(),
+        from: bridge.from,
+        from_kind: bridge.from_kind,
+        to: stub_id,
+        properties,
+    }
 }
 
 fn discover_attached_identifier_bridges(
-    primary_docs: &[extract::DocumentInput],
+    primary: PrimaryDocuments<'_>,
     primary_ids: &[DocIdentifiers],
-    primary_doc_endpoints: &BTreeSet<mneme_core::RecordId>,
     attached: &AttachedVault,
     attached_docs: &[extract::DocumentInput],
     acc: &mut CrossVaultAccumulator,
 ) {
     let index = index_attached_identifiers(attached, attached_docs);
 
-    for (doc, ids) in primary_docs.iter().zip(primary_ids.iter()) {
-        let from_kind = endpoint_kind(doc.entity_id, primary_doc_endpoints);
+    for (doc, ids) in primary.documents.iter().zip(primary_ids.iter()) {
+        let from_kind = primary.kind_of(doc.entity_id);
         for matches in index.matches(ids) {
-            emit_identifier_matches(doc, from_kind, attached, matches, acc);
+            emit_identifier_matches(doc, from_kind, matches, acc);
         }
     }
 }
@@ -850,13 +986,15 @@ struct IdentifierMatch<'a> {
     ids: &'a BTreeSet<String>,
     index: &'a IdentifierPostings<'a>,
     relation_type: &'static str,
-    display_prefix: &'static str,
+    display_prefix: IdentifierDisplay,
 }
+
+#[derive(Clone, Copy)]
+struct IdentifierDisplay(&'static str);
 
 fn emit_identifier_matches(
     primary_doc: &extract::DocumentInput,
     from_kind: mneme_core::RecordKind,
-    attached: &AttachedVault,
     matches: IdentifierMatch<'_>,
     acc: &mut CrossVaultAccumulator,
 ) {
@@ -865,26 +1003,40 @@ fn emit_identifier_matches(
             continue;
         };
         for target in targets {
-            let mut props = BTreeMap::new();
-            props.insert("source-document", primary_doc.document_id.to_hex());
-            props.insert(
-                "shared-identifier",
-                format!("{}{id}", matches.display_prefix),
-            );
+            let props = identifier_properties(primary_doc, id, matches.display_prefix);
             insert_cross_vault_relation(
                 acc,
-                attached,
                 target,
-                Bridge {
-                    relation_type: matches.relation_type,
-                    key: id,
-                    from: primary_doc.entity_id,
-                    from_kind,
-                },
+                identifier_bridge(primary_doc, from_kind, id, &matches),
                 props,
             );
         }
     }
+}
+
+fn identifier_bridge<'a>(
+    primary_doc: &extract::DocumentInput,
+    from_kind: mneme_core::RecordKind,
+    id: &'a str,
+    matches: &IdentifierMatch<'_>,
+) -> Bridge<'a> {
+    Bridge {
+        relation_type: matches.relation_type,
+        key: id,
+        from: primary_doc.entity_id,
+        from_kind,
+    }
+}
+
+fn identifier_properties(
+    primary_doc: &extract::DocumentInput,
+    id: &str,
+    display_prefix: IdentifierDisplay,
+) -> BridgeProperties {
+    let mut props = BTreeMap::new();
+    props.insert("source-document", primary_doc.document_id.to_hex());
+    props.insert("shared-identifier", format!("{}{id}", display_prefix.0));
+    props
 }
 
 type IdentifierPostings<'a> = BTreeMap<String, Vec<AttachedTarget<'a>>>;
@@ -910,26 +1062,51 @@ impl<'a> IdentifierIndex<'a> {
     }
 
     fn matches<'b>(&'b self, ids: &'b DocIdentifiers) -> [IdentifierMatch<'b>; 3] {
-        [
-            IdentifierMatch {
-                ids: &ids.arxiv,
-                index: &self.arxiv,
-                relation_type: "cross_vault_cites_arxiv",
-                display_prefix: "arXiv:",
-            },
-            IdentifierMatch {
-                ids: &ids.doi,
-                index: &self.doi,
-                relation_type: "cross_vault_cites_doi",
-                display_prefix: "doi:",
-            },
-            IdentifierMatch {
-                ids: &ids.repos,
-                index: &self.repos,
-                relation_type: "cross_vault_links_repo",
-                display_prefix: "github.com/",
-            },
-        ]
+        let matches = [
+            identifier_match(
+                &ids.arxiv,
+                &self.arxiv,
+                "cross_vault_cites_arxiv",
+                IdentifierDisplay("arXiv:"),
+            ),
+            identifier_match(
+                &ids.doi,
+                &self.doi,
+                "cross_vault_cites_doi",
+                IdentifierDisplay("doi:"),
+            ),
+            identifier_match(
+                &ids.repos,
+                &self.repos,
+                "cross_vault_links_repo",
+                IdentifierDisplay("github.com/"),
+            ),
+        ];
+        debug_assert!(
+            matches
+                .iter()
+                .all(|matched| !matched.display_prefix.0.is_empty())
+        );
+        let relation_types: BTreeSet<&str> = matches
+            .iter()
+            .map(|matched| matched.relation_type)
+            .collect();
+        debug_assert_eq!(relation_types.len(), matches.len());
+        matches
+    }
+}
+
+fn identifier_match<'a>(
+    ids: &'a BTreeSet<String>,
+    index: &'a IdentifierPostings<'a>,
+    relation_type: &'static str,
+    display_prefix: IdentifierDisplay,
+) -> IdentifierMatch<'a> {
+    IdentifierMatch {
+        ids,
+        index,
+        relation_type,
+        display_prefix,
     }
 }
 
@@ -939,78 +1116,138 @@ fn index_attached_identifiers<'a>(
 ) -> IdentifierIndex<'a> {
     let mut index = IdentifierIndex::default();
     for doc in attached_docs {
-        index.insert(extract_doc_identifiers(doc), AttachedTarget::document(doc));
+        index.insert(
+            extract_doc_identifiers(doc),
+            AttachedTarget::document(attached, doc),
+        );
     }
 
     for entity in &attached.entities.inputs {
         let mut ids = DocIdentifiers::default();
         collect_identifiers(&entity.label.to_ascii_lowercase(), &mut ids);
-        index.insert(ids, AttachedTarget::entity(entity));
+        index.insert(ids, AttachedTarget::entity(attached, entity));
     }
     index
 }
 
 fn discover_attached_entity_bridges(
-    primary_docs: &[extract::DocumentInput],
-    primary_doc_endpoints: &BTreeSet<mneme_core::RecordId>,
+    primary: PrimaryDocuments<'_>,
     primary_entities: &[extract::EntityInput],
     attached: &AttachedVault,
     attached_docs: &[extract::DocumentInput],
     acc: &mut CrossVaultAccumulator,
 ) {
+    emit_attached_entity_mentions(primary, attached, acc);
+    emit_primary_entity_mentions(primary_entities, attached, attached_docs, acc);
+}
+
+fn emit_attached_entity_mentions(
+    primary: PrimaryDocuments<'_>,
+    attached: &AttachedVault,
+    acc: &mut CrossVaultAccumulator,
+) {
     let attached_candidates = eligible_mention_entities(&attached.entities.inputs);
-    for doc in primary_docs {
+    debug_assert!(
+        attached_candidates
+            .iter()
+            .all(|(_, needle)| needle.len() >= MIN_MENTION_LEN)
+    );
+    for doc in primary.documents {
         let lower = doc.text.to_ascii_lowercase();
-        let from_kind = endpoint_kind(doc.entity_id, primary_doc_endpoints);
+        debug_assert_eq!(lower.len(), doc.text.len());
+        let from_kind = primary.kind_of(doc.entity_id);
         for (entity, needle) in &attached_candidates {
-            if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
-                let mut props = BTreeMap::new();
-                props.insert("source-document", doc.document_id.to_hex());
-                props.insert("span-start", start.to_string());
-                props.insert("span-end", end.to_string());
-                props.insert("matched-label", entity.label.clone());
-                let target = AttachedTarget::entity(entity);
+            let search = WordSearch {
+                haystack: &lower,
+                needle,
+            };
+            if let Some(span) = find_word_boundary_match(search) {
+                let target = AttachedTarget::entity(attached, entity);
                 insert_cross_vault_relation(
                     acc,
-                    attached,
                     &target,
-                    Bridge {
-                        relation_type: "cross_vault_mentions",
-                        key: needle,
-                        from: doc.entity_id,
-                        from_kind,
-                    },
-                    props,
+                    attached_mention_bridge(doc, needle, from_kind),
+                    attached_mention_properties(doc, span, &entity.label),
                 );
             }
         }
     }
+}
 
+fn emit_primary_entity_mentions(
+    primary_entities: &[extract::EntityInput],
+    attached: &AttachedVault,
+    attached_docs: &[extract::DocumentInput],
+    acc: &mut CrossVaultAccumulator,
+) {
     let primary_candidates = eligible_mention_entities(primary_entities);
+    debug_assert!(
+        primary_candidates
+            .iter()
+            .all(|(_, needle)| needle.len() >= MIN_MENTION_LEN)
+    );
     for attached_doc in attached_docs {
         let lower = attached_doc.text.to_ascii_lowercase();
-        let target = AttachedTarget::document(attached_doc);
+        debug_assert_eq!(lower.len(), attached_doc.text.len());
+        let target = AttachedTarget::document(attached, attached_doc);
         for (entity, needle) in &primary_candidates {
-            if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
-                let mut props = BTreeMap::new();
-                props.insert("matched-label", entity.label.clone());
-                props.insert("attached-span-start", start.to_string());
-                props.insert("attached-span-end", end.to_string());
+            let search = WordSearch {
+                haystack: &lower,
+                needle,
+            };
+            if let Some(span) = find_word_boundary_match(search) {
                 insert_cross_vault_relation(
                     acc,
-                    attached,
                     &target,
-                    Bridge {
-                        relation_type: "cross_vault_mentioned_by",
-                        key: needle,
-                        from: entity.entity_id,
-                        from_kind: mneme_core::RecordKind::Entity,
-                    },
-                    props,
+                    primary_mention_bridge(entity, needle),
+                    primary_mention_properties(span, &entity.label),
                 );
             }
         }
     }
+}
+
+fn attached_mention_bridge<'a>(
+    doc: &extract::DocumentInput,
+    needle: &'a str,
+    from_kind: mneme_core::RecordKind,
+) -> Bridge<'a> {
+    Bridge {
+        relation_type: "cross_vault_mentions",
+        key: needle,
+        from: doc.entity_id,
+        from_kind,
+    }
+}
+
+fn primary_mention_bridge<'a>(entity: &extract::EntityInput, needle: &'a str) -> Bridge<'a> {
+    Bridge {
+        relation_type: "cross_vault_mentioned_by",
+        key: needle,
+        from: entity.entity_id,
+        from_kind: mneme_core::RecordKind::Entity,
+    }
+}
+
+fn attached_mention_properties(
+    doc: &extract::DocumentInput,
+    span: MatchedSpan,
+    label: &str,
+) -> BridgeProperties {
+    let mut props = BTreeMap::new();
+    props.insert("source-document", doc.document_id.to_hex());
+    props.insert("span-start", span.start.to_string());
+    props.insert("span-end", span.end.to_string());
+    props.insert("matched-label", label.to_owned());
+    props
+}
+
+fn primary_mention_properties(span: MatchedSpan, label: &str) -> BridgeProperties {
+    let mut props = BTreeMap::new();
+    props.insert("matched-label", label.to_owned());
+    props.insert("attached-span-start", span.start.to_string());
+    props.insert("attached-span-end", span.end.to_string());
+    props
 }
 
 fn eligible_mention_entities(
@@ -1036,135 +1273,238 @@ fn eligible_mention_entities(
 }
 
 fn discover_attached_lexical_bridges(
-    primary_docs: &[extract::DocumentInput],
-    primary_doc_endpoints: &BTreeSet<mneme_core::RecordId>,
+    primary: PrimaryDocuments<'_>,
     attached: &AttachedVault,
     attached_docs: &[extract::DocumentInput],
     config: &extract::DiscoveryConfig,
     acc: &mut CrossVaultAccumulator,
 ) {
-    if primary_docs.is_empty() || attached_docs.is_empty() || config.top_k == 0 {
+    debug_assert!(primary.documents.len() <= config.max_documents);
+    debug_assert!(attached_docs.len() <= config.max_documents);
+    if primary.documents.is_empty() || attached_docs.is_empty() {
         return;
     }
-    let primary_count = primary_docs.len();
-    let (vectors, norms, attached_inverted) = build_cross_vault_tfidf(primary_docs, attached_docs);
+    if config.top_k == 0 {
+        return;
+    }
+    let primary_count = primary.documents.len();
+    let (vectors, norms) = build_cross_vault_tfidf(primary.documents, attached_docs);
     let (primary_vectors, attached_vectors) = vectors.split_at(primary_count);
     let (primary_norms, attached_norms) = norms.split_at(primary_count);
+    let attached_inverted = invert_attached(attached_vectors);
+    let scan = LexicalScan {
+        primary,
+        attached,
+        attached_docs,
+        attached_vectors,
+        attached_norms,
+        config,
+    };
 
-    for ((primary_doc, primary_vec), &primary_norm) in
-        primary_docs.iter().zip(primary_vectors).zip(primary_norms)
+    for ((primary_doc, primary_vec), &primary_norm) in primary
+        .documents
+        .iter()
+        .zip(primary_vectors)
+        .zip(primary_norms)
     {
-        if primary_norm == 0.0 {
-            continue;
-        }
-        let mut dots: BTreeMap<usize, f64> = BTreeMap::new();
-        for (term, &weight) in primary_vec {
-            if let Some(postings) = attached_inverted.get(term) {
-                for &(attached_idx, other_weight) in postings {
-                    *dots.entry(attached_idx).or_insert(0.0) += weight * other_weight;
-                }
-            }
-        }
-        let mut scored: Vec<(f64, usize)> = dots
-            .into_iter()
-            .filter_map(|(attached_idx, dot)| {
-                let denom = primary_norm * attached_norms[attached_idx];
-                if denom <= 0.0 {
-                    return None;
-                }
-                let cosine = dot / denom;
-                (cosine >= config.min_cosine).then_some((cosine, attached_idx))
-            })
-            .collect();
-        scored.sort_by(|left, right| {
-            right
-                .0
-                .total_cmp(&left.0)
-                .then_with(|| left.1.cmp(&right.1))
-        });
-
-        let from_kind = endpoint_kind(primary_doc.entity_id, primary_doc_endpoints);
-        for (cosine, attached_idx) in scored.into_iter().take(config.top_k) {
-            let attached_doc = &attached_docs[attached_idx];
-            let shared = top_shared_terms(primary_vec, &attached_vectors[attached_idx]);
-            let mut props = BTreeMap::new();
-            props.insert("source-document", primary_doc.document_id.to_hex());
-            props.insert("cosine", format!("{cosine:.3}"));
-            props.insert("shared-terms", shared.join(", "));
-            let target = AttachedTarget::document(attached_doc);
-            insert_cross_vault_relation(
-                acc,
-                attached,
-                &target,
-                Bridge {
-                    relation_type: "cross_vault_lexically_similar",
-                    key: "lexical",
-                    from: primary_doc.entity_id,
-                    from_kind,
-                },
-                props,
-            );
-        }
+        scan.emit(
+            primary_doc,
+            primary_vec,
+            primary_norm,
+            &attached_inverted,
+            acc,
+        );
     }
 }
 
-type TfidfIndex = (
-    Vec<BTreeMap<String, f64>>,
-    Vec<f64>,
-    BTreeMap<String, Vec<(usize, f64)>>,
-);
+struct LexicalScan<'a> {
+    primary: PrimaryDocuments<'a>,
+    attached: &'a AttachedVault,
+    attached_docs: &'a [extract::DocumentInput],
+    attached_vectors: &'a [BTreeMap<String, f64>],
+    attached_norms: &'a [f64],
+    config: &'a extract::DiscoveryConfig,
+}
+
+impl<'a> LexicalScan<'a> {
+    fn emit(
+        &self,
+        doc: &extract::DocumentInput,
+        vector: &BTreeMap<String, f64>,
+        norm: f64,
+        inverted: &BTreeMap<&str, Vec<(usize, f64)>>,
+        acc: &mut CrossVaultAccumulator,
+    ) {
+        if norm == 0.0 {
+            return;
+        }
+        let dots = lexical_dots(vector, inverted);
+        let scored = ranked_lexical(dots, norm, self.attached_norms, self.config.min_cosine);
+        for (cosine, attached_idx) in scored.into_iter().take(self.config.top_k) {
+            self.record_match(doc, vector, cosine, attached_idx, acc);
+        }
+    }
+
+    fn record_match(
+        &self,
+        doc: &extract::DocumentInput,
+        vector: &BTreeMap<String, f64>,
+        cosine: f64,
+        attached_idx: usize,
+        acc: &mut CrossVaultAccumulator,
+    ) {
+        let attached_doc = &self.attached_docs[attached_idx];
+        let shared = top_shared_terms(vector, &self.attached_vectors[attached_idx]);
+        let target = AttachedTarget::document(self.attached, attached_doc);
+        insert_cross_vault_relation(
+            acc,
+            &target,
+            Bridge {
+                relation_type: "cross_vault_lexically_similar",
+                key: "lexical",
+                from: doc.entity_id,
+                from_kind: self.primary.kind_of(doc.entity_id),
+            },
+            lexical_properties(doc, cosine, &shared),
+        );
+    }
+}
+
+fn lexical_properties(
+    doc: &extract::DocumentInput,
+    cosine: f64,
+    shared: &[String],
+) -> BridgeProperties {
+    let mut props = BTreeMap::new();
+    props.insert("source-document", doc.document_id.to_hex());
+    props.insert("cosine", format!("{cosine:.3}"));
+    props.insert("shared-terms", shared.join(", "));
+    props
+}
+
+fn lexical_dots(
+    vector: &BTreeMap<String, f64>,
+    inverted: &BTreeMap<&str, Vec<(usize, f64)>>,
+) -> BTreeMap<usize, f64> {
+    let mut dots = BTreeMap::new();
+    for (term, &weight) in vector {
+        if let Some(postings) = inverted.get(term.as_str()) {
+            for &(attached_idx, other_weight) in postings {
+                *dots.entry(attached_idx).or_insert(0.0) += weight * other_weight;
+            }
+        }
+    }
+    dots
+}
+
+fn ranked_lexical(
+    dots: BTreeMap<usize, f64>,
+    norm: f64,
+    attached_norms: &[f64],
+    min_cosine: f64,
+) -> Vec<(f64, usize)> {
+    let mut scored: Vec<(f64, usize)> = dots
+        .into_iter()
+        .filter_map(|(attached_idx, dot)| {
+            let denom = norm * attached_norms[attached_idx];
+            if denom <= 0.0 {
+                return None;
+            }
+            let cosine = dot / denom;
+            (cosine >= min_cosine).then_some((cosine, attached_idx))
+        })
+        .collect();
+    scored.sort_by(cosine_order);
+    scored
+}
+
+fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering {
+    right
+        .0
+        .total_cmp(&left.0)
+        .then_with(|| left.1.cmp(&right.1))
+}
+
+fn invert_attached(vectors: &[BTreeMap<String, f64>]) -> BTreeMap<&str, Vec<(usize, f64)>> {
+    let mut inverted = BTreeMap::new();
+    for (idx, vector) in vectors.iter().enumerate() {
+        for (term, &weight) in vector {
+            inverted
+                .entry(term.as_str())
+                .or_default()
+                .push((idx, weight));
+        }
+    }
+    inverted
+}
+
+#[derive(Clone, Copy)]
+struct TfidfBounds {
+    doc_count: usize,
+    max_df: usize,
+    n_f64: f64,
+}
 
 fn build_cross_vault_tfidf(
     primary_docs: &[extract::DocumentInput],
     attached_docs: &[extract::DocumentInput],
-) -> TfidfIndex {
+) -> (Vec<BTreeMap<String, f64>>, Vec<f64>) {
     let term_freqs: Vec<_> = primary_docs
         .iter()
         .chain(attached_docs)
         .map(term_frequencies)
         .collect();
-    let mut doc_freq = BTreeMap::new();
-    for tf in &term_freqs {
-        for term in tf.keys() {
-            increment(&mut doc_freq, term.as_str());
-        }
-    }
-
+    let doc_freq = document_frequencies(&term_freqs);
     let total_docs = term_freqs.len();
-    let primary_count = primary_docs.len();
-    let max_df = total_docs.div_ceil(2);
-    let n_f64 = total_docs as f64;
+    let bounds = TfidfBounds {
+        doc_count: total_docs,
+        max_df: total_docs.div_ceil(2),
+        n_f64: total_docs as f64,
+    };
     let mut vectors: Vec<BTreeMap<String, f64>> = Vec::with_capacity(total_docs);
     let mut norms: Vec<f64> = Vec::with_capacity(total_docs);
-    let mut attached_inverted: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
-
-    for (idx, tf) in term_freqs.iter().enumerate() {
-        let mut vec_map = BTreeMap::new();
-        let mut norm_sq = 0.0_f64;
-        for (term, &count) in tf {
-            let df = doc_freq.get(term.as_str()).copied().unwrap_or(0);
-            if df >= 2 && (total_docs <= 4 || df <= max_df) {
-                let idf = 1.0 + ((n_f64 + 1.0) / (df as f64 + 1.0)).ln();
-                let weight = (1.0 + (count as f64).ln()) * idf;
-                if weight > 0.0 {
-                    norm_sq += weight * weight;
-                    vec_map.insert(term.clone(), weight);
-                }
-            }
-        }
-        let norm = norm_sq.sqrt();
-        if let Some(attached_idx) = idx.checked_sub(primary_count).filter(|_| norm > 0.0) {
-            for (term, &weight) in &vec_map {
-                attached_inverted
-                    .entry(term.clone())
-                    .or_default()
-                    .push((attached_idx, weight));
-            }
-        }
-        vectors.push(vec_map);
+    for tf in term_freqs {
+        let (vector, norm) = cross_vault_vector(tf, &doc_freq, bounds);
+        vectors.push(vector);
         norms.push(norm);
     }
-    (vectors, norms, attached_inverted)
+    debug_assert_eq!(vectors.len(), total_docs);
+    debug_assert_eq!(norms.len(), total_docs);
+    (vectors, norms)
+}
+
+fn document_frequencies(term_freqs: &[BTreeMap<String, usize>]) -> BTreeMap<String, usize> {
+    let mut frequencies = BTreeMap::new();
+    for term in term_freqs.iter().flat_map(BTreeMap::keys) {
+        accumulate_term(&mut frequencies, term);
+    }
+    debug_assert!(frequencies.values().all(|&count| count <= term_freqs.len()));
+    frequencies
+}
+
+fn cross_vault_vector(
+    tf: BTreeMap<String, usize>,
+    doc_freq: &BTreeMap<String, usize>,
+    bounds: TfidfBounds,
+) -> (BTreeMap<String, f64>, f64) {
+    let max_terms = tf.len();
+    let mut vector = BTreeMap::new();
+    let mut norm_sq = 0.0_f64;
+    for (term, count) in tf {
+        let df = doc_freq.get(&term).copied().unwrap_or(0);
+        let is_common_term = bounds.doc_count <= 4 || df <= bounds.max_df;
+        if df >= 2 && is_common_term {
+            let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
+            let weight = (1.0 + (count as f64).ln()) * idf;
+            if weight > 0.0 {
+                norm_sq += weight * weight;
+                vector.insert(term, weight);
+            }
+        }
+    }
+    debug_assert!(norm_sq >= 0.0);
+    debug_assert!(vector.len() <= max_terms);
+    (vector, norm_sq.sqrt())
 }
 
 fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> Vec<String> {
@@ -1181,27 +1521,38 @@ fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>)
 }
 
 fn term_frequencies(doc: &extract::DocumentInput) -> BTreeMap<String, usize> {
-    let words = words_in(&doc.title).chain(words_in(&doc.text));
     let mut counts = BTreeMap::<String, usize>::new();
     let mut lowercase = String::new();
-    for word in words {
-        let term = if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            lowercase.clear();
-            lowercase.extend(word.chars().map(|ch| ch.to_ascii_lowercase()));
-            lowercase.as_str()
-        } else {
-            word
-        };
-        if CROSS_VAULT_STOP_WORDS.binary_search(&term).is_ok() {
+    for word in words_in(&doc.title).chain(words_in(&doc.text)) {
+        let term = normalized_term(word, &mut lowercase);
+        if is_cross_vault_stop_word(term) {
             continue;
         }
-        if let Some(count) = counts.get_mut(term) {
-            *count = count.saturating_add(1);
-        } else {
-            counts.insert(term.to_owned(), 1);
-        }
+        accumulate_term(&mut counts, term);
     }
     counts
+}
+
+fn normalized_term<'a>(word: &'a str, lowercase: &'a mut String) -> &'a str {
+    if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        lowercase.clear();
+        lowercase.extend(word.chars().map(|ch| ch.to_ascii_lowercase()));
+        lowercase.as_str()
+    } else {
+        word
+    }
+}
+
+fn is_cross_vault_stop_word(term: &str) -> bool {
+    CROSS_VAULT_STOP_WORDS.binary_search(&term).is_ok()
+}
+
+fn accumulate_term(counts: &mut BTreeMap<String, usize>, term: &str) {
+    if let Some(count) = counts.get_mut(term) {
+        *count = count.saturating_add(1);
+    } else {
+        counts.insert(term.to_owned(), 1);
+    }
 }
 
 fn words_in(text: &str) -> impl Iterator<Item = &str> {
@@ -1235,36 +1586,43 @@ fn follows_ascii_boundary(head: &str) -> bool {
 // The literal identifier markers cannot overlap another occurrence of themselves.
 fn tails_after<'a>(
     text: &'a str,
-    prefix: &'static str,
+    marker: IdentifierMarker,
 ) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let prefix = marker.0;
     text.match_indices(prefix).map(move |(start, matched)| {
         let (head, rest) = text.split_at(start);
         (head, &rest[matched.len()..])
     })
 }
 
-fn identifier_tails<'a>(text: &'a str, prefix: &'static str) -> impl Iterator<Item = &'a str> {
-    tails_after(text, prefix)
+/// A literal identifier prefix such as `arxiv:` or `github.com/`.
+#[derive(Clone, Copy)]
+struct IdentifierMarker(&'static str);
+
+fn identifier_tails<'a>(text: &'a str, marker: IdentifierMarker) -> impl Iterator<Item = &'a str> {
+    tails_after(text, marker)
         .filter_map(|(head, tail)| follows_ascii_boundary(head).then_some(tail))
 }
 
 fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
     let url_prefixes = [
-        "arxiv.org/abs/",
-        "arxiv.org/pdf/",
-        "alphaxiv.org/abs/",
-        "alphaxiv.org/pdf/",
-        "arxivb.org/abs/",
-        "arxivb.org/pdf/",
+        IdentifierMarker("arxiv.org/abs/"),
+        IdentifierMarker("arxiv.org/pdf/"),
+        IdentifierMarker("alphaxiv.org/abs/"),
+        IdentifierMarker("alphaxiv.org/pdf/"),
+        IdentifierMarker("arxivb.org/abs/"),
+        IdentifierMarker("arxivb.org/pdf/"),
     ];
     for prefix in url_prefixes {
         out.extend(tails_after(lower, prefix).filter_map(|(_, tail)| parse_arxiv_digits(tail)));
     }
     out.extend(
-        identifier_tails(lower, "arxiv:")
+        identifier_tails(lower, IdentifierMarker("arxiv:"))
             .filter_map(|tail| parse_arxiv_digits(tail.trim_start_matches(' '))),
     );
-    out.extend(identifier_tails(lower, "arxiv-").filter_map(parse_arxiv_digits));
+    out.extend(identifier_tails(lower, IdentifierMarker("arxiv-")).filter_map(parse_arxiv_digits));
+    debug_assert!(url_prefixes.iter().all(|marker| marker.0.ends_with('/')));
+    debug_assert!(out.iter().all(|id| (9..=10).contains(&id.len())));
 }
 
 fn parse_arxiv_digits(tail: &str) -> Option<String> {
@@ -1284,11 +1642,14 @@ fn parse_arxiv_digits(tail: &str) -> Option<String> {
 }
 
 fn extract_doi_ids(lower: &str, out: &mut BTreeSet<String>) {
-    for prefix in ["doi.org/", "dx.doi.org/"] {
+    for prefix in [
+        IdentifierMarker("doi.org/"),
+        IdentifierMarker("dx.doi.org/"),
+    ] {
         out.extend(identifier_tails(lower, prefix).filter_map(parse_doi_token));
     }
     out.extend(
-        identifier_tails(lower, "doi:")
+        identifier_tails(lower, IdentifierMarker("doi:"))
             .filter_map(|tail| parse_doi_token(tail.trim_start_matches(' '))),
     );
 }
@@ -1303,7 +1664,7 @@ fn parse_doi_token(tail: &str) -> Option<String> {
 
 fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
     out.extend(
-        identifier_tails(lower, "github.com/")
+        identifier_tails(lower, IdentifierMarker("github.com/"))
             .filter_map(|tail| parse_github_owner_repo(link_token(tail))),
     );
 }
@@ -1318,6 +1679,17 @@ fn link_token(tail: &str) -> &str {
 }
 
 fn parse_github_owner_repo(path: &str) -> Option<String> {
+    let (owner, repo) = github_owner_repo(path)?;
+    if !valid_github_slug(owner) {
+        return None;
+    }
+    if !valid_github_slug(repo) || RESERVED_GITHUB_OWNERS.binary_search(&owner).is_ok() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn github_owner_repo(path: &str) -> Option<(&str, &str)> {
     let mut parts = path.split('/').filter(|seg| !seg.is_empty());
     let owner = parts.next()?;
     let repo = parts
@@ -1325,22 +1697,32 @@ fn parse_github_owner_repo(path: &str) -> Option<String> {
         .split(['?', '#'])
         .next()?
         .trim_end_matches(".git");
-    let valid_slug = |seg: &str| {
-        !seg.is_empty()
-            && seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    if !valid_slug(owner)
-        || !valid_slug(repo)
-        || RESERVED_GITHUB_OWNERS.binary_search(&owner).is_ok()
-    {
-        return None;
-    }
-    Some(format!("{owner}/{repo}"))
+    Some((owner, repo))
 }
 
-fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+fn valid_github_slug(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// Lowercase haystack and needle for a standalone-word search.
+#[derive(Clone, Copy)]
+struct WordSearch<'a> {
+    haystack: &'a str,
+    needle: &'a str,
+}
+
+/// Byte range of a standalone word match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MatchedSpan {
+    start: usize,
+    end: usize,
+}
+
+fn find_word_boundary_match(search: WordSearch<'_>) -> Option<MatchedSpan> {
+    let WordSearch { haystack, needle } = search;
     let mut offset_bytes = 0_usize;
     while let Some(pos) = haystack.get(offset_bytes..)?.find(needle) {
         let start = offset_bytes.checked_add(pos)?;
@@ -1350,7 +1732,7 @@ fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usiz
             .get(end)
             .is_none_or(|byte| !byte.is_ascii_alphanumeric());
         if follows_ascii_boundary(haystack.get(..start)?) && is_boundary_after {
-            return Some((start, end));
+            return Some(MatchedSpan { start, end });
         }
         // Keep overlapping matches eligible when this ASCII needle is embedded in a word.
         offset_bytes = start.checked_add(1)?;
@@ -1366,22 +1748,68 @@ fn build_entity_draft(
         mneme_core::Symbol::from("external-id"),
         mneme_core::Value::string(entity.external_id.clone()),
     )]);
-    let payload = mneme_core::Payload::new([
+    let text = EntityText {
+        entity_type: &entity.entity_type,
+        label: &entity.label,
+    };
+    record_draft(
+        mneme_core::RecordKind::Entity,
+        entity.record_id,
+        entity.revision_id,
+        scope,
+        entity_payload(text, props),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct EntityText<'a> {
+    entity_type: &'a str,
+    label: &'a str,
+}
+
+fn entity_payload(text: EntityText<'_>, props: mneme_core::Value) -> mneme_core::Payload {
+    mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
-            mneme_core::Value::symbol(entity.entity_type.clone()),
+            mneme_core::Value::symbol(text.entity_type.to_owned()),
         ),
         (
             mneme_core::Symbol::from("label"),
-            mneme_core::Value::string(entity.label.clone()),
+            mneme_core::Value::string(text.label.to_owned()),
         ),
         (mneme_core::Symbol::from("properties"), props),
-    ]);
+    ])
+}
+
+fn relation_payload(
+    relation_type: &str,
+    from: mneme_core::Value,
+    to: mneme_core::Value,
+    props: mneme_core::Value,
+) -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("relation-type"),
+            mneme_core::Value::symbol(relation_type.to_owned()),
+        ),
+        (mneme_core::Symbol::from("from"), from),
+        (mneme_core::Symbol::from("to"), to),
+        (mneme_core::Symbol::from("properties"), props),
+    ])
+}
+
+fn record_draft(
+    kind: mneme_core::RecordKind,
+    record_id: mneme_core::RecordId,
+    revision_id: mneme_core::RevisionId,
+    scope: &mneme_core::ScopeId,
+    payload: mneme_core::Payload,
+) -> mneme_store::RecordDraft {
     mneme_store::RecordDraft {
         schema_version: 1,
-        kind: mneme_core::RecordKind::Entity,
-        record_id: entity.record_id,
-        revision_id: entity.revision_id,
+        kind,
+        record_id,
+        revision_id,
         predecessor: None,
         scope: scope.clone(),
         payload,
@@ -1405,29 +1833,26 @@ fn build_relation_draft(
     scope: &mneme_core::ScopeId,
     document_endpoint_ids: &BTreeSet<mneme_core::RecordId>,
 ) -> mneme_store::RecordDraft {
+    debug_assert_ne!(relation.from, relation.to);
+    debug_assert!(relation.properties.contains_key("status"));
     let local_ref = |id: mneme_core::RecordId| {
         let kind = endpoint_kind(id, document_endpoint_ids);
         mneme_core::Reference::local(id, kind).to_value()
     };
     let props = relation_properties_value(&relation.properties);
-    let payload = mneme_core::Payload::new([
-        (
-            mneme_core::Symbol::from("relation-type"),
-            mneme_core::Value::symbol(relation.relation_type.clone()),
-        ),
-        (mneme_core::Symbol::from("from"), local_ref(relation.from)),
-        (mneme_core::Symbol::from("to"), local_ref(relation.to)),
-        (mneme_core::Symbol::from("properties"), props),
-    ]);
-    mneme_store::RecordDraft {
-        schema_version: 1,
-        kind: mneme_core::RecordKind::Relation,
-        record_id: relation.record_id,
-        revision_id: relation.revision_id,
-        predecessor: None,
-        scope: scope.clone(),
+    let payload = relation_payload(
+        &relation.relation_type,
+        local_ref(relation.from),
+        local_ref(relation.to),
+        props,
+    );
+    record_draft(
+        mneme_core::RecordKind::Relation,
+        relation.record_id,
+        relation.revision_id,
+        scope,
         payload,
-    }
+    )
 }
 
 fn build_cross_vault_entity_draft(
@@ -1435,26 +1860,17 @@ fn build_cross_vault_entity_draft(
     scope: &mneme_core::ScopeId,
 ) -> mneme_store::RecordDraft {
     let props = relation_properties_value(&entity.properties);
-    let payload = mneme_core::Payload::new([
-        (
-            mneme_core::Symbol::from("entity-type"),
-            mneme_core::Value::symbol(entity.entity_type.clone()),
-        ),
-        (
-            mneme_core::Symbol::from("label"),
-            mneme_core::Value::string(entity.label.clone()),
-        ),
-        (mneme_core::Symbol::from("properties"), props),
-    ]);
-    mneme_store::RecordDraft {
-        schema_version: 1,
-        kind: mneme_core::RecordKind::Entity,
-        record_id: entity.record_id,
-        revision_id: entity.revision_id,
-        predecessor: None,
-        scope: scope.clone(),
-        payload,
-    }
+    let text = EntityText {
+        entity_type: &entity.entity_type,
+        label: &entity.label,
+    };
+    record_draft(
+        mneme_core::RecordKind::Entity,
+        entity.record_id,
+        entity.revision_id,
+        scope,
+        entity_payload(text, props),
+    )
 }
 
 fn build_cross_vault_relation_draft(
@@ -1465,24 +1881,14 @@ fn build_cross_vault_relation_draft(
     let to_ref =
         mneme_core::Reference::local(relation.to, mneme_core::RecordKind::Entity).to_value();
     let props = relation_properties_value(&relation.properties);
-    let payload = mneme_core::Payload::new([
-        (
-            mneme_core::Symbol::from("relation-type"),
-            mneme_core::Value::symbol(relation.relation_type.clone()),
-        ),
-        (mneme_core::Symbol::from("from"), from_ref),
-        (mneme_core::Symbol::from("to"), to_ref),
-        (mneme_core::Symbol::from("properties"), props),
-    ]);
-    mneme_store::RecordDraft {
-        schema_version: 1,
-        kind: mneme_core::RecordKind::Relation,
-        record_id: relation.record_id,
-        revision_id: relation.revision_id,
-        predecessor: None,
-        scope: scope.clone(),
+    let payload = relation_payload(&relation.relation_type, from_ref, to_ref, props);
+    record_draft(
+        mneme_core::RecordKind::Relation,
+        relation.record_id,
+        relation.revision_id,
+        scope,
         payload,
-    }
+    )
 }
 
 fn run_builtin_datalog(
@@ -1493,34 +1899,50 @@ fn run_builtin_datalog(
 ) -> Result<serde_json::Value, crate::CliError> {
     let bundle = builtin_closure_bundle()?;
     let mut service = mneme_datalog::Service::new(workspace);
+    let request = datalog_build_request(scope, revision, bundle, limits);
     let build = service
-        .build(mneme_datalog::BuildRequest {
-            actor: "auto-relation-discovery".to_owned(),
-            scope: scope.clone(),
-            revision,
-            bundle,
-            limits: limits.limits(),
-            publish: false,
-            incomplete_extents: BTreeSet::new(),
-            cancellation: None,
-            access: mneme_memory::Access::Operator,
-            at: None,
-        })
+        .build(request)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-
-    let shared = service
-        .query_build(&build, mneme_datalog::Query::all("shared_artifact", 100))
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let co_author = service
-        .query_build(&build, mneme_datalog::Query::all("co_author", 100))
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let (shared_rows, shared_status) = query_datalog(&mut service, &build, "shared_artifact")?;
+    let (co_author_rows, co_author_status) = query_datalog(&mut service, &build, "co_author")?;
 
     Ok(serde_json::json!({
-        "sharedArtifactRows": shared.rows.len(),
-        "sharedArtifactStatus": shared.status.name(),
-        "coAuthorRows": co_author.rows.len(),
-        "coAuthorStatus": co_author.status.name(),
+        "sharedArtifactRows": shared_rows,
+        "sharedArtifactStatus": shared_status,
+        "coAuthorRows": co_author_rows,
+        "coAuthorStatus": co_author_status,
     }))
+}
+
+fn datalog_build_request(
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+    bundle: mneme_datalog::RuleBundle,
+    limits: &crate::DatalogLimits,
+) -> mneme_datalog::BuildRequest {
+    mneme_datalog::BuildRequest {
+        actor: "auto-relation-discovery".to_owned(),
+        scope: scope.clone(),
+        revision,
+        bundle,
+        limits: limits.limits(),
+        publish: false,
+        incomplete_extents: BTreeSet::new(),
+        cancellation: None,
+        access: mneme_memory::Access::Operator,
+        at: None,
+    }
+}
+
+fn query_datalog(
+    service: &mut mneme_datalog::Service<'_>,
+    build: &mneme_datalog::Build,
+    predicate: &str,
+) -> Result<(usize, String), crate::CliError> {
+    let result = service
+        .query_build(build, mneme_datalog::Query::all(predicate, 100))
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    Ok((result.rows.len(), result.status.name().to_owned()))
 }
 
 fn builtin_closure_bundle() -> Result<mneme_datalog::RuleBundle, crate::CliError> {

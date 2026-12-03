@@ -2,41 +2,21 @@
 // Fixture setup failures should point to the operation that failed.
 #![allow(clippy::expect_used)]
 
-fn run_mneme(args: &[&str]) -> std::process::Output {
+fn run_mneme(args: &[&str]) -> std::io::Result<std::process::Output> {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
-        .expect("run mneme binary")
 }
 
-fn entity_record_json(
-    id_hex: &str,
-    rev_hex: &str,
-    etype: &str,
-    label: &str,
+struct EntityFixture<'a> {
+    id_hex: &'a str,
+    rev_hex: &'a str,
+    scope_class: &'a str,
+    scope_local: &'a str,
+    etype: &'a str,
+    label: &'a str,
+    external_id: Option<&'a str>,
     ts: i64,
-) -> serde_json::Value {
-    serde_json::json!({
-        "t": "record",
-        "label": { "t": "symbol", "v": "mneme-record" },
-        "fields": [
-            { "t": "int", "v": "1" },
-            { "t": "symbol", "v": "entity" },
-            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": id_hex }] },
-            { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": rev_hex }] },
-            { "t": "symbol", "v": "none" },
-            { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "user" }, { "t": "string", "v": "bookmarks" }] },
-            { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
-                { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": ts.to_string() }] },
-                { "t": "int", "v": ts.to_string() }
-            ] },
-            { "t": "dictionary", "entries": [
-                { "t": "entry", "key": { "t": "symbol", "v": "entity-type" }, "value": { "t": "symbol", "v": etype } },
-                { "t": "entry", "key": { "t": "symbol", "v": "label" }, "value": { "t": "string", "v": label } },
-                { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": [] } }
-            ] }
-        ]
-    })
 }
 
 #[test]
@@ -45,7 +25,7 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
     let root = dir.path();
     let root_str = root.to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str]).expect("run mneme binary");
     assert!(
         init.status.success(),
         "init failed: {}",
@@ -68,9 +48,36 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
         "scope": { "class": "user", "local": "bookmarks" },
         "idempotencyKey": "seed-entities",
         "records": [
-            entity_record_json(id_a, "aaaa1111111111111111111111111111", "bookmark", "Speculative MoE Serving", 1),
-            entity_record_json(id_b, "bbbb2222222222222222222222222222", "bookmark", "RDMA Sparse MoE Notes", 2),
-            entity_record_json(id_dgx, "cccc3333333333333333333333333333", "topic", "DGX Spark", 3),
+            entity_record_with_external_id_json(&EntityFixture {
+                id_hex: id_a,
+                rev_hex: "aaaa1111111111111111111111111111",
+                scope_class: "user",
+                scope_local: "bookmarks",
+                etype: "bookmark",
+                label: "Speculative MoE Serving",
+                external_id: None,
+                ts: 1,
+            }),
+            entity_record_with_external_id_json(&EntityFixture {
+                id_hex: id_b,
+                rev_hex: "bbbb2222222222222222222222222222",
+                scope_class: "user",
+                scope_local: "bookmarks",
+                etype: "bookmark",
+                label: "RDMA Sparse MoE Notes",
+                external_id: None,
+                ts: 2,
+            }),
+            entity_record_with_external_id_json(&EntityFixture {
+                id_hex: id_dgx,
+                rev_hex: "cccc3333333333333333333333333333",
+                scope_class: "user",
+                scope_local: "bookmarks",
+                etype: "topic",
+                label: "DGX Spark",
+                external_id: None,
+                ts: 3,
+            }),
         ]
     });
     std::fs::write(&cmd_path, serde_json::to_vec(&cmd_doc).expect("json")).expect("write cmd");
@@ -79,7 +86,8 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
         "commit",
         root_str,
         cmd_path.to_str().expect("cmd path"),
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         seeded.status.success(),
         "seed commit failed: {}",
@@ -116,7 +124,8 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
             "local-operator",
             "--idempotency-key",
             key,
-        ]);
+        ])
+        .expect("run mneme binary");
         assert!(
             out.status.success(),
             "import failed: {}",
@@ -134,7 +143,8 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
         "--min-cosine",
         "0.15",
         "--dry-run",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         dry.status.success(),
         "dry run failed: {}",
@@ -157,7 +167,8 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
         "--min-cosine",
         "0.15",
         "--run-datalog",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         run1.status.success(),
         "run1 failed: {}",
@@ -189,7 +200,8 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
         "user:bookmarks",
         "--min-cosine",
         "0.15",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         run2.status.success(),
         "run2 failed: {}",
@@ -201,18 +213,9 @@ fn discover_relations_extracts_commits_runs_datalog_and_is_idempotent() {
     assert_eq!(run2_json["newRelations"], 0);
 }
 
-struct EntityFixture<'a> {
-    id_hex: &'a str,
-    rev_hex: &'a str,
-    scope_class: &'a str,
-    scope_local: &'a str,
-    etype: &'a str,
-    label: &'a str,
-    external_id: Option<&'a str>,
-    ts: i64,
-}
-
 fn entity_record_with_external_id_json(fixture: &EntityFixture<'_>) -> serde_json::Value {
+    assert_eq!(fixture.id_hex.len(), 32, "record ids are 16-byte hex");
+    assert_eq!(fixture.rev_hex.len(), 32, "revision ids are 16-byte hex");
     let mut prop_entries = Vec::new();
     if let Some(ext) = fixture.external_id {
         prop_entries.push(serde_json::json!({
@@ -250,7 +253,7 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
     let root = dir.path();
     let root_str = root.to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str]).expect("run mneme binary");
     assert!(
         init.status.success(),
         "init failed: {}",
@@ -281,7 +284,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
             "local-operator",
             "--idempotency-key",
             key,
-        ]);
+        ])
+        .expect("run mneme binary");
         assert!(
             out.status.success(),
             "import failed: {}",
@@ -299,7 +303,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "--min-cosine",
         "0.15",
         "--dry-run",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         dry.status.success(),
         "dry run failed: {}",
@@ -322,7 +327,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "--min-cosine",
         "0.15",
         "--run-datalog",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         run1.status.success(),
         "run1 failed: {}",
@@ -353,7 +359,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "project:notes",
         "--min-cosine",
         "0.15",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(run2.status.success());
     let run2_json: serde_json::Value = serde_json::from_slice(&run2.stdout).expect("run2 json");
     assert_eq!(run2_json["committed"], false);
@@ -361,7 +368,7 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
     assert_eq!(run2_json["newRelations"], 0);
 
     // Tier 2: an entity whose external-id matches `document:<path>` resolves without fallback.
-    let status_out = run_mneme(&["workspace", "status", root_str]);
+    let status_out = run_mneme(&["workspace", "status", root_str]).expect("run mneme binary");
     assert!(status_out.status.success());
     let status_json: serde_json::Value =
         serde_json::from_slice(&status_out.stdout).expect("status json");
@@ -394,7 +401,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "commit",
         root_str,
         cmd_path.to_str().expect("cmd path"),
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         seeded.status.success(),
         "seed failed: {}",
@@ -417,7 +425,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "local-operator",
         "--idempotency-key",
         "import-c",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(import_c.status.success());
 
     let dry_after = run_mneme(&[
@@ -429,7 +438,8 @@ fn discover_relations_falls_back_for_docs_without_entity_id_and_resolves_externa
         "--min-cosine",
         "0.15",
         "--dry-run",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(dry_after.status.success());
     let dry_after_json: serde_json::Value =
         serde_json::from_slice(&dry_after.stdout).expect("dry after json");
@@ -444,30 +454,35 @@ struct ReadOnlyVaultGuard {
 
 #[cfg(unix)]
 impl ReadOnlyVaultGuard {
-    fn lock(root: &std::path::Path) -> Self {
+    fn lock(root: &std::path::Path) -> std::io::Result<Self> {
         set_tree_mode(
             root,
             &TreeModes {
                 file: 0o444,
                 directory: 0o555,
             },
-        );
-        Self {
+        )?;
+        Ok(Self {
             root: root.to_path_buf(),
-        }
+        })
     }
 }
 
 #[cfg(unix)]
 impl Drop for ReadOnlyVaultGuard {
     fn drop(&mut self) {
-        set_tree_mode(
+        if let Err(error) = set_tree_mode(
             &self.root,
             &TreeModes {
                 file: 0o644,
                 directory: 0o755,
             },
-        );
+        ) {
+            eprintln!(
+                "failed to restore fixture permissions at {}: {error}",
+                self.root.display()
+            );
+        }
     }
 }
 
@@ -477,57 +492,103 @@ struct TreeModes {
     directory: u32,
 }
 
-#[cfg(unix)]
-fn set_tree_mode(root: &std::path::Path, modes: &TreeModes) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    // When restoring writable permissions, open directories top-down first.
-    let is_writable = (modes.directory & 0o200) != 0;
-    if is_writable {
-        let directory = std::fs::Permissions::from_mode(modes.directory);
-        let _ = std::fs::set_permissions(root, directory);
-    }
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                set_tree_mode(&path, modes);
-            } else {
-                let _ =
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(modes.file));
-            }
-        }
-    }
-    if !is_writable {
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(modes.directory));
+impl TreeModes {
+    fn is_writable(&self) -> bool {
+        (self.directory & 0o200) != 0
     }
 }
 
-fn collect_tree_fingerprint(root: &std::path::Path) -> Vec<(String, u64)> {
-    fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, u64)>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .expect("read_dir")
-            .flatten()
-            .collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let rel = path
-                .strip_prefix(base)
-                .expect("rel")
-                .to_string_lossy()
-                .into_owned();
-            let meta = entry.metadata().expect("metadata");
-            if meta.is_dir() {
-                walk(base, &path, out);
-            } else {
-                out.push((rel, meta.len()));
-            }
+struct TreeEntry {
+    path: std::path::PathBuf,
+    is_dir: bool,
+    len: u64,
+}
+
+fn tree_entries(root: &std::path::Path) -> std::io::Result<Vec<TreeEntry>> {
+    let mut pending = Vec::with_capacity(64);
+    pending.push(root.to_path_buf());
+    let mut found = Vec::with_capacity(64);
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            record_tree_entry(entry?, &mut pending, &mut found)?;
         }
     }
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out
+    Ok(found)
+}
+
+fn record_tree_entry(
+    entry: std::fs::DirEntry,
+    pending: &mut Vec<std::path::PathBuf>,
+    found: &mut Vec<TreeEntry>,
+) -> std::io::Result<()> {
+    let metadata = entry.metadata()?;
+    let path = entry.path();
+    if metadata.is_dir() {
+        pending.push(path.clone());
+    }
+    found.push(TreeEntry {
+        path,
+        is_dir: metadata.is_dir(),
+        len: metadata.len(),
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_tree_mode(root: &std::path::Path, modes: &TreeModes) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // When restoring writable permissions, open directories top-down first.
+    if modes.is_writable() {
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(modes.directory))?;
+        return set_entries_writable(root, modes);
+    }
+    set_entries_read_only(root, modes)?;
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(modes.directory))
+}
+
+#[cfg(unix)]
+fn set_entries_writable(root: &std::path::Path, modes: &TreeModes) -> std::io::Result<()> {
+    for entry in tree_entries(root)? {
+        set_entry_mode(&entry, modes)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_entries_read_only(root: &std::path::Path, modes: &TreeModes) -> std::io::Result<()> {
+    for entry in tree_entries(root)?.iter().rev() {
+        set_entry_mode(entry, modes)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_entry_mode(entry: &TreeEntry, modes: &TreeModes) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mode = if entry.is_dir {
+        modes.directory
+    } else {
+        modes.file
+    };
+    std::fs::set_permissions(&entry.path, std::fs::Permissions::from_mode(mode))
+}
+
+fn collect_tree_fingerprint(root: &std::path::Path) -> std::io::Result<Vec<(String, u64)>> {
+    let mut out: Vec<(String, u64)> = tree_entries(root)?
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| {
+            let rel = entry
+                .path
+                .strip_prefix(root)
+                .map_err(std::io::Error::other)?;
+            Ok((rel.to_string_lossy().into_owned(), entry.len))
+        })
+        .collect::<std::io::Result<_>>()?;
+    out.sort_unstable_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+    Ok(out)
 }
 
 #[test]
@@ -540,7 +601,7 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
 
     // 1. Initialize both vaults.
     for root in [primary_str, attached_str] {
-        let init = run_mneme(&["workspace", "init", root]);
+        let init = run_mneme(&["workspace", "init", root]).expect("run mneme binary");
         assert!(
             init.status.success(),
             "init failed: {}",
@@ -549,7 +610,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
     }
 
     // 2. Seed an entity + document in the attached vault (no :entity-id: on doc).
-    let attached_status_0 = run_mneme(&["workspace", "status", attached_str]);
+    let attached_status_0 =
+        run_mneme(&["workspace", "status", attached_str]).expect("run mneme binary");
     let attached_rev_0 = serde_json::from_slice::<serde_json::Value>(&attached_status_0.stdout)
         .expect("attached status")["revision"]
         .as_str()
@@ -587,7 +649,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         "commit",
         attached_str,
         attached_cmd_path.to_str().expect("cmd"),
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         seed_att.status.success(),
         "seed attached failed: {}",
@@ -611,7 +674,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         "local-operator",
         "--idempotency-key",
         "import-attached-paper",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         import_att.status.success(),
         "import attached failed: {}",
@@ -636,7 +700,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         "local-operator",
         "--idempotency-key",
         "import-primary-insight",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         import_pri.status.success(),
         "import primary failed: {}",
@@ -644,17 +709,22 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
     );
 
     // Snapshot attached vault state before locking attached vault strictly read-only (0555/0444).
-    let attached_status_before: serde_json::Value =
-        serde_json::from_slice(&run_mneme(&["workspace", "status", attached_str]).stdout)
-            .expect("attached status before");
+    let attached_status_before: serde_json::Value = serde_json::from_slice(
+        &run_mneme(&["workspace", "status", attached_str])
+            .expect("run mneme binary")
+            .stdout,
+    )
+    .expect("attached status before");
     let attached_rev = attached_status_before["revision"]
         .as_str()
         .expect("attached rev")
         .to_owned();
-    let attached_tree_before = collect_tree_fingerprint(&attached_root);
+    let attached_tree_before =
+        collect_tree_fingerprint(&attached_root).expect("fingerprint attached tree");
 
     #[cfg(unix)]
-    let _ro_guard = ReadOnlyVaultGuard::lock(&attached_root);
+    let _ro_guard =
+        ReadOnlyVaultGuard::lock(&attached_root).expect("lock attached vault read-only");
 
     let attach_arg = format!("{attached_str}:user:bookmarks");
 
@@ -670,7 +740,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         "--min-cosine",
         "0.15",
         "--dry-run",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         dry.status.success(),
         "attach dry-run failed: {}",
@@ -702,7 +773,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         &attach_arg,
         "--min-cosine",
         "0.15",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(
         commit.status.success(),
         "attach commit failed: {}",
@@ -716,7 +788,7 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
     // Inspect committed cross-vault relation records: every one must be `proposed`
     // and tagged with `attached-revision` + `attached-locator`, with zero attached
     // documents or source-revisions duplicated into the primary vault.
-    let snap = run_mneme(&["workspace", "snapshot", primary_str]);
+    let snap = run_mneme(&["workspace", "snapshot", primary_str]).expect("run mneme binary");
     assert!(snap.status.success());
     let snap_json: serde_json::Value = serde_json::from_slice(&snap.stdout).expect("snap json");
     let records = snap_json["records"].as_array().expect("records");
@@ -743,7 +815,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         .collect();
     assert_eq!(rel_ids.len(), 5);
     for rel_id in &rel_ids {
-        let rec_out = run_mneme(&["workspace", "record", primary_str, rel_id]);
+        let rec_out =
+            run_mneme(&["workspace", "record", primary_str, rel_id]).expect("run mneme binary");
         assert!(rec_out.status.success());
         let rec_text = String::from_utf8(rec_out.stdout).expect("utf8 record");
         assert!(
@@ -775,7 +848,8 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
         &attach_arg,
         "--min-cosine",
         "0.15",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(repeat.status.success());
     let repeat_json: serde_json::Value =
         serde_json::from_slice(&repeat.stdout).expect("repeat json");
@@ -783,11 +857,15 @@ fn discover_relations_attach_read_only_vault_emits_proposed_cross_vault_links() 
     assert_eq!(repeat_json["newCrossVaultRelations"], 0);
 
     // 7. Attached vault had zero writes and identical status.
-    let attached_status_after: serde_json::Value =
-        serde_json::from_slice(&run_mneme(&["workspace", "status", attached_str]).stdout)
-            .expect("attached status after");
+    let attached_status_after: serde_json::Value = serde_json::from_slice(
+        &run_mneme(&["workspace", "status", attached_str])
+            .expect("run mneme binary")
+            .stdout,
+    )
+    .expect("attached status after");
     assert_eq!(attached_status_after, attached_status_before);
-    let attached_tree_after = collect_tree_fingerprint(&attached_root);
+    let attached_tree_after =
+        collect_tree_fingerprint(&attached_root).expect("fingerprint attached tree");
     assert_eq!(attached_tree_after, attached_tree_before);
 }
 
@@ -797,7 +875,7 @@ fn workspace_status_reports_mixed_scope_warnings() {
     let root = dir.path();
     let root_str = root.to_str().expect("utf8 root");
 
-    let init = run_mneme(&["workspace", "init", root_str]);
+    let init = run_mneme(&["workspace", "init", root_str]).expect("run mneme binary");
     assert!(init.status.success());
     let init_json: serde_json::Value = serde_json::from_slice(&init.stdout).expect("init json");
     assert_eq!(init_json["mixedScopeWarnings"], serde_json::json!([]));
@@ -825,13 +903,17 @@ fn workspace_status_reports_mixed_scope_warnings() {
         "local-operator",
         "--idempotency-key",
         "imp-1",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(imp1.status.success());
 
     // Single scope class -> no warnings.
-    let status1: serde_json::Value =
-        serde_json::from_slice(&run_mneme(&["workspace", "status", root_str]).stdout)
-            .expect("status1");
+    let status1: serde_json::Value = serde_json::from_slice(
+        &run_mneme(&["workspace", "status", root_str])
+            .expect("run mneme binary")
+            .stdout,
+    )
+    .expect("status1");
     assert_eq!(status1["mixedScopeWarnings"], serde_json::json!([]));
 
     // Second doc under same local name (`onix-engineering`) with different scope class (`workspace`).
@@ -846,12 +928,16 @@ fn workspace_status_reports_mixed_scope_warnings() {
         "local-operator",
         "--idempotency-key",
         "imp-2",
-    ]);
+    ])
+    .expect("run mneme binary");
     assert!(imp2.status.success());
 
-    let status2: serde_json::Value =
-        serde_json::from_slice(&run_mneme(&["workspace", "status", root_str]).stdout)
-            .expect("status2");
+    let status2: serde_json::Value = serde_json::from_slice(
+        &run_mneme(&["workspace", "status", root_str])
+            .expect("run mneme binary")
+            .stdout,
+    )
+    .expect("status2");
     let warnings = status2["mixedScopeWarnings"]
         .as_array()
         .expect("mixedScopeWarnings array");

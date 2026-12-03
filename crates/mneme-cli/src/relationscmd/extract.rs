@@ -75,7 +75,7 @@ pub(crate) struct ProposedRelation {
     pub(crate) relation_type: String,
     pub(crate) from: mneme_core::RecordId,
     pub(crate) to: mneme_core::RecordId,
-    pub(crate) properties: std::collections::BTreeMap<String, String>,
+    pub(crate) properties: std::collections::BTreeMap<&'static str, String>,
 }
 
 /// Deterministic output of a relation-discovery pass.
@@ -133,18 +133,36 @@ pub(crate) fn discover_relations(
     // 3. Rarity-weighted TF-IDF lexical neighborhoods
     lexical_neighbors(bounded_docs, config, &mut relations_by_id);
 
+    debug_assert!(bounded_docs.len() <= config.max_documents);
+    debug_assert!(relations_by_id.values().all(|relation| {
+        relation
+            .properties
+            .get("status")
+            .is_some_and(|status| status.as_str() == "proposed")
+    }));
     DiscoveryPlan {
         entities: entities_by_id.into_values().collect(),
         relations: relations_by_id.into_values().collect(),
     }
 }
 
+/// Identity fields for an entity that `ensure_entity` may create.
+#[derive(Clone, Copy)]
+struct EntitySpec<'a> {
+    external_id: &'a str,
+    entity_type: &'a str,
+    label: &'a str,
+}
+
 fn ensure_entity(
     entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
-    external_id: &str,
-    entity_type: &str,
-    label: &str,
+    spec: EntitySpec<'_>,
 ) -> mneme_core::RecordId {
+    let EntitySpec {
+        external_id,
+        entity_type,
+        label,
+    } = spec;
     let record_id = deterministic_record_id(&format!("auto-entity:{external_id}"));
     entities.entry(record_id).or_insert_with(|| ProposedEntity {
         record_id,
@@ -161,14 +179,14 @@ fn insert_relation(
     relation_type: &str,
     from: mneme_core::RecordId,
     to: mneme_core::RecordId,
-    mut properties: std::collections::BTreeMap<String, String>,
+    mut properties: std::collections::BTreeMap<&'static str, String>,
 ) {
     if from == to {
         return;
     }
     let key = format!("auto-rel:{relation_type}:{}:{}", from.to_hex(), to.to_hex());
     let record_id = deterministic_record_id(&key);
-    properties.insert("status".to_owned(), "proposed".to_owned());
+    properties.insert("status", "proposed".to_owned());
     relations
         .entry(record_id)
         .or_insert_with(|| ProposedRelation {
@@ -198,9 +216,22 @@ fn author_relation(
         if slug.is_empty() {
             continue;
         }
-        let target = ensure_entity(entities, &format!("author-{slug}"), "author", raw);
+        debug_assert!(
+            slug.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        );
+        debug_assert_eq!(raw, raw.trim());
+        let external_id = format!("author-{slug}");
+        let target = ensure_entity(
+            entities,
+            EntitySpec {
+                external_id: &external_id,
+                entity_type: "author",
+                label: raw,
+            },
+        );
         let mut props = std::collections::BTreeMap::new();
-        props.insert("source-document".to_owned(), doc.document_id.to_hex());
+        props.insert("source-document", doc.document_id.to_hex());
         insert_relation(relations, "authored_by", doc.entity_id, target, props);
         break;
     }
@@ -233,14 +264,32 @@ fn record_link(
     start: usize,
     url: &str,
 ) {
+    debug_assert!(url.starts_with("http"));
     if let Some(repo) = parse_github_repo(url) {
+        debug_assert!(!repo.is_empty());
         let ext = format!("repo-{}", repo.replace('/', "__"));
-        let target = ensure_entity(entities, &ext, "repo", &format!("github.com/{repo}"));
+        let label = format!("github.com/{repo}");
+        let target = ensure_entity(
+            entities,
+            EntitySpec {
+                external_id: &ext,
+                entity_type: "repo",
+                label: &label,
+            },
+        );
         let props = link_properties(doc, start, url);
         insert_relation(relations, "links_repo", doc.entity_id, target, props);
     } else if let Some(arxiv_id) = parse_arxiv_id(url) {
         let ext = format!("arxiv-{arxiv_id}");
-        let target = ensure_entity(entities, &ext, "paper", &format!("arXiv:{arxiv_id}"));
+        let label = format!("arXiv:{arxiv_id}");
+        let target = ensure_entity(
+            entities,
+            EntitySpec {
+                external_id: &ext,
+                entity_type: "paper",
+                label: &label,
+            },
+        );
         let props = link_properties(doc, start, url);
         insert_relation(relations, "cites_arxiv", doc.entity_id, target, props);
     }
@@ -250,23 +299,16 @@ fn link_properties(
     doc: &DocumentInput,
     start: usize,
     url: &str,
-) -> std::collections::BTreeMap<String, String> {
+) -> std::collections::BTreeMap<&'static str, String> {
     let mut props = std::collections::BTreeMap::new();
-    props.insert("source-document".to_owned(), doc.document_id.to_hex());
-    props.insert("span-start".to_owned(), start.to_string());
-    props.insert(
-        "span-end".to_owned(),
-        start.saturating_add(url.len()).to_string(),
-    );
+    props.insert("source-document", doc.document_id.to_hex());
+    props.insert("span-start", start.to_string());
+    props.insert("span-end", start.saturating_add(url.len()).to_string());
     props
 }
 
-fn unlinked_mentions(
-    documents: &[DocumentInput],
-    existing_entities: &[EntityInput],
-    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
-) {
-    let candidates: Vec<(&EntityInput, String)> = existing_entities
+fn mention_candidates(existing_entities: &[EntityInput]) -> Vec<(&EntityInput, String)> {
+    existing_entities
         .iter()
         .filter(|entity| {
             !matches!(
@@ -282,25 +324,50 @@ fn unlinked_mentions(
                 None
             }
         })
-        .collect();
+        .collect()
+}
+
+fn mention_properties(
+    doc: &DocumentInput,
+    span: WordSpan,
+) -> std::collections::BTreeMap<&'static str, String> {
+    let mut props = std::collections::BTreeMap::new();
+    props.insert("source-document", doc.document_id.to_hex());
+    props.insert("span-start", span.start.to_string());
+    props.insert("span-end", span.end.to_string());
+    props
+}
+
+fn unlinked_mentions(
+    documents: &[DocumentInput],
+    existing_entities: &[EntityInput],
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
+) {
+    let candidates = mention_candidates(existing_entities);
+    debug_assert!(
+        candidates
+            .iter()
+            .all(|(_, needle)| needle.len() >= MIN_MENTION_LEN)
+    );
 
     for doc in documents {
         let lower = doc.text.to_ascii_lowercase();
+        debug_assert_eq!(lower.len(), doc.text.len());
         for (entity, needle) in &candidates {
             if entity.entity_id == doc.entity_id {
                 continue;
             }
-            if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
-                let mut props = std::collections::BTreeMap::new();
-                props.insert("source-document".to_owned(), doc.document_id.to_hex());
-                props.insert("span-start".to_owned(), start.to_string());
-                props.insert("span-end".to_owned(), end.to_string());
+            let needle = WordBoundary {
+                haystack: &lower,
+                needle,
+            };
+            if let Some(span) = find_word_boundary_match(needle) {
                 insert_relation(
                     relations,
                     "mentions",
                     doc.entity_id,
                     entity.entity_id,
-                    props,
+                    mention_properties(doc, span),
                 );
             }
         }
@@ -316,22 +383,24 @@ fn document_term_frequencies(
     let mut term_freqs = Vec::with_capacity(documents.len());
     let mut doc_freq = std::collections::BTreeMap::new();
     for doc in documents {
-        let mut tf = std::collections::BTreeMap::new();
-        for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
-            let count = tf.entry(token).or_insert(0_usize);
-            *count = count.saturating_add(1);
-        }
+        let tf = token_frequencies(doc);
         for term in tf.keys() {
-            match doc_freq.get_mut(term) {
-                Some(count) => *count = usize::saturating_add(*count, 1),
-                None => {
-                    doc_freq.insert(term.clone(), 1);
-                }
-            }
+            super::accumulate_term(&mut doc_freq, term);
         }
         term_freqs.push(tf);
     }
+    debug_assert_eq!(term_freqs.len(), documents.len());
+    debug_assert!(doc_freq.values().all(|&count| count <= documents.len()));
     (term_freqs, doc_freq)
+}
+
+fn token_frequencies(doc: &DocumentInput) -> std::collections::BTreeMap<String, usize> {
+    let mut frequencies = std::collections::BTreeMap::new();
+    for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
+        let count = frequencies.entry(token).or_insert(0_usize);
+        *count = count.saturating_add(1);
+    }
+    frequencies
 }
 
 #[derive(Clone, Copy)]
@@ -479,8 +548,8 @@ fn lexical_neighbors(
             };
             let shared = top_shared_terms(&vectors[idx], &vectors[other]);
             let mut props = std::collections::BTreeMap::new();
-            props.insert("cosine".to_owned(), format!("{cosine:.3}"));
-            props.insert("shared-terms".to_owned(), shared.join(", "));
+            props.insert("cosine", format!("{cosine:.3}"));
+            props.insert("shared-terms", shared.join(", "));
             insert_relation(relations, "lexically_similar", from, to, props);
         }
     }
@@ -562,6 +631,19 @@ fn parse_github_repo(url: &str) -> Option<String> {
 }
 
 fn parse_arxiv_id(url: &str) -> Option<String> {
+    let path = arxiv_path(url)?;
+    let (prefix, suffix) = path.split_once('.')?;
+    let suffix_digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
+    let is_valid_prefix = prefix.len() == 4 && prefix.chars().all(|c| c.is_ascii_digit());
+    let is_valid_suffix = (4..=5).contains(&suffix_digits.len());
+    if is_valid_prefix && is_valid_suffix {
+        Some(format!("{prefix}.{suffix_digits}"))
+    } else {
+        None
+    }
+}
+
+fn arxiv_path(url: &str) -> Option<&str> {
     let stripped = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
@@ -574,16 +656,7 @@ fn parse_arxiv_id(url: &str) -> Option<String> {
         .strip_prefix("abs/")
         .or_else(|| rest.strip_prefix("pdf/"))?;
     let id = path.trim_end_matches(".pdf").split(['?', '#']).next()?;
-    let (prefix, suffix) = id.split_once('.')?;
-    let suffix_digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
-    if prefix.len() == 4
-        && prefix.chars().all(|c| c.is_ascii_digit())
-        && (4..=5).contains(&suffix_digits.len())
-    {
-        Some(format!("{prefix}.{suffix_digits}"))
-    } else {
-        None
-    }
+    Some(id)
 }
 
 fn handle(raw: &str) -> Option<String> {
@@ -619,7 +692,23 @@ fn truncate_label(label: &str, max_chars: usize) -> String {
     label.chars().take(max_chars).collect()
 }
 
-fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+/// A single-word search request: the lowercase haystack and the needle to find.
+#[derive(Clone, Copy)]
+struct WordBoundary<'a> {
+    haystack: &'a str,
+    needle: &'a str,
+}
+
+/// Byte range of the first standalone occurrence of a word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WordSpan {
+    start: usize,
+    end: usize,
+}
+
+fn find_word_boundary_match(search: WordBoundary<'_>) -> Option<WordSpan> {
+    let WordBoundary { haystack, needle } = search;
+    debug_assert!(!needle.is_empty());
     let mut offset_bytes = 0;
     let bytes = haystack.as_bytes();
     while let Some(pos) = haystack.get(offset_bytes..)?.find(needle) {
@@ -631,7 +720,9 @@ fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usiz
             .get(end)
             .is_none_or(|byte| !byte.is_ascii_alphanumeric());
         if is_before_ok && is_after_ok {
-            return Some((start, end));
+            let span = WordSpan { start, end };
+            debug_assert_eq!(haystack.get(span.start..span.end), Some(needle));
+            return Some(span);
         }
         let width = haystack.get(start..)?.chars().next()?.len_utf8();
         offset_bytes = start.checked_add(width)?;
@@ -644,7 +735,6 @@ fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usiz
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
     fn stop_words_are_sorted() {
@@ -657,10 +747,13 @@ mod tests {
     fn word_search_returns_the_standalone_accented_mention() {
         let sentence = "miniéclair, puis éclair.";
         let prefix_bytes = "miniéclair, puis ".len();
-        let bounds = find_word_boundary_match(sentence, "éclair");
-        assert_eq!(bounds.map(|(start, _)| start), Some(prefix_bytes));
+        let bounds = find_word_boundary_match(WordBoundary {
+            haystack: sentence,
+            needle: "éclair",
+        });
+        assert_eq!(bounds.map(|span| span.start), Some(prefix_bytes));
         assert_eq!(
-            bounds.and_then(|(start, end)| sentence.get(start..end)),
+            bounds.and_then(|span| sentence.get(span.start..span.end)),
             Some("éclair")
         );
     }
@@ -695,7 +788,7 @@ mod tests {
             },
         );
 
-        let rel_types: BTreeSet<&str> = plan
+        let rel_types: std::collections::BTreeSet<&str> = plan
             .relations
             .iter()
             .map(|r| r.relation_type.as_str())
