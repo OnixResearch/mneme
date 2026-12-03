@@ -52,19 +52,29 @@ fn commit_records(
         .current_revision()
         .map_err(|error| error.to_string())?;
     workspace
-        .commit(mneme_store::CommitCommand {
-            base,
-            actor: ACTOR.to_owned(),
-            scope: scope.clone(),
-            idempotency_key: key.to_owned(),
-            records,
-            source_blobs,
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
+        .commit(commit_command(scope, key, base, records, source_blobs))
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+fn commit_command(
+    scope: &mneme_core::ScopeId,
+    key: &str,
+    base: mneme_core::WorkspaceRevisionId,
+    records: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+) -> mneme_store::CommitCommand {
+    mneme_store::CommitCommand {
+        base,
+        actor: ACTOR.to_owned(),
+        scope: scope.clone(),
+        idempotency_key: key.to_owned(),
+        records,
+        source_blobs,
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    }
 }
 
 fn format_error(error: mneme_datalog::Error) -> String {
@@ -85,21 +95,29 @@ fn build_projection(
     let revision = workspace
         .current_revision()
         .map_err(|error| error.to_string())?;
+    let request = build_request(scope, revision, bundle, incomplete_extents);
     let mut service = mneme_datalog::Service::new(workspace);
-    service
-        .build(mneme_datalog::BuildRequest {
-            actor: ACTOR.to_owned(),
-            scope: scope.clone(),
-            revision,
-            bundle,
-            limits: limits(),
-            publish: false,
-            incomplete_extents,
-            cancellation: None,
-            access: mneme_memory::Access::Operator,
-            at: None,
-        })
-        .map_err(format_error)
+    service.build(request).map_err(format_error)
+}
+
+fn build_request(
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+    bundle: mneme_datalog::RuleBundle,
+    incomplete_extents: std::collections::BTreeSet<String>,
+) -> mneme_datalog::BuildRequest {
+    mneme_datalog::BuildRequest {
+        actor: ACTOR.to_owned(),
+        scope: scope.clone(),
+        revision,
+        bundle,
+        limits: limits(),
+        publish: false,
+        incomplete_extents,
+        cancellation: None,
+        access: mneme_memory::Access::Operator,
+        at: None,
+    }
 }
 
 fn query_tuples(
@@ -163,6 +181,7 @@ fn collect_atom_vars(target: &mneme_datalog::Atom, vars: &mut std::collections::
 fn collect_rule_vars(rule: &mneme_datalog::Rule) -> std::collections::BTreeSet<String> {
     let mut vars = std::collections::BTreeSet::new();
     collect_atom_vars(&rule.head, &mut vars);
+    let head_var_count = vars.len();
     for lit in &rule.body {
         match lit {
             mneme_datalog::Literal::Positive(a)
@@ -200,6 +219,11 @@ fn collect_rule_vars(rule: &mneme_datalog::Rule) -> std::collections::BTreeSet<S
             mneme_datalog::Literal::Forbidden(_) => {}
         }
     }
+    debug_assert!(vars.len() >= head_var_count);
+    debug_assert!(rule.head.terms.iter().all(|term| match term {
+        mneme_datalog::Term::Variable(name) => vars.contains(name.as_str()),
+        mneme_datalog::Term::Constant(_) => true,
+    }));
     vars
 }
 
@@ -290,12 +314,14 @@ fn permute_and_alpha_rename_bundle(
     let mut rules = Vec::with_capacity(original.rules.len());
     for (rule_idx, rule) in original.rules.iter().enumerate() {
         let orig_vars: Vec<String> = collect_rule_vars(rule).into_iter().collect();
+        let var_count = orig_vars.len();
         let mut fresh_names: Vec<String> = (0..orig_vars.len())
             .map(|i| format!("alpha_{rule_idx}_{i}"))
             .collect();
         rng.shuffle(&mut fresh_names);
         let mapping: std::collections::BTreeMap<String, String> =
             orig_vars.into_iter().zip(fresh_names).collect();
+        debug_assert_eq!(mapping.len(), var_count);
 
         let mut head = rename_atom(&rule.head, &mapping);
         if fault == super::FaultInjection::JoinColumnSwap
@@ -317,6 +343,7 @@ fn permute_and_alpha_rename_bundle(
             body,
         ));
     }
+    debug_assert_eq!(rules.len(), original.rules.len());
     rng.shuffle(&mut rules);
     mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
         id: format!("{}-permuted", original.id),
@@ -459,6 +486,7 @@ fn build_graph_drafts(
         let b = rng.range_usize(0, node_count);
         edges.push((a, b));
     }
+    let seeded_edge_count = edges.len();
     let mut edge_ord = 0_u32;
     for (a, b) in edges {
         drafts.push(mneme_store::RecordDraft {
@@ -472,6 +500,7 @@ fn build_graph_drafts(
         });
         edge_ord = edge_ord.saturating_add(1);
     }
+    debug_assert_eq!(u32::try_from(seeded_edge_count).ok(), Some(edge_ord));
     let block_count = rng.range_usize(1, 3);
     for _ in 0..block_count {
         let a = rng.range_usize(0, node_count);
@@ -487,6 +516,12 @@ fn build_graph_drafts(
         });
         edge_ord = edge_ord.saturating_add(1);
     }
+    debug_assert_eq!(
+        drafts.len(),
+        node_count
+            .saturating_add(seeded_edge_count)
+            .saturating_add(block_count)
+    );
     Ok(drafts)
 }
 
@@ -513,6 +548,8 @@ fn verify_projection_equivalence(
     for pred in ["edge", "path", "tri", "open_reach"] {
         let (res_a, set_a) = query_tuples(workspace, &build_a, pred)?;
         let (res_b, set_b) = query_tuples(workspace, &build_b, pred)?;
+        debug_assert!(set_a.len() <= res_a.rows.len());
+        debug_assert!(set_b.len() <= res_b.rows.len());
         if res_a.status != res_b.status {
             return Err(format!(
                 "MR4 status mismatch on seed {seed} pred {pred}: {:?} vs {:?}",
@@ -643,7 +680,7 @@ fn tlp_rule_bundle(threshold: i64, fault: super::FaultInjection) -> mneme_datalo
     };
     let mut rules = tlp_domain_rules();
     rules.extend(tlp_partition_rules(threshold, pos_op));
-    mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
+    let bundle = mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
         id: "mr5-tlp".to_owned(),
         version: "1".to_owned(),
         schema_version: 3,
@@ -657,7 +694,10 @@ fn tlp_rule_bundle(threshold: i64, fault: super::FaultInjection) -> mneme_datalo
             "has_priority".to_owned(),
         ]),
         rules,
-    })
+    });
+    debug_assert!(bundle.complete_predicates.contains("has_priority"));
+    debug_assert!(bundle.rules.iter().any(|rule| rule.id == "q_missing"));
+    bundle
 }
 
 /// MR5: Ternary Logic Partitioning (TLP) under `Complete` coverage:
@@ -751,6 +791,8 @@ fn build_tlp_score_drafts(
             superseded_by: None,
         },
     );
+    debug_assert_eq!(evidence.record_id, ev_id);
+    debug_assert_eq!(proposed.record_id, asrt_id);
     Ok((asrt_id, vec![evidence, proposed]))
 }
 
@@ -787,6 +829,7 @@ fn build_tlp_seed(
     let mut initial_records = vec![source_rec];
     // At most one proposed assertion per entity.
     let mut assertions_to_accept = Vec::with_capacity(entity_count);
+    let mut missing_count = 0_usize;
 
     for idx in 0..entity_count {
         let Ok(idx_u32) = u32::try_from(idx) else {
@@ -808,8 +851,18 @@ fn build_tlp_seed(
                 build_tlp_score_drafts(seed, idx_u32, entity_id, score, &source)?;
             initial_records.append(&mut drafts);
             assertions_to_accept.push((idx_u32, asrt_id));
+        } else {
+            missing_count = missing_count.saturating_add(1);
         }
     }
+    let expected_records = 1_usize
+        .saturating_add(entity_count)
+        .saturating_add(assertions_to_accept.len().saturating_mul(2));
+    debug_assert_eq!(
+        assertions_to_accept.len().saturating_add(missing_count),
+        entity_count
+    );
+    debug_assert_eq!(initial_records.len(), expected_records);
 
     Ok(TlpSeed {
         threshold,
@@ -828,6 +881,7 @@ fn accept_tlp_assertions(
     if assertions_to_accept.is_empty() {
         return Ok(());
     }
+    let expected_batch_len = assertions_to_accept.len().saturating_mul(2);
     let base = workspace
         .current_revision()
         .map_err(|error| error.to_string())?;
@@ -866,6 +920,8 @@ fn accept_tlp_assertions(
             None,
         ));
     }
+    debug_assert_eq!(accept_batch.len(), expected_batch_len);
+    debug_assert_eq!(accept_batch.len() % 2, 0);
     commit_records(workspace, scope, "tlp-accept", accept_batch, Vec::new())
 }
 
@@ -941,6 +997,11 @@ fn check_tlp_partitions(seed: u64, partitions: &TlpPartitions) -> Result<(), Str
             partitions.miss_set.len()
         ));
     }
+    debug_assert_eq!(
+        union.len(),
+        partitions.pos_set.len() + partitions.neg_set.len() + partitions.miss_set.len()
+    );
+    debug_assert_eq!(union.len(), partitions.true_set.len());
 
     Ok(())
 }
@@ -953,6 +1014,8 @@ fn check_tlp_incomplete(
 ) -> Result<(), String> {
     // Epistemic honesty under Incomplete extent: marking `assertion` incomplete
     // must prevent `q_missing` from claiming Complete coverage.
+    debug_assert!(bundle.complete_predicates.contains("assertion"));
+    debug_assert!(bundle.rules.iter().any(|rule| rule.id == "q_missing"));
     let incomplete_build = build_projection(
         workspace,
         scope,
@@ -1006,6 +1069,11 @@ fn run_tlp_seed(
     )?;
     let partitions = query_tlp_partitions(&mut workspace, &build)?;
     check_tlp_partitions(seed, &partitions)?;
+    debug_assert_eq!(
+        partitions.true_result.status,
+        mneme_datalog::ExecutionStatus::Complete
+    );
+    debug_assert!(partitions.pos_set.is_disjoint(&partitions.neg_set));
     check_tlp_incomplete(seed, &mut workspace, scope, bundle)
 }
 
@@ -1164,6 +1232,7 @@ fn build_shard_drafts(
         labels.insert(to_lbl.clone());
     }
     let label_ids = build_label_ids(seed, shard_tag, &labels)?;
+    debug_assert_eq!(label_ids.len(), labels.len());
     // One entity draft per label plus one relation draft per edge; each edge
     // contributes at most two new labels.
     let mut drafts = Vec::with_capacity(edges.len().saturating_mul(3));
@@ -1197,6 +1266,7 @@ fn build_shard_drafts(
             payload: super::relation_payload(rel_type, from_id, to_id),
         });
     }
+    debug_assert_eq!(drafts.len(), labels.len().saturating_add(edges.len()));
     Ok(drafts)
 }
 
@@ -1208,6 +1278,7 @@ type FederationEdge = (&'static str, String, String);
 fn federation_edges(rng: &mut super::SeededRng) -> Vec<FederationEdge> {
     let node_count = rng.range_usize(5, 8);
     let labels: Vec<String> = (0..node_count).map(|i| format!("svc-{i}")).collect();
+    debug_assert_eq!(labels.len(), node_count);
 
     // Build logical edges spanning a cross-shard triangle (0->1->2->0) plus random edges.
     let mut all_edges = vec![
@@ -1228,6 +1299,10 @@ fn federation_edges(rng: &mut super::SeededRng) -> Vec<FederationEdge> {
         labels[node_count.saturating_sub(1)].clone(),
         labels[0].clone(),
     ));
+    debug_assert_eq!(
+        all_edges.last().map(|(relation, _, _)| *relation),
+        Some("blocks")
+    );
     all_edges
 }
 
@@ -1262,6 +1337,8 @@ fn compare_federated_queries(
             .map_err(format_error)?;
         let f_set: std::collections::BTreeSet<Vec<mneme_core::Value>> =
             f_res.rows.iter().map(|row| row.values.clone()).collect();
+        debug_assert!(s_set.len() <= s_res.rows.len());
+        debug_assert!(f_set.len() <= f_res.rows.len());
 
         if s_res.status != f_res.status {
             return Err(format!(
@@ -1293,6 +1370,8 @@ fn build_federated_service<'a>(
     scope: &mneme_core::ScopeId,
     bundle: &mneme_datalog::RuleBundle,
 ) -> Result<(mneme_datalog::Service<'a>, mneme_datalog::Build), String> {
+    debug_assert!(!bundle.rules.is_empty());
+    debug_assert!(!attachments.is_empty());
     let primary_rev = ws_primary
         .current_revision()
         .map_err(|error| error.to_string())?;
@@ -1325,6 +1404,7 @@ fn run_federation_seed(
 ) -> Result<(), String> {
     let mut rng = super::SeededRng::new(seed.wrapping_mul(109).wrapping_add(6));
     let all_edges = federation_edges(&mut rng);
+    let total_edges = all_edges.len();
 
     // Single consolidated vault holds all logical edges in one vault.
     let (_tmp_single, mut ws_single) = super::fresh_workspace()?;
@@ -1338,6 +1418,13 @@ fn run_federation_seed(
     )?;
 
     let [primary_edges, shard_a_edges, shard_b_edges] = partition_federation_edges(all_edges);
+    debug_assert_eq!(
+        primary_edges
+            .len()
+            .saturating_add(shard_a_edges.len())
+            .saturating_add(shard_b_edges.len()),
+        total_edges
+    );
 
     let (_tmp_p, mut ws_primary) = super::fresh_workspace()?;
     let (tmp_s1, mut ws_shard1) = super::fresh_workspace()?;
@@ -1370,6 +1457,14 @@ fn run_federation_seed(
             revision: None,
         });
     }
+    debug_assert_eq!(
+        attachments.len(),
+        if fault == super::FaultInjection::FederationShardDrop {
+            1
+        } else {
+            2
+        }
+    );
     let (mut fed_service, fed_build) =
         build_federated_service(&mut ws_primary, attachments, scope, bundle)?;
 

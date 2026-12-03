@@ -45,31 +45,52 @@ fn sibling_binary(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 fn resolve_cli_binary() -> Result<std::path::PathBuf, String> {
-    if let Ok(explicit) = std::env::var("MNEME_BIN") {
-        let path = std::path::PathBuf::from(explicit);
-        if path.is_file() {
-            return Ok(path);
-        }
+    if let Some(explicit) = explicit_binary_override() {
+        return Ok(explicit);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if exe.file_name().and_then(|n| n.to_str()) == Some("mneme") {
-            return Ok(exe);
-        }
-        // When invoked as `target/<profile>/deps/<test-bin>`, check `target/<profile>/mneme`.
-        if let Some(found) = sibling_binary(&exe) {
-            return Ok(found);
-        }
+    if let Some(found) = executable_or_sibling_binary() {
+        return Ok(found);
     }
+    build_mneme_binary()
+}
 
-    // Fallback for `cargo test -p mneme-eval` when `mneme` has not yet been compiled:
-    // build `mneme-cli` once in the current workspace.
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir
+/// Read one process environment variable at the suite's shell boundary.
+fn process_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn explicit_binary_override() -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(process_env("MNEME_BIN")?);
+    path.is_file().then_some(path)
+}
+
+fn executable_or_sibling_binary() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if exe.file_name().and_then(|n| n.to_str()) == Some("mneme") {
+        return Some(exe);
+    }
+    // When invoked as `target/<profile>/deps/<test-bin>`, check `target/<profile>/mneme`.
+    sibling_binary(&exe)
+}
+
+/// Fallback for `cargo test -p mneme-eval` when `mneme` has not been compiled
+/// yet: build `mneme-cli` once in the current workspace.
+fn build_mneme_binary() -> Result<std::path::PathBuf, String> {
+    let workspace_root = workspace_root()?;
+    let cargo = process_env("CARGO").unwrap_or_else(|| "cargo".to_owned());
+    run_cargo_build(&cargo, workspace_root)?;
+    built_binary_path(workspace_root)
+}
+
+fn workspace_root() -> Result<&'static std::path::Path, String> {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
-        .ok_or_else(|| "cannot locate workspace root for mneme-cli build".to_owned())?;
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let output = std::process::Command::new(&cargo)
+        .ok_or_else(|| "cannot locate workspace root for mneme-cli build".to_owned())
+}
+
+fn run_cargo_build(cargo: &str, workspace_root: &std::path::Path) -> Result<(), String> {
+    let output = std::process::Command::new(cargo)
         .current_dir(workspace_root)
         .args(["build", "--locked", "-p", "mneme-cli", "--bin", "mneme"])
         .output()
@@ -80,6 +101,10 @@ fn resolve_cli_binary() -> Result<std::path::PathBuf, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    Ok(())
+}
+
+fn built_binary_path(workspace_root: &std::path::Path) -> Result<std::path::PathBuf, String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(profile_dir) = exe.parent().and_then(std::path::Path::parent)
     {
@@ -182,6 +207,8 @@ fn index_repo(
 }
 
 type SymbolEntry = (String, String, u64, u64, String);
+type SymbolName = (String, String);
+type ProjectedSymbol = (SymbolEntry, SymbolName);
 type RelationEntry = (String, String, String);
 
 /// Load every retained source blob keyed by its pinned `(record, revision)`.
@@ -249,27 +276,32 @@ fn slice_source_text(
         .map(str::to_owned)
 }
 
+/// Entity type and label identifying one code symbol.
+struct SymbolIdentity<'a> {
+    entity_type: &'a str,
+    label: &'a str,
+}
+
 fn symbol_keys(
-    etype: &str,
-    label: &str,
+    identity: SymbolIdentity<'_>,
     span: &mneme_core::SourceSpan,
     slice: String,
-) -> (SymbolEntry, (String, String)) {
+) -> ProjectedSymbol {
     (
         (
-            etype.to_owned(),
-            label.to_owned(),
+            identity.entity_type.to_owned(),
+            identity.label.to_owned(),
             span.start(),
             span.end(),
             slice,
         ),
-        (etype.to_owned(), label.to_owned()),
+        (identity.entity_type.to_owned(), identity.label.to_owned()),
     )
 }
 
 type ProjectedSymbols = (
     std::collections::BTreeSet<SymbolEntry>,
-    std::collections::BTreeSet<(String, String)>,
+    std::collections::BTreeSet<SymbolName>,
 );
 
 fn project_symbols(
@@ -279,66 +311,95 @@ fn project_symbols(
     let mut symbols = std::collections::BTreeSet::new();
     let mut symbol_names = std::collections::BTreeSet::new();
     for rec in records {
-        if rec.kind != mneme_core::RecordKind::Entity {
-            continue;
-        }
-        let Some(etype) = rec
-            .payload
-            .get("entity-type")
-            .and_then(mneme_core::Value::as_symbol)
-            .map(mneme_core::Symbol::as_str)
-        else {
+        let Some((symbol, name)) = project_symbol_record(rec, sources)? else {
             continue;
         };
-        let Some(label) = rec
-            .payload
-            .get("label")
-            .and_then(mneme_core::Value::as_string)
-        else {
-            continue;
-        };
-
-        if matches!(
-            etype,
-            "module" | "fn" | "struct" | "trait" | "enum" | "type" | "test"
-        ) {
-            let props = rec
-                .payload
-                .get("properties")
-                .and_then(mneme_core::Value::as_dictionary)
-                .ok_or_else(|| format!("symbol {label} missing properties"))?;
-            let span_val = props
-                .get(&mneme_core::Value::symbol("span"))
-                .ok_or_else(|| format!("symbol {label} missing span"))?;
-            let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
-                .map_err(|error| error.to_string())?;
-            let src_ref_val = props
-                .get(&mneme_core::Value::symbol("source"))
-                .ok_or_else(|| format!("symbol {label} missing source pin"))?;
-            let src_ref = mneme_core::Reference::from_value(src_ref_val, &mneme_core::Path::root())
-                .map_err(|error| error.to_string())?;
-            let mneme_core::Reference::Pinned {
-                target: sid,
-                revision: srev,
-                ..
-            } = src_ref
-            else {
-                return Err(format!("symbol {label} has non-pinned source ref"));
-            };
-            let bytes = sources
-                .get(&(sid, srev))
-                .ok_or_else(|| format!("missing source bytes for symbol {label}"))?;
-            let slice = slice_source_text(bytes, &span, label)?;
-            let (symbol, name) = symbol_keys(etype, label, &span, slice);
-            symbols.insert(symbol);
-            symbol_names.insert(name);
-        }
+        symbols.insert(symbol);
+        symbol_names.insert(name);
     }
     Ok((symbols, symbol_names))
 }
 
-fn relation_key(rtype: &str, from_label: &str, to_label: &str) -> RelationEntry {
-    (rtype.to_owned(), from_label.to_owned(), to_label.to_owned())
+fn project_symbol_record(
+    rec: &mneme_core::RecordEnvelope,
+    sources: &std::collections::BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>>,
+) -> Result<Option<ProjectedSymbol>, String> {
+    if rec.kind != mneme_core::RecordKind::Entity {
+        return Ok(None);
+    }
+    let Some(etype) = rec
+        .payload
+        .get("entity-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .map(mneme_core::Symbol::as_str)
+    else {
+        return Ok(None);
+    };
+    let Some(label) = rec
+        .payload
+        .get("label")
+        .and_then(mneme_core::Value::as_string)
+    else {
+        return Ok(None);
+    };
+    if !matches!(
+        etype,
+        "module" | "fn" | "struct" | "trait" | "enum" | "type" | "test"
+    ) {
+        return Ok(None);
+    }
+    let props = rec
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .ok_or_else(|| format!("symbol {label} missing properties"))?;
+    let span_val = props
+        .get(&mneme_core::Value::symbol("span"))
+        .ok_or_else(|| format!("symbol {label} missing span"))?;
+    let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
+        .map_err(|error| error.to_string())?;
+    let src_ref_val = props
+        .get(&mneme_core::Value::symbol("source"))
+        .ok_or_else(|| format!("symbol {label} missing source pin"))?;
+    let src_ref = mneme_core::Reference::from_value(src_ref_val, &mneme_core::Path::root())
+        .map_err(|error| error.to_string())?;
+    let mneme_core::Reference::Pinned {
+        target: sid,
+        revision: srev,
+        ..
+    } = src_ref
+    else {
+        return Err(format!("symbol {label} has non-pinned source ref"));
+    };
+    let bytes = sources
+        .get(&(sid, srev))
+        .ok_or_else(|| format!("missing source bytes for symbol {label}"))?;
+    let slice = slice_source_text(bytes, &span, label)?;
+    let (symbol, name) = symbol_keys(
+        SymbolIdentity {
+            entity_type: etype,
+            label,
+        },
+        &span,
+        slice,
+    );
+    debug_assert_eq!(symbol.1, label);
+    debug_assert_eq!(name.1, label);
+    Ok(Some((symbol, name)))
+}
+
+/// Source and target labels of one projected relation.
+struct RelationEndpoints<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+fn relation_key(rtype: &str, endpoints: RelationEndpoints<'_>) -> RelationEntry {
+    (
+        rtype.to_owned(),
+        endpoints.from.to_owned(),
+        endpoints.to.to_owned(),
+    )
 }
 
 fn project_relations(
@@ -346,10 +407,12 @@ fn project_relations(
     id_to_label: &std::collections::BTreeMap<mneme_core::RecordId, String>,
 ) -> std::collections::BTreeSet<RelationEntry> {
     let mut relations = std::collections::BTreeSet::new();
+    let mut relation_records = 0_usize;
     for rec in records {
         if rec.kind != mneme_core::RecordKind::Relation {
             continue;
         }
+        relation_records = relation_records.saturating_add(1);
         let Some(rtype) = rec
             .payload
             .get("relation-type")
@@ -378,9 +441,20 @@ fn project_relations(
         if let (Some(from_label), Some(to_label)) =
             (id_to_label.get(&from_id), id_to_label.get(&to_id))
         {
-            relations.insert(relation_key(rtype, from_label, to_label));
+            relations.insert(relation_key(
+                rtype,
+                RelationEndpoints {
+                    from: from_label,
+                    to: to_label,
+                },
+            ));
         }
     }
+    debug_assert!(relations.len() <= relation_records);
+    debug_assert!(relations.iter().all(|(_, from, to)| {
+        id_to_label.values().any(|label| label == from)
+            && id_to_label.values().any(|label| label == to)
+    }));
     relations
 }
 
@@ -451,6 +525,8 @@ fn render_rust_module(fn_names: &[String], callee: Option<&str>, trivia: TriviaS
             out.push_str(&format!("pub fn {name}() {{}}\n"));
         }
     }
+    debug_assert_eq!(out.matches("pub fn ").count(), fn_names.len());
+    debug_assert!(fn_names.iter().all(|name| out.contains(name.as_str())));
     out
 }
 
@@ -469,6 +545,8 @@ fn seed_commit_one(
         format!("alpha_{seed}_old"),
     ];
     let b_funcs = vec!["helper_0".to_owned(), format!("beta_{seed}_1")];
+    debug_assert_eq!(a_funcs.len(), 3);
+    debug_assert!(a_funcs.iter().any(|name| name.ends_with("_old")));
     write_repo_file(
         &repo.join("src/lib.rs"),
         "mod mod_a;\nmod mod_b;\nmod ephemeral;\n\npub fn entry() {\n    mod_a::alpha_0();\n}\n",
@@ -503,6 +581,8 @@ fn seed_commit_two(
     for extra in 0..new_count {
         a_funcs_v2.push(format!("alpha_{seed}_added_{extra}"));
     }
+    debug_assert!(new_count >= 1);
+    debug_assert_eq!(a_funcs_v2.len(), 2_usize.saturating_add(new_count));
     write_repo_file(
         &repo.join("src/mod_a.rs"),
         &render_rust_module(&a_funcs_v2, Some("mod_b"), TriviaStyle::VerboseTrivia),
@@ -565,6 +645,8 @@ fn run_incremental_confluence_seed(seed: u64, fault: super::FaultInjection) -> R
 
     let inc_graph = read_code_graph(&inc_vault)?;
     let full_graph = read_code_graph(&full_vault)?;
+    debug_assert!(!inc_graph.symbols.is_empty());
+    debug_assert_eq!(inc_graph.symbol_names.len(), inc_graph.symbols.len());
 
     if inc_graph.symbols != full_graph.symbols {
         return Err(format!(
@@ -657,6 +739,8 @@ fn run_trivia_invariance_seed(seed: u64, fault: super::FaultInjection) -> Result
 
     let clean_graph = read_code_graph(&vault_clean)?;
     let trivia_graph = read_code_graph(&vault_trivia)?;
+    debug_assert!(!clean_graph.symbol_names.is_empty() && !trivia_graph.symbol_names.is_empty());
+    debug_assert_eq!(clean_graph.symbol_names.len(), clean_graph.symbols.len());
 
     if clean_graph.symbol_names != trivia_graph.symbol_names {
         return Err(format!(

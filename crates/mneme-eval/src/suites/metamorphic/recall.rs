@@ -122,8 +122,12 @@ fn generate_doc(
     for _ in 0..word_count {
         words.push(*rng.pick(VOCAB));
     }
+    debug_assert_eq!(words.len(), word_count);
+    debug_assert!(word_count >= 2);
+    let joined_words = words.join(" ");
     let claim_value = format!("{} {}", words[0], words[1]);
-    let source_text = format!("Document {ordinal} records {} in detail.", words.join(" "));
+    let source_text = format!("Document {ordinal} records {joined_words} in detail.");
+    debug_assert!(source_text.contains(joined_words.as_str()));
     GeneratedDoc {
         ordinal,
         entity_id: super::seeded_record_id(seed, 0x10_u8.wrapping_add(tag_delta), ordinal),
@@ -240,6 +244,9 @@ fn build_doc_initial_drafts(
             superseded_by: None,
         },
     );
+    debug_assert_eq!(entity.record_id, doc.entity_id);
+    debug_assert_eq!(source_rec.record_id, doc.source_id);
+    debug_assert_eq!(evidence.record_id, doc.evidence_id);
     Ok((vec![entity, source_rec, evidence, proposed], source_blob))
 }
 
@@ -281,6 +288,8 @@ fn accept_doc(
         mneme_core::Reference::local(doc.decision_id, mneme_core::RecordKind::Decision),
         None,
     );
+    debug_assert_eq!(decision.record_id, doc.decision_id);
+    debug_assert_eq!(accepted.record_id, doc.assertion_id);
     commit_batch(
         workspace,
         scope,
@@ -331,6 +340,8 @@ fn retract_doc(
         mneme_core::Reference::local(retract_decision_id, mneme_core::RecordKind::Decision),
         None,
     );
+    debug_assert_eq!(decision.record_id, retract_decision_id);
+    debug_assert_eq!(retracted.record_id, doc.assertion_id);
     commit_batch(
         workspace,
         scope,
@@ -380,6 +391,8 @@ fn run_query(
     request.max_context_bytes = RECALL_MAX_CONTEXT_BYTES;
     request.max_quote_bytes = RECALL_MAX_QUOTE_BYTES;
     request.max_time_ms = RECALL_MAX_TIME_MS;
+    debug_assert!(!query.is_empty());
+    debug_assert_eq!(request.max_items, RECALL_MAX_ITEMS);
     mneme_recall::Service::new(workspace)
         .recall(request)
         .map_err(|error| error.to_string())
@@ -415,6 +428,7 @@ fn run_foreign_scope_seed(
         commit_doc_separately(&mut workspace, &doc, target, "cedar")?;
         docs.push(doc);
     }
+    debug_assert_eq!(docs.len(), doc_count);
 
     let query = format!("{} {}", *rng.pick(VOCAB), *rng.pick(VOCAB));
     let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
@@ -429,6 +443,7 @@ fn run_foreign_scope_seed(
         )?;
         baseline.push(fingerprint_candidates(&resp));
     }
+    debug_assert_eq!(baseline.len(), modes.len());
 
     // Inject high-BM25 adversarial documents repeating query terms 10x into foreign scopes.
     let repeated_query = std::iter::repeat_n(query.as_str(), 10)
@@ -508,6 +523,7 @@ fn run_commit_order_seed(
         };
         docs.push(generate_doc(seed, ordinal_u32, &mut rng, 0));
     }
+    debug_assert_eq!(docs.len(), doc_count);
 
     // Workspace A: forward order, one commit per doc + accept.
     let (_temp_a, mut ws_a) = super::fresh_workspace()?;
@@ -529,6 +545,8 @@ fn run_commit_order_seed(
         merged_records.append(&mut recs);
         merged_blobs.push(blob);
     }
+    debug_assert_eq!(merged_blobs.len(), reversed.len());
+    debug_assert_eq!(merged_records.len(), reversed.len().saturating_mul(4));
     commit_batch(
         &mut ws_b,
         target,
@@ -598,6 +616,7 @@ fn build_monotonic_docs(
     doc_count: usize,
     secondary_token: &str,
 ) -> Result<Vec<GeneratedDoc>, String> {
+    debug_assert!(doc_count >= 2);
     let mut docs = Vec::with_capacity(doc_count);
     for ordinal in 0..doc_count {
         let Ok(ordinal_u32) = u32::try_from(ordinal) else {
@@ -619,22 +638,26 @@ fn build_monotonic_docs(
         }
         docs.push(doc);
     }
+    debug_assert_eq!(docs.len(), doc_count);
     Ok(docs)
 }
 
-fn boost_target_doc(
-    base_docs: &[GeneratedDoc],
-    query_token: &str,
-    secondary_token: &str,
-) -> Vec<GeneratedDoc> {
+/// The exact query term and the secondary term shared by the boost fixtures.
+#[derive(Clone, Copy)]
+struct BoostTokens<'a> {
+    query: &'a str,
+    secondary: &'a str,
+}
+
+fn boost_target_doc(base_docs: &[GeneratedDoc], tokens: BoostTokens<'_>) -> Vec<GeneratedDoc> {
     let mut boosted_docs = base_docs.to_vec();
     boosted_docs[0].claim_value = format!(
-        "{} {query_token} {query_token} {secondary_token}",
-        boosted_docs[0].claim_value
+        "{} {} {} {}",
+        boosted_docs[0].claim_value, tokens.query, tokens.query, tokens.secondary
     );
     boosted_docs[0].source_text = format!(
-        "{} {query_token} {query_token} {secondary_token}",
-        boosted_docs[0].source_text
+        "{} {} {} {}",
+        boosted_docs[0].source_text, tokens.query, tokens.query, tokens.secondary
     );
     boosted_docs
 }
@@ -653,6 +676,8 @@ fn verify_retraction_phase(
     workspace: &mut mneme_store::Workspace,
     phase: &RetractionPhase<'_>,
 ) -> Result<(), String> {
+    debug_assert!(!phase.boosted_docs.is_empty());
+    debug_assert!(phase.boosted_lex.candidates.len() <= RECALL_MAX_ITEMS);
     let before_retract_assertions: Vec<mneme_core::RecordId> = phase
         .boosted_lex
         .candidates
@@ -736,12 +761,20 @@ fn run_monotonic_seed(
 
     let doc_count = rng.range_usize(4, 7);
     let base_docs = build_monotonic_docs(seed, &mut rng, doc_count, secondary_token)?;
+    debug_assert_eq!(base_docs.len(), doc_count);
+    debug_assert!(base_docs.len() >= 2);
 
     // Part A: Monotonic exact-term boost.
     let target_assertion_id = base_docs[0].assertion_id;
     let base_target_score = base_target_score(target, &base_docs, &query, target_assertion_id)?;
 
-    let boosted_docs = boost_target_doc(&base_docs, query_token, secondary_token);
+    let boosted_docs = boost_target_doc(
+        &base_docs,
+        BoostTokens {
+            query: query_token,
+            secondary: secondary_token,
+        },
+    );
 
     let (_temp_boost, mut ws_boost) = super::fresh_workspace()?;
     for doc in &boosted_docs {

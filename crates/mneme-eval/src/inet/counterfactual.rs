@@ -19,6 +19,15 @@ pub const GATE_MIN_SPEEDUP: f64 = 2.0;
 /// Pre-registered minimum counterfactual batch size `K` for the adoption gate.
 pub const GATE_MIN_SCENARIOS: u32 = 64;
 
+/// The two operand weights combined by one semiring operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeightPair {
+    /// Left operand weight.
+    pub lhs: u64,
+    /// Right operand weight.
+    pub rhs: u64,
+}
+
 /// Binary semiring operator for an internal justification node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,20 +40,20 @@ pub enum SemiringOp {
 
 impl SemiringOp {
     /// Evaluate the exact integer semiring operation.
-    pub const fn apply(self, lhs: u64, rhs: u64) -> u64 {
+    pub const fn apply(self, operands: WeightPair) -> u64 {
         match self {
             SemiringOp::And => {
-                if lhs < rhs {
-                    lhs
+                if operands.lhs < operands.rhs {
+                    operands.lhs
                 } else {
-                    rhs
+                    operands.rhs
                 }
             }
             SemiringOp::Or => {
-                if lhs > rhs {
-                    lhs
+                if operands.lhs > operands.rhs {
+                    operands.lhs
                 } else {
-                    rhs
+                    operands.rhs
                 }
             }
         }
@@ -74,7 +83,7 @@ pub struct ProvenanceDag {
 
 /// One batch of `K` counterfactual source-retraction scenarios.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CounterfactualBatch {
+pub struct ScenarioBatch {
     /// Number of counterfactual scenarios (must be a non-zero power of two).
     pub scenario_count: u32,
     /// For each scenario `k`, sorted source indices retracted to `0`.
@@ -111,7 +120,7 @@ pub enum SchedulePolicy {
 
 /// Result of reducing a counterfactual provenance net to normal form.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InetEvaluation {
+pub struct Evaluation {
     /// Root epistemic weight for each scenario `k in 0..K`.
     pub results: Vec<u64>,
     /// Exact number of active-pair interactions executed.
@@ -124,8 +133,8 @@ pub struct InetEvaluation {
 
 /// Admitted counterfactual result verified against Mneme's supersession bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdmittedCounterfactual {
-    pub evaluation: InetEvaluation,
+pub struct AdmittedEvaluation {
+    pub evaluation: Evaluation,
     pub snapshot_revision: String,
     pub eligibility_generation: u64,
 }
@@ -231,25 +240,37 @@ impl SplitMix64 {
     }
 }
 
+/// Node and source counts of one deterministic provenance DAG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DagShape {
+    /// Total node count, including source leaves.
+    pub node_count: u32,
+    /// Number of source leaves; must be positive and below `node_count`.
+    pub source_count: u32,
+}
+
+impl DagShape {
+    fn validate(self) -> Result<(), String> {
+        if self.source_count == 0 || self.node_count <= self.source_count {
+            return Err("node_count must exceed positive source_count".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// Build a deterministic, realistic layered justification DAG with `node_count`
 /// total nodes (`source_count` source leaves and `node_count - source_count`
 /// internal `And`/`Or` gates with fan-out sharing).
-pub fn deterministic_provenance_dag(
-    node_count: u32,
-    source_count: u32,
-    seed: u64,
-) -> Result<ProvenanceDag, String> {
-    if source_count == 0 || node_count <= source_count {
-        return Err("node_count must exceed positive source_count".to_owned());
-    }
+pub fn deterministic_provenance_dag(shape: DagShape, seed: u64) -> Result<ProvenanceDag, String> {
+    shape.validate()?;
     let mut rng = SplitMix64::new(seed);
-    let mut nodes = Vec::with_capacity(u32_as_usize(node_count));
-    push_source_nodes(&mut nodes, &mut rng, source_count);
-    push_layered_gates(&mut nodes, &mut rng, node_count);
+    let mut nodes = Vec::with_capacity(u32_as_usize(shape.node_count));
+    push_source_nodes(&mut nodes, &mut rng, shape.source_count);
+    push_layered_gates(&mut nodes, &mut rng, shape.node_count);
     Ok(ProvenanceDag {
         nodes,
-        source_count,
-        root: node_count.saturating_sub(1),
+        source_count: shape.source_count,
+        root: shape.node_count.saturating_sub(1),
     })
 }
 
@@ -268,8 +289,8 @@ fn push_source_nodes(nodes: &mut Vec<DagNode>, rng: &mut SplitMix64, source_coun
 fn push_layered_gates(nodes: &mut Vec<DagNode>, rng: &mut SplitMix64, node_count: u32) {
     let source_count = usize_as_u32(nodes.len());
     let internal_count = node_count.saturating_sub(source_count);
-    for offset in 0..internal_count {
-        let id = source_count.saturating_add(offset);
+    for gate_index in 0..internal_count {
+        let id = source_count.saturating_add(gate_index);
         let window_start = id.saturating_sub(source_count.max(32));
         let span = id.saturating_sub(window_start);
         let left = window_start.saturating_add(rng.next_range(u64::from(span)));
@@ -278,28 +299,36 @@ fn push_layered_gates(nodes: &mut Vec<DagNode>, rng: &mut SplitMix64, node_count
         if right == left && id >= 1 {
             right = (left.saturating_add(1)) % id;
         }
-        let op = gate_op(offset);
+        let op = gate_op(gate_index);
         nodes.push(DagNode::Gate { op, left, right });
     }
 }
 
-fn gate_op(offset: u32) -> SemiringOp {
-    if offset.is_multiple_of(3) {
+fn gate_op(gate_index: u32) -> SemiringOp {
+    if gate_index.is_multiple_of(3) {
         SemiringOp::Or
     } else {
         SemiringOp::And
     }
 }
 
+/// Scenario count and retraction count of one counterfactual batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchShape {
+    /// Number of counterfactual scenarios; must be a non-zero power of two.
+    pub scenario_count: u32,
+    /// Number of sources retracted per scenario.
+    pub retractions_per_scenario: u32,
+}
+
 /// Build a deterministic batch of `scenario_count` counterfactual scenarios
 /// retracting `retractions_per_scenario` sources per scenario.
-pub fn deterministic_counterfactual_batch(
+pub fn deterministic_batch(
     source_count: u32,
-    scenario_count: u32,
-    retractions_per_scenario: u32,
+    shape: BatchShape,
     seed: u64,
-) -> Result<CounterfactualBatch, String> {
-    if scenario_count == 0 || !scenario_count.is_power_of_two() {
+) -> Result<ScenarioBatch, String> {
+    if shape.scenario_count == 0 || !shape.scenario_count.is_power_of_two() {
         return Err("scenario_count must be a non-zero power of two".to_owned());
     }
     if source_count == 0 {
@@ -309,12 +338,12 @@ pub fn deterministic_counterfactual_batch(
     // Hot-subset skew models realistic counterfactual queries where scenarios
     // challenge overlapping suspect sources while most of the vault stays fixed.
     let hot_pool = std::num::NonZeroU32::new(source_count / 4).unwrap_or(std::num::NonZeroU32::MIN);
-    let retractions = u32_as_usize(retractions_per_scenario);
-    let retracted_per_scenario: Vec<Vec<u32>> = (0..scenario_count)
+    let retractions = u32_as_usize(shape.retractions_per_scenario);
+    let retracted_per_scenario: Vec<Vec<u32>> = (0..shape.scenario_count)
         .map(|scenario| scenario_retractions(scenario, retractions, hot_pool, &mut rng))
         .collect();
-    Ok(CounterfactualBatch {
-        scenario_count,
+    Ok(ScenarioBatch {
+        scenario_count: shape.scenario_count,
         retracted_per_scenario,
     })
 }
@@ -343,7 +372,7 @@ fn scenario_retractions(
 /// node is computed once per scenario (memoized across all fan-out consumers).
 pub fn evaluate_dag_memoized(
     dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
+    batch: &ScenarioBatch,
 ) -> Result<Vec<u64>, String> {
     validate_dag_and_batch(dag, batch)?;
     let base_sources = base_source_weights(dag);
@@ -422,6 +451,7 @@ pub fn evaluate_dag_oracle(
 
 /// Evaluate one retraction scenario from scratch, memoizing each node once.
 fn evaluate_scenario_oracle(dag: &ProvenanceDag, retracted: &[u32], root_idx: usize) -> u64 {
+    debug_assert!(root_idx < dag.nodes.len());
     let retracted_set: std::collections::BTreeSet<u32> = retracted.iter().copied().collect();
     let mut memo = Vec::with_capacity(dag.nodes.len());
     for node in &dag.nodes {
@@ -430,12 +460,14 @@ fn evaluate_scenario_oracle(dag: &ProvenanceDag, retracted: &[u32], root_idx: us
                 source_index,
                 base_weight,
             } => oracle_source_weight(&retracted_set, source_index, base_weight),
-            DagNode::Gate { op, left, right } => {
-                op.apply(node_value(&memo, left), node_value(&memo, right))
-            }
+            DagNode::Gate { op, left, right } => op.apply(WeightPair {
+                lhs: node_value(&memo, left),
+                rhs: node_value(&memo, right),
+            }),
         };
         memo.push(val);
     }
+    debug_assert_eq!(memo.len(), dag.nodes.len());
     memo.get(root_idx).copied().unwrap_or(0)
 }
 
@@ -455,7 +487,7 @@ fn node_value(values: &[u64], index: u32) -> u64 {
     values.get(u32_as_usize(index)).copied().unwrap_or(0)
 }
 
-fn validate_dag_and_batch(dag: &ProvenanceDag, batch: &CounterfactualBatch) -> Result<(), String> {
+fn validate_dag_and_batch(dag: &ProvenanceDag, batch: &ScenarioBatch) -> Result<(), String> {
     validate_dag(dag)?;
     validate_batch(batch)
 }
@@ -492,7 +524,7 @@ fn validate_dag_node(idx: usize, node: DagNode, source_count: u32) -> Result<(),
     Ok(())
 }
 
-fn validate_batch(batch: &CounterfactualBatch) -> Result<(), String> {
+fn validate_batch(batch: &ScenarioBatch) -> Result<(), String> {
     if batch.scenario_count == 0 || !batch.scenario_count.is_power_of_two() {
         return Err("scenario_count must be a non-zero power of two".to_owned());
     }
@@ -509,10 +541,43 @@ struct Port {
     slot: u8,
 }
 
+impl Port {
+    const fn new(node: u32, slot: u8) -> Self {
+        Self { node, slot }
+    }
+}
+
 const NULL_PORT: Port = Port {
     node: u32::MAX,
     slot: 0,
 };
+
+/// One active pair of arena nodes, stored with `left <= right`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActivePair {
+    left: u32,
+    right: u32,
+}
+
+impl ActivePair {
+    const fn from_ports(a: Port, b: Port) -> Self {
+        if a.node <= b.node {
+            Self {
+                left: a.node,
+                right: b.node,
+            }
+        } else {
+            Self {
+                left: b.node,
+                right: a.node,
+            }
+        }
+    }
+
+    const fn endpoints(self) -> (u32, u32) {
+        (self.left, self.right)
+    }
+}
 
 /// Lafont Interaction Combinators (`Con`/`Dup`/`Era`) extended with exact
 /// epistemic semiring agents (`Val`/`Op2`/`Op1`).
@@ -538,7 +603,7 @@ struct ArenaNode {
 struct Arena {
     nodes: Vec<ArenaNode>,
     free: Vec<u32>,
-    active_pairs: std::collections::VecDeque<(u32, u32)>,
+    active_pairs: std::collections::VecDeque<ActivePair>,
     live_nodes: u32,
     peak_live_nodes: u32,
     fuel: u64,
@@ -582,6 +647,8 @@ impl Arena {
         if self.live_nodes > self.peak_live_nodes {
             self.peak_live_nodes = self.live_nodes;
         }
+        debug_assert!(self.live_nodes <= usize_as_u32(self.nodes.len()));
+        debug_assert!(self.peak_live_nodes >= self.live_nodes);
         Ok(id)
     }
 
@@ -600,17 +667,12 @@ impl Arena {
         let b_idx = u32_as_usize(b.node);
         self.nodes[a_idx].ports[usize::from(a.slot)] = b;
         self.nodes[b_idx].ports[usize::from(b.slot)] = a;
-        if a.slot == 0
-            && b.slot == 0
+        let is_principal_pair = a.slot == 0 && b.slot == 0;
+        if is_principal_pair
             && self.nodes[a_idx].agent != Agent::Root
             && self.nodes[b_idx].agent != Agent::Root
         {
-            let pair = if a.node < b.node {
-                (a.node, b.node)
-            } else {
-                (b.node, a.node)
-            };
-            self.active_pairs.push_back(pair);
+            self.active_pairs.push_back(ActivePair::from_ports(a, b));
         }
     }
 
@@ -620,7 +682,7 @@ impl Arena {
             SchedulePolicy::Lifo | SchedulePolicy::Fifo => SplitMix64::new(0),
         };
         while !self.active_pairs.is_empty() {
-            let Some((a, b)) = self.next_active_pair(schedule, &mut rng) else {
+            let Some(pair) = self.next_active_pair(schedule, &mut rng) else {
                 break;
             };
             let Some(fuel) = mneme_kernel::budget::charge(self.fuel, 1, self.config.max_fuel)
@@ -628,7 +690,7 @@ impl Arena {
                 return Err("interaction fuel budget exhausted".to_owned());
             };
             self.fuel = fuel;
-            self.interact(a, b)?;
+            self.interact(pair)?;
         }
         Ok(())
     }
@@ -637,7 +699,7 @@ impl Arena {
         &mut self,
         schedule: SchedulePolicy,
         rng: &mut SplitMix64,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<ActivePair> {
         match schedule {
             SchedulePolicy::Lifo => self.active_pairs.pop_back(),
             SchedulePolicy::Fifo => self.active_pairs.pop_front(),
@@ -649,9 +711,12 @@ impl Arena {
         }
     }
 
-    fn interact(&mut self, a_id: u32, b_id: u32) -> Result<(), String> {
+    fn interact(&mut self, pair: ActivePair) -> Result<(), String> {
+        let (a_id, b_id) = pair.endpoints();
+        debug_assert_ne!(a_id, b_id);
         let node_a = self.release(a_id);
         let node_b = self.release(b_id);
+        debug_assert!(node_a.agent != Agent::Free && node_b.agent != Agent::Free);
         match (node_a.agent, node_b.agent) {
             (Agent::Era, other) => self.interact_era(other, node_b.ports),
             (other, Agent::Era) => self.interact_era(other, node_a.ports),
@@ -696,10 +761,10 @@ impl Arena {
                 self.interact_val_op2(value, op, node_a.ports[1], node_a.ports[2])
             }
             (Agent::Val { value: rhs }, Agent::Op1 { op, lhs }) => {
-                self.interact_val_op1(op, lhs, rhs, node_b.ports[1])
+                self.interact_val_op1(op, WeightPair { lhs, rhs }, node_b.ports[1])
             }
             (Agent::Op1 { op, lhs }, Agent::Val { value: rhs }) => {
-                self.interact_val_op1(op, lhs, rhs, node_a.ports[1])
+                self.interact_val_op1(op, WeightPair { lhs, rhs }, node_a.ports[1])
             }
             (Agent::Con { label }, Agent::Op2 { op }) => {
                 self.distribute_con_op2(label, node_a.ports, op, node_b.ports)
@@ -747,10 +812,28 @@ impl Arena {
         is_annihilate: bool,
     ) -> Result<(), String> {
         if is_annihilate {
-            self.connect(ports_a[1], ports_b[1]);
-            self.connect(ports_a[2], ports_b[2]);
-            return Ok(());
+            return self.annihilate_combinators(ports_a, ports_b);
         }
+        self.commute_combinators(agent_a, ports_a, agent_b, ports_b)
+    }
+
+    fn annihilate_combinators(
+        &mut self,
+        ports_a: [Port; 3],
+        ports_b: [Port; 3],
+    ) -> Result<(), String> {
+        self.connect(ports_a[1], ports_b[1]);
+        self.connect(ports_a[2], ports_b[2]);
+        Ok(())
+    }
+
+    fn commute_combinators(
+        &mut self,
+        agent_a: Agent,
+        ports_a: [Port; 3],
+        agent_b: Agent,
+        ports_b: [Port; 3],
+    ) -> Result<(), String> {
         // Standard Lafont 4-node commutation diamond.
         let a1 = self.alloc(agent_a)?;
         let a2 = self.alloc(agent_a)?;
@@ -804,11 +887,10 @@ impl Arena {
     fn interact_val_op1(
         &mut self,
         op: SemiringOp,
-        lhs: u64,
-        rhs: u64,
+        operands: WeightPair,
         out: Port,
     ) -> Result<(), String> {
-        let result = op.apply(lhs, rhs);
+        let result = op.apply(operands);
         let val = self.alloc(Agent::Val { value: result })?;
         self.connect(Port { node: val, slot: 0 }, out);
         Ok(())
@@ -828,75 +910,29 @@ impl Arena {
         let op_right = self.alloc(Agent::Op2 { op })?;
         let out_con = self.alloc(Agent::Con { label })?;
 
-        self.connect(
-            Port {
-                node: demux,
-                slot: 0,
-            },
-            op_ports[1],
-        );
-        self.connect(
-            Port {
-                node: op_left,
-                slot: 0,
-            },
+        self.connect(Port::new(demux, 0), op_ports[1]);
+        self.wire_op2_operand(
+            Port::new(op_left, 0),
             con_ports[1],
+            Port::new(demux, 1),
+            Port::new(out_con, 1),
         );
-        self.connect(
-            Port {
-                node: op_left,
-                slot: 1,
-            },
-            Port {
-                node: demux,
-                slot: 1,
-            },
-        );
-        self.connect(
-            Port {
-                node: op_left,
-                slot: 2,
-            },
-            Port {
-                node: out_con,
-                slot: 1,
-            },
-        );
-        self.connect(
-            Port {
-                node: op_right,
-                slot: 0,
-            },
+        self.wire_op2_operand(
+            Port::new(op_right, 0),
             con_ports[2],
+            Port::new(demux, 2),
+            Port::new(out_con, 2),
         );
-        self.connect(
-            Port {
-                node: op_right,
-                slot: 1,
-            },
-            Port {
-                node: demux,
-                slot: 2,
-            },
-        );
-        self.connect(
-            Port {
-                node: op_right,
-                slot: 2,
-            },
-            Port {
-                node: out_con,
-                slot: 2,
-            },
-        );
-        self.connect(
-            Port {
-                node: out_con,
-                slot: 0,
-            },
-            op_ports[2],
-        );
+        self.connect(Port::new(out_con, 0), op_ports[2]);
+        debug_assert_eq!(self.nodes[u32_as_usize(demux)].ports[0], op_ports[1]);
+        debug_assert_eq!(self.nodes[u32_as_usize(out_con)].ports[0], op_ports[2]);
         Ok(())
+    }
+
+    fn wire_op2_operand(&mut self, op: Port, con_in: Port, demux_out: Port, out_con_in: Port) {
+        self.connect(op, con_in);
+        self.connect(op, demux_out);
+        self.connect(op, out_con_in);
     }
 
     fn distribute_con_op1(
@@ -910,122 +946,105 @@ impl Arena {
         let op_left = self.alloc(Agent::Op1 { op, lhs })?;
         let op_right = self.alloc(Agent::Op1 { op, lhs })?;
         let out_con = self.alloc(Agent::Con { label })?;
-        self.connect(
-            Port {
-                node: op_left,
-                slot: 0,
-            },
-            con_ports[1],
-        );
-        self.connect(
-            Port {
-                node: op_left,
-                slot: 1,
-            },
-            Port {
-                node: out_con,
-                slot: 1,
-            },
-        );
-        self.connect(
-            Port {
-                node: op_right,
-                slot: 0,
-            },
-            con_ports[2],
-        );
-        self.connect(
-            Port {
-                node: op_right,
-                slot: 1,
-            },
-            Port {
-                node: out_con,
-                slot: 2,
-            },
-        );
-        self.connect(
-            Port {
-                node: out_con,
-                slot: 0,
-            },
-            out,
-        );
+        self.wire_op1_operand(Port::new(op_left, 0), con_ports[1], Port::new(out_con, 1));
+        self.wire_op1_operand(Port::new(op_right, 0), con_ports[2], Port::new(out_con, 2));
+        self.connect(Port::new(out_con, 0), out);
         Ok(())
+    }
+
+    fn wire_op1_operand(&mut self, op: Port, con_in: Port, out_con_in: Port) {
+        self.connect(op, con_in);
+        self.connect(op, out_con_in);
     }
 }
 
 /// Compile a provenance DAG + counterfactual retraction batch into the bounded
 /// Interaction Combinator arena, reduce under `schedule`, and read back the
 /// normal form and exact `interaction_fuel`.
-pub fn evaluate_inet_counterfactual(
+pub fn evaluate_net(
     dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
+    batch: &ScenarioBatch,
     config: ArenaConfig,
     schedule: SchedulePolicy,
-) -> Result<InetEvaluation, String> {
+) -> Result<Evaluation, String> {
     validate_dag_and_batch(dag, batch)?;
     let mut arena = Arena::new(config);
     let root = arena.alloc(Agent::Root)?;
     let fanout = compute_fanouts(dag);
     let source_profiles = build_source_profiles(dag, batch);
+    debug_assert_eq!(source_profiles.len(), u32_as_usize(dag.source_count));
     let mut consumer_ports: Vec<Vec<Port>> = vec![Vec::new(); dag.nodes.len()];
-    let root_idx = u32_as_usize(dag.root);
-    consumer_ports[root_idx].push(Port {
-        node: root,
-        slot: 0,
-    });
-
-    // Allocate one producer port per DAG node (topologically), wiring fan-out
-    // `Dup` trees or `Era` nodes for every node's consumers.
-    let mut gate_nodes: Vec<Option<u32>> = vec![None; dag.nodes.len()];
-    for (idx, node) in dag.nodes.iter().enumerate() {
-        if let DagNode::Gate { op, left, right } = *node {
-            let gate_id = arena.alloc(Agent::Op2 { op })?;
-            gate_nodes[idx] = Some(gate_id);
-            let left_idx = u32_as_usize(left);
-            let right_idx = u32_as_usize(right);
-            consumer_ports[left_idx].push(Port {
-                node: gate_id,
-                slot: 0,
-            });
-            consumer_ports[right_idx].push(Port {
-                node: gate_id,
-                slot: 1,
-            });
-        }
-    }
-
-    for (idx, node) in dag.nodes.iter().enumerate() {
-        let producer = match *node {
-            DagNode::Source { source_index, .. } => {
-                let profile = &source_profiles[u32_as_usize(source_index)];
-                build_compressed_con_tree(&mut arena, profile, 0)?
-            }
-            DagNode::Gate { .. } => {
-                let Some(gate_id) = gate_nodes[idx] else {
-                    return Err("internal gate allocation missing".to_owned());
-                };
-                Port {
-                    node: gate_id,
-                    slot: 2,
-                }
-            }
-        };
-        let consumers = &consumer_ports[idx];
-        debug_assert_eq!(consumers.len(), fanout[idx]);
-        wire_fanout(&mut arena, producer, consumers, usize_as_u32(idx))?;
-    }
-
+    consumer_ports[u32_as_usize(dag.root)].push(Port::new(root, 0));
+    let gate_nodes = allocate_provenance_gates(&mut arena, dag, &mut consumer_ports)?;
+    debug_assert_eq!(gate_nodes.len(), dag.nodes.len());
+    wire_provenance_nodes(
+        &mut arena,
+        dag,
+        &source_profiles,
+        &consumer_ports,
+        &gate_nodes,
+        &fanout,
+    )?;
     arena.reduce_all(schedule)?;
     let start = arena.nodes[u32_as_usize(root)].ports[0];
     let (results, normal_form_digest) = readback_root(&arena, start, batch.scenario_count)?;
-    Ok(InetEvaluation {
+    Ok(Evaluation {
         results,
         interaction_fuel: arena.fuel,
         peak_live_nodes: arena.peak_live_nodes,
         normal_form_digest,
     })
+}
+
+fn allocate_provenance_gates(
+    arena: &mut Arena,
+    dag: &ProvenanceDag,
+    consumer_ports: &mut [Vec<Port>],
+) -> Result<Vec<Option<u32>>, String> {
+    let mut gate_nodes: Vec<Option<u32>> = vec![None; dag.nodes.len()];
+    for (idx, node) in dag.nodes.iter().enumerate() {
+        if let DagNode::Gate { op, left, right } = *node {
+            let gate_id = arena.alloc(Agent::Op2 { op })?;
+            gate_nodes[idx] = Some(gate_id);
+            consumer_ports[u32_as_usize(left)].push(Port::new(gate_id, 0));
+            consumer_ports[u32_as_usize(right)].push(Port::new(gate_id, 1));
+        }
+    }
+    debug_assert_eq!(gate_nodes.len(), dag.nodes.len());
+    debug_assert_eq!(consumer_ports.len(), dag.nodes.len());
+    Ok(gate_nodes)
+}
+
+fn wire_provenance_nodes(
+    arena: &mut Arena,
+    dag: &ProvenanceDag,
+    source_profiles: &[Vec<u64>],
+    consumer_ports: &[Vec<Port>],
+    gate_nodes: &[Option<u32>],
+    fanout: &[usize],
+) -> Result<(), String> {
+    // Allocate one producer port per DAG node (topologically), wiring fan-out
+    // `Dup` trees or `Era` nodes for every node's consumers.
+    debug_assert_eq!(consumer_ports.len(), dag.nodes.len());
+    debug_assert_eq!(gate_nodes.len(), dag.nodes.len());
+    for (idx, node) in dag.nodes.iter().enumerate() {
+        let producer = match *node {
+            DagNode::Source { source_index, .. } => {
+                let profile = &source_profiles[u32_as_usize(source_index)];
+                build_compressed_con_tree(arena, profile, 0)?
+            }
+            DagNode::Gate { .. } => {
+                let Some(gate_id) = gate_nodes[idx] else {
+                    return Err("internal gate allocation missing".to_owned());
+                };
+                Port::new(gate_id, 2)
+            }
+        };
+        let consumers = &consumer_ports[idx];
+        debug_assert_eq!(consumers.len(), fanout[idx]);
+        wire_fanout(arena, producer, consumers, usize_as_u32(idx))?;
+    }
+    Ok(())
 }
 
 fn compute_fanouts(dag: &ProvenanceDag) -> Vec<usize> {
@@ -1047,7 +1066,7 @@ fn compute_fanouts(dag: &ProvenanceDag) -> Vec<usize> {
     fanout
 }
 
-fn build_source_profiles(dag: &ProvenanceDag, batch: &CounterfactualBatch) -> Vec<Vec<u64>> {
+fn build_source_profiles(dag: &ProvenanceDag, batch: &ScenarioBatch) -> Vec<Vec<u64>> {
     let base_weights = base_source_weights(dag);
     let scenario_len = u32_as_usize(batch.scenario_count);
     let mut profiles: Vec<Vec<u64>> = base_weights
@@ -1112,6 +1131,8 @@ fn build_compressed_con_tree(
                 let Some(left_port) = outputs.pop() else {
                     return Err("missing left Con child".to_owned());
                 };
+                debug_assert_eq!(left_port.slot, 0);
+                debug_assert_eq!(right_port.slot, 0);
                 let con = arena.alloc(Agent::Con { label: level })?;
                 arena.connect(Port { node: con, slot: 1 }, left_port);
                 arena.connect(Port { node: con, slot: 2 }, right_port);
@@ -1119,6 +1140,7 @@ fn build_compressed_con_tree(
             }
         }
     }
+    debug_assert_eq!(outputs.len(), 1);
     outputs
         .pop()
         .ok_or_else(|| "compressed Con tree produced no root".to_owned())
@@ -1153,10 +1175,12 @@ fn wire_fanout(
         frontier.push(Port { node: dup, slot: 2 });
         frontier.push(Port { node: dup, slot: 1 });
     }
+    debug_assert_eq!(frontier.len(), total);
     for (source, &target) in frontier.into_iter().zip(consumers.iter()) {
         arena.connect(source, target);
         next_consumer = next_consumer.saturating_add(1);
     }
+    debug_assert_eq!(next_consumer, total);
     Ok(())
 }
 
@@ -1168,9 +1192,11 @@ fn readback_root(
     start: Port,
     scenario_count: u32,
 ) -> Result<(Vec<u64>, String), String> {
+    debug_assert!(scenario_count.is_power_of_two());
     let scenario_len = u32_as_usize(scenario_count);
     let depth_bits = scenario_count.trailing_zeros();
     let mut results = vec![0_u64; scenario_len];
+    let mut assigned = 0_u32;
     let mut hasher = blake3::Hasher::new();
 
     // Iterative DFS walking the normal-form tree rooted at `start`.
@@ -1188,6 +1214,7 @@ fn readback_root(
                     let s_bits = usize_as_u32(scenario);
                     if (s_bits & mask) == pattern {
                         *cell = value;
+                        assigned = assigned.saturating_add(1);
                     }
                 }
             }
@@ -1208,17 +1235,18 @@ fn readback_root(
             }
         }
     }
+    debug_assert_eq!(assigned, scenario_count);
     Ok((results, hasher.finalize().to_hex().to_string()))
 }
 
 /// Admit a counterfactual INet evaluation against Mneme's snapshot, schema,
 /// authorization, and erasure supersession bindings (preserving
 /// [`super::consumer::decision::superseded`]).
-pub fn admit_counterfactual_batch(
+pub fn admit_batch(
     bound: &super::consumer::request::Bindings,
     current: &super::consumer::request::Bindings,
-    evaluation: InetEvaluation,
-) -> Result<AdmittedCounterfactual, super::consumer::decision::Refusal> {
+    evaluation: Evaluation,
+) -> Result<AdmittedEvaluation, super::consumer::decision::Refusal> {
     if bound.snapshot.workspace != current.snapshot.workspace {
         return Err(super::consumer::decision::Refusal::ForeignWorkspace);
     }
@@ -1226,7 +1254,7 @@ pub fn admit_counterfactual_batch(
     if !stale.is_empty() {
         return Err(super::consumer::decision::Refusal::Superseded(stale));
     }
-    Ok(AdmittedCounterfactual {
+    Ok(AdmittedEvaluation {
         evaluation,
         snapshot_revision: current.snapshot.revision.clone(),
         eligibility_generation: current.erasure.eligibility_generation,
@@ -1239,7 +1267,7 @@ pub fn admit_counterfactual_batch(
 /// zero parity drift against the independent DAG oracle.
 pub fn verify_lafont_confluence(
     dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
+    batch: &ScenarioBatch,
     config: ArenaConfig,
     schedules: u32,
 ) -> Result<ConfluenceReport, String> {
@@ -1247,7 +1275,7 @@ pub fn verify_lafont_confluence(
         return Err("schedules must be positive".to_owned());
     }
     let oracle = evaluate_dag_oracle(dag, batch)?;
-    let baseline = evaluate_inet_counterfactual(dag, batch, config, SchedulePolicy::Lifo)?;
+    let baseline = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
     let confluence_baseline = ConfluenceBaseline {
         oracle: &oracle,
         run: &baseline,
@@ -1274,14 +1302,14 @@ fn schedule_policy(idx: u32) -> SchedulePolicy {
 
 fn verify_schedules(
     dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
+    batch: &ScenarioBatch,
     config: ArenaConfig,
     schedules: u32,
     baseline: &ConfluenceBaseline<'_>,
 ) -> Result<u32, String> {
     let mut parity_mismatches = baseline_parity(baseline)?;
     for idx in 0..schedules {
-        let run = evaluate_inet_counterfactual(dag, batch, config, schedule_policy(idx))?;
+        let run = evaluate_net(dag, batch, config, schedule_policy(idx))?;
         parity_mismatches =
             parity_mismatches.saturating_add(count_mismatches(&run.results, baseline.oracle));
         check_schedule_confluence(idx, &run, baseline.run)?;
@@ -1291,7 +1319,7 @@ fn verify_schedules(
 
 struct ConfluenceBaseline<'a> {
     oracle: &'a [u64],
-    run: &'a InetEvaluation,
+    run: &'a Evaluation,
 }
 
 fn baseline_parity(baseline: &ConfluenceBaseline<'_>) -> Result<u32, String> {
@@ -1306,8 +1334,8 @@ fn baseline_parity(baseline: &ConfluenceBaseline<'_>) -> Result<u32, String> {
 
 fn check_schedule_confluence(
     idx: u32,
-    run: &InetEvaluation,
-    baseline: &InetEvaluation,
+    run: &Evaluation,
+    baseline: &Evaluation,
 ) -> Result<(), String> {
     if run.results != baseline.results {
         return Err(format!(
@@ -1341,25 +1369,25 @@ fn count_mismatches(left: &[u64], right: &[u64]) -> u32 {
 /// Execute the pre-registered `#5` counterfactual provenance benchmark gate
 /// across `scenario_counts` (e.g. `500`-node DAG x `K in {16, 64, 256}`).
 pub fn run_benchmark_gate(
-    node_count: u32,
-    source_count: u32,
+    shape: DagShape,
     scenario_counts: &[u32],
     repetitions: u32,
 ) -> Result<BenchmarkGateReport, String> {
     if repetitions == 0 {
         return Err("repetitions must be positive".to_owned());
     }
-    let dag = deterministic_provenance_dag(node_count, source_count, 0x05_c0de_2026)?;
+    let dag = deterministic_provenance_dag(shape, 0x05_c0de_2026)?;
+    debug_assert_eq!(dag.source_count, shape.source_count);
     let config = ArenaConfig::standard();
+    let spec = GateSpec {
+        node_count: shape.node_count,
+        source_count: shape.source_count,
+        repetitions,
+    };
+    let mut samples = GateSamples::new(repetitions);
     let mut points = Vec::with_capacity(scenario_counts.len());
     let mut gate_points_seen = 0_u32;
     let mut has_all_gate_points_passed = true;
-    let mut dag_samples_ns: Vec<u64> = Vec::with_capacity(u32_as_usize(repetitions));
-    let mut inet_samples_ns: Vec<u64> = Vec::with_capacity(u32_as_usize(repetitions));
-    let spec = GateSpec {
-        node_count,
-        repetitions,
-    };
     for &scenario_count in scenario_counts {
         let batch = deterministic_counterfactual_batch(
             source_count,
@@ -1405,22 +1433,109 @@ pub fn run_benchmark_gate(
         }
         points.push(point);
     }
+    debug_assert_eq!(points.len(), scenario_counts.len());
     let verdict = if gate_points_seen > 0 && has_all_gate_points_passed {
         GateVerdict::Go
     } else {
         GateVerdict::NoGo
     };
     Ok(BenchmarkGateReport {
-        node_count,
-        source_count,
+        node_count: shape.node_count,
+        source_count: shape.source_count,
         repetitions,
         points,
         verdict,
     })
 }
 
+fn measure_scenario_gate_point(
+    dag: &ProvenanceDag,
+    spec: &GateSpec,
+    scenario_count: u32,
+    config: ArenaConfig,
+    samples: &mut GateSamples,
+) -> Result<GatePoint, String> {
+    let batch = deterministic_batch(
+        spec.source_count,
+        BatchShape {
+            scenario_count,
+            retractions_per_scenario: 2,
+        },
+        0x05_ba7c_0000_u64.saturating_add(u64::from(scenario_count)),
+    )?;
+    debug_assert_eq!(batch.scenario_count, scenario_count);
+    let oracle = evaluate_dag_oracle(dag, &batch)?;
+    collect_gate_samples(dag, &batch, &oracle, config, spec.repetitions, samples)?;
+    debug_assert!(!samples.dag_samples_ns.is_empty() && !samples.inet_samples_ns.is_empty());
+    let arms = GateArms {
+        dag_samples_ns: &samples.dag_samples_ns,
+        inet_samples_ns: &samples.inet_samples_ns,
+        parity_mismatches: samples.parity_mismatches,
+        interaction_fuel: samples.interaction_fuel,
+        peak_live_nodes: samples.peak_live_nodes,
+    };
+    Ok(scenario_gate_point(spec, scenario_count, &arms))
+}
+
+struct GateSamples {
+    dag_samples_ns: Vec<u64>,
+    inet_samples_ns: Vec<u64>,
+    parity_mismatches: u32,
+    interaction_fuel: u64,
+    peak_live_nodes: u32,
+}
+
+impl GateSamples {
+    fn new(repetitions: u32) -> Self {
+        Self {
+            dag_samples_ns: Vec::with_capacity(u32_as_usize(repetitions)),
+            inet_samples_ns: Vec::with_capacity(u32_as_usize(repetitions)),
+            parity_mismatches: 0,
+            interaction_fuel: 0,
+            peak_live_nodes: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.dag_samples_ns.clear();
+        self.inet_samples_ns.clear();
+        self.parity_mismatches = 0;
+        self.interaction_fuel = 0;
+        self.peak_live_nodes = 0;
+    }
+}
+
+fn collect_gate_samples(
+    dag: &ProvenanceDag,
+    batch: &ScenarioBatch,
+    oracle: &[u64],
+    config: ArenaConfig,
+    repetitions: u32,
+    samples: &mut GateSamples,
+) -> Result<(), String> {
+    samples.reset();
+    // Warm-up run for both arms before timing.
+    let _ = evaluate_dag_memoized(dag, batch)?;
+    let _ = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
+    for _ in 0..repetitions {
+        let (dag_ns, inet_ns, mismatches, fuel, peak) =
+            time_repetition(dag, batch, oracle, config)?;
+        samples.dag_samples_ns.push(dag_ns);
+        samples.inet_samples_ns.push(inet_ns);
+        samples.parity_mismatches = samples.parity_mismatches.saturating_add(mismatches);
+        samples.interaction_fuel = fuel;
+        samples.peak_live_nodes = peak;
+    }
+    samples.dag_samples_ns.sort_unstable();
+    samples.inet_samples_ns.sort_unstable();
+    debug_assert_eq!(samples.dag_samples_ns.len(), u32_as_usize(repetitions));
+    debug_assert_eq!(samples.inet_samples_ns.len(), u32_as_usize(repetitions));
+    Ok(())
+}
+
 struct GateSpec {
     node_count: u32,
+    source_count: u32,
     repetitions: u32,
 }
 
@@ -1464,7 +1579,7 @@ fn scenario_gate_point(spec: &GateSpec, scenario_count: u32, arms: &GateArms<'_>
 #[allow(unknown_lints, ambient_clock)] // benchmark harness measures real wall-clock duration
 fn time_repetition(
     dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
+    batch: &ScenarioBatch,
     oracle: &[u64],
     config: ArenaConfig,
 ) -> Result<(u64, u64, u32, u64, u32), String> {
@@ -1474,7 +1589,7 @@ fn time_repetition(
     let mut parity_mismatches = count_mismatches(&dag_out, oracle);
 
     let inet_start = std::time::Instant::now();
-    let inet_out = evaluate_inet_counterfactual(dag, batch, config, SchedulePolicy::Lifo)?;
+    let inet_out = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
     let inet_ns = elapsed_nanos_u64(inet_start.elapsed());
     parity_mismatches =
         parity_mismatches.saturating_add(count_mismatches(&inet_out.results, oracle));
