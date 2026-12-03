@@ -335,7 +335,7 @@ fn read_bounded_line<B: BufRead>(
 /// Classify one non-empty buffered line, discarding the rest of an over-long one.
 fn classify_request_line<'a, B: BufRead>(
     input: &mut B,
-    buffer: &'a mut Vec<u8>,
+    buffer: &'a [u8],
 ) -> Result<Option<RequestLine<'a>>, crate::CliError> {
     if buffer.len() > MAX_REQUEST_LINE_BYTES {
         discard_over_long_remainder(input, buffer)?;

@@ -846,10 +846,12 @@ fn guarded_read_options() -> std::fs::OpenOptions {
         target_os = "dragonfly"
     ))]
     {
-        debug_assert!(
-            OPEN_GUARD_FLAGS != 0,
-            "guarded miner file reads must keep non-zero O_NOFOLLOW | O_NONBLOCK flags"
-        );
+        const {
+            assert!(
+                OPEN_GUARD_FLAGS != 0,
+                "guarded miner file reads must keep non-zero O_NOFOLLOW | O_NONBLOCK flags"
+            );
+        }
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_GUARD_FLAGS);
     }
     options
@@ -871,14 +873,6 @@ fn require_regular_file(
             path.display()
         )));
     }
-    debug_assert!(
-        !metadata.file_type().is_symlink(),
-        "O_NOFOLLOW must refuse a symbolic-link miner filePath"
-    );
-    debug_assert!(
-        metadata.file_type().is_file(),
-        "a guarded open that passed the check must yield a regular file"
-    );
     Ok(())
 }
 
