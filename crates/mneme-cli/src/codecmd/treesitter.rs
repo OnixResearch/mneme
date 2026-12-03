@@ -16,28 +16,33 @@ pub(crate) enum LanguageKind {
 }
 
 impl LanguageKind {
+    const EXTENSIONS: [(&'static str, LanguageKind); 11] = [
+        ("rs", LanguageKind::Rust),
+        ("tsx", LanguageKind::Tsx),
+        ("ts", LanguageKind::TypeScript),
+        ("mts", LanguageKind::TypeScript),
+        ("cts", LanguageKind::TypeScript),
+        ("js", LanguageKind::JavaScript),
+        ("mjs", LanguageKind::JavaScript),
+        ("cjs", LanguageKind::JavaScript),
+        ("jsx", LanguageKind::JavaScript),
+        ("py", LanguageKind::Python),
+        ("nix", LanguageKind::Nix),
+    ];
+
     /// Classify a repository-relative path by extension.
     pub(crate) fn from_path(path: &str) -> Self {
-        const EXTENSIONS: [(&str, LanguageKind); 11] = [
-            ("rs", LanguageKind::Rust),
-            ("tsx", LanguageKind::Tsx),
-            ("ts", LanguageKind::TypeScript),
-            ("mts", LanguageKind::TypeScript),
-            ("cts", LanguageKind::TypeScript),
-            ("js", LanguageKind::JavaScript),
-            ("mjs", LanguageKind::JavaScript),
-            ("cjs", LanguageKind::JavaScript),
-            ("jsx", LanguageKind::JavaScript),
-            ("py", LanguageKind::Python),
-            ("nix", LanguageKind::Nix),
-        ];
         path.rsplit_once('.')
-            .and_then(|(_, suffix)| {
-                EXTENSIONS.iter().find_map(|(extension, language)| {
-                    suffix.eq_ignore_ascii_case(extension).then_some(*language)
-                })
-            })
+            .and_then(|(_, suffix)| Self::from_extension(suffix))
             .unwrap_or(Self::Other)
+    }
+
+    fn from_extension(extension: &str) -> Option<Self> {
+        Self::EXTENSIONS.iter().find_map(|(candidate, language)| {
+            extension
+                .eq_ignore_ascii_case(candidate)
+                .then_some(*language)
+        })
     }
 
     /// Stable lowercase language tag.
@@ -149,77 +154,85 @@ pub(crate) struct ParsedFile {
     pub(crate) references: Vec<ParsedReference>,
 }
 
-/// Parse `bytes` for `path` using the appropriate Tree-sitter grammar.
-pub(crate) fn parse_file(path: &str, bytes: &[u8]) -> Result<ParsedFile, String> {
-    let language = LanguageKind::from_path(path);
-    if language == LanguageKind::Other {
-        return Ok(ParsedFile {
+impl ParsedFile {
+    fn empty(path: &str, language: LanguageKind) -> Self {
+        Self {
             path: path.to_owned(),
             language,
             symbols: Vec::new(),
             references: Vec::new(),
-        });
+        }
+    }
+}
+
+/// Parse `bytes` for `path` using the appropriate Tree-sitter grammar.
+pub(crate) fn parse_file(path: &str, bytes: &[u8]) -> Result<ParsedFile, String> {
+    let language = LanguageKind::from_path(path);
+    if language == LanguageKind::Other {
+        return Ok(ParsedFile::empty(path, language));
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
-        return Ok(ParsedFile {
-            path: path.to_owned(),
-            language: LanguageKind::Other,
-            symbols: Vec::new(),
-            references: Vec::new(),
-        });
+        return Ok(ParsedFile::empty(path, LanguageKind::Other));
     };
+    let tree = parse_tree(path, bytes, language)?;
+    let mut ctx = ExtractCtx::new(text);
+    extract_tree(&mut ctx, language, tree.root_node());
+    Ok(ctx.finish(path, language))
+}
+
+fn parse_tree(
+    path: &str,
+    bytes: &[u8],
+    language: LanguageKind,
+) -> Result<tree_sitter::Tree, String> {
+    let ts_lang =
+        ts_language(language).ok_or_else(|| format!("no tree-sitter grammar for {path}"))?;
     let mut parser = tree_sitter::Parser::new();
-    let ts_lang: tree_sitter::Language = match language {
+    parser
+        .set_language(&ts_lang)
+        .map_err(|error| format!("tree-sitter language init failed for {path}: {error}"))?;
+    parser
+        .parse(bytes, None)
+        .ok_or_else(|| format!("tree-sitter failed to parse {path}"))
+}
+
+fn ts_language(language: LanguageKind) -> Option<tree_sitter::Language> {
+    let grammar = match language {
         LanguageKind::Rust => tree_sitter_rust::LANGUAGE.into(),
         LanguageKind::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         LanguageKind::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
         LanguageKind::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         LanguageKind::Python => tree_sitter_python::LANGUAGE.into(),
         LanguageKind::Nix => tree_sitter_nix::LANGUAGE.into(),
-        LanguageKind::Other => {
-            return Err(format!("no tree-sitter grammar for {path}"));
-        }
+        LanguageKind::Other => return None,
     };
-    parser
-        .set_language(&ts_lang)
-        .map_err(|error| format!("tree-sitter language init failed for {path}: {error}"))?;
-    let tree = parser
-        .parse(bytes, None)
-        .ok_or_else(|| format!("tree-sitter failed to parse {path}"))?;
+    Some(grammar)
+}
 
-    let mut ctx = ExtractCtx {
-        source: text,
-        symbols: Vec::new(),
-        references: Vec::new(),
-        seen_symbols: BTreeSet::new(),
-    };
-    let root = tree.root_node();
+fn extract_tree(ctx: &mut ExtractCtx<'_>, language: LanguageKind, root: tree_sitter::Node<'_>) {
     match language {
-        LanguageKind::Rust => extract_rust(
-            &mut ctx,
-            root,
-            RustExtract {
-                prefix: &[],
-                parent_qualified: None,
-                scope: TestScope::Normal,
-                is_test_attr: false,
-                is_cfg_test: false,
-            },
-        ),
+        LanguageKind::Rust => extract_rust_root(ctx, root),
         LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
-            extract_ts_js(&mut ctx, root, &[], None, Visibility::Private);
+            extract_ts_js(ctx, root, &[], None, Visibility::Private);
         }
-        LanguageKind::Python => extract_python(&mut ctx, root, &[], None),
-        LanguageKind::Nix => extract_nix(&mut ctx, root, &[]),
+        LanguageKind::Python => extract_python(ctx, root, &[], None),
+        LanguageKind::Nix => extract_nix(ctx, root, &[]),
         LanguageKind::Other => {}
     }
+}
 
-    Ok(ParsedFile {
-        path: path.to_owned(),
-        language,
-        symbols: ctx.symbols,
-        references: dedup_refs(ctx.references),
-    })
+fn extract_rust_root(ctx: &mut ExtractCtx<'_>, root: tree_sitter::Node<'_>) {
+    extract_rust(
+        ctx,
+        root,
+        RustExtract {
+            prefix: &[],
+            parent_qualified: None,
+            scope: TestScope::Normal,
+            is_test_attr: false,
+            is_cfg_test: false,
+        },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,6 +248,26 @@ struct ExtractCtx<'a> {
     seen_symbols: BTreeSet<(String, String)>,
 }
 
+impl<'a> ExtractCtx<'a> {
+    const fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            symbols: Vec::new(),
+            references: Vec::new(),
+            seen_symbols: BTreeSet::new(),
+        }
+    }
+
+    fn finish(self, path: &str, language: LanguageKind) -> ParsedFile {
+        ParsedFile {
+            path: path.to_owned(),
+            language,
+            symbols: self.symbols,
+            references: dedup_refs(self.references),
+        }
+    }
+}
+
 /// One symbol to record, grouped so call sites stay readable and the
 /// position fields cannot be transposed by mistake.
 struct SymbolSpec<'a> {
@@ -244,6 +277,50 @@ struct SymbolSpec<'a> {
     parent_qualified: Option<String>,
     visibility: Visibility,
     node: tree_sitter::Node<'a>,
+}
+
+/// Checked source range for one extracted symbol.
+struct SymbolSpan {
+    start_byte: u64,
+    end_byte_inclusive: u64,
+    start_line: u64,
+    end_line: u64,
+}
+
+impl SymbolSpan {
+    fn from_node(node: tree_sitter::Node<'_>) -> Option<Self> {
+        let start_byte = u64::try_from(node.start_byte()).ok()?;
+        let end_exclusive = u64::try_from(node.end_byte()).ok()?;
+        if end_exclusive <= start_byte {
+            return None;
+        }
+        Some(Self {
+            start_byte,
+            end_byte_inclusive: end_exclusive.checked_sub(1)?,
+            start_line: u64::try_from(node.start_position().row)
+                .ok()?
+                .checked_add(1)?,
+            end_line: u64::try_from(node.end_position().row)
+                .ok()?
+                .checked_add(1)?,
+        })
+    }
+}
+
+impl ParsedSymbol {
+    fn new(spec: SymbolSpec<'_>, span: SymbolSpan, qualified_name: String) -> Self {
+        Self {
+            kind: spec.kind,
+            name: spec.name,
+            qualified_name,
+            parent_qualified: spec.parent_qualified,
+            visibility: spec.visibility,
+            start_byte: span.start_byte,
+            end_byte_inclusive: span.end_byte_inclusive,
+            start_line: span.start_line,
+            end_line: span.end_line,
+        }
+    }
 }
 
 impl<'a> ExtractCtx<'a> {
@@ -261,40 +338,23 @@ impl<'a> ExtractCtx<'a> {
         if spec.name.trim().is_empty() {
             return None;
         }
-        let start_byte = u64::try_from(spec.node.start_byte()).ok()?;
-        let end_excl = u64::try_from(spec.node.end_byte()).ok()?;
-        if end_excl <= start_byte {
-            return None;
-        }
-        let end_byte_inclusive = end_excl.checked_sub(1)?;
-        let start_line = u64::try_from(spec.node.start_position().row)
-            .ok()?
-            .checked_add(1)?;
-        let end_line = u64::try_from(spec.node.end_position().row)
-            .ok()?
-            .checked_add(1)?;
-
-        let qualified_name = if spec.prefix.is_empty() {
-            spec.name.clone()
-        } else {
-            format!("{}::{}", spec.prefix.join("::"), spec.name)
-        };
+        let span = SymbolSpan::from_node(spec.node)?;
+        let qualified_name = qualified_name(spec.prefix, &spec.name);
         let key = (spec.kind.as_str().to_owned(), qualified_name.clone());
         if !self.seen_symbols.insert(key) {
             return Some(qualified_name);
         }
-        self.symbols.push(ParsedSymbol {
-            kind: spec.kind,
-            name: spec.name,
-            qualified_name: qualified_name.clone(),
-            parent_qualified: spec.parent_qualified,
-            visibility: spec.visibility,
-            start_byte,
-            end_byte_inclusive,
-            start_line,
-            end_line,
-        });
+        self.symbols
+            .push(ParsedSymbol::new(spec, span, qualified_name.clone()));
         Some(qualified_name)
+    }
+}
+
+fn qualified_name(prefix: &[String], name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{}::{name}", prefix.join("::"))
     }
 }
 
@@ -324,6 +384,50 @@ struct RustExtract<'a> {
     is_cfg_test: bool,
 }
 
+impl<'a> RustExtract<'a> {
+    fn with_attrs(self, attrs: &[&str]) -> Self {
+        Self {
+            is_test_attr: attrs.iter().any(|attr| rust_attr_is_test(attr)),
+            is_cfg_test: attrs.iter().any(|attr| rust_attr_is_cfg_test(attr)),
+            ..self
+        }
+    }
+
+    fn push_named_symbol(
+        &self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'_>,
+        kind: SymbolKind,
+        visibility: Visibility,
+        name: &str,
+    ) -> Option<String> {
+        ctx.push_symbol(SymbolSpec {
+            kind,
+            name: name.to_owned(),
+            prefix: self.prefix,
+            parent_qualified: self.parent_qualified.map(str::to_owned),
+            visibility,
+            node,
+        })
+    }
+
+    fn push_named(
+        &self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'_>,
+        kind: SymbolKind,
+        visibility: Visibility,
+    ) -> Option<String> {
+        let name = rust_node_name(ctx, node)?;
+        self.push_named_symbol(ctx, node, kind, visibility, name)
+    }
+}
+
+fn rust_node_name<'a>(ctx: &ExtractCtx<'a>, node: tree_sitter::Node<'_>) -> Option<&'a str> {
+    let name_node = node.child_by_field_name("name")?;
+    Some(ctx.slice(name_node).trim())
+}
+
 fn extract_rust(ctx: &mut ExtractCtx<'_>, container: tree_sitter::Node<'_>, env: RustExtract<'_>) {
     let mut cursor = container.walk();
     let children: Vec<tree_sitter::Node<'_>> = container.children(&mut cursor).collect();
@@ -334,77 +438,74 @@ fn extract_rust(ctx: &mut ExtractCtx<'_>, container: tree_sitter::Node<'_>, env:
             pending_attrs.push(ctx.slice(node));
             continue;
         }
-        let attrs = std::mem::take(&mut pending_attrs);
-        let node_env = RustExtract {
-            is_test_attr: attrs.iter().any(|attr| rust_attr_is_test(attr)),
-            is_cfg_test: attrs.iter().any(|attr| rust_attr_is_cfg_test(attr)),
-            ..env
-        };
+        let node_env = env.with_attrs(&std::mem::take(&mut pending_attrs));
+        extract_rust_node(ctx, node, node_env);
+    }
+}
 
-        match node.kind() {
-            "mod_item" => extract_rust_mod(ctx, node, node_env),
-            "function_item" | "function_signature_item" => {
-                extract_rust_function(ctx, node, node_env);
-            }
-            "struct_item" => extract_rust_struct(ctx, node, node_env),
-            "trait_item" => extract_rust_trait(ctx, node, node_env),
-            "enum_item" => extract_rust_enum(ctx, node, node_env),
-            "type_item" => extract_rust_type(ctx, node, node_env),
-            "impl_item" => extract_rust_impl(ctx, node, node_env),
-            "use_declaration" => extract_rust_use(ctx, node, node_env),
-            _ => {}
+fn extract_rust_node(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
+    match node.kind() {
+        "mod_item" => extract_rust_mod(ctx, node, env),
+        "function_item" | "function_signature_item" => {
+            extract_rust_function(ctx, node, env);
         }
+        "struct_item" => extract_rust_struct(ctx, node, env),
+        "trait_item" => extract_rust_trait(ctx, node, env),
+        "enum_item" => extract_rust_enum(ctx, node, env),
+        "type_item" => extract_rust_type(ctx, node, env),
+        "impl_item" => extract_rust_impl(ctx, node, env),
+        "use_declaration" => extract_rust_use(ctx, node, env),
+        _ => {}
     }
 }
 
 fn extract_rust_mod(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
     let vis = rust_visibility(ctx, node);
-    let Some(name_node) = node.child_by_field_name("name") else {
+    let Some(name) = rust_node_name(ctx, node) else {
         return;
     };
-    let name = ctx.slice(name_node).trim().to_owned();
     if let Some(body) = node.child_by_field_name("body") {
-        let qname = ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Module,
-            name: name.clone(),
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-        let next_prefix = qualified_push(env.prefix, &name);
-        let next_scope = if env.is_cfg_test {
-            TestScope::CfgTest
-        } else {
-            env.scope
-        };
-        extract_rust(
-            ctx,
-            body,
-            RustExtract {
-                prefix: next_prefix.as_slice(),
-                parent_qualified: qname.as_deref(),
-                scope: next_scope,
-                is_test_attr: false,
-                is_cfg_test: false,
-            },
-        );
+        let qname = env.push_named_symbol(ctx, node, SymbolKind::Module, vis, name);
+        push_rust_module_body(ctx, body, env, name, qname.as_deref());
     } else {
-        ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Module,
-            name: name.clone(),
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-        ctx.references.push(ParsedReference {
-            kind: ReferenceKind::Imports,
-            source_symbol: env.parent_qualified.map(str::to_owned),
-            source_override: None,
-            target: format!("mod::{name}"),
-        });
+        env.push_named_symbol(ctx, node, SymbolKind::Module, vis, name);
+        push_rust_module_import(ctx, env, name);
     }
+}
+
+fn push_rust_module_body(
+    ctx: &mut ExtractCtx<'_>,
+    body: tree_sitter::Node<'_>,
+    env: RustExtract<'_>,
+    name: &str,
+    parent_qualified: Option<&str>,
+) {
+    let next_prefix = qualified_push(env.prefix, name);
+    let next_scope = if env.is_cfg_test {
+        TestScope::CfgTest
+    } else {
+        env.scope
+    };
+    extract_rust(
+        ctx,
+        body,
+        RustExtract {
+            prefix: next_prefix.as_slice(),
+            parent_qualified,
+            scope: next_scope,
+            is_test_attr: false,
+            is_cfg_test: false,
+        },
+    );
+}
+
+fn push_rust_module_import(ctx: &mut ExtractCtx<'_>, env: RustExtract<'_>, name: &str) {
+    ctx.references.push(ParsedReference {
+        kind: ReferenceKind::Imports,
+        source_symbol: env.parent_qualified.map(str::to_owned),
+        source_override: None,
+        target: format!("mod::{name}"),
+    });
 }
 
 fn extract_rust_function(
@@ -413,23 +514,12 @@ fn extract_rust_function(
     env: RustExtract<'_>,
 ) {
     let vis = rust_visibility(ctx, node);
-    let Some(name_node) = node.child_by_field_name("name") else {
-        return;
-    };
-    let name = ctx.slice(name_node).trim().to_owned();
     let kind = if env.is_test_attr {
         SymbolKind::Test
     } else {
         SymbolKind::Fn
     };
-    let qname = ctx.push_symbol(SymbolSpec {
-        kind,
-        name,
-        prefix: env.prefix,
-        parent_qualified: env.parent_qualified.map(str::to_owned),
-        visibility: vis,
-        node,
-    });
+    let qname = env.push_named(ctx, node, kind, vis);
     if let Some(body) = node.child_by_field_name("body") {
         collect_rust_calls(ctx, body, qname.as_deref());
     }
@@ -441,76 +531,49 @@ fn extract_rust_struct(
     env: RustExtract<'_>,
 ) {
     let vis = rust_visibility(ctx, node);
-    if let Some(name_node) = node.child_by_field_name("name") {
-        let name = ctx.slice(name_node).trim().to_owned();
-        ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Struct,
-            name,
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-    }
+    env.push_named(ctx, node, SymbolKind::Struct, vis);
 }
 
 fn extract_rust_trait(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
     let vis = rust_visibility(ctx, node);
-    if let Some(name_node) = node.child_by_field_name("name") {
-        let name = ctx.slice(name_node).trim().to_owned();
-        let qname = ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Trait,
-            name: name.clone(),
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-        if let Some(body) = node.child_by_field_name("body") {
-            let next_prefix = qualified_push(env.prefix, &name);
-            extract_rust(
-                ctx,
-                body,
-                RustExtract {
-                    prefix: next_prefix.as_slice(),
-                    parent_qualified: qname.as_deref(),
-                    scope: env.scope,
-                    is_test_attr: false,
-                    is_cfg_test: false,
-                },
-            );
-        }
+    let Some(name) = rust_node_name(ctx, node) else {
+        return;
+    };
+    let qname = env.push_named_symbol(ctx, node, SymbolKind::Trait, vis, name);
+    if let Some(body) = node.child_by_field_name("body") {
+        push_rust_trait_body(ctx, body, env, name, qname.as_deref());
     }
+}
+
+fn push_rust_trait_body(
+    ctx: &mut ExtractCtx<'_>,
+    body: tree_sitter::Node<'_>,
+    env: RustExtract<'_>,
+    name: &str,
+    parent_qualified: Option<&str>,
+) {
+    let next_prefix = qualified_push(env.prefix, name);
+    extract_rust(
+        ctx,
+        body,
+        RustExtract {
+            prefix: next_prefix.as_slice(),
+            parent_qualified,
+            scope: env.scope,
+            is_test_attr: false,
+            is_cfg_test: false,
+        },
+    );
 }
 
 fn extract_rust_enum(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
     let vis = rust_visibility(ctx, node);
-    if let Some(name_node) = node.child_by_field_name("name") {
-        let name = ctx.slice(name_node).trim().to_owned();
-        ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Enum,
-            name,
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-    }
+    env.push_named(ctx, node, SymbolKind::Enum, vis);
 }
 
 fn extract_rust_type(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
     let vis = rust_visibility(ctx, node);
-    if let Some(name_node) = node.child_by_field_name("name") {
-        let name = ctx.slice(name_node).trim().to_owned();
-        ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Type,
-            name,
-            prefix: env.prefix,
-            parent_qualified: env.parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
-    }
+    env.push_named(ctx, node, SymbolKind::Type, vis);
 }
 
 fn extract_rust_impl(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
@@ -518,33 +581,52 @@ fn extract_rust_impl(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env:
         .child_by_field_name("type")
         .map(|n| rust_type_head(ctx.slice(n)))
         .unwrap_or_default();
-    if let Some(trait_node) = node.child_by_field_name("trait") {
-        let trait_name = rust_type_head(ctx.slice(trait_node));
-        if !type_name.is_empty() && !trait_name.is_empty() {
-            ctx.references.push(ParsedReference {
-                kind: ReferenceKind::Implements,
-                source_symbol: None,
-                source_override: Some(type_name.clone()),
-                target: trait_name,
-            });
-        }
-    }
+    push_rust_impl_reference(ctx, node, &type_name);
     if let Some(body) = node.child_by_field_name("body")
         && !type_name.is_empty()
     {
-        let next_prefix = qualified_push(env.prefix, &type_name);
-        extract_rust(
-            ctx,
-            body,
-            RustExtract {
-                prefix: next_prefix.as_slice(),
-                parent_qualified: Some(type_name.as_str()),
-                scope: env.scope,
-                is_test_attr: false,
-                is_cfg_test: false,
-            },
-        );
+        push_rust_impl_body(ctx, body, env, &type_name);
     }
+}
+
+fn push_rust_impl_body(
+    ctx: &mut ExtractCtx<'_>,
+    body: tree_sitter::Node<'_>,
+    env: RustExtract<'_>,
+    type_name: &str,
+) {
+    let next_prefix = qualified_push(env.prefix, type_name);
+    extract_rust(
+        ctx,
+        body,
+        RustExtract {
+            prefix: next_prefix.as_slice(),
+            parent_qualified: Some(type_name),
+            scope: env.scope,
+            is_test_attr: false,
+            is_cfg_test: false,
+        },
+    );
+}
+
+fn push_rust_impl_reference(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    type_name: &str,
+) {
+    let Some(trait_node) = node.child_by_field_name("trait") else {
+        return;
+    };
+    let trait_name = rust_type_head(ctx.slice(trait_node));
+    if type_name.is_empty() || trait_name.is_empty() {
+        return;
+    }
+    ctx.references.push(ParsedReference {
+        kind: ReferenceKind::Implements,
+        source_symbol: None,
+        source_override: Some(type_name.to_owned()),
+        target: trait_name,
+    });
 }
 
 fn extract_rust_use(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, env: RustExtract<'_>) {
@@ -605,70 +687,93 @@ fn collect_rust_use_paths(
     prefix: &str,
     out: &mut Vec<String>,
 ) {
-    match node.kind() {
-        "identifier" | "crate" | "super" | "self" | "metavariable" => {
-            let seg = ctx.slice(node).trim();
-            if !seg.is_empty() {
-                let full = if prefix.is_empty() {
-                    seg.to_owned()
-                } else {
-                    format!("{prefix}::{seg}")
-                };
-                out.push(full);
+    let mut prefix = prefix.to_owned();
+    let mut stack = vec![RustUseFrame::Visit(node)];
+    while let Some(frame) = stack.pop() {
+        match frame {
+            RustUseFrame::PopPrefix(len) => prefix.truncate(len),
+            RustUseFrame::Visit(current) => {
+                visit_rust_use_node(ctx, current, &mut prefix, out, &mut stack);
             }
         }
-        "scoped_identifier" => {
-            let text = ctx.slice(node).trim();
-            if !text.is_empty() {
-                let full = if prefix.is_empty() {
-                    text.to_owned()
-                } else {
-                    format!("{prefix}::{text}")
-                };
-                out.push(full);
-            }
+    }
+}
+
+enum RustUseFrame<'a> {
+    Visit(tree_sitter::Node<'a>),
+    PopPrefix(usize),
+}
+
+fn visit_rust_use_node<'a>(
+    ctx: &ExtractCtx<'_>,
+    node: tree_sitter::Node<'a>,
+    prefix: &mut String,
+    out: &mut Vec<String>,
+    stack: &mut Vec<RustUseFrame<'a>>,
+) {
+    match node.kind() {
+        "identifier" | "crate" | "super" | "self" | "metavariable" | "scoped_identifier" => {
+            push_rust_use_segment((prefix.as_str(), ctx.slice(node).trim()), out);
         }
         "use_as_clause" => {
             if let Some(path) = node.child_by_field_name("path") {
-                collect_rust_use_paths(ctx, path, prefix, out);
+                stack.push(RustUseFrame::Visit(path));
             }
         }
-        "scoped_use_list" => {
-            let sub_prefix = node
-                .child_by_field_name("path")
-                .map(|p| {
-                    let text = ctx.slice(p).trim();
-                    if prefix.is_empty() {
-                        text.to_owned()
-                    } else {
-                        format!("{prefix}::{text}")
-                    }
-                })
-                .unwrap_or_else(|| prefix.to_owned());
-            if let Some(list) = node.child_by_field_name("list") {
-                collect_rust_use_paths(ctx, list, &sub_prefix, out);
-            }
-        }
-        "use_list" => {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                if child.is_named() {
-                    collect_rust_use_paths(ctx, child, prefix, out);
-                }
-            }
-        }
+        "scoped_use_list" => visit_rust_use_list(ctx, node, prefix, stack),
         "use_wildcard" => {
             if !prefix.is_empty() {
-                out.push(prefix.to_owned());
+                out.push(prefix.clone());
             }
         }
-        _ => {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                if child.is_named() {
-                    collect_rust_use_paths(ctx, child, prefix, out);
-                }
-            }
+        _ => push_rust_use_children(node, stack),
+    }
+}
+
+fn visit_rust_use_list<'a>(
+    ctx: &ExtractCtx<'_>,
+    node: tree_sitter::Node<'a>,
+    prefix: &mut String,
+    stack: &mut Vec<RustUseFrame<'a>>,
+) {
+    let saved_len = prefix.len();
+    if let Some(path) = node.child_by_field_name("path") {
+        append_rust_use_prefix(prefix, ctx.slice(path).trim());
+    }
+    stack.push(RustUseFrame::PopPrefix(saved_len));
+    if let Some(list) = node.child_by_field_name("list") {
+        stack.push(RustUseFrame::Visit(list));
+    }
+}
+
+fn append_rust_use_prefix(prefix: &mut String, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    if !prefix.is_empty() {
+        prefix.push_str("::");
+    }
+    prefix.push_str(path);
+}
+
+fn push_rust_use_segment(field: (&str, &str), out: &mut Vec<String>) {
+    let (prefix, segment) = field;
+    if segment.is_empty() {
+        return;
+    }
+    if prefix.is_empty() {
+        out.push(segment.to_owned());
+    } else {
+        out.push(format!("{prefix}::{segment}"));
+    }
+}
+
+fn push_rust_use_children<'a>(node: tree_sitter::Node<'a>, stack: &mut Vec<RustUseFrame<'a>>) {
+    for index in (0..node.child_count()).rev() {
+        if let Some(child) = node.child(index)
+            && child.is_named()
+        {
+            stack.push(RustUseFrame::Visit(child));
         }
     }
 }
@@ -752,6 +857,61 @@ fn push_implements_reference(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'
 // TypeScript / TSX / JavaScript extraction
 // ---------------------------------------------------------------------------
 
+struct SymbolScope<'a> {
+    prefix: &'a [String],
+    parent_qualified: Option<&'a str>,
+    visibility: Visibility,
+}
+
+impl<'a> SymbolScope<'a> {
+    const fn new(
+        prefix: &'a [String],
+        parent_qualified: Option<&'a str>,
+        visibility: Visibility,
+    ) -> Self {
+        Self {
+            prefix,
+            parent_qualified,
+            visibility,
+        }
+    }
+
+    fn push_named(
+        &self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'_>,
+        kind: SymbolKind,
+        name: &str,
+    ) -> Option<String> {
+        ctx.push_symbol(SymbolSpec {
+            kind,
+            name: name.to_owned(),
+            prefix: self.prefix,
+            parent_qualified: self.parent_qualified.map(str::to_owned),
+            visibility: self.visibility,
+            node,
+        })
+    }
+
+    fn push_function(
+        &self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'_>,
+        name_node: tree_sitter::Node<'_>,
+    ) -> Option<String> {
+        let name = ctx.slice(name_node).trim();
+        self.push_named(ctx, node, ts_symbol_kind(name), name)
+    }
+}
+
+fn ts_symbol_kind(name: &str) -> SymbolKind {
+    if name.starts_with("test_") {
+        SymbolKind::Test
+    } else {
+        SymbolKind::Fn
+    }
+}
+
 fn extract_ts_js(
     ctx: &mut ExtractCtx<'_>,
     container: tree_sitter::Node<'_>,
@@ -760,20 +920,43 @@ fn extract_ts_js(
     inherited_vis: Visibility,
 ) {
     let mut cursor = container.walk();
-    for node in container.children(&mut cursor) {
-        match node.kind() {
-            "export_statement" => {
-                if let Some(decl) = node.child_by_field_name("declaration") {
-                    extract_ts_js_node(ctx, decl, prefix, parent_qualified, Visibility::Public);
-                } else {
-                    extract_ts_js(ctx, node, prefix, parent_qualified, Visibility::Public);
-                }
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let node = cursor.node();
+        if node.kind() == "export_statement" {
+            if let Some(decl) = node.child_by_field_name("declaration") {
+                extract_ts_js_node(ctx, decl, prefix, parent_qualified, Visibility::Public);
+            } else if cursor.goto_first_child() {
+                continue;
             }
-            _ => {
-                extract_ts_js_node(ctx, node, prefix, parent_qualified, inherited_vis);
-            }
+        } else {
+            let vis = if cursor.depth() == 1 {
+                inherited_vis
+            } else {
+                Visibility::Public
+            };
+            extract_ts_js_node(ctx, node, prefix, parent_qualified, vis);
+        }
+        if !next_ts_sibling(&mut cursor) {
+            return;
         }
     }
+}
+
+// Only declaration-less export wrappers are descended into. Resume at the
+// nearest unvisited sibling without crossing the original container boundary.
+fn next_ts_sibling(cursor: &mut tree_sitter::TreeCursor<'_>) -> bool {
+    while cursor.depth() != 0 {
+        if cursor.goto_next_sibling() {
+            return true;
+        }
+        if !cursor.goto_parent() {
+            return false;
+        }
+    }
+    false
 }
 
 fn extract_ts_js_node(
@@ -810,23 +993,11 @@ fn extract_ts_function_decl(
     parent_qualified: Option<&str>,
     vis: Visibility,
 ) {
+    let scope = SymbolScope::new(prefix, parent_qualified, vis);
     let Some(name_node) = node.child_by_field_name("name") else {
         return;
     };
-    let name = ctx.slice(name_node).trim().to_owned();
-    let kind = if name.starts_with("test_") {
-        SymbolKind::Test
-    } else {
-        SymbolKind::Fn
-    };
-    let qname = ctx.push_symbol(SymbolSpec {
-        kind,
-        name,
-        prefix,
-        parent_qualified: parent_qualified.map(str::to_owned),
-        visibility: vis,
-        node,
-    });
+    let qname = scope.push_function(ctx, node, name_node);
     if let Some(body) = node.child_by_field_name("body") {
         collect_ts_js_calls(ctx, body, qname.as_deref());
     }
@@ -839,39 +1010,11 @@ fn extract_ts_variable_decl(
     parent_qualified: Option<&str>,
     vis: Visibility,
 ) {
+    let scope = SymbolScope::new(prefix, parent_qualified, vis);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if child.kind() != "variable_declarator" {
-            continue;
-        }
-        let Some(name_node) = child.child_by_field_name("name") else {
-            continue;
-        };
-        let Some(val_node) = child.child_by_field_name("value") else {
-            continue;
-        };
-        if !matches!(
-            val_node.kind(),
-            "arrow_function" | "function_expression" | "function"
-        ) {
-            continue;
-        }
-        let name = ctx.slice(name_node).trim().to_owned();
-        let kind = if name.starts_with("test_") {
-            SymbolKind::Test
-        } else {
-            SymbolKind::Fn
-        };
-        let qname = ctx.push_symbol(SymbolSpec {
-            kind,
-            name,
-            prefix,
-            parent_qualified: parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node: child,
-        });
-        if let Some(body) = val_node.child_by_field_name("body") {
-            collect_ts_js_calls(ctx, body, qname.as_deref());
+        if child.kind() == "variable_declarator" {
+            extract_ts_variable(ctx, child, &scope);
         }
     }
 }
@@ -883,19 +1026,13 @@ fn extract_ts_class(
     parent_qualified: Option<&str>,
     vis: Visibility,
 ) {
+    let scope = SymbolScope::new(prefix, parent_qualified, vis);
     let Some(name_node) = node.child_by_field_name("name") else {
         return;
     };
-    let name = ctx.slice(name_node).trim().to_owned();
-    let qname = ctx.push_symbol(SymbolSpec {
-        kind: SymbolKind::Struct,
-        name: name.clone(),
-        prefix,
-        parent_qualified: parent_qualified.map(str::to_owned),
-        visibility: vis,
-        node,
-    });
-    extract_ts_heritage(ctx, node, qname.as_deref().unwrap_or(&name));
+    let name = ctx.slice(name_node).trim();
+    let qname = scope.push_named(ctx, node, SymbolKind::Struct, name);
+    extract_ts_heritage(ctx, node, qname.as_deref().unwrap_or(name));
     let Some(body) = node.child_by_field_name("body") else {
         return;
     };
@@ -908,15 +1045,7 @@ fn extract_ts_class(
         let Some(mname) = member.child_by_field_name("name") else {
             continue;
         };
-        let method = ctx.slice(mname).trim().to_owned();
-        let mqname = ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Fn,
-            name: method,
-            prefix: &next_prefix,
-            parent_qualified: qname.clone(),
-            visibility: vis,
-            node: member,
-        });
+        let mqname = scope.push_function(ctx, member, mname);
         if let Some(mbody) = member.child_by_field_name("body") {
             collect_ts_js_calls(ctx, mbody, mqname.as_deref());
         }
@@ -936,15 +1065,9 @@ fn extract_ts_named(
         _ => SymbolKind::Type,
     };
     if let Some(name_node) = node.child_by_field_name("name") {
-        let name = ctx.slice(name_node).trim().to_owned();
-        ctx.push_symbol(SymbolSpec {
-            kind,
-            name,
-            prefix,
-            parent_qualified: parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
+        let scope = SymbolScope::new(prefix, parent_qualified, vis);
+        let name = ctx.slice(name_node).trim();
+        scope.push_named(ctx, node, kind, name);
     }
 }
 
@@ -955,16 +1078,10 @@ fn extract_ts_module(
     parent_qualified: Option<&str>,
     vis: Visibility,
 ) {
+    let scope = SymbolScope::new(prefix, parent_qualified, vis);
     if let Some(name_node) = node.child_by_field_name("name") {
         let name = unquote(ctx.slice(name_node));
-        let qname = ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Module,
-            name: name.clone(),
-            prefix,
-            parent_qualified: parent_qualified.map(str::to_owned),
-            visibility: vis,
-            node,
-        });
+        let qname = scope.push_named(ctx, node, SymbolKind::Module, &name);
         if let Some(body) = node.child_by_field_name("body") {
             let next_prefix = qualified_push(prefix, &name);
             extract_ts_js(ctx, body, &next_prefix, qname.as_deref(), vis);
@@ -1010,33 +1127,30 @@ fn maybe_extract_ts_test_call(
     prefix: &[String],
     parent_qualified: Option<&str>,
 ) {
-    let Some(func) = call_node.child_by_field_name("function") else {
+    let scope = SymbolScope::new(prefix, parent_qualified, Visibility::Private);
+    let Some((test_name, callback)) = ts_test_case(ctx, call_node) else {
         return;
     };
+    let qname = scope.push_named(ctx, call_node, SymbolKind::Test, &test_name);
+    collect_ts_js_calls(ctx, callback, qname.as_deref());
+}
+
+fn ts_test_case<'a>(
+    ctx: &ExtractCtx<'_>,
+    call_node: tree_sitter::Node<'a>,
+) -> Option<(String, tree_sitter::Node<'a>)> {
+    let func = call_node.child_by_field_name("function")?;
     let callee = ctx.slice(func).trim();
     if callee != "test" && callee != "it" {
-        return;
+        return None;
     }
-    let Some(args) = call_node.child_by_field_name("arguments") else {
-        return;
-    };
-    let mut cursor = args.walk();
-    let named: Vec<tree_sitter::Node<'_>> = args
-        .children(&mut cursor)
-        .filter(tree_sitter::Node::is_named)
-        .collect();
-    if named.len() >= 2 && named[0].kind() == "string" {
-        let test_name = unquote(ctx.slice(named[0]));
-        let qname = ctx.push_symbol(SymbolSpec {
-            kind: SymbolKind::Test,
-            name: test_name,
-            prefix,
-            parent_qualified: parent_qualified.map(str::to_owned),
-            visibility: Visibility::Private,
-            node: call_node,
-        });
-        collect_ts_js_calls(ctx, named[1], qname.as_deref());
+    let args = call_node.child_by_field_name("arguments")?;
+    let name = args.named_child(0)?;
+    if name.kind() != "string" {
+        return None;
     }
+    let callback = args.named_child(1)?;
+    Some((unquote(ctx.slice(name)), callback))
 }
 
 fn extract_ts_heritage(ctx: &mut ExtractCtx<'_>, class_node: tree_sitter::Node<'_>, owner: &str) {
@@ -1113,20 +1227,28 @@ fn extract_python(
         } else {
             raw_node
         };
-        match node.kind() {
-            "function_definition" => {
-                extract_python_function(ctx, node, raw_node, prefix, parent_qualified);
-            }
-            "class_definition" => {
-                extract_python_class(ctx, node, raw_node, prefix, parent_qualified);
-            }
-            "type_alias_statement" => {
-                extract_python_type_alias(ctx, node, prefix, parent_qualified);
-            }
-            "import_statement" => extract_python_import(ctx, node, parent_qualified),
-            "import_from_statement" => extract_python_import_from(ctx, node, parent_qualified),
-            _ => {}
+        extract_python_node(ctx, node, raw_node, prefix, parent_qualified);
+    }
+}
+
+fn extract_python_node(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    raw_node: tree_sitter::Node<'_>,
+    prefix: &[String],
+    parent_qualified: Option<&str>,
+) {
+    match node.kind() {
+        "function_definition" => {
+            extract_python_function(ctx, node, raw_node, prefix, parent_qualified);
         }
+        "class_definition" => {
+            extract_python_class(ctx, node, raw_node, prefix, parent_qualified);
+        }
+        "type_alias_statement" => extract_python_type_alias(ctx, node, prefix, parent_qualified),
+        "import_statement" => extract_python_import(ctx, node, parent_qualified),
+        "import_from_statement" => extract_python_import_from(ctx, node, parent_qualified),
+        _ => {}
     }
 }
 
@@ -1148,20 +1270,9 @@ fn extract_python_function(
     let Some(name_node) = node.child_by_field_name("name") else {
         return;
     };
-    let name = ctx.slice(name_node).trim().to_owned();
-    let kind = if name.starts_with("test_") {
-        SymbolKind::Test
-    } else {
-        SymbolKind::Fn
-    };
-    let qname = ctx.push_symbol(SymbolSpec {
-        kind,
-        name: name.clone(),
-        prefix,
-        parent_qualified: parent_qualified.map(str::to_owned),
-        visibility: python_visibility(&name),
-        node: raw_node,
-    });
+    let name = ctx.slice(name_node).trim();
+    let scope = SymbolScope::new(prefix, parent_qualified, python_visibility(name));
+    let qname = scope.push_named(ctx, raw_node, ts_symbol_kind(name), name);
     if let Some(body) = node.child_by_field_name("body") {
         collect_python_calls(ctx, body, qname.as_deref());
     }
@@ -1177,27 +1288,25 @@ fn extract_python_class(
     let Some(name_node) = node.child_by_field_name("name") else {
         return;
     };
-    let name = ctx.slice(name_node).trim().to_owned();
-    let qname = ctx.push_symbol(SymbolSpec {
-        kind: SymbolKind::Struct,
-        name: name.clone(),
-        prefix,
-        parent_qualified: parent_qualified.map(str::to_owned),
-        visibility: python_visibility(&name),
-        node: raw_node,
-    });
+    let name = ctx.slice(name_node).trim();
+    let scope = SymbolScope::new(prefix, parent_qualified, python_visibility(name));
+    let qname = scope.push_named(ctx, raw_node, SymbolKind::Struct, name);
     if let Some(supers) = node.child_by_field_name("superclasses") {
-        let owner = qname.clone().unwrap_or_else(|| name.clone());
-        let mut cursor = supers.walk();
-        for sup in supers.children(&mut cursor) {
-            if matches!(sup.kind(), "identifier" | "attribute") {
-                push_implements_reference(ctx, sup, &owner);
-            }
-        }
+        let owner = qname.as_deref().unwrap_or(name);
+        push_python_supers(ctx, supers, owner);
     }
     if let Some(body) = node.child_by_field_name("body") {
-        let next_prefix = qualified_push(prefix, &name);
+        let next_prefix = qualified_push(prefix, name);
         extract_python(ctx, body, &next_prefix, qname.as_deref());
+    }
+}
+
+fn push_python_supers(ctx: &mut ExtractCtx<'_>, supers: tree_sitter::Node<'_>, owner: &str) {
+    let mut cursor = supers.walk();
+    for sup in supers.children(&mut cursor) {
+        if matches!(sup.kind(), "identifier" | "attribute") {
+            push_implements_reference(ctx, sup, owner);
+        }
     }
 }
 
@@ -1220,7 +1329,7 @@ fn extract_python_type_alias(
     }
 }
 
-fn push_python_import(ctx: &mut ExtractCtx<'_>, parent_qualified: Option<&str>, target: String) {
+fn push_python_import(ctx: &mut ExtractCtx<'_>, parent_qualified: Option<&str>, target: &str) {
     if target.is_empty() {
         return;
     }
@@ -1228,7 +1337,7 @@ fn push_python_import(ctx: &mut ExtractCtx<'_>, parent_qualified: Option<&str>, 
         kind: ReferenceKind::Imports,
         source_symbol: parent_qualified.map(str::to_owned),
         source_override: None,
-        target,
+        target: target.to_owned(),
     });
 }
 
@@ -1240,11 +1349,11 @@ fn extract_python_import(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         let target = if child.kind() == "dotted_name" {
-            Some(ctx.slice(child).trim().to_owned())
+            Some(ctx.slice(child).trim())
         } else if child.kind() == "aliased_import" {
             child
                 .child_by_field_name("name")
-                .map(|name| ctx.slice(name).trim().to_owned())
+                .map(|name| ctx.slice(name).trim())
         } else {
             None
         };
@@ -1260,7 +1369,7 @@ fn extract_python_import_from(
     parent_qualified: Option<&str>,
 ) {
     if let Some(module) = node.child_by_field_name("module_name") {
-        let target = ctx.slice(module).trim().to_owned();
+        let target = ctx.slice(module).trim();
         push_python_import(ctx, parent_qualified, target);
     }
 }
@@ -1315,61 +1424,134 @@ fn collect_nix_node(
     prefix: &[String],
     parent_qualified: Option<&str>,
 ) {
-    match node.kind() {
-        "binding" => {
-            let Some(attrpath) = node.child_by_field_name("attrpath") else {
-                return;
-            };
-            let Some(expr) = node.child_by_field_name("expression") else {
-                return;
-            };
-            let name = ctx.slice(attrpath).trim().to_owned();
-            let vis = if name.starts_with('_') {
-                Visibility::Private
-            } else {
-                Visibility::Public
-            };
-            let unwrapped = unwrap_nix_parens(expr);
-            match unwrapped.kind() {
-                "function_expression" => {
-                    let qname = ctx.push_symbol(SymbolSpec {
-                        kind: SymbolKind::Fn,
-                        name,
-                        prefix,
-                        parent_qualified: parent_qualified.map(str::to_owned),
-                        visibility: vis,
-                        node,
-                    });
-                    collect_nix_calls_and_imports(ctx, unwrapped, qname.as_deref());
+    let root_parent = parent_qualified.map(std::sync::Arc::<str>::from);
+    let mut walk = NixWalk {
+        prefix: prefix.to_vec(),
+        stack: vec![NixFrame::Visit {
+            node,
+            parent: root_parent,
+        }],
+    };
+    walk.run(ctx);
+}
+
+enum NixFrame<'a> {
+    Visit {
+        node: tree_sitter::Node<'a>,
+        parent: Option<std::sync::Arc<str>>,
+    },
+    PopPrefix,
+}
+
+struct NixWalk<'a> {
+    prefix: Vec<String>,
+    stack: Vec<NixFrame<'a>>,
+}
+
+impl<'a> NixWalk<'a> {
+    fn run(&mut self, ctx: &mut ExtractCtx<'_>) {
+        while let Some(frame) = self.stack.pop() {
+            match frame {
+                NixFrame::PopPrefix => {
+                    self.prefix.pop();
                 }
-                "attrset_expression" | "rec_attrset_expression" | "let_attrset_expression" => {
-                    let qname = ctx.push_symbol(SymbolSpec {
-                        kind: SymbolKind::Module,
-                        name: name.clone(),
-                        prefix,
-                        parent_qualified: parent_qualified.map(str::to_owned),
-                        visibility: vis,
-                        node,
-                    });
-                    let next_prefix = qualified_push(prefix, &name);
-                    let mut cursor = unwrapped.walk();
-                    for child in unwrapped.children(&mut cursor) {
-                        collect_nix_node(ctx, child, &next_prefix, qname.as_deref());
-                    }
-                }
-                _ => {
-                    collect_nix_calls_and_imports(ctx, unwrapped, parent_qualified);
-                }
+                NixFrame::Visit { node, parent } => self.visit(ctx, node, parent),
             }
         }
-        "apply_expression" => {
-            collect_nix_calls_and_imports(ctx, node, parent_qualified);
-        }
-        _ => {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                collect_nix_node(ctx, child, prefix, parent_qualified);
+    }
+
+    fn visit(
+        &mut self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'a>,
+        parent: Option<std::sync::Arc<str>>,
+    ) {
+        match node.kind() {
+            "binding" => self.visit_binding(ctx, node, parent),
+            "apply_expression" => {
+                collect_nix_calls_and_imports(ctx, node, parent.as_deref());
             }
+            _ => push_nix_children(&mut self.stack, node, parent),
+        }
+    }
+
+    fn visit_binding(
+        &mut self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'a>,
+        parent: Option<std::sync::Arc<str>>,
+    ) {
+        let Some(attrpath) = node.child_by_field_name("attrpath") else {
+            return;
+        };
+        let Some(expr) = node.child_by_field_name("expression") else {
+            return;
+        };
+        let name = ctx.slice(attrpath).trim();
+        let expression = unwrap_nix_parens(expr);
+        match expression.kind() {
+            "function_expression" => {
+                self.visit_function_binding(ctx, node, parent, name, expression);
+            }
+            "attrset_expression" | "rec_attrset_expression" | "let_attrset_expression" => {
+                self.open_attrset(ctx, node, parent, name, expression);
+            }
+            _ => collect_nix_calls_and_imports(ctx, expression, parent.as_deref()),
+        }
+    }
+
+    fn visit_function_binding(
+        &mut self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'a>,
+        parent: Option<std::sync::Arc<str>>,
+        name: &str,
+        expression: tree_sitter::Node<'a>,
+    ) {
+        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), nix_visibility(name));
+        let qname = scope.push_named(ctx, node, SymbolKind::Fn, name);
+        collect_nix_calls_and_imports(ctx, expression, qname.as_deref());
+    }
+
+    fn open_attrset(
+        &mut self,
+        ctx: &mut ExtractCtx<'_>,
+        node: tree_sitter::Node<'a>,
+        parent: Option<std::sync::Arc<str>>,
+        name: &str,
+        body: tree_sitter::Node<'a>,
+    ) {
+        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), nix_visibility(name));
+        let qname = scope.push_named(ctx, node, SymbolKind::Module, name);
+        self.prefix.push(name.to_owned());
+        self.stack.push(NixFrame::PopPrefix);
+        push_nix_children(
+            &mut self.stack,
+            body,
+            qname.map(std::sync::Arc::<str>::from),
+        );
+    }
+}
+
+fn nix_visibility(name: &str) -> Visibility {
+    if name.starts_with('_') {
+        Visibility::Private
+    } else {
+        Visibility::Public
+    }
+}
+
+fn push_nix_children<'a>(
+    stack: &mut Vec<NixFrame<'a>>,
+    node: tree_sitter::Node<'a>,
+    parent: Option<std::sync::Arc<str>>,
+) {
+    for index in (0..node.child_count()).rev() {
+        if let Some(child) = node.child(index) {
+            stack.push(NixFrame::Visit {
+                node: child,
+                parent: parent.clone(),
+            });
         }
     }
 }
@@ -1507,23 +1689,8 @@ impl RepoSymbolTable {
         files: BTreeMap<String, mneme_core::RecordId>,
         symbols: Vec<IndexedSymbolRef>,
     ) -> Self {
-        let mut by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> =
-            BTreeMap::new();
-        for sym in &symbols {
-            by_file_qname
-                .entry(sym.file_path.clone())
-                .or_default()
-                .insert(sym.qualified_name.clone(), sym.clone());
-        }
-        let mut by_qname: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
-        let mut by_name: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
-        for sym in symbols {
-            by_qname
-                .entry(sym.qualified_name.clone())
-                .or_default()
-                .push(sym.clone());
-            by_name.entry(sym.name.clone()).or_default().push(sym);
-        }
+        let by_file_qname = index_file_qnames(&symbols);
+        let (by_qname, by_name) = index_symbol_names(symbols);
         Self {
             files,
             by_file_qname,
@@ -1568,33 +1735,59 @@ impl RepoSymbolTable {
         imported_files: &mut Vec<String>,
         edges: &mut BTreeSet<ResolvedEdge>,
     ) {
-        if let Some(target_file) = resolve_import_to_file(parsed, &r.target, &self.files) {
-            if let Some(&target_file_id) = self.files.get(&target_file)
-                && target_file_id != file_id
-            {
-                imported_files.push(target_file);
-                edges.insert(ResolvedEdge {
-                    relation_type: "imports",
-                    from: self.reference_source(parsed, r, file_id),
-                    to: target_file_id,
-                    origin_file: parsed.path.clone(),
-                });
+        if let Some(target_file_id) = self.resolve_import_file(parsed, file_id, r, imported_files) {
+            if let Some(target_file_id) = target_file_id {
+                edges.insert(resolved_edge(
+                    "imports",
+                    self.reference_source(parsed, r, file_id),
+                    target_file_id,
+                    &parsed.path,
+                ));
             }
             return;
         }
+        self.resolve_import_symbol(parsed, file_id, r, imported_files, edges);
+    }
+
+    fn resolve_import_symbol(
+        &self,
+        parsed: &ParsedFile,
+        file_id: mneme_core::RecordId,
+        r: &ParsedReference,
+        imported_files: &[String],
+        edges: &mut BTreeSet<ResolvedEdge>,
+    ) {
         let Some(target_sym) = self.resolve_symbol(parsed, imported_files.as_slice(), &r.target)
         else {
             return;
         };
         let from_id = self.reference_source(parsed, r, file_id);
         if from_id != target_sym.record_id {
-            edges.insert(ResolvedEdge {
-                relation_type: "imports",
-                from: from_id,
-                to: target_sym.record_id,
-                origin_file: parsed.path.clone(),
-            });
+            edges.insert(resolved_edge(
+                "imports",
+                from_id,
+                target_sym.record_id,
+                &parsed.path,
+            ));
         }
+    }
+
+    fn resolve_import_file(
+        &self,
+        parsed: &ParsedFile,
+        file_id: mneme_core::RecordId,
+        r: &ParsedReference,
+        imported_files: &mut Vec<String>,
+    ) -> Option<Option<mneme_core::RecordId>> {
+        let target_file = resolve_import_to_file(parsed, &r.target, &self.files)?;
+        let target_file_id = self.files.get(&target_file).copied();
+        if let Some(target_file_id) = target_file_id
+            && target_file_id != file_id
+        {
+            imported_files.push(target_file);
+            return Some(Some(target_file_id));
+        }
+        Some(None)
     }
 
     fn reference_source(
@@ -1639,36 +1832,51 @@ impl RepoSymbolTable {
         r: &ParsedReference,
         edges: &mut BTreeSet<ResolvedEdge>,
     ) {
-        let Some(src_qname) = r.source_symbol.as_deref() else {
-            return;
-        };
-        let Some(src_sym) = self
-            .by_file_qname
-            .get(&parsed.path)
-            .and_then(|by_qname| by_qname.get(src_qname))
-        else {
-            return;
-        };
-        let Some(dst_sym) = self.resolve_symbol(parsed, imported_files, &r.target) else {
+        let Some((src_sym, dst_sym)) = self.call_edge_symbols(parsed, imported_files, r) else {
             return;
         };
         if src_sym.record_id == dst_sym.record_id {
             return;
         }
-        edges.insert(ResolvedEdge {
-            relation_type: "calls",
-            from: src_sym.record_id,
-            to: dst_sym.record_id,
-            origin_file: parsed.path.clone(),
-        });
+        self.push_call_edges(parsed, src_sym, dst_sym, edges);
+    }
+
+    fn push_call_edges(
+        &self,
+        parsed: &ParsedFile,
+        src_sym: &IndexedSymbolRef,
+        dst_sym: &IndexedSymbolRef,
+        edges: &mut BTreeSet<ResolvedEdge>,
+    ) {
+        edges.insert(resolved_edge(
+            "calls",
+            src_sym.record_id,
+            dst_sym.record_id,
+            &parsed.path,
+        ));
         if src_sym.kind == SymbolKind::Test {
-            edges.insert(ResolvedEdge {
-                relation_type: "tests",
-                from: src_sym.record_id,
-                to: dst_sym.record_id,
-                origin_file: parsed.path.clone(),
-            });
+            edges.insert(resolved_edge(
+                "tests",
+                src_sym.record_id,
+                dst_sym.record_id,
+                &parsed.path,
+            ));
         }
+    }
+
+    fn call_edge_symbols<'a>(
+        &'a self,
+        parsed: &ParsedFile,
+        imported_files: &[String],
+        r: &ParsedReference,
+    ) -> Option<(&'a IndexedSymbolRef, &'a IndexedSymbolRef)> {
+        let src_qname = r.source_symbol.as_deref()?;
+        let src_sym = self
+            .by_file_qname
+            .get(&parsed.path)
+            .and_then(|by_qname| by_qname.get(src_qname))?;
+        let dst_sym = self.resolve_symbol(parsed, imported_files, &r.target)?;
+        Some((src_sym, dst_sym))
     }
 
     fn resolve_implements_edge(
@@ -1688,12 +1896,12 @@ impl RepoSymbolTable {
             return;
         };
         if src_sym.record_id != dst_sym.record_id {
-            edges.insert(ResolvedEdge {
-                relation_type: "implements",
-                from: src_sym.record_id,
-                to: dst_sym.record_id,
-                origin_file: parsed.path.clone(),
-            });
+            edges.insert(resolved_edge(
+                "implements",
+                src_sym.record_id,
+                dst_sym.record_id,
+                &parsed.path,
+            ));
         }
     }
 
@@ -1705,26 +1913,38 @@ impl RepoSymbolTable {
     ) -> Option<&IndexedSymbolRef> {
         let current_file = parsed.path.as_str();
         let normalized = query.strip_prefix("crate::").unwrap_or(query);
-        if let Some(exact) = self
-            .by_file_qname
-            .get(current_file)
-            .and_then(|by_qname| by_qname.get(normalized))
-        {
+        if let Some(exact) = self.local_symbol((current_file, normalized)) {
             return Some(exact);
         }
         let short = normalized.rsplit("::").next().unwrap_or(normalized);
-        if let Some(local) = self
-            .by_file_qname
-            .get(current_file)
-            .and_then(|by_qname| by_qname.get(short))
-        {
+        if let Some(local) = self.local_symbol((current_file, short)) {
             return Some(local);
         }
+        self.unique_named_symbol((normalized, short), imported_files)
+    }
+
+    fn local_symbol(&self, field: (&str, &str)) -> Option<&IndexedSymbolRef> {
+        let (file_path, name) = field;
+        self.by_file_qname
+            .get(file_path)
+            .and_then(|by_qname| by_qname.get(name))
+    }
+
+    fn unique_named_symbol(
+        &self,
+        field: (&str, &str),
+        imported_files: &[String],
+    ) -> Option<&IndexedSymbolRef> {
+        let (normalized, short) = field;
         if let Some(candidates) = self.by_qname.get(normalized)
             && candidates.len() == 1
         {
             return candidates.first();
         }
+        self.named_symbol(short, imported_files)
+    }
+
+    fn named_symbol(&self, short: &str, imported_files: &[String]) -> Option<&IndexedSymbolRef> {
         if let Some(candidates) = self.by_name.get(short) {
             if let Some(in_imported) = candidates
                 .iter()
@@ -1737,6 +1957,51 @@ impl RepoSymbolTable {
             }
         }
         None
+    }
+}
+
+fn index_file_qnames(
+    symbols: &[IndexedSymbolRef],
+) -> BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> {
+    let mut by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> = BTreeMap::new();
+    for symbol in symbols {
+        by_file_qname
+            .entry(symbol.file_path.clone())
+            .or_default()
+            .insert(symbol.qualified_name.clone(), symbol.clone());
+    }
+    by_file_qname
+}
+
+fn index_symbol_names(
+    symbols: Vec<IndexedSymbolRef>,
+) -> (
+    BTreeMap<String, Vec<IndexedSymbolRef>>,
+    BTreeMap<String, Vec<IndexedSymbolRef>>,
+) {
+    let mut by_qname: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
+    let mut by_name: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
+    for symbol in symbols {
+        by_qname
+            .entry(symbol.qualified_name.clone())
+            .or_default()
+            .push(symbol.clone());
+        by_name.entry(symbol.name.clone()).or_default().push(symbol);
+    }
+    (by_qname, by_name)
+}
+
+fn resolved_edge(
+    relation_type: &'static str,
+    from: mneme_core::RecordId,
+    to: mneme_core::RecordId,
+    origin_file: &str,
+) -> ResolvedEdge {
+    ResolvedEdge {
+        relation_type,
+        from,
+        to,
+        origin_file: origin_file.to_owned(),
     }
 }
 
@@ -1762,44 +2027,64 @@ fn resolve_rust_import(
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     let importer_path = parsed.path.as_str();
-    let dir = parent_dir(importer_path);
     if let Some(mod_name) = target.strip_prefix("mod::") {
-        let stem = importer_path
-            .rsplit_once('/')
-            .map_or(importer_path, |(_, file)| file);
-        let mod_base = if stem == "lib.rs" || stem == "main.rs" || stem == "mod.rs" {
-            dir.to_owned()
-        } else {
-            let without_ext = importer_path.strip_suffix(".rs").unwrap_or(importer_path);
-            without_ext.to_owned()
-        };
-        let direct = join_rel(&mod_base, RelPath(&format!("{mod_name}.rs")));
-        if files.contains_key(&direct) {
-            return Some(direct);
-        }
-        let nested = join_rel(&mod_base, RelPath(&format!("{mod_name}/mod.rs")));
-        if files.contains_key(&nested) {
-            return Some(nested);
-        }
-        return None;
+        return resolve_rust_mod_import((importer_path, mod_name), files);
     }
-
     let parts: Vec<&str> = target.split("::").collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let (base_dir, rest) = if parts[0] == "crate" {
-        let crate_root = crate_src_root(importer_path, files);
-        (crate_root, &parts[1..])
-    } else if parts[0] == "self" {
-        (dir.to_owned(), &parts[1..])
-    } else if parts[0] == "super" {
-        let parent = dir.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
-        (parent, &parts[1..])
-    } else {
-        (crate_src_root(importer_path, files), &parts[..])
-    };
+    let (base_dir, rest) = rust_import_base(&parts, importer_path, files)?;
+    resolve_rust_joined(&base_dir, rest, files)
+}
 
+fn resolve_rust_mod_import(
+    field: (&str, &str),
+    files: &BTreeMap<String, mneme_core::RecordId>,
+) -> Option<String> {
+    let (importer_path, mod_name) = field;
+    let dir = parent_dir(importer_path);
+    let stem = importer_path
+        .rsplit_once('/')
+        .map_or(importer_path, |(_, file)| file);
+    let mod_base = if stem == "lib.rs" || stem == "main.rs" || stem == "mod.rs" {
+        dir.to_owned()
+    } else {
+        importer_path
+            .strip_suffix(".rs")
+            .unwrap_or(importer_path)
+            .to_owned()
+    };
+    let direct = join_rel(&mod_base, RelPath(&format!("{mod_name}.rs")));
+    if files.contains_key(&direct) {
+        return Some(direct);
+    }
+    let nested = join_rel(&mod_base, RelPath(&format!("{mod_name}/mod.rs")));
+    files.contains_key(&nested).then_some(nested)
+}
+
+fn rust_import_base<'a>(
+    parts: &'a [&'a str],
+    importer_path: &str,
+    files: &BTreeMap<String, mneme_core::RecordId>,
+) -> Option<(String, &'a [&'a str])> {
+    let first = *parts.first()?;
+    if first == "crate" {
+        return Some((crate_src_root(importer_path, files), &parts[1..]));
+    }
+    if first == "self" {
+        return Some((parent_dir(importer_path).to_owned(), &parts[1..]));
+    }
+    if first == "super" {
+        let dir = parent_dir(importer_path);
+        let parent = dir.rsplit_once('/').map_or("", |(path, _)| path);
+        return Some((parent.to_owned(), &parts[1..]));
+    }
+    Some((crate_src_root(importer_path, files), parts))
+}
+
+fn resolve_rust_joined(
+    base_dir: &str,
+    rest: &[&str],
+    files: &BTreeMap<String, mneme_core::RecordId>,
+) -> Option<String> {
     for prefix_len in (1..=rest.len()).rev() {
         let joined = rest[..prefix_len].join("/");
         let as_file = join_rel(&base_dir, RelPath(&format!("{joined}.rs")));
@@ -1859,16 +2144,19 @@ fn resolve_python_import(
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
-    let dir = parent_dir(&parsed.path);
     let dots = target.chars().take_while(|ch| *ch == '.').count();
     let rest = &target[dots..];
-    let mut base = dir;
-    if dots > 1 {
-        for _ in 1..dots {
-            base = parent_dir(base);
-        }
-    }
+    let base = python_import_base(&parsed.path, dots);
     let rel_mod = rest.replace('.', "/");
+    python_import_candidate((base, &rel_mod), dots, files)
+}
+
+fn python_import_candidate(
+    field: (&str, &str),
+    dots: usize,
+    files: &BTreeMap<String, mneme_core::RecordId>,
+) -> Option<String> {
+    let (base, rel_mod) = field;
     let search_base = if dots > 0 { base } else { "" };
     let candidate_file = if rel_mod.is_empty() {
         join_rel(search_base, RelPath("__init__.py"))
@@ -1878,13 +2166,19 @@ fn resolve_python_import(
     if files.contains_key(&candidate_file) {
         return Some(candidate_file);
     }
-    if !rel_mod.is_empty() {
-        let pkg_init = join_rel(search_base, RelPath(&format!("{rel_mod}/__init__.py")));
-        if files.contains_key(&pkg_init) {
-            return Some(pkg_init);
-        }
+    if rel_mod.is_empty() {
+        return None;
     }
-    None
+    let pkg_init = join_rel(search_base, RelPath(&format!("{rel_mod}/__init__.py")));
+    files.contains_key(&pkg_init).then_some(pkg_init)
+}
+
+fn python_import_base(importer_path: &str, dots: usize) -> &str {
+    let mut base = parent_dir(importer_path);
+    for _ in 1..dots {
+        base = parent_dir(base);
+    }
+    base
 }
 
 fn resolve_nix_import(
@@ -1998,13 +2292,30 @@ pub(crate) fn extract_scip_edges(
     let def_map = scip_definition_map(&index, symbols_by_file, table);
     let mut edges = BTreeSet::new();
     for doc in &index.documents {
-        let Some(&file_id) = table.files.get(&doc.relative_path) else {
-            continue;
-        };
-        collect_scip_symbol_edges(doc, &def_map, &mut edges);
-        collect_scip_occurrence_edges(doc, file_id, symbols_by_file, table, &def_map, &mut edges);
+        collect_scip_document_edges(doc, table, symbols_by_file, &def_map, &mut edges);
     }
     Ok(edges.into_iter().collect())
+}
+
+fn collect_scip_document_edges(
+    doc: &ScipDocument,
+    table: &RepoSymbolTable,
+    symbols_by_file: &BTreeMap<String, Vec<ParsedSymbol>>,
+    def_map: &BTreeMap<&str, mneme_core::RecordId>,
+    edges: &mut BTreeSet<ResolvedEdge>,
+) {
+    let Some(&file_id) = table.files.get(&doc.relative_path) else {
+        return;
+    };
+    collect_scip_symbol_edges(doc, def_map, edges);
+    let context = ScipOccurrenceContext {
+        doc,
+        file_id,
+        symbols_by_file,
+        table,
+        def_map,
+    };
+    collect_scip_occurrence_edges(&context, edges);
 }
 
 /// Map each SCIP definition symbol to the indexed symbol it names.
@@ -2023,20 +2334,27 @@ fn scip_definition_map<'a>(
         })
         .flat_map(|(doc, file_syms)| {
             let by_qname = table.by_file_qname.get(&doc.relative_path);
-            doc.occurrences.iter().filter_map(move |occ| {
-                if (occ.symbol_roles & 1) == 0 {
-                    return None;
-                }
-                let line = occ.range.first().copied()?;
-                let line1 = line.saturating_add(1);
-                let matched = file_syms
-                    .iter()
-                    .find(|s| line1 >= s.start_line && line1 <= s.end_line)?;
-                let rec = by_qname?.get(&matched.qualified_name)?;
-                Some((occ.symbol.as_str(), rec.record_id))
-            })
+            doc.occurrences
+                .iter()
+                .filter_map(move |occ| scip_occurrence_definition(occ, file_syms, by_qname))
         })
         .collect()
+}
+
+fn scip_occurrence_definition<'a>(
+    occ: &'a ScipOccurrence,
+    file_syms: &[ParsedSymbol],
+    by_qname: Option<&BTreeMap<String, IndexedSymbolRef>>,
+) -> Option<(&'a str, mneme_core::RecordId)> {
+    if (occ.symbol_roles & 1) == 0 {
+        return None;
+    }
+    let line1 = occ.range.first().copied()?.saturating_add(1);
+    let matched = file_syms
+        .iter()
+        .find(|symbol| line1 >= symbol.start_line && line1 <= symbol.end_line)?;
+    let record = by_qname?.get(&matched.qualified_name)?;
+    Some((occ.symbol.as_str(), record.record_id))
 }
 
 fn collect_scip_symbol_edges(
@@ -2049,70 +2367,122 @@ fn collect_scip_symbol_edges(
             continue;
         };
         for rel in &info.relationships {
-            if rel.is_implementation
-                && let Some(&dst_id) = def_map.get(rel.symbol.as_str())
-                && src_id != dst_id
-            {
-                edges.insert(ResolvedEdge {
-                    relation_type: "implements",
-                    from: src_id,
-                    to: dst_id,
-                    origin_file: doc.relative_path.clone(),
-                });
-            }
+            push_scip_relationship_edge(doc, def_map, src_id, rel, edges);
         }
     }
 }
 
-fn collect_scip_occurrence_edges(
+fn push_scip_relationship_edge(
     doc: &ScipDocument,
-    file_id: mneme_core::RecordId,
-    symbols_by_file: &BTreeMap<String, Vec<ParsedSymbol>>,
-    table: &RepoSymbolTable,
     def_map: &BTreeMap<&str, mneme_core::RecordId>,
+    src_id: mneme_core::RecordId,
+    rel: &ScipRelationship,
     edges: &mut BTreeSet<ResolvedEdge>,
 ) {
-    let file_syms = symbols_by_file.get(&doc.relative_path);
-    for occ in &doc.occurrences {
-        if (occ.symbol_roles & 1) != 0 {
-            continue;
-        }
-        let Some(&dst_id) = def_map.get(occ.symbol.as_str()) else {
-            continue;
-        };
-        let line1 = occ
-            .range
-            .first()
-            .copied()
-            .map_or(0, |line| line.saturating_add(1));
-        let enclosing_id = file_syms
-            .and_then(|syms| {
-                syms.iter().find(|s| {
-                    matches!(s.kind, SymbolKind::Fn | SymbolKind::Test)
-                        && line1 >= s.start_line
-                        && line1 <= s.end_line
-                })
-            })
-            .and_then(|s| {
-                table
-                    .by_file_qname
-                    .get(&doc.relative_path)
-                    .and_then(|by_qname| by_qname.get(&s.qualified_name))
-            })
-            .map_or(file_id, |r| r.record_id);
-        if enclosing_id == dst_id {
-            continue;
-        }
-        let rel_type = if (occ.symbol_roles & 8) != 0 {
-            "imports"
-        } else {
-            "calls"
-        };
-        edges.insert(ResolvedEdge {
-            relation_type: rel_type,
-            from: enclosing_id,
-            to: dst_id,
-            origin_file: doc.relative_path.clone(),
-        });
+    if !rel.is_implementation {
+        return;
     }
+    let Some(&dst_id) = def_map.get(rel.symbol.as_str()) else {
+        return;
+    };
+    if src_id != dst_id {
+        edges.insert(resolved_edge(
+            "implements",
+            src_id,
+            dst_id,
+            &doc.relative_path,
+        ));
+    }
+}
+
+struct ScipOccurrenceContext<'a, 'k> {
+    doc: &'a ScipDocument,
+    file_id: mneme_core::RecordId,
+    symbols_by_file: &'a BTreeMap<String, Vec<ParsedSymbol>>,
+    table: &'a RepoSymbolTable,
+    def_map: &'a BTreeMap<&'k str, mneme_core::RecordId>,
+}
+
+fn collect_scip_occurrence_edges(
+    context: &ScipOccurrenceContext<'_, '_>,
+    edges: &mut BTreeSet<ResolvedEdge>,
+) {
+    let file_syms = context
+        .symbols_by_file
+        .get(&context.doc.relative_path)
+        .map(Vec::as_slice);
+    for occ in &context.doc.occurrences {
+        let Some((dst_id, enclosing_id)) = scip_occurrence_target(context, file_syms, occ) else {
+            continue;
+        };
+        if enclosing_id != dst_id {
+            push_scip_occurrence_edge(context, occ, enclosing_id, dst_id, edges);
+        }
+    }
+}
+
+fn scip_occurrence_target(
+    context: &ScipOccurrenceContext<'_, '_>,
+    file_syms: Option<&[ParsedSymbol]>,
+    occ: &ScipOccurrence,
+) -> Option<(mneme_core::RecordId, mneme_core::RecordId)> {
+    if (occ.symbol_roles & 1) != 0 {
+        return None;
+    }
+    let dst_id = *context.def_map.get(occ.symbol.as_str())?;
+    let line1 = scip_occurrence_line(occ);
+    Some((dst_id, scip_enclosing_id(context, file_syms, line1)))
+}
+
+fn push_scip_occurrence_edge(
+    context: &ScipOccurrenceContext<'_, '_>,
+    occ: &ScipOccurrence,
+    enclosing_id: mneme_core::RecordId,
+    dst_id: mneme_core::RecordId,
+    edges: &mut BTreeSet<ResolvedEdge>,
+) {
+    edges.insert(resolved_edge(
+        scip_occurrence_relation(occ),
+        enclosing_id,
+        dst_id,
+        &context.doc.relative_path,
+    ));
+}
+
+fn scip_occurrence_line(occ: &ScipOccurrence) -> u64 {
+    occ.range
+        .first()
+        .copied()
+        .map_or(0, |line| line.saturating_add(1))
+}
+
+fn scip_occurrence_relation(occ: &ScipOccurrence) -> &'static str {
+    if (occ.symbol_roles & 8) != 0 {
+        "imports"
+    } else {
+        "calls"
+    }
+}
+
+fn scip_enclosing_id(
+    context: &ScipOccurrenceContext<'_, '_>,
+    file_syms: Option<&[ParsedSymbol]>,
+    line1: u64,
+) -> mneme_core::RecordId {
+    file_syms
+        .and_then(|syms| {
+            syms.iter().find(|symbol| {
+                matches!(symbol.kind, SymbolKind::Fn | SymbolKind::Test)
+                    && line1 >= symbol.start_line
+                    && line1 <= symbol.end_line
+            })
+        })
+        .and_then(|symbol| {
+            context
+                .table
+                .by_file_qname
+                .get(&context.doc.relative_path)
+                .and_then(|by_qname| by_qname.get(&symbol.qualified_name))
+        })
+        .map_or(context.file_id, |record| record.record_id)
 }
