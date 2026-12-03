@@ -625,7 +625,9 @@ fn verify_verbatim_spans(
                 .map_err(|diag| crate::CliError::Diagnostics(vec![diag]))?;
         let source_id = match source_ref {
             mneme_core::Reference::Local { target: id, .. } => id,
-            _ => continue,
+            mneme_core::Reference::Pinned { .. }
+            | mneme_core::Reference::External { .. }
+            | mneme_core::Reference::Unresolved { .. } => continue,
         };
         let digest = source_digests.get(&source_id).ok_or_else(|| {
             crate::CliError::Message(format!(

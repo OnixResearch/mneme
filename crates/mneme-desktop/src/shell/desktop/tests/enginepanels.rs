@@ -244,7 +244,21 @@ fn inline_datalog_preview_debounces_in_background_and_drops_stale_serials() {
         .iter()
         .find_map(|block| match block {
             mneme_desktop::preview::Block::Query { key, .. } => Some(key.clone()),
-            _ => None,
+            mneme_desktop::preview::Block::Heading { .. }
+            | mneme_desktop::preview::Block::Paragraph(_)
+            | mneme_desktop::preview::Block::List { .. }
+            | mneme_desktop::preview::Block::Code { .. }
+            | mneme_desktop::preview::Block::Math { .. }
+            | mneme_desktop::preview::Block::Diagram { .. }
+            | mneme_desktop::preview::Block::Footnotes { .. }
+            | mneme_desktop::preview::Block::Fallback { .. }
+            | mneme_desktop::preview::Block::Quote(_)
+            | mneme_desktop::preview::Block::Admonition { .. }
+            | mneme_desktop::preview::Block::Image { .. }
+            | mneme_desktop::preview::Block::Rule
+            | mneme_desktop::preview::Block::Embed { .. }
+            | mneme_desktop::preview::Block::View { .. }
+            | mneme_desktop::preview::Block::Table { .. } => None,
         })
         .expect("query block key");
 

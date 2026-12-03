@@ -201,7 +201,7 @@ fn load_retained_sources(
             let content_val = rec.payload.get("content")?;
             match mneme_core::SourceContent::from_value(content_val, &mneme_core::Path::root()) {
                 Ok(mneme_core::SourceContent::Retained(ret)) => Some((rec, ret)),
-                _ => None,
+                Ok(mneme_core::SourceContent::Unavailable { .. }) | Err(_) => None,
             }
         })
         .map(|(rec, ret)| {
