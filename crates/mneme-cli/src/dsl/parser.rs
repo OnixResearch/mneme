@@ -160,19 +160,34 @@ pub fn parse_source(input: SourceInput<'_>) -> Result<Vec<Statement>, Vec<Diagno
 fn parse_asciidoc(input: SourceInput<'_>) -> Result<Vec<Statement>, Vec<Diagnostic>> {
     let blocks = mneme_doc::extract_dsl_sections(input.text)
         .map_err(|diag| vec![section_diagnostic(input.file, diag)])?;
-    let mut statements = Vec::with_capacity(blocks.len());
-    let mut errors = Vec::new();
+    let mut parsed = Ok(Vec::with_capacity(blocks.len()));
     for block in blocks {
-        match parse_block(SourceBlock {
+        let next = parse_block(SourceBlock {
             file: input.file,
             text: block.content.as_str(),
             base_line: block.start_line,
-        }) {
-            Ok(parsed) => statements.extend(parsed),
-            Err(diags) => errors.extend(diags),
-        }
+        });
+        parsed = combine_blocks(parsed, next);
     }
-    statements_or_errors(statements, errors)
+    parsed
+}
+
+fn combine_blocks(
+    earlier: Result<Vec<Statement>, Vec<Diagnostic>>,
+    next: Result<Vec<Statement>, Vec<Diagnostic>>,
+) -> Result<Vec<Statement>, Vec<Diagnostic>> {
+    match (earlier, next) {
+        (Ok(mut statements), Ok(mut more)) => {
+            statements.append(&mut more);
+            Ok(statements)
+        }
+        (Err(mut diagnostics), Err(mut more)) => {
+            diagnostics.append(&mut more);
+            Err(diagnostics)
+        }
+        // Once any block fails, later blocks can contribute only diagnostics.
+        (Err(diagnostics), Ok(_)) | (Ok(_), Err(diagnostics)) => Err(diagnostics),
+    }
 }
 
 fn section_diagnostic(file: &str, diag: mneme_doc::Diagnostic) -> Diagnostic {
