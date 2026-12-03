@@ -3357,6 +3357,10 @@ fn repo_properties(
             mneme_core::Value::string(format!("code:repo:{repo_name}")),
         ),
         (
+            mneme_core::Symbol::from("git-rev"),
+            mneme_core::Value::string(git_rev.0.to_owned()),
+        ),
+        (
             mneme_core::Symbol::from("indexed-files"),
             mneme_core::Value::string(file_count.to_string()),
         ),
@@ -3461,6 +3465,8 @@ fn build_symbol_payload(
     );
     Ok(mneme_core::Payload::new([
         (
+            mneme_core::Symbol::from("entity-type"),
+            mneme_core::Value::symbol(sym.kind.as_str()),
         ),
         (
             mneme_core::Symbol::from("label"),
