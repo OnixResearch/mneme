@@ -318,10 +318,16 @@ fn document_term_frequencies(
     for doc in documents {
         let mut tf = std::collections::BTreeMap::new();
         for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
-            *tf.entry(token).or_insert(0) += 1;
+            let count = tf.entry(token).or_insert(0_usize);
+            *count = count.saturating_add(1);
         }
         for term in tf.keys() {
-            *doc_freq.entry(term.clone()).or_insert(0) += 1;
+            match doc_freq.get_mut(term) {
+                Some(count) => *count = usize::saturating_add(*count, 1),
+                None => {
+                    doc_freq.insert(term.clone(), 1);
+                }
+            }
         }
         term_freqs.push(tf);
     }
@@ -616,15 +622,19 @@ fn truncate_label(label: &str, max_chars: usize) -> String {
 fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
     let mut offset_bytes = 0;
     let bytes = haystack.as_bytes();
-    while let Some(pos) = haystack[offset_bytes..].find(needle) {
-        let start = offset_bytes + pos;
-        let end = start + needle.len();
-        let is_before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let is_after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    while let Some(pos) = haystack.get(offset_bytes..)?.find(needle) {
+        let start = offset_bytes.checked_add(pos)?;
+        let end = start.checked_add(needle.len())?;
+        let previous = start.checked_sub(1).and_then(|i| bytes.get(i));
+        let is_before_ok = previous.is_none_or(|byte| !byte.is_ascii_alphanumeric());
+        let is_after_ok = bytes
+            .get(end)
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric());
         if is_before_ok && is_after_ok {
             return Some((start, end));
         }
-        offset_bytes = start + 1;
+        let width = haystack.get(start..)?.chars().next()?.len_utf8();
+        offset_bytes = start.checked_add(width)?;
     }
     None
 }
@@ -641,6 +651,18 @@ mod tests {
         let mut sorted = STOP_WORDS.to_vec();
         sorted.sort_unstable();
         assert_eq!(STOP_WORDS, sorted.as_slice());
+    }
+
+    #[test]
+    fn word_search_returns_the_standalone_accented_mention() {
+        let sentence = "miniéclair, puis éclair.";
+        let prefix_bytes = "miniéclair, puis ".len();
+        let bounds = find_word_boundary_match(sentence, "éclair");
+        assert_eq!(bounds.map(|(start, _)| start), Some(prefix_bytes));
+        assert_eq!(
+            bounds.and_then(|(start, end)| sentence.get(start..end)),
+            Some("éclair")
+        );
     }
 
     #[test]
