@@ -999,7 +999,7 @@ pub fn evaluate_net(
     let mut consumer_ports: Vec<Vec<Port>> = vec![Vec::new(); dag.nodes.len()];
     consumer_ports[u32_as_usize(dag.root)].push(Port::new(root, 0));
     let gate_nodes = allocate_provenance_gates(&mut arena, dag, &mut consumer_ports)?;
-    debug_assert_eq!(gate_nodes.len(), dag.nodes.len());
+    debug_assert!(consumer_ports.iter().map(Vec::len).eq(compute_fanouts(dag)));
     wire_provenance_nodes(
         &mut arena,
         dag,
@@ -1516,11 +1516,15 @@ fn collect_gate_samples(
 ) -> Result<(), String> {
     samples.reset();
     // Warm-up run for both arms before timing.
-    let _ = evaluate_dag_memoized(dag, batch)?;
-    let _ = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
+    let _ = evaluate_dag_memoized(workload.dag, workload.batch)?;
+    let _ = evaluate_net(
+        workload.dag,
+        workload.batch,
+        workload.config,
+        SchedulePolicy::Lifo,
+    )?;
     for _ in 0..repetitions {
-        let (dag_ns, inet_ns, mismatches, fuel, peak) =
-            time_repetition(dag, batch, oracle, config)?;
+        let (dag_ns, inet_ns, mismatches, fuel, peak) = time_repetition(workload)?;
         samples.dag_samples_ns.push(dag_ns);
         samples.inet_samples_ns.push(inet_ns);
         samples.parity_mismatches = samples.parity_mismatches.saturating_add(mismatches);
@@ -1585,7 +1589,12 @@ fn time_repetition(workload: &GateWorkload<'_>) -> Result<(u64, u64, u32, u64, u
     let mut parity_mismatches = count_mismatches(&dag_out, workload.oracle);
 
     let inet_start = std::time::Instant::now();
-    let inet_out = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
+    let inet_out = evaluate_net(
+        workload.dag,
+        workload.batch,
+        workload.config,
+        SchedulePolicy::Lifo,
+    )?;
     let inet_ns = elapsed_nanos_u64(inet_start.elapsed());
     parity_mismatches =
         parity_mismatches.saturating_add(count_mismatches(&inet_out.results, workload.oracle));
