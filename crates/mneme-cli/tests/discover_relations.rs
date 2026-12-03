@@ -1,4 +1,5 @@
 //! End-to-end tests for `mneme memory discover-relations`.
+// Fixture setup failures should point to the operation that failed.
 #![allow(clippy::expect_used)]
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
@@ -444,7 +445,13 @@ struct ReadOnlyVaultGuard {
 #[cfg(unix)]
 impl ReadOnlyVaultGuard {
     fn lock(root: &std::path::Path) -> Self {
-        set_tree_mode(root, 0o444, 0o555);
+        set_tree_mode(
+            root,
+            &TreeModes {
+                file: 0o444,
+                directory: 0o555,
+            },
+        );
         Self {
             root: root.to_path_buf(),
         }
@@ -454,12 +461,24 @@ impl ReadOnlyVaultGuard {
 #[cfg(unix)]
 impl Drop for ReadOnlyVaultGuard {
     fn drop(&mut self) {
-        set_tree_mode(&self.root, 0o644, 0o755);
+        set_tree_mode(
+            &self.root,
+            &TreeModes {
+                file: 0o644,
+                directory: 0o755,
+            },
+        );
     }
 }
 
 #[cfg(unix)]
-fn set_tree_mode(root: &std::path::Path, file_mode: u32, dir_mode: u32) {
+struct TreeModes {
+    file: u32,
+    directory: u32,
+}
+
+#[cfg(unix)]
+fn set_tree_mode(root: &std::path::Path, modes: &TreeModes) {
     use std::os::unix::fs::PermissionsExt as _;
 
     // When restoring writable permissions, open directories top-down first.
@@ -471,14 +490,15 @@ fn set_tree_mode(root: &std::path::Path, file_mode: u32, dir_mode: u32) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                set_tree_mode(&path, file_mode, dir_mode);
+                set_tree_mode(&path, modes);
             } else {
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(file_mode));
+                let _ =
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(modes.file));
             }
         }
     }
     if !restoring {
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(dir_mode));
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(modes.directory));
     }
 }
 
