@@ -545,6 +545,19 @@ impl Port {
     }
 }
 
+struct BinaryBranch {
+    node: u32,
+    lhs: Port,
+    rhs: Port,
+    output: Port,
+}
+
+struct UnaryBranch {
+    node: u32,
+    input: Port,
+    output: Port,
+}
+
 const NULL_PORT: Port = Port {
     node: u32::MAX,
     slot: 0,
@@ -914,28 +927,28 @@ impl Arena {
         let out_con = self.alloc(Agent::Con { label })?;
 
         self.connect(Port::new(demux, 0), op_ports[1]);
-        self.wire_op2_operand(
-            Port::new(op_left, 0),
-            con_ports[1],
-            Port::new(demux, 1),
-            Port::new(out_con, 1),
-        );
-        self.wire_op2_operand(
-            Port::new(op_right, 0),
-            con_ports[2],
-            Port::new(demux, 2),
-            Port::new(out_con, 2),
-        );
+        self.wire_binary_branch(BinaryBranch {
+            node: op_left,
+            lhs: con_ports[1],
+            rhs: Port::new(demux, 1),
+            output: Port::new(out_con, 1),
+        });
+        self.wire_binary_branch(BinaryBranch {
+            node: op_right,
+            lhs: con_ports[2],
+            rhs: Port::new(demux, 2),
+            output: Port::new(out_con, 2),
+        });
         self.connect(Port::new(out_con, 0), op_ports[2]);
         debug_assert_eq!(self.nodes[u32_as_usize(demux)].ports[0], op_ports[1]);
         debug_assert_eq!(self.nodes[u32_as_usize(out_con)].ports[0], op_ports[2]);
         Ok(())
     }
 
-    fn wire_op2_operand(&mut self, op: Port, con_in: Port, demux_out: Port, out_con_in: Port) {
-        self.connect(op, con_in);
-        self.connect(op, demux_out);
-        self.connect(op, out_con_in);
+    fn wire_binary_branch(&mut self, branch: BinaryBranch) {
+        self.connect(Port::new(branch.node, 0), branch.lhs);
+        self.connect(Port::new(branch.node, 1), branch.rhs);
+        self.connect(Port::new(branch.node, 2), branch.output);
     }
 
     fn distribute_con_op1(
@@ -949,15 +962,23 @@ impl Arena {
         let op_left = self.alloc(Agent::Op1 { op, lhs })?;
         let op_right = self.alloc(Agent::Op1 { op, lhs })?;
         let out_con = self.alloc(Agent::Con { label })?;
-        self.wire_op1_operand(Port::new(op_left, 0), con_ports[1], Port::new(out_con, 1));
-        self.wire_op1_operand(Port::new(op_right, 0), con_ports[2], Port::new(out_con, 2));
+        self.wire_unary_branch(UnaryBranch {
+            node: op_left,
+            input: con_ports[1],
+            output: Port::new(out_con, 1),
+        });
+        self.wire_unary_branch(UnaryBranch {
+            node: op_right,
+            input: con_ports[2],
+            output: Port::new(out_con, 2),
+        });
         self.connect(Port::new(out_con, 0), out);
         Ok(())
     }
 
-    fn wire_op1_operand(&mut self, op: Port, con_in: Port, out_con_in: Port) {
-        self.connect(op, con_in);
-        self.connect(op, out_con_in);
+    fn wire_unary_branch(&mut self, branch: UnaryBranch) {
+        self.connect(Port::new(branch.node, 0), branch.input);
+        self.connect(Port::new(branch.node, 1), branch.output);
     }
 }
 
