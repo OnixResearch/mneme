@@ -1,8 +1,6 @@
 //! CLI adapter for Mneme's bounded Global-Workspace read port and provisional
 //! consolidation write/review port (`OnixResearch/mneme#83`).
 
-use mneme_cli::globalworkspace;
-
 /// CLI options for `mneme memory workspace-query`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct WorkspaceQueryOptions {
@@ -55,11 +53,11 @@ pub(crate) enum ReviewActionArg {
 }
 
 impl ReviewActionArg {
-    fn into_action(self) -> globalworkspace::ReviewAction {
+    fn into_action(self) -> mneme_cli::globalworkspace::ReviewAction {
         match self {
-            ReviewActionArg::Validate => globalworkspace::ReviewAction::Validate,
-            ReviewActionArg::Promote => globalworkspace::ReviewAction::Promote,
-            ReviewActionArg::Reject => globalworkspace::ReviewAction::Reject,
+            Self::Validate => mneme_cli::globalworkspace::ReviewAction::Validate,
+            Self::Promote => mneme_cli::globalworkspace::ReviewAction::Promote,
+            Self::Reject => mneme_cli::globalworkspace::ReviewAction::Reject,
         }
     }
 }
@@ -95,6 +93,19 @@ pub(crate) fn run_workspace_query(
     root: std::path::PathBuf,
     options: WorkspaceQueryOptions,
 ) -> Result<std::process::ExitCode, crate::CliError> {
+    let request = read_request(options)?;
+    let mut workspace = open_read_only(&root)?;
+    let bounded =
+        mneme_cli::globalworkspace::workspace_query(&mut workspace, &request).map_err(gw_error)?;
+
+    // Emit the exact compact bytes covered by the response budget.
+    crate::write_stdout(&bounded.serialized_json)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn read_request(
+    options: WorkspaceQueryOptions,
+) -> Result<mneme_cli::globalworkspace::WorkspaceQueryRequest, crate::CliError> {
     let scope = options
         .scope
         .as_deref()
@@ -102,31 +113,19 @@ pub(crate) fn run_workspace_query(
         .transpose()?;
     let at = parse_optional_timestamp(options.at.as_deref())?;
     let disputed_policy = if options.include_disputed {
-        globalworkspace::DisputedPolicy::Include
+        mneme_cli::globalworkspace::DisputedPolicy::Include
     } else {
-        globalworkspace::DisputedPolicy::Exclude
+        mneme_cli::globalworkspace::DisputedPolicy::Exclude
     };
-
-    let mut workspace = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let bounded = globalworkspace::workspace_query(
-        &mut workspace,
-        &globalworkspace::WorkspaceQueryRequest {
-            query: options.query,
-            scope,
-            at,
-            max_items: options.max_items,
-            max_bytes: options.max_bytes,
-            disputed_policy,
-            actor: options.actor,
-        },
-    )
-    .map_err(gw_error)?;
-
-    // Emit the exact verified compact JSON bytes so stdout byte length strictly
-    // obeys `<= max_bytes` and equals `budget.serialized_bytes`.
-    crate::write_stdout(&bounded.serialized_json)?;
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(mneme_cli::globalworkspace::WorkspaceQueryRequest {
+        query: options.query,
+        scope,
+        at,
+        max_items: options.max_items,
+        max_bytes: options.max_bytes,
+        disputed_policy,
+        actor: options.actor,
+    })
 }
 
 /// Execute `mneme memory propose-consolidation`.
@@ -134,27 +133,26 @@ pub(crate) fn run_propose_consolidation(
     root: std::path::PathBuf,
     options: ProposeConsolidationOptions,
 ) -> Result<std::process::ExitCode, crate::CliError> {
+    let request = proposal_request(options)?;
+    let mut workspace = crate::open_workspace(&root)?;
+    let receipt = mneme_cli::globalworkspace::propose_consolidation(&mut workspace, &request)
+        .map_err(gw_error)?;
+    print_receipt(&receipt)
+}
+
+fn proposal_request(
+    options: ProposeConsolidationOptions,
+) -> Result<mneme_cli::globalworkspace::ProposeConsolidationRequest, crate::CliError> {
     let raw = crate::read_input(options.input.as_deref())?;
-    let input: globalworkspace::ProvisionalConsolidationInput = serde_json::from_str(&raw)
+    let input = serde_json::from_str(&raw)
         .map_err(|error| crate::CliError::Message(format!("invalid proposal JSON: {error}")))?;
     let at = parse_optional_timestamp(options.at.as_deref())?;
-
-    let mut workspace = crate::open_workspace(&root)?;
-    let receipt = globalworkspace::propose_consolidation(
-        &mut workspace,
-        &globalworkspace::ProposeConsolidationRequest {
-            input,
-            actor: options.actor,
-            idempotency_key: options.idempotency_key,
-            at,
-        },
-    )
-    .map_err(gw_error)?;
-
-    let value = serde_json::to_value(&receipt)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    crate::print_json(&value)?;
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(mneme_cli::globalworkspace::ProposeConsolidationRequest {
+        input,
+        actor: options.actor,
+        idempotency_key: options.idempotency_key,
+        at,
+    })
 }
 
 /// Execute `mneme memory review-consolidation`.
@@ -162,43 +160,61 @@ pub(crate) fn run_review_consolidation(
     root: std::path::PathBuf,
     options: ReviewConsolidationOptions,
 ) -> Result<std::process::ExitCode, crate::CliError> {
+    let request = review_request(options)?;
+    let mut workspace = match request.action {
+        mneme_cli::globalworkspace::ReviewAction::Validate => open_read_only(&root)?,
+        mneme_cli::globalworkspace::ReviewAction::Promote
+        | mneme_cli::globalworkspace::ReviewAction::Reject => crate::open_workspace(&root)?,
+    };
+    let receipt = mneme_cli::globalworkspace::review_consolidation(&mut workspace, &request)
+        .map_err(gw_error)?;
+    print_receipt(&receipt)
+}
+
+fn review_request(
+    options: ReviewConsolidationOptions,
+) -> Result<mneme_cli::globalworkspace::ReviewConsolidationRequest, crate::CliError> {
     let proposal_id = mneme_core::RecordId::from_hex(&options.proposal)
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
     let at = parse_optional_timestamp(options.at.as_deref())?;
     let action = options.action.into_action();
-    let rationale = options.rationale.unwrap_or_else(|| match action {
-        globalworkspace::ReviewAction::Validate => {
-            "read-only provisional consolidation validation".to_owned()
-        }
-        globalworkspace::ReviewAction::Promote => {
-            "explicit operator promotion of validated provisional consolidation proposal".to_owned()
-        }
-        globalworkspace::ReviewAction::Reject => {
-            "explicit operator rejection of provisional consolidation proposal".to_owned()
-        }
-    });
+    let rationale = options
+        .rationale
+        .unwrap_or_else(|| review_rationale(action).to_owned());
+    Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
+        proposal_id,
+        action,
+        actor: options.actor,
+        policy: options.policy,
+        rationale,
+        at,
+        idempotency_key: options.idempotency_key,
+    })
+}
 
-    let mut workspace = if matches!(action, globalworkspace::ReviewAction::Validate) {
-        mneme_store::Workspace::open_read_only(&root, crate::workspace_config())
-            .map_err(|error| crate::CliError::Message(error.to_string()))?
-    } else {
-        crate::open_workspace(&root)?
-    };
-    let receipt = globalworkspace::review_consolidation(
-        &mut workspace,
-        &globalworkspace::ReviewConsolidationRequest {
-            proposal_id,
-            action,
-            actor: options.actor,
-            policy: options.policy,
-            rationale,
-            at,
-            idempotency_key: options.idempotency_key,
-        },
-    )
-    .map_err(gw_error)?;
+fn review_rationale(action: mneme_cli::globalworkspace::ReviewAction) -> &'static str {
+    match action {
+        mneme_cli::globalworkspace::ReviewAction::Validate => {
+            "read-only provisional consolidation validation"
+        }
+        mneme_cli::globalworkspace::ReviewAction::Promote => {
+            "explicit operator promotion of validated provisional consolidation proposal"
+        }
+        mneme_cli::globalworkspace::ReviewAction::Reject => {
+            "explicit operator rejection of provisional consolidation proposal"
+        }
+    }
+}
 
-    let value = serde_json::to_value(&receipt)
+fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(error.to_string()))
+}
+
+fn print_receipt(
+    receipt: &impl serde::Serialize,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let value = serde_json::to_value(receipt)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     crate::print_json(&value)?;
     Ok(std::process::ExitCode::SUCCESS)
@@ -212,6 +228,6 @@ fn parse_optional_timestamp(raw: Option<&str>) -> Result<mneme_core::Timestamp, 
     }
 }
 
-fn gw_error(error: globalworkspace::WorkspaceError) -> crate::CliError {
+fn gw_error(error: mneme_cli::globalworkspace::WorkspaceError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
