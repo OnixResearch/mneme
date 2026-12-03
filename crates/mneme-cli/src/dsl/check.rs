@@ -757,13 +757,21 @@ fn extract_costed(
     }
 }
 
-/// One step of the explicit worklist rewriting a ground `extract` target.
-enum NameResolveFrame<'a> {
-    Visit(&'a mneme_datalog::TermExpr),
-    Assemble {
-        constructor: &'a str,
-        arg_count: usize,
-    },
+/// A parent owns only the rewritten arguments of its constructor.
+struct NameResolveFrame<'a> {
+    constructor: &'a str,
+    pending: std::slice::Iter<'a, mneme_datalog::TermExpr>,
+    resolved: Vec<mneme_datalog::TermExpr>,
+}
+
+impl NameResolveFrame<'_> {
+    fn assemble(&mut self) -> mneme_datalog::TermExpr {
+        debug_assert_eq!(self.pending.len(), 0);
+        mneme_datalog::TermExpr::apply(
+            self.constructor.to_owned(),
+            std::mem::take(&mut self.resolved),
+        )
+    }
 }
 
 fn resolve_extract_names(
@@ -771,46 +779,40 @@ fn resolve_extract_names(
     table: &mneme_datalog::EClassTable,
     scope: &mneme_core::ScopeId,
 ) -> mneme_datalog::TermExpr {
-    let mut frames = vec![NameResolveFrame::Visit(expr)];
-    let mut resolved: Vec<mneme_datalog::TermExpr> = Vec::new();
-    while let Some(frame) = frames.pop() {
-        match frame {
-            NameResolveFrame::Visit(nested) => {
-                push_extract_name(nested, table, scope, &mut frames, &mut resolved);
+    let mut target = expr;
+    let mut parents = Vec::new();
+    loop {
+        let mut resolved = match target {
+            mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(val)) => {
+                resolve_extract_constant(val, table, scope)
             }
-            NameResolveFrame::Assemble {
-                constructor,
-                arg_count,
-            } => {
-                let start = resolved.len().saturating_sub(arg_count);
-                let args = resolved.drain(start..).collect();
-                resolved.push(mneme_datalog::TermExpr::apply(constructor.to_owned(), args));
+            mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(_)) => target.clone(),
+            mneme_datalog::TermExpr::Apply { constructor, args } => {
+                let mut pending = args.iter();
+                if let Some(first) = pending.next() {
+                    parents.reserve(1);
+                    parents.push(NameResolveFrame {
+                        constructor,
+                        pending,
+                        resolved: Vec::with_capacity(args.len()),
+                    });
+                    target = first;
+                    continue;
+                }
+                target.clone()
             }
-        }
-    }
-    resolved.pop().unwrap_or_else(|| expr.clone())
-}
-
-fn push_extract_name<'a>(
-    expr: &'a mneme_datalog::TermExpr,
-    table: &mneme_datalog::EClassTable,
-    scope: &mneme_core::ScopeId,
-    frames: &mut Vec<NameResolveFrame<'a>>,
-    resolved: &mut Vec<mneme_datalog::TermExpr>,
-) {
-    match expr {
-        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(val)) => {
-            resolved.push(resolve_extract_constant(val, table, scope));
-        }
-        mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(_)) => {
-            resolved.push(expr.clone());
-        }
-        mneme_datalog::TermExpr::Apply { constructor, args } => {
-            frames.push(NameResolveFrame::Assemble {
-                constructor,
-                arg_count: args.len(),
-            });
-            frames.extend(args.iter().rev().map(NameResolveFrame::Visit));
+        };
+        loop {
+            let Some(parent) = parents.last_mut() else {
+                return resolved;
+            };
+            parent.resolved.push(resolved);
+            if let Some(sibling) = parent.pending.next() {
+                target = sibling;
+                break;
+            }
+            resolved = parent.assemble();
+            drop(parents.pop());
         }
     }
 }
