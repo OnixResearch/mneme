@@ -429,17 +429,15 @@ fn evaluate_scenario_memoized(
 fn memoized_node_value(node: DagNode, active_sources: &[u64], values: &[u64]) -> u64 {
     match node {
         DagNode::Source { source_index, .. } => node_value(active_sources, source_index),
-        DagNode::Gate { op, left, right } => {
-            op.apply(node_value(values, left), node_value(values, right))
-        }
+        DagNode::Gate { op, left, right } => op.apply(WeightPair {
+            lhs: node_value(values, left),
+            rhs: node_value(values, right),
+        }),
     }
 }
 
 /// Independent reference oracle checking each scenario from scratch.
-pub fn evaluate_dag_oracle(
-    dag: &ProvenanceDag,
-    batch: &CounterfactualBatch,
-) -> Result<Vec<u64>, String> {
+pub fn evaluate_dag_oracle(dag: &ProvenanceDag, batch: &ScenarioBatch) -> Result<Vec<u64>, String> {
     validate_dag_and_batch(dag, batch)?;
     let root_idx = u32_as_usize(dag.root);
     let mut results = Vec::with_capacity(batch.retracted_per_scenario.len());
@@ -626,6 +624,11 @@ impl Arena {
     fn alloc(&mut self, agent: Agent) -> Result<u32, String> {
         let id = if let Some(recycled) = self.free.pop() {
             let idx = u32_as_usize(recycled);
+            debug_assert!(
+                self.nodes
+                    .get(idx)
+                    .is_some_and(|node| node.agent == Agent::Free)
+            );
             if let Some(slot) = self.nodes.get_mut(idx) {
                 slot.agent = agent;
                 slot.ports = [NULL_PORT; 3];
@@ -1389,42 +1392,7 @@ pub fn run_benchmark_gate(
     let mut gate_points_seen = 0_u32;
     let mut has_all_gate_points_passed = true;
     for &scenario_count in scenario_counts {
-        let batch = deterministic_counterfactual_batch(
-            source_count,
-            scenario_count,
-            2,
-            0x05_ba7c_0000_u64.saturating_add(u64::from(scenario_count)),
-        )?;
-        let oracle = evaluate_dag_oracle(&dag, &batch)?;
-        dag_samples_ns.clear();
-        inet_samples_ns.clear();
-        let mut parity_mismatches = 0_u32;
-        let mut interaction_fuel = 0_u64;
-        let mut peak_live_nodes = 0_u32;
-
-        // Warm-up run for both arms before timing.
-        let _ = evaluate_dag_memoized(&dag, &batch)?;
-        let _ = evaluate_inet_counterfactual(&dag, &batch, config, SchedulePolicy::Lifo)?;
-
-        for _ in 0..repetitions {
-            let (dag_ns, inet_ns, mismatches, fuel, peak) =
-                time_repetition(&dag, &batch, &oracle, config)?;
-            dag_samples_ns.push(dag_ns);
-            inet_samples_ns.push(inet_ns);
-            parity_mismatches = parity_mismatches.saturating_add(mismatches);
-            interaction_fuel = fuel;
-            peak_live_nodes = peak;
-        }
-        dag_samples_ns.sort_unstable();
-        inet_samples_ns.sort_unstable();
-        let arms = GateArms {
-            dag_samples_ns: &dag_samples_ns,
-            inet_samples_ns: &inet_samples_ns,
-            parity_mismatches,
-            interaction_fuel,
-            peak_live_nodes,
-        };
-        let point = scenario_gate_point(&spec, scenario_count, &arms);
+        let point = measure_scenario_gate_point(&dag, &spec, scenario_count, config, &mut samples)?;
         if scenario_count >= GATE_MIN_SCENARIOS {
             gate_points_seen = gate_points_seen.saturating_add(1);
             if !point.passes_gate {
