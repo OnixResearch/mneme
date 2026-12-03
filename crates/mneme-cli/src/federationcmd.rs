@@ -108,14 +108,7 @@ pub(crate) fn resolve_datalog_sources(
         let mut sources = Vec::with_capacity(attachments.len());
         for item in attachments {
             if let mneme_api::federation::AttachmentTarget::Local(root) = item.target {
-                let revision = resolve_local_attachment_revision(&root, item.revision, read_hlc)?;
-                sources.push(mneme_datalog::FederatedVaultSource::Local(
-                    mneme_datalog::VaultAttachment {
-                        alias: item.alias,
-                        root,
-                        revision,
-                    },
-                ));
+                sources.push(local_source(item.alias, root, item.revision, read_hlc)?);
             }
         }
         return Ok(sources);
@@ -123,7 +116,6 @@ pub(crate) fn resolve_datalog_sources(
     let peer_addrs = parse_peer_addrs(&remote.peer_addr)?;
     let secret_key = load_optional_secret_key(remote.iroh_identity.as_deref())?;
     let fed_limits = datalog_to_federation_limits(limits)?;
-    let access = mneme_memory::Access::Operator;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -132,55 +124,108 @@ pub(crate) fn resolve_datalog_sources(
         })?;
     runtime.block_on(async move {
         let endpoint = bind_iroh_endpoint(secret_key, remote.iroh_no_relay).await?;
+        let resolver = RemoteResolver {
+            endpoint,
+            peer_addrs,
+            scope,
+            limits: fed_limits,
+            read_hlc,
+        };
+        let sources = resolver.resolve(attachments).await;
+        resolver.endpoint.close().await;
+        sources
+    })
+}
+
+fn local_source(
+    alias: String,
+    root: std::path::PathBuf,
+    explicit: Option<mneme_core::WorkspaceRevisionId>,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
+) -> Result<mneme_datalog::FederatedVaultSource, crate::CliError> {
+    let revision = resolve_local_attachment_revision(&root, explicit, read_hlc)?;
+    Ok(mneme_datalog::FederatedVaultSource::Local(
+        mneme_datalog::VaultAttachment {
+            alias,
+            root,
+            revision,
+        },
+    ))
+}
+
+struct RemoteResolver<'a> {
+    endpoint: iroh::Endpoint,
+    peer_addrs: std::collections::BTreeMap<iroh::EndpointId, std::net::SocketAddr>,
+    scope: &'a mneme_core::ScopeId,
+    limits: mneme_api::federation::FederationLimits,
+    read_hlc: Option<mneme_kernel::hlc::HybridTimestamp>,
+}
+
+impl RemoteResolver<'_> {
+    async fn resolve(
+        &self,
+        attachments: Vec<mneme_api::federation::ParsedAttachment>,
+    ) -> Result<Vec<mneme_datalog::FederatedVaultSource>, crate::CliError> {
         let mut sources = Vec::with_capacity(attachments.len());
         for item in attachments {
-            match item.target {
+            let source = match item.target {
                 mneme_api::federation::AttachmentTarget::Local(root) => {
-                    let revision =
-                        resolve_local_attachment_revision(&root, item.revision, read_hlc)?;
-                    sources.push(mneme_datalog::FederatedVaultSource::Local(
-                        mneme_datalog::VaultAttachment {
-                            alias: item.alias,
-                            root,
-                            revision,
-                        },
-                    ));
+                    local_source(item.alias, root, item.revision, self.read_hlc)?
                 }
                 mneme_api::federation::AttachmentTarget::Iroh {
                     node_id,
                     canonical_uri,
                 } => {
-                    let addr = build_endpoint_addr(node_id, peer_addrs.get(&node_id).copied());
-                    let client = mneme_api::federation::VaultFederationClient::connect_iroh(
-                        endpoint.clone(),
-                        addr,
-                    );
-                    let remote_read_hlc = if item.revision.is_some() {
-                        None
-                    } else {
-                        read_hlc
-                    };
-                    let external = client
-                        .fetch_external_vault_view(mneme_api::federation::RemoteViewFetchOptions {
+                    self.fetch(
+                        node_id,
+                        RemoteBinding {
                             alias: &item.alias,
                             locator: &canonical_uri,
-                            scope,
                             revision: item.revision,
-                            read_hlc: remote_read_hlc,
-                            limits: fed_limits,
-                            access: &access,
-                        })
-                        .await
-                        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-                    sources.push(mneme_datalog::FederatedVaultSource::External(Box::new(
-                        external,
-                    )));
+                        },
+                    )
+                    .await?
                 }
-            }
+            };
+            sources.push(source);
         }
-        endpoint.close().await;
         Ok(sources)
-    })
+    }
+
+    async fn fetch(
+        &self,
+        node_id: iroh::EndpointId,
+        binding: RemoteBinding<'_>,
+    ) -> Result<mneme_datalog::FederatedVaultSource, crate::CliError> {
+        let addr = build_endpoint_addr(node_id, self.peer_addrs.get(&node_id).copied());
+        let client =
+            mneme_api::federation::VaultFederationClient::connect_iroh(self.endpoint.clone(), addr);
+        let external = client
+            .fetch_external_vault_view(mneme_api::federation::RemoteViewFetchOptions {
+                alias: binding.alias,
+                locator: binding.locator,
+                scope: self.scope,
+                revision: binding.revision,
+                read_hlc: if binding.revision.is_some() {
+                    None
+                } else {
+                    self.read_hlc
+                },
+                limits: self.limits,
+                access: &mneme_memory::Access::Operator,
+            })
+            .await
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        Ok(mneme_datalog::FederatedVaultSource::External(Box::new(
+            external,
+        )))
+    }
+}
+
+struct RemoteBinding<'a> {
+    alias: &'a str,
+    locator: &'a str,
+    revision: Option<mneme_core::WorkspaceRevisionId>,
 }
 
 /// Resolve local and remote `iroh://` attachments for `mneme memory prove`.
@@ -231,27 +276,7 @@ pub(crate) fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate
     )
     .map_err(|error| crate::CliError::Message(error.to_string()))?;
 
-    let mut allowlist = mneme_api::federation::PeerAllowlist::empty();
-    for peer_text in &args.allow_peer {
-        let peer = iroh::EndpointId::from_str(peer_text).map_err(|error| {
-            crate::CliError::Message(format!("invalid --allow-peer {peer_text:?}: {error}"))
-        })?;
-        allowlist.allow(peer);
-    }
-
-    let defaults = mneme_api::federation::FederationLimits::standard();
-    let max_limits = mneme_api::federation::FederationLimits {
-        max_work: args.max_work.unwrap_or(defaults.max_work),
-        max_rows: args.max_rows.unwrap_or(defaults.max_rows),
-        max_time_ms: args.max_time_ms.unwrap_or(defaults.max_time_ms),
-        max_bytes: args.max_bytes.unwrap_or(defaults.max_bytes),
-        max_supports_per_fact: defaults.max_supports_per_fact,
-        max_recursion_depth: defaults.max_recursion_depth,
-    };
-    max_limits
-        .validate()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-
+    let config = server_config(&args)?;
     let secret_key = load_optional_secret_key(args.identity.as_deref())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -259,73 +284,127 @@ pub(crate) fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate
         .map_err(|error| {
             crate::CliError::Message(format!("cannot start async runtime: {error}"))
         })?;
-    runtime.block_on(async move {
-        let mut config = mneme_api::federation::ServerConfig::new(&args.root, allowlist);
-        config.max_limits = max_limits;
-        let server = mneme_api::federation::VaultFederationServer::spawn(config)
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        let key_for_quinn = match secret_key {
-            Some(key) => key,
-            None => iroh::SecretKey::from_bytes(&random_seed_bytes()?),
-        };
-        let iroh_ep = bind_iroh_endpoint(Some(key_for_quinn.clone()), args.no_relay).await?;
-        let router = server.serve_iroh(iroh_ep.clone());
-        let quinn_info = match args.quinn_listen {
-            Some(bind_addr) => {
-                let quinn_ep = mneme_api::federation::make_authenticated_server_endpoint(
-                    bind_addr,
-                    &key_for_quinn,
-                    server.allowlist().clone(),
-                )
-                .map_err(|error| crate::CliError::Message(error.to_string()))?;
-                let local_addr = quinn_ep
-                    .local_addr()
-                    .map_err(|error| crate::CliError::Message(error.to_string()))?;
-                let handle = server.serve_noq(quinn_ep);
-                Some((local_addr, handle))
-            }
-            None => None,
-        };
-        let addrs: Vec<String> = iroh_ep
-            .addr()
-            .ip_addrs()
-            .map(std::net::SocketAddr::to_string)
-            .collect();
-        let announcement = serde_json::json!({
-            "nodeId": iroh_ep.id().to_string(),
-            "addrs": addrs,
-            "quinnAddr": quinn_info.as_ref().map(|(addr, _)| addr.to_string()),
-            "allowlistedPeers": server.allowlist().len(),
-        });
-        crate::write_stdout(&format!("{announcement}\n"))?;
+    runtime.block_on(serve(config, secret_key, &args))
+}
 
-        wait_for_shutdown_signal().await;
-        if let Some((_, handle)) = quinn_info {
-            handle.abort();
-        }
-        if let Err(error) = router.shutdown().await {
-            return Err(crate::CliError::Message(format!(
-                "iroh router shutdown failed: {error}"
-            )));
-        }
-        Ok(std::process::ExitCode::SUCCESS)
+fn server_config(args: &ServeArgs) -> Result<mneme_api::federation::ServerConfig, crate::CliError> {
+    let mut allowlist = mneme_api::federation::PeerAllowlist::empty();
+    for peer_text in &args.allow_peer {
+        let peer = iroh::EndpointId::from_str(peer_text).map_err(|error| {
+            crate::CliError::Message(format!("invalid --allow-peer {peer_text:?}: {error}"))
+        })?;
+        allowlist.allow(peer);
+    }
+    let max_limits = server_limits(args);
+    max_limits
+        .validate()
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let mut config = mneme_api::federation::ServerConfig::new(&args.root, allowlist);
+    config.max_limits = max_limits;
+    Ok(config)
+}
+
+fn server_limits(args: &ServeArgs) -> mneme_api::federation::FederationLimits {
+    let defaults = mneme_api::federation::FederationLimits::standard();
+    mneme_api::federation::FederationLimits {
+        max_work: args.max_work.unwrap_or(defaults.max_work),
+        max_rows: args.max_rows.unwrap_or(defaults.max_rows),
+        max_time_ms: args.max_time_ms.unwrap_or(defaults.max_time_ms),
+        max_bytes: args.max_bytes.unwrap_or(defaults.max_bytes),
+        max_supports_per_fact: defaults.max_supports_per_fact,
+        max_recursion_depth: defaults.max_recursion_depth,
+    }
+}
+
+async fn serve(
+    config: mneme_api::federation::ServerConfig,
+    secret_key: Option<iroh::SecretKey>,
+    args: &ServeArgs,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let server = mneme_api::federation::VaultFederationServer::spawn(config)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let identity = match secret_key {
+        Some(key) => key,
+        None => iroh::SecretKey::from_bytes(&random_seed_bytes()?),
+    };
+    let endpoint = bind_iroh_endpoint(Some(identity.clone()), args.no_relay).await?;
+    let router = server.serve_iroh(endpoint.clone());
+    let quinn = args
+        .quinn_listen
+        .map(|addr| serve_quinn(&server, addr, &identity))
+        .transpose()?;
+    announce(
+        &endpoint,
+        quinn.as_ref().map(|listener| listener.address),
+        server.allowlist().len(),
+    )?;
+
+    let signal = wait_for_shutdown_signal().await;
+    if let Some(listener) = quinn {
+        listener.task.abort();
+    }
+    router.shutdown().await.map_err(|error| {
+        crate::CliError::Message(format!("iroh router shutdown failed: {error}"))
+    })?;
+    signal.map_err(|error| {
+        crate::CliError::Message(format!("federation shutdown signal failed: {error}"))
+    })?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+struct QuinnListener {
+    address: std::net::SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn serve_quinn(
+    server: &mneme_api::federation::VaultFederationServer,
+    address: std::net::SocketAddr,
+    identity: &iroh::SecretKey,
+) -> Result<QuinnListener, crate::CliError> {
+    let endpoint = mneme_api::federation::make_authenticated_server_endpoint(
+        address,
+        identity,
+        server.allowlist().clone(),
+    )
+    .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let address = endpoint
+        .local_addr()
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    Ok(QuinnListener {
+        address,
+        task: server.serve_noq(endpoint),
     })
 }
 
-async fn wait_for_shutdown_signal() {
+fn announce(
+    endpoint: &iroh::Endpoint,
+    quinn_address: Option<std::net::SocketAddr>,
+    allowed_peers: usize,
+) -> Result<(), crate::CliError> {
+    let address = endpoint.addr();
+    let announcement = serde_json::json!({
+        "nodeId": endpoint.id().to_string(),
+        "addrs": address.ip_addrs().map(std::net::SocketAddr::to_string).collect::<Vec<_>>(),
+        "quinnAddr": quinn_address.map(|addr| addr.to_string()),
+        "allowlistedPeers": allowed_peers,
+    });
+    crate::write_stdout(&format!("{announcement}\n"))
+}
+
+async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
+    if let Ok(mut sigterm) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
-        if let Ok(mut sigterm) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = sigterm.recv() => {}
-            }
-            return;
-        }
+        return tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            signal = sigterm.recv() => signal.ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "SIGTERM listener closed")
+            }),
+        };
     }
-    let _ = tokio::signal::ctrl_c().await;
+    tokio::signal::ctrl_c().await
 }
 
 async fn bind_iroh_endpoint(
@@ -360,24 +439,32 @@ fn build_endpoint_addr(
 fn parse_peer_addrs(
     specs: &[String],
 ) -> Result<std::collections::BTreeMap<iroh::EndpointId, std::net::SocketAddr>, crate::CliError> {
-    let mut map = std::collections::BTreeMap::new();
-    for spec in specs {
-        let (node_text, addr_text) = spec.split_once('=').ok_or_else(|| {
-            crate::CliError::Message(format!(
-                "invalid --peer-addr {spec:?}: expected <NODE_ID>=<IP:PORT>"
-            ))
-        })?;
-        let node_id = iroh::EndpointId::from_str(node_text).map_err(|error| {
-            crate::CliError::Message(format!(
-                "invalid --peer-addr node id {node_text:?}: {error}"
-            ))
-        })?;
-        let socket: std::net::SocketAddr = addr_text.parse().map_err(|error| {
-            crate::CliError::Message(format!("invalid --peer-addr socket {addr_text:?}: {error}"))
-        })?;
-        map.insert(node_id, socket);
-    }
-    Ok(map)
+    specs
+        .iter()
+        .try_fold(std::collections::BTreeMap::new(), |mut peers, spec| {
+            let (node_id, socket) = parse_peer_addr(spec)?;
+            peers.insert(node_id, socket);
+            Ok(peers)
+        })
+}
+
+fn parse_peer_addr(
+    spec: &str,
+) -> Result<(iroh::EndpointId, std::net::SocketAddr), crate::CliError> {
+    let (node_text, addr_text) = spec.split_once('=').ok_or_else(|| {
+        crate::CliError::Message(format!(
+            "invalid --peer-addr {spec:?}: expected <NODE_ID>=<IP:PORT>"
+        ))
+    })?;
+    let node_id = iroh::EndpointId::from_str(node_text).map_err(|error| {
+        crate::CliError::Message(format!(
+            "invalid --peer-addr node id {node_text:?}: {error}"
+        ))
+    })?;
+    let socket = addr_text.parse().map_err(|error| {
+        crate::CliError::Message(format!("invalid --peer-addr socket {addr_text:?}: {error}"))
+    })?;
+    Ok((node_id, socket))
 }
 
 fn load_optional_secret_key(
