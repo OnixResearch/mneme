@@ -458,7 +458,10 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
                 payload: src_payload,
             });
             if staged_blob_digests.insert(artifact.digest) {
-                source_blobs.push(mneme_store::SourceBlobDraft::inline(artifact.bytes, media_sym));
+                source_blobs.push(mneme_store::SourceBlobDraft::inline(
+                    artifact.bytes,
+                    media_sym,
+                ));
             }
         }
     }
@@ -1556,7 +1559,7 @@ fn read_confined_file(
     run_dir: &std::path::Path,
     filename: &str,
 ) -> Result<Option<Vec<u8>>, crate::CliError> {
-    if filename.contains('/') || filename.contains('\\') || filename == ".." || filename == "." {
+    if filename.contains(['/', '\\']) || matches!(filename, "." | "..") {
         return Err(crate::CliError::Message(format!(
             "invalid relative artifact name {filename:?}"
         )));

@@ -2258,6 +2258,7 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
         mneme_core::encode_value(&val)
     };
     let make_relation = |idx: u128, rtype: &str, from: u128, to: u128, status: &str| {
+        let recorded = i64::try_from(idx).expect("fixture record index fits recorded time");
         let local_ref = |target: u128| {
             mneme_core::Value::record_named(
                 "local-ref",
@@ -2290,9 +2291,9 @@ fn memory_explain_missing_covers_atms_missing_blocker_and_budget_cutoff() {
                     vec![
                         mneme_core::Value::record_named(
                             "instant",
-                            vec![mneme_core::Value::integer(idx as i64)],
+                            vec![mneme_core::Value::integer(recorded)],
                         ),
-                        mneme_core::Value::integer(idx as i64),
+                        mneme_core::Value::integer(recorded),
                     ],
                 ),
                 value_dictionary(vec![

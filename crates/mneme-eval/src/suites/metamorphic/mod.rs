@@ -56,16 +56,17 @@ impl SeededRng {
         if high_exclusive <= low {
             return low;
         }
-        let span = high_exclusive - low;
+        let span = high_exclusive.saturating_sub(low);
         let bound = u16::try_from(span).ok();
         let position = match bound {
             Some(limit) => {
-                let rem = (self.next_u64() % u64::from(limit)) as u16;
-                usize::from(rem)
+                // The nonzero u16 divisor bounds its remainder to two bytes.
+                let [lo, hi, ..] = self.next_u64().rem_euclid(u64::from(limit)).to_le_bytes();
+                usize::from(u16::from_le_bytes([lo, hi]))
             }
             None => 0,
         };
-        low + position
+        low.saturating_add(position)
     }
 
     pub(crate) fn range_i64(&mut self, low: i64, high_exclusive: i64) -> i64 {

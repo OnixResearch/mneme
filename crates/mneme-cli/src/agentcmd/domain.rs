@@ -140,11 +140,11 @@ fn run_workspace_query(
         optional_positive_u64(object, "max_items")?.unwrap_or(DEFAULT_WORKSPACE_MAX_ITEMS);
     let max_bytes =
         optional_positive_u64(object, "max_bytes")?.unwrap_or(DEFAULT_WORKSPACE_MAX_BYTES);
-    let include_disputed = optional_bool(object, "include_disputed")?.unwrap_or(false);
+    let should_include_disputed = optional_bool(object, "include_disputed")?.unwrap_or(false);
     let actor = optional_non_empty_str(object, "actor")?
         .unwrap_or(local_session.principal.as_str())
         .to_owned();
-    let disputed_policy = if include_disputed {
+    let disputed_policy = if should_include_disputed {
         globalworkspace::DisputedPolicy::Include
     } else {
         globalworkspace::DisputedPolicy::Exclude
@@ -591,10 +591,10 @@ fn optional_bool(
     let Some(value) = object.get(field) else {
         return Ok(None);
     };
-    let flag = value
+    let is_enabled = value
         .as_bool()
         .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a boolean")))?;
-    Ok(Some(flag))
+    Ok(Some(is_enabled))
 }
 
 fn parse_optional_timestamp(

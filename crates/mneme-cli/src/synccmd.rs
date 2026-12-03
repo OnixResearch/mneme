@@ -458,10 +458,10 @@ fn run_peer(command: PeerCommand) -> Result<std::process::ExitCode, crate::CliEr
             let node_id = mneme_sync::parse_endpoint_id(&peer).map_err(sync_error)?;
             let mut list =
                 mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
-            let removed = list.revoke(node_id);
+            let was_removed = list.revoke(node_id);
             list.save(&paths.allowlist_path()).map_err(sync_error)?;
             crate::print_json(&serde_json::json!({
-                "action": if removed { "revoked" } else { "absent" },
+                "action": if was_removed { "revoked" } else { "absent" },
                 "nodeId": node_id.to_string(),
                 "allowlistCount": list.len_u64(),
             }))?;
@@ -507,10 +507,10 @@ fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crat
 fn load_existing_secret_key(
     path: &std::path::Path,
 ) -> Result<Option<iroh::SecretKey>, crate::CliError> {
-    let exists = path.try_exists().map_err(|error| {
+    let has_identity = path.try_exists().map_err(|error| {
         crate::CliError::Message(format!("inspect identity {}: {error}", path.display()))
     })?;
-    if !exists {
+    if !has_identity {
         return Ok(None);
     }
     mneme_sync::load_or_create_secret_key(path)
@@ -994,7 +994,7 @@ fn parse_sync_peer_addrs(
 }
 
 fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let custom_state_dir = args.state_dir.is_some();
+    let has_custom_state_dir = args.state_dir.is_some();
     let paths = sync_paths(&args.destination, args.state_dir);
     let peer = mneme_sync::parse_endpoint_id(&args.peer).map_err(sync_error)?;
     let peer_addrs = parse_sync_peer_addrs(peer, &args.peer_addrs)?;
@@ -1021,7 +1021,7 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
     // If `destination` was pre-initialized only with `<destination>/sync` before
     // the initial restore, move `sync/` aside so `portability::restore` can
     // atomically create a fresh workspace at `destination`, then restore `sync/`.
-    let staged_sync = if !custom_state_dir {
+    let staged_sync = if !has_custom_state_dir {
         stage_preexisting_sync_dir(&args.destination)?
     } else {
         None
