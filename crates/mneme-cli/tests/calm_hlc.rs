@@ -292,8 +292,8 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() -> FixtureR
     )
     .expect("write rules");
 
-    // Lock down vault directory and files to strictly read-only (0555 dirs / 0444 files).
-    fn set_readonly_tree(path: &std::path::Path, (dir_mode, file_mode): (u32, u32)) {
+    // Use the same walk for read-only setup and writable restoration.
+    fn set_tree_modes(path: &std::path::Path, (dir_mode, file_mode): (u32, u32)) {
         let mut pending = vec![path.to_path_buf()];
         while let Some(dir) = pending.pop() {
             for entry in std::fs::read_dir(&dir).expect("read dir") {
@@ -302,33 +302,24 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() -> FixtureR
                 if entry_path.is_dir() {
                     pending.push(entry_path);
                 } else {
-                    std::fs::set_permissions(
-                        &entry_path,
-                        std::fs::Permissions::from_mode(file_mode),
-                    )
-                    .expect("chmod file");
-                    let is_readonly = std::fs::metadata(&entry_path)
-                        .expect("file metadata")
-                        .permissions()
-                        .readonly();
-                    assert!(
-                        is_readonly,
-                        "file {} must be read-only",
-                        entry_path.display()
-                    );
+                    set_mode(&entry_path, file_mode);
                 }
             }
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))
-                .expect("chmod dir");
-            let is_readonly = std::fs::metadata(&dir)
-                .expect("dir metadata")
-                .permissions()
-                .readonly();
-            assert!(is_readonly, "directory {} must be read-only", dir.display());
+            set_mode(&dir, dir_mode);
         }
     }
 
-    set_readonly_tree(&vault, (0o555, 0o444));
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("chmod fixture");
+        let actual = std::fs::metadata(path)
+            .expect("fixture metadata")
+            .permissions()
+            .mode();
+        assert_eq!(actual & 0o777, mode, "fixture mode at {}", path.display());
+    }
+
+    set_tree_modes(&vault, (0o555, 0o444));
 
     let outcomes = run_mneme(&[
         "memory",
@@ -357,7 +348,7 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() -> FixtureR
     });
 
     // Restore writable permissions before reporting command or assertion failures.
-    set_readonly_tree(&vault, (0o755, 0o644));
+    set_tree_modes(&vault, (0o755, 0o644));
     let (query_out, explain_out) = outcomes?;
 
     assert!(
