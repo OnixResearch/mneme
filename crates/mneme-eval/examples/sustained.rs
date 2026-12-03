@@ -38,8 +38,11 @@ struct Report {
     format: &'static str,
     version: u32,
     parameters: Parameters,
-    executable_sha256: String,
-    cargo_lock_sha256: &'static str,
+    // v1 uses BLAKE3 under historical wire names. Keep both bytes and names stable.
+    #[serde(rename = "executableSha256")]
+    executable_blake3: String,
+    #[serde(rename = "cargoLockSha256")]
+    cargo_lock_blake3: &'static str,
     platform: String,
     failure: Option<String>,
     samples: Vec<Sample>,
@@ -93,8 +96,8 @@ fn execute() -> Result<()> {
         format: "mneme.sustained-workload",
         version: 1,
         parameters,
-        executable_sha256: digest(&std::fs::read(std::env::current_exe()?)?),
-        cargo_lock_sha256: env!("MNEME_BUILD_LOCK_SHA256"),
+        executable_blake3: executable_digest()?,
+        cargo_lock_blake3: env!("MNEME_BUILD_LOCK_BLAKE3"),
         platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         failure: outcome.as_ref().err().map(std::string::ToString::to_string),
         samples,
@@ -145,8 +148,11 @@ fn write_report(output: &std::path::Path, report: &Report) -> Result<()> {
     Ok(())
 }
 
-fn digest(bytes: &[u8]) -> String {
-    mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+fn executable_digest() -> std::io::Result<String> {
+    let digest = blake3::Hasher::new()
+        .update_reader(std::fs::File::open(std::env::current_exe()?)?)?
+        .finalize();
+    Ok(digest.to_string())
 }
 
 fn file_length(path: &std::path::Path) -> Result<u64> {
