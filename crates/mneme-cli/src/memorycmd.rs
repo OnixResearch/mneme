@@ -238,14 +238,17 @@ fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
         layer: args.layer.to_memory_layer(),
         slots: parse_slot_specs(args.slots)?,
     };
-    let before = load_view_at(&workspace, window.before)?;
-    let after = load_view_at(&workspace, window.after)?;
-    print(&diff_document(
-        &before,
-        &after,
-        window.valid_time,
-        &request,
-    )?)
+    print(&diff_at_window(&workspace, window, &request)?)
+}
+
+fn diff_at_window(
+    workspace: &mneme_store::Workspace,
+    window: HistoryWindow,
+    request: &mneme_memory::SlotDiffRequest,
+) -> Result<serde_json::Value, crate::CliError> {
+    let before = load_view_at(workspace, window.before)?;
+    let after = load_view_at(workspace, window.after)?;
+    diff_document(&before, &after, window.valid_time, request)
 }
 
 fn open_diff_workspace(path: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {

@@ -51,24 +51,24 @@ pub(crate) fn list_tracked_files(
     let output = run(repo_root, &["ls-tree", "-r", "-z", rev.0])?;
     let mut paths = Vec::with_capacity(output.iter().filter(|byte| **byte == 0).count());
     for entry in output.split(|byte| *byte == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let text = std::str::from_utf8(entry)
-            .map_err(|error| format!("git ls-tree returned non-UTF-8 path: {error}"))?;
-        let Some((meta, path)) = text.split_once('\t') else {
-            continue;
-        };
-        let mut meta_parts = meta.split_whitespace();
-        let mode = meta_parts.next().unwrap_or("");
-        let obj_type = meta_parts.next().unwrap_or("");
-        if obj_type == "blob" && mode != "120000" && !path.is_empty() {
-            paths.push(path.to_owned());
-        }
+        paths.extend(tracked_blob_path(entry)?.map(str::to_owned));
     }
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+fn tracked_blob_path(entry: &[u8]) -> Result<Option<&str>, String> {
+    let text = std::str::from_utf8(entry)
+        .map_err(|error| format!("git ls-tree returned non-UTF-8 path: {error}"))?;
+    let Some((meta, path)) = text.split_once('\t') else {
+        return Ok(None);
+    };
+    let mut fields = meta.split_whitespace();
+    let (Some(mode), Some(object_type)) = (fields.next(), fields.next()) else {
+        return Ok(None);
+    };
+    Ok((object_type == "blob" && mode != "120000" && !path.is_empty()).then_some(path))
 }
 
 /// Read exact blob bytes for `rel_path` at `rev`.
