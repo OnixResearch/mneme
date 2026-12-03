@@ -151,7 +151,7 @@ struct DetectedBlocker {
 }
 
 struct LoadedArtifact {
-    filename: String,
+    filename: &'static str,
     media_type: &'static str,
     bytes: Vec<u8>,
     digest: mneme_core::ContentDigest,
@@ -1118,36 +1118,39 @@ fn entity_metadata<'a>(
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+struct StaleVerdict {
+    #[serde(skip)]
+    target: mneme_core::RecordId,
+    #[serde(skip)]
+    verdict: mneme_core::RecordId,
+    #[serde(skip)]
+    tested_revision: mneme_core::RecordId,
+    #[serde(skip)]
+    head_revision: mneme_core::RecordId,
+    report: serde_json::Value,
+}
+
 fn format_stale_verdicts(
     result: &mneme_datalog::QueryResult,
     entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
-) -> Vec<serde_json::Value> {
-    let mut rows = Vec::with_capacity(result.rows.len());
-    for row in &result.rows {
-        let Some(verdict_id) = row.values.first().and_then(record_id_from_value) else {
-            continue;
-        };
-        let Some(target_id) = row.values.get(1).and_then(record_id_from_value) else {
-            continue;
-        };
-        let Some(tested_rev_id) = row.values.get(2).and_then(record_id_from_value) else {
-            continue;
-        };
-        let Some(head_rev_id) = row.values.get(3).and_then(record_id_from_value) else {
-            continue;
-        };
+) -> Vec<StaleVerdict> {
+    let mut rows: Vec<_> = result.rows.iter().filter_map(|row| {
+        let verdict_id = row.values.first().and_then(record_id_from_value)?;
+        let target_id = row.values.get(1).and_then(record_id_from_value)?;
+        let tested_rev_id = row.values.get(2).and_then(record_id_from_value)?;
+        let head_rev_id = row.values.get(3).and_then(record_id_from_value)?;
         let verdict_meta = entities.get(&verdict_id);
         let target_meta = entities.get(&target_id);
         let tested_meta = entities.get(&tested_rev_id);
         let head_meta = entities.get(&head_rev_id);
-        rows.push((
-            (
-                target_id.to_hex(),
-                verdict_id.to_hex(),
-                tested_rev_id.to_hex(),
-                head_rev_id.to_hex(),
-            ),
-            serde_json::json!({
+        Some(StaleVerdict {
+            target: target_id,
+            verdict: verdict_id,
+            tested_revision: tested_rev_id,
+            head_revision: head_rev_id,
+            report: serde_json::json!({
                 "verdictId": verdict_id.to_hex(),
                 "verdictLabel": verdict_meta.map(|m| m.label),
                 "targetId": target_id.to_hex(),
@@ -1165,10 +1168,18 @@ fn format_stale_verdicts(
                 "supports": row.supports.iter().map(crate::datalogcmd::support_summary_json).collect::<Vec<_>>(),
                 "supportTruncated": row.support_truncated,
             }),
-        ));
-    }
-    rows.sort_by(|left, right| left.0.cmp(&right.0));
-    rows.into_iter().map(|(_, value)| value).collect()
+        })
+    }).collect();
+    // Record IDs sort by bytes, the same order as their fixed-width hex encoding.
+    rows.sort_by_key(|row| {
+        (
+            row.target,
+            row.verdict,
+            row.tested_revision,
+            row.head_revision,
+        )
+    });
+    rows
 }
 
 fn format_unblocked_retests(
@@ -1258,82 +1269,72 @@ fn format_active_blockers(
 fn collect_open_retest_pairs(
     result: &mneme_datalog::QueryResult,
 ) -> BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)> {
-    let mut pairs = BTreeSet::new();
-    for row in &result.rows {
-        if let (Some(target_id), Some(head_rev_id)) = (
-            row.values.first().and_then(record_id_from_value),
-            row.values.get(1).and_then(record_id_from_value),
-        ) {
-            pairs.insert((target_id, head_rev_id));
-        }
-    }
-    pairs
+    result
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let target = row.values.first().and_then(record_id_from_value)?;
+            let head_revision = row.values.get(1).and_then(record_id_from_value)?;
+            Some((target, head_revision))
+        })
+        .collect()
 }
 
 fn build_campaign_candidates(
-    stale_rows: &[serde_json::Value],
+    stale_rows: &[StaleVerdict],
     unblocked_rows: &[serde_json::Value],
     blocker_rows: &[serde_json::Value],
     open_retest_targets: &BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
     entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut candidates = Vec::with_capacity(
-        unblocked_rows
-            .len()
-            .saturating_add(open_retest_targets.len()),
-    );
-    let mut seen_stale_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-
-    // Priority 1: Unblocked retests where a mitigator exists and has not been retested.
-    candidates.extend(unblocked_rows.iter().map(unblocked_candidate));
-
-    // Priority 2: Targets with a newer head revision lacking a verdict at that head revision.
-    for (target_id, head_rev_id) in open_retest_targets {
-        let target_hex = target_id.to_hex();
-        let head_hex = head_rev_id.to_hex();
-        seen_stale_pairs.insert((target_hex.clone(), head_hex.clone()));
-        let target_meta = entities.get(target_id);
-        let head_meta = entities.get(head_rev_id);
-        candidates.push(serde_json::json!({
-            "kind": "stale_verdict_retest",
-            "priority": PRIORITY_STALE_VERDICT_RETEST,
-            "lab": target_meta.and_then(|m| m.lab),
-            "suite": target_meta.and_then(|m| m.suite),
-            "targetId": target_hex,
-            "targetLabel": target_meta.map(|m| m.label),
-            "targetRepo": target_meta.and_then(|m| m.target_repo),
-            "targetRev": head_meta.and_then(|m| m.target_rev).or_else(|| head_meta.map(|m| m.label)),
-            "reason": "target head revision has no committed lab verdict yet",
-            "evidence": {
-                "headRevId": head_hex,
-                "headRevLabel": head_meta.map(|m| m.label),
-            },
-            "nonPromotion": "proposed_only",
-        }));
-    }
-
-    // Also surface stale verdicts whose (target, headRev) was not already emitted above.
-    for row in stale_rows {
-        let target_hex = row["targetId"].as_str().unwrap_or("").to_owned();
-        let head_hex = row["headRevId"].as_str().unwrap_or("").to_owned();
-        if !seen_stale_pairs.insert((target_hex, head_hex)) {
-            continue;
-        }
-        candidates.push(stale_candidate(row));
-    }
-
-    // Priority 3: Active unmitigated/unretested no-go blockers needing investigation or mitigation.
+    let mut seen_stale_pairs = BTreeSet::new();
+    let open = open_retest_targets
+        .iter()
+        .map(|ids| open_retest_candidate(ids, entities));
+    let stale = stale_rows.iter().filter(|row| {
+        let pair = (row.target, row.head_revision);
+        !open_retest_targets.contains(&pair) && seen_stale_pairs.insert(pair)
+    });
     let mut seen_blockers = BTreeSet::new();
-    for row in blocker_rows {
-        let target_hex = row["targetId"].as_str().unwrap_or("");
-        let blocker_hex = row["blockerId"].as_str().unwrap_or("");
-        if !seen_blockers.insert((target_hex, blocker_hex)) {
-            continue;
-        }
-        candidates.push(blocker_candidate(row));
-    }
+    let blockers = blocker_rows.iter().filter(|row| {
+        seen_blockers.insert((
+            row["targetId"].as_str().unwrap_or(""),
+            row["blockerId"].as_str().unwrap_or(""),
+        ))
+    });
 
-    candidates
+    // Order is part of the report: unblocked retests, stale verdicts, then active blockers.
+    unblocked_rows
+        .iter()
+        .map(unblocked_candidate)
+        .chain(open)
+        .chain(stale.map(|row| stale_candidate(&row.report)))
+        .chain(blockers.map(blocker_candidate))
+        .collect()
+}
+
+fn open_retest_candidate(
+    (target, revision): &(mneme_core::RecordId, mneme_core::RecordId),
+    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
+) -> serde_json::Value {
+    let target_meta = entities.get(target);
+    let head_meta = entities.get(revision);
+    serde_json::json!({
+        "kind": "stale_verdict_retest",
+        "priority": PRIORITY_STALE_VERDICT_RETEST,
+        "lab": target_meta.and_then(|m| m.lab),
+        "suite": target_meta.and_then(|m| m.suite),
+        "targetId": target.to_hex(),
+        "targetLabel": target_meta.map(|m| m.label),
+        "targetRepo": target_meta.and_then(|m| m.target_repo),
+        "targetRev": head_meta.and_then(|m| m.target_rev).or_else(|| head_meta.map(|m| m.label)),
+        "reason": "target head revision has no committed lab verdict yet",
+        "evidence": {
+            "headRevId": revision.to_hex(),
+            "headRevLabel": head_meta.map(|m| m.label),
+        },
+        "nonPromotion": "proposed_only",
+    })
 }
 
 fn unblocked_candidate(row: &serde_json::Value) -> serde_json::Value {
@@ -1501,13 +1502,13 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
 
     let mut artifacts = vec![
         LoadedArtifact {
-            filename: primary_inputs_name.to_owned(),
+            filename: primary_inputs_name,
             media_type: "application/json",
             bytes: primary_inputs_bytes,
             digest: inputs_digest,
         },
         LoadedArtifact {
-            filename: primary_results_name.to_owned(),
+            filename: primary_results_name,
             media_type: "application/json",
             bytes: primary_results_bytes,
             digest: results_digest,
@@ -1520,7 +1521,7 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
         })?;
         let digest = mneme_core::ContentDigest::of_source_bytes(&extra_bytes);
         artifacts.push(LoadedArtifact {
-            filename: extra_name.to_owned(),
+            filename: extra_name,
             media_type: "application/json",
             bytes: extra_bytes,
             digest,
@@ -1533,7 +1534,7 @@ fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, 
         })?;
         let digest = mneme_core::ContentDigest::of_source_bytes(&summary_bytes);
         artifacts.push(LoadedArtifact {
-            filename: "summary.md".to_owned(),
+            filename: "summary.md",
             media_type: "text/markdown",
             bytes: summary_bytes,
             digest,

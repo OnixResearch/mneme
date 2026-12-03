@@ -4346,7 +4346,7 @@ fn datalog_diagnostic_line(diagnostic: &mneme_doc::Diagnostic) -> iced::Element<
 fn datalog_rows<'a>(
     state: &'a State,
     outcome: &'a mneme_doc::datalog::QueryOutcome,
-    mut column: iced::widget::Column<'a, Message>,
+    column: iced::widget::Column<'a, Message>,
 ) -> iced::widget::Column<'a, Message> {
     if outcome.rows.is_empty() {
         return column.push(datalog_empty_rows(outcome));

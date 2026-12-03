@@ -99,7 +99,7 @@ fn open_evaluation(
     mneme_store::Workspace,
     mneme_doc::datalog::EvaluationContext,
 )> {
-    let Ok(mut workspace) = mneme_store::Workspace::open_read_only_with_cache(
+    let Ok(workspace) = mneme_store::Workspace::open_read_only_with_cache(
         vault.root(),
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
