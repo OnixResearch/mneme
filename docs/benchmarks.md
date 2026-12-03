@@ -359,6 +359,35 @@ fixture sizes, order, sample counts, load limit, endpoints and scoring rule.
 No row from the first run is reused. The new results isolate manual-save cost;
 they do not price saves contending with folder sync or measure pixel paint.
 
+#### Single-writer result
+
+Engine candidate `08a55f72a4` passed the desktop screen against `6917da342c`
+with the same instrumented `c33ad69be7` app source in both Nix packages.
+All 80 timed saves matched the accepted manual dispatch to the ledger command,
+exact published bytes and shell acknowledgement. The 32-note pilot kept each
+of four idle drafts unsaved for three seconds, then saved each with Ctrl+S.
+One-minute load at admitted saves, including warmups, ranged from 1.26 to 3.96.
+
+| Notes | Ctrl+S to publication p50 / p95, control → candidate | Ctrl+S to shell acknowledgement p50 / p95, control → candidate |
+| ---: | ---: | ---: |
+| 1,000 | 112 / 126 → 92 / 104 ms | 205 / 225 → 186 / 207 ms |
+| 10,000 | 1,110 / 1,323 → 846 / 979 ms | 2,235 / 2,778 → 1,956 / 2,346 ms |
+
+At 10,000 notes, publication and acknowledgement medians decreased 23.7%
+and 12.5%; the paired median differences were −257 ms and −284 ms.
+Publication was faster in 20 of 20 pairs and acknowledgement in 17 of 20.
+At 1,000 notes the paired median differences were −17 ms and −18 ms,
+with 19 and 17 faster pairs, respectively. The targeted engine checks
+passed 397 tests across store, memory and document crates, including
+base-revision, scope and generation refusals and interrupted publication.
+
+The package and script hashes, exact argv and raw results are in
+`first-journey-profile/save-base-67b0d7db/manual-lane/quiet-run` under the
+local `mneme-bench` cache. The admitted `raw.jsonl` SHA-256 is
+`54f5f08bf71cd8ad7a9155171a092a858aff2ad77b08d492734bfafb9da6e024`.
+This result advances the local candidate to release review; the app pin and
+installed package are unchanged, and the #17 engine gate remains separate.
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
