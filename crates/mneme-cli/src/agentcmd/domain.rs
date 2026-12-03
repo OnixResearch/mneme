@@ -54,7 +54,7 @@ pub(super) fn call(
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
     match execute_call(server.session, server.cache, request.name, &arguments) {
-        Ok(payload) => encode_payload(payload),
+        Ok(reply) => reply.into_rpc_result(),
         Err(error) => super::structured_tool_error(error, server.diagnostics),
     }
 }
@@ -73,10 +73,26 @@ fn parse_arguments(raw: &str) -> Result<serde_json::Value, mneme_api::ApiError> 
     }
 }
 
-fn encode_payload(payload: serde_json::Value) -> Result<serde_json::Value, (i64, &'static str)> {
-    serde_json::to_string(&payload)
-        .map(|text| super::tool_result(&text, false))
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))
+/// A domain success owns its one MCP frame, or its RPC encoding error.
+#[derive(Debug)]
+struct DomainReply(Result<serde_json::Value, (i64, &'static str)>);
+
+impl DomainReply {
+    fn from_payload(payload: serde_json::Value) -> Self {
+        Self(
+            serde_json::to_string(&payload)
+                .map(|text| super::tool_result(&text, false))
+                .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result")),
+        )
+    }
+
+    fn from_text(text: &str) -> Self {
+        Self(Ok(super::tool_result(text, false)))
+    }
+
+    fn into_rpc_result(self) -> Result<serde_json::Value, (i64, &'static str)> {
+        self.0
+    }
 }
 
 struct AuthorizedRequest<'a> {
@@ -89,7 +105,7 @@ fn execute_call(
     cache: &mneme_store::SharedRecordCache,
     name: &str,
     arguments: &serde_json::Value,
-) -> Result<serde_json::Value, mneme_api::ApiError> {
+) -> Result<DomainReply, mneme_api::ApiError> {
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
@@ -118,9 +134,9 @@ fn dispatch_call(
     name: &str,
     request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<serde_json::Value, mneme_api::ApiError> {
-    match name {
-        TOOL_WORKSPACE_QUERY => run_workspace_query(local_session, cache, request, object),
+) -> Result<DomainReply, mneme_api::ApiError> {
+    let payload = match name {
+        TOOL_WORKSPACE_QUERY => return run_workspace_query(local_session, cache, request, object),
         TOOL_PROPOSE_CONSOLIDATION => {
             run_propose_consolidation(local_session, cache, request, object)
         }
@@ -134,7 +150,8 @@ fn dispatch_call(
         _ => Err(mneme_api::ApiError::invalid(format!(
             "unsupported domain tool {name}"
         ))),
-    }
+    }?;
+    Ok(DomainReply::from_payload(payload))
 }
 
 struct WorkspaceQueryInput {
@@ -151,7 +168,7 @@ fn run_workspace_query(
     cache: &mneme_store::SharedRecordCache,
     request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<serde_json::Value, mneme_api::ApiError> {
+) -> Result<DomainReply, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
     let input = parse_workspace_query(object, local_session.principal.as_str())?;
     let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
@@ -163,7 +180,7 @@ fn workspace_query_result(
     workspace: &mneme_store::Workspace,
     request_id: &str,
     bounded: &mneme_cli::globalworkspace::BoundedWorkspaceBundle,
-) -> Result<serde_json::Value, mneme_api::ApiError> {
+) -> Result<DomainReply, mneme_api::ApiError> {
     let id = serde_json::to_string(request_id).map_err(|_| {
         mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, "cannot encode request ID")
     })?;
@@ -172,12 +189,12 @@ fn workspace_query_result(
         r#"{{"requestId":{id},"result":{}}}"#,
         bounded.serialized_json
     );
-    let result = super::tool_result(&text, false);
+    let reply = DomainReply::from_text(&text);
     // Framing is complete. Never hand a stale bundle to the stdio adapter.
     bounded
         .recheck_eligibility(workspace)
         .map_err(gw_api_error)?;
-    Ok(result)
+    Ok(reply)
 }
 
 /// Bind consolidation and review attribution to the authenticated session.
@@ -1398,8 +1415,10 @@ mod tests {
         };
         let packed =
             mneme_cli::globalworkspace::workspace_query(&mut workspace, &request).expect("query");
-        let result =
-            super::workspace_query_result(&workspace, "q1", &packed).expect("current result");
+        let result = super::workspace_query_result(&workspace, "q1", &packed)
+            .expect("current result")
+            .into_rpc_result()
+            .expect("encoded MCP result");
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().expect("tool text");
         assert!(text.contains(packed.serialized_json.as_str()));
