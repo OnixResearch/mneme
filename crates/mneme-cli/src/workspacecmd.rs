@@ -35,10 +35,8 @@ struct ScopeDocument {
 #[serde(rename_all = "camelCase")]
 struct BlobDocument {
     /// Inline base64 bytes; mutually exclusive with `file_path`.
-    #[serde(default)]
     bytes: Option<String>,
     /// Local file streamed into the blob store; mutually exclusive with `bytes`.
-    #[serde(default)]
     file_path: Option<String>,
     media_type: String,
 }
@@ -55,7 +53,6 @@ struct CandidateDocument {
     bytes: String,
 }
 /// Execute one workspace command.
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         crate::WorkspaceCmd::Init { root } => run_init(root),
@@ -65,9 +62,13 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Recover { root } => run_recover(root),
         crate::WorkspaceCmd::Publish { root } => run_publish(root),
         crate::WorkspaceCmd::Barrier { root } => run_barrier(root),
-        crate::WorkspaceCmd::ExportLedger { root, out } => run_export_ledger(root, out),
+        crate::WorkspaceCmd::ExportLedger { root, out } => {
+            run_export_ledger(ExportLedgerRequest { root, out })
+        }
         crate::WorkspaceCmd::Restore { root, ledger } => run_restore(root, ledger),
-        crate::WorkspaceCmd::Backup { root, out, scope } => run_backup(root, out, scope),
+        crate::WorkspaceCmd::Backup { root, out, scope } => {
+            run_backup(BackupRequest { root, out, scope })
+        }
         crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
         crate::WorkspaceCmd::Verify { root, quick } => run_verify(root, quick),
         crate::WorkspaceCmd::Record { root, record_id } => {
@@ -156,19 +157,25 @@ fn run_barrier(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate
     print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
 }
 
-/// Export one complete portable backup for a scope.
-fn run_backup(
+struct BackupRequest {
     root: std::path::PathBuf,
     out: std::path::PathBuf,
     scope: String,
-) -> Result<std::process::ExitCode, crate::CliError> {
-    let scope = crate::parse_scope_id(&scope)?;
+}
+
+/// Export one complete portable backup for a scope.
+fn run_backup(request: BackupRequest) -> Result<std::process::ExitCode, crate::CliError> {
+    let scope = crate::parse_scope_id(&request.scope)?;
     // `export_portable` pins the export with a shared commit lock against concurrent sweeps.
-    let workspace = crate::open_workspace(&root)?;
+    let workspace = crate::open_workspace(&request.root)?;
     let report = workspace
-        .export_portable(&out, &scope)
+        .export_portable(&request.out, &scope)
         .map_err(store_error)?;
-    print_json(&serde_json::json!({
+    print_json(&backup_json(&report))
+}
+
+fn backup_json(report: &mneme_store::portability::PortableExportReport) -> serde_json::Value {
+    serde_json::json!({
         "archive": report.path.display().to_string(),
         "checksum": report.checksum,
         "bytes": report.bytes,
@@ -180,7 +187,7 @@ fn run_backup(
         "revisions": report.revision_count,
         "blobs": report.blob_count,
         "omissions": omissions_json(&report.omissions),
-    }))
+    })
 }
 
 /// Restore a portable backup into a new workspace directory.
@@ -215,33 +222,17 @@ fn run_verify(
         mneme_store::VerifyMode::Full
     };
     let report = mneme_store::verify_workspace(&root, mode).map_err(store_error)?;
-    let issues: Vec<serde_json::Value> = report
-        .issues
-        .iter()
-        .map(|issue| {
-            serde_json::json!({
-                "kind": issue.kind.symbol(),
-                "digest": issue.digest,
-                "path": issue.path,
-                "records": issue.records,
-                "revision": issue.revision,
-                "sequence": issue.sequence,
-                "detail": issue.detail,
-            })
-        })
-        .collect();
-    let orphans: Vec<serde_json::Value> = report
-        .orphans
-        .iter()
-        .map(|orphan| {
-            serde_json::json!({
-                "reason": orphan.reason.symbol(),
-                "digest": orphan.digest,
-                "path": orphan.path,
-            })
-        })
-        .collect();
-    crate::print_json(&serde_json::json!({
+    let is_healthy = report.is_healthy();
+    crate::print_json(&verify_json(&report))?;
+    if is_healthy {
+        Ok(std::process::ExitCode::SUCCESS)
+    } else {
+        Ok(std::process::ExitCode::FAILURE)
+    }
+}
+
+fn verify_json(report: &mneme_store::VerifyReport) -> serde_json::Value {
+    serde_json::json!({
         "healthy": report.is_healthy(),
         "mode": report.mode.symbol(),
         "headRevision": report.head_revision,
@@ -251,14 +242,29 @@ fn run_verify(
         "bytesSized": report.bytes_sized,
         "recordsChecked": report.records_checked,
         "revisionsVerified": report.revisions_verified,
-        "issues": issues,
-        "orphans": orphans,
-    }))?;
-    if report.is_healthy() {
-        Ok(std::process::ExitCode::SUCCESS)
-    } else {
-        Ok(std::process::ExitCode::FAILURE)
-    }
+        "issues": report.issues.iter().map(verify_issue_json).collect::<Vec<_>>(),
+        "orphans": report.orphans.iter().map(verify_orphan_json).collect::<Vec<_>>(),
+    })
+}
+
+fn verify_issue_json(issue: &mneme_store::VerifyIssue) -> serde_json::Value {
+    serde_json::json!({
+        "kind": issue.kind.symbol(),
+        "digest": issue.digest,
+        "path": issue.path,
+        "records": issue.records,
+        "revision": issue.revision,
+        "sequence": issue.sequence,
+        "detail": issue.detail,
+    })
+}
+
+fn verify_orphan_json(orphan: &mneme_store::OrphanBlob) -> serde_json::Value {
+    serde_json::json!({
+        "reason": orphan.reason.symbol(),
+        "digest": orphan.digest,
+        "path": orphan.path,
+    })
 }
 
 /// Counted omissions as stable JSON objects.
@@ -276,18 +282,22 @@ fn omissions_json(
         .collect()
 }
 
-/// Export the current suppression ledger so a restored copy can be completed.
-fn run_export_ledger(
+struct ExportLedgerRequest {
     root: std::path::PathBuf,
     out: std::path::PathBuf,
+}
+
+/// Export the current suppression ledger so a restored copy can be completed.
+fn run_export_ledger(
+    request: ExportLedgerRequest,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let workspace = open_read_only(&root)?;
+    let workspace = open_read_only(&request.root)?;
     let ledger = workspace.export_suppression_ledger().map_err(store_error)?;
-    std::fs::write(&out, &ledger).map_err(|error| {
-        crate::CliError::Message(format!("cannot write {}: {error}", out.display()))
+    std::fs::write(&request.out, &ledger).map_err(|error| {
+        crate::CliError::Message(format!("cannot write {}: {error}", request.out.display()))
     })?;
     print_json(&serde_json::json!({
-        "ledger": out.display().to_string(),
+        "ledger": request.out.display().to_string(),
         "bytes": ledger.len(),
         "generation": workspace.eligibility_generation().map_err(store_error)?,
     }))
@@ -392,41 +402,88 @@ fn workspace_config() -> mneme_store::WorkspaceConfig {
 fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliError> {
     let document: CommandDocument =
         serde_json::from_str(text).map_err(|error| crate::CliError::Message(error.to_string()))?;
+    check_command_header(&document)?;
+    commit_command(document)
+}
+
+fn commit_command(
+    document: CommandDocument,
+) -> Result<mneme_store::CommitCommand, crate::CliError> {
+    let scope = parse_scope_document(document.scope)?;
+    let base = mneme_core::WorkspaceRevisionId::from_hex(&document.base_revision)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    Ok(mneme_store::CommitCommand {
+        base,
+        actor: document.actor,
+        scope,
+        idempotency_key: document.idempotency_key,
+        records: record_drafts(document.records)?,
+        source_blobs: blob_drafts(document.source_blobs)?,
+        publications: publication_drafts(document.publications)?,
+        import_candidates: candidate_drafts(document.import_candidates)?,
+        retention: None,
+    })
+}
+
+fn check_command_header(document: &CommandDocument) -> Result<(), crate::CliError> {
     if document.format != COMMAND_FORMAT || document.version != COMMAND_VERSION {
         return Err(crate::CliError::Message(format!(
             "expected {COMMAND_FORMAT} version {COMMAND_VERSION}"
         )));
     }
-    let class = mneme_core::ScopeClass::parse(&document.scope.class).ok_or_else(|| {
-        crate::CliError::Message(format!("unknown scope class {:?}", document.scope.class))
+    Ok(())
+}
+
+fn parse_scope_document(document: ScopeDocument) -> Result<mneme_core::ScopeId, crate::CliError> {
+    let class = mneme_core::ScopeClass::parse(&document.class).ok_or_else(|| {
+        crate::CliError::Message(format!("unknown scope class {:?}", document.class))
     })?;
-    let scope = mneme_core::ScopeId::new(class, document.scope.local)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    let base = mneme_core::WorkspaceRevisionId::from_hex(&document.base_revision)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    let mut records = Vec::with_capacity(document.records.len());
-    for record in document.records {
-        let value = mneme_core::decode_value(&record, &mneme_core::Path::root())
-            .map_err(crate::diagnostic_error)?;
-        let envelope =
-            mneme_core::RecordEnvelope::from_value(&value).map_err(crate::CliError::Diagnostics)?;
-        records.push(mneme_store::RecordDraft {
-            schema_version: envelope.schema_version,
-            kind: envelope.kind,
-            record_id: envelope.record_id,
-            revision_id: envelope.revision_id,
-            predecessor: envelope.predecessor,
-            scope: envelope.scope,
-            payload: envelope.payload,
-        });
+    mneme_core::ScopeId::new(class, document.local)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
+}
+
+fn record_drafts(
+    records: Vec<serde_json::Value>,
+) -> Result<Vec<mneme_store::RecordDraft>, crate::CliError> {
+    let mut drafts = Vec::with_capacity(records.len());
+    for record in records {
+        drafts.push(record_draft(&record)?);
     }
-    let mut source_blobs = Vec::with_capacity(document.source_blobs.len());
-    for blob in document.source_blobs {
-        source_blobs.push(blob_draft(blob)?);
+    Ok(drafts)
+}
+
+fn record_draft(record: &serde_json::Value) -> Result<mneme_store::RecordDraft, crate::CliError> {
+    let value = mneme_core::decode_value(record, &mneme_core::Path::root())
+        .map_err(crate::diagnostic_error)?;
+    let envelope =
+        mneme_core::RecordEnvelope::from_value(&value).map_err(crate::CliError::Diagnostics)?;
+    Ok(mneme_store::RecordDraft {
+        schema_version: envelope.schema_version,
+        kind: envelope.kind,
+        record_id: envelope.record_id,
+        revision_id: envelope.revision_id,
+        predecessor: envelope.predecessor,
+        scope: envelope.scope,
+        payload: envelope.payload,
+    })
+}
+
+fn blob_drafts(
+    blobs: Vec<BlobDocument>,
+) -> Result<Vec<mneme_store::SourceBlobDraft>, crate::CliError> {
+    let mut drafts = Vec::with_capacity(blobs.len());
+    for blob in blobs {
+        drafts.push(blob_draft(blob)?);
     }
-    let mut publications = Vec::with_capacity(document.publications.len());
-    for publication in document.publications {
-        publications.push(mneme_store::PublicationDraft {
+    Ok(drafts)
+}
+
+fn publication_drafts(
+    publications: Vec<PublicationDocument>,
+) -> Result<Vec<mneme_store::PublicationDraft>, crate::CliError> {
+    let mut drafts = Vec::with_capacity(publications.len());
+    for publication in publications {
+        drafts.push(mneme_store::PublicationDraft {
             path: publication.path,
             expected_previous: publication
                 .expected_previous
@@ -435,24 +492,20 @@ fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliErr
             bytes: decode_base64(&publication.bytes, "publication")?,
         });
     }
-    let mut import_candidates = Vec::with_capacity(document.import_candidates.len());
-    for candidate in document.import_candidates {
-        import_candidates.push(mneme_store::ImportCandidateDraft {
+    Ok(drafts)
+}
+
+fn candidate_drafts(
+    candidates: Vec<CandidateDocument>,
+) -> Result<Vec<mneme_store::ImportCandidateDraft>, crate::CliError> {
+    let mut drafts = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        drafts.push(mneme_store::ImportCandidateDraft {
             path: candidate.path,
             bytes: decode_base64(&candidate.bytes, "import candidate")?,
         });
     }
-    Ok(mneme_store::CommitCommand {
-        base,
-        actor: document.actor,
-        scope,
-        idempotency_key: document.idempotency_key,
-        records,
-        source_blobs,
-        publications,
-        import_candidates,
-        retention: None,
-    })
+    Ok(drafts)
 }
 /// Build one source-blob draft from exactly one of inline bytes or a file path.
 fn blob_draft(blob: BlobDocument) -> Result<mneme_store::SourceBlobDraft, crate::CliError> {
@@ -480,14 +533,25 @@ fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, crate::CliError> {
 }
 fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliError> {
     let (algorithm, hex) = match text.split_once(':') {
-        Some((prefix, rest)) => {
-            let algorithm = mneme_core::HashAlgorithm::parse(prefix).ok_or_else(|| {
-                crate::CliError::Message(format!("unsupported digest algorithm '{prefix}'"))
-            })?;
-            (algorithm, rest)
-        }
-        None => (mneme_core::HashAlgorithm::default(), text),
+        Some((prefix, rest)) => (parse_hash_algorithm(prefix)?, rest),
+        None => (mneme_core::HashAlgorithm::Blake3, text),
     };
+    let bytes = decode_digest_hex(hex)?;
+    mneme_core::ContentDigest::from_parts(
+        algorithm,
+        mneme_core::EncodingProfile::RawBytesV1,
+        mneme_core::ValueBoundary::SourceBytes,
+        bytes,
+    )
+    .map_err(|message| crate::CliError::Message(message.to_owned()))
+}
+
+fn parse_hash_algorithm(prefix: &str) -> Result<mneme_core::HashAlgorithm, crate::CliError> {
+    mneme_core::HashAlgorithm::parse(prefix)
+        .ok_or_else(|| crate::CliError::Message(format!("unsupported digest algorithm '{prefix}'")))
+}
+
+fn decode_digest_hex(hex: &str) -> Result<[u8; 32], crate::CliError> {
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(crate::CliError::Message(
             "expected-previous digest must be 64 hexadecimal digits (optionally prefixed with sha256: or blake3:)".to_owned(),
@@ -497,13 +561,7 @@ fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliE
     for (index, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
     }
-    mneme_core::ContentDigest::from_parts(
-        algorithm,
-        mneme_core::EncodingProfile::RawBytesV1,
-        mneme_core::ValueBoundary::SourceBytes,
-        bytes,
-    )
-    .map_err(|message| crate::CliError::Message(message.to_owned()))
+    Ok(bytes)
 }
 fn nibble(byte: u8) -> Result<u8, crate::CliError> {
     match byte {
@@ -582,18 +640,31 @@ fn mixed_scope_warning(local: &str, class_counts: &ScopeClassCounts<'_>) -> serd
         .map(String::as_str)
         .zip(class_counts.values().copied())
         .collect();
-    let detail = record_counts
-        .iter()
-        .map(|(scope, count)| format!("{scope} ({count})"))
-        .collect::<Vec<_>>()
-        .join(", ");
     serde_json::json!({
         "local": local,
         "classes": classes,
         "scopes": scopes,
         "recordCounts": record_counts,
-        "message": format!("local scope '{local}' spans multiple scope classes: {detail}"),
+        "message": mixed_scope_message(local, &record_counts),
     })
+}
+
+fn mixed_scope_message(
+    local: &str,
+    record_counts: &std::collections::BTreeMap<&str, usize>,
+) -> String {
+    format!(
+        "local scope '{local}' spans multiple scope classes: {}",
+        mixed_scope_detail(record_counts)
+    )
+}
+
+fn mixed_scope_detail(record_counts: &std::collections::BTreeMap<&str, usize>) -> String {
+    record_counts
+        .iter()
+        .map(|(scope, count)| format!("{scope} ({count})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 fn snapshot_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;
@@ -639,25 +710,23 @@ fn print_json(value: &serde_json::Value) -> Result<std::process::ExitCode, crate
 
 #[cfg(test)]
 mod tests {
-    use super::parse_raw_digest;
-
     #[test]
     fn parse_raw_digest_accepts_optional_algorithm_prefix() -> Result<(), crate::CliError> {
         let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-        let bare = parse_raw_digest(hex)?;
+        let bare = super::parse_raw_digest(hex)?;
         assert_eq!(bare.algorithm(), mneme_core::HashAlgorithm::Blake3);
         assert_eq!(bare.to_hex(), hex);
 
-        let blake3 = parse_raw_digest(&format!("blake3:{hex}"))?;
+        let blake3 = super::parse_raw_digest(&format!("blake3:{hex}"))?;
         assert_eq!(blake3.algorithm(), mneme_core::HashAlgorithm::Blake3);
         assert_eq!(blake3.to_hex(), hex);
 
-        let sha256 = parse_raw_digest(&format!("sha256:{hex}"))?;
+        let sha256 = super::parse_raw_digest(&format!("sha256:{hex}"))?;
         assert_eq!(sha256.algorithm(), mneme_core::HashAlgorithm::Sha256);
         assert_eq!(sha256.to_hex(), hex);
 
-        assert!(parse_raw_digest(&format!("md5:{hex}")).is_err());
+        assert!(super::parse_raw_digest(&format!("md5:{hex}")).is_err());
         Ok(())
     }
 }
