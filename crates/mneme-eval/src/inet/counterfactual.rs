@@ -184,10 +184,7 @@ fn u32_as_usize(value: u32) -> usize {
 }
 
 fn usize_as_u32(value: usize) -> u32 {
-    match u32::try_from(value) {
-        Ok(converted) => converted,
-        Err(_) => u32::MAX,
-    }
+    u64_as_u32(crate::reader::experiment::measure::count(value))
 }
 
 const fn u64_as_u32(value: u64) -> u32 {
@@ -287,7 +284,7 @@ fn push_layered_gates(nodes: &mut Vec<DagNode>, rng: &mut SplitMix64, node_count
 }
 
 fn gate_op(offset: u32) -> SemiringOp {
-    if offset % 3 == 0 {
+    if offset.is_multiple_of(3) {
         SemiringOp::Or
     } else {
         SemiringOp::And

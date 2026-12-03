@@ -267,16 +267,15 @@ fn symbol_keys(
     )
 }
 
+type ProjectedSymbols = (
+    std::collections::BTreeSet<SymbolEntry>,
+    std::collections::BTreeSet<(String, String)>,
+);
+
 fn project_symbols(
     records: &[mneme_core::RecordEnvelope],
     sources: &std::collections::BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>>,
-) -> Result<
-    (
-        std::collections::BTreeSet<SymbolEntry>,
-        std::collections::BTreeSet<(String, String)>,
-    ),
-    String,
-> {
+) -> Result<ProjectedSymbols, String> {
     let mut symbols = std::collections::BTreeSet::new();
     let mut symbol_names = std::collections::BTreeSet::new();
     for rec in records {

@@ -1200,15 +1200,17 @@ fn build_shard_drafts(
     Ok(drafts)
 }
 
+type FederationEdge = (&'static str, String, String);
+
 /// MR6: Splitting one vault's logical scope graph across primary + attached
 /// vaults must yield identical derived tuples and epistemic/coverage status as
 /// a single consolidated vault.
-fn federation_edges(rng: &mut super::SeededRng) -> Vec<(&'static str, String, String)> {
+fn federation_edges(rng: &mut super::SeededRng) -> Vec<FederationEdge> {
     let node_count = rng.range_usize(5, 8);
     let labels: Vec<String> = (0..node_count).map(|i| format!("svc-{i}")).collect();
 
     // Build logical edges spanning a cross-shard triangle (0->1->2->0) plus random edges.
-    let mut all_edges: Vec<(&'static str, String, String)> = vec![
+    let mut all_edges = vec![
         ("depends", labels[0].clone(), labels[1].clone()),
         ("depends", labels[1].clone(), labels[2].clone()),
         ("depends", labels[2].clone(), labels[0].clone()),
@@ -1229,13 +1231,7 @@ fn federation_edges(rng: &mut super::SeededRng) -> Vec<(&'static str, String, St
     all_edges
 }
 
-fn partition_federation_edges(
-    all_edges: Vec<(&'static str, String, String)>,
-) -> (
-    Vec<(&'static str, String, String)>,
-    Vec<(&'static str, String, String)>,
-    Vec<(&'static str, String, String)>,
-) {
+fn partition_federation_edges(all_edges: Vec<FederationEdge>) -> [Vec<FederationEdge>; 3] {
     // Partition logical edges across Primary + Shard-A + Shard-B so the
     // triangle 0->1->2->0 spans all three vaults!
     let chunk = all_edges.len().div_ceil(3);
@@ -1249,7 +1245,7 @@ fn partition_federation_edges(
             _ => shard_b_edges.push(edge),
         }
     }
-    (primary_edges, shard_a_edges, shard_b_edges)
+    [primary_edges, shard_a_edges, shard_b_edges]
 }
 
 fn compare_federated_queries(
@@ -1341,7 +1337,7 @@ fn run_federation_seed(
         Vec::new(),
     )?;
 
-    let (primary_edges, shard_a_edges, shard_b_edges) = partition_federation_edges(all_edges);
+    let [primary_edges, shard_a_edges, shard_b_edges] = partition_federation_edges(all_edges);
 
     let (_tmp_p, mut ws_primary) = super::fresh_workspace()?;
     let (tmp_s1, mut ws_shard1) = super::fresh_workspace()?;
