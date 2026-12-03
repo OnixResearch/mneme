@@ -273,6 +273,115 @@ struct SalienceMetrics {
 
 type EpisodeRefMap = BTreeMap<mneme_core::RecordId, Vec<(SalienceEventKey, i64)>>;
 
+/// Pinned revision and resolved policy shared by every phase of one query.
+struct PinnedPolicySnapshot {
+    view: mneme_memory::View,
+    revision: mneme_core::WorkspaceRevisionId,
+    eligibility_generation: u64,
+    target_scopes: Vec<mneme_core::ScopeId>,
+    scope_set: BTreeSet<mneme_core::ScopeId>,
+    should_include_disputed: bool,
+    suppressions: Vec<mneme_store::RetentionSuppression>,
+}
+
+/// Metadata-only selection inputs shared by ranking and materialization.
+struct CandidateSelection {
+    recall_scores: RecallScores,
+    entity_labels: BTreeMap<mneme_core::RecordId, String>,
+    episode_refs: EpisodeRefMap,
+    assertion_count: usize,
+    exclusions: LifecycleExclusions,
+    conflict_map: BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+}
+
+/// Lifecycle scan totals with metadata-only retraction indexes.
+struct LifecycleExclusions {
+    retracted_or_superseded_excluded: u64,
+    provisional_excluded: u64,
+    retracted_by_subject_pred:
+        BTreeMap<(mneme_core::ScopeId, mneme_core::RecordId, String), Vec<RetractedMeta>>,
+    withdrawn_sources: BTreeSet<mneme_core::RecordId>,
+}
+
+/// One filtered, scored claim held until the report window is materialized.
+struct RankedClaim {
+    score: f64,
+    recorded_at: mneme_core::Timestamp,
+    claim_id: String,
+    assertion: mneme_memory::AssertionView,
+    claim_text: String,
+    source_refs: Vec<crate::globalworkspace::SourceRef>,
+    withdrawn_claim_sources: Vec<mneme_core::RecordId>,
+    salience: Option<SalienceMetrics>,
+    epistemics: ClaimEpistemics,
+}
+
+struct ClaimEpistemics {
+    argumentation: WorkspaceArgumentationVerdict,
+    opinion: WorkspaceOpinion,
+}
+
+/// Completed ranking pass plus the calibration counters reported in abstention.
+struct RankedClaims {
+    claims: Vec<RankedClaim>,
+    top_pre_rrf_score: f64,
+    omitted_below_threshold: u64,
+}
+
+/// Bounded item window selected from the full ranked set.
+struct ReportWindow {
+    total_active_matches: u64,
+    max_items_usize: usize,
+    truncated_by_items: bool,
+}
+
+/// Term filters shared by every scored claim in one ranking pass.
+struct TermFilters<'a> {
+    trimmed: &'a str,
+    lower: &'a str,
+    terms: &'a BTreeSet<String>,
+}
+
+/// Read-only context for ranking one scope's active beliefs.
+struct RankingContext<'a> {
+    snapshot: &'a PinnedPolicySnapshot,
+    selection: &'a CandidateSelection,
+    request: &'a WorkspaceQueryRequest,
+    options: &'a WorkspaceQueryOptions,
+    filters: TermFilters<'a>,
+}
+
+/// Read-only context for materializing ranked claims into wire items.
+struct MaterializationContext<'a> {
+    conflict_map: &'a BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    retracted_by_subject_pred:
+        &'a BTreeMap<(mneme_core::ScopeId, mneme_core::RecordId, String), Vec<RetractedMeta>>,
+    withdrawn_sources: &'a BTreeSet<mneme_core::RecordId>,
+}
+
+/// Subject fields shared by every retraction flag built for one claim.
+struct RetractionFlagTag<'a> {
+    subject_id: &'a str,
+    predicate: &'a str,
+}
+
+/// The two instants bounding one evidence root's salience event.
+#[derive(Clone, Copy)]
+struct SalienceTiming {
+    at_nanos: i64,
+    evidence_nanos: i64,
+}
+
+/// Assembly inputs for one bounded workspace bundle.
+struct BundleInputs<'a> {
+    snapshot: &'a PinnedPolicySnapshot,
+    request: &'a WorkspaceQueryRequest,
+    window: &'a ReportWindow,
+    exclusions: &'a LifecycleExclusions,
+    items: Vec<WorkspaceClaimItem>,
+    abstention_signal: Option<AbstentionSignal>,
+}
+
 /// Execute one bounded Global-Workspace epistemic query against a committed Mneme workspace.
 pub fn workspace_query(
     workspace: &mut mneme_store::Workspace,
@@ -289,6 +398,17 @@ pub fn workspace_query_with_options(
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
 ) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+    let snapshot = snapshot_pinned_policy(workspace, request)?;
+    let selection = select_candidates(workspace, &snapshot, request, options)?;
+    let ranking = rank_active_claims(&snapshot, &selection, request, options)?;
+    materialize_workspace_bundle(&snapshot, &selection, ranking, request, options)
+}
+
+/// Pin the committed revision and resolve the scopes and policies once per query.
+fn snapshot_pinned_policy(
+    workspace: &mut mneme_store::Workspace,
+    request: &WorkspaceQueryRequest,
+) -> Result<PinnedPolicySnapshot, crate::globalworkspace::WorkspaceError> {
     if request.actor.trim().is_empty() {
         return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
             "actor must be non-empty".to_owned(),
@@ -306,267 +426,536 @@ pub fn workspace_query_with_options(
     let eligibility_generation = view.snapshot().eligibility_generation;
     let target_scopes = resolve_target_scopes(&view, request.scope.as_ref());
     let scope_set: BTreeSet<mneme_core::ScopeId> = target_scopes.iter().cloned().collect();
-    let should_include_disputed = matches!(request.disputed_policy, DisputedPolicy::Include);
+    debug_assert!(
+        request.scope.is_some()
+            || scope_set
+                .iter()
+                .all(|scope| scope.class() != mneme_core::ScopeClass::Hypothesis)
+    );
+    debug_assert_eq!(scope_set.len(), target_scopes.len());
+    Ok(PinnedPolicySnapshot {
+        view,
+        revision,
+        eligibility_generation,
+        target_scopes,
+        scope_set,
+        should_include_disputed: matches!(request.disputed_policy, DisputedPolicy::Include),
+        suppressions,
+    })
+}
 
-    // Run Mneme's real deterministic lexical recall over the exact pinned revision
-    // when a non-empty query string is supplied.
+/// Select every metadata-only input the ranking pass needs for this revision.
+fn select_candidates(
+    workspace: &mut mneme_store::Workspace,
+    snapshot: &PinnedPolicySnapshot,
+    request: &WorkspaceQueryRequest,
+    options: &WorkspaceQueryOptions,
+) -> Result<CandidateSelection, crate::globalworkspace::WorkspaceError> {
     let recall_scores = collect_recall_scores(
         workspace,
         RecallInput {
             request,
-            revision,
-            scopes: &target_scopes,
+            revision: snapshot.revision,
+            scopes: &snapshot.target_scopes,
             disputed_policy: request.disputed_policy,
             calibration: options.calibration.as_ref(),
         },
     )?;
+    let entity_labels = collect_entity_labels(&snapshot.view, &snapshot.scope_set);
+    let episode_refs =
+        collect_ranked_episode_refs(&snapshot.view, &snapshot.scope_set, request, options);
+    let all_assertions = snapshot.view.assertions().map_err(memory_error)?;
+    let assertion_count = all_assertions.len();
+    let exclusions = collect_lifecycle_exclusions(
+        &snapshot.view,
+        &snapshot.scope_set,
+        &snapshot.suppressions,
+        &all_assertions,
+    );
+    let conflict_map = collect_conflict_map(&snapshot.view, &snapshot.target_scopes, request.at)?;
+    debug_assert!(
+        episode_refs.is_empty() || matches!(options.ranking_policy, RankingPolicy::SalienceActR)
+    );
+    debug_assert_eq!(snapshot.scope_set.len(), snapshot.target_scopes.len());
+    Ok(CandidateSelection {
+        recall_scores,
+        entity_labels,
+        episode_refs,
+        assertion_count,
+        exclusions,
+        conflict_map,
+    })
+}
 
-    // Collect entity labels for lexical matching against subject names.
-    let entity_labels = collect_entity_labels(&view, &scope_set);
-
-    // Pre-index referencing episodes `<= request.at` when ACT-R salience is enabled.
-    let episode_refs = if matches!(options.ranking_policy, RankingPolicy::SalienceActR) {
-        collect_episode_references(&view, &scope_set, request.at)
+/// Pre-index referencing episodes `<= request.at` only for ACT-R salience.
+fn collect_ranked_episode_refs(
+    view: &mneme_memory::View,
+    scopes: &BTreeSet<mneme_core::ScopeId>,
+    request: &WorkspaceQueryRequest,
+    options: &WorkspaceQueryOptions,
+) -> EpisodeRefMap {
+    if matches!(options.ranking_policy, RankingPolicy::SalienceActR) {
+        collect_episode_references(view, scopes, request.at)
     } else {
         BTreeMap::new()
-    };
+    }
+}
 
-    // Scan all assertions in the queried scopes to count excluded retracted/provisional
-    // claims and build metadata-only recent-retraction lookups (never leaking text).
-    let all_assertions = view.assertions().map_err(memory_error)?;
-    let mut retracted_or_superseded_excluded: u64 = 0;
-    let mut provisional_excluded: u64 = 0;
-    let mut retracted_by_subject_pred: BTreeMap<
-        (mneme_core::ScopeId, mneme_core::RecordId, String),
-        Vec<RetractedMeta>,
-    > = BTreeMap::new();
-    let mut withdrawn_sources: BTreeSet<mneme_core::RecordId> = suppressions
-        .iter()
-        .map(|suppression| suppression.target)
-        .collect();
-
-    for assertion in &all_assertions {
-        if !scope_set.contains(&assertion.record.scope) {
-            continue;
+/// Count excluded lifecycle states and build metadata-only retraction indexes.
+fn collect_lifecycle_exclusions(
+    view: &mneme_memory::View,
+    scopes: &BTreeSet<mneme_core::ScopeId>,
+    suppressions: &[mneme_store::RetentionSuppression],
+    assertions: &[mneme_memory::AssertionView],
+) -> LifecycleExclusions {
+    let mut exclusions = seed_lifecycle_exclusions(suppressions);
+    for assertion in assertions {
+        if scopes.contains(&assertion.record.scope) {
+            classify_assertion(view, assertion, &mut exclusions);
         }
-        let is_suppressed = view.suppression_for(&assertion.record).is_some()
-            || view.is_withdrawn(assertion.record.record_id);
-        match assertion.lifecycle {
-            mneme_core::Lifecycle::Proposed => {
-                provisional_excluded = provisional_excluded.saturating_add(1);
-            }
-            mneme_core::Lifecycle::Retracted => {
-                retracted_or_superseded_excluded =
-                    retracted_or_superseded_excluded.saturating_add(1);
-                record_retracted_meta(
-                    &view,
-                    assertion,
-                    "related_claim_retracted",
-                    &mut retracted_by_subject_pred,
-                    &mut withdrawn_sources,
-                );
-            }
-            mneme_core::Lifecycle::Superseded => {
-                retracted_or_superseded_excluded =
-                    retracted_or_superseded_excluded.saturating_add(1);
-                record_retracted_meta(
-                    &view,
-                    assertion,
-                    "related_claim_superseded",
-                    &mut retracted_by_subject_pred,
-                    &mut withdrawn_sources,
-                );
-            }
-            mneme_core::Lifecycle::Accepted | mneme_core::Lifecycle::Disputed => {
-                let (eligible_refs, _) =
-                    crate::globalworkspace::collect_eligible_source_refs(&view, assertion);
-                let is_evidence_ineligible =
-                    !assertion.evidence.is_empty() && eligible_refs.is_empty();
-                if is_suppressed || is_evidence_ineligible {
-                    retracted_or_superseded_excluded =
-                        retracted_or_superseded_excluded.saturating_add(1);
-                    record_retracted_meta(
-                        &view,
-                        assertion,
-                        "related_claim_retracted",
-                        &mut retracted_by_subject_pred,
-                        &mut withdrawn_sources,
-                    );
-                }
+    }
+    debug_assert!(
+        exclusions
+            .retracted_by_subject_pred
+            .values()
+            .all(|entries| !entries.is_empty())
+    );
+    exclusions
+}
+
+fn seed_lifecycle_exclusions(
+    suppressions: &[mneme_store::RetentionSuppression],
+) -> LifecycleExclusions {
+    LifecycleExclusions {
+        retracted_or_superseded_excluded: 0,
+        provisional_excluded: 0,
+        retracted_by_subject_pred: BTreeMap::new(),
+        withdrawn_sources: suppressions
+            .iter()
+            .map(|suppression| suppression.target)
+            .collect(),
+    }
+}
+
+fn classify_assertion(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    exclusions: &mut LifecycleExclusions,
+) {
+    match assertion.lifecycle {
+        mneme_core::Lifecycle::Proposed => {
+            exclusions.provisional_excluded = exclusions.provisional_excluded.saturating_add(1);
+        }
+        mneme_core::Lifecycle::Retracted => {
+            exclude_related_claim(view, assertion, "related_claim_retracted", exclusions);
+        }
+        mneme_core::Lifecycle::Superseded => {
+            exclude_related_claim(view, assertion, "related_claim_superseded", exclusions);
+        }
+        mneme_core::Lifecycle::Accepted | mneme_core::Lifecycle::Disputed => {
+            if is_lifecycle_excluded(view, assertion) {
+                exclude_related_claim(view, assertion, "related_claim_retracted", exclusions);
             }
         }
     }
+}
 
-    // Build active conflict map from Mneme's native conflict engine at `request.at`.
-    let conflict_map = collect_conflict_map(&view, &target_scopes, request.at)?;
+fn is_lifecycle_excluded(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> bool {
+    let is_suppressed = view.suppression_for(&assertion.record).is_some()
+        || view.is_withdrawn(assertion.record.record_id);
+    is_suppressed || !evidence_basis_eligible(view, assertion)
+}
 
-    // Query active, non-retracted beliefs strictly through `view.current_beliefs`.
+fn exclude_related_claim(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    kind: &'static str,
+    exclusions: &mut LifecycleExclusions,
+) {
+    exclusions.retracted_or_superseded_excluded = exclusions
+        .retracted_or_superseded_excluded
+        .saturating_add(1);
+    record_retracted_meta(
+        view,
+        assertion,
+        kind,
+        &mut exclusions.retracted_by_subject_pred,
+        &mut exclusions.withdrawn_sources,
+    );
+}
+
+/// Score and order every active belief in the pinned scopes.
+fn rank_active_claims(
+    snapshot: &PinnedPolicySnapshot,
+    selection: &CandidateSelection,
+    request: &WorkspaceQueryRequest,
+    options: &WorkspaceQueryOptions,
+) -> Result<RankedClaims, crate::globalworkspace::WorkspaceError> {
     let query_trimmed = request.query.trim();
     let query_lower = query_trimmed.to_lowercase();
     let query_terms: BTreeSet<String> = mneme_recall::lexical_terms(query_trimmed)
         .into_iter()
         .collect();
-
-    let mut ranked: Vec<(f64, i64, WorkspaceClaimItem)> = Vec::with_capacity(all_assertions.len());
-    let mut top_pre_rrf_score = 0.0_f64;
-    let mut omitted_below_threshold = recall_scores.recall_omitted_below_threshold;
-    for scope in &target_scopes {
-        let belief_view = mneme_memory::BeliefView {
-            scope: scope.clone(),
-            at: request.at,
-            include_hypothetical: false,
-            include_disputed: should_include_disputed,
-        };
-        let active_beliefs = view.current_beliefs(&belief_view).map_err(memory_error)?;
-
-        for assertion in active_beliefs {
-            // Defense-in-depth guard: never leak retracted, superseded, provisional, or suppressed claims.
-            if !is_active_lifecycle(assertion.lifecycle, request.disputed_policy) {
-                continue;
-            }
-            if assertion.superseded_by.is_some()
-                || view.suppression_for(&assertion.record).is_some()
-                || view.is_withdrawn(assertion.record.record_id)
-            {
-                continue;
-            }
-
-            let (source_refs, withdrawn_claim_sources) =
-                crate::globalworkspace::collect_eligible_source_refs(&view, &assertion);
-            // If the assertion cited evidence and none remains eligible, exclude it.
-            if !assertion.evidence.is_empty() && source_refs.is_empty() {
-                continue;
-            }
-
-            let claim_text = crate::globalworkspace::render_claim_value(&assertion.value);
-            let subject_label = entity_labels
-                .get(&assertion.subject)
-                .map(String::as_str)
-                .unwrap_or("");
-
-            let score_input = ClaimScoreInput {
-                query_trimmed,
-                query_lower: &query_lower,
-                query_terms: &query_terms,
-                assertion: &assertion,
-                claim_text: &claim_text,
-                subject_label,
-                source_refs: &source_refs,
-                recall_scores: &recall_scores,
-            };
-            let base_score = compute_claim_score(&score_input);
-            if !query_trimmed.is_empty() && base_score <= 0.0 {
-                continue;
-            }
-
-            if let Some(calibration) = &options.calibration
-                && !query_trimmed.is_empty()
-            {
-                let pre_rrf = compute_claim_pre_rrf_score(&score_input);
-                top_pre_rrf_score = top_pre_rrf_score.max(pre_rrf);
-                if pre_rrf < calibration.score_threshold() {
-                    omitted_below_threshold = omitted_below_threshold.saturating_add(1);
-                    continue;
-                }
-            }
-
-            let salience = match options.ranking_policy {
-                RankingPolicy::Default => None,
-                RankingPolicy::SalienceActR => Some(compute_salience_actr(
-                    &view,
-                    &assertion,
-                    &episode_refs,
-                    request.at,
-                )),
-            };
-            let score = match &salience {
-                None => base_score,
-                Some(metrics) if query_trimmed.is_empty() => round_score(metrics.prior),
-                Some(metrics) => round_score(base_score + SALIENCE_PRIOR_WEIGHT * metrics.prior),
-            };
-
-            let mut conflict_flags = conflict_map
-                .get(&assertion.record.record_id)
-                .cloned()
-                .unwrap_or_default();
-            if assertion.lifecycle == mneme_core::Lifecycle::Disputed {
-                conflict_flags.push(disputed_conflict_flag(&assertion));
-            }
-            conflict_flags.sort();
-            conflict_flags.dedup();
-
-            let recent_retraction_flags = build_retraction_flags(
-                &assertion,
-                &source_refs,
-                &withdrawn_claim_sources,
-                &retracted_by_subject_pred,
-                &withdrawn_sources,
-            );
-
-            let argumentation = claim_argumentation(&view, assertion.record.record_id)?;
-            let raw_opinion = view
-                .opinion(assertion.record.record_id)
-                .map_err(memory_error)?;
-            let opinion = WorkspaceOpinion {
-                b: raw_opinion.b(),
-                d: raw_opinion.d(),
-                u: raw_opinion.u(),
-                a: raw_opinion.a(),
-                conflict: raw_opinion.conflict(),
-            };
-
-            let recorded_ts = assertion.record.recorded.at();
-            let item = WorkspaceClaimItem {
-                claim_id: assertion.record.record_id.to_hex(),
-                revision_id: assertion.record.revision_id.to_hex(),
-                subject_id: assertion.subject.to_hex(),
-                predicate: assertion.predicate.clone(),
-                claim_text,
-                stance: stance_text(assertion.stance),
-                lifecycle: lifecycle_text(assertion.lifecycle),
-                scope: scope_text(&assertion.record.scope),
-                timestamp: recorded_ts.to_rfc3339(),
-                valid_time: valid_time_info(assertion.valid_time),
-                score,
-                salience_activation: salience.as_ref().map(|metrics| metrics.activation),
-                independent_event_count: salience
-                    .as_ref()
-                    .map(|metrics| metrics.independent_event_count),
-                text_truncated: false,
-                source_refs,
-                conflict_flags,
-                recent_retraction_flags,
-                argumentation,
-                opinion,
-            };
-            ranked.push((score, recorded_ts.nanos(), item));
-        }
+    let context = RankingContext {
+        snapshot,
+        selection,
+        request,
+        options,
+        filters: TermFilters {
+            trimmed: query_trimmed,
+            lower: &query_lower,
+            terms: &query_terms,
+        },
+    };
+    let mut ranking = RankedClaims {
+        claims: Vec::with_capacity(selection.assertion_count),
+        top_pre_rrf_score: 0.0,
+        omitted_below_threshold: selection.recall_scores.recall_omitted_below_threshold,
+    };
+    for scope in &snapshot.target_scopes {
+        rank_scope_candidates(&context, scope, &mut ranking)?;
     }
+    ranking.claims.sort_by(compare_ranked_claims);
+    debug_assert!(
+        ranking
+            .claims
+            .windows(2)
+            .all(|pair| compare_ranked_claims(&pair[0], &pair[1]).is_le())
+    );
+    debug_assert!(ranking.claims.iter().all(|claim| claim.score.is_finite()));
+    Ok(ranking)
+}
 
-    // Deterministic total ordering: score desc, recorded timestamp desc, claim_id asc.
-    ranked.sort_by(|left, right| {
-        right
-            .0
-            .total_cmp(&left.0)
-            .then_with(|| right.1.cmp(&left.1))
-            .then_with(|| left.2.claim_id.cmp(&right.2.claim_id))
+fn rank_scope_candidates(
+    context: &RankingContext<'_>,
+    scope: &mneme_core::ScopeId,
+    ranking: &mut RankedClaims,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    let belief_view = mneme_memory::BeliefView {
+        scope: scope.clone(),
+        at: context.request.at,
+        include_hypothetical: false,
+        include_disputed: context.snapshot.should_include_disputed,
+    };
+    for assertion in context
+        .snapshot
+        .view
+        .current_beliefs(&belief_view)
+        .map_err(memory_error)?
+    {
+        evaluate_claim(context, assertion, ranking)?;
+    }
+    Ok(())
+}
+
+fn evaluate_claim(
+    context: &RankingContext<'_>,
+    assertion: mneme_memory::AssertionView,
+    ranking: &mut RankedClaims,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    if !is_active_lifecycle(assertion.lifecycle, context.request.disputed_policy) {
+        return Ok(());
+    }
+    let Some((source_refs, withdrawn_claim_sources)) =
+        eligible_claim_sources(&context.snapshot.view, &assertion)
+    else {
+        return Ok(());
+    };
+    score_claim(
+        context,
+        assertion,
+        source_refs,
+        withdrawn_claim_sources,
+        ranking,
+    )
+}
+
+/// Defense-in-depth eligibility filter before a claim can consume ranking work.
+fn eligible_claim_sources(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> Option<(
+    Vec<crate::globalworkspace::SourceRef>,
+    Vec<mneme_core::RecordId>,
+)> {
+    if assertion.superseded_by.is_some()
+        || view.suppression_for(&assertion.record).is_some()
+        || view.is_withdrawn(assertion.record.record_id)
+    {
+        return None;
+    }
+    let (source_refs, withdrawn_claim_sources) =
+        crate::globalworkspace::collect_eligible_source_refs(view, assertion);
+    if !assertion.evidence.is_empty() && source_refs.is_empty() {
+        return None;
+    }
+    Some((source_refs, withdrawn_claim_sources))
+}
+
+fn score_claim(
+    context: &RankingContext<'_>,
+    assertion: mneme_memory::AssertionView,
+    source_refs: Vec<crate::globalworkspace::SourceRef>,
+    withdrawn_claim_sources: Vec<mneme_core::RecordId>,
+    ranking: &mut RankedClaims,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    let claim_text = crate::globalworkspace::render_claim_value(&assertion.value);
+    let subject_label = context
+        .selection
+        .entity_labels
+        .get(&assertion.subject)
+        .map(String::as_str)
+        .unwrap_or("");
+    let score_input = ClaimScoreInput {
+        query_trimmed: context.filters.trimmed,
+        query_lower: context.filters.lower,
+        query_terms: context.filters.terms,
+        assertion: &assertion,
+        claim_text: &claim_text,
+        subject_label,
+        source_refs: &source_refs,
+        recall_scores: &context.selection.recall_scores,
+    };
+    let base_score = compute_claim_score(&score_input);
+    if !context.filters.trimmed.is_empty() && base_score <= 0.0 {
+        return Ok(());
+    }
+    if !passes_calibration_gate(context, &score_input, ranking) {
+        return Ok(());
+    }
+    let salience = salience_for(context, &assertion);
+    let score = match &salience {
+        None => base_score,
+        Some(metrics) if context.filters.trimmed.is_empty() => round_score(metrics.prior),
+        Some(metrics) => round_score(base_score + SALIENCE_PRIOR_WEIGHT * metrics.prior),
+    };
+    debug_assert!(score.is_finite());
+    debug_assert_eq!(
+        salience.is_some(),
+        matches!(context.options.ranking_policy, RankingPolicy::SalienceActR)
+    );
+    // A malformed opinion must fail the same query regardless of the item budget.
+    let epistemics = claim_epistemics(&context.snapshot.view, assertion.record.record_id)?;
+    let recorded_at = assertion.record.recorded.at();
+    ranking.claims.push(RankedClaim {
+        score,
+        recorded_at,
+        claim_id: assertion.record.record_id.to_hex(),
+        assertion,
+        claim_text,
+        source_refs,
+        withdrawn_claim_sources,
+        salience,
+        epistemics,
     });
+    Ok(())
+}
 
-    let total_active_matches = crate::globalworkspace::usize_to_u64(ranked.len())?;
+fn claim_epistemics(
+    view: &mneme_memory::View,
+    claim: mneme_core::RecordId,
+) -> Result<ClaimEpistemics, crate::globalworkspace::WorkspaceError> {
+    let argumentation = claim_argumentation(view, claim)?;
+    let raw_opinion = view.opinion(claim).map_err(memory_error)?;
+    Ok(ClaimEpistemics {
+        argumentation,
+        opinion: WorkspaceOpinion {
+            b: raw_opinion.b(),
+            d: raw_opinion.d(),
+            u: raw_opinion.u(),
+            a: raw_opinion.a(),
+            conflict: raw_opinion.conflict(),
+        },
+    })
+}
+
+fn passes_calibration_gate(
+    context: &RankingContext<'_>,
+    score_input: &ClaimScoreInput<'_>,
+    ranking: &mut RankedClaims,
+) -> bool {
+    let Some(calibration) = &context.options.calibration else {
+        return true;
+    };
+    if context.filters.trimmed.is_empty() {
+        return true;
+    }
+    let pre_rrf = compute_claim_pre_rrf_score(score_input);
+    ranking.top_pre_rrf_score = ranking.top_pre_rrf_score.max(pre_rrf);
+    if pre_rrf < calibration.score_threshold() {
+        ranking.omitted_below_threshold = ranking.omitted_below_threshold.saturating_add(1);
+        return false;
+    }
+    true
+}
+
+fn salience_for(
+    context: &RankingContext<'_>,
+    assertion: &mneme_memory::AssertionView,
+) -> Option<SalienceMetrics> {
+    match context.options.ranking_policy {
+        RankingPolicy::Default => None,
+        RankingPolicy::SalienceActR => Some(compute_salience_actr(
+            &context.snapshot.view,
+            assertion,
+            &context.selection.episode_refs,
+            context.request.at,
+        )),
+    }
+}
+
+/// Deterministic total ordering: score desc, recorded timestamp desc, claim_id asc.
+fn compare_ranked_claims(left: &RankedClaim, right: &RankedClaim) -> std::cmp::Ordering {
+    right
+        .score
+        .total_cmp(&left.score)
+        .then_with(|| right.recorded_at.nanos().cmp(&left.recorded_at.nanos()))
+        .then_with(|| left.claim_id.cmp(&right.claim_id))
+}
+
+/// Bound the report window, materialize selected items, and pack the bundle.
+fn materialize_workspace_bundle(
+    snapshot: &PinnedPolicySnapshot,
+    selection: &CandidateSelection,
+    ranking: RankedClaims,
+    request: &WorkspaceQueryRequest,
+    options: &WorkspaceQueryOptions,
+) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+    let RankedClaims {
+        claims,
+        top_pre_rrf_score,
+        omitted_below_threshold,
+    } = ranking;
+    let window = select_report_window(claims.len(), request)?;
+    let context = materialization_context(selection);
+    let items: Vec<WorkspaceClaimItem> = claims
+        .into_iter()
+        .take(window.max_items_usize)
+        .map(|claim| materialize_claim(&context, claim))
+        .collect();
+    let abstention_signal =
+        build_abstention_signal(options, &items, top_pre_rrf_score, omitted_below_threshold);
+    let bundle_inputs = BundleInputs {
+        snapshot,
+        request,
+        window: &window,
+        exclusions: &selection.exclusions,
+        items,
+        abstention_signal,
+    };
+    let mut bundle = build_workspace_bundle(bundle_inputs)?;
+    debug_assert_eq!(bundle.budget.truncated_by_items, window.truncated_by_items);
+    debug_assert!(bundle.items.len() <= window.max_items_usize);
+    pack_bundle_within_budget(&mut bundle, request.max_bytes)
+}
+
+fn select_report_window(
+    ranked_len: usize,
+    request: &WorkspaceQueryRequest,
+) -> Result<ReportWindow, crate::globalworkspace::WorkspaceError> {
+    let total_active_matches = crate::globalworkspace::usize_to_u64(ranked_len)?;
     let max_items_clamped = request.max_items.min(total_active_matches);
     let max_items_usize = usize::try_from(max_items_clamped).map_err(|_| {
         crate::globalworkspace::WorkspaceError::InvalidInput(
             "max_items exceeds platform usize range".to_owned(),
         )
     })?;
-    let is_truncated_by_items = total_active_matches > request.max_items;
-    let items: Vec<WorkspaceClaimItem> = ranked
-        .into_iter()
-        .take(max_items_usize)
-        .map(|(_, _, item)| item)
-        .collect();
+    Ok(ReportWindow {
+        total_active_matches,
+        max_items_usize,
+        truncated_by_items: total_active_matches > request.max_items,
+    })
+}
 
-    let abstention_signal = options
+fn materialization_context(selection: &CandidateSelection) -> MaterializationContext<'_> {
+    MaterializationContext {
+        conflict_map: &selection.conflict_map,
+        retracted_by_subject_pred: &selection.exclusions.retracted_by_subject_pred,
+        withdrawn_sources: &selection.exclusions.withdrawn_sources,
+    }
+}
+
+/// Materialize one ranked claim with its evidence flags, verdict, and opinion.
+fn materialize_claim(
+    context: &MaterializationContext<'_>,
+    claim: RankedClaim,
+) -> WorkspaceClaimItem {
+    let RankedClaim {
+        score,
+        recorded_at,
+        claim_id,
+        assertion,
+        claim_text,
+        source_refs,
+        withdrawn_claim_sources,
+        salience,
+        epistemics,
+    } = claim;
+    let conflict_flags = build_conflict_flags(context.conflict_map, &assertion);
+    let recent_retraction_flags = build_retraction_flags(
+        &assertion,
+        &source_refs,
+        &withdrawn_claim_sources,
+        context.retracted_by_subject_pred,
+        context.withdrawn_sources,
+    );
+    debug_assert!(conflict_flags.windows(2).all(|pair| pair[0] < pair[1]));
+    debug_assert!(
+        recent_retraction_flags
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    WorkspaceClaimItem {
+        claim_id,
+        revision_id: assertion.record.revision_id.to_hex(),
+        subject_id: assertion.subject.to_hex(),
+        predicate: assertion.predicate.clone(),
+        claim_text,
+        stance: stance_text(assertion.stance),
+        lifecycle: lifecycle_text(assertion.lifecycle),
+        scope: scope_text(&assertion.record.scope),
+        timestamp: recorded_at.to_rfc3339(),
+        valid_time: valid_time_info(assertion.valid_time),
+        score,
+        salience_activation: salience.as_ref().map(|metrics| metrics.activation),
+        independent_event_count: salience
+            .as_ref()
+            .map(|metrics| metrics.independent_event_count),
+        text_truncated: false,
+        source_refs,
+        conflict_flags,
+        recent_retraction_flags,
+        argumentation: epistemics.argumentation,
+        opinion: epistemics.opinion,
+    }
+}
+
+fn build_conflict_flags(
+    conflict_map: &BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    assertion: &mneme_memory::AssertionView,
+) -> Vec<ConflictFlag> {
+    let mut flags = conflict_map
+        .get(&assertion.record.record_id)
+        .cloned()
+        .unwrap_or_default();
+    if assertion.lifecycle == mneme_core::Lifecycle::Disputed {
+        flags.push(disputed_conflict_flag(assertion));
+    }
+    flags.sort();
+    flags.dedup();
+    flags
+}
+
+fn build_abstention_signal(
+    options: &WorkspaceQueryOptions,
+    items: &[WorkspaceClaimItem],
+    top_pre_rrf_score: f64,
+    omitted_below_threshold: u64,
+) -> Option<AbstentionSignal> {
+    options
         .calibration
         .as_ref()
         .map(|calibration| AbstentionSignal {
@@ -577,36 +966,54 @@ pub fn workspace_query_with_options(
             omitted_below_threshold,
             // Statistical abstention is NEVER factual absence.
             absence_established: false,
-        });
+        })
+}
 
-    let mut bundle = WorkspaceBundle {
+fn build_workspace_bundle(
+    inputs: BundleInputs<'_>,
+) -> Result<WorkspaceBundle, crate::globalworkspace::WorkspaceError> {
+    let items_returned = inputs.items.len();
+    Ok(WorkspaceBundle {
         schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
         non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
-        workspace_revision: revision.to_hex(),
-        eligibility_generation,
-        query: request.query.clone(),
-        scope: request.scope.as_ref().map(ToString::to_string),
-        at: request.at.to_rfc3339(),
-        budget: WorkspaceBudget {
-            max_items: request.max_items,
-            max_bytes: request.max_bytes,
-            items_returned: crate::globalworkspace::usize_to_u64(items.len())?,
-            serialized_bytes: 0,
-            truncated_by_items: is_truncated_by_items,
-            truncated_by_bytes: false,
-        },
-        epistemic_summary: EpistemicSummary {
-            total_active_matches,
-            retracted_or_superseded_excluded,
-            provisional_excluded,
-            conflicted_items: 0,
-            items_with_recent_retractions: 0,
-        },
-        abstention_signal,
-        items,
-    };
+        workspace_revision: inputs.snapshot.revision.to_hex(),
+        eligibility_generation: inputs.snapshot.eligibility_generation,
+        query: inputs.request.query.clone(),
+        scope: inputs.request.scope.as_ref().map(ToString::to_string),
+        at: inputs.request.at.to_rfc3339(),
+        budget: build_workspace_budget(inputs.request, inputs.window, items_returned)?,
+        epistemic_summary: build_epistemic_summary(inputs.window, inputs.exclusions),
+        abstention_signal: inputs.abstention_signal,
+        items: inputs.items,
+    })
+}
 
-    pack_bundle_within_budget(&mut bundle, request.max_bytes)
+fn build_workspace_budget(
+    request: &WorkspaceQueryRequest,
+    window: &ReportWindow,
+    items_len: usize,
+) -> Result<WorkspaceBudget, crate::globalworkspace::WorkspaceError> {
+    Ok(WorkspaceBudget {
+        max_items: request.max_items,
+        max_bytes: request.max_bytes,
+        items_returned: crate::globalworkspace::usize_to_u64(items_len)?,
+        serialized_bytes: 0,
+        truncated_by_items: window.truncated_by_items,
+        truncated_by_bytes: false,
+    })
+}
+
+fn build_epistemic_summary(
+    window: &ReportWindow,
+    exclusions: &LifecycleExclusions,
+) -> EpistemicSummary {
+    EpistemicSummary {
+        total_active_matches: window.total_active_matches,
+        retracted_or_superseded_excluded: exclusions.retracted_or_superseded_excluded,
+        provisional_excluded: exclusions.provisional_excluded,
+        conflicted_items: 0,
+        items_with_recent_retractions: 0,
+    }
 }
 
 fn resolve_target_scopes(
@@ -854,85 +1261,163 @@ fn compute_salience_actr(
 ) -> SalienceMetrics {
     let t_at = at.nanos();
     let mut events: BTreeMap<SalienceEventKey, i64> = BTreeMap::new();
+    record_acceptance_event(view, assertion, t_at, &mut events);
+    record_evidence_events(view, assertion, t_at, &mut events);
+    record_episode_events(episode_refs, assertion, t_at, &mut events);
+    salience_metrics_from_events(t_at, &events)
+}
 
-    // 1. Acceptance decision timestamp `<= t_at`.
-    let mut has_acceptance_event = false;
-    if let Some(decision_id) = assertion.decision
-        && let Some(ts) = accepted_decision_event(view, decision_id).filter(|ts| *ts <= t_at)
-    {
-        record_earliest_event(&mut events, SalienceEventKey::Acceptance(decision_id), ts);
-        has_acceptance_event = true;
+/// Record the acceptance decision timestamp `<= t_at`, preferring the decision record.
+fn record_acceptance_event(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    t_at: i64,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    if let Some((decision_id, ts)) = accepted_acceptance_event(view, assertion, t_at) {
+        record_earliest_event(events, SalienceEventKey::Acceptance(decision_id), ts);
+        return;
     }
-    if !has_acceptance_event {
-        let ts = assertion.record.recorded.at().nanos();
-        if ts <= t_at {
-            record_earliest_event(
-                &mut events,
-                SalienceEventKey::Acceptance(assertion.record.record_id),
-                ts,
-            );
-        }
+    let recorded = assertion.record.recorded.at().nanos();
+    if recorded <= t_at {
+        record_earliest_event(
+            events,
+            SalienceEventKey::Acceptance(assertion.record.record_id),
+            recorded,
+        );
     }
+}
 
-    // 2. Ancestry-root-deduplicated supporting Evidence timestamps `<= t_at`.
-    if let Ok(explanation) = view.explain(
+fn accepted_acceptance_event(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    t_at: i64,
+) -> Option<(mneme_core::RecordId, i64)> {
+    let decision_id = assertion.decision?;
+    let ts = accepted_decision_event(view, decision_id)?;
+    if ts > t_at {
+        return None;
+    }
+    Some((decision_id, ts))
+}
+
+/// Record ancestry-root-deduplicated supporting Evidence timestamps `<= t_at`.
+fn record_evidence_events(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+    t_at: i64,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    let Ok(explanation) = view.explain(
         assertion.record.record_id,
         mneme_memory::Policy {
             max_explanation_nodes: SALIENCE_EXPLAIN_NODES,
             max_excerpt_bytes: 0,
         },
-    ) {
-        for item in &explanation.evidence {
-            if item.inaccessible || !item.eligible || item.withdrawn {
-                continue;
-            }
-            let Ok(ev) = view.evidence(item.evidence) else {
-                continue;
-            };
-            if ev.relation != mneme_memory::SupportRelation::Supports {
-                continue;
-            }
-            let ev_ts = ev.record.recorded.at().nanos();
-            if ev_ts > t_at {
-                continue;
-            }
-            for &(root_id, root_rev) in &item.ancestry_roots {
-                let root_ts = view
-                    .source_at(root_id, root_rev)
-                    .map(|src| src.record.recorded.at().nanos())
-                    .unwrap_or(ev_ts);
-                if root_ts > t_at {
-                    continue;
-                }
-                let canonical_ts = root_ts.min(ev_ts);
-                record_earliest_event(
-                    &mut events,
-                    SalienceEventKey::EvidenceRoot(root_id, root_rev),
-                    canonical_ts,
-                );
-            }
+    ) else {
+        return;
+    };
+    for item in &explanation.evidence {
+        record_evidence_item(view, item, t_at, events);
+    }
+}
+
+fn record_evidence_item(
+    view: &mneme_memory::View,
+    item: &mneme_memory::EvidenceExplanation,
+    t_at: i64,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    let Some(evidence_ts) = supporting_evidence_timestamp(view, item) else {
+        return;
+    };
+    if evidence_ts > t_at {
+        return;
+    }
+    let timing = SalienceTiming {
+        at_nanos: t_at,
+        evidence_nanos: evidence_ts,
+    };
+    record_evidence_roots(view, &item.ancestry_roots, timing, events);
+}
+
+fn supporting_evidence_timestamp(
+    view: &mneme_memory::View,
+    item: &mneme_memory::EvidenceExplanation,
+) -> Option<i64> {
+    if item.inaccessible || !item.eligible || item.withdrawn {
+        return None;
+    }
+    let evidence = view.evidence(item.evidence).ok()?;
+    if evidence.relation != mneme_memory::SupportRelation::Supports {
+        return None;
+    }
+    Some(evidence.record.recorded.at().nanos())
+}
+
+fn record_evidence_roots(
+    view: &mneme_memory::View,
+    roots: &BTreeSet<(mneme_core::RecordId, mneme_core::RevisionId)>,
+    timing: SalienceTiming,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    for &(root_id, root_rev) in roots {
+        record_ancestry_root_event(view, root_id, root_rev, timing, events);
+    }
+}
+
+fn record_ancestry_root_event(
+    view: &mneme_memory::View,
+    root_id: mneme_core::RecordId,
+    root_rev: mneme_core::RevisionId,
+    timing: SalienceTiming,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    let root_ts = view
+        .source_at(root_id, root_rev)
+        .map(|source| source.record.recorded.at().nanos())
+        .unwrap_or(timing.evidence_nanos);
+    if root_ts > timing.at_nanos {
+        return;
+    }
+    let canonical_ts = root_ts.min(timing.evidence_nanos);
+    record_earliest_event(
+        events,
+        SalienceEventKey::EvidenceRoot(root_id, root_rev),
+        canonical_ts,
+    );
+}
+
+/// Record referencing Episodes committed `<= t_at`.
+fn record_episode_events(
+    episode_refs: &EpisodeRefMap,
+    assertion: &mneme_memory::AssertionView,
+    t_at: i64,
+    events: &mut BTreeMap<SalienceEventKey, i64>,
+) {
+    let Some(episode_events) = episode_refs.get(&assertion.record.record_id) else {
+        return;
+    };
+    for &(key, ts) in episode_events {
+        if ts <= t_at {
+            record_earliest_event(events, key, ts);
         }
     }
+}
 
-    // 3. Referencing Episodes committed `<= t_at`.
-    if let Some(ep_events) = episode_refs.get(&assertion.record.record_id) {
-        for &(key, ts) in ep_events {
-            if ts <= t_at {
-                record_earliest_event(&mut events, key, ts);
-            }
-        }
-    }
-
+fn salience_metrics_from_events(
+    t_at: i64,
+    events: &BTreeMap<SalienceEventKey, i64>,
+) -> SalienceMetrics {
+    debug_assert!(events.values().all(|event_ts| *event_ts <= t_at));
     let independent_event_count = events.len() as u64;
     if events.is_empty() {
-        let prior = 1.0 / (1.0 + (-SALIENCE_EMPTY_ACTIVATION).exp());
         return SalienceMetrics {
             activation: SALIENCE_EMPTY_ACTIVATION,
-            prior,
+            prior: activation_prior(SALIENCE_EMPTY_ACTIVATION),
             independent_event_count: 0,
         };
     }
-
     let mut sum = 0.0_f64;
     for &event_ts in events.values() {
         let delta_nanos = t_at.saturating_sub(event_ts) as f64;
@@ -940,12 +1425,16 @@ fn compute_salience_actr(
         sum += scaled_age.powf(SALIENCE_DECAY);
     }
     let activation = sum.ln();
-    let prior = 1.0 / (1.0 + (-activation).exp());
+    debug_assert!(activation.is_finite());
     SalienceMetrics {
         activation,
-        prior,
+        prior: activation_prior(activation),
         independent_event_count,
     }
+}
+
+fn activation_prior(activation: f64) -> f64 {
+    1.0 / (1.0 + (-activation).exp())
 }
 
 fn record_earliest_event(
@@ -1043,70 +1532,121 @@ fn collect_conflict_map(
 {
     let mut map: BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>> = BTreeMap::new();
     for scope in scopes {
-        let belief = mneme_memory::BeliefView {
-            scope: scope.clone(),
-            at,
-            include_hypothetical: false,
-            include_disputed: true,
-        };
-        // Only genuinely active beliefs (those with valid non-withdrawn evidence basis)
-        // participate in active conflicts; retracted or source-withdrawn claims do not.
-        let active_ids: BTreeSet<mneme_core::RecordId> = view
-            .current_beliefs(&belief)
-            .map_err(memory_error)?
-            .into_iter()
-            .filter(|assertion| {
-                let (eligible_refs, _) =
-                    crate::globalworkspace::collect_eligible_source_refs(view, assertion);
-                assertion.evidence.is_empty() || !eligible_refs.is_empty()
-            })
-            .map(|assertion| assertion.record.record_id)
-            .collect();
-
-        let groups = view.conflicts(&belief).map_err(memory_error)?;
-        for group in groups {
-            let active_group: Vec<&mneme_memory::AssertionView> = group
-                .assertions
-                .iter()
-                .filter(|assertion| active_ids.contains(&assertion.record.record_id))
-                .collect();
-            for left in &active_group {
-                for right in &active_group {
-                    if left.record.record_id == right.record.record_id {
-                        continue;
-                    }
-                    let kind = match (left.stance, right.stance) {
-                        (mneme_memory::Stance::Affirm, mneme_memory::Stance::Deny)
-                        | (mneme_memory::Stance::Deny, mneme_memory::Stance::Affirm) => {
-                            "affirm_deny_conflict"
-                        }
-                        _ => "active_value_conflict",
-                    };
-                    map.entry(left.record.record_id)
-                        .or_default()
-                        .push(ConflictFlag {
-                            kind: flag_kind_text(kind),
-                            conflicting_claim_id: right.record.record_id.to_hex(),
-                            subject_id: group.subject.to_hex(),
-                            predicate: group.predicate.clone(),
-                        });
-                }
-            }
-            for defeat in &group.argumentation.defeats {
-                if defeat.kind == mneme_memory::DefeatKind::Undercut
-                    && active_ids.contains(&defeat.target)
-                {
-                    map.entry(defeat.target).or_default().push(ConflictFlag {
-                        kind: flag_kind_text("challenged_evidence"),
-                        conflicting_claim_id: defeat.attacker.to_hex(),
-                        subject_id: group.subject.to_hex(),
-                        predicate: group.predicate.clone(),
-                    });
-                }
-            }
-        }
+        collect_scope_conflicts(view, scope, at, &mut map)?;
     }
     Ok(map)
+}
+
+fn collect_scope_conflicts(
+    view: &mneme_memory::View,
+    scope: &mneme_core::ScopeId,
+    at: mneme_core::Timestamp,
+    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    let belief = mneme_memory::BeliefView {
+        scope: scope.clone(),
+        at,
+        include_hypothetical: false,
+        include_disputed: true,
+    };
+    let active_ids = active_conflict_ids(view, &belief)?;
+    for group in view.conflicts(&belief).map_err(memory_error)? {
+        append_group_conflicts(map, &group, &active_ids);
+    }
+    Ok(())
+}
+
+/// Only genuinely active beliefs (valid non-withdrawn evidence basis) conflict.
+fn active_conflict_ids(
+    view: &mneme_memory::View,
+    belief: &mneme_memory::BeliefView,
+) -> Result<BTreeSet<mneme_core::RecordId>, crate::globalworkspace::WorkspaceError> {
+    Ok(view
+        .current_beliefs(belief)
+        .map_err(memory_error)?
+        .into_iter()
+        .filter(|assertion| evidence_basis_eligible(view, assertion))
+        .map(|assertion| assertion.record.record_id)
+        .collect())
+}
+
+fn evidence_basis_eligible(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> bool {
+    let (eligible_refs, _) = crate::globalworkspace::collect_eligible_source_refs(view, assertion);
+    assertion.evidence.is_empty() || !eligible_refs.is_empty()
+}
+
+fn append_group_conflicts(
+    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    group: &mneme_memory::ConflictGroup,
+    active_ids: &BTreeSet<mneme_core::RecordId>,
+) {
+    let active_group: Vec<&mneme_memory::AssertionView> = group
+        .assertions
+        .iter()
+        .filter(|assertion| active_ids.contains(&assertion.record.record_id))
+        .collect();
+    append_pair_conflicts(map, group, &active_group);
+    append_defeat_conflicts(map, group, active_ids);
+}
+
+fn append_pair_conflicts(
+    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    group: &mneme_memory::ConflictGroup,
+    active_group: &[&mneme_memory::AssertionView],
+) {
+    for left in active_group {
+        for right in active_group {
+            if left.record.record_id == right.record.record_id {
+                continue;
+            }
+            push_pair_conflict(map, group, left, right);
+        }
+    }
+}
+
+fn push_pair_conflict(
+    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    group: &mneme_memory::ConflictGroup,
+    left: &mneme_memory::AssertionView,
+    right: &mneme_memory::AssertionView,
+) {
+    map.entry(left.record.record_id)
+        .or_default()
+        .push(ConflictFlag {
+            kind: flag_kind_text(conflict_kind(left.stance, right.stance)),
+            conflicting_claim_id: right.record.record_id.to_hex(),
+            subject_id: group.subject.to_hex(),
+            predicate: group.predicate.clone(),
+        });
+}
+
+fn conflict_kind(left: mneme_memory::Stance, right: mneme_memory::Stance) -> &'static str {
+    match (left, right) {
+        (mneme_memory::Stance::Affirm, mneme_memory::Stance::Deny)
+        | (mneme_memory::Stance::Deny, mneme_memory::Stance::Affirm) => "affirm_deny_conflict",
+        _ => "active_value_conflict",
+    }
+}
+
+fn append_defeat_conflicts(
+    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    group: &mneme_memory::ConflictGroup,
+    active_ids: &BTreeSet<mneme_core::RecordId>,
+) {
+    for defeat in &group.argumentation.defeats {
+        if defeat.kind == mneme_memory::DefeatKind::Undercut && active_ids.contains(&defeat.target)
+        {
+            map.entry(defeat.target).or_default().push(ConflictFlag {
+                kind: flag_kind_text("challenged_evidence"),
+                conflicting_claim_id: defeat.attacker.to_hex(),
+                subject_id: group.subject.to_hex(),
+                predicate: group.predicate.clone(),
+            });
+        }
+    }
 }
 
 fn flag_kind_text(kind: &str) -> String {
@@ -1123,67 +1663,137 @@ fn build_retraction_flags(
     >,
     withdrawn_sources: &BTreeSet<mneme_core::RecordId>,
 ) -> Vec<RecentRetractionFlag> {
-    let claim_hex = assertion.record.record_id.to_hex();
-    let subject_hex = assertion.subject.to_hex();
     let claim_key = (
         assertion.record.scope.clone(),
         assertion.subject,
         assertion.predicate.clone(),
     );
-    let retracted_count = retracted_by_subject_pred
-        .get(&claim_key)
-        .map_or(0, Vec::len);
-    let expected_flags = retracted_count
-        .max(withdrawn_claim_sources.len())
-        .max(source_refs.len());
-    let mut flags = Vec::with_capacity(expected_flags);
-
-    if let Some(entries) = retracted_by_subject_pred.get(&claim_key) {
-        for meta in entries {
-            if meta.claim_id == claim_hex {
-                continue;
-            }
-            flags.push(RecentRetractionFlag {
-                kind: flag_kind_text(meta.kind),
-                retracted_claim_id: Some(meta.claim_id.clone()),
-                retracted_source_id: None,
-                subject_id: subject_hex.clone(),
-                predicate: assertion.predicate.clone(),
-                recorded_at: meta.recorded_at.clone(),
-            });
-        }
-    }
-
+    let claim_hex = assertion.record.record_id.to_hex();
+    let subject_hex = assertion.subject.to_hex();
+    let tag = RetractionFlagTag {
+        subject_id: &subject_hex,
+        predicate: assertion.predicate.as_str(),
+    };
+    let mut flags = Vec::with_capacity(retraction_flag_capacity(
+        &claim_key,
+        source_refs,
+        withdrawn_claim_sources,
+        retracted_by_subject_pred,
+    ));
+    push_retracted_claim_flags(
+        &mut flags,
+        retracted_by_subject_pred.get(&claim_key).map(Vec::as_slice),
+        &claim_hex,
+        &tag,
+    );
     let recorded_at = assertion.record.recorded.at().to_rfc3339();
-    for source_id in withdrawn_claim_sources {
-        flags.push(RecentRetractionFlag {
-            kind: flag_kind_text("related_source_retracted"),
-            retracted_claim_id: None,
-            retracted_source_id: Some(source_id.to_hex()),
-            subject_id: subject_hex.clone(),
-            predicate: assertion.predicate.clone(),
-            recorded_at: recorded_at.clone(),
-        });
-    }
+    push_withdrawn_claim_source_flags(&mut flags, withdrawn_claim_sources, &tag, &recorded_at);
+    push_withdrawn_source_ref_flags(
+        &mut flags,
+        source_refs,
+        withdrawn_sources,
+        &tag,
+        &recorded_at,
+    );
+    flags.sort();
+    flags.dedup();
+    debug_assert!(flags.windows(2).all(|pair| pair[0] < pair[1]));
+    debug_assert!(flags.iter().all(|flag| flag.subject_id == subject_hex));
+    flags
+}
 
+fn retraction_flag_capacity(
+    claim_key: &(mneme_core::ScopeId, mneme_core::RecordId, String),
+    source_refs: &[crate::globalworkspace::SourceRef],
+    withdrawn_claim_sources: &[mneme_core::RecordId],
+    retracted_by_subject_pred: &BTreeMap<
+        (mneme_core::ScopeId, mneme_core::RecordId, String),
+        Vec<RetractedMeta>,
+    >,
+) -> usize {
+    let retracted_count = retracted_by_subject_pred.get(claim_key).map_or(0, Vec::len);
+    retracted_count
+        .max(withdrawn_claim_sources.len())
+        .max(source_refs.len())
+}
+
+fn push_retracted_claim_flags(
+    flags: &mut Vec<RecentRetractionFlag>,
+    entries: Option<&[RetractedMeta]>,
+    claim_hex: &str,
+    tag: &RetractionFlagTag<'_>,
+) {
+    let Some(entries) = entries else {
+        return;
+    };
+    for meta in entries {
+        if meta.claim_id == claim_hex {
+            continue;
+        }
+        flags.push(retraction_flag(
+            meta.kind,
+            Some(meta.claim_id.clone()),
+            None,
+            meta.recorded_at.clone(),
+            tag,
+        ));
+    }
+}
+
+fn push_withdrawn_claim_source_flags(
+    flags: &mut Vec<RecentRetractionFlag>,
+    withdrawn_claim_sources: &[mneme_core::RecordId],
+    tag: &RetractionFlagTag<'_>,
+    recorded_at: &str,
+) {
+    for source_id in withdrawn_claim_sources {
+        flags.push(retraction_flag(
+            "related_source_retracted",
+            None,
+            Some(source_id.to_hex()),
+            recorded_at.to_owned(),
+            tag,
+        ));
+    }
+}
+
+fn push_withdrawn_source_ref_flags(
+    flags: &mut Vec<RecentRetractionFlag>,
+    source_refs: &[crate::globalworkspace::SourceRef],
+    withdrawn_sources: &BTreeSet<mneme_core::RecordId>,
+    tag: &RetractionFlagTag<'_>,
+    recorded_at: &str,
+) {
     for source_ref in source_refs {
         if let Ok(source_id) = mneme_core::RecordId::from_hex(&source_ref.source_id)
             && withdrawn_sources.contains(&source_id)
         {
-            flags.push(RecentRetractionFlag {
-                kind: flag_kind_text("related_source_retracted"),
-                retracted_claim_id: None,
-                retracted_source_id: Some(source_ref.source_id.clone()),
-                subject_id: subject_hex.clone(),
-                predicate: assertion.predicate.clone(),
-                recorded_at: recorded_at.clone(),
-            });
+            flags.push(retraction_flag(
+                "related_source_retracted",
+                None,
+                Some(source_ref.source_id.clone()),
+                recorded_at.to_owned(),
+                tag,
+            ));
         }
     }
+}
 
-    flags.sort();
-    flags.dedup();
-    flags
+fn retraction_flag(
+    kind: &'static str,
+    retracted_claim_id: Option<String>,
+    retracted_source_id: Option<String>,
+    recorded_at: String,
+    tag: &RetractionFlagTag<'_>,
+) -> RecentRetractionFlag {
+    RecentRetractionFlag {
+        kind: flag_kind_text(kind),
+        retracted_claim_id,
+        retracted_source_id,
+        subject_id: tag.subject_id.to_owned(),
+        predicate: tag.predicate.to_owned(),
+        recorded_at,
+    }
 }
 
 fn is_active_lifecycle(lifecycle: mneme_core::Lifecycle, disputed_policy: DisputedPolicy) -> bool {
