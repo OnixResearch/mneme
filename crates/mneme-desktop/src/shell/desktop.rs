@@ -2566,6 +2566,14 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     // panel load and every background read.
     cancel_load(state);
     reads::supersede_all(state);
+    invalidate_index_caches(state, reason);
+    invalidate_read_panels(state, reason);
+    invalidate_graph_panels(state, reason);
+    invalidate_note_surfaces(state, reason);
+}
+
+/// Drop the index-derived caches of the superseded view.
+fn invalidate_index_caches(state: &mut State, reason: &str) {
     // The index holds committed source text of the superseded view, as do
     // the conflict comparisons, and the inbox holds its claims.
     state.index = None;
@@ -2578,6 +2586,10 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.compared_copy = None;
     reads::supersede_inbox(state, reason);
     state.navigation.is_inbox_stale = true;
+}
+
+/// Drop the read, search and table panes that showed the superseded view.
+fn invalidate_read_panels(state: &mut State, reason: &str) {
     state.search = None;
     state.search_message = format!("search results cleared: {reason}");
     state.links = None;
@@ -2589,12 +2601,20 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.table = None;
     state.table_selection = None;
     state.table_message = format!("table page cleared: {reason}");
+}
+
+/// Drop the graph and checkpoint panes that showed the superseded view.
+fn invalidate_graph_panels(state: &mut State, reason: &str) {
     state.graph = None;
     state.graph_selection = None;
     state.graph_message = format!("graph page cleared: {reason}");
     state.checkpoints.clear();
     state.checkpoint = None;
     state.checkpoint_message = format!("checkpoints cleared: {reason}");
+}
+
+/// Drop the previews, playback and recall responses of the superseded view.
+fn invalidate_note_surfaces(state: &mut State, reason: &str) {
     state.preview.clear();
     state.preview_parts.clear();
     state.preview_source.clear();
@@ -2966,13 +2986,18 @@ fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
         commands::finish_export(state, result);
         return iced::Task::none();
     }
-    if let Some(task) = update_export_form(state, &message) {
-        return task;
-    }
-    if let Some(task) = update_background(state, &message) {
+    if let Some(task) = update_export_or_background(state, &message) {
         return task;
     }
     update_other(state, message)
+}
+
+/// Claim a message that belongs to the export form or to a background task.
+fn update_export_or_background(
+    state: &mut State,
+    message: &Message,
+) -> Option<iced::Task<Message>> {
+    update_export_form(state, message).or_else(|| update_background(state, message))
 }
 
 fn update_export_form(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
@@ -3673,24 +3698,26 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
             state.proposal_rationale = rationale;
             iced::Task::none()
         }
-        Message::AcceptProposal => {
-            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
-                && state.cluster.edge_inspector.is_some()
-            {
-                return cluster::update(state, cluster::Action::AcceptEdge);
-            }
-            decide_proposal(state, true)
-        }
-        Message::RejectProposal => {
-            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
-                && state.cluster.edge_inspector.is_some()
-            {
-                return cluster::update(state, cluster::Action::RejectEdge);
-            }
-            decide_proposal(state, false)
-        }
+        Message::AcceptProposal => resolve_proposal(state, true),
+        Message::RejectProposal => resolve_proposal(state, false),
         _ => iced::Task::none(),
     }
+}
+
+/// Decide the open proposal, unless the cluster explorer's edge inspector owns
+/// the decision instead.
+fn resolve_proposal(state: &mut State, accept: bool) -> iced::Task<Message> {
+    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+        && state.cluster.edge_inspector.is_some()
+    {
+        let action = if accept {
+            cluster::Action::AcceptEdge
+        } else {
+            cluster::Action::RejectEdge
+        };
+        return cluster::update(state, action);
+    }
+    decide_proposal(state, accept)
 }
 
 /// Leave the workspace open but release the last note's editor. The ordinary

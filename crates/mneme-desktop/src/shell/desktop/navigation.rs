@@ -520,20 +520,7 @@ fn primary_commands(state: &State) -> [Command; 15] {
             label: "Filter notes",
             message: Message::Focus(FocusTarget::NoteFilter),
         },
-        Command {
-            label: if state.navigation.sidebar == SidebarMode::List {
-                "Show folders"
-            } else {
-                "Show list"
-            },
-            message: Message::Navigation(Action::SetSidebar(
-                if state.navigation.sidebar == SidebarMode::List {
-                    SidebarMode::Folders
-                } else {
-                    SidebarMode::List
-                },
-            )),
-        },
+        sidebar_toggle_command(state),
         Command {
             label: "Toggle light or dark theme",
             message: Message::ToggleTheme,
@@ -555,6 +542,18 @@ fn primary_commands(state: &State) -> [Command; 15] {
             message: Message::Cluster(cluster::Action::Open),
         },
     ]
+}
+
+fn sidebar_toggle_command(state: &State) -> Command {
+    let (label, next_mode) = if state.navigation.sidebar == SidebarMode::List {
+        ("Show folders", SidebarMode::Folders)
+    } else {
+        ("Show list", SidebarMode::List)
+    };
+    Command {
+        label,
+        message: Message::Navigation(Action::SetSidebar(next_mode)),
+    }
 }
 
 fn canvas_commands() -> [Command; 2] {
@@ -2126,8 +2125,16 @@ pub(super) fn refresh_link_graph(state: &mut State) {
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
+    state.link_graph = layout_link_graph(state, scope, open);
+}
+
+fn layout_link_graph(
+    state: &State,
+    scope: GraphScope,
+    open: Option<mneme_core::RecordId>,
+) -> Option<mneme_notes::listing::graph::Drawing> {
     let (lens, depth) = (&state.navigation.graph_lens, state.navigation.graph_depth);
-    state.link_graph = match scope {
+    match scope {
         GraphScope::Cluster => None,
         GraphScope::Around => state.index.as_ref().map(|index| match open {
             Some(open) => mneme_notes::listing::graph::around(index, open, depth, lens),
@@ -2137,7 +2144,7 @@ pub(super) fn refresh_link_graph(state: &mut State) {
             .index
             .as_ref()
             .map(|index| mneme_notes::listing::graph::whole(index, lens)),
-    };
+    }
 }
 
 /// Apply one change to the navigation state.

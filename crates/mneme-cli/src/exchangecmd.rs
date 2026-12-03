@@ -165,28 +165,28 @@ fn aspen_push_report(
     args: &AspenPushArgs,
 ) -> Result<serde_json::Value, crate::CliError> {
     let scopes = parse_scopes(&args.scopes)?;
-    aspen::push(
+    aspen::push(aspen::PushOptions {
         config,
-        &args.root,
-        &args.socket,
-        &args.device,
-        &scopes,
-        &args.authority_refs,
-    )
+        root: &args.root,
+        socket: &args.socket,
+        device: &args.device,
+        scopes: &scopes,
+        authority_refs: &args.authority_refs,
+    })
 }
 
 fn aspen_pull_report(
     config: &std::path::Path,
     args: &AspenPullArgs,
 ) -> Result<serde_json::Value, crate::CliError> {
-    aspen::pull(
+    aspen::pull(aspen::PullOptions {
         config,
-        &args.root,
-        &args.socket,
-        &args.device,
-        &args.actor,
-        &args.authority_refs,
-    )
+        root: &args.root,
+        socket: &args.socket,
+        device: &args.device,
+        actor: &args.actor,
+        authority_refs: &args.authority_refs,
+    })
 }
 
 fn aspen_serve_report(args: &AspenServeArgs) -> Result<serde_json::Value, crate::CliError> {
