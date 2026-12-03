@@ -458,10 +458,13 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
                 _ => None,
             };
             let next_idx = match (current_idx, forward) {
-                (Some(idx), true) => (idx + 1) % proposed_edges.len(),
-                (Some(idx), false) => (idx + proposed_edges.len() - 1) % proposed_edges.len(),
+                (Some(idx), true) => idx.saturating_add(1).rem_euclid(proposed_edges.len()),
+                (Some(idx), false) => idx
+                    .saturating_add(proposed_edges.len())
+                    .saturating_sub(1)
+                    .rem_euclid(proposed_edges.len()),
                 (None, true) => 0,
-                (None, false) => proposed_edges.len() - 1,
+                (None, false) => proposed_edges.len().saturating_sub(1),
             };
             let edge_id = proposed_edges[next_idx];
             return select_edge(state, edge_id);
@@ -477,10 +480,13 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
         _ => None,
     };
     let next_idx = match (current_idx, forward) {
-        (Some(idx), true) => (idx + 1) % graph.nodes.len(),
-        (Some(idx), false) => (idx + graph.nodes.len() - 1) % graph.nodes.len(),
+        (Some(idx), true) => idx.saturating_add(1).rem_euclid(graph.nodes.len()),
+        (Some(idx), false) => idx
+            .saturating_add(graph.nodes.len())
+            .saturating_sub(1)
+            .rem_euclid(graph.nodes.len()),
         (None, true) => 0,
-        (None, false) => graph.nodes.len() - 1,
+        (None, false) => graph.nodes.len().saturating_sub(1),
     };
     let node_id = graph.nodes[next_idx].canonical;
     select_node(state, node_id)
@@ -488,9 +494,9 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
 
 /// Render the interactive graph & cluster explorer body inside `graph_pane`.
 pub(super) fn view(state: &State) -> iced::Element<'_, Message> {
-    let controls = cluster_controls(state);
+    let controls = controls_panel(state);
     let body = match state.cluster.graph.as_ref() {
-        Some(graph) if !graph.nodes.is_empty() => cluster_workspace(state, graph),
+        Some(graph) if !graph.nodes.is_empty() => workspace_body(state, graph),
         Some(_) => iced::widget::text("No entities or relations match the current filter.")
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text)
@@ -524,7 +530,7 @@ pub(super) fn summary_text(state: &State) -> String {
     }
 }
 
-fn cluster_controls(state: &State) -> iced::Element<'_, Message> {
+fn controls_panel(state: &State) -> iced::Element<'_, Message> {
     let query = &state.cluster.query;
     let choice = |label: String, is_chosen: bool, action: Action| {
         iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_XS))
@@ -654,7 +660,7 @@ fn cluster_controls(state: &State) -> iced::Element<'_, Message> {
             }
             col = col.push(rel_row.wrap());
         }
-        if let Some(legend) = cluster_legend(state, graph) {
+        if let Some(legend) = legend_panel(state, graph) {
             col = col.push(legend);
         }
     }
@@ -668,7 +674,7 @@ fn cluster_controls(state: &State) -> iced::Element<'_, Message> {
     col.into()
 }
 
-fn cluster_legend<'a>(
+fn legend_panel<'a>(
     state: &'a State,
     graph: &'a mneme_desktop::model::cluster::ClusterGraph,
 ) -> Option<iced::Element<'a, Message>> {
@@ -711,7 +717,7 @@ fn cluster_legend<'a>(
     Some(row.wrap().into())
 }
 
-fn cluster_workspace<'a>(
+fn workspace_body<'a>(
     state: &'a State,
     graph: &'a mneme_desktop::model::cluster::ClusterGraph,
 ) -> iced::Element<'a, Message> {

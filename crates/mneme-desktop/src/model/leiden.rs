@@ -177,22 +177,27 @@ pub fn detect_communities(
             .then_with(|| left.first().cmp(&right.first()))
     });
 
-    let mut membership = BTreeMap::new();
+    let mut comm_u32 = 0_u32;
+    let membership: BTreeMap<mneme_core::RecordId, u32> = communities
+        .iter()
+        .flat_map(|members| {
+            let community = comm_u32;
+            comm_u32 = comm_u32.saturating_add(1);
+            members.iter().map(move |id| (*id, community))
+        })
+        .collect();
     let mut comm_by_index = vec![0_usize; sorted_ids.len()];
     let index_of: BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
         .enumerate()
         .map(|(idx, id)| (*id, idx))
         .collect();
-    let mut comm_u32 = 0_u32;
     for (comm_idx, members) in communities.iter().enumerate() {
         for id in members {
-            membership.insert(*id, comm_u32);
             if let Some(&orig_idx) = index_of.get(id) {
                 comm_by_index[orig_idx] = comm_idx;
             }
         }
-        comm_u32 = comm_u32.saturating_add(1);
     }
     let cpm_quality = compute_cpm(&base_graph, &comm_by_index, communities.len(), gamma);
 
@@ -367,8 +372,8 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
         }
         in_queue[node] = false;
         let cur_comm = partition[node];
-        let node_size = graph.sizes[node];
-        let size_without = comm_size[cur_comm].saturating_sub(node_size);
+        let node_weight = graph.sizes[node];
+        let weight_without = comm_size[cur_comm].saturating_sub(node_weight);
 
         let mut neighbor_weights: BTreeMap<usize, f64> = BTreeMap::new();
         for &(neighbor, weight) in &graph.adj[node] {
@@ -376,14 +381,15 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
             *entry += weight;
         }
         let weight_to_cur = neighbor_weights.get(&cur_comm).copied().unwrap_or(0.0);
-        let remove_gain = -weight_to_cur + gamma * (node_size as f64) * (size_without as f64);
+        let remove_gain =
+            -weight_to_cur + gamma * (node_weight as f64) * (weight_without as f64);
 
         let mut best_target: Option<MoveTarget> = None;
         let mut best_delta = 0.0;
         let mut best_tie_id = usize::MAX;
 
         // Consider moving to a fresh singleton community if not already alone.
-        if size_without > 0 && remove_gain > GAIN_EPSILON {
+        if weight_without > 0 && remove_gain > GAIN_EPSILON {
             best_target = Some(MoveTarget::NewSingleton);
             best_delta = remove_gain;
             best_tie_id = node;
@@ -395,14 +401,14 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
                 continue;
             }
             let delta = remove_gain + weight_to_cand
-                - gamma * (node_size as f64) * (comm_size[cand_comm] as f64);
+                - gamma * (node_weight as f64) * (comm_size[cand_comm] as f64);
             if delta <= GAIN_EPSILON {
                 continue;
             }
-            let tie_id = comm_members[cand_comm]
-                .first()
-                .copied()
-                .unwrap_or(usize::MAX);
+            let tie_id = match comm_members[cand_comm].first() {
+                Some(&first) => first,
+                None => continue,
+            };
             if is_better_candidate(delta, tie_id, best_delta, best_tie_id) {
                 best_target = Some(MoveTarget::Existing(cand_comm));
                 best_delta = delta;
@@ -421,9 +427,9 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
             continue;
         }
 
-        comm_size[cur_comm] = comm_size[cur_comm].saturating_sub(node_size);
+        comm_size[cur_comm] = comm_size[cur_comm].saturating_sub(node_weight);
         comm_members[cur_comm].remove(&node);
-        comm_size[target_comm] = comm_size[target_comm].saturating_add(node_size);
+        comm_size[target_comm] = comm_size[target_comm].saturating_add(node_weight);
         comm_members[target_comm].insert(node);
         partition[node] = target_comm;
         moves_done = moves_done.saturating_add(1);
@@ -479,18 +485,20 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
             continue;
         }
         let comm_id = partition[members[0]];
-        let total_size: u64 = members.iter().map(|&u| graph.sizes[u]).sum();
+        let total_weight: u64 = members.iter().map(|&u| graph.sizes[u]).sum();
 
         // Track edge weight from each sub-community T to (C \ T).
-        let mut ext_weight: BTreeMap<usize, f64> = BTreeMap::new();
-        for &u in &members {
-            let weight_in_c: f64 = graph.adj[u]
-                .iter()
-                .filter(|&&(v, _)| partition[v] == comm_id)
-                .map(|&(_, w)| w)
-                .sum();
-            ext_weight.insert(u, weight_in_c);
-        }
+        let mut ext_weight: BTreeMap<usize, f64> = members
+            .iter()
+            .map(|&u| {
+                let weight_in_c: f64 = graph.adj[u]
+                    .iter()
+                    .filter(|&&(v, _)| partition[v] == comm_id)
+                    .map(|&(_, w)| w)
+                    .sum();
+                (u, weight_in_c)
+            })
+            .collect();
 
         for &node in &members {
             // Traag et al. Algorithm 1: only merge nodes that are still
@@ -498,10 +506,10 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
             if sub_members[refined[node]].len() > 1 {
                 continue;
             }
-            let node_size = graph.sizes[node];
+            let node_weight = graph.sizes[node];
             let node_ext = ext_weight.get(&node).copied().unwrap_or(0.0);
             let node_threshold =
-                gamma * (node_size as f64) * (total_size.saturating_sub(node_size) as f64);
+                gamma * (node_weight as f64) * (total_weight.saturating_sub(node_weight) as f64);
             if node_ext + GAIN_EPSILON < node_threshold {
                 continue;
             }
@@ -527,18 +535,23 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
                 if weight_to_cand <= 0.0 {
                     continue;
                 }
-                let cand_size = sub_size[cand_sub];
+                let candidate_weight = sub_size[cand_sub];
                 let cand_ext = ext_weight.get(&cand_sub).copied().unwrap_or(0.0);
-                let cand_threshold =
-                    gamma * (cand_size as f64) * (total_size.saturating_sub(cand_size) as f64);
-                if cand_ext + GAIN_EPSILON < cand_threshold {
+                let candidate_threshold = gamma
+                    * (candidate_weight as f64)
+                    * (total_weight.saturating_sub(candidate_weight) as f64);
+                if cand_ext + GAIN_EPSILON < candidate_threshold {
                     continue;
                 }
-                let delta = weight_to_cand - gamma * (node_size as f64) * (cand_size as f64);
+                let delta =
+                    weight_to_cand - gamma * (node_weight as f64) * (candidate_weight as f64);
                 if delta + GAIN_EPSILON < 0.0 {
                     continue;
                 }
-                let tie_id = sub_members[cand_sub].first().copied().unwrap_or(usize::MAX);
+                let tie_id = match sub_members[cand_sub].first() {
+                    Some(&first) => first,
+                    None => continue,
+                };
                 if best_target.is_none()
                     || is_better_candidate(delta, tie_id, best_delta, best_tie_id)
                 {
@@ -553,12 +566,10 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
             };
             let old_sub = refined[node];
             let target_ext = ext_weight.get(&target_sub).copied().unwrap_or(0.0);
-            ext_weight.insert(
-                target_sub,
-                (target_ext + node_ext - PAIR_DIVISOR * weight_to_target).max(0.0),
-            );
-            ext_weight.insert(old_sub, 0.0);
-            sub_size[target_sub] = sub_size[target_sub].saturating_add(node_size);
+            ext_weight[&target_sub] =
+                (target_ext + node_ext - PAIR_DIVISOR * weight_to_target).max(0.0);
+            ext_weight[&old_sub] = 0.0;
+            sub_size[target_sub] = sub_size[target_sub].saturating_add(node_weight);
             sub_size[old_sub] = 0;
             sub_members[old_sub].remove(&node);
             sub_members[target_sub].insert(node);

@@ -1098,64 +1098,6 @@ fn memory_prove_reports_partial_when_engine_output_exceeds_the_budget() {
 /// A workspace command that promotes the fixture assertion to accepted with an
 /// explicit backing acceptance decision.
 fn accepted_command(base: &str) -> serde_json::Value {
-    let base_revision = mneme_core::WorkspaceRevisionId::from_hex(base).expect("base rev");
-    let mut accepted = mneme_core::fixtures::accepted_assertion();
-    let decision_id = mneme_core::RecordId::from_bytes([0xd1; 16]);
-    let decision_revision_id = mneme_core::RevisionId::from_bytes([0xd2; 16]);
-    let decision = mneme_core::RecordEnvelope {
-        schema_version: 2,
-        kind: mneme_core::RecordKind::Decision,
-        record_id: decision_id,
-        revision_id: decision_revision_id,
-        predecessor: None,
-        scope: accepted.scope.clone(),
-        recorded: accepted.recorded,
-        payload: mneme_core::Payload::new([
-            (
-                mneme_core::Symbol::from("decision-kind"),
-                mneme_core::Value::symbol("acceptance"),
-            ),
-            (
-                mneme_core::Symbol::from("target"),
-                mneme_core::Reference::local(accepted.record_id, mneme_core::RecordKind::Assertion)
-                    .to_value(),
-            ),
-            (
-                mneme_core::Symbol::from("actor"),
-                mneme_core::Value::string("cli-author"),
-            ),
-            (
-                mneme_core::Symbol::from("policy"),
-                mneme_core::Value::string("cli-test/v1"),
-            ),
-            (
-                mneme_core::Symbol::from("input-revision"),
-                base_revision.to_value(),
-            ),
-            (
-                mneme_core::Symbol::from("outcome"),
-                mneme_core::Value::symbol("accepted"),
-            ),
-            (
-                mneme_core::Symbol::from("rationale"),
-                mneme_core::Value::string("fixture acceptance decision for prolog tests"),
-            ),
-            (
-                mneme_core::Symbol::from("evidence"),
-                mneme_core::Value::set([mneme_core::Reference::local(
-                    mneme_core::fixtures::evidence_id(),
-                    mneme_core::RecordKind::Evidence,
-                )
-                .to_value()]),
-            ),
-        ]),
-    };
-    accepted.payload.insert(
-        mneme_core::Symbol::from("decision"),
-        mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision).to_value(),
-    );
-    let decision_record = mneme_core::encode_value(&decision.to_value());
-    let record = mneme_core::encode_value(&accepted.to_value());
     serde_json::json!({
         "format": "mneme.workspace-command",
         "version": 1,
@@ -1163,11 +1105,68 @@ fn accepted_command(base: &str) -> serde_json::Value {
         "actor": "cli-author",
         "scope": { "class": "project", "local": "cedar" },
         "idempotencyKey": "seed-accept",
-        "records": [decision_record, record],
+        "records": accepted_records(base),
         "sourceBlobs": [],
         "publications": [],
         "importCandidates": []
     })
+}
+
+fn accepted_records(base: &str) -> [serde_json::Value; 2] {
+    let base_revision = mneme_core::WorkspaceRevisionId::from_hex(base).expect("base rev");
+    let mut accepted = mneme_core::fixtures::accepted_assertion();
+    let decision = fixture_acceptance_decision(&accepted, base_revision);
+    accepted.payload.insert(
+        mneme_core::Symbol::from("decision"),
+        mneme_core::Reference::local(decision.record_id, mneme_core::RecordKind::Decision)
+            .to_value(),
+    );
+    [decision, accepted].map(|record| mneme_core::encode_value(&record.to_value()))
+}
+
+fn fixture_acceptance_decision(
+    accepted: &mneme_core::RecordEnvelope,
+    base_revision: mneme_core::WorkspaceRevisionId,
+) -> mneme_core::RecordEnvelope {
+    mneme_core::RecordEnvelope {
+        schema_version: 2,
+        kind: mneme_core::RecordKind::Decision,
+        record_id: mneme_core::RecordId::from_bytes([0xd1; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([0xd2; 16]),
+        predecessor: None,
+        scope: accepted.scope.clone(),
+        recorded: accepted.recorded,
+        payload: mneme_core::Payload::new(
+            [
+                ("decision-kind", mneme_core::Value::symbol("acceptance")),
+                (
+                    "target",
+                    mneme_core::Reference::local(
+                        accepted.record_id,
+                        mneme_core::RecordKind::Assertion,
+                    )
+                    .to_value(),
+                ),
+                ("actor", mneme_core::Value::string("cli-author")),
+                ("policy", mneme_core::Value::string("cli-test/v1")),
+                ("input-revision", base_revision.to_value()),
+                ("outcome", mneme_core::Value::symbol("accepted")),
+                (
+                    "rationale",
+                    mneme_core::Value::string("fixture acceptance decision for prolog tests"),
+                ),
+                (
+                    "evidence",
+                    mneme_core::Value::set([mneme_core::Reference::local(
+                        mneme_core::fixtures::evidence_id(),
+                        mneme_core::RecordKind::Evidence,
+                    )
+                    .to_value()]),
+                ),
+            ]
+            .map(|(key, value)| (mneme_core::Symbol::from(key), value)),
+        ),
+    }
 }
 
 /// Seed a workspace whose fixture assertion has reached the accepted lifecycle.

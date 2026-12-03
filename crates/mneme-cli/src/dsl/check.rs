@@ -3,11 +3,6 @@
 //! Opens `--vault` strictly via `mneme_store::Workspace::open_read_only` and
 //! evaluates `.mneme` / `[mneme]` blocks in memory without touching disk state.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use super::compiler::{CompileOptions, RatificationMode, compile};
-use super::parser::{DslDiagnostic, SourceFormat, SourceLoc, parse_source};
-
 /// Whether `UNDEC` grounding verdicts are treated as hard failures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrictMode {
@@ -21,7 +16,7 @@ pub struct CheckOptions {
     pub vault: Option<std::path::PathBuf>,
     pub layer: mneme_memory::QueryLayer,
     pub strict: StrictMode,
-    pub ratification: RatificationMode,
+    pub ratification: super::compiler::RatificationMode,
 }
 
 /// E-graph saturation summary emitted by `mneme check` when Egglog rules or
@@ -58,7 +53,7 @@ pub struct CheckReport {
     pub assertions: u64,
     pub inertial_fluents: u64,
     pub rules: u64,
-    pub diagnostics: Vec<DslDiagnostic>,
+    pub diagnostics: Vec<super::parser::DslDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eclasses: Option<DslEClassSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -69,7 +64,7 @@ pub struct CheckReport {
 pub fn check_path(path: &std::path::Path, options: &CheckOptions) -> Result<CheckReport, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
-    let format = SourceFormat::from_path(path);
+    let format = super::parser::SourceFormat::from_path(path);
     check_text(&path.display().to_string(), &text, format, options)
 }
 
@@ -77,10 +72,10 @@ pub fn check_path(path: &std::path::Path, options: &CheckOptions) -> Result<Chec
 pub fn check_text(
     file: &str,
     text: &str,
-    format: SourceFormat,
+    format: super::parser::SourceFormat,
     options: &CheckOptions,
 ) -> Result<CheckReport, String> {
-    let statements = match parse_source(file, text, format) {
+    let statements = match super::parser::parse_source(file, text, format) {
         Ok(stmts) => stmts,
         Err(diagnostics) => {
             return Ok(CheckReport {
@@ -104,7 +99,7 @@ pub fn check_text(
 
     let default_scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Workspace, "default")
         .map_err(|err| format!("failed to construct default scope: {err}"))?;
-    let compile_opts = CompileOptions {
+    let compile_opts = super::compiler::CompileOptions {
         file: file.to_owned(),
         source_bytes: text.as_bytes().to_vec(),
         actor: "mneme-check".to_owned(),
@@ -113,15 +108,17 @@ pub fn check_text(
         base_sequence: base_snapshot.sequence,
         ratification: options.ratification,
     };
-    let compiled = compile(&statements, &compile_opts);
+    let compiled = super::compiler::compile(&statements, &compile_opts);
     let mut diagnostics = compiled.diagnostics.clone();
 
-    let mut merged_records: BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope> =
-        base_snapshot
-            .records
-            .into_iter()
-            .map(|r| (r.record_id, r))
-            .collect();
+    let mut merged_records: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        mneme_core::RecordEnvelope,
+    > = base_snapshot
+        .records
+        .into_iter()
+        .map(|r| (r.record_id, r))
+        .collect();
     for env in &compiled.overlay_envelopes {
         merged_records.insert(env.record_id, env.clone());
     }
@@ -160,7 +157,8 @@ pub fn check_text(
     )
     .with_access(mneme_memory::Access::Operator);
 
-    let mut reported_ids: BTreeSet<mneme_core::RecordId> = BTreeSet::new();
+    let mut reported_ids: std::collections::BTreeSet<mneme_core::RecordId> =
+        std::collections::BTreeSet::new();
 
     // 1. Functional-predicate overlaps across half-open ValidTime.
     let violations = view
@@ -176,7 +174,7 @@ pub fn check_text(
             .cloned()
             .unwrap_or_else(|| default_loc(file));
         let antichains = collect_antichains(&view, &[violation.left, violation.right]);
-        diagnostics.push(DslDiagnostic {
+        diagnostics.push(super::parser::DslDiagnostic {
             file: loc.file,
             line: loc.line,
             col: loc.col,
@@ -245,7 +243,7 @@ pub fn check_text(
                 }
             }
             let antichains = collect_antichains(&view, &[assertion.record.record_id]);
-            diagnostics.push(DslDiagnostic {
+            diagnostics.push(super::parser::DslDiagnostic {
                 file: loc.file,
                 line: loc.line,
                 col: loc.col,
@@ -260,7 +258,7 @@ pub fn check_text(
         }
     }
 
-    let (eclasses, extractions) = evaluate_dsl_egraph(&compiled, &mut diagnostics)?;
+    let (eclasses, extractions) = evaluate_egraph(&compiled, &mut diagnostics)?;
 
     let overlay_assertion_count = compiled
         .overlay_envelopes
@@ -287,9 +285,9 @@ pub fn check_text(
     })
 }
 
-fn evaluate_dsl_egraph(
+fn evaluate_egraph(
     compiled: &super::compiler::CompiledProgram,
-    diagnostics: &mut Vec<DslDiagnostic>,
+    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
 ) -> Result<(Option<DslEClassSummary>, Vec<DslExtractionReport>), String> {
     let Some(bundle) = compiled.rule_bundle.as_ref() else {
         return Ok((None, Vec::new()));
@@ -319,7 +317,7 @@ fn evaluate_dsl_egraph(
     .map_err(|err| format!("failed to initialize ephemeral e-graph workspace: {err}"))?;
     {
         if let Err(err) = commit_compiled_batch(&mut ephemeral, &compiled.batch) {
-            diagnostics.push(DslDiagnostic::syntax(
+            diagnostics.push(super::parser::DslDiagnostic::syntax(
                 &default_loc("dsl-egraph"),
                 "egraph-overlay-commit",
                 format!("ephemeral e-graph overlay commit failed: {err}"),
@@ -336,16 +334,22 @@ fn evaluate_dsl_egraph(
         scope: compiled.scope.clone(),
         revision,
         bundle: bundle.clone(),
-        limits: mneme_datalog::Limits::default(),
+        limits: mneme_datalog::Limits {
+            max_work: 100_000,
+            max_time_ms: 2_000,
+            max_result_rows: 1_000,
+            max_supports_per_fact: 8,
+            max_recursion_depth: 32,
+        },
         publish: false,
-        incomplete_extents: BTreeSet::new(),
+        incomplete_extents: std::collections::BTreeSet::new(),
         cancellation: None,
         access: mneme_memory::Access::Operator,
         at: None,
     }) {
         Ok(b) => b,
         Err(err) => {
-            diagnostics.push(DslDiagnostic::syntax(
+            diagnostics.push(super::parser::DslDiagnostic::syntax(
                 &default_loc("dsl-egraph"),
                 "egraph-eval-error",
                 format!("e-graph evaluation failed: {err}"),
@@ -369,7 +373,7 @@ fn evaluate_dsl_egraph(
         let Some(target_val) =
             resolve_extract_target(&req.target, table, req.stratum, &compiled.scope)
         else {
-            diagnostics.push(DslDiagnostic::syntax(
+            diagnostics.push(super::parser::DslDiagnostic::syntax(
                 &req.loc,
                 "invalid-extract-target",
                 format!(
@@ -384,7 +388,8 @@ fn evaluate_dsl_egraph(
         } else {
             let cost = mneme_datalog::WeightedCost {
                 constructor_weights: req.weights.clone(),
-                ..mneme_datalog::WeightedCost::default()
+                default_node_weight: 1,
+                leaf_weight: 1,
             };
             build.extract_term(&target_val, req.stratum, &cost)
         };
@@ -412,8 +417,9 @@ pub fn commit_compiled_batch(
     workspace: &mut mneme_store::Workspace,
     batch: &mneme_memory::Batch,
 ) -> Result<(), String> {
-    let mut base_records = Vec::new();
-    let mut promotions: Vec<Vec<mneme_store::RecordDraft>> = Vec::new();
+    let mut base_records = Vec::with_capacity(batch.records.len());
+    let mut promotions: Vec<Vec<mneme_store::RecordDraft>> =
+        Vec::with_capacity(batch.records.len());
     let mut idx = 0_usize;
     while idx < batch.records.len() {
         let rec = &batch.records[idx];
@@ -526,7 +532,7 @@ fn resolve_extract_target(
                 {
                     continue;
                 }
-                let args_match = stored
+                let is_args_match = stored
                     .node
                     .args
                     .iter()
@@ -538,7 +544,7 @@ fn resolve_extract_target(
                             table.find_proposed(a) == b
                         }
                     });
-                if args_match {
+                if is_args_match {
                     return Some(stored.eclass.clone());
                 }
             }
@@ -550,8 +556,11 @@ fn resolve_extract_target(
 type ReadonlyBase = (
     mneme_store::Snapshot,
     std::path::PathBuf,
-    BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), mneme_core::RecordEnvelope>,
-    BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
+    std::collections::BTreeMap<
+        (mneme_core::RecordId, mneme_core::RevisionId),
+        mneme_core::RecordEnvelope,
+    >,
+    std::collections::BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
     Vec<mneme_store::RetentionSuppression>,
 );
 
@@ -570,8 +579,8 @@ fn load_base_readonly(vault: Option<&std::path::Path>) -> Result<ReadonlyBase, S
         return Ok((
             snapshot,
             std::path::PathBuf::new(),
-            BTreeMap::new(),
-            BTreeMap::from([(genesis, 0)]),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([(genesis, 0)]),
             Vec::new(),
         ));
     };
@@ -607,9 +616,15 @@ fn load_base_readonly(vault: Option<&std::path::Path>) -> Result<ReadonlyBase, S
 }
 
 fn collect_antichains(view: &mneme_memory::View, ids: &[mneme_core::RecordId]) -> Vec<Vec<String>> {
-    let mut raw_sets = Vec::new();
+    let mut raw_sets = Vec::with_capacity(ids.len());
     for id in ids {
-        if let Ok(expl) = view.explain(*id, mneme_memory::Policy::default()) {
+        if let Ok(expl) = view.explain(
+            *id,
+            mneme_memory::Policy {
+                max_explanation_nodes: 64,
+                max_excerpt_bytes: 4096,
+            },
+        ) {
             raw_sets.extend(expl.minimal_supports);
         }
     }
@@ -621,8 +636,8 @@ fn collect_antichains(view: &mneme_memory::View, ids: &[mneme_core::RecordId]) -
         .collect()
 }
 
-fn default_loc(file: &str) -> SourceLoc {
-    SourceLoc {
+fn default_loc(file: &str) -> super::parser::SourceLoc {
+    super::parser::SourceLoc {
         file: file.to_owned(),
         line: 1,
         col: 1,

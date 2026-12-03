@@ -1,5 +1,6 @@
 //! Integration tests for the SQLite-backed graph & cluster explorer model (#108).
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by assertion, not a production path
+// Fixtures use expect to fail at the assertion point instead of threading test setup errors.
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -85,10 +86,10 @@ fn relation_draft(
     to: mneme_core::RecordId,
     extra_props: Vec<(&str, mneme_core::Value)>,
 ) -> mneme_store::RecordDraft {
-    let mut props = std::collections::BTreeMap::new();
-    for (k, v) in extra_props {
-        props.insert(mneme_core::Value::symbol(k), v);
-    }
+    let props: std::collections::BTreeMap<mneme_core::Value, mneme_core::Value> = extra_props
+        .into_iter()
+        .map(|(k, v)| (mneme_core::Value::symbol(k), v))
+        .collect();
     mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Relation,
@@ -225,7 +226,7 @@ fn setup_demo_vault() -> DemoFixture {
 
     let quote = "Sparse routing cuts KV cache latency by 42% on long contexts.";
     let span_start = doc_text.find(quote).expect("quote start");
-    let span_end = span_start + quote.len();
+    let span_end = span_start.saturating_add(quote.len());
 
     let rel_base = ws.current_revision().expect("rel base");
     ws.commit(mneme_store::CommitCommand {
@@ -572,11 +573,11 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
 
     // Commit 2,600 entities and 2,600 relations = 5,200 records across 4 batches.
     let entity_total = 2_600_u32;
-    let batch_size = 1_300_u32;
+    let batch_count = 1_300_u32;
     for batch_idx in 0..2_u32 {
-        let start = batch_idx * batch_size;
-        let end = start + batch_size;
-        let mut records = Vec::with_capacity(usize::try_from(batch_size).expect("batch"));
+        let start = batch_idx * batch_count;
+        let end = start + batch_count;
+        let mut records = Vec::with_capacity(usize::try_from(batch_count).expect("batch"));
         for i in start..end {
             records.push(entity_draft(
                 id_u32(0xA1, i),
@@ -602,12 +603,15 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
     }
 
     for batch_idx in 0..2_u32 {
-        let start = batch_idx * batch_size;
-        let end = start + batch_size;
-        let mut records = Vec::with_capacity(usize::try_from(batch_size).expect("batch"));
+        let start = batch_idx * batch_count;
+        let end = start + batch_count;
+        let mut records = Vec::with_capacity(usize::try_from(batch_count).expect("batch"));
         for i in start..end {
             let from = id_u32(0xA1, i % 100);
-            let to = id_u32(0xA1, (i + 1) % entity_total);
+            let to = id_u32(
+                0xA1,
+                i.saturating_add(1).rem_euclid(entity_total),
+            );
             records.push(relation_draft(
                 id_u32(0xB2, i),
                 rev_u32(0xB2, i),
@@ -1008,20 +1012,20 @@ impl SplitMix64 {
     }
 
     fn next_usize(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next_u64() % u64::try_from(bound).expect("bound")).expect("usize")
+        usize::try_from(
+            self.next_u64()
+                .rem_euclid(u64::try_from(bound).expect("bound")),
+        )
+        .expect("usize")
     }
 }
 
 #[test]
 fn leiden_500_random_graphs_guarantee_connected_communities() {
-    use mneme_desktop::model::leiden::{
-        LeidenEdge, LeidenResolution, detect_communities, is_community_connected,
-    };
-
     let resolutions = [
-        LeidenResolution::Coarse,
-        LeidenResolution::Balanced,
-        LeidenResolution::Fine,
+        mneme_desktop::model::leiden::LeidenResolution::Coarse,
+        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        mneme_desktop::model::leiden::LeidenResolution::Fine,
     ];
     let mut rng = SplitMix64(0x5eed_cafe_1234_5678);
 
@@ -1041,22 +1045,29 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
                 2 => 1.0,
                 _ => 2.0,
             };
-            edges.push(LeidenEdge {
+            edges.push(mneme_desktop::model::leiden::LeidenEdge {
                 from: nodes[u],
                 to: nodes[v],
                 weight,
             });
         }
 
-        let resolution = resolutions[usize::try_from(graph_idx).expect("idx") % resolutions.len()];
-        let result = detect_communities(&nodes, &edges, resolution);
+        let resolution = resolutions[usize::try_from(graph_idx)
+            .expect("idx")
+            .rem_euclid(resolutions.len())];
+        let result =
+            mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         let total_members: usize = result.communities.iter().map(Vec::len).sum();
         assert_eq!(total_members, node_count);
         assert_eq!(result.membership.len(), node_count);
         assert!(result.iterations <= mneme_desktop::model::leiden::MAX_LEIDEN_ITERS);
         for community in &result.communities {
             assert!(
-                is_community_connected(&nodes, &edges, community),
+                mneme_desktop::model::leiden::is_community_connected(
+                    &nodes,
+                    &edges,
+                    community,
+                ),
                 "graph {graph_idx} ({resolution:?}) produced disconnected community: {community:?}"
             );
         }
@@ -1065,19 +1076,14 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
 
 #[test]
 fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modularity() {
-    use mneme_desktop::model::cluster::{ClusterGrouping, ClusterQuery};
-    use mneme_desktop::model::leiden::{
-        LeidenEdge, LeidenResolution, detect_communities, is_community_connected, modularity_q,
-    };
-
-    let clique_size = 10_u32;
-    let total_nodes = clique_size * 2;
+    let clique_count = 10_u32;
+    let total_nodes = clique_count * 2;
     let nodes: Vec<mneme_core::RecordId> = (0..total_nodes).map(|i| id_u32(0xD1, i)).collect();
     let mut edges = Vec::new();
     // Clique A: 0..10
-    for i in 0..clique_size {
-        for j in (i + 1)..clique_size {
-            edges.push(LeidenEdge {
+    for i in 0..clique_count {
+        for j in (i + 1)..clique_count {
+            edges.push(mneme_desktop::model::leiden::LeidenEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1085,9 +1091,9 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         }
     }
     // Clique B: 10..20
-    for i in clique_size..total_nodes {
+    for i in clique_count..total_nodes {
         for j in (i + 1)..total_nodes {
-            edges.push(LeidenEdge {
+            edges.push(mneme_desktop::model::leiden::LeidenEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1095,25 +1101,30 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         }
     }
     // Single accepted bridge between node 0 and node 10.
-    edges.push(LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::LeidenEdge {
         from: nodes[0],
-        to: nodes[usize::try_from(clique_size).expect("clique_size")],
+        to: nodes[usize::try_from(clique_count).expect("clique_count")],
         weight: 1.0,
     });
 
     for resolution in [
-        LeidenResolution::Coarse,
-        LeidenResolution::Balanced,
-        LeidenResolution::Fine,
+        mneme_desktop::model::leiden::LeidenResolution::Coarse,
+        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        mneme_desktop::model::leiden::LeidenResolution::Fine,
     ] {
-        let result = detect_communities(&nodes, &edges, resolution);
+        let result =
+            mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         assert_eq!(result.communities.len(), 2, "resolution {resolution:?}");
         assert_eq!(result.communities[0].len(), 10);
         assert_eq!(result.communities[1].len(), 10);
-        let q = modularity_q(&nodes, &edges, &result.membership);
+        let q = mneme_desktop::model::leiden::modularity_q(&nodes, &edges, &result.membership);
         assert!(q > 0.35, "expected Q > 0.35, got {q}");
         for community in &result.communities {
-            assert!(is_community_connected(&nodes, &edges, community));
+            assert!(mneme_desktop::model::leiden::is_community_connected(
+                &nodes,
+                &edges,
+                community
+            ));
         }
     }
 
@@ -1160,8 +1171,8 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
 
     let vault = open_vault(root);
     let graph = vault
-        .cluster_graph(&ClusterQuery {
-            grouping: ClusterGrouping::Community,
+        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+            grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
             max_nodes: 200,
             max_edges: 400,
             ..Default::default()
@@ -1178,15 +1189,13 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
 
 #[test]
 fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
-    use mneme_desktop::model::cluster::{ClusterGrouping, ClusterQuery, EpistemicFilter};
-
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let mut ws = create_ws(root);
 
-    let clique_size = 5_u32;
+    let clique_count = 5_u32;
     let mut records = Vec::new();
-    for i in 0..(clique_size * 2) {
+    for i in 0..(clique_count * 2) {
         records.push(entity_draft(
             id_u32(0xE1, i),
             rev_u32(0xE1, i),
@@ -1197,9 +1206,9 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     }
     let mut rel_seq = 0_u32;
     // Two disjoint 5-node accepted cliques.
-    for offset in [0_u32, clique_size] {
-        for i in 0..clique_size {
-            for j in (i + 1)..clique_size {
+    for offset in [0_u32, clique_count] {
+        for i in 0..clique_count {
+            for j in (i + 1)..clique_count {
                 records.push(relation_draft(
                     id_u32(0xE2, rel_seq),
                     rev_u32(0xE2, rel_seq),
@@ -1228,9 +1237,9 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     drop(ws);
 
     let vault = open_vault(root);
-    let community_query = ClusterQuery {
-        grouping: ClusterGrouping::Community,
-        epistemic: EpistemicFilter::AllActive,
+    let community_query = mneme_desktop::model::cluster::ClusterQuery {
+        grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
+        epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
         max_nodes: 200,
         max_edges: 400,
         ..Default::default()
@@ -1247,8 +1256,11 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     let mut ws = mneme_store::Workspace::open(root, ws_config()).expect("reopen");
     let mut proposed_records = Vec::new();
     for idx in 0_u32..10 {
-        let a = id_u32(0xE1, idx % clique_size);
-        let b = id_u32(0xE1, clique_size + ((idx / 2 + idx) % clique_size));
+        let a = id_u32(0xE1, idx.rem_euclid(clique_count));
+        let b = id_u32(
+            0xE1,
+            clique_count + (idx / 2 + idx).rem_euclid(clique_count),
+        );
         proposed_records.push(relation_draft(
             id_u32(0xE3, idx),
             rev_u32(0xE3, idx),
@@ -1277,9 +1289,9 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     // Community grouping keeps the Accepted partition bit-identical and
     // surfaces all 10 proposed cross-cluster bridges.
     let collapsed = vault
-        .cluster_graph(&ClusterQuery {
-            grouping: ClusterGrouping::Component,
-            epistemic: EpistemicFilter::AllActive,
+        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+            grouping: mneme_desktop::model::cluster::ClusterGrouping::Component,
+            epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
             max_nodes: 200,
             max_edges: 400,
             ..Default::default()
@@ -1300,9 +1312,9 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 
     // Under ProposedOnly, proposed edges receive weight 0.35 and do form clusters.
     let proposed_only = vault
-        .cluster_graph(&ClusterQuery {
-            grouping: ClusterGrouping::Community,
-            epistemic: EpistemicFilter::ProposedOnly,
+        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+            grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
+            epistemic: mneme_desktop::model::cluster::EpistemicFilter::ProposedOnly,
             max_nodes: 200,
             max_edges: 400,
             ..Default::default()
@@ -1313,8 +1325,6 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 
 #[test]
 fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
-    use mneme_desktop::model::leiden::{LeidenEdge, LeidenResolution, detect_communities};
-
     let nodes: Vec<mneme_core::RecordId> = (0_u32..30).map(|i| id_u32(0xF1, i)).collect();
     let mut rng = SplitMix64(0x1234_abcd_5678_ef01);
     let mut edges = Vec::new();
@@ -1323,7 +1333,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         for i in 0..10_usize {
             for j in (i + 1)..10_usize {
                 if rng.next_usize(3) != 0 {
-                    edges.push(LeidenEdge {
+                    edges.push(mneme_desktop::model::leiden::LeidenEdge {
                         from: nodes[base + i],
                         to: nodes[base + j],
                         weight: 1.0,
@@ -1333,18 +1343,22 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         }
     }
     // Cross-links between clusters.
-    edges.push(LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::LeidenEdge {
         from: nodes[0],
         to: nodes[10],
         weight: 0.5,
     });
-    edges.push(LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::LeidenEdge {
         from: nodes[15],
         to: nodes[20],
         weight: 0.5,
     });
 
-    let reference = detect_communities(&nodes, &edges, LeidenResolution::Balanced);
+    let reference = mneme_desktop::model::leiden::detect_communities(
+        &nodes,
+        &edges,
+        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+    );
 
     for trial in 0..16_u64 {
         let mut shuf_rng = SplitMix64(0x9999_0000_u64.wrapping_add(trial));
@@ -1363,15 +1377,17 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
                 std::mem::swap(&mut edge.from, &mut edge.to);
             }
         }
-        let actual = detect_communities(&perm_nodes, &perm_edges, LeidenResolution::Balanced);
+        let actual = mneme_desktop::model::leiden::detect_communities(
+            &perm_nodes,
+            &perm_edges,
+            mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        );
         assert_eq!(actual, reference, "permutation trial {trial} diverged");
     }
 }
 
 #[test]
 fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
-    use mneme_desktop::model::leiden::{LeidenEdge, LeidenResolution, detect_communities};
-
     let node_count = 200_usize;
     let edge_count = 400_usize;
     let nodes: Vec<mneme_core::RecordId> = (0..node_count)
@@ -1388,7 +1404,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
         if u == v {
             v = base + ((v + 1) % 20);
         }
-        edges.push(LeidenEdge {
+        edges.push(mneme_desktop::model::leiden::LeidenEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1397,7 +1413,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     for _ in 0..40 {
         let u = rng.next_usize(node_count);
         let v = rng.next_usize(node_count);
-        edges.push(LeidenEdge {
+        edges.push(mneme_desktop::model::leiden::LeidenEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1405,13 +1421,21 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     }
 
     // Warm up once, then measure 50 runs for p99.
-    let warm = detect_communities(&nodes, &edges, LeidenResolution::Balanced);
+    let warm = mneme_desktop::model::leiden::detect_communities(
+        &nodes,
+        &edges,
+        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+    );
     assert!(!warm.communities.is_empty());
 
     let mut samples_us = Vec::with_capacity(50);
     for _ in 0..50 {
         let start = std::time::Instant::now();
-        let res = detect_communities(&nodes, &edges, LeidenResolution::Balanced);
+        let res = mneme_desktop::model::leiden::detect_communities(
+            &nodes,
+            &edges,
+            mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        );
         let elapsed = start.elapsed();
         assert_eq!(res.communities.len(), warm.communities.len());
         samples_us.push(elapsed.as_micros());

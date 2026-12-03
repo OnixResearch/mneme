@@ -4,8 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::parser::{DslDiagnostic, EventAuthority, SourceLoc, Statement, parse_scope_str};
-
 const DEFAULT_ACTOR: &str = "dsl-author";
 const DEFAULT_POLICY: &str = "mneme-dsl-ratify/v1";
 
@@ -39,7 +37,7 @@ pub struct ExtractRequest {
     pub target: mneme_datalog::TermExpr,
     pub stratum: mneme_datalog::EpistemicStatus,
     pub weights: BTreeMap<String, u64>,
-    pub loc: SourceLoc,
+    pub loc: super::parser::SourceLoc,
 }
 
 /// Compiled canonical Mneme operations and metadata for one DSL program.
@@ -50,11 +48,11 @@ pub struct CompiledProgram {
     pub overlay_envelopes: Vec<mneme_core::RecordEnvelope>,
     pub overlay_revision_sequences: BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
     pub label_map: BTreeMap<String, mneme_core::RecordId>,
-    pub record_locs: BTreeMap<mneme_core::RecordId, SourceLoc>,
+    pub record_locs: BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
     pub rule_bundle: Option<mneme_datalog::RuleBundle>,
     pub extractions: Vec<ExtractRequest>,
     pub inertial_fluents: Vec<mneme_memory::InertialFluent>,
-    pub diagnostics: Vec<DslDiagnostic>,
+    pub diagnostics: Vec<super::parser::DslDiagnostic>,
 }
 
 /// Deterministically derive a `RecordId` from a domain tag and canonical key.
@@ -148,18 +146,22 @@ struct CompileState {
     records: Vec<mneme_store::RecordDraft>,
     envelopes: BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
     label_map: BTreeMap<String, mneme_core::RecordId>,
-    record_locs: BTreeMap<mneme_core::RecordId, SourceLoc>,
+    record_locs: BTreeMap<mneme_core::RecordId, super::parser::SourceLoc>,
     functional_preds: BTreeSet<String>,
     inertial_preds: BTreeSet<String>,
-    fluent_events: Vec<(mneme_memory::FluentEvent, SourceLoc)>,
-    rules: Vec<(mneme_datalog::Rule, SourceLoc)>,
+    fluent_events: Vec<(mneme_memory::FluentEvent, super::parser::SourceLoc)>,
+    rules: Vec<(mneme_datalog::Rule, super::parser::SourceLoc)>,
     extractions: Vec<ExtractRequest>,
-    diagnostics: Vec<DslDiagnostic>,
+    diagnostics: Vec<super::parser::DslDiagnostic>,
     recorded_seq: u64,
 }
 
 impl CompileState {
-    fn push_draft(&mut self, draft: mneme_store::RecordDraft, loc: Option<&SourceLoc>) {
+    fn push_draft(
+        &mut self,
+        draft: mneme_store::RecordDraft,
+        loc: Option<&super::parser::SourceLoc>,
+    ) {
         if let Some(source_loc) = loc {
             self.record_locs.insert(draft.record_id, source_loc.clone());
         }
@@ -174,7 +176,10 @@ impl CompileState {
 
 /// Compile parsed DSL statements into canonical Mneme drafts, overlay envelopes,
 /// Event-Calculus clipped fluents, and validated Datalog rules.
-pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledProgram {
+pub fn compile(
+    statements: &[super::parser::Statement],
+    options: &CompileOptions,
+) -> CompiledProgram {
     let scope = resolve_declared_scope(statements, &options.default_scope);
     let source_key = format!("{}:{}", scope, options.file);
     let source_id = deterministic_record_id("dsl-source", &source_key);
@@ -232,15 +237,17 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
     // Pass 1: declarations, claims, events, rules.
     for (idx, stmt) in statements.iter().enumerate() {
         match stmt {
-            Statement::Scope { .. } | Statement::Ratify { .. } | Statement::Defeat { .. } => {}
-            Statement::DeclareTrait {
+            super::parser::Statement::Scope { .. }
+            | super::parser::Statement::Ratify { .. }
+            | super::parser::Statement::Defeat { .. } => {}
+            super::parser::Statement::DeclareTrait {
                 predicate,
                 kind,
                 loc,
             } => {
                 compile_declare_trait(&mut state, predicate, *kind, loc, actor, options);
             }
-            Statement::Claim {
+            super::parser::Statement::Claim {
                 verb,
                 label,
                 subject,
@@ -267,7 +274,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
                     },
                 );
             }
-            Statement::Event {
+            super::parser::Statement::Event {
                 id,
                 at,
                 authority,
@@ -276,10 +283,10 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
             } => {
                 compile_event_collect(&mut state, id, *at, *authority, actions, loc, options);
             }
-            Statement::Rule { rule, loc, .. } => {
+            super::parser::Statement::Rule { rule, loc, .. } => {
                 state.rules.push((rule.clone(), loc.clone()));
             }
-            Statement::Extract {
+            super::parser::Statement::Extract {
                 target,
                 stratum,
                 weights,
@@ -301,7 +308,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
         .iter()
         .map(|(ev, _)| ev.clone())
         .collect();
-    let event_locs: BTreeMap<mneme_core::RecordId, SourceLoc> = state
+    let event_locs: BTreeMap<mneme_core::RecordId, super::parser::SourceLoc> = state
         .fluent_events
         .iter()
         .map(|(ev, loc)| (ev.event_id, loc.clone()))
@@ -316,7 +323,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
     // Pass 2: explicit `ratify` and `defeat` edges (targets now exist in label_map).
     for (idx, stmt) in statements.iter().enumerate() {
         match stmt {
-            Statement::Ratify {
+            super::parser::Statement::Ratify {
                 target,
                 actor: ratify_actor,
                 rationale,
@@ -336,7 +343,7 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
                     options,
                 );
             }
-            Statement::Defeat {
+            super::parser::Statement::Defeat {
                 label,
                 target,
                 reason,
@@ -344,12 +351,12 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
             } => {
                 compile_defeat(&mut state, idx, label.as_deref(), target, reason, loc);
             }
-            Statement::Scope { .. }
-            | Statement::DeclareTrait { .. }
-            | Statement::Claim { .. }
-            | Statement::Event { .. }
-            | Statement::Rule { .. }
-            | Statement::Extract { .. } => {}
+            super::parser::Statement::Scope { .. }
+            | super::parser::Statement::DeclareTrait { .. }
+            | super::parser::Statement::Claim { .. }
+            | super::parser::Statement::Event { .. }
+            | super::parser::Statement::Rule { .. }
+            | super::parser::Statement::Extract { .. } => {}
         }
     }
 
@@ -399,12 +406,12 @@ pub fn compile(statements: &[Statement], options: &CompileOptions) -> CompiledPr
 }
 
 fn resolve_declared_scope(
-    statements: &[Statement],
+    statements: &[super::parser::Statement],
     default_scope: &mneme_core::ScopeId,
 ) -> mneme_core::ScopeId {
     for stmt in statements {
-        if let Statement::Scope { scope, .. } = stmt
-            && let Ok(parsed) = parse_scope_str(scope)
+        if let super::parser::Statement::Scope { scope, .. } = stmt
+            && let Ok(parsed) = super::parser::parse_scope_str(scope)
         {
             return parsed;
         }
@@ -416,7 +423,7 @@ fn compile_declare_trait(
     state: &mut CompileState,
     predicate: &str,
     kind: mneme_memory::PredicateTrait,
-    loc: &SourceLoc,
+    loc: &super::parser::SourceLoc,
     actor: &str,
     options: &CompileOptions,
 ) {
@@ -491,7 +498,7 @@ struct ClaimCompileInputs<'a> {
     value: &'a mneme_core::Value,
     valid_time: mneme_core::ValidTime,
     source: Option<&'a str>,
-    loc: &'a SourceLoc,
+    loc: &'a super::parser::SourceLoc,
     actor: &'a str,
     options: &'a CompileOptions,
 }
@@ -579,14 +586,14 @@ fn compile_event_collect(
     state: &mut CompileState,
     id: &str,
     at: mneme_core::Timestamp,
-    authority: EventAuthority,
+    authority: super::parser::EventAuthority,
     actions: &[super::parser::EventAction],
-    loc: &SourceLoc,
+    loc: &super::parser::SourceLoc,
     options: &CompileOptions,
 ) {
     let resolved_authority = match authority {
-        EventAuthority::Proposed => mneme_kernel::argumentation::Authority::Proposed,
-        EventAuthority::Accepted => match options.ratification {
+        super::parser::EventAuthority::Proposed => mneme_kernel::argumentation::Authority::Proposed,
+        super::parser::EventAuthority::Accepted => match options.ratification {
             RatificationMode::AcceptAllAsserts | RatificationMode::ExplicitRatifyOnly => {
                 mneme_kernel::argumentation::Authority::Accepted
             }
@@ -620,7 +627,7 @@ fn compile_event_collect(
 fn compile_clipped_fluent(
     state: &mut CompileState,
     fluent: &mneme_memory::InertialFluent,
-    loc: Option<&SourceLoc>,
+    loc: Option<&super::parser::SourceLoc>,
     actor: &str,
     options: &CompileOptions,
 ) {
@@ -706,7 +713,7 @@ fn promote_in_state(
     key: &str,
     actor: &str,
     rationale: &str,
-    loc: &SourceLoc,
+    loc: &super::parser::SourceLoc,
     options: &CompileOptions,
 ) {
     let Some(current) = state.envelopes.get(&assertion_id).cloned() else {
@@ -748,11 +755,11 @@ fn compile_ratify(
     target: &str,
     actor: &str,
     rationale: &str,
-    loc: &SourceLoc,
+    loc: &super::parser::SourceLoc,
     options: &CompileOptions,
 ) {
     let Some(target_id) = resolve_target_id(target, &state.label_map) else {
-        state.diagnostics.push(DslDiagnostic::syntax(
+        state.diagnostics.push(super::parser::DslDiagnostic::syntax(
             loc,
             "unresolved-ratify-target",
             format!("`ratify` target `{target}` does not name a known claim label or record ID"),
@@ -769,10 +776,10 @@ fn compile_defeat(
     label: Option<&str>,
     target: &str,
     reason: &str,
-    loc: &SourceLoc,
+    loc: &super::parser::SourceLoc,
 ) {
     let Some(target_id) = resolve_target_id(target, &state.label_map) else {
-        state.diagnostics.push(DslDiagnostic::syntax(
+        state.diagnostics.push(super::parser::DslDiagnostic::syntax(
             loc,
             "unresolved-defeat-target",
             format!("`defeat` target `{target}` does not name a known claim label or record ID"),
@@ -826,13 +833,12 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
             .entry(rule.head.predicate.clone())
             .or_insert(rule.head.terms.len());
         for literal in &rule.body {
-            match literal {
-                mneme_datalog::Literal::Positive(atom) | mneme_datalog::Literal::Negative(atom) => {
-                    all_atoms
-                        .entry(atom.predicate.clone())
-                        .or_insert(atom.terms.len());
-                }
-                _ => {}
+            if let mneme_datalog::Literal::Positive(atom)
+                | mneme_datalog::Literal::Negative(atom) = literal
+            {
+                all_atoms
+                    .entry(atom.predicate.clone())
+                    .or_insert(atom.terms.len());
             }
         }
     }
@@ -860,7 +866,7 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
             .rules
             .first()
             .map(|(_, loc)| loc.clone())
-            .unwrap_or(SourceLoc {
+            .unwrap_or(super::parser::SourceLoc {
                 file: String::new(),
                 line: 1,
                 col: 1,
@@ -879,7 +885,7 @@ fn compile_and_validate_rules(state: &mut CompileState) -> Option<mneme_datalog:
                 .unwrap_or_else(|| fallback_loc.clone());
             state
                 .diagnostics
-                .push(DslDiagnostic::syntax(&loc, diag.code, diag.message));
+                .push(super::parser::DslDiagnostic::syntax(&loc, diag.code, diag.message));
         }
     }
     Some(bundle)

@@ -133,7 +133,7 @@ impl SourceFormat {
     pub fn from_path(path: &std::path::Path) -> Self {
         match path.extension().and_then(std::ffi::OsStr::to_str) {
             Some("adoc" | "asciidoc") => SourceFormat::AsciiDoc,
-            _ => SourceFormat::Mneme,
+            Some(_) | None => SourceFormat::Mneme,
         }
     }
 }
@@ -158,8 +158,8 @@ pub fn parse_source(
                     diag.message,
                 )]
             })?;
-            let mut statements = Vec::new();
-            let mut errors = Vec::new();
+            let mut statements = Vec::with_capacity(blocks.len());
+            let mut errors = Vec::with_capacity(blocks.len());
             for block in blocks {
                 match parse_block(file, &block.content, block.start_line) {
                     Ok(parsed) => statements.extend(parsed),
@@ -181,8 +181,8 @@ fn parse_block(
     base_line: u64,
 ) -> Result<Vec<Statement>, Vec<DslDiagnostic>> {
     let lines: Vec<&str> = text.lines().collect();
-    let mut statements = Vec::new();
-    let mut errors = Vec::new();
+    let mut statements = Vec::with_capacity(lines.len());
+    let mut errors = Vec::with_capacity(lines.len());
     let mut idx: usize = 0;
 
     while idx < lines.len() {
@@ -226,31 +226,31 @@ fn parse_block(
 
 fn strip_line_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
-    let mut in_quote = false;
-    let mut escaped = false;
+    let mut is_in_quote = false;
+    let mut is_escaped = false;
     let mut idx = 0_usize;
     while idx < bytes.len() {
         let ch = bytes[idx];
-        if in_quote {
-            if escaped {
-                escaped = false;
+        if is_in_quote {
+            if is_escaped {
+                is_escaped = false;
             } else if ch == b'\\' {
-                escaped = true;
+                is_escaped = true;
             } else if ch == b'"' {
-                in_quote = false;
+                is_in_quote = false;
             }
             idx = idx.saturating_add(1);
             continue;
         }
         if ch == b'"' {
-            in_quote = true;
+            is_in_quote = true;
             idx = idx.saturating_add(1);
             continue;
         }
         if ch == b'#' {
             return &line[..idx];
         }
-        if ch == b'/' && idx.saturating_add(1) < bytes.len() && bytes[idx + 1] == b'/' {
+        if ch == b'/' && bytes.get(idx.saturating_add(1)) == Some(&b'/') {
             return &line[..idx];
         }
         idx = idx.saturating_add(1);
@@ -583,7 +583,7 @@ fn parse_event_statement(
 
     let mut combined = String::new();
     let mut scan = start_idx;
-    let mut found_close = false;
+    let mut has_found_close = false;
     while scan < lines.len() {
         let stripped = strip_line_comment(lines[scan]).trim();
         if !combined.is_empty() {
@@ -592,11 +592,11 @@ fn parse_event_statement(
         combined.push_str(stripped);
         scan = scan.saturating_add(1);
         if combined.contains('}') {
-            found_close = true;
+            has_found_close = true;
             break;
         }
     }
-    if !found_close {
+    if !has_found_close {
         return Err((
             DslDiagnostic::boxed_syntax(&loc, "unclosed-event", "unclosed `event { ... }` block"),
             scan,
@@ -670,7 +670,7 @@ fn parse_event_statement(
         ));
     }
 
-    let mut actions = Vec::new();
+    let mut actions = Vec::with_capacity(body_raw.split(';').count());
     for segment in body_raw.split(';') {
         let trimmed = segment.trim();
         if trimmed.is_empty() {
@@ -811,7 +811,7 @@ fn token_to_value(token: &Token) -> mneme_core::Value {
 }
 
 fn tokenize(input: &str, loc: &SourceLoc) -> Result<Vec<Token>, Box<DslDiagnostic>> {
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(input.chars().count());
     let mut chars = input.chars().peekable();
     while let Some(&ch) = chars.peek() {
         if ch.is_whitespace() {
@@ -951,24 +951,24 @@ fn split_top_level_keyword<'a>(input: &'a str, needle: &str) -> Option<(&'a str,
     let bytes = input.as_bytes();
     let needle_bytes = needle.as_bytes();
     let mut depth: u32 = 0;
-    let mut in_quote = false;
-    let mut escaped = false;
+    let mut is_in_quote = false;
+    let mut is_escaped = false;
     let mut idx = 0_usize;
     while idx < bytes.len() {
         let ch = bytes[idx];
-        if in_quote {
-            if escaped {
-                escaped = false;
+        if is_in_quote {
+            if is_escaped {
+                is_escaped = false;
             } else if ch == b'\\' {
-                escaped = true;
+                is_escaped = true;
             } else if ch == b'"' {
-                in_quote = false;
+                is_in_quote = false;
             }
             idx = idx.saturating_add(1);
             continue;
         }
         if ch == b'"' {
-            in_quote = true;
+            is_in_quote = true;
         } else if ch == b'(' {
             depth = depth.saturating_add(1);
         } else if ch == b')' {
@@ -1319,24 +1319,24 @@ fn split_first_expr<'a>(
 ) -> Result<(&'a str, &'a str), Box<DslDiagnostic>> {
     let bytes = input.as_bytes();
     let mut depth: u32 = 0;
-    let mut in_quote = false;
-    let mut escaped = false;
+    let mut is_in_quote = false;
+    let mut is_escaped = false;
     let mut idx = 0_usize;
     while idx < bytes.len() {
         let ch = bytes[idx];
-        if in_quote {
-            if escaped {
-                escaped = false;
+        if is_in_quote {
+            if is_escaped {
+                is_escaped = false;
             } else if ch == b'\\' {
-                escaped = true;
+                is_escaped = true;
             } else if ch == b'"' {
-                in_quote = false;
+                is_in_quote = false;
             }
             idx = idx.saturating_add(1);
             continue;
         }
         if ch == b'"' {
-            in_quote = true;
+            is_in_quote = true;
         } else if ch == b'(' {
             depth = depth.saturating_add(1);
         } else if ch == b')' {
@@ -1353,7 +1353,7 @@ fn split_first_expr<'a>(
         }
         idx = idx.saturating_add(1);
     }
-    if in_quote || depth != 0 {
+    if is_in_quote || depth != 0 {
         return Err(DslDiagnostic::boxed_syntax(
             loc,
             "unbalanced-expr",
@@ -1534,26 +1534,26 @@ fn split_top_level(
     delimiter: char,
     loc: &SourceLoc,
 ) -> Result<Vec<String>, Box<DslDiagnostic>> {
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(input.matches(delimiter).count().saturating_add(1));
     let mut current = String::new();
     let mut depth: u32 = 0;
-    let mut in_quote = false;
-    let mut escaped = false;
+    let mut is_in_quote = false;
+    let mut is_escaped = false;
 
     for ch in input.chars() {
-        if in_quote {
+        if is_in_quote {
             current.push(ch);
-            if escaped {
-                escaped = false;
+            if is_escaped {
+                is_escaped = false;
             } else if ch == '\\' {
-                escaped = true;
+                is_escaped = true;
             } else if ch == '"' {
-                in_quote = false;
+                is_in_quote = false;
             }
             continue;
         }
         if ch == '"' {
-            in_quote = true;
+            is_in_quote = true;
             current.push(ch);
         } else if ch == '(' {
             depth = depth.saturating_add(1);
@@ -1574,7 +1574,7 @@ fn split_top_level(
             current.push(ch);
         }
     }
-    if in_quote || depth != 0 {
+    if is_in_quote || depth != 0 {
         return Err(DslDiagnostic::boxed_syntax(
             loc,
             "unbalanced-rule",

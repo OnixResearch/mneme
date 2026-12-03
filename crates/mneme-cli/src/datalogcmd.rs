@@ -236,7 +236,8 @@ pub(crate) fn run_extract(
     } else {
         let model = mneme_datalog::WeightedCost {
             constructor_weights: parsed_weights,
-            ..mneme_datalog::WeightedCost::default()
+            default_node_weight: 1,
+            leaf_weight: 1,
         };
         build.extract_term(&target_value, epistemic_stratum, &model)
     };
@@ -305,7 +306,7 @@ fn apply_unsealed_federated_calm_gate(
     stratum: mneme_kernel::calm::CalmStratum,
     boundary: QueryBoundary,
 ) {
-    let gated = mneme_kernel::calm::federated_absence_established(
+    let is_gated = mneme_kernel::calm::federated_absence_established(
         &mneme_kernel::calm::FederatedNegationFacts {
             local_absence_established: result.absence_established,
             stratum,
@@ -317,7 +318,7 @@ fn apply_unsealed_federated_calm_gate(
             },
         },
     );
-    if result.absence_established && !gated {
+    if result.absence_established && !is_gated {
         result.absence_established = false;
         if result.reason.is_none() {
             result.reason = Some(
@@ -482,37 +483,37 @@ fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = Vec::new();
+    let mut args = Vec::with_capacity(trimmed.matches(',').count().saturating_add(1));
     let mut current = String::new();
-    let mut in_quotes = false;
+    let mut is_in_quotes = false;
     let mut brace_depth = 0_usize;
     for ch in trimmed.chars() {
         match ch {
             '"' if brace_depth == 0 => {
-                in_quotes = !in_quotes;
+                is_in_quotes = !is_in_quotes;
                 current.push(ch);
             }
-            '{' if !in_quotes => {
+            '{' if !is_in_quotes => {
                 brace_depth = brace_depth.saturating_add(1);
                 current.push(ch);
             }
-            '}' if !in_quotes => {
+            '}' if !is_in_quotes => {
                 if brace_depth == 0 {
                     return Err(crate::CliError::Message(
                         "unmatched '}' in target atom".to_owned(),
                     ));
                 }
-                brace_depth -= 1;
+                brace_depth = brace_depth.saturating_sub(1);
                 current.push(ch);
             }
-            ',' if !in_quotes && brace_depth == 0 => {
+            ',' if !is_in_quotes && brace_depth == 0 => {
                 args.push(current.trim().to_owned());
                 current.clear();
             }
             _ => current.push(ch),
         }
     }
-    if in_quotes || brace_depth != 0 {
+    if is_in_quotes || brace_depth != 0 {
         return Err(crate::CliError::Message(
             "unterminated string or JSON term in target atom".to_owned(),
         ));
@@ -521,18 +522,16 @@ fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
     Ok(args)
 }
 
+fn has_tagged_value_prefix(text: &str) -> bool {
+    const TAGGED_PREFIXES: [&str; 7] =
+        ["record:", "revision:", "symbol:", "string:", "int:", "bool:", ":"];
+    text.starts_with('{') || TAGGED_PREFIXES.iter().any(|prefix| text.starts_with(*prefix))
+}
+
 fn parse_atom_text_term(raw: &str) -> Result<mneme_core::Value, crate::CliError> {
     let trimmed = raw.trim();
-    if trimmed.starts_with('{')
-        || trimmed.starts_with("record:")
-        || trimmed.starts_with("revision:")
-        || trimmed.starts_with("symbol:")
-        || trimmed.starts_with("string:")
-        || trimmed.starts_with("int:")
-        || trimmed.starts_with("bool:")
-        || trimmed.starts_with(':')
-        || (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
-    {
+    let is_quoted = trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2;
+    if has_tagged_value_prefix(trimmed) || is_quoted {
         return parse_cli_value(trimmed);
     }
     if trimmed == "true" {
@@ -848,7 +847,7 @@ fn parse_json_actions(
                 let bind = match map.get("bind") {
                     None | Some(serde_json::Value::Null) => None,
                     Some(serde_json::Value::String(v)) if !v.is_empty() => Some(v.clone()),
-                    _ => {
+                    Some(_) => {
                         return Err(mneme_api::ApiError::invalid(
                             "make action `bind` must be a non-empty variable string",
                         ));
@@ -1080,16 +1079,7 @@ pub(crate) fn resolve_target_value(
     stratum: mneme_datalog::EpistemicStatus,
 ) -> Result<mneme_core::Value, crate::CliError> {
     let trimmed = raw.trim();
-    if trimmed.starts_with('{')
-        || trimmed.starts_with("record:")
-        || trimmed.starts_with("revision:")
-        || trimmed.starts_with("symbol:")
-        || trimmed.starts_with("string:")
-        || trimmed.starts_with("int:")
-        || trimmed.starts_with("bool:")
-        || trimmed.starts_with(':')
-        || trimmed.starts_with('"')
-    {
+    if has_tagged_value_prefix(trimmed) || trimmed.starts_with('"') {
         return parse_cli_value(trimmed);
     }
     if trimmed.contains('(') {
@@ -1139,7 +1129,7 @@ fn resolve_term_expr_against_table(
                 {
                     continue;
                 }
-                let matches = stored
+                let is_match = stored
                     .node
                     .args
                     .iter()
@@ -1151,7 +1141,7 @@ fn resolve_term_expr_against_table(
                             table.find_proposed(a) == b
                         }
                     });
-                if matches {
+                if is_match {
                     return Ok(stored.eclass.clone());
                 }
             }

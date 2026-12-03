@@ -12,6 +12,7 @@ mod navigation;
 mod plugins;
 mod reads;
 mod research;
+mod table;
 mod views;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
@@ -3597,13 +3598,13 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
 /// Table filter, sort, paging and cell messages.
 fn update_table(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
-        Message::TableFilter(text) => handle_table_filter(state, text),
+        Message::TableFilter(text) => table::filter(state, text),
         Message::ApplyTableFilter => begin_panel_load(state, PanelScope::Table),
-        Message::TableSort(column) => handle_table_sort(state, column),
-        Message::TablePrev => handle_table_prev(state),
-        Message::TableNext => handle_table_next(state),
+        Message::TableSort(column) => table::sort(state, column),
+        Message::TablePrev => table::previous(state),
+        Message::TableNext => table::next(state),
         Message::TableCell { row, column } => {
-            handle_table_cell(state, row, column);
+            table::select_cell(state, row, column);
             iced::Task::none()
         }
         _ => update_tail(state, message),
@@ -3616,9 +3617,7 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
             state.table_value = value;
             iced::Task::none()
         }
-        Message::CommitTableCell => {
-            handle_commit_table_cell(state).unwrap_or_else(iced::Task::none)
-        }
+        Message::CommitTableCell => table::commit_cell(state).unwrap_or_else(iced::Task::none),
         Message::GraphNode(node) => {
             handle_graph_node(state, node);
             iced::Task::none()
@@ -4168,7 +4167,7 @@ fn handle_commit_form(state: &mut State) -> iced::Task<Message> {
             handle_commit_property(state).unwrap_or_else(iced::Task::none)
         }
         ContextTab::Engine if state.table_selection.is_some() => {
-            handle_commit_table_cell(state).unwrap_or_else(iced::Task::none)
+            table::commit_cell(state).unwrap_or_else(iced::Task::none)
         }
         _ => {
             state.message =
@@ -4766,109 +4765,6 @@ fn handle_clear_binding(state: &mut State) -> Option<iced::Task<Message>> {
         commands::CommandInstruction::Document(commands::DocumentInstruction::ChangeBinding {
             selection,
             entity: None,
-        }),
-    ))
-}
-
-fn handle_table_filter(state: &mut State, text: String) -> iced::Task<Message> {
-    let was_empty = state.table_filter.trim().is_empty();
-    state.table_filter = text;
-    state.table_offset = 0;
-    state.table_selection = None;
-    // A keystroke must not re-read the workspace: applying the filter is an
-    // explicit submit. It still supersedes a running reload, so a page read for
-    // the previous filter text is discarded instead of overwriting the field
-    // the user is typing in (DesktopAudit-10).
-    cancel_pending_panels(state);
-    // Clearing the filter restores the full page at once.
-    if state.table_filter.trim().is_empty() && !was_empty {
-        return begin_panel_load(state, PanelScope::Table);
-    }
-    state.table_message = "filter edited; press Enter or Apply filter to reload".to_owned();
-    iced::Task::none()
-}
-
-fn handle_table_sort(state: &mut State, column: String) -> iced::Task<Message> {
-    state.table_sort = Some(match &state.table_sort {
-        Some(sort) if sort.column == column => mneme_desktop::model::TableSort {
-            column,
-            descending: !sort.descending,
-        },
-        _ => mneme_desktop::model::TableSort {
-            column,
-            descending: false,
-        },
-    });
-    state.table_offset = 0;
-    state.table_selection = None;
-    begin_panel_load(state, PanelScope::Table)
-}
-
-fn handle_table_prev(state: &mut State) -> iced::Task<Message> {
-    state.table_offset = state.table_offset.saturating_sub(state.table_limit);
-    state.table_selection = None;
-    begin_panel_load(state, PanelScope::Table)
-}
-
-fn handle_table_next(state: &mut State) -> iced::Task<Message> {
-    if let Some(page) = state.table.as_ref()
-        && page.offset + page.rows.len() < page.total_matching
-    {
-        state.table_offset = state.table_offset.saturating_add(page.limit);
-        state.table_selection = None;
-        return begin_panel_load(state, PanelScope::Table);
-    }
-    iced::Task::none()
-}
-
-fn handle_table_cell(state: &mut State, row: mneme_core::RecordId, column: String) {
-    state.table_selection = Some((row, column.clone()));
-    state.table_value.clear();
-    if let Some(cell) = state
-        .table
-        .as_ref()
-        .and_then(|page| page.cell(row, &column))
-        .cloned()
-    {
-        state.table_message = if cell.mapping.is_some() {
-            state.table_value = cell.display;
-            "authored cell selected; edit the typed cell value".to_owned()
-        } else {
-            cell.explanation
-                .unwrap_or_else(|| "cell is read-only".to_owned())
-        };
-    }
-}
-
-fn handle_commit_table_cell(state: &mut State) -> Option<iced::Task<Message>> {
-    let Some(page) = state.table.clone() else {
-        state.table_message = "no table page is loaded".to_owned();
-        return Some(iced::Task::none());
-    };
-    let Some((row, column)) = state.table_selection.clone() else {
-        state.table_message = "select a table cell first".to_owned();
-        return Some(iced::Task::none());
-    };
-    let value = match page.cell(row, &column) {
-        Some(cell) => match cell.value_from_text(&state.table_value) {
-            Ok(value) => value,
-            Err(error) => {
-                state.table_message = error.to_string();
-                return Some(iced::Task::none());
-            }
-        },
-        None => {
-            state.table_message = "selected cell is not on this page".to_owned();
-            return Some(iced::Task::none());
-        }
-    };
-    Some(commands::begin_command(
-        state,
-        commands::CommandInstruction::Document(commands::DocumentInstruction::EditTableCell {
-            page: Box::new(page),
-            row,
-            column,
-            value,
         }),
     ))
 }
