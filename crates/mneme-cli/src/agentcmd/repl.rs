@@ -5,8 +5,6 @@
 //! while re-checking `LocalSession` authorization and deletion barriers on
 //! every call.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 const CONTRACT_VERSION: u64 = 1;
 const MAX_SESSIONS: usize = 16;
 const DEFAULT_QUERY_LIMIT: usize = 100;
@@ -15,12 +13,12 @@ pub(super) const TOOL_NAME: &str = "mneme_datalog_repl";
 
 /// In-memory registry of active Dynamic Datalog REPL sessions for one MCP server.
 #[derive(Default)]
-pub(super) struct ReplRegistry {
-    sessions: BTreeMap<String, ReplEntry>,
+pub(super) struct Registry {
+    sessions: std::collections::BTreeMap<String, Entry>,
     next_id: u64,
 }
 
-struct ReplEntry {
+struct Entry {
     scope: mneme_core::ScopeId,
     session: mneme_datalog::ReplSession,
 }
@@ -131,7 +129,7 @@ pub(super) fn tool() -> serde_json::Value {
 pub(super) fn call(
     session_path: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
-    registry: &mut ReplRegistry,
+    registry: &mut Registry,
     raw: &str,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = match super::typed::raw_arguments(raw) {
@@ -171,7 +169,7 @@ fn error_result(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &
 fn execute_call(
     session_path: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
-    registry: &mut ReplRegistry,
+    registry: &mut Registry,
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let object = arguments
@@ -272,24 +270,9 @@ fn execute_call(
             let constants = parse_constants(object.get("constants"))?;
             let entry = authorized_entry_mut(registry, session_id, &scope)?;
             let max_rows = entry.session.limits().per_step.max_result_rows;
-            let limit = match object.get("limit") {
-                None => DEFAULT_QUERY_LIMIT.min(max_rows),
-                Some(value) => {
-                    let raw_limit = value.as_u64().ok_or_else(|| {
-                        mneme_api::ApiError::invalid("limit must be a positive integer")
-                    })?;
-                    if raw_limit == 0 {
-                        return Err(mneme_api::ApiError::invalid(
-                            "limit must be a positive integer",
-                        ));
-                    }
-                    usize::try_from(raw_limit)
-                        .map_err(|_| mneme_api::ApiError::invalid("limit exceeds platform range"))?
-                        .min(max_rows)
-                }
-            };
+            let rows = query_rows(object.get("limit"), max_rows)?;
             let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-            let mut query = mneme_datalog::Query::all(relation, limit);
+            let mut query = mneme_datalog::Query::all(relation, rows);
             query.constants = constants;
             let result = entry
                 .session
@@ -384,7 +367,7 @@ fn execute_call(
 fn open_session(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    registry: &mut ReplRegistry,
+    registry: &mut Registry,
     request_id: &str,
     scope: mneme_core::ScopeId,
     object: &serde_json::Map<String, serde_json::Value>,
@@ -408,8 +391,8 @@ fn open_session(
             scope: scope.clone(),
             revision,
             limits,
-            incomplete_extents: BTreeSet::new(),
-            complete_predicates: BTreeSet::new(),
+            incomplete_extents: std::collections::BTreeSet::new(),
+            complete_predicates: std::collections::BTreeSet::new(),
             access,
             at: None,
         },
@@ -423,7 +406,7 @@ fn open_session(
     let session_id = format!("datalog-repl-{}", registry.next_id);
     registry
         .sessions
-        .insert(session_id.clone(), ReplEntry { scope, session });
+        .insert(session_id.clone(), Entry { scope, session });
 
     Ok(serde_json::json!({
         "requestId": request_id,
@@ -434,10 +417,10 @@ fn open_session(
 }
 
 fn authorized_entry_mut<'a>(
-    registry: &'a mut ReplRegistry,
+    registry: &'a mut Registry,
     session_id: &str,
     scope: &mneme_core::ScopeId,
-) -> Result<&'a mut ReplEntry, mneme_api::ApiError> {
+) -> Result<&'a mut Entry, mneme_api::ApiError> {
     let entry = registry.sessions.get_mut(session_id).ok_or_else(|| {
         mneme_api::ApiError::invalid(format!("unknown REPL session {session_id}"))
     })?;
@@ -581,6 +564,22 @@ fn parse_constants(
     Ok(constants)
 }
 
+fn query_rows(
+    value: Option<&serde_json::Value>,
+    max_rows: usize,
+) -> Result<usize, mneme_api::ApiError> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_QUERY_LIMIT.min(max_rows));
+    };
+    let rows = value
+        .as_u64()
+        .filter(|rows| *rows != 0)
+        .ok_or_else(|| mneme_api::ApiError::invalid("limit must be a positive integer"))?;
+    usize::try_from(rows)
+        .map(|rows| rows.min(max_rows))
+        .map_err(|_| mneme_api::ApiError::invalid("limit exceeds platform range"))
+}
+
 fn parse_limits(
     value: Option<&serde_json::Value>,
 ) -> Result<mneme_datalog::ReplLimits, mneme_api::ApiError> {
@@ -670,7 +669,7 @@ fn summary_json(summary: &mneme_datalog::ReplStepSummary) -> serde_json::Value {
 }
 
 fn extract_action(
-    registry: &mut ReplRegistry,
+    registry: &mut Registry,
     request_id: &str,
     scope: &mneme_core::ScopeId,
     object: &serde_json::Map<String, serde_json::Value>,
@@ -718,34 +717,35 @@ fn extract_action(
 
 fn parse_cost_weights(
     value: Option<&serde_json::Value>,
-) -> Result<BTreeMap<String, u64>, mneme_api::ApiError> {
+) -> Result<std::collections::BTreeMap<String, u64>, mneme_api::ApiError> {
     let Some(value) = value else {
-        return Ok(BTreeMap::new());
+        return Ok(std::collections::BTreeMap::new());
     };
-    let map = value
+    value
         .as_object()
-        .ok_or_else(|| mneme_api::ApiError::invalid("cost_weights must be a JSON object"))?;
-    let mut out = BTreeMap::new();
-    for (ctor, cost) in map {
-        if ctor.is_empty() {
-            return Err(mneme_api::ApiError::invalid(
-                "cost_weights constructor name must not be empty",
-            ));
-        }
-        let w = cost.as_u64().ok_or_else(|| {
-            mneme_api::ApiError::invalid(format!(
-                "cost_weights[{ctor}] must be a non-negative integer"
-            ))
-        })?;
-        out.insert(ctor.clone(), w);
-    }
-    Ok(out)
+        .ok_or_else(|| mneme_api::ApiError::invalid("cost_weights must be a JSON object"))?
+        .iter()
+        .map(|(ctor, cost)| {
+            if ctor.is_empty() {
+                return Err(mneme_api::ApiError::invalid(
+                    "cost_weights constructor name must not be empty",
+                ));
+            }
+            cost.as_u64()
+                .map(|weight| (ctor.clone(), weight))
+                .ok_or_else(|| {
+                    mneme_api::ApiError::invalid(format!(
+                        "cost_weights[{ctor}] must be a non-negative integer"
+                    ))
+                })
+        })
+        .collect()
 }
 
 fn explain_missing_action(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    registry: &mut ReplRegistry,
+    registry: &mut Registry,
     request_id: &str,
     scope: &mneme_core::ScopeId,
     object: &serde_json::Map<String, serde_json::Value>,
@@ -772,7 +772,7 @@ fn explain_missing_action(
         ));
     }
 
-    let bundle = repl_session_bundle(rules);
+    let bundle = session_bundle(rules);
     let access = mneme_memory::Access::scopes(local_session.scopes().cloned());
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let build = service
@@ -783,7 +783,7 @@ fn explain_missing_action(
             bundle,
             limits: step_limits,
             publish: false,
-            incomplete_extents: BTreeSet::new(),
+            incomplete_extents: std::collections::BTreeSet::new(),
             cancellation: None,
             access,
             at: None,
@@ -809,28 +809,41 @@ fn explain_missing_action(
     }))
 }
 
-fn repl_session_bundle(rules: Vec<mneme_datalog::Rule>) -> mneme_datalog::RuleBundle {
-    let mut base_predicates = BTreeMap::new();
-    let mut complete_predicates = BTreeSet::new();
-    for (name, arity) in [
-        ("entity", 3_usize),
-        ("relation", 3),
-        ("assertion", 4),
-        ("denial", 4),
-        ("hypothesis", 4),
-        ("evidence", 2),
-        ("document", 3),
-        ("derivation", 2),
-        ("source", 3),
-    ] {
-        base_predicates.insert(name.to_owned(), arity);
-        complete_predicates.insert(name.to_owned());
-    }
-    for rule in &rules {
-        for literal in &rule.body {
+const BASE_PREDICATES: [(&str, usize); 9] = [
+    ("entity", 3),
+    ("relation", 3),
+    ("assertion", 4),
+    ("denial", 4),
+    ("hypothesis", 4),
+    ("evidence", 2),
+    ("document", 3),
+    ("derivation", 2),
+    ("source", 3),
+];
+
+fn session_bundle(rules: Vec<mneme_datalog::Rule>) -> mneme_datalog::RuleBundle {
+    let base_predicates = BASE_PREDICATES
+        .into_iter()
+        .map(|(name, arity)| (name.to_owned(), arity))
+        .collect();
+    let negative = rules
+        .iter()
+        .flat_map(|rule| &rule.body)
+        .filter_map(|literal| {
             if let mneme_datalog::Literal::Negative(atom) = literal {
-                complete_predicates.insert(atom.predicate.clone());
+                Some(atom.predicate.as_str())
+            } else {
+                None
             }
+        });
+    let mut complete_predicates: std::collections::BTreeSet<String> = BASE_PREDICATES
+        .into_iter()
+        .map(|(name, _)| name)
+        .map(str::to_owned)
+        .collect();
+    for name in negative {
+        if !complete_predicates.contains(name) {
+            complete_predicates.insert(name.to_owned());
         }
     }
     mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {

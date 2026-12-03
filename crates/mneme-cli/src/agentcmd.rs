@@ -185,7 +185,7 @@ fn serve_loop(
     let mut input = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    let mut repl_registry = repl::ReplRegistry::default();
+    let mut repl_registry = repl::Registry::default();
     loop {
         let mut buffer = Vec::new();
         let read = (&mut input)
@@ -268,7 +268,7 @@ fn respond(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut repl::ReplRegistry,
+    repl_registry: &mut repl::Registry,
     text: &str,
 ) -> Option<serde_json::Value> {
     let message: serde_json::Value = match serde_json::from_str(text) {
@@ -300,7 +300,7 @@ fn handle_message(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut repl::ReplRegistry,
+    repl_registry: &mut repl::Registry,
     raw: &str,
     message: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -400,7 +400,7 @@ fn call_tool(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut repl::ReplRegistry,
+    repl_registry: &mut repl::Registry,
     raw: &str,
     params: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {

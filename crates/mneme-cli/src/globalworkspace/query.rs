@@ -828,12 +828,10 @@ fn compute_salience_actr(
     // 1. Acceptance decision timestamp `<= t_at`.
     let mut has_acceptance_event = false;
     if let Some(decision_id) = assertion.decision
-        && let Some(ts) = accepted_decision_event(view, decision_id)
+        && let Some(ts) = accepted_decision_event(view, decision_id).filter(|ts| *ts <= t_at)
     {
-        if ts <= t_at {
-            record_earliest_event(&mut events, SalienceEventKey::Acceptance(decision_id), ts);
-            has_acceptance_event = true;
-        }
+        record_earliest_event(&mut events, SalienceEventKey::Acceptance(decision_id), ts);
+        has_acceptance_event = true;
     }
     if !has_acceptance_event {
         let ts = assertion.record.recorded.at().nanos();
