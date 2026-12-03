@@ -1011,14 +1011,8 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
-    if state.ink.is_open() {
-        return editing::ink::pane(state);
-    }
-    if state.research.is_open {
-        return super::research::pane(state);
-    }
-    if state.canvas.mode != CanvasMode::Closed {
-        return canvas_pane(state);
+    if let Some(pane) = focused_editor_pane(state) {
+        return pane;
     }
     if state.navigation.link_graph.is_some() {
         return graph_pane(state);
@@ -1033,6 +1027,19 @@ pub(super) fn main_pane(
         return engine::memory_pane(state);
     }
     note_pane(state, layout)
+}
+
+fn focused_editor_pane(state: &State) -> Option<iced::Element<'_, Message>> {
+    if state.ink.is_open() {
+        return Some(editing::ink::pane(state));
+    }
+    if state.research.is_open {
+        return Some(super::research::pane(state));
+    }
+    if state.canvas.mode != CanvasMode::Closed {
+        return Some(canvas_pane(state));
+    }
+    None
 }
 
 /// The graph pane's title, counts, scope switch and way back.

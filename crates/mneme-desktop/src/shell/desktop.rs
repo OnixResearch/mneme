@@ -373,6 +373,7 @@ enum LoadWait {
 
 /// Which panels one reload reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum PanelScope {
     /// The table page only, after a filter, sort or page change.
     Table,
@@ -1837,30 +1838,37 @@ fn read_panels(input: &PanelLoad) -> PanelData {
             graph: None,
             checkpoints: None,
         },
-        PanelScope::All => PanelData {
-            scope: input.scope,
-            table: Some(table),
-            graph: Some(match input.entity {
-                Some(root) => input
+        PanelScope::All => read_all_panels(input, table),
+    }
+}
+
+fn read_all_panels(
+    input: &PanelLoad,
+    table: Result<mneme_desktop::model::views::tables::TablePage, String>,
+) -> PanelData {
+    PanelData {
+        scope: input.scope,
+        table: Some(table),
+        graph: Some(match input.entity {
+            Some(root) => input
+                .reader
+                .graph(&views::engine::graph_query(root))
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            None => Ok(None),
+        }),
+        checkpoints: Some(CheckpointData {
+            summaries: input
+                .reader
+                .checkpoints()
+                .map_err(|error| error.to_string()),
+            selected: input.checkpoint.map(|checkpoint| {
+                input
                     .reader
-                    .graph(&views::engine::graph_query(root))
-                    .map(Some)
-                    .map_err(|error| error.to_string()),
-                None => Ok(None),
+                    .checkpoint_inspector(checkpoint)
+                    .map_err(|error| error.to_string())
             }),
-            checkpoints: Some(CheckpointData {
-                summaries: input
-                    .reader
-                    .checkpoints()
-                    .map_err(|error| error.to_string()),
-                selected: input.checkpoint.map(|checkpoint| {
-                    input
-                        .reader
-                        .checkpoint_inspector(checkpoint)
-                        .map_err(|error| error.to_string())
-                }),
-            }),
-        },
+        }),
     }
 }
 

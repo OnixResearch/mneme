@@ -1230,13 +1230,17 @@ struct SessionQuarantine<'a> {
 
 impl DraftDiscovery<'_> {
     fn visit(&mut self, bound_message: &'static str) -> bool {
-        self.visited += 1;
-        if self.visited <= super::super::drafts::MAX_DRAFT_INVENTORY_ENTRIES {
-            return true;
-        }
-        self.inventory.complete = false;
-        self.inventory.diagnostics.push(bound_message.to_owned());
-        false
+        let Some(visited) = self
+            .visited
+            .checked_add(1)
+            .filter(|count| *count <= super::super::drafts::MAX_DRAFT_INVENTORY_ENTRIES)
+        else {
+            self.inventory.complete = false;
+            self.inventory.diagnostics.push(bound_message.to_owned());
+            return false;
+        };
+        self.visited = visited;
+        true
     }
 }
 
@@ -1292,16 +1296,16 @@ fn inventory_artifact_entry(
 }
 
 fn discover_owner_lock(entry: &std::fs::DirEntry, inventory: &mut DraftInventory) {
-    match std::fs::symlink_metadata(entry.path()) {
-        Ok(metadata)
-            if metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0 => {}
-        _ => {
-            inventory.complete = false;
-            inventory.diagnostics.push(format!(
-                "draft session owner lock is inaccessible or malformed: {}",
-                entry.path().display()
-            ));
-        }
+    let path = entry.path();
+    let is_safe = std::fs::symlink_metadata(&path).is_ok_and(|metadata| {
+        metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0
+    });
+    if !is_safe {
+        inventory.complete = false;
+        inventory.diagnostics.push(format!(
+            "draft session owner lock is inaccessible or malformed: {}",
+            path.display()
+        ));
     }
 }
 
@@ -1763,7 +1767,7 @@ fn remove_failed_artifact(
 }
 
 #[cfg(test)]
-mod failed_publication {
+mod cleanup {
     #[test]
     fn a_failed_temporary_unlink_does_not_hide_the_publication_error() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
