@@ -664,12 +664,11 @@ impl DraftStore {
         document: mneme_core::RecordId,
     ) -> Result<Option<String>, super::super::UiError> {
         let quarantined = self.legacy_quarantined_path(document);
-        let diagnostic = quarantine_legacy_artifact(root, legacy, &quarantined)?;
+        let diagnostic = Self::quarantine_legacy_artifact(root, legacy, &quarantined)?;
         Ok(Some(diagnostic))
     }
 
     fn quarantine_legacy_artifact(
-        &self,
         root: &std::path::Path,
         legacy: &std::path::Path,
         quarantined: &std::path::Path,
