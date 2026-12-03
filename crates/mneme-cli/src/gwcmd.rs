@@ -106,24 +106,21 @@ pub(crate) fn run_workspace_query(
 fn read_request(
     options: WorkspaceQueryOptions,
 ) -> Result<mneme_cli::globalworkspace::WorkspaceQueryRequest, crate::CliError> {
-    let scope = options
-        .scope
-        .as_deref()
-        .map(crate::parse_scope_id)
-        .transpose()?;
-    let at = parse_optional_timestamp(options.at.as_deref())?;
-    let disputed_policy = if options.include_disputed {
-        mneme_cli::globalworkspace::DisputedPolicy::Include
-    } else {
-        mneme_cli::globalworkspace::DisputedPolicy::Exclude
-    };
     Ok(mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: options.query,
-        scope,
-        at,
+        scope: options
+            .scope
+            .as_deref()
+            .map(crate::parse_scope_id)
+            .transpose()?,
+        at: parse_optional_timestamp(options.at.as_deref())?,
         max_items: options.max_items,
         max_bytes: options.max_bytes,
-        disputed_policy,
+        disputed_policy: if options.include_disputed {
+            mneme_cli::globalworkspace::DisputedPolicy::Include
+        } else {
+            mneme_cli::globalworkspace::DisputedPolicy::Exclude
+        },
         actor: options.actor,
     })
 }

@@ -147,43 +147,43 @@ pub struct SourceInput<'a> {
 
 /// Extract (if AsciiDoc) and deterministically parse all DSL statements.
 pub fn parse_source(input: SourceInput<'_>) -> Result<Vec<Statement>, Vec<Diagnostic>> {
-    let SourceInput { file, text, format } = input;
-    match format {
+    match input.format {
         SourceFormat::Mneme => parse_block(SourceBlock {
-            file,
-            text,
+            file: input.file,
+            text: input.text,
             base_line: 1,
         }),
-        SourceFormat::AsciiDoc => {
-            let blocks = mneme_doc::extract_dsl_sections(text).map_err(|diag| {
-                vec![Diagnostic::syntax(
-                    &SourceLoc {
-                        file: file.to_owned(),
-                        line: diag.line as u64,
-                        col: diag.column as u64,
-                    },
-                    diag.code,
-                    diag.message,
-                )]
-            })?;
-            let mut statements = Vec::with_capacity(blocks.len());
-            let mut errors = Vec::with_capacity(blocks.len());
-            for block in blocks {
-                match parse_block(SourceBlock {
-                    file,
-                    text: block.content.as_str(),
-                    base_line: block.start_line,
-                }) {
-                    Ok(parsed) => statements.extend(parsed),
-                    Err(diags) => errors.extend(diags),
-                }
-            }
-            if errors.is_empty() {
-                Ok(statements)
-            } else {
-                Err(errors)
-            }
+        SourceFormat::AsciiDoc => parse_asciidoc(input),
+    }
+}
+
+fn parse_asciidoc(input: SourceInput<'_>) -> Result<Vec<Statement>, Vec<Diagnostic>> {
+    let blocks = mneme_doc::extract_dsl_sections(input.text)
+        .map_err(|diag| vec![section_diagnostic(input.file, diag)])?;
+    let mut statements = Vec::with_capacity(blocks.len());
+    let mut errors = Vec::new();
+    for block in blocks {
+        match parse_block(SourceBlock {
+            file: input.file,
+            text: block.content.as_str(),
+            base_line: block.start_line,
+        }) {
+            Ok(parsed) => statements.extend(parsed),
+            Err(diags) => errors.extend(diags),
         }
+    }
+    statements_or_errors(statements, errors)
+}
+
+fn section_diagnostic(file: &str, diag: mneme_doc::Diagnostic) -> Diagnostic {
+    Diagnostic {
+        file: file.to_owned(),
+        line: diag.line as u64,
+        col: diag.column as u64,
+        code: diag.code.to_owned(),
+        message: diag.message,
+        conflicting_ids: Vec::new(),
+        minimal_antichains: Vec::new(),
     }
 }
 
@@ -208,7 +208,7 @@ impl SourceBlock<'_> {
 fn parse_block(block: SourceBlock<'_>) -> Result<Vec<Statement>, Vec<Diagnostic>> {
     let lines: Vec<&str> = block.text.lines().collect();
     let mut statements = Vec::with_capacity(lines.len());
-    let mut errors = Vec::with_capacity(lines.len());
+    let mut errors = Vec::new();
     let mut idx: usize = 0;
 
     while idx < lines.len() {

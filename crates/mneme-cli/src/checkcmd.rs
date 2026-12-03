@@ -41,6 +41,17 @@ impl LayerArg {
 /// Execute zero-write `mneme check <path>`, returning exit `0` clean or `1` on
 /// contradictions, functional violations, or stratification/syntax errors.
 pub(crate) fn run(args: CheckArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let is_json = args.json;
+    let report = evaluate(args)?;
+    write_report(&report, is_json)?;
+    Ok(if report.consistent {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
+}
+
+fn evaluate(args: CheckArgs) -> Result<mneme_cli::dsl::check::Report, crate::CliError> {
     let options = mneme_cli::dsl::check::Options {
         vault: args.vault,
         layer: args.layer.to_memory_layer(),
@@ -55,24 +66,19 @@ pub(crate) fn run(args: CheckArgs) -> Result<std::process::ExitCode, crate::CliE
             mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly
         },
     };
-    let report =
-        mneme_cli::dsl::check::eval_path(&args.path, &options).map_err(crate::CliError::Message)?;
+    mneme_cli::dsl::check::eval_path(&args.path, &options).map_err(crate::CliError::Message)
+}
 
-    if args.json {
-        let encoded = serde_json::to_string_pretty(&report)
+fn write_report(
+    report: &mneme_cli::dsl::check::Report,
+    is_json: bool,
+) -> Result<(), crate::CliError> {
+    if is_json {
+        let encoded = serde_json::to_string_pretty(report)
             .map_err(|err| crate::CliError::Message(err.to_string()))?;
         println!("{encoded}");
     } else if report.consistent {
-        println!(
-            "ok: {} (scope={}, layer={}, statements={}, assertions={}, fluents={}, rules={})",
-            report.file,
-            report.scope,
-            report.layer,
-            report.statements,
-            report.assertions,
-            report.inertial_fluents,
-            report.rules
-        );
+        write_consistent(report);
     } else {
         for diag in &report.diagnostics {
             eprintln!(
@@ -82,9 +88,18 @@ pub(crate) fn run(args: CheckArgs) -> Result<std::process::ExitCode, crate::CliE
         }
     }
 
-    if report.consistent {
-        Ok(std::process::ExitCode::SUCCESS)
-    } else {
-        Ok(std::process::ExitCode::FAILURE)
-    }
+    Ok(())
+}
+
+fn write_consistent(report: &mneme_cli::dsl::check::Report) {
+    println!(
+        "ok: {} (scope={}, layer={}, statements={}, assertions={}, fluents={}, rules={})",
+        report.file,
+        report.scope,
+        report.layer,
+        report.statements,
+        report.assertions,
+        report.inertial_fluents,
+        report.rules
+    );
 }
