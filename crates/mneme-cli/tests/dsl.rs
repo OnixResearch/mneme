@@ -1144,10 +1144,12 @@ fn check_vault_egglog_joins_overlay_with_vault_claim_grounded_in_retained_histor
     let (vault, mut workspace, _) = init_test_vault();
     propose_and_optionally_accept(
         &mut workspace,
-        "vault-input",
+        &ProposalInput {
+            key: "vault-input",
+            predicate: "vault_input",
+            value: "base",
+        },
         (0x10, 0x11),
-        "vault_input",
-        "base",
         Some((0x12, 0x13)),
     );
     // Move the source head; the assertion's evidence still pins the older retained revision.
