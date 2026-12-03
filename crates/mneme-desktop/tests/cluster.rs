@@ -55,13 +55,6 @@ fn entity_draft(
     revision_id: mneme_core::RevisionId,
     spec: EntitySpec<'_>,
 ) -> mneme_store::RecordDraft {
-    let mut props = std::collections::BTreeMap::new();
-    if let Some(ext) = spec.external_id {
-        props.insert(
-            mneme_core::Value::symbol("external-id"),
-            mneme_core::Value::string(ext.to_owned()),
-        );
-    }
     mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Entity,
@@ -69,21 +62,36 @@ fn entity_draft(
         revision_id,
         predecessor: None,
         scope: scope(),
-        payload: mneme_core::Payload::new([
-            (
-                mneme_core::Symbol::from("entity-type"),
-                mneme_core::Value::symbol(spec.entity_type.to_owned()),
-            ),
-            (
-                mneme_core::Symbol::from("label"),
-                mneme_core::Value::string(spec.label.to_owned()),
-            ),
-            (
-                mneme_core::Symbol::from("properties"),
-                mneme_core::Value::dictionary(props),
-            ),
-        ]),
+        payload: entity_payload(spec),
     }
+}
+
+fn entity_properties(external_id: Option<&str>) -> mneme_core::Value {
+    let mut props = std::collections::BTreeMap::new();
+    if let Some(ext) = external_id {
+        props.insert(
+            mneme_core::Value::symbol("external-id"),
+            mneme_core::Value::string(ext.to_owned()),
+        );
+    }
+    mneme_core::Value::dictionary(props)
+}
+
+fn entity_payload(spec: EntitySpec<'_>) -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("entity-type"),
+            mneme_core::Value::symbol(spec.entity_type.to_owned()),
+        ),
+        (
+            mneme_core::Symbol::from("label"),
+            mneme_core::Value::string(spec.label.to_owned()),
+        ),
+        (
+            mneme_core::Symbol::from("properties"),
+            entity_properties(spec.external_id),
+        ),
+    ])
 }
 
 /// One relation row a fixture commits, with its kind, endpoints and extra properties.
@@ -99,11 +107,6 @@ fn relation_draft(
     revision_id: mneme_core::RevisionId,
     spec: RelationSpec<'_>,
 ) -> mneme_store::RecordDraft {
-    let props: std::collections::BTreeMap<mneme_core::Value, mneme_core::Value> = spec
-        .properties
-        .into_iter()
-        .map(|(key, value)| (mneme_core::Value::symbol(key), value))
-        .collect();
     mneme_store::RecordDraft {
         schema_version: 1,
         kind: mneme_core::RecordKind::Relation,
@@ -111,25 +114,43 @@ fn relation_draft(
         revision_id,
         predecessor: None,
         scope: scope(),
-        payload: mneme_core::Payload::new([
-            (
-                mneme_core::Symbol::from("relation-type"),
-                mneme_core::Value::symbol(spec.relation_type.to_owned()),
-            ),
-            (
-                mneme_core::Symbol::from("from"),
-                mneme_core::Reference::local(spec.from, mneme_core::RecordKind::Entity).to_value(),
-            ),
-            (
-                mneme_core::Symbol::from("to"),
-                mneme_core::Reference::local(spec.to, mneme_core::RecordKind::Entity).to_value(),
-            ),
-            (
-                mneme_core::Symbol::from("properties"),
-                mneme_core::Value::dictionary(props),
-            ),
-        ]),
+        payload: relation_payload(spec),
     }
+}
+
+fn relation_properties(properties: Vec<(&str, mneme_core::Value)>) -> mneme_core::Value {
+    let props: std::collections::BTreeMap<mneme_core::Value, mneme_core::Value> = properties
+        .into_iter()
+        .map(|(key, value)| (mneme_core::Value::symbol(key), value))
+        .collect();
+    mneme_core::Value::dictionary(props)
+}
+
+fn relation_properties_field(
+    properties: Vec<(&str, mneme_core::Value)>,
+) -> (mneme_core::Symbol, mneme_core::Value) {
+    (
+        mneme_core::Symbol::from("properties"),
+        relation_properties(properties),
+    )
+}
+
+fn relation_payload(spec: RelationSpec<'_>) -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("relation-type"),
+            mneme_core::Value::symbol(spec.relation_type.to_owned()),
+        ),
+        (
+            mneme_core::Symbol::from("from"),
+            mneme_core::Reference::local(spec.from, mneme_core::RecordKind::Entity).to_value(),
+        ),
+        (
+            mneme_core::Symbol::from("to"),
+            mneme_core::Reference::local(spec.to, mneme_core::RecordKind::Entity).to_value(),
+        ),
+        relation_properties_field(spec.properties),
+    ])
 }
 
 struct DemoFixture {
@@ -1069,18 +1090,23 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
         file: u32,
     }
 
+    fn tree_mode(metadata: &std::fs::Metadata, modes: TreeModes) -> Option<u32> {
+        if metadata.is_symlink() {
+            None
+        } else if metadata.is_dir() {
+            Some(modes.directory)
+        } else {
+            Some(modes.file)
+        }
+    }
+
     fn set_tree_mode(path: &std::path::Path, modes: TreeModes) -> std::io::Result<()> {
         let mut pending = vec![path.to_path_buf()];
         // Both directory modes retain traverse and read permission for the owner.
         while let Some(path) = pending.pop() {
             let metadata = path.symlink_metadata()?;
-            if metadata.is_symlink() {
+            let Some(mode) = tree_mode(&metadata, modes) else {
                 continue;
-            }
-            let mode = if metadata.is_dir() {
-                modes.directory
-            } else {
-                modes.file
             };
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
             if metadata.is_dir() {

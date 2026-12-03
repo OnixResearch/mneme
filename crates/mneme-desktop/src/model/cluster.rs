@@ -6,6 +6,17 @@
 //! generation. Viewing a `proposed` edge never promotes it; acceptance or
 //! rejection commits a new relation revision only on explicit user action.
 
+mod graph;
+mod review;
+pub use graph::{
+    ExplorerCoverage, ExplorerEdge, ExplorerGraph, ExplorerMode, ExplorerNode, ExplorerQuery,
+    GroupSummary,
+};
+pub use review::{
+    DocumentLink, EdgeDecisionKind, EdgeDecisionOutcome, EdgeDecisionRequest, EdgeInspector,
+    NodeInspector,
+};
+
 /// Default node cap for bounded graph/cluster views.
 pub const CLUSTER_DEFAULT_NODES: u32 = 40;
 /// Hard node cap for bounded graph/cluster views.
@@ -41,18 +52,6 @@ const ACCEPTED_EDGE_WEIGHT: f32 = 1.0;
 const REJECTED_EDGE_WEIGHT: f32 = 0.25;
 /// Golden angle in radians for deterministic spiral seeding.
 const GOLDEN_ANGLE_RAD: f32 = 2.399_963;
-
-/// Exploration mode for the interactive graph & cluster pane.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ExplorerMode {
-    /// Ego neighborhood within `depth` hops of a center entity.
-    Neighborhood,
-    /// Connected-component / topic-cluster overview of the active scope.
-    #[default]
-    Clusters,
-    /// Focus on `proposed` relations awaiting human review.
-    Proposals,
-}
 
 /// How nodes are grouped and colored into clusters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,277 +93,65 @@ impl EpistemicFilter {
     }
 }
 
-/// Epistemic status of one canonical relation edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EdgeEpistemicStatus {
+/// Declares each epistemic status together with its label and layout weight, so
+/// a new status cannot be added without the presentation metadata it needs.
+macro_rules! define_epistemic_status {
+    (
+        $(
+            $(#[$variant_doc:meta])*
+            $variant:ident => ($label:literal, $layout_weight:expr)
+        ),+ $(,)?
+    ) => {
+        /// Epistemic status of one canonical relation edge.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum EdgeEpistemicStatus {
+            $(
+                $(#[$variant_doc])*
+                $variant,
+            )+
+        }
+
+        #[derive(Clone, Copy)]
+        struct EdgePresentation {
+            label: &'static str,
+            layout_weight: f32,
+        }
+
+        const EDGE_STATUS_COUNT: usize = [$(stringify!($variant)),+].len();
+        const EDGE_PRESENTATIONS: [EdgePresentation; EDGE_STATUS_COUNT] = [
+            $(
+                EdgePresentation {
+                    label: $label,
+                    layout_weight: $layout_weight,
+                },
+            )+
+        ];
+
+        impl EdgeEpistemicStatus {
+            /// Canonical lowercase label for UI badges and filters.
+            pub const fn label(self) -> &'static str {
+                self.presentation().label
+            }
+
+            /// Relative spring stiffness for the deterministic force layout.
+            pub const fn layout_weight(self) -> f32 {
+                self.presentation().layout_weight
+            }
+
+            const fn presentation(self) -> EdgePresentation {
+                EDGE_PRESENTATIONS[self as usize]
+            }
+        }
+    };
+}
+
+define_epistemic_status! {
     /// Accepted or deterministic relation (rendered as a solid line).
-    Accepted,
+    Accepted => ("accepted", ACCEPTED_EDGE_WEIGHT),
     /// Proposed / mined / derived candidate relation (rendered as a dashed line).
-    Proposed,
+    Proposed => ("proposed", PROPOSED_EDGE_WEIGHT),
     /// Explicitly rejected relation (hidden by default; rendered dotted when shown).
-    Rejected,
-}
-
-impl EdgeEpistemicStatus {
-    /// Canonical lowercase label for UI badges and filters.
-    pub const fn label(self) -> &'static str {
-        self.presentation().label
-    }
-
-    /// Relative spring stiffness for the deterministic force layout.
-    pub const fn layout_weight(self) -> f32 {
-        self.presentation().layout_weight
-    }
-
-    const fn presentation(self) -> EdgePresentation {
-        let (label, layout_weight) = match self {
-            Self::Accepted => ("accepted", ACCEPTED_EDGE_WEIGHT),
-            Self::Proposed => ("proposed", PROPOSED_EDGE_WEIGHT),
-            Self::Rejected => ("rejected", REJECTED_EDGE_WEIGHT),
-        };
-        EdgePresentation {
-            label,
-            layout_weight,
-        }
-    }
-}
-
-struct EdgePresentation {
-    label: &'static str,
-    layout_weight: f32,
-}
-
-/// User decision committed on a `proposed` relation edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EdgeDecisionKind {
-    Accept,
-    Reject,
-}
-
-impl EdgeDecisionKind {
-    /// `(action_name, status_symbol)` recorded on the committed revision.
-    pub const fn stamp(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Accept => ("accept", "accepted"),
-            Self::Reject => ("reject", "rejected"),
-        }
-    }
-}
-
-/// Parameters for one bounded cluster/neighborhood graph query.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExplorerQuery {
-    pub mode: ExplorerMode,
-    pub center: Option<mneme_core::RecordId>,
-    pub depth: u32,
-    pub max_nodes: u32,
-    pub max_edges: u32,
-    pub filter_text: String,
-    pub relation_type: Option<String>,
-    pub cluster_filter: Option<String>,
-    pub grouping: ExplorerGrouping,
-    pub epistemic: EpistemicFilter,
-    /// Constant-Potts-Model resolution `gamma in {0.1, 0.25, 0.5}` used when
-    /// `grouping == ExplorerGrouping::Community`.
-    pub leiden_resolution: super::leiden::CpmResolution,
-}
-
-impl Default for ExplorerQuery {
-    fn default() -> Self {
-        Self {
-            mode: ExplorerMode::Clusters,
-            center: None,
-            depth: CLUSTER_DEFAULT_DEPTH,
-            max_nodes: CLUSTER_DEFAULT_NODES,
-            max_edges: CLUSTER_DEFAULT_EDGES,
-            filter_text: String::new(),
-            relation_type: None,
-            cluster_filter: None,
-            grouping: ExplorerGrouping::Component,
-            epistemic: EpistemicFilter::AllActive,
-            leiden_resolution: super::leiden::CpmResolution::Balanced,
-        }
-    }
-}
-
-/// One laid-out entity node in the bounded cluster graph.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExplorerNode {
-    pub projection: super::ProjectionId,
-    pub canonical: mneme_core::RecordId,
-    pub revision: mneme_core::RevisionId,
-    pub entity_type: String,
-    pub label: String,
-    pub external_id: Option<String>,
-    pub cluster: String,
-    pub depth: u32,
-    pub degree: u32,
-    pub proposed_degree: u32,
-    pub x: f32,
-    pub y: f32,
-}
-
-/// One canonical relation edge in the bounded cluster graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExplorerEdge {
-    pub projection: super::ProjectionId,
-    pub canonical: mneme_core::RecordId,
-    pub revision: mneme_core::RevisionId,
-    pub from: mneme_core::RecordId,
-    pub to: mneme_core::RecordId,
-    pub from_index: u32,
-    pub to_index: u32,
-    pub relation_type: String,
-    pub status: EdgeEpistemicStatus,
-    pub summary: String,
-}
-
-/// Summary of one cluster group rendered in the graph legend and filter chips.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GroupSummary {
-    pub name: String,
-    pub node_count: u32,
-    pub proposed_edges: u32,
-    pub accepted_edges: u32,
-    /// Cross-cluster `Proposed` bridge edges incident to this cluster.
-    pub proposed_bridge_edges: u32,
-    /// Internal edge density `2 * e_c / (n_c * (n_c - 1))` over active
-    /// community-forming edges (`0.0` when `node_count < 2`).
-    pub internal_density: f64,
-}
-
-/// Coverage bounds and truncation indicators for one cluster graph query.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExplorerCoverage {
-    pub node_limit_reached: bool,
-    pub edge_limit_reached: bool,
-    pub depth_limit_reached: bool,
-    pub candidate_entities_seen: u32,
-    pub candidate_relations_seen: u32,
-    pub omitted_non_entity_relations: u32,
-    pub rejected_relations_hidden: u32,
-}
-
-/// One bounded, deterministically laid-out cluster/neighborhood graph.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExplorerGraph {
-    pub metadata: super::ViewMetadata,
-    pub mode: ExplorerMode,
-    pub center: Option<mneme_core::RecordId>,
-    pub nodes: Vec<ExplorerNode>,
-    pub edges: Vec<ExplorerEdge>,
-    pub clusters: Vec<GroupSummary>,
-    pub available_relation_types: Vec<String>,
-    pub max_nodes: u32,
-    pub max_edges: u32,
-    pub max_depth: u32,
-    pub coverage: ExplorerCoverage,
-}
-
-impl ExplorerGraph {
-    /// Human-readable coverage line including epistemic & non-absence disclaimer.
-    pub fn coverage_label(&self) -> String {
-        let proposed_count = self
-            .edges
-            .iter()
-            .filter(|edge| edge.status == EdgeEpistemicStatus::Proposed)
-            .fold(0_u32, |count, _| count.saturating_add(1));
-        debug_assert!(usize::try_from(proposed_count).is_ok_and(|count| count <= self.edges.len()));
-        format!(
-            "{} nodes · {} edges ({} proposed) · {} clusters · caps {}/{} · {} · omitted nodes/edges are not evidence of absence",
-            self.nodes.len(),
-            self.edges.len(),
-            proposed_count,
-            self.clusters.len(),
-            self.max_nodes,
-            self.max_edges,
-            CapLabels(&self.coverage)
-        )
-    }
-}
-
-struct CapLabels<'a>(&'a ExplorerCoverage);
-
-impl std::fmt::Display for CapLabels<'_> {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut labels = [
-            self.0.node_limit_reached.then_some("node cap reached"),
-            self.0.edge_limit_reached.then_some("edge cap reached"),
-            self.0.depth_limit_reached.then_some("depth cap reached"),
-        ]
-        .into_iter()
-        .flatten();
-        let Some(first) = labels.next() else {
-            return out.write_str("within declared caps");
-        };
-        out.write_str(first)?;
-        for label in labels {
-            out.write_str(", ")?;
-            out.write_str(label)?;
-        }
-        Ok(())
-    }
-}
-
-/// A document reference navigable via `mneme-desktop` document open/preview.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DocumentLink {
-    pub record_id: mneme_core::RecordId,
-    pub title: String,
-    pub path: Option<String>,
-    pub source_revision_id: Option<mneme_core::RecordId>,
-}
-
-/// Detailed read-only provenance inspector for one selected node.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NodeInspector {
-    pub metadata: super::ViewMetadata,
-    pub node: ExplorerNode,
-    pub properties: Vec<super::PropertyControl>,
-    pub documents: Vec<DocumentLink>,
-    pub incident_edges: Vec<ExplorerEdge>,
-}
-
-/// Detailed read-only provenance inspector for one selected edge.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EdgeInspector {
-    pub metadata: super::ViewMetadata,
-    pub edge: ExplorerEdge,
-    pub from_label: String,
-    pub to_label: String,
-    pub recorded: mneme_core::RecordedTime,
-    pub scope: mneme_core::ScopeId,
-    pub source_revision: Option<mneme_core::RecordId>,
-    pub source_document: Option<DocumentLink>,
-    pub span: Option<(u64, u64)>,
-    pub quote: Option<String>,
-    pub cosine: Option<String>,
-    pub shared_terms: Vec<String>,
-    pub datalog_supports: Vec<String>,
-    pub blocker_id: Option<String>,
-    pub decision_rationale: Option<String>,
-    pub decided_by: Option<String>,
-    pub properties: Vec<super::PropertyControl>,
-    pub availability_note: String,
-}
-
-/// Request to commit an explicit Accept or Reject decision on a `proposed` edge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EdgeDecisionRequest {
-    pub edge: mneme_core::RecordId,
-    pub expected_revision: mneme_core::RevisionId,
-    pub base: super::ViewMetadata,
-    pub decision: EdgeDecisionKind,
-    pub rationale: String,
-    pub blocker_id: Option<String>,
-}
-
-/// Outcome of committing an edge review decision.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EdgeDecisionOutcome {
-    pub revision: mneme_core::WorkspaceRevisionId,
-    pub generation: u64,
-    pub status_message: String,
+    Rejected => ("rejected", REJECTED_EDGE_WEIGHT),
 }
 
 impl super::ViewReader {

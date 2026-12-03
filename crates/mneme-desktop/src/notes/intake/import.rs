@@ -33,15 +33,7 @@ impl crate::notes::Vault {
         directory: &std::path::Path,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let discovered = discover(kind, directory)?;
-        let batch = match kind {
-            mneme_notes::vault::imports::SourceKind::Logseq => {
-                mneme_notes::vault::imports::logseq(discovered.files)
-            }
-            mneme_notes::vault::imports::SourceKind::Notion => {
-                mneme_notes::vault::imports::notion(discovered.files)
-            }
-        }
-        .map_err(crate::model::UiError::State)?;
+        let batch = convert_export(kind, discovered.files).map_err(crate::model::UiError::State)?;
         if !report_fits(&batch.report, batch.notes.len(), &discovered.omitted) {
             return Err(crate::model::UiError::State(
                 "the import report would exceed the maximum note size; no notes were imported"
@@ -49,13 +41,18 @@ impl crate::notes::Vault {
             ));
         }
         let report = self.commit_batch(batch, discovered.omitted)?;
+        self.commit_export_report(kind, &report)
+    }
+
+    /// Commit the converted report note under the import kind's report slug.
+    fn commit_export_report(
+        &self,
+        kind: mneme_notes::vault::imports::SourceKind,
+        report: &mneme_notes::vault::imports::Report,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let source = report.to_markdown();
         let revision = self.index()?.key().revision.to_hex();
-        let slug = match kind {
-            mneme_notes::vault::imports::SourceKind::Logseq => "logseq",
-            mneme_notes::vault::imports::SourceKind::Notion => "notion",
-        };
-        let path = format!("imports/{slug}-report-{revision}.md");
+        let path = format!("imports/{}-report-{revision}.md", export_report_slug(kind));
         let title = format!("{} import report", kind.label());
         self.commit_source(crate::notes::SourceAtPath {
             title: &title,
@@ -101,6 +98,27 @@ impl crate::notes::Vault {
             path: &path,
             text: candidate.text,
         })
+    }
+}
+
+fn convert_export(
+    kind: mneme_notes::vault::imports::SourceKind,
+    files: Vec<mneme_notes::vault::imports::SourceFile>,
+) -> Result<mneme_notes::vault::imports::Batch, String> {
+    match kind {
+        mneme_notes::vault::imports::SourceKind::Logseq => {
+            mneme_notes::vault::imports::logseq(files)
+        }
+        mneme_notes::vault::imports::SourceKind::Notion => {
+            mneme_notes::vault::imports::notion(files)
+        }
+    }
+}
+
+fn export_report_slug(kind: mneme_notes::vault::imports::SourceKind) -> &'static str {
+    match kind {
+        mneme_notes::vault::imports::SourceKind::Logseq => "logseq",
+        mneme_notes::vault::imports::SourceKind::Notion => "notion",
     }
 }
 

@@ -860,46 +860,45 @@ impl Vault {
             .map(|document| (document, true))
     }
 
+    /// The commit identity for exact initial bytes at one logical path.
+    fn source_import_request(
+        &self,
+        source: &SourceAtPath<'_>,
+        base: mneme_core::WorkspaceRevisionId,
+        bytes: &[u8],
+    ) -> mneme_doc::ImportRequest {
+        mneme_doc::ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: base,
+            idempotency_key: created_source_key(source, base, bytes),
+            document_id: None,
+            path: source.path.to_owned(),
+            title: Some(source.title.to_owned()),
+            policy: import_policy(),
+            render_config: import_render_config(),
+        }
+    }
+
     /// Commit and publish exact initial bytes as one new note at `path`.
     fn create_source(
         &self,
         SourceAtPath { title, path, text }: SourceAtPath<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let source = SourceAtPath { title, path, text };
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let base = workspace.current_revision()?;
-        let bytes = text.as_bytes();
-        let digest = mneme_core::ContentDigest::of_source_bytes(bytes);
-        let path_digest = mneme_core::ContentDigest::of_source_bytes(path.as_bytes());
-        let request = || mneme_doc::ImportRequest {
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-            base_revision: base,
-            idempotency_key: format!(
-                "ui-create-{}-{}-{}",
-                path_digest.to_hex(),
-                base.to_hex(),
-                digest.to_hex()
-            ),
-            document_id: None,
-            path: path.to_owned(),
-            title: Some(title.to_owned()),
-            policy: import_policy(),
-            render_config: import_render_config(),
-        };
+        let bytes = source.text.as_bytes();
         let mut documents = mneme_doc::Documents::new(&mut workspace);
-        let result = documents.create_source(request(), bytes);
-        let result = match result {
+        let result = match documents
+            .create_source(self.source_import_request(&source, base, bytes), bytes)
+        {
             Err(error) if crate::model::may_have_committed(&error) => {
-                documents.create_source(request(), bytes)
+                documents.create_source(self.source_import_request(&source, base, bytes), bytes)
             }
             other => other,
         };
-        let revision = result.map_err(|error| match error {
-            mneme_doc::DocumentError::Conflict(reason) => {
-                crate::model::UiError::Conflict(format!("{reason} at {path}"))
-            }
-            error => error.into(),
-        })?;
+        let revision = result.map_err(|error| document_error(error, path))?;
         created_document(path, &revision)
     }
 
@@ -1954,6 +1953,22 @@ fn import_render_config() -> mneme_doc::RenderConfig {
     }
 }
 
+/// The idempotency key for creating one note from exact source bytes.
+fn created_source_key(
+    source: &SourceAtPath<'_>,
+    base: mneme_core::WorkspaceRevisionId,
+    bytes: &[u8],
+) -> String {
+    let digest = mneme_core::ContentDigest::of_source_bytes(bytes);
+    let path_digest = mneme_core::ContentDigest::of_source_bytes(source.path.as_bytes());
+    format!(
+        "ui-create-{}-{}-{}",
+        path_digest.to_hex(),
+        base.to_hex(),
+        digest.to_hex()
+    )
+}
+
 /// Paths whose newest publication is still pending or failed: their files may
 /// hold bytes older than the committed source, so a sync does not read them as
 /// edits.
@@ -2489,10 +2504,21 @@ pub struct SourceAtPath<'a> {
     pub text: &'a str,
 }
 
-fn created_document(
+/// Report a document-layer failure against the note path the reader chose.
+fn document_error(error: mneme_doc::DocumentError, path: &str) -> crate::model::UiError {
+    match error {
+        mneme_doc::DocumentError::Conflict(reason) => {
+            crate::model::UiError::Conflict(format!("{reason} at {path}"))
+        }
+        error => error.into(),
+    }
+}
+
+/// The single publication receipt that must match a newly committed note.
+fn published_receipt<'a>(
     path: &str,
-    revision: &mneme_doc::DocumentRevision,
-) -> Result<mneme_core::RecordId, crate::model::UiError> {
+    revision: &'a mneme_doc::DocumentRevision,
+) -> Result<&'a mneme_store::PublicationOutcome, crate::model::UiError> {
     let [publication] = revision.publications.as_slice() else {
         return Err(crate::model::UiError::State(format!(
             "note committed, but there is no single publication receipt for {path}"
@@ -2503,6 +2529,14 @@ fn created_document(
             "note committed, but the publication receipt does not match {path}"
         )));
     }
+    Ok(publication)
+}
+
+fn created_document(
+    path: &str,
+    revision: &mneme_doc::DocumentRevision,
+) -> Result<mneme_core::RecordId, crate::model::UiError> {
+    let publication = published_receipt(path, revision)?;
     match publication.state {
         mneme_store::PublicationState::Published => Ok(revision.document_id),
         mneme_store::PublicationState::Diverged => Err(crate::model::UiError::Conflict(format!(

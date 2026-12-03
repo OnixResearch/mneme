@@ -219,22 +219,45 @@ fn radius(degree: u32) -> f32 {
     3.5 + links.sqrt() * 1.4
 }
 
-/// Visual emphasis for a canvas text label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LabelEmphasis {
-    Primary,
-    Secondary,
+/// Declares each emphasis together with its text-alpha multiplier, so a new
+/// emphasis cannot be added without a color treatment.
+macro_rules! define_label_emphasis {
+    (
+        $(
+            $(#[$variant_meta:meta])*
+            $variant:ident => $alpha:expr
+        ),+ $(,)?
+    ) => {
+        /// Visual emphasis for a canvas text label.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum LabelEmphasis {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )+
+        }
+
+        impl LabelEmphasis {
+            const fn text_alpha(self) -> f32 {
+                const ALPHA_COUNT: usize = [$(stringify!($variant)),+].len();
+                const ALPHAS: [f32; ALPHA_COUNT] = [$($alpha),+];
+                ALPHAS[self as usize]
+            }
+        }
+    };
+}
+
+define_label_emphasis! {
+    Primary => 1.0,
+    Secondary => 0.72,
 }
 
 /// Theme-aware primary and muted label colors derived from `theme.palette().text`.
 pub fn label_color(theme: &iced::Theme, emphasis: LabelEmphasis) -> iced::Color {
     let ink = theme.palette().text;
-    match emphasis {
-        LabelEmphasis::Primary => ink,
-        LabelEmphasis::Secondary => iced::Color {
-            a: ink.a * 0.72,
-            ..ink
-        },
+    iced::Color {
+        a: ink.a * emphasis.text_alpha(),
+        ..ink
     }
 }
 

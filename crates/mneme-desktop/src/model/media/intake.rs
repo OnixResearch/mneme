@@ -11,6 +11,18 @@ pub enum AudioOrigin {
     Recording,
 }
 
+impl AudioOrigin {
+    /// The imported file's name, when this original came from a file; other
+    /// origins carry no path hint.
+    fn path_hint(&self) -> Option<&str> {
+        if let Self::File { name } = self {
+            Some(name.as_str())
+        } else {
+            None
+        }
+    }
+}
+
 /// The most numbered variants of a title an import tries.
 const MAX_TITLE_VARIANTS: u32 = 99;
 /// How long the original, and then its note, keep trying to commit while
@@ -191,57 +203,16 @@ impl crate::notes::Vault {
         probe: crate::model::audio::Probe,
         owned_key: Option<&str>,
     ) -> Result<AudioDrafts, crate::model::UiError> {
-        let identity = match owned_key {
-            Some(key) => key.to_owned(),
-            None => mneme_store::payload::random_hex(16)?,
+        let (seed, record, revision) = audio_capture_identity(owned_key, bytes, title)?;
+        let extent = audio_extent(probe)?;
+        let options = audio_source_options(bytes, origin, probe);
+        let source = AudioSource {
+            record,
+            revision,
+            scope: self.scope(),
+            options,
         };
-        let seed = format!(
-            "audio-capture:{}:{}:{title}",
-            identity,
-            mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
-        );
-        let record = super::super::derived_record_id(&seed)?;
-        let revision = super::super::derived_revision_id(&seed)?;
-        let extent = mneme_core::MediaExtent::Audio {
-            duration_ticks: probe.duration_ms,
-            time_base: mneme_core::TimeBase::new(1, 1000)
-                .map_err(|message| crate::model::UiError::State(message.to_owned()))?,
-            channels: u32::from(probe.channels),
-        };
-        let options = mneme_memory::SourceOptions {
-            bytes,
-            media_type: probe.media_type,
-            entity: None,
-            path_hint: match origin {
-                AudioOrigin::File { name } => Some(name.as_str()),
-                AudioOrigin::Recording => None,
-            },
-        };
-        let (draft, blob) = match origin {
-            AudioOrigin::File { .. } => mneme_memory::build_source_with_provenance(
-                record,
-                revision,
-                self.scope(),
-                options,
-                mneme_memory::SourceProvenance {
-                    derivation: None,
-                    acquisition: mneme_core::Acquisition::Imported,
-                    derived_from: None,
-                    media_extent: Some(extent),
-                    media_transform: None,
-                    media_frame: None,
-                    ink_inventory: None,
-                    correction: None,
-                },
-            )?,
-            AudioOrigin::Recording => mneme_memory::build_captured_source(
-                record,
-                revision,
-                self.scope(),
-                options,
-                extent,
-            )?,
-        };
+        let (draft, blob) = audio_source_pair(origin, source, extent)?;
         Ok(AudioDrafts {
             pin: mneme_core::SourcePin::new(draft.record_id, draft.revision_id),
             seed,
@@ -279,6 +250,100 @@ struct AudioDrafts {
     seed: String,
     draft: mneme_store::RecordDraft,
     blob: mneme_store::SourceBlobDraft,
+}
+
+/// The stable import identity and derived record/revision ids for one original.
+fn audio_capture_identity(
+    owned_key: Option<&str>,
+    bytes: &[u8],
+    title: &str,
+) -> Result<(String, mneme_core::RecordId, mneme_core::RevisionId), crate::model::UiError> {
+    let identity = match owned_key {
+        Some(key) => key.to_owned(),
+        None => mneme_store::payload::random_hex(16)?,
+    };
+    let seed = format!(
+        "audio-capture:{}:{}:{title}",
+        identity,
+        mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+    );
+    let record = super::super::derived_record_id(&seed)?;
+    let revision = super::super::derived_revision_id(&seed)?;
+    Ok((seed, record, revision))
+}
+
+fn audio_extent(
+    probe: crate::model::audio::Probe,
+) -> Result<mneme_core::MediaExtent, crate::model::UiError> {
+    Ok(mneme_core::MediaExtent::Audio {
+        duration_ticks: probe.duration_ms,
+        time_base: mneme_core::TimeBase::new(1, 1000)
+            .map_err(|message| crate::model::UiError::State(message.to_owned()))?,
+        channels: u32::from(probe.channels),
+    })
+}
+
+fn audio_source_options<'a>(
+    bytes: &'a [u8],
+    origin: &'a AudioOrigin,
+    probe: crate::model::audio::Probe,
+) -> mneme_memory::SourceOptions<'a> {
+    mneme_memory::SourceOptions {
+        bytes,
+        media_type: probe.media_type,
+        entity: None,
+        path_hint: origin.path_hint(),
+    }
+}
+
+fn audio_provenance(extent: mneme_core::MediaExtent) -> mneme_memory::SourceProvenance<'static> {
+    mneme_memory::SourceProvenance {
+        derivation: None,
+        acquisition: mneme_core::Acquisition::Imported,
+        derived_from: None,
+        media_extent: Some(extent),
+        media_transform: None,
+        media_frame: None,
+        ink_inventory: None,
+        correction: None,
+    }
+}
+
+struct AudioSource<'a> {
+    record: mneme_core::RecordId,
+    revision: mneme_core::RevisionId,
+    scope: &'a mneme_core::ScopeId,
+    options: mneme_memory::SourceOptions<'a>,
+}
+
+fn audio_source_pair(
+    origin: &AudioOrigin,
+    source: AudioSource<'_>,
+    extent: mneme_core::MediaExtent,
+) -> mneme_memory::Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft)> {
+    match origin {
+        AudioOrigin::File { .. } => mneme_memory::build_source_with_provenance(
+            source.record,
+            source.revision,
+            source.scope,
+            source.options,
+            audio_provenance(extent),
+        ),
+        AudioOrigin::Recording => captured_audio_source(source, extent),
+    }
+}
+
+fn captured_audio_source(
+    source: AudioSource<'_>,
+    extent: mneme_core::MediaExtent,
+) -> mneme_memory::Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft)> {
+    mneme_memory::build_captured_source(
+        source.record,
+        source.revision,
+        source.scope,
+        source.options,
+        extent,
+    )
 }
 
 /// Run `commit` until it is not refused for a stale base, for at most

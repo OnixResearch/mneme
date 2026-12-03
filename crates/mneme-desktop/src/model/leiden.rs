@@ -13,89 +13,16 @@
 //! `AllActive` (and `AcceptedOnly` / `IncludeRejected`), so unreviewed
 //! proposals render as cross-cluster bridges without merging accepted topics.
 
-/// Hard upper bound on Leiden outer aggregation iterations.
-pub const MAX_LEIDEN_ITERS: u32 = 16;
-/// Hard upper bound on local node moves per iteration.
-pub const MAX_LOCAL_MOVES: u32 = 4_096;
-
-/// Coarse CPM resolution (`gamma = 0.10`).
-pub const CPM_GAMMA_COARSE: f64 = 0.1;
-/// Balanced default CPM resolution (`gamma = 0.25`).
-pub const CPM_GAMMA_BALANCED: f64 = 0.25;
-/// Fine-grained CPM resolution (`gamma = 0.50`).
-pub const CPM_GAMMA_FINE: f64 = 0.5;
-
-/// Edge weight for accepted edges across all filters.
-pub const WEIGHT_ACCEPTED: f64 = 1.0;
-/// Edge weight for proposed edges when viewing `ProposedOnly`.
-pub const WEIGHT_PROPOSED_ONLY: f64 = 0.35;
-/// Zero weight for non-promoting / excluded edges.
-pub const WEIGHT_ZERO: f64 = 0.0;
+mod types;
+pub use types::{
+    CPM_GAMMA_BALANCED, CPM_GAMMA_COARSE, CPM_GAMMA_FINE, CpmResolution, MAX_LEIDEN_ITERS,
+    MAX_LOCAL_MOVES, Partition, WEIGHT_ACCEPTED, WEIGHT_PROPOSED_ONLY, WEIGHT_ZERO, WeightedEdge,
+};
 
 /// Minimum strict CPM improvement required to accept a local move, preventing
 /// floating-point oscillation.
 const GAIN_EPSILON: f64 = 1e-12;
 const PAIR_DIVISOR: f64 = 2.0;
-
-/// Tunable Constant-Potts-Model resolution parameter `gamma in {0.1, 0.25, 0.5}`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CpmResolution {
-    /// Coarse communities (`gamma = 0.10`).
-    Coarse,
-    /// Balanced default communities (`gamma = 0.25`).
-    #[default]
-    Balanced,
-    /// Tight fine-grained communities (`gamma = 0.50`).
-    Fine,
-}
-
-impl CpmResolution {
-    /// Numeric CPM resolution `gamma`.
-    pub const fn gamma(self) -> f64 {
-        self.preset().gamma
-    }
-
-    /// Canonical lowercase label for UI controls and diagnostics.
-    pub const fn label(self) -> &'static str {
-        self.preset().label
-    }
-
-    const fn preset(self) -> ResolutionPreset {
-        let (label, gamma) = match self {
-            Self::Coarse => ("coarse (0.10)", CPM_GAMMA_COARSE),
-            Self::Balanced => ("balanced (0.25)", CPM_GAMMA_BALANCED),
-            Self::Fine => ("fine (0.50)", CPM_GAMMA_FINE),
-        };
-        ResolutionPreset { label, gamma }
-    }
-}
-
-struct ResolutionPreset {
-    label: &'static str,
-    gamma: f64,
-}
-
-/// One undirected weighted edge supplied to Leiden community detection.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WeightedEdge {
-    pub from: mneme_core::RecordId,
-    pub to: mneme_core::RecordId,
-    pub weight: f64,
-}
-
-/// Deterministic community partition produced by CPM Leiden.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Partition {
-    /// Communities ordered by size descending, then smallest member `RecordId`
-    /// ascending; each community's members are sorted by `RecordId` ascending.
-    pub communities: Vec<Vec<mneme_core::RecordId>>,
-    /// Mapping from canonical `RecordId` to its index in `communities`.
-    pub membership: std::collections::BTreeMap<mneme_core::RecordId, u32>,
-    /// Final Constant Potts Model objective `H_CPM` on the original graph.
-    pub cpm_quality: f64,
-    /// Number of outer Leiden iterations executed (`<= MAX_LEIDEN_ITERS`).
-    pub iterations: u32,
-}
 
 /// Epistemic non-promoting edge weight for Leiden clustering.
 ///
