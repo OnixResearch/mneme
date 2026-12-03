@@ -646,24 +646,16 @@ fn required<'a>(texts: &'a [(&str, String)], path: &str) -> Result<&'a str, Stri
 }
 
 fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
-    let mut revisions = std::collections::BTreeSet::new();
-    for line in cargo_manifest.lines() {
-        if line.contains("git = \"https://github.com/OnixResearch/mneme-core.git\"")
-            || line.contains("git = \"ssh://git@github.com/OnixResearch/mneme-core.git\"")
-        {
-            revisions.insert(parse_quoted_field(line, "rev = ")?);
-        }
-    }
+    let revisions = cargo_manifest
+        .lines()
+        .filter(|line| is_engine_pin(line))
+        .map(|line| parse_quoted_field(line, "rev = "))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
     if revisions.len() != 1 {
         return Err(
             "Cargo.toml must pin one exact mneme-core revision across all engine crates".to_owned(),
         );
     }
-    debug_assert_eq!(
-        revisions.len(),
-        1,
-        "a validated engine pin names exactly one revision"
-    );
     let revision = revisions
         .into_iter()
         .next()
@@ -671,12 +663,12 @@ fn parse_engine_revision(cargo_manifest: &str) -> Result<String, String> {
     if !super::source::is_hex_digest(&revision, 40) {
         return Err("Cargo.toml mneme-core revision must be a full lowercase Git id".to_owned());
     }
-    debug_assert_eq!(
-        revision.len(),
-        40,
-        "a validated revision is a full 40-character Git id"
-    );
     Ok(revision)
+}
+
+fn is_engine_pin(line: &str) -> bool {
+    line.contains("git = \"https://github.com/OnixResearch/mneme-core.git\"")
+        || line.contains("git = \"ssh://git@github.com/OnixResearch/mneme-core.git\"")
 }
 
 fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {

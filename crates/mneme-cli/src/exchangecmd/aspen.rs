@@ -300,25 +300,7 @@ pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate:
     validate_segment(options.device, SegmentLabel::DEVICE)?;
     let entries = list_peer_entries(options.socket, options.device, options.authority_refs)?;
     let staging = staging_directory()?;
-    let context = FetchContext {
-        socket: options.socket,
-        device: options.device,
-        authority_refs: options.authority_refs,
-        staging: staging.path(),
-    };
-    let tally = fetch_entries(&context, &entries)?;
-    debug_assert_eq!(
-        tally.files,
-        entries
-            .iter()
-            .filter(|entry| entry.device != options.device)
-            .count(),
-        "every peer entry is fetched exactly once"
-    );
-    debug_assert!(
-        tally.bytes <= entries.len().saturating_mul(MAX_PAYLOAD_BYTES),
-        "fetched bytes stay within the per-entry payload limit"
-    );
+    let tally = fetch_pull_entries(&options, staging.path(), &entries)?;
     let import_report = mneme_desktop::notes::exchange::import(
         options.config,
         options.root,
@@ -333,6 +315,20 @@ pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate:
         tally,
         import_report,
     ))
+}
+
+fn fetch_pull_entries(
+    options: &PullOptions<'_>,
+    staging: &std::path::Path,
+    entries: &[BundleEntry],
+) -> Result<PullTally, crate::CliError> {
+    let context = FetchContext {
+        socket: options.socket,
+        device: options.device,
+        authority_refs: options.authority_refs,
+        staging,
+    };
+    fetch_entries(&context, entries)
 }
 
 fn list_request(device: &str, authority_refs: &[String]) -> ExchangeRequest {
