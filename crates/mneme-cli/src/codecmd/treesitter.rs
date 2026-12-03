@@ -1789,8 +1789,7 @@ impl RepoSymbolTable {
         imported_files: &[String],
         edges: &mut BTreeSet<ResolvedEdge>,
     ) {
-        let Some(target_sym) = self.resolve_symbol(parsed, imported_files, &r.target)
-        else {
+        let Some(target_sym) = self.resolve_symbol(parsed, imported_files, &r.target) else {
             return;
         };
         let from_id = self.reference_source(parsed, r, file_id);

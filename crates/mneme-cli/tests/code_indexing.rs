@@ -93,6 +93,67 @@ fn prop_str<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a st
         .and_then(mneme_core::Value::as_string)
 }
 
+struct IndexedEntity<'a> {
+    record: &'a mneme_core::RecordEnvelope,
+    etype: String,
+    label: String,
+}
+
+fn entity_facts<'a>(records: &'a [mneme_core::RecordEnvelope]) -> Vec<IndexedEntity<'a>> {
+    records
+        .iter()
+        .filter(|record| record.kind == mneme_core::RecordKind::Entity)
+        .map(|record| {
+            let etype = record
+                .payload
+                .get("entity-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .expect("etype")
+                .as_str()
+                .to_owned();
+            let label = record
+                .payload
+                .get("label")
+                .and_then(mneme_core::Value::as_string)
+                .expect("label")
+                .to_owned();
+            assert_ne!(label, "ignored.rs", ".gitignore file must not be indexed");
+            assert_ne!(
+                label, "must_not_be_indexed",
+                ".gitignore symbol must not be indexed"
+            );
+            IndexedEntity {
+                record,
+                etype,
+                label,
+            }
+        })
+        .collect()
+}
+
+fn indexed_symbol_kind(etype: &str) -> bool {
+    matches!(
+        etype,
+        "module" | "fn" | "struct" | "trait" | "enum" | "type" | "test"
+    )
+}
+
+fn relation_types(records: &[mneme_core::RecordEnvelope]) -> std::collections::BTreeSet<String> {
+    records
+        .iter()
+        .filter(|record| record.kind == mneme_core::RecordKind::Relation)
+        .map(|record| {
+            record
+                .payload
+                .get("relation-type")
+                .and_then(mneme_core::Value::as_symbol)
+                .expect("rtype")
+                .as_str()
+                .to_owned()
+        })
+        .collect()
+}
+
 fn prop_sym<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a str> {
     env.payload
         .get("properties")
@@ -304,105 +365,80 @@ def test_public_py():
     // Verify exact byte spans and languages in workspace snapshot
     let ws1 = open_ws(&vault)?;
     let snap1 = ws1.snapshot().expect("snap1");
-    let mut symbol_ids_by_label: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    let mut file_ids_by_path: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    let mut entity_kinds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut relation_types: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut sources_by_rev: std::collections::BTreeMap<
+    let sources_by_rev: std::collections::BTreeMap<
         (mneme_core::RecordId, mneme_core::RevisionId),
         Vec<u8>,
-    > = std::collections::BTreeMap::new();
-
-    for rec in &snap1.records {
-        if rec.kind == mneme_core::RecordKind::SourceRevision {
+    > = snap1
+        .records
+        .iter()
+        .filter(|rec| rec.kind == mneme_core::RecordKind::SourceRevision)
+        .filter_map(|rec| {
             let content = mneme_core::SourceContent::from_value(
                 rec.payload.get("content").expect("content"),
                 &mneme_core::Path::root(),
             )
             .expect("source content");
-            if let mneme_core::SourceContent::Retained(ret) = content {
-                let bytes = mneme_store::payload::read(&vault, ret.digest()).expect("read blob");
-                sources_by_rev.insert((rec.record_id, rec.revision_id), bytes);
-            }
-        }
-    }
+            let mneme_core::SourceContent::Retained(ret) = content else {
+                return None;
+            };
+            let bytes = mneme_store::payload::read(&vault, ret.digest()).expect("read blob");
+            Some(((rec.record_id, rec.revision_id), bytes))
+        })
+        .collect();
 
-    for rec in &snap1.records {
-        if rec.kind == mneme_core::RecordKind::Entity {
-            let etype = rec
+    let entities = entity_facts(&snap1.records);
+    let entity_kinds: std::collections::BTreeSet<String> =
+        entities.iter().map(|entity| entity.etype.clone()).collect();
+    let file_ids_by_path: std::collections::BTreeMap<String, String> = entities
+        .iter()
+        .filter(|entity| entity.etype == "file")
+        .map(|entity| (entity.label.clone(), entity.record.record_id.to_hex()))
+        .collect();
+    let symbol_ids_by_label: std::collections::BTreeMap<String, String> = entities
+        .iter()
+        .filter(|entity| indexed_symbol_kind(&entity.etype))
+        .map(|entity| (entity.label.clone(), entity.record.record_id.to_hex()))
+        .collect();
+    let relation_types = relation_types(&snap1.records);
+
+    for entity in &entities {
+        if indexed_symbol_kind(&entity.etype) {
+            let rec = entity.record;
+            let span_val = rec
                 .payload
-                .get("entity-type")
-                .and_then(mneme_core::Value::as_symbol)
-                .expect("etype")
-                .as_str()
-                .to_owned();
-            let label = rec
+                .get("properties")
+                .and_then(mneme_core::Value::as_dictionary)
+                .and_then(|d| d.get(&mneme_core::Value::symbol("span")))
+                .expect("symbol span");
+            let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
+                .expect("valid span");
+            let src_ref_val = rec
                 .payload
-                .get("label")
-                .and_then(mneme_core::Value::as_string)
-                .expect("label")
-                .to_owned();
-            entity_kinds.insert(etype.clone());
-            assert_ne!(label, "ignored.rs", ".gitignore file must not be indexed");
-            assert_ne!(
-                label, "must_not_be_indexed",
-                ".gitignore symbol must not be indexed"
+                .get("properties")
+                .and_then(mneme_core::Value::as_dictionary)
+                .and_then(|d| d.get(&mneme_core::Value::symbol("source")))
+                .expect("symbol source pin");
+            let src_ref = mneme_core::Reference::from_value(src_ref_val, &mneme_core::Path::root())
+                .expect("valid source ref");
+            let mneme_core::Reference::Pinned {
+                target: sid,
+                revision: srev,
+                ..
+            } = src_ref
+            else {
+                unreachable!("expected pinned source ref, got {src_ref:?}");
+            };
+            let bytes = sources_by_rev
+                .get(&(sid, srev))
+                .expect("pinned source bytes present");
+            let start = usize::try_from(span.start()).expect("start usize");
+            let end = usize::try_from(span.end()).expect("end usize");
+            let slice = std::str::from_utf8(&bytes[start..=end]).expect("utf8 span");
+            let short_name = prop_str(rec, "name").expect("name property");
+            assert!(
+                slice.contains(short_name),
+                "span slice {slice:?} must contain symbol name {short_name:?}"
             );
-            if etype == "file" {
-                file_ids_by_path.insert(label, rec.record_id.to_hex());
-            } else if matches!(
-                etype.as_str(),
-                "module" | "fn" | "struct" | "trait" | "enum" | "type" | "test"
-            ) {
-                symbol_ids_by_label.insert(label.clone(), rec.record_id.to_hex());
-                let span_val = rec
-                    .payload
-                    .get("properties")
-                    .and_then(mneme_core::Value::as_dictionary)
-                    .and_then(|d| d.get(&mneme_core::Value::symbol("span")))
-                    .expect("symbol span");
-                let span = mneme_core::SourceSpan::from_value(span_val, &mneme_core::Path::root())
-                    .expect("valid span");
-                let src_ref_val = rec
-                    .payload
-                    .get("properties")
-                    .and_then(mneme_core::Value::as_dictionary)
-                    .and_then(|d| d.get(&mneme_core::Value::symbol("source")))
-                    .expect("symbol source pin");
-                let src_ref =
-                    mneme_core::Reference::from_value(src_ref_val, &mneme_core::Path::root())
-                        .expect("valid source ref");
-                let mneme_core::Reference::Pinned {
-                    target: sid,
-                    revision: srev,
-                    ..
-                } = src_ref
-                else {
-                    unreachable!("expected pinned source ref, got {src_ref:?}");
-                };
-                let bytes = sources_by_rev
-                    .get(&(sid, srev))
-                    .expect("pinned source bytes present");
-                let start = usize::try_from(span.start()).expect("start usize");
-                let end = usize::try_from(span.end()).expect("end usize");
-                let slice = std::str::from_utf8(&bytes[start..=end]).expect("utf8 span");
-                let short_name = prop_str(rec, "name").expect("name property");
-                assert!(
-                    slice.contains(short_name),
-                    "span slice {slice:?} must contain symbol name {short_name:?}"
-                );
-            }
-        } else if rec.kind == mneme_core::RecordKind::Relation {
-            let rtype = rec
-                .payload
-                .get("relation-type")
-                .and_then(mneme_core::Value::as_symbol)
-                .expect("rtype")
-                .as_str()
-                .to_owned();
-            relation_types.insert(rtype);
         }
     }
 
