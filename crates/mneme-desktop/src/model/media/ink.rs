@@ -118,6 +118,27 @@ fn drafts(
     origin: (mneme_core::Acquisition, Option<mneme_core::SourcePin>),
 ) -> Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft), crate::model::UiError> {
     let Revision { pin, predecessor } = revision;
+    let inventory = layer_inventory(document)?;
+    let page_count = u32::try_from(document.pages.len())
+        .map_err(|error| crate::model::UiError::State(error.to_string()))?;
+    let (mut record, blob) = source_draft((pin, scope, bytes), (page_count, &inventory), origin)?;
+    record.predecessor = predecessor;
+    Ok((record, blob))
+}
+
+/// The stroke ids of one ink layer, in authored order.
+fn layer_strokes(layer: &mneme_notes::ink::Layer) -> Vec<String> {
+    layer
+        .strokes
+        .iter()
+        .map(|stroke| stroke.id.clone())
+        .collect()
+}
+
+/// Every layer that declares strokes, by zero-based page and layer.
+fn inventory_entries(
+    document: &mneme_notes::ink::Document,
+) -> Result<Vec<(u32, String, Vec<String>)>, crate::model::UiError> {
     // A layer with no strokes declares no stroke ids and is left out, so a
     // blank or fully erased drawing is still saved, with an empty inventory.
     let layer_count = document.pages.iter().map(|page| page.layers.len()).sum();
@@ -130,19 +151,27 @@ fn drafts(
             .iter()
             .filter(|layer| !layer.strokes.is_empty())
         {
-            let strokes = layer
-                .strokes
-                .iter()
-                .map(|stroke| stroke.id.clone())
-                .collect();
-            entries.push((page, layer.id.clone(), strokes));
+            entries.push((page, layer.id.clone(), layer_strokes(layer)));
         }
     }
-    let inventory = mneme_core::InkInventory::new(entries)
-        .map_err(|error| crate::model::UiError::State(error.to_owned()))?;
-    let page_count = u32::try_from(document.pages.len())
-        .map_err(|error| crate::model::UiError::State(error.to_string()))?;
-    let (mut record, blob) = mneme_memory::build_source_with_provenance(
+    Ok(entries)
+}
+
+/// The declared stroke inventory of one ink document.
+fn layer_inventory(
+    document: &mneme_notes::ink::Document,
+) -> Result<mneme_core::InkInventory, crate::model::UiError> {
+    mneme_core::InkInventory::new(inventory_entries(document)?)
+        .map_err(|error| crate::model::UiError::State(error.to_owned()))
+}
+
+/// The immutable source record and blob for one ink document revision.
+fn source_draft(
+    (pin, scope, bytes): (mneme_core::SourcePin, &mneme_core::ScopeId, &[u8]),
+    (page_count, inventory): (u32, &mneme_core::InkInventory),
+    (acquisition, derived_from): (mneme_core::Acquisition, Option<mneme_core::SourcePin>),
+) -> mneme_memory::Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft)> {
+    mneme_memory::build_source_with_provenance(
         pin.source(),
         pin.revision(),
         scope,
@@ -154,19 +183,17 @@ fn drafts(
         },
         mneme_memory::SourceProvenance {
             derivation: None,
-            acquisition: origin.0,
-            derived_from: origin.1,
+            acquisition,
+            derived_from,
             media_extent: Some(mneme_core::MediaExtent::InkPages { page_count }),
             media_transform: None,
             // Each page's exact page-unit frame lives in the versioned JSON.
             // Region coordinates shared across unequal pages are normalized.
             media_frame: Some(mneme_core::CoordinateFrame::Normalized),
-            ink_inventory: Some(&inventory),
+            ink_inventory: Some(inventory),
             correction: None,
         },
-    )?;
-    record.predecessor = predecessor;
-    Ok((record, blob))
+    )
 }
 
 impl crate::notes::Vault {

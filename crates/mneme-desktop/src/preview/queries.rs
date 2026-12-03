@@ -54,14 +54,23 @@ pub fn of_datalog_blocks_with_cache(
     let Some(vault) = vault else {
         return std::collections::BTreeMap::new();
     };
-    let Some((mut workspace, ctx)) = open_evaluation(vault, cache) else {
+    let Some((workspace, ctx)) = open_evaluation(vault, cache) else {
         return std::collections::BTreeMap::new();
     };
-    query_blocks
+    evaluate_blocks(workspace, &ctx, query_blocks)
+}
+
+/// Evaluate the parsed query blocks in source order against one revision.
+fn evaluate_blocks(
+    mut workspace: mneme_store::Workspace,
+    ctx: &mneme_doc::datalog::EvaluationContext,
+    blocks: Vec<QueryBlock<'_>>,
+) -> std::collections::BTreeMap<String, mneme_doc::datalog::QueryOutcome> {
+    blocks
         .into_iter()
         .enumerate()
         .map(|(index, block)| {
-            let outcome = evaluate_query_block(&mut workspace, &ctx, index, &block);
+            let outcome = evaluate_query_block(&mut workspace, ctx, index, &block);
             (block.key.to_owned(), outcome)
         })
         .collect()

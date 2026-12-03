@@ -99,7 +99,7 @@ impl crate::notes::Vault {
         view: &mneme_memory::View,
         raster: &super::raster::Image,
         mapping: &[u8],
-        (capture, [(image, image_digest), (map, map_digest)]): (
+        ids: (
             mneme_core::SourcePin,
             [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
         ),
@@ -110,72 +110,126 @@ impl crate::notes::Vault {
         ),
         crate::model::UiError,
     > {
+        let members = raster_members(raster, mapping, ids);
         let mut drafts = [None, None];
-        for (slot, (pin, digest, bytes, media_type, parent, extent, frame)) in
-            drafts.iter_mut().zip([
-                (
-                    image,
-                    image_digest,
-                    raster.bytes.as_slice(),
-                    "image/png",
-                    capture,
-                    Some(mneme_core::MediaExtent::Pages { page_count: 1 }),
-                    Some(mneme_core::CoordinateFrame::Pixels {
-                        width: raster.width,
-                        height: raster.height,
-                    }),
-                ),
-                (
-                    map,
-                    map_digest,
-                    mapping,
-                    "application/vnd.mneme.ink-raster-map+json",
-                    image,
-                    None,
-                    None,
-                ),
-            ])
-        {
-            if has_derivative(
-                view,
-                self.scope(),
-                (pin, parent),
-                (digest, media_type),
-                (extent, frame),
-            )? {
-                continue;
-            }
-            *slot = Some(mneme_memory::build_source_with_provenance(
-                pin.source(),
-                pin.revision(),
-                self.scope(),
-                mneme_memory::SourceOptions {
-                    bytes,
-                    media_type,
-                    entity: None,
-                    path_hint: None,
-                },
-                mneme_memory::SourceProvenance {
-                    derivation: None,
-                    acquisition: mneme_core::Acquisition::Authored,
-                    derived_from: Some(parent),
-                    media_extent: extent,
-                    media_transform: None,
-                    media_frame: frame,
-                    ink_inventory: None,
-                    correction: None,
-                },
-            )?);
+        for (slot, member) in drafts.iter_mut().zip(members) {
+            *slot = raster_derivative(view, self.scope(), member)?;
         }
-        let count = drafts.iter().filter(|draft| draft.is_some()).count();
-        let mut records = Vec::with_capacity(count);
-        let mut blobs = Vec::with_capacity(count);
-        for (record, blob) in drafts.into_iter().flatten() {
-            records.push(record);
-            blobs.push(blob);
-        }
-        Ok((records, blobs))
+        Ok(staged_raster_drafts(drafts))
     }
+}
+
+/// One derivative of a selected ink raster: its identity, exact bytes and
+/// provenance within the retained original.
+struct RasterMember<'a> {
+    pin: mneme_core::SourcePin,
+    digest: mneme_core::ContentDigest,
+    bytes: &'a [u8],
+    media_type: &'a str,
+    parent: mneme_core::SourcePin,
+    extent: Option<mneme_core::MediaExtent>,
+    frame: Option<mneme_core::CoordinateFrame>,
+}
+
+/// A retained record and blob staged for one derivative.
+type DerivativeDraft = (mneme_store::RecordDraft, mneme_store::SourceBlobDraft);
+
+/// The image and its declared map, in the order they are staged.
+fn raster_members<'a>(
+    raster: &'a super::raster::Image,
+    mapping: &'a [u8],
+    (capture, [(image, image_digest), (map, map_digest)]): (
+        mneme_core::SourcePin,
+        [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
+    ),
+) -> [RasterMember<'a>; 2] {
+    [
+        RasterMember {
+            pin: image,
+            digest: image_digest,
+            bytes: raster.bytes.as_slice(),
+            media_type: "image/png",
+            parent: capture,
+            extent: Some(mneme_core::MediaExtent::Pages { page_count: 1 }),
+            frame: Some(mneme_core::CoordinateFrame::Pixels {
+                width: raster.width,
+                height: raster.height,
+            }),
+        },
+        RasterMember {
+            pin: map,
+            digest: map_digest,
+            bytes: mapping,
+            media_type: "application/vnd.mneme.ink-raster-map+json",
+            parent: image,
+            extent: None,
+            frame: None,
+        },
+    ]
+}
+
+/// Stage one derivative unless the exact bytes are already retained.
+fn raster_derivative(
+    view: &mneme_memory::View,
+    scope: &mneme_core::ScopeId,
+    member: RasterMember<'_>,
+) -> Result<Option<DerivativeDraft>, crate::model::UiError> {
+    if has_derivative(
+        view,
+        scope,
+        (member.pin, member.parent),
+        (member.digest, member.media_type),
+        (member.extent, member.frame),
+    )? {
+        return Ok(None);
+    }
+    let draft = build_raster(scope, member)?;
+    Ok(Some(draft))
+}
+
+/// Build the retained record and blob for one raster derivative.
+fn build_raster(
+    scope: &mneme_core::ScopeId,
+    member: RasterMember<'_>,
+) -> mneme_memory::Result<DerivativeDraft> {
+    mneme_memory::build_source_with_provenance(
+        member.pin.source(),
+        member.pin.revision(),
+        scope,
+        mneme_memory::SourceOptions {
+            bytes: member.bytes,
+            media_type: member.media_type,
+            entity: None,
+            path_hint: None,
+        },
+        mneme_memory::SourceProvenance {
+            derivation: None,
+            acquisition: mneme_core::Acquisition::Authored,
+            derived_from: Some(member.parent),
+            media_extent: member.extent,
+            media_transform: None,
+            media_frame: member.frame,
+            ink_inventory: None,
+            correction: None,
+        },
+    )
+}
+
+/// Split staged derivatives into the commit's record and blob vectors.
+fn staged_raster_drafts(
+    drafts: [Option<DerivativeDraft>; 2],
+) -> (
+    Vec<mneme_store::RecordDraft>,
+    Vec<mneme_store::SourceBlobDraft>,
+) {
+    let count = drafts.iter().filter(|draft| draft.is_some()).count();
+    let mut records = Vec::with_capacity(count);
+    let mut blobs = Vec::with_capacity(count);
+    for (record, blob) in drafts.into_iter().flatten() {
+        records.push(record);
+        blobs.push(blob);
+    }
+    (records, blobs)
 }
 
 fn has_derivative(

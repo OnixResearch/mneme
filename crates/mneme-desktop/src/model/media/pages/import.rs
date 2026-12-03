@@ -151,10 +151,29 @@ fn commit_original(
 ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
     let record = crate::model::derived_record_id(seed)?;
     let revision = crate::model::derived_revision_id(seed)?;
-    let (draft, blob) = mneme_memory::build_source_with_provenance(
+    let (draft, blob) = original_drafts(
+        (record, revision),
+        vault.scope(),
+        (bytes, name),
+        admitted,
+        acquisition,
+    )?;
+    commit_page_original(vault, (seed, draft, blob))?;
+    Ok(mneme_core::SourcePin::new(record, revision))
+}
+
+/// The retained record and blob for one admitted page original.
+fn original_drafts(
+    (record, revision): (mneme_core::RecordId, mneme_core::RevisionId),
+    scope: &mneme_core::ScopeId,
+    (bytes, name): (&[u8], &str),
+    admitted: &Admitted,
+    acquisition: mneme_core::Acquisition,
+) -> mneme_memory::Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft)> {
+    mneme_memory::build_source_with_provenance(
         record,
         revision,
-        vault.scope(),
+        scope,
         mneme_memory::SourceOptions {
             bytes,
             media_type: admitted.media_type,
@@ -173,7 +192,14 @@ fn commit_original(
             ink_inventory: None,
             correction: None,
         },
-    )?;
+    )
+}
+
+/// Commit one page original, replaying the derived seed until it settles.
+fn commit_page_original(
+    vault: &crate::notes::Vault,
+    (seed, draft, blob): (&str, mneme_store::RecordDraft, mneme_store::SourceBlobDraft),
+) -> Result<(), crate::model::UiError> {
     super::super::intake::patiently(
         || {
             let mut workspace = vault.open_workspace_handle()?;
@@ -190,8 +216,7 @@ fn commit_original(
             Ok(())
         },
         "the vault kept changing while the page original was saved; no original was committed",
-    )?;
-    Ok(mneme_core::SourcePin::new(record, revision))
+    )
 }
 
 /// Create the note that embeds the committed original.
