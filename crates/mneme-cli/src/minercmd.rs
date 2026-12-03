@@ -82,6 +82,9 @@ struct CursorState<T> {
 }
 
 /// Dispatch `mneme miner` subcommands.
+///
+/// The match stays exhaustive without a wildcard arm: a new subcommand must be
+/// routed explicitly instead of being silently ignored.
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         Command::Run(args) => run_miner(args),
@@ -221,14 +224,14 @@ fn miner_request_attachments(
     attachments: &[std::path::PathBuf],
 ) -> Vec<mneme_core::miner::Attachment> {
     let mut drafts = Vec::with_capacity(attachments.len());
-    for (index, path) in attachments.iter().enumerate() {
-        drafts.push(mneme_core::miner::Attachment {
+    drafts.extend(attachments.iter().enumerate().map(|(index, path)| {
+        mneme_core::miner::Attachment {
             label: format!("attach-{index}"),
             root: path.display().to_string(),
             revision: None,
             scope: None,
-        });
-    }
+        }
+    }));
     drafts
 }
 
@@ -451,6 +454,11 @@ impl PollBudget {
     }
 }
 
+/// Build the miner process command.
+///
+/// The child environment is cleared so ambient credentials never reach the
+/// untrusted miner binary; only the operator's `PATH` (so the miner resolves the
+/// same tools as the operator) plus a deterministic locale are forwarded.
 fn miner_command(exec: &str, args: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new(exec);
     command.env_clear();
@@ -705,6 +713,13 @@ fn parse_file_path(raw_path: &str) -> Result<&std::path::Path, crate::CliError> 
             "miner filePath {raw_path:?} contains disallowed parent traversal (`..`)"
         )));
     }
+    debug_assert!(!candidate.as_os_str().is_empty());
+    debug_assert!(
+        !candidate
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir)),
+        "an accepted filePath must stay free of parent traversal"
+    );
     Ok(candidate)
 }
 
@@ -752,7 +767,17 @@ fn canonical_file_path(
             "cannot canonicalize parent of miner filePath {raw_path:?}: {error}"
         ))
     })?;
-    Ok(canonical_parent.join(file_name))
+    let canonical_path = canonical_parent.join(file_name);
+    debug_assert!(
+        canonical_parent.is_absolute(),
+        "canonical parents are absolute so containment checks compare like roots"
+    );
+    debug_assert_eq!(
+        canonical_path.parent(),
+        Some(canonical_parent.as_path()),
+        "a canonical file path must keep its canonical parent"
+    );
+    Ok(canonical_path)
 }
 
 fn inspect_contained_file(
@@ -790,6 +815,18 @@ fn inspect_canonical_file(canonical_path: &std::path::Path) -> Result<(), crate:
 fn open_regular_nofollow_nonblock(
     path: &std::path::Path,
 ) -> Result<std::fs::File, crate::CliError> {
+    let file = guarded_read_options().open(path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "failed to open miner filePath {} safely: {error}",
+            path.display()
+        ))
+    })?;
+    require_regular_file(&file, path)?;
+    Ok(file)
+}
+
+/// Read-only open options that refuse final symbolic links and never block on a FIFO.
+fn guarded_read_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(any(
@@ -808,13 +845,20 @@ fn open_regular_nofollow_nonblock(
         target_os = "netbsd",
         target_os = "dragonfly"
     ))]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_GUARD_FLAGS);
-    let file = options.open(path).map_err(|error| {
-        crate::CliError::Message(format!(
-            "failed to open miner filePath {} safely: {error}",
-            path.display()
-        ))
-    })?;
+    {
+        debug_assert!(
+            OPEN_GUARD_FLAGS != 0,
+            "guarded miner file reads must keep non-zero O_NOFOLLOW | O_NONBLOCK flags"
+        );
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_GUARD_FLAGS);
+    }
+    options
+}
+
+fn require_regular_file(
+    file: &std::fs::File,
+    path: &std::path::Path,
+) -> Result<(), crate::CliError> {
     let metadata = file.metadata().map_err(|error| {
         crate::CliError::Message(format!(
             "failed to stat miner filePath {}: {error}",
@@ -827,7 +871,15 @@ fn open_regular_nofollow_nonblock(
             path.display()
         )));
     }
-    Ok(file)
+    debug_assert!(
+        !metadata.file_type().is_symlink(),
+        "O_NOFOLLOW must refuse a symbolic-link miner filePath"
+    );
+    debug_assert!(
+        metadata.file_type().is_file(),
+        "a guarded open that passed the check must yield a regular file"
+    );
+    Ok(())
 }
 
 fn build_blob_drafts(
@@ -924,6 +976,7 @@ fn stream_file_identity(
             canonical.display()
         )));
     }
+    debug_assert!(initial_bytes <= remaining);
     let mut bounded = file.take(remaining.saturating_add(1));
     let (digest, streamed_bytes) = mneme_core::ContentDigest::of_source_reader(&mut bounded)
         .map_err(|error| {
@@ -945,6 +998,8 @@ fn stream_file_identity(
             canonical.display()
         )));
     }
+    debug_assert_eq!(streamed_bytes, initial_bytes);
+    debug_assert!(streamed_bytes <= budget.max_bytes);
     Ok((digest, streamed_bytes))
 }
 
@@ -958,13 +1013,23 @@ fn verify_verbatim_spans(
         return Ok(());
     }
 
+    debug_assert_eq!(
+        resolved_blobs.len(),
+        blob_drafts.len(),
+        "every staged blob draft must carry exactly one resolved origin"
+    );
     let snapshot = workspace.snapshot().map_err(store_error)?;
     let source_digests = index_source_digests(snapshot.records.iter().chain(records));
 
-    let mut staged_blobs = std::collections::BTreeMap::new();
-    for (resolved, draft) in resolved_blobs.iter().zip(blob_drafts.iter()) {
-        staged_blobs.insert(draft.digest(), (resolved, draft));
-    }
+    let staged_blobs: std::collections::BTreeMap<_, _> = resolved_blobs
+        .iter()
+        .zip(blob_drafts.iter())
+        .map(|(resolved, draft)| (draft.digest(), (resolved, draft)))
+        .collect();
+    debug_assert!(
+        staged_blobs.len() <= blob_drafts.len(),
+        "distinct digests cannot exceed the staged draft count"
+    );
 
     for record in records {
         let Some(span) = parse_verbatim_span(record)? else {
@@ -998,17 +1063,20 @@ fn has_verbatim_span(record: &mneme_core::RecordEnvelope) -> bool {
 fn index_source_digests<'a>(
     records: impl Iterator<Item = &'a mneme_core::RecordEnvelope>,
 ) -> std::collections::BTreeMap<mneme_core::RecordId, mneme_core::ContentDigest> {
-    let mut digests = std::collections::BTreeMap::new();
-    for record in records {
-        if record.kind == mneme_core::RecordKind::SourceRevision
-            && let Some(content) = record.payload.get("content")
-            && let Ok(mneme_core::SourceContent::Retained(retained)) =
-                mneme_core::SourceContent::from_value(content, &mneme_core::Path::root())
-        {
-            digests.insert(record.record_id, retained.digest());
-        }
-    }
-    digests
+    records
+        .filter_map(|record| {
+            if record.kind != mneme_core::RecordKind::SourceRevision {
+                return None;
+            }
+            let content = record.payload.get("content")?;
+            let mneme_core::SourceContent::Retained(retained) =
+                mneme_core::SourceContent::from_value(content, &mneme_core::Path::root()).ok()?
+            else {
+                return None;
+            };
+            Some((record.record_id, retained.digest()))
+        })
+        .collect()
 }
 
 struct VerbatimSpan<'a> {
@@ -1034,11 +1102,13 @@ fn parse_verbatim_span(
     Ok(Some(VerbatimSpan {
         source,
         range,
-        quote: record
-            .payload
-            .get("quote")
-            .and_then(mneme_core::Value::as_string),
+        quote: verbatim_quote(&record.payload),
     }))
+}
+
+/// Optional verbatim quote carried by a span-bearing record.
+fn verbatim_quote(payload: &mneme_core::Payload) -> Option<&str> {
+    payload.get("quote").and_then(mneme_core::Value::as_string)
 }
 
 fn local_span_source(
@@ -1076,7 +1146,10 @@ fn verify_span_against_digest(
                 span.end()
             )));
         }
+        debug_assert!(span.end() < len);
         if let Some(expected_quote) = quote {
+            // Exhaustive by design: a new blob origin must pick a quote
+            // verification path; a wildcard here would silently skip it.
             match resolved {
                 ResolvedBlob::Inline => verify_quote_slice(&draft.bytes, span, expected_quote)?,
                 ResolvedBlob::FilePath(path) => {
@@ -1100,6 +1173,10 @@ fn verify_span_against_digest(
                 span.end()
             ))
         })?;
+    debug_assert!(
+        !bytes.is_empty(),
+        "a verified span range must return at least one source byte"
+    );
     if let Some(expected_quote) = quote
         && bytes != expected_quote.as_bytes()
     {
@@ -1137,12 +1214,14 @@ fn verify_quote_from_file(
             metadata.len()
         )));
     }
+    debug_assert!(span.end() < metadata.len());
     let _ = file
         .seek(std::io::SeekFrom::Start(span.start()))
         .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
     let mut buf = vec![0_u8; expected_quote.len()];
     file.read_exact(&mut buf)
         .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
+    debug_assert_eq!(buf.len(), expected_quote.len());
     if buf.as_slice() != expected_quote.as_bytes() {
         return Err(crate::CliError::Message(
             "verbatim quote does not match source bytes at span".to_owned(),

@@ -209,7 +209,7 @@ fn acceptance_records(
         .expect("latest");
     vec![
         acceptance_decision(base, target, dec_byte),
-        acceptance_revision(&latest, acc_rev_byte, dec_byte),
+        acceptance_revision(&latest, rev(acc_rev_byte), rid(dec_byte)),
     ]
 }
 
@@ -238,14 +238,14 @@ fn acceptance_decision(
 
 fn acceptance_revision(
     latest: &mneme_core::RecordEnvelope,
-    acc_rev_byte: u8,
-    decision_byte: u8,
+    revision: mneme_core::RevisionId,
+    decision: mneme_core::RecordId,
 ) -> mneme_store::RecordDraft {
     mneme_memory::build_assertion_revision(
         latest,
-        rev(acc_rev_byte),
+        revision,
         mneme_core::Lifecycle::Accepted,
-        mneme_core::Reference::local(rid(decision_byte), mneme_core::RecordKind::Decision),
+        mneme_core::Reference::local(decision, mneme_core::RecordKind::Decision),
         None,
     )
 }
