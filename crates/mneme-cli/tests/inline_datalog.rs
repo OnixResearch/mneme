@@ -57,7 +57,7 @@ fn relation_record_json(record: RelationRecord<'_>, ts: i64) -> serde_json::Valu
             ]
         })
     };
-    serde_json::json!({
+    let value = serde_json::json!({
         "t": "record",
         "label": { "t": "symbol", "v": "mneme-record" },
         "fields": [
@@ -78,7 +78,25 @@ fn relation_record_json(record: RelationRecord<'_>, ts: i64) -> serde_json::Valu
                 { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": [] } }
             ] }
         ]
-    })
+    });
+    assert_eq!(
+        value["fields"].as_array().map(Vec::len),
+        Some(8),
+        "mneme-record envelope must have eight envelope slots"
+    );
+    let entries = value["fields"][7]["entries"]
+        .as_array()
+        .expect("relation payload entries");
+    assert_eq!(
+        entries.len(),
+        4,
+        "relation payload must carry relation-type, from, to and properties"
+    );
+    assert_eq!(
+        entries[0]["value"]["v"], record.rel_type,
+        "relation-type entry must preserve the fixture relation type"
+    );
+    value
 }
 
 #[test]

@@ -42,7 +42,7 @@ fn seed_entity(
         mneme_store::Workspace::create(root, config())?
     };
     let base = ws.current_revision()?;
-    ws.commit(mneme_store::CommitCommand {
+    let outcome = ws.commit(mneme_store::CommitCommand {
         base,
         actor: "calm-hlc-cli-test".to_owned(),
         scope: scope.clone(),
@@ -74,7 +74,16 @@ fn seed_entity(
         import_candidates: Vec::new(),
         retention: None,
     })?;
-    ws.current_revision().map_err(Into::into)
+    let committed = ws.current_revision()?;
+    assert_eq!(
+        committed, outcome.revision,
+        "seed commit outcome must report the workspace head revision"
+    );
+    assert_ne!(
+        committed, base,
+        "seed commit must advance the workspace revision"
+    );
+    Ok(committed)
 }
 
 fn value_variable(name: &str) -> mneme_core::Value {
@@ -298,10 +307,24 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() -> FixtureR
                         std::fs::Permissions::from_mode(file_mode),
                     )
                     .expect("chmod file");
+                    let is_readonly = std::fs::metadata(&entry_path)
+                        .expect("file metadata")
+                        .permissions()
+                        .readonly();
+                    assert!(
+                        is_readonly,
+                        "file {} must be read-only",
+                        entry_path.display()
+                    );
                 }
             }
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))
                 .expect("chmod dir");
+            let is_readonly = std::fs::metadata(&dir)
+                .expect("dir metadata")
+                .permissions()
+                .readonly();
+            assert!(is_readonly, "directory {} must be read-only", dir.display());
         }
     }
 

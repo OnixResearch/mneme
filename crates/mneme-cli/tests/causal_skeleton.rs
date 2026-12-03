@@ -148,6 +148,16 @@ fn sorted_rows(result: &serde_json::Value) -> Result<Vec<Vec<String>>, Box<dyn s
         })
         .collect::<Result<Vec<Vec<String>>, Box<dyn std::error::Error>>>()?;
     rows.sort();
+    let width = rows.first().map(Vec::len);
+    assert!(
+        rows.iter().all(|row| Some(row.len()) == width),
+        "every row of one relation must have the same arity: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.iter().all(|cell| !cell.is_empty())),
+        "identifier and label columns must never be empty: {rows:?}"
+    );
     Ok(rows)
 }
 

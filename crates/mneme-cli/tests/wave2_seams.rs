@@ -1,4 +1,5 @@
 //! End-to-end integration tests for Wave 2 `wire-ingest-pages-and-code-seams`.
+// Test-fixture helpers fail by panic at the assertion point, never in production code.
 #![allow(
     unknown_lints,
     no_unwrap,
@@ -88,6 +89,19 @@ fn fixture_objects(title: Option<&str>, stream: &str) -> Vec<String> {
         info.push_str(" /Author (Alice Quek) >>\nendobj\n");
         objects.push(info);
     }
+    assert_eq!(
+        objects.len(),
+        if title.is_some() { 6 } else { 5 },
+        "fixture object table must match the cross-reference count"
+    );
+    assert!(
+        objects.iter().all(|object| object.ends_with("endobj\n")),
+        "every fixture object must terminate with endobj"
+    );
+    assert!(
+        objects[4].starts_with(&format!("5 0 obj\n<< /Length {} >>", stream.len())),
+        "content stream must declare its exact byte length"
+    );
     objects
 }
 

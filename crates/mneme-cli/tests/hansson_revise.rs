@@ -155,7 +155,23 @@ fn evidence_records(project_scope: &mneme_core::ScopeId) -> Vec<mneme_store::Rec
             ancestry: &[],
         },
     );
-    vec![ev1, ev2, ev3]
+    let records = vec![ev1, ev2, ev3];
+    assert_eq!(
+        records.len(),
+        3,
+        "three evidence records support the seeded assertions"
+    );
+    assert!(
+        records
+            .iter()
+            .all(|record| record.kind == mneme_core::RecordKind::Evidence),
+        "every seeded support record must be evidence"
+    );
+    assert_ne!(
+        records[0].record_id, records[1].record_id,
+        "evidence records must use distinct identities"
+    );
+    records
 }
 
 struct AssertionSeed<'a> {
@@ -345,19 +361,23 @@ fn commit_seed(
 fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevisionId {
     let mut workspace = create_seed_workspace(root);
     let project_scope = scope();
-    let base = workspace.current_revision().expect("base");
+    let initial = workspace.current_revision().expect("base");
     let (sources, source_blobs) = source_records(&project_scope);
     let mut records = vec![entity_record(&project_scope)];
     records.extend(sources);
     let base = commit_seed(
         &mut workspace,
         &project_scope,
-        base,
+        initial,
         SeedCommit {
             key: "seed-sources",
             records,
             source_blobs,
         },
+    );
+    assert_ne!(
+        base, initial,
+        "source seed commit must advance the revision"
     );
 
     let mut records = evidence_records(&project_scope);
@@ -372,8 +392,12 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
             source_blobs: Vec::new(),
         },
     );
+    assert_ne!(
+        eval_rev, base,
+        "assertion seed commit must advance the revision"
+    );
     let records = derivation_records(&project_scope, eval_rev);
-    commit_seed(
+    let final_rev = commit_seed(
         &mut workspace,
         &project_scope,
         eval_rev,
@@ -382,7 +406,12 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
             records,
             source_blobs: Vec::new(),
         },
-    )
+    );
+    assert_ne!(
+        final_rev, eval_rev,
+        "derivation seed commit must advance the revision"
+    );
+    final_rev
 }
 
 #[test]

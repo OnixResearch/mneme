@@ -30,7 +30,7 @@ fn entity_record_json(entity: EntityFixture<'_>) -> serde_json::Value {
             "value": { "t": "string", "v": ext }
         }));
     }
-    serde_json::json!({
+    let value = serde_json::json!({
         "t": "record",
         "label": { "t": "symbol", "v": "mneme-record" },
         "fields": [
@@ -50,7 +50,26 @@ fn entity_record_json(entity: EntityFixture<'_>) -> serde_json::Value {
                 { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": props } }
             ] }
         ]
-    })
+    });
+    assert_eq!(
+        value["fields"].as_array().map(Vec::len),
+        Some(8),
+        "mneme-record envelope must have eight envelope slots"
+    );
+    let entries = value["fields"][7]["entries"]
+        .as_array()
+        .expect("entity payload entries");
+    assert_eq!(
+        entries.len(),
+        3,
+        "entity payload must carry entity-type, label and properties"
+    );
+    assert_eq!(
+        entries[2]["value"]["entries"].as_array().map(Vec::len),
+        Some(if entity.external_id.is_some() { 1 } else { 0 }),
+        "properties must carry external-id exactly when the fixture supplies one"
+    );
+    value
 }
 
 #[test]
