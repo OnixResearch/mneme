@@ -1019,6 +1019,29 @@ fn extract_ts_variable_decl(
     }
 }
 
+fn extract_ts_variable(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    scope: &SymbolScope<'_>,
+) {
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return;
+    };
+    let Some(value_node) = node.child_by_field_name("value") else {
+        return;
+    };
+    if !matches!(
+        value_node.kind(),
+        "arrow_function" | "function_expression" | "function"
+    ) {
+        return;
+    }
+    let qname = scope.push_function(ctx, node, name_node);
+    if let Some(body) = value_node.child_by_field_name("body") {
+        collect_ts_js_calls(ctx, body, qname.as_deref());
+    }
+}
+
 fn extract_ts_class(
     ctx: &mut ExtractCtx<'_>,
     node: tree_sitter::Node<'_>,
@@ -1036,7 +1059,16 @@ fn extract_ts_class(
     let Some(body) = node.child_by_field_name("body") else {
         return;
     };
-    let next_prefix = qualified_push(prefix, &name);
+    let next_prefix = qualified_push(prefix, name);
+    let member_scope = SymbolScope::new(&next_prefix, qname.as_deref(), vis);
+    extract_ts_methods(ctx, body, &member_scope);
+}
+
+fn extract_ts_methods(
+    ctx: &mut ExtractCtx<'_>,
+    body: tree_sitter::Node<'_>,
+    scope: &SymbolScope<'_>,
+) {
     let mut cursor = body.walk();
     for member in body.children(&mut cursor) {
         if member.kind() != "method_definition" {
@@ -1757,7 +1789,7 @@ impl RepoSymbolTable {
         imported_files: &[String],
         edges: &mut BTreeSet<ResolvedEdge>,
     ) {
-        let Some(target_sym) = self.resolve_symbol(parsed, imported_files.as_slice(), &r.target)
+        let Some(target_sym) = self.resolve_symbol(parsed, imported_files, &r.target)
         else {
             return;
         };
