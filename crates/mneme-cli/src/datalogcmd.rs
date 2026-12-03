@@ -420,41 +420,7 @@ fn parse_atom_spec(text: &str) -> Result<(String, Vec<mneme_core::Value>), crate
         ));
     }
     if trimmed.starts_with('{') {
-        let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
-            crate::CliError::Message(format!("invalid target atom JSON: {error}"))
-        })?;
-        let predicate = value
-            .get("predicate")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                crate::CliError::Message(
-                    "target atom JSON must contain string 'predicate'".to_owned(),
-                )
-            })?
-            .to_owned();
-        let terms_json = value
-            .get("terms")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| {
-                crate::CliError::Message("target atom JSON must contain array 'terms'".to_owned())
-            })?;
-        let mut terms = Vec::with_capacity(terms_json.len());
-        for item in terms_json {
-            let decoded = match item {
-                serde_json::Value::String(text) => parse_cli_value(text)?,
-                serde_json::Value::Number(num) => {
-                    let int = num.as_i64().ok_or_else(|| {
-                        crate::CliError::Message("non-integer JSON number in atom terms".to_owned())
-                    })?;
-                    mneme_core::Value::integer(int)
-                }
-                serde_json::Value::Bool(flag) => mneme_core::Value::Boolean(*flag),
-                other => mneme_core::decode_document(&other.to_string())
-                    .map_err(crate::diagnostic_error)?,
-            };
-            terms.push(decoded);
-        }
-        return Ok((predicate, terms));
+        return parse_atom_json(trimmed);
     }
     let Some((predicate, rest)) = trimmed.split_once('(') else {
         return Ok((trimmed.to_owned(), Vec::new()));
@@ -464,39 +430,67 @@ fn parse_atom_spec(text: &str) -> Result<(String, Vec<mneme_core::Value>), crate
             "target atom is missing closing ')'".to_owned(),
         ));
     };
-    let predicate = predicate.trim().to_owned();
+    let predicate = predicate.trim();
     if predicate.is_empty() {
         return Err(crate::CliError::Message(
             "target atom predicate must not be empty".to_owned(),
         ));
     }
-    let raw_args = split_atom_args(inner)?;
-    let mut terms = Vec::with_capacity(raw_args.len());
-    for raw in raw_args {
-        terms.push(parse_atom_text_term(&raw)?);
-    }
-    Ok((predicate, terms))
+    let terms = parse_atom_text_terms(inner)?;
+    Ok((predicate.to_owned(), terms))
 }
 
-fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
+fn parse_atom_json(text: &str) -> Result<(String, Vec<mneme_core::Value>), crate::CliError> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| crate::CliError::Message(format!("invalid target atom JSON: {error}")))?;
+    let predicate = value
+        .get("predicate")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            crate::CliError::Message("target atom JSON must contain string 'predicate'".to_owned())
+        })?;
+    let terms_json = value
+        .get("terms")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            crate::CliError::Message("target atom JSON must contain array 'terms'".to_owned())
+        })?;
+    let terms = terms_json
+        .iter()
+        .map(parse_atom_json_term)
+        .collect::<Result<_, _>>()?;
+    Ok((predicate.to_owned(), terms))
+}
+
+fn parse_atom_json_term(item: &serde_json::Value) -> Result<mneme_core::Value, crate::CliError> {
+    match item {
+        serde_json::Value::String(text) => parse_cli_value(text),
+        serde_json::Value::Number(num) => {
+            num.as_i64().map(mneme_core::Value::integer).ok_or_else(|| {
+                crate::CliError::Message("non-integer JSON number in atom terms".to_owned())
+            })
+        }
+        serde_json::Value::Bool(flag) => Ok(mneme_core::Value::Boolean(*flag)),
+        other => mneme_core::decode_document(&other.to_string()).map_err(crate::diagnostic_error),
+    }
+}
+
+fn parse_atom_text_terms(inner: &str) -> Result<Vec<mneme_core::Value>, crate::CliError> {
     let trimmed = inner.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = Vec::with_capacity(trimmed.matches(',').count().saturating_add(1));
-    let mut current = String::new();
+    // Keep the first value error without returning before delimiter validation.
+    let mut terms = Ok(Vec::with_capacity(
+        trimmed.matches(',').count().saturating_add(1),
+    ));
+    let mut start = 0;
     let mut is_in_quotes = false;
     let mut brace_depth = 0_usize;
-    for ch in trimmed.chars() {
+    for (offset, ch) in trimmed.char_indices() {
         match ch {
-            '"' if brace_depth == 0 => {
-                is_in_quotes = !is_in_quotes;
-                current.push(ch);
-            }
-            '{' if !is_in_quotes => {
-                brace_depth = brace_depth.saturating_add(1);
-                current.push(ch);
-            }
+            '"' if brace_depth == 0 => is_in_quotes = !is_in_quotes,
+            '{' if !is_in_quotes => brace_depth = brace_depth.saturating_add(1),
             '}' if !is_in_quotes => {
                 if brace_depth == 0 {
                     return Err(crate::CliError::Message(
@@ -504,13 +498,12 @@ fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
                     ));
                 }
                 brace_depth = brace_depth.saturating_sub(1);
-                current.push(ch);
             }
             ',' if !is_in_quotes && brace_depth == 0 => {
-                args.push(current.trim().to_owned());
-                current.clear();
+                push_atom_text_term(&mut terms, &trimmed[start..offset]);
+                start = offset.saturating_add(ch.len_utf8());
             }
-            _ => current.push(ch),
+            _ => {}
         }
     }
     if is_in_quotes || brace_depth != 0 {
@@ -518,8 +511,16 @@ fn split_atom_args(inner: &str) -> Result<Vec<String>, crate::CliError> {
             "unterminated string or JSON term in target atom".to_owned(),
         ));
     }
-    args.push(current.trim().to_owned());
-    Ok(args)
+    push_atom_text_term(&mut terms, &trimmed[start..]);
+    terms
+}
+
+fn push_atom_text_term(terms: &mut Result<Vec<mneme_core::Value>, crate::CliError>, raw: &str) {
+    let Ok(parsed) = terms else { return };
+    match parse_atom_text_term(raw) {
+        Ok(term) => parsed.push(term),
+        Err(error) => *terms = Err(error),
+    }
 }
 
 fn has_tagged_value_prefix(text: &str) -> bool {

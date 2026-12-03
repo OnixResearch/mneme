@@ -587,8 +587,8 @@ fn accumulate_splits(
     let mut abs_indices: Vec<usize> = (0..abstentions.len()).collect();
 
     for _ in 0..splits {
-        rng.shuffle(&mut ans_indices);
-        rng.shuffle(&mut abs_indices);
+        rng.shuffle(&mut ans_indices)?;
+        rng.shuffle(&mut abs_indices)?;
 
         let (cal, test) = build_repeated_split(answerable, abstentions, &ans_indices, &abs_indices);
         let measured =
@@ -803,15 +803,19 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    fn shuffle(&mut self, values: &mut [usize]) {
+    fn shuffle(&mut self, values: &mut [usize]) -> Result<(), &'static str> {
         for idx in (1..values.len()).rev() {
-            let bound = idx.saturating_add(1) as u64;
-            let Some(raw) = self.next_u64().checked_rem(bound) else {
-                return;
-            };
-            let pick = usize::try_from(raw).unwrap_or(0);
+            let bound = u64::try_from(idx.saturating_add(1))
+                .map_err(|_| "calibration shuffle bound exceeds u64")?;
+            let raw = self
+                .next_u64()
+                .checked_rem(bound)
+                .ok_or("calibration shuffle bound must be positive")?;
+            let pick =
+                usize::try_from(raw).map_err(|_| "calibration shuffle index exceeds usize")?;
             values.swap(idx, pick);
         }
+        Ok(())
     }
 }
 
