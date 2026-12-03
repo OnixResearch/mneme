@@ -20,45 +20,27 @@ pub(crate) fn run(
         remote_attach,
         limit,
     } = options;
-    let attachments = crate::federationcmd::parse_attachments(&attach)?;
-    let bundle = read_bundle(&rules)?;
-    let stratum = bundle_calm_stratum(&bundle);
-    let query_boundary = if attachments.is_empty() {
-        QueryBoundary::SingleVault
-    } else {
-        QueryBoundary::Federated
-    };
-    let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = open_read_only_workspace(&root)?;
-    let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
-    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
-    let datalog_limits = limits.limits();
-    let sources = crate::federationcmd::resolve_datalog_sources(
-        attachments,
-        &remote_attach,
-        &scope,
-        &datalog_limits,
-        read_hlc,
-    )?;
-    let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection_with_sources(
-        &mut service,
-        BuildProjectionSpec {
-            actor,
+    let mut prepared = prepare_projection(
+        &root,
+        ProjectionOptions {
             scope,
-            revision,
-            bundle,
-            limits: datalog_limits,
-            sources,
+            rules,
+            at,
+            actor,
+            attach,
+            remote_attach,
         },
+        limits,
     )?;
+    let stratum = bundle_calm_stratum(&prepared.spec.bundle);
+    let mut service = mneme_datalog::Service::new(&mut prepared.workspace);
+    let build = build_projection_with_sources(&mut service, prepared.spec)?;
     let mut query = mneme_datalog::Query::all(relation, limit);
-    query.allow_stale = pinned_revision.is_some() || read_hlc.is_some();
+    query.allow_stale = prepared.allow_stale;
     let mut result = service
         .query_build(&build, query)
         .map_err(structured_error)?;
-    apply_unsealed_federated_calm_gate(&mut result, stratum, query_boundary);
+    apply_unsealed_federated_calm_gate(&mut result, stratum, prepared.boundary);
     crate::print_json(&query_json(&result))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -84,33 +66,20 @@ pub(crate) fn run_explain_missing(
         explain_max_reasons,
     } = options;
     let (predicate, terms) = parse_target_atom(relation, &terms, atom)?;
-    let attachments = crate::federationcmd::parse_attachments(&attach)?;
-    let bundle = read_bundle(&rules)?;
-    let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = open_read_only_workspace(&root)?;
-    let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
-    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
-    let datalog_limits = limits.limits();
-    let sources = crate::federationcmd::resolve_datalog_sources(
-        attachments,
-        &remote_attach,
-        &scope,
-        &datalog_limits,
-        read_hlc,
-    )?;
-    let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection_with_sources(
-        &mut service,
-        BuildProjectionSpec {
-            actor,
+    let mut prepared = prepare_projection(
+        &root,
+        ProjectionOptions {
             scope,
-            revision,
-            bundle,
-            limits: datalog_limits,
-            sources,
+            rules,
+            at,
+            actor,
+            attach,
+            remote_attach,
         },
+        limits,
     )?;
+    let mut service = mneme_datalog::Service::new(&mut prepared.workspace);
+    let build = build_projection_with_sources(&mut service, prepared.spec)?;
     let request = mneme_datalog::ExplainMissingRequest {
         predicate,
         terms,
@@ -119,7 +88,7 @@ pub(crate) fn run_explain_missing(
             max_depth: explain_max_depth,
             max_reasons: explain_max_reasons,
         },
-        allow_stale: pinned_revision.is_some() || read_hlc.is_some(),
+        allow_stale: prepared.allow_stale,
         cancellation: None,
     };
     let explanation = service
@@ -143,33 +112,20 @@ pub(crate) fn run_eclasses(
         attach,
         remote_attach,
     } = options;
-    let attachments = crate::federationcmd::parse_attachments(&attach)?;
-    let bundle = read_bundle(&rules)?;
-    let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = open_read_only_workspace(&root)?;
-    let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
-    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
-    let datalog_limits = limits.limits();
-    let sources = crate::federationcmd::resolve_datalog_sources(
-        attachments,
-        &remote_attach,
-        &scope,
-        &datalog_limits,
-        read_hlc,
-    )?;
-    let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection_with_sources(
-        &mut service,
-        BuildProjectionSpec {
-            actor,
+    let mut prepared = prepare_projection(
+        &root,
+        ProjectionOptions {
             scope,
-            revision,
-            bundle,
-            limits: datalog_limits,
-            sources,
+            rules,
+            at,
+            actor,
+            attach,
+            remote_attach,
         },
+        limits,
     )?;
+    let mut service = mneme_datalog::Service::new(&mut prepared.workspace);
+    let build = build_projection_with_sources(&mut service, prepared.spec)?;
     let payload = serde_json::json!({
         "status": build.status().name(),
         "requestedRevision": build.context().requested_revision.to_hex(),
@@ -197,33 +153,20 @@ pub(crate) fn run_extract(
         attach,
         remote_attach,
     } = options;
-    let attachments = crate::federationcmd::parse_attachments(&attach)?;
-    let bundle = read_bundle(&rules)?;
-    let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = open_read_only_workspace(&root)?;
-    let pinned_revision = parse_optional_revision(at.as_deref())?;
-    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
-    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
-    let datalog_limits = limits.limits();
-    let sources = crate::federationcmd::resolve_datalog_sources(
-        attachments,
-        &remote_attach,
-        &scope,
-        &datalog_limits,
-        read_hlc,
-    )?;
-    let mut service = mneme_datalog::Service::new(&mut workspace);
-    let build = build_projection_with_sources(
-        &mut service,
-        BuildProjectionSpec {
-            actor,
+    let mut prepared = prepare_projection(
+        &root,
+        ProjectionOptions {
             scope,
-            revision,
-            bundle,
-            limits: datalog_limits,
-            sources,
+            rules,
+            at,
+            actor,
+            attach,
+            remote_attach,
         },
+        limits,
     )?;
+    let mut service = mneme_datalog::Service::new(&mut prepared.workspace);
+    let build = build_projection_with_sources(&mut service, prepared.spec)?;
     let epistemic_stratum = stratum.to_epistemic_status();
     let target_value = resolve_target_value(&target, build.eclasses(), epistemic_stratum)?;
     let parsed_weights = parse_cli_weights(&weights)?;
@@ -251,6 +194,69 @@ pub(crate) fn run_extract(
     });
     crate::print_json(&payload)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+struct ProjectionOptions {
+    scope: String,
+    rules: std::path::PathBuf,
+    at: Option<String>,
+    actor: String,
+    attach: Vec<String>,
+    remote_attach: Vec<String>,
+}
+
+struct PreparedProjection {
+    workspace: mneme_store::Workspace,
+    spec: BuildProjectionSpec,
+    boundary: QueryBoundary,
+    allow_stale: bool,
+}
+
+fn prepare_projection(
+    root: &std::path::Path,
+    ProjectionOptions {
+        scope,
+        rules,
+        at,
+        actor,
+        attach,
+        remote_attach,
+    }: ProjectionOptions,
+    limits: &crate::DatalogLimits,
+) -> Result<PreparedProjection, crate::CliError> {
+    let attachments = crate::federationcmd::parse_attachments(&attach)?;
+    let bundle = read_bundle(&rules)?;
+    let scope = crate::parse_scope_id(&scope)?;
+    let workspace = open_read_only_workspace(root)?;
+    let pinned_revision = parse_optional_revision(at.as_deref())?;
+    let read_hlc = mint_attach_read_hlc(&workspace, pinned_revision, &attachments)?;
+    let revision = resolve_revision(&workspace, pinned_revision, read_hlc)?;
+    let datalog_limits = limits.limits();
+    let boundary = if attachments.is_empty() {
+        QueryBoundary::SingleVault
+    } else {
+        QueryBoundary::Federated
+    };
+    let sources = crate::federationcmd::resolve_datalog_sources(
+        attachments,
+        &remote_attach,
+        &scope,
+        &datalog_limits,
+        read_hlc,
+    )?;
+    Ok(PreparedProjection {
+        workspace,
+        spec: BuildProjectionSpec {
+            actor,
+            scope,
+            revision,
+            bundle,
+            limits: datalog_limits,
+            sources,
+        },
+        boundary,
+        allow_stale: pinned_revision.is_some() || read_hlc.is_some(),
+    })
 }
 
 fn open_read_only_workspace(
