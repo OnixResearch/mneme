@@ -982,27 +982,33 @@ fn check_tlp_partitions(seed: u64, partitions: &TlpPartitions) -> Result<(), Str
         return Err(format!("MR5 TLP seed {seed}: q_neg and q_missing overlap"));
     }
 
-    // Exact union identity: Q(P) U Q(!P) U Q(P missing) == Q(true).
-    let mut union = std::collections::BTreeSet::new();
-    union.extend(partitions.pos_set.iter().cloned());
-    union.extend(partitions.neg_set.iter().cloned());
-    union.extend(partitions.miss_set.iter().cloned());
-    if union != partitions.true_set {
+    check_disjoint_union(seed, partitions)
+}
+
+fn check_disjoint_union(seed: u64, partitions: &TlpPartitions) -> Result<(), String> {
+    let parts = [
+        &partitions.pos_set,
+        &partitions.neg_set,
+        &partitions.miss_set,
+    ];
+    let union_count = parts
+        .iter()
+        .try_fold(0_usize, |count, part| count.checked_add(part.len()))
+        .ok_or_else(|| format!("MR5 TLP seed {seed}: disjoint union count exceeds usize"))?;
+    // Disjoint subsets with the same combined cardinality form the entire set.
+    if union_count != partitions.true_set.len()
+        || !parts
+            .iter()
+            .all(|part| part.is_subset(&partitions.true_set))
+    {
         return Err(format!(
-            "MR5 TLP partition identity violated on seed {seed}: |Q(true)|={} vs |union|={} (pos={}, neg={}, missing={})",
+            "MR5 TLP partition identity violated on seed {seed}: |Q(true)|={} vs |union|={union_count} (pos={}, neg={}, missing={})",
             partitions.true_set.len(),
-            union.len(),
-            partitions.pos_set.len(),
-            partitions.neg_set.len(),
-            partitions.miss_set.len()
+            parts[0].len(),
+            parts[1].len(),
+            parts[2].len()
         ));
     }
-    debug_assert_eq!(
-        union.len(),
-        partitions.pos_set.len() + partitions.neg_set.len() + partitions.miss_set.len()
-    );
-    debug_assert_eq!(union.len(), partitions.true_set.len());
-
     Ok(())
 }
 

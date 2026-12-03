@@ -427,10 +427,13 @@ fn inline_datalog_rendering_is_honest_on_non_exhaustive_or_truncated_empty_resul
     let key = state
         .preview
         .iter()
-        .find_map(|block| match block {
-            mneme_desktop::preview::Block::Query { key, .. } => Some(key.clone()),
-            _ => None,
+        .find_map(|block| {
+            let mneme_desktop::preview::Block::Query { key, .. } = block else {
+                return None;
+            };
+            Some(key)
         })
+        .cloned()
         .expect("query key");
     state.datalog_queries.insert(key, partial_empty);
 

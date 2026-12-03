@@ -867,10 +867,10 @@ fn parse_event_header(
     loc: &SourceLoc,
     scan: usize,
 ) -> Result<EventHeader, (Box<Diagnostic>, usize)> {
-    let tokens = tokenize(header_raw.trim(), loc).map_err(|diagnostic| (*diagnostic, scan))?;
+    let tokens = tokenize(header_raw.trim(), loc).map_err(|diagnostic| (diagnostic, scan))?;
     ensure_event_header_prefix(&tokens, loc, scan)?;
     let id = tokens[1].text.clone();
-    let at = parse_timestamp(tokens[3].as_str(), loc).map_err(|diagnostic| (*diagnostic, scan))?;
+    let at = parse_timestamp(tokens[3].as_str(), loc).map_err(|diagnostic| (diagnostic, scan))?;
     let authority = parse_event_authority(tokens.get(4).map(Token::as_str), loc, scan)?;
     ensure_event_header_width(&tokens, loc, scan)?;
     Ok(EventHeader { id, at, authority })
@@ -934,7 +934,7 @@ fn parse_event_action(
     loc: &SourceLoc,
     scan: usize,
 ) -> Result<EventAction, (Box<Diagnostic>, usize)> {
-    let tokens = tokenize(text, loc).map_err(|diagnostic| (*diagnostic, scan))?;
+    let tokens = tokenize(text, loc).map_err(|diagnostic| (diagnostic, scan))?;
     if tokens.len() != 4 {
         return Err(invalid_event_action_arity(loc, scan));
     }
