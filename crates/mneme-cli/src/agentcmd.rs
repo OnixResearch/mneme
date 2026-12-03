@@ -7,8 +7,8 @@
 
 use std::io::{BufRead, Read, Write};
 
-mod datalog_repl;
 mod domain;
+mod repl;
 mod typed;
 
 /// Largest request line the server will buffer, in bytes.
@@ -185,7 +185,7 @@ fn serve_loop(
     let mut input = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    let mut repl_registry = datalog_repl::ReplRegistry::default();
+    let mut repl_registry = repl::ReplRegistry::default();
     loop {
         let mut buffer = Vec::new();
         let read = (&mut input)
@@ -268,7 +268,7 @@ fn respond(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut datalog_repl::ReplRegistry,
+    repl_registry: &mut repl::ReplRegistry,
     text: &str,
 ) -> Option<serde_json::Value> {
     let message: serde_json::Value = match serde_json::from_str(text) {
@@ -300,7 +300,7 @@ fn handle_message(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut datalog_repl::ReplRegistry,
+    repl_registry: &mut repl::ReplRegistry,
     raw: &str,
     message: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -400,7 +400,7 @@ fn call_tool(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut datalog_repl::ReplRegistry,
+    repl_registry: &mut repl::ReplRegistry,
     raw: &str,
     params: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
@@ -410,8 +410,8 @@ fn call_tool(
     let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
         return Err((INVALID_PARAMS, "missing tool name"));
     };
-    if name == datalog_repl::TOOL_NAME {
-        return datalog_repl::call(session, cache, repl_registry, raw);
+    if name == repl::TOOL_NAME {
+        return repl::call(session, cache, repl_registry, raw);
     }
     if domain::is_tool(name) {
         return domain::call(session, cache, raw, name);
@@ -825,7 +825,7 @@ fn tools() -> Vec<serde_json::Value> {
     ];
     tools.extend(typed::tools());
     tools.push(crate::directioncmd::tool());
-    tools.push(datalog_repl::tool());
+    tools.push(repl::tool());
     tools.extend(domain::tools());
     tools
 }

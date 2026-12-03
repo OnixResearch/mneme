@@ -1277,13 +1277,13 @@ fn assign_clusters(
                 std::collections::BTreeMap<&str, u32>,
             > = std::collections::BTreeMap::new();
             for edge in edges {
-                *counts
+                counts
                     .entry(edge.from)
                     .or_default()
                     .entry(edge.meta.relation_type.as_str())
                     .and_modify(|count| *count = count.saturating_add(1))
                     .or_insert(1);
-                *counts
+                counts
                     .entry(edge.to)
                     .or_default()
                     .entry(edge.meta.relation_type.as_str())

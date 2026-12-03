@@ -3,9 +3,6 @@
 //! All operations are read-only against the target repository (`git rev-parse`,
 //! `git ls-tree`, `git cat-file`, `git diff`).
 
-use std::path::Path;
-use std::process::Command;
-
 /// File-level change status returned by `git diff --name-status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffKind {
@@ -22,9 +19,9 @@ pub(crate) struct DiffEntry {
 }
 
 /// Resolve `rev` (for example `"HEAD"`) to its full 40-hex commit SHA.
-pub(crate) fn rev_parse(repo_root: &Path, rev: &str) -> Result<String, String> {
+pub(crate) fn rev_parse(repo_root: &std::path::Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
-    let output = run_git(repo_root, &["rev-parse", "--verify", &spec])?;
+    let output = run(repo_root, &["rev-parse", "--verify", &spec])?;
     let hex = String::from_utf8(output)
         .map_err(|error| format!("git rev-parse returned non-UTF-8 output: {error}"))?
         .trim()
@@ -39,9 +36,12 @@ pub(crate) fn rev_parse(repo_root: &Path, rev: &str) -> Result<String, String> {
 ///
 /// Using `git ls-tree` at the pinned revision ignores untracked and
 /// `.gitignore`d files and skips submodules/symlinks.
-pub(crate) fn list_tracked_files(repo_root: &Path, rev: &str) -> Result<Vec<String>, String> {
-    let output = run_git(repo_root, &["ls-tree", "-r", "-z", rev])?;
-    let mut paths = Vec::new();
+pub(crate) fn list_tracked_files(
+    repo_root: &std::path::Path,
+    rev: &str,
+) -> Result<Vec<String>, String> {
+    let output = run(repo_root, &["ls-tree", "-r", "-z", rev])?;
+    let mut paths = Vec::with_capacity(output.iter().filter(|byte| **byte == 0).count());
     for entry in output.split(|byte| *byte == 0) {
         if entry.is_empty() {
             continue;
@@ -65,22 +65,22 @@ pub(crate) fn list_tracked_files(repo_root: &Path, rev: &str) -> Result<Vec<Stri
 
 /// Read exact blob bytes for `rel_path` at `rev`.
 pub(crate) fn read_blob_at_rev(
-    repo_root: &Path,
+    repo_root: &std::path::Path,
     rev: &str,
     rel_path: &str,
 ) -> Result<Vec<u8>, String> {
     let spec = format!("{rev}:{rel_path}");
-    run_git(repo_root, &["cat-file", "blob", &spec])
+    run(repo_root, &["cat-file", "blob", &spec])
 }
 
 /// Compute file changes between `prev_rev` and `new_rev`.
 pub(crate) fn diff_revisions(
-    repo_root: &Path,
+    repo_root: &std::path::Path,
     prev_rev: &str,
     new_rev: &str,
 ) -> Result<Vec<DiffEntry>, String> {
     let range = format!("{prev_rev}..{new_rev}");
-    let output = run_git(repo_root, &["diff", "--name-status", "-M", "-z", &range])?;
+    let output = run(repo_root, &["diff", "--name-status", "-M", "-z", &range])?;
     let tokens: Vec<&str> = output
         .split(|byte| *byte == 0)
         .filter(|slice| !slice.is_empty())
@@ -88,18 +88,18 @@ pub(crate) fn diff_revisions(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("git diff returned non-UTF-8 path: {error}"))?;
 
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(tokens.len());
     let mut idx = 0_usize;
     while idx < tokens.len() {
         let status = tokens[idx];
-        idx += 1;
+        idx = idx.saturating_add(1);
         if status.starts_with('R') {
-            if idx + 1 >= tokens.len() {
+            if idx.saturating_add(1) >= tokens.len() {
                 return Err("malformed git diff rename entry".to_owned());
             }
             let old_path = tokens[idx].to_owned();
-            let new_path = tokens[idx + 1].to_owned();
-            idx += 2;
+            let new_path = tokens[idx.saturating_add(1)].to_owned();
+            idx = idx.saturating_add(2);
             entries.push(DiffEntry {
                 kind: DiffKind::Deleted,
                 path: old_path,
@@ -109,11 +109,11 @@ pub(crate) fn diff_revisions(
                 path: new_path,
             });
         } else if status.starts_with('C') {
-            if idx + 1 >= tokens.len() {
+            if idx.saturating_add(1) >= tokens.len() {
                 return Err("malformed git diff copy entry".to_owned());
             }
-            let new_path = tokens[idx + 1].to_owned();
-            idx += 2;
+            let new_path = tokens[idx.saturating_add(1)].to_owned();
+            idx = idx.saturating_add(2);
             entries.push(DiffEntry {
                 kind: DiffKind::Added,
                 path: new_path,
@@ -123,11 +123,14 @@ pub(crate) fn diff_revisions(
                 return Err("malformed git diff entry".to_owned());
             }
             let path = tokens[idx].to_owned();
-            idx += 1;
-            let kind = match status.chars().next() {
-                Some('A') => DiffKind::Added,
-                Some('D') => DiffKind::Deleted,
-                Some('M' | 'T') => DiffKind::Modified,
+            idx = idx.saturating_add(1);
+            let Some(code) = status.chars().next() else {
+                return Err("malformed git diff entry".to_owned());
+            };
+            let kind = match code {
+                'A' => DiffKind::Added,
+                'D' => DiffKind::Deleted,
+                'M' | 'T' => DiffKind::Modified,
                 _ => DiffKind::Modified,
             };
             entries.push(DiffEntry { kind, path });
@@ -136,8 +139,8 @@ pub(crate) fn diff_revisions(
     Ok(entries)
 }
 
-fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+fn run(repo_root: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = std::process::Command::new("git")
         .arg("-C")
         .arg(repo_root)
         .args(args)

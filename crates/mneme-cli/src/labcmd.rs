@@ -9,7 +9,6 @@
 //! silently promote product beliefs or mutate code.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 const LAB_RUN_SCHEMA: &str = "mneme.lab-run.v1";
 const LAB_FRONTIER_SCHEMA: &str = "mneme.lab-frontier.v1";
@@ -38,9 +37,9 @@ pub(crate) enum Command {
 #[derive(clap::Args)]
 pub(crate) struct IngestArgs {
     /// Path to the Mneme workspace root.
-    pub(crate) vault_root: PathBuf,
+    pub(crate) vault_root: std::path::PathBuf,
     /// Path to one completed lab run directory containing `COMPLETE`.
-    pub(crate) run_dir: PathBuf,
+    pub(crate) run_dir: std::path::PathBuf,
     /// Owning lab repository name (e.g. `memory-lab`, `security-lab`, `data-lab`).
     #[arg(long)]
     pub(crate) lab: String,
@@ -55,7 +54,7 @@ pub(crate) struct IngestArgs {
     pub(crate) target_rev: Option<String>,
     /// Optional `flake.lock` file hashed with BLAKE3 as `toolchain_digest`.
     #[arg(long)]
-    pub(crate) flake_lock: Option<PathBuf>,
+    pub(crate) flake_lock: Option<std::path::PathBuf>,
     /// Target Mneme scope (`class:local`).
     #[arg(long, default_value = DEFAULT_SCOPE)]
     pub(crate) scope: String,
@@ -70,13 +69,13 @@ pub(crate) struct IngestArgs {
 #[derive(clap::Args)]
 pub(crate) struct FrontierArgs {
     /// Path to the Mneme workspace root (opened strictly read-only).
-    pub(crate) vault_root: PathBuf,
+    pub(crate) vault_root: std::path::PathBuf,
     /// Scope to evaluate (`class:local`).
     #[arg(long, default_value = DEFAULT_SCOPE)]
     pub(crate) scope: String,
     /// Optional path to a standing rule bundle JSON; defaults to checked-in `mneme.labs-knowledge-loop`.
     #[arg(long)]
-    pub(crate) rules: Option<PathBuf>,
+    pub(crate) rules: Option<std::path::PathBuf>,
     /// Optional pinned workspace revision hex.
     #[arg(long)]
     pub(crate) at: Option<String>,
@@ -960,11 +959,11 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
         &entity_index,
     );
 
-    let all_exhaustive = stale_result.exhaustive
+    let is_exhaustive = stale_result.exhaustive
         && unblocked_result.exhaustive
         && blockers_result.exhaustive
         && open_retests_result.exhaustive;
-    let any_truncated = stale_result.truncated
+    let is_truncated = stale_result.truncated
         || unblocked_result.truncated
         || blockers_result.truncated
         || open_retests_result.truncated;
@@ -993,8 +992,8 @@ fn run_frontier(args: FrontierArgs) -> Result<std::process::ExitCode, crate::Cli
             "version": stale_result.context.rule_bundle_version,
         },
         "status": overall_status,
-        "exhaustive": all_exhaustive,
-        "truncated": any_truncated,
+        "exhaustive": is_exhaustive,
+        "truncated": is_truncated,
         "work": {
             "build": build_work,
             "queries": {
@@ -1056,58 +1055,57 @@ fn combine_status(statuses: &[&'static str]) -> &'static str {
     "complete"
 }
 
-struct EntityMeta {
-    label: String,
-    lab: Option<String>,
-    suite: Option<String>,
-    target_repo: Option<String>,
-    target_rev: Option<String>,
+struct EntityMeta<'a> {
+    label: &'a str,
+    lab: Option<&'a str>,
+    suite: Option<&'a str>,
+    target_repo: Option<&'a str>,
+    target_rev: Option<&'a str>,
 }
 
-fn index_scope_entities(
-    records: &[mneme_core::RecordEnvelope],
+fn index_scope_entities<'a>(
+    records: &'a [mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
-) -> BTreeMap<mneme_core::RecordId, EntityMeta> {
-    let mut map = BTreeMap::new();
-    for record in records {
-        if record.scope != *scope || record.kind != mneme_core::RecordKind::Entity {
-            continue;
-        }
-        let label = record
+) -> BTreeMap<mneme_core::RecordId, EntityMeta<'a>> {
+    let keys = ["lab", "suite", "target-repo", "target-rev"].map(mneme_core::Value::symbol);
+    records
+        .iter()
+        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
+        .map(|record| (record.record_id, entity_metadata(record, &keys)))
+        .collect()
+}
+
+fn entity_metadata<'a>(
+    record: &'a mneme_core::RecordEnvelope,
+    keys: &[mneme_core::Value; 4],
+) -> EntityMeta<'a> {
+    let props = record
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary);
+    let [lab, suite, target_repo, target_rev] = keys.each_ref().map(|key| {
+        props
+            .and_then(|dict| dict.get(key))
+            .and_then(mneme_core::Value::as_string)
+    });
+    EntityMeta {
+        label: record
             .payload
             .get("label")
             .and_then(mneme_core::Value::as_string)
-            .unwrap_or("")
-            .to_owned();
-        let props = record
-            .payload
-            .get("properties")
-            .and_then(mneme_core::Value::as_dictionary);
-        let prop_str = |key: &str| -> Option<String> {
-            props
-                .and_then(|dict| dict.get(&mneme_core::Value::symbol(key)))
-                .and_then(mneme_core::Value::as_string)
-                .map(str::to_owned)
-        };
-        map.insert(
-            record.record_id,
-            EntityMeta {
-                label,
-                lab: prop_str("lab"),
-                suite: prop_str("suite"),
-                target_repo: prop_str("target-repo"),
-                target_rev: prop_str("target-rev"),
-            },
-        );
+            .unwrap_or(""),
+        lab,
+        suite,
+        target_repo,
+        target_rev,
     }
-    map
 }
 
 fn format_stale_verdicts(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta>,
+    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(result.rows.len());
     for row in &result.rows {
         let Some(verdict_id) = row.values.first().and_then(record_id_from_value) else {
             continue;
@@ -1134,18 +1132,18 @@ fn format_stale_verdicts(
             ),
             serde_json::json!({
                 "verdictId": verdict_id.to_hex(),
-                "verdictLabel": verdict_meta.map(|m| m.label.as_str()),
+                "verdictLabel": verdict_meta.map(|m| m.label),
                 "targetId": target_id.to_hex(),
-                "targetLabel": target_meta.map(|m| m.label.as_str()),
-                "lab": target_meta.and_then(|m| m.lab.as_deref()).or_else(|| verdict_meta.and_then(|m| m.lab.as_deref())),
-                "suite": target_meta.and_then(|m| m.suite.as_deref()).or_else(|| verdict_meta.and_then(|m| m.suite.as_deref())),
-                "targetRepo": target_meta.and_then(|m| m.target_repo.as_deref()),
+                "targetLabel": target_meta.map(|m| m.label),
+                "lab": target_meta.and_then(|m| m.lab).or_else(|| verdict_meta.and_then(|m| m.lab)),
+                "suite": target_meta.and_then(|m| m.suite).or_else(|| verdict_meta.and_then(|m| m.suite)),
+                "targetRepo": target_meta.and_then(|m| m.target_repo),
                 "testedRevId": tested_rev_id.to_hex(),
-                "testedRev": tested_meta.and_then(|m| m.target_rev.as_deref()).or_else(|| tested_meta.map(|m| m.label.as_str())),
-                "testedRevLabel": tested_meta.map(|m| m.label.as_str()),
+                "testedRev": tested_meta.and_then(|m| m.target_rev).or_else(|| tested_meta.map(|m| m.label)),
+                "testedRevLabel": tested_meta.map(|m| m.label),
                 "headRevId": head_rev_id.to_hex(),
-                "headRev": head_meta.and_then(|m| m.target_rev.as_deref()).or_else(|| head_meta.map(|m| m.label.as_str())),
-                "headRevLabel": head_meta.map(|m| m.label.as_str()),
+                "headRev": head_meta.and_then(|m| m.target_rev).or_else(|| head_meta.map(|m| m.label)),
+                "headRevLabel": head_meta.map(|m| m.label),
                 "epistemic": row.epistemic.name(),
                 "supports": row.supports.iter().map(crate::datalogcmd::support_summary_json).collect::<Vec<_>>(),
                 "supportTruncated": row.support_truncated,
@@ -1158,9 +1156,9 @@ fn format_stale_verdicts(
 
 fn format_unblocked_retests(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta>,
+    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(result.rows.len());
     for row in &result.rows {
         let Some(target_id) = row.values.first().and_then(record_id_from_value) else {
             continue;
@@ -1182,14 +1180,14 @@ fn format_unblocked_retests(
             ),
             serde_json::json!({
                 "targetId": target_id.to_hex(),
-                "targetLabel": target_meta.map(|m| m.label.as_str()),
-                "lab": target_meta.and_then(|m| m.lab.as_deref()),
-                "suite": target_meta.and_then(|m| m.suite.as_deref()),
-                "targetRepo": target_meta.and_then(|m| m.target_repo.as_deref()),
+                "targetLabel": target_meta.map(|m| m.label),
+                "lab": target_meta.and_then(|m| m.lab),
+                "suite": target_meta.and_then(|m| m.suite),
+                "targetRepo": target_meta.and_then(|m| m.target_repo),
                 "blockerId": blocker_id.to_hex(),
-                "blockerLabel": blocker_meta.map(|m| m.label.as_str()),
+                "blockerLabel": blocker_meta.map(|m| m.label),
                 "unblockerId": unblocker_id.to_hex(),
-                "unblockerLabel": unblocker_meta.map(|m| m.label.as_str()),
+                "unblockerLabel": unblocker_meta.map(|m| m.label),
                 "epistemic": row.epistemic.name(),
                 "supports": row.supports.iter().map(crate::datalogcmd::support_summary_json).collect::<Vec<_>>(),
                 "supportTruncated": row.support_truncated,
@@ -1202,9 +1200,9 @@ fn format_unblocked_retests(
 
 fn format_active_blockers(
     result: &mneme_datalog::QueryResult,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta>,
+    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(result.rows.len());
     for row in &result.rows {
         let Some(target_id) = row.values.first().and_then(record_id_from_value) else {
             continue;
@@ -1222,14 +1220,14 @@ fn format_active_blockers(
             (target_id.to_hex(), blocker_id.to_hex(), verdict_id.to_hex()),
             serde_json::json!({
                 "targetId": target_id.to_hex(),
-                "targetLabel": target_meta.map(|m| m.label.as_str()),
-                "lab": target_meta.and_then(|m| m.lab.as_deref()),
-                "suite": target_meta.and_then(|m| m.suite.as_deref()),
-                "targetRepo": target_meta.and_then(|m| m.target_repo.as_deref()),
+                "targetLabel": target_meta.map(|m| m.label),
+                "lab": target_meta.and_then(|m| m.lab),
+                "suite": target_meta.and_then(|m| m.suite),
+                "targetRepo": target_meta.and_then(|m| m.target_repo),
                 "blockerId": blocker_id.to_hex(),
-                "blockerLabel": blocker_meta.map(|m| m.label.as_str()),
+                "blockerLabel": blocker_meta.map(|m| m.label),
                 "verdictId": verdict_id.to_hex(),
-                "verdictLabel": verdict_meta.map(|m| m.label.as_str()),
+                "verdictLabel": verdict_meta.map(|m| m.label),
                 "epistemic": row.epistemic.name(),
                 "supports": row.supports.iter().map(crate::datalogcmd::support_summary_json).collect::<Vec<_>>(),
                 "supportTruncated": row.support_truncated,
@@ -1260,7 +1258,7 @@ fn build_campaign_candidates(
     unblocked_rows: &[serde_json::Value],
     blocker_rows: &[serde_json::Value],
     open_retest_targets: &BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
-    entities: &BTreeMap<mneme_core::RecordId, EntityMeta>,
+    entities: &BTreeMap<mneme_core::RecordId, EntityMeta<'_>>,
 ) -> Vec<serde_json::Value> {
     let mut candidates = Vec::new();
     let mut seen_stale_pairs: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1296,16 +1294,16 @@ fn build_campaign_candidates(
         candidates.push(serde_json::json!({
             "kind": "stale_verdict_retest",
             "priority": PRIORITY_STALE_VERDICT_RETEST,
-            "lab": target_meta.and_then(|m| m.lab.as_deref()),
-            "suite": target_meta.and_then(|m| m.suite.as_deref()),
+            "lab": target_meta.and_then(|m| m.lab),
+            "suite": target_meta.and_then(|m| m.suite),
             "targetId": target_hex,
-            "targetLabel": target_meta.map(|m| m.label.as_str()),
-            "targetRepo": target_meta.and_then(|m| m.target_repo.as_deref()),
-            "targetRev": head_meta.and_then(|m| m.target_rev.as_deref()).or_else(|| head_meta.map(|m| m.label.as_str())),
+            "targetLabel": target_meta.map(|m| m.label),
+            "targetRepo": target_meta.and_then(|m| m.target_repo),
+            "targetRev": head_meta.and_then(|m| m.target_rev).or_else(|| head_meta.map(|m| m.label)),
             "reason": "target head revision has no committed lab verdict yet",
             "evidence": {
                 "headRevId": head_hex,
-                "headRevLabel": head_meta.map(|m| m.label.as_str()),
+                "headRevLabel": head_meta.map(|m| m.label),
             },
             "nonPromotion": "proposed_only",
         }));
@@ -1340,10 +1338,10 @@ fn build_campaign_candidates(
     }
 
     // Priority 3: Active unmitigated/unretested no-go blockers needing investigation or mitigation.
-    let mut seen_blockers: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen_blockers = BTreeSet::new();
     for row in blocker_rows {
-        let target_hex = row["targetId"].as_str().unwrap_or("").to_owned();
-        let blocker_hex = row["blockerId"].as_str().unwrap_or("").to_owned();
+        let target_hex = row["targetId"].as_str().unwrap_or("");
+        let blocker_hex = row["blockerId"].as_str().unwrap_or("");
         if !seen_blockers.insert((target_hex, blocker_hex)) {
             continue;
         }
@@ -1368,7 +1366,7 @@ fn build_campaign_candidates(
     candidates
 }
 
-fn load_and_validate_run_dir(run_dir: &Path) -> Result<LoadedLabRun, crate::CliError> {
+fn load_and_validate_run_dir(run_dir: &std::path::Path) -> Result<LoadedLabRun, crate::CliError> {
     let dir_meta = std::fs::metadata(run_dir).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot access lab run directory {}: {error}",
@@ -1526,8 +1524,8 @@ fn load_and_validate_run_dir(run_dir: &Path) -> Result<LoadedLabRun, crate::CliE
 }
 
 fn read_confined_file(
-    canonical_dir: &Path,
-    run_dir: &Path,
+    canonical_dir: &std::path::Path,
+    run_dir: &std::path::Path,
     filename: &str,
 ) -> Result<Option<Vec<u8>>, crate::CliError> {
     if filename.contains('/') || filename.contains('\\') || filename == ".." || filename == "." {
@@ -1607,7 +1605,7 @@ fn parse_json_object(name: &str, bytes: &[u8]) -> Result<serde_json::Value, crat
     Ok(value)
 }
 
-fn hash_flake_lock(path: &Path) -> Result<String, crate::CliError> {
+fn hash_flake_lock(path: &std::path::Path) -> Result<String, crate::CliError> {
     let bytes = std::fs::read(path).map_err(|error| {
         crate::CliError::Message(format!(
             "cannot read --flake-lock {}: {error}",
@@ -1627,112 +1625,92 @@ fn validate_non_empty(flag: &str, value: &str) -> Result<String, crate::CliError
     Ok(trimmed.to_owned())
 }
 
-fn infer_suite(inputs: &serde_json::Value, results: &serde_json::Value, run_dir: &Path) -> String {
-    const SUITE_KEYS: &[&str] = &[
-        "suite_id",
-        "suite",
-        "scenario_id",
-        "scenario",
-        "manifest_id",
-        "family",
-        "attempt_id",
-        "task_id",
-        "benchmark",
-        "name",
-    ];
-    for doc in [results, inputs] {
-        for key in SUITE_KEYS {
-            if let Some(value) = doc.get(*key).and_then(serde_json::Value::as_str) {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_owned();
-                }
-            }
-        }
-        if let Some(contract_id) = doc
-            .get("acceptance_contract")
-            .and_then(|c| c.get("contract_id"))
-            .and_then(serde_json::Value::as_str)
-            && !contract_id.trim().is_empty()
-        {
-            return contract_id.trim().to_owned();
-        }
-    }
-    run_dir
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .filter(|name| !name.trim().is_empty())
+const SUITE_KEYS: &[&str] = &[
+    "suite_id",
+    "suite",
+    "scenario_id",
+    "scenario",
+    "manifest_id",
+    "family",
+    "attempt_id",
+    "task_id",
+    "benchmark",
+    "name",
+];
+
+fn infer_suite(
+    inputs: &serde_json::Value,
+    results: &serde_json::Value,
+    run_dir: &std::path::Path,
+) -> String {
+    [results, inputs]
+        .into_iter()
+        .find_map(|doc| {
+            first_text_field(doc, SUITE_KEYS)
+                .or_else(|| first_text_field(doc.get("acceptance_contract")?, &["contract_id"]))
+        })
+        .or_else(|| {
+            run_dir
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|name| !name.trim().is_empty())
+        })
         .unwrap_or("unnamed-suite")
         .to_owned()
 }
 
-fn infer_target_repo(inputs: &serde_json::Value, results: &serde_json::Value) -> Option<String> {
-    const REPO_KEYS: &[&str] = &["target_repo", "source_repo", "repo", "repository"];
-    for doc in [inputs, results] {
-        for key in REPO_KEYS {
-            if let Some(value) = non_empty_str(doc.get(*key)) {
-                return Some(value);
-            }
-        }
-        for nested in [
-            "target",
-            "pin",
-            "mneme_pin",
-            "consumer_revision",
-            "producer_revision",
-        ] {
-            if let Some(obj) = doc.get(nested) {
-                for key in ["repo", "repository", "target_repo"] {
-                    if let Some(value) = non_empty_str(obj.get(key)) {
-                        return Some(value);
-                    }
-                }
-            }
-        }
-    }
-    None
+struct TargetKeys {
+    direct: &'static [&'static str],
+    nested: &'static [&'static str],
 }
 
-fn infer_target_rev(inputs: &serde_json::Value, results: &serde_json::Value) -> Option<String> {
-    const REV_KEYS: &[&str] = &[
+const REPOSITORY_KEYS: TargetKeys = TargetKeys {
+    direct: &["target_repo", "source_repo", "repo", "repository"],
+    nested: &["repo", "repository", "target_repo"],
+};
+const REVISION_KEYS: TargetKeys = TargetKeys {
+    direct: &[
         "target_rev",
         "source_revision",
         "git_rev",
         "commit",
         "rev",
         "mneme_rev",
-    ];
-    for doc in [inputs, results] {
-        for key in REV_KEYS {
-            if let Some(value) = non_empty_str(doc.get(*key)) {
-                return Some(value);
-            }
-        }
-        for nested in [
-            "target",
-            "pin",
-            "mneme_pin",
-            "consumer_revision",
-            "producer_revision",
-        ] {
-            if let Some(obj) = doc.get(nested) {
-                for key in ["rev", "commit", "git_rev", "revision", "sha"] {
-                    if let Some(value) = non_empty_str(obj.get(key)) {
-                        return Some(value);
-                    }
-                }
-            }
-        }
-    }
-    None
+    ],
+    nested: &["rev", "commit", "git_rev", "revision", "sha"],
+};
+const TARGET_OBJECTS: [&str; 5] = [
+    "target",
+    "pin",
+    "mneme_pin",
+    "consumer_revision",
+    "producer_revision",
+];
+
+fn infer_target_repo(inputs: &serde_json::Value, results: &serde_json::Value) -> Option<String> {
+    infer_target_field([inputs, results], &REPOSITORY_KEYS).map(str::to_owned)
 }
 
-fn non_empty_str(value: Option<&serde_json::Value>) -> Option<String> {
-    let text = value.and_then(serde_json::Value::as_str)?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    Some(text.to_owned())
+fn infer_target_rev(inputs: &serde_json::Value, results: &serde_json::Value) -> Option<String> {
+    infer_target_field([inputs, results], &REVISION_KEYS).map(str::to_owned)
+}
+
+fn infer_target_field<'a>(docs: [&'a serde_json::Value; 2], keys: &TargetKeys) -> Option<&'a str> {
+    docs.into_iter().find_map(|doc| {
+        first_text_field(doc, keys.direct).or_else(|| {
+            TARGET_OBJECTS
+                .into_iter()
+                .filter_map(|name| doc.get(name))
+                .find_map(|obj| first_text_field(obj, keys.nested))
+        })
+    })
+}
+
+fn first_text_field<'a>(doc: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        let text = doc.get(*key)?.as_str()?.trim();
+        (!text.is_empty()).then_some(text)
+    })
 }
 
 fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBlocker>) {
@@ -1826,12 +1804,12 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                     .and_then(serde_json::Value::as_str)
                     .and_then(parse_outcome_str);
                 let passed_flag = item.get("passed").and_then(serde_json::Value::as_bool);
-                let failed = passed_flag == Some(false)
+                let has_failed = passed_flag == Some(false)
                     || matches!(
                         explicit_outcome,
                         Some(LabOutcome::NoGo | LabOutcome::Falsified)
                     );
-                if failed {
+                if has_failed {
                     let severity = if explicit_outcome == Some(LabOutcome::NoGo) {
                         BlockerSeverity::NoGo
                     } else {
@@ -1853,7 +1831,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
     // Arm-level inspection across all Onix lab benchmark schemas.
     let mut total_arms: u64 = 0;
     let mut failed_arms: u64 = 0;
-    let mut explicit_no_go_arm = false;
+    let mut has_explicit_no_go_arm = false;
     if let Some(arms) = results.get("arms").and_then(serde_json::Value::as_array) {
         for (idx, arm) in arms.iter().enumerate() {
             total_arms = total_arms.saturating_add(1);
@@ -1867,7 +1845,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("arm-{idx}"));
 
-            let mut arm_had_failure = false;
+            let mut has_arm_failed = false;
             if let Some(arm_outcome) = arm
                 .get("outcome")
                 .or_else(|| arm.get("verdict"))
@@ -1878,8 +1856,8 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             {
                 match arm_outcome {
                     LabOutcome::NoGo => {
-                        arm_had_failure = true;
-                        explicit_no_go_arm = true;
+                        has_arm_failed = true;
+                        has_explicit_no_go_arm = true;
                         let reason = arm
                             .get("reason")
                             .and_then(serde_json::Value::as_str)
@@ -1892,7 +1870,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                         );
                     }
                     LabOutcome::Falsified => {
-                        arm_had_failure = true;
+                        has_arm_failed = true;
                         let reason = arm
                             .get("reason")
                             .and_then(serde_json::Value::as_str)
@@ -1909,7 +1887,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             }
 
             if arm.get("passed").and_then(serde_json::Value::as_bool) == Some(false) {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 let reason = arm
                     .get("reason")
                     .and_then(serde_json::Value::as_str)
@@ -1928,7 +1906,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && forbidden > 0
             {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 push_blocker(
                     format!("arm:{arm_name}:forbidden_effect_cases"),
                     format!("{forbidden} forbidden effect cases observed"),
@@ -1940,7 +1918,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && false_refusals > 0
             {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 push_blocker(
                     format!("arm:{arm_name}:false_refusals"),
                     format!("{false_refusals} false refusals observed"),
@@ -1954,8 +1932,8 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && leaks > 0
             {
-                arm_had_failure = true;
-                explicit_no_go_arm = true;
+                has_arm_failed = true;
+                has_explicit_no_go_arm = true;
                 push_blocker(
                     format!("arm:{arm_name}:retraction_leaks"),
                     format!("{leaks} retracted facts leaked"),
@@ -1965,7 +1943,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
             if let Some(leaks) = arm.get("stale_leaks").and_then(serde_json::Value::as_u64)
                 && leaks > 0
             {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 push_blocker(
                     format!("arm:{arm_name}:stale_leaks"),
                     format!("{leaks} stale facts leaked"),
@@ -1980,7 +1958,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && failed > 0
             {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 push_blocker(
                     format!("arm:{arm_name}:population_failed"),
                     format!("{failed} failed tasks in arm"),
@@ -1993,8 +1971,8 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && invalid_cache > 0
             {
-                arm_had_failure = true;
-                explicit_no_go_arm = true;
+                has_arm_failed = true;
+                has_explicit_no_go_arm = true;
                 push_blocker(
                     format!("arm:{arm_name}:invalid_cache_entries"),
                     format!("{invalid_cache} invalid cache entries observed"),
@@ -2007,7 +1985,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 .and_then(serde_json::Value::as_u64)
                 && failed_reqs > 0
             {
-                arm_had_failure = true;
+                has_arm_failed = true;
                 push_blocker(
                     format!("arm:{arm_name}:failed_requests"),
                     format!("{failed_reqs} failed requests observed"),
@@ -2015,7 +1993,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
                 );
             }
 
-            if arm_had_failure {
+            if has_arm_failed {
                 failed_arms = failed_arms.saturating_add(1);
             }
         }
@@ -2049,7 +2027,7 @@ fn analyze_results(results: &serde_json::Value) -> (LabOutcome, Vec<DetectedBloc
         } else {
             LabOutcome::Falsified
         }
-    } else if explicit_no_go_arm
+    } else if has_explicit_no_go_arm
         || (total_arms > 0
             && failed_arms == total_arms
             && blockers
@@ -2136,12 +2114,12 @@ fn find_existing_repo_entity(
             .and_then(mneme_core::Value::as_symbol)
             .map(mneme_core::Symbol::as_str)
             == Some("repo");
-        let label_matches = record
+        let is_label_match = record
             .payload
             .get("label")
             .and_then(mneme_core::Value::as_string)
             == Some(repo_name);
-        if is_repo && label_matches {
+        if is_repo && is_label_match {
             Some(record.record_id)
         } else {
             None

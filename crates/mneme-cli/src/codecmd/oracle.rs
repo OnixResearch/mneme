@@ -9,9 +9,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::Digest as _;
 
+/// Renders an optional line number into a record seed without allocating.
+pub(crate) struct LineTag(pub(crate) Option<u64>);
+
+impl std::fmt::Display for LineTag {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(line) => write!(formatter, "{line}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Input format selector for `mneme code ingest-oracle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum OracleFormat {
+pub(crate) enum InputFormat {
     Auto,
     Vein,
     CargoTest,
@@ -24,7 +36,7 @@ pub(crate) enum OracleFormat {
 pub(crate) struct VeinCodeUnitRef {
     pub(crate) repo: String,
     pub(crate) path: String,
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) symbol: String,
     #[serde(default)]
     pub(crate) start_line: u64,
@@ -32,7 +44,7 @@ pub(crate) struct VeinCodeUnitRef {
     pub(crate) end_line: u64,
     #[serde(default)]
     pub(crate) token_count: u64,
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) blake3: String,
 }
 
@@ -43,7 +55,7 @@ pub(crate) struct VeinCloneMatch {
     pub(crate) containment: f64,
     #[serde(default)]
     pub(crate) shared_shingles: u64,
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) exact_ast_match: String,
     pub(crate) left: VeinCodeUnitRef,
     pub(crate) right: VeinCodeUnitRef,
@@ -52,7 +64,7 @@ pub(crate) struct VeinCloneMatch {
 /// Top-level `vein --json` report.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub(crate) struct VeinReport {
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) matches: Vec<VeinCloneMatch>,
 }
 
@@ -73,15 +85,15 @@ pub(crate) struct ParsedVerdict {
     pub(crate) receipt: Option<mneme_core::ReproducibilityReceipt>,
 }
 
-/// Detect the oracle format of `text` when `OracleFormat::Auto` is requested.
-pub(crate) fn detect_format(text: &str) -> Result<OracleFormat, String> {
+/// Detect the oracle format of `text` when `InputFormat::Auto` is requested.
+pub(crate) fn detect_format(text: &str) -> Result<InputFormat, String> {
     let trimmed = strip_trailing_kernel_summary(text.trim());
     if trimmed.is_empty() {
         return Err("oracle input is empty".to_owned());
     }
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
         if value.get("matches").is_some() && value.get("files_indexed").is_some() {
-            return Ok(OracleFormat::Vein);
+            return Ok(InputFormat::Vein);
         }
         if value.get("findings").is_some()
             && value
@@ -90,27 +102,27 @@ pub(crate) fn detect_format(text: &str) -> Result<OracleFormat, String> {
                 .and_then(serde_json::Value::as_str)
                 == Some("cargo-octet")
         {
-            return Ok(OracleFormat::CargoOctet);
+            return Ok(InputFormat::CargoOctet);
         }
         if value.get("findings").is_some() {
-            return Ok(OracleFormat::CargoOctet);
+            return Ok(InputFormat::CargoOctet);
         }
         if let Some(format) = value.get("format").and_then(serde_json::Value::as_str)
             && (format == mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT
                 || format == "mneme-kernel-proof-receipt")
         {
-            return Ok(OracleFormat::JustProofs);
+            return Ok(InputFormat::JustProofs);
         }
         if let Some(tool) = value.get("tool").and_then(serde_json::Value::as_str)
             && (tool.contains("proofs") || tool.contains("kernel"))
         {
-            return Ok(OracleFormat::JustProofs);
+            return Ok(InputFormat::JustProofs);
         }
         if value.get("theorems").is_some() || value.get("axioms_ok").is_some() {
-            return Ok(OracleFormat::JustProofs);
+            return Ok(InputFormat::JustProofs);
         }
         if value.get("reason").is_some() || value.get("type").is_some() {
-            return Ok(OracleFormat::CargoTest);
+            return Ok(InputFormat::CargoTest);
         }
     }
     for line in trimmed.lines() {
@@ -121,7 +133,7 @@ pub(crate) fn detect_format(text: &str) -> Result<OracleFormat, String> {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
             && (value.get("reason").is_some() || value.get("type").is_some())
         {
-            return Ok(OracleFormat::CargoTest);
+            return Ok(InputFormat::CargoTest);
         }
     }
     Err("could not auto-detect oracle JSON format".to_owned())
@@ -135,14 +147,18 @@ pub(crate) fn parse_vein_report(text: &str) -> Result<VeinReport, String> {
 
 /// Parse `cargo test --message-format=json` (NDJSON) or libtest JSON lines.
 pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String> {
-    let mut verdicts = Vec::new();
+    let mut verdicts = Vec::with_capacity(text.lines().count());
     for (idx, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
-        let value: serde_json::Value = serde_json::from_str(line)
-            .map_err(|error| format!("invalid cargo test JSON on line {}: {error}", idx + 1))?;
+        let value: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+            format!(
+                "invalid cargo test JSON on line {}: {error}",
+                idx.saturating_add(1)
+            )
+        })?;
         if let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str) {
             match reason {
                 "compiler-message" => {
@@ -188,7 +204,7 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                         let byte_end = primary
                             .and_then(|s| s.get("byte_end"))
                             .and_then(serde_json::Value::as_u64);
-                        let verdict = if level == "error" { "failed" } else { level };
+                        let verdict = verdict_for_level(level);
                         verdicts.push(ParsedVerdict {
                             tool: "cargo-test".to_owned(),
                             verdict: verdict.to_owned(),
@@ -206,18 +222,18 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
                     }
                 }
                 "build-finished" => {
-                    let success = value
+                    let is_success = value
                         .get("success")
                         .and_then(serde_json::Value::as_bool)
                         .unwrap_or(false);
                     verdicts.push(ParsedVerdict {
                         tool: "cargo-test".to_owned(),
-                        verdict: if success {
+                        verdict: if is_success {
                             "passed".to_owned()
                         } else {
                             "failed".to_owned()
                         },
-                        summary: if success {
+                        summary: if is_success {
                             "cargo build-finished: success".to_owned()
                         } else {
                             "cargo build-finished: failed".to_owned()
@@ -300,6 +316,10 @@ pub(crate) fn parse_cargo_test(text: &str) -> Result<Vec<ParsedVerdict>, String>
     Ok(verdicts)
 }
 
+fn verdict_for_level(level: &str) -> &str {
+    if level == "error" { "failed" } else { level }
+}
+
 /// Parse `cargo-octet` JSON (`baseline` / `check --output-format json`).
 pub(crate) fn parse_cargo_octet(text: &str) -> Result<Vec<ParsedVerdict>, String> {
     let value: serde_json::Value =
@@ -309,7 +329,7 @@ pub(crate) fn parse_cargo_octet(text: &str) -> Result<Vec<ParsedVerdict>, String
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "cargo-octet JSON missing `findings` array".to_owned())?;
 
-    let mut verdicts = Vec::new();
+    let mut verdicts = Vec::with_capacity(findings.len().saturating_add(1));
     let mut has_error = false;
     for finding in findings {
         let lint = finding
@@ -728,10 +748,11 @@ pub(crate) fn verify_signed_receipt_envelope(
 pub(crate) fn compute_kernel_source_tree_hex(root: &std::path::Path) -> Result<String, String> {
     let src_dir = root.join("crates").join("mneme-kernel").join("src");
     let dir_entries = std::fs::read_dir(&src_dir)
-        .map_err(|error| format!("read {}: {error}", src_dir.display()))?;
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        .map_err(|error| format!("read {}: {error}", src_dir.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("dir entry: {error}"))?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::with_capacity(dir_entries.len().saturating_add(2));
     for entry in dir_entries {
-        let entry = entry.map_err(|error| format!("dir entry: {error}"))?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
@@ -920,7 +941,7 @@ pub(crate) fn build_vein_drafts(
         }
     }
 
-    let mut drafts = Vec::new();
+    let mut drafts = Vec::with_capacity(report.matches.len().saturating_mul(2));
     let mut emitted_ids = BTreeSet::new();
     let mut clone_relations = 0_u64;
     let mut proposals = 0_u64;
@@ -987,7 +1008,7 @@ pub(crate) fn build_vein_drafts(
                 scope: scope.clone(),
                 payload,
             });
-            clone_relations += 1;
+            clone_relations = clone_relations.saturating_add(1);
         }
 
         let prop_id = det_record_id(&format!("code:proposal:ast_clone_of:{rel_id}"));
@@ -1030,7 +1051,7 @@ pub(crate) fn build_vein_drafts(
                 scope: scope.clone(),
                 payload,
             });
-            proposals += 1;
+            proposals = proposals.saturating_add(1);
         }
     }
 
@@ -1209,7 +1230,7 @@ fn ensure_vein_unit(
 
 /// Build `RecordDraft`s (`Episode` + `Entity` + optional `Relation`) for
 /// `oracle_verdict` records.
-pub(crate) fn build_oracle_verdict_drafts(
+pub(crate) fn build_verdict_drafts(
     verdicts: &[ParsedVerdict],
     existing: &[mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
@@ -1242,13 +1263,13 @@ pub(crate) fn build_oracle_verdict_drafts(
                 .get("properties")
                 .and_then(mneme_core::Value::as_dictionary)
         {
-            let matches_repo = repo_name.is_none_or(|wanted| {
+            let is_repo_match = repo_name.is_none_or(|wanted| {
                 props
                     .get(&mneme_core::Value::symbol("repo"))
                     .and_then(mneme_core::Value::as_string)
                     == Some(wanted)
             });
-            if matches_repo
+            if is_repo_match
                 && let Some(path) = props
                     .get(&mneme_core::Value::symbol("path"))
                     .and_then(mneme_core::Value::as_string)
@@ -1276,17 +1297,19 @@ pub(crate) fn build_oracle_verdict_drafts(
         }
     }
 
-    let mut drafts = Vec::new();
+    let mut drafts = Vec::with_capacity(verdicts.len().saturating_mul(3));
     let mut verdict_count = 0_u64;
 
     for (idx, v) in verdicts.iter().enumerate() {
         let rev_tag = git_rev.unwrap_or("unpinned");
         let file_tag = v.file.as_deref().unwrap_or("");
-        let line_tag = v.line.map_or_else(String::new, |n| n.to_string());
         let code_tag = v.code.as_deref().unwrap_or("");
         let seed = format!(
-            "oracle:{}:{}:{rev_tag}:{file_tag}:{line_tag}:{code_tag}:{}:{idx}",
-            v.tool, v.verdict, v.summary
+            "oracle:{}:{}:{rev_tag}:{file_tag}:{}:{code_tag}:{}:{idx}",
+            v.tool,
+            v.verdict,
+            LineTag(v.line),
+            v.summary
         );
         let ep_id = det_record_id(&format!("ep:{seed}"));
         let ent_id = det_record_id(&format!("ent:{seed}"));
@@ -1338,7 +1361,7 @@ pub(crate) fn build_oracle_verdict_drafts(
         }
         if let (Some(start), Some(end_excl)) = (v.byte_start, v.byte_end_exclusive)
             && end_excl > start
-            && let Ok(span) = mneme_core::SourceSpan::new(start, end_excl - 1)
+            && let Ok(span) = mneme_core::SourceSpan::new(start, end_excl.saturating_sub(1))
         {
             ep_entries.push((mneme_core::Symbol::from("span"), span.to_value()));
         }
@@ -1516,7 +1539,7 @@ pub(crate) fn build_oracle_verdict_drafts(
                 });
             }
         }
-        verdict_count += 1;
+        verdict_count = verdict_count.saturating_add(1);
     }
 
     (drafts, verdict_count)

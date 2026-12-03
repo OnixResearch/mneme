@@ -25,10 +25,9 @@ impl LanguageKind {
             Self::Tsx
         } else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") {
             Self::TypeScript
-        } else if lower.ends_with(".js")
-            || lower.ends_with(".mjs")
-            || lower.ends_with(".cjs")
-            || lower.ends_with(".jsx")
+        } else if [".js", ".mjs", ".cjs", ".jsx"]
+            .iter()
+            .any(|extension| lower.ends_with(extension))
         {
             Self::JavaScript
         } else if lower.ends_with(".py") {
@@ -176,7 +175,9 @@ pub(crate) fn parse_file(path: &str, bytes: &[u8]) -> Result<ParsedFile, String>
         LanguageKind::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         LanguageKind::Python => tree_sitter_python::LANGUAGE.into(),
         LanguageKind::Nix => tree_sitter_nix::LANGUAGE.into(),
-        LanguageKind::Other => unreachable!(),
+        LanguageKind::Other => {
+            return Err(format!("no tree-sitter grammar for {path}"));
+        }
     };
     parser
         .set_language(&ts_lang)
@@ -251,9 +252,13 @@ impl<'a> ExtractCtx<'a> {
         if end_excl <= start_byte {
             return None;
         }
-        let end_byte_inclusive = end_excl - 1;
-        let start_line = u64::try_from(node.start_position().row).ok()? + 1;
-        let end_line = u64::try_from(node.end_position().row).ok()? + 1;
+        let end_byte_inclusive = end_excl.checked_sub(1)?;
+        let start_line = u64::try_from(node.start_position().row)
+            .ok()?
+            .checked_add(1)?;
+        let end_line = u64::try_from(node.end_position().row)
+            .ok()?
+            .checked_add(1)?;
 
         let qualified_name = if prefix.is_empty() {
             name.clone()
@@ -286,7 +291,7 @@ fn dedup_refs(mut refs: Vec<ParsedReference>) -> Vec<ParsedReference> {
 }
 
 fn qualified_push(prefix: &[String], name: &str) -> Vec<String> {
-    let mut next = Vec::with_capacity(prefix.len() + 1);
+    let mut next = Vec::with_capacity(prefix.len().saturating_add(1));
     next.extend(prefix.iter().cloned());
     next.push(name.to_owned());
     next
@@ -305,11 +310,11 @@ fn extract_rust(
 ) {
     let mut cursor = container.walk();
     let children: Vec<tree_sitter::Node<'_>> = container.children(&mut cursor).collect();
-    let mut pending_attrs: Vec<String> = Vec::new();
+    let mut pending_attrs: Vec<&str> = Vec::with_capacity(children.len());
 
     for node in children {
         if node.kind() == "attribute_item" {
-            pending_attrs.push(ctx.slice(node).to_owned());
+            pending_attrs.push(ctx.slice(node));
             continue;
         }
         let attrs = std::mem::take(&mut pending_attrs);
@@ -600,42 +605,8 @@ fn collect_rust_calls(
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
         match cur.kind() {
-            "call_expression" => {
-                if let Some(func) = cur.child_by_field_name("function") {
-                    let callee = match func.kind() {
-                        "identifier" | "scoped_identifier" => {
-                            Some(ctx.slice(func).trim().to_owned())
-                        }
-                        "field_expression" => func
-                            .child_by_field_name("field")
-                            .map(|f| ctx.slice(f).trim().to_owned()),
-                        _ => None,
-                    };
-                    if let Some(target) = callee
-                        && !target.is_empty()
-                    {
-                        ctx.references.push(ParsedReference {
-                            kind: ReferenceKind::Calls,
-                            source_symbol: enclosing_fn.map(str::to_owned),
-                            source_override: None,
-                            target,
-                        });
-                    }
-                }
-            }
-            "macro_invocation" => {
-                if let Some(mac) = cur.child_by_field_name("macro") {
-                    let target = ctx.slice(mac).trim().to_owned();
-                    if !target.is_empty() {
-                        ctx.references.push(ParsedReference {
-                            kind: ReferenceKind::Calls,
-                            source_symbol: enclosing_fn.map(str::to_owned),
-                            source_override: None,
-                            target,
-                        });
-                    }
-                }
-            }
+            "call_expression" => collect_rust_call(ctx, cur, enclosing_fn),
+            "macro_invocation" => collect_rust_macro(ctx, cur, enclosing_fn),
             _ => {}
         }
         let mut cursor = cur.walk();
@@ -643,6 +614,62 @@ fn collect_rust_calls(
             stack.push(child);
         }
     }
+}
+
+fn collect_rust_call(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let target = match func.kind() {
+        "identifier" | "scoped_identifier" => ctx.slice(func).trim().to_owned(),
+        "field_expression" => match func.child_by_field_name("field") {
+            Some(field) => ctx.slice(field).trim().to_owned(),
+            None => return,
+        },
+        _ => return,
+    };
+    push_call_reference(ctx, enclosing_fn, target);
+}
+
+fn collect_rust_macro(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let Some(mac) = node.child_by_field_name("macro") else {
+        return;
+    };
+    let target = ctx.slice(mac).trim().to_owned();
+    push_call_reference(ctx, enclosing_fn, target);
+}
+
+fn push_call_reference(ctx: &mut ExtractCtx<'_>, enclosing_fn: Option<&str>, target: String) {
+    if target.is_empty() {
+        return;
+    }
+    ctx.references.push(ParsedReference {
+        kind: ReferenceKind::Calls,
+        source_symbol: enclosing_fn.map(str::to_owned),
+        source_override: None,
+        target,
+    });
+}
+
+fn push_implements_reference(ctx: &mut ExtractCtx<'_>, node: tree_sitter::Node<'_>, owner: &str) {
+    let target = ctx.slice(node).trim().to_owned();
+    if target.is_empty() {
+        return;
+    }
+    ctx.references.push(ParsedReference {
+        kind: ReferenceKind::Implements,
+        source_symbol: None,
+        source_override: Some(owner.to_owned()),
+        target,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -757,21 +784,23 @@ fn extract_ts_js_node(
                 let next_prefix = qualified_push(prefix, &name);
                 let mut cursor = body.walk();
                 for member in body.children(&mut cursor) {
-                    if member.kind() == "method_definition"
-                        && let Some(mname) = member.child_by_field_name("name")
-                    {
-                        let method = ctx.slice(mname).trim().to_owned();
-                        let mqname = ctx.push_symbol(
-                            SymbolKind::Fn,
-                            method,
-                            &next_prefix,
-                            qname.clone(),
-                            vis,
-                            member,
-                        );
-                        if let Some(mbody) = member.child_by_field_name("body") {
-                            collect_ts_js_calls(ctx, mbody, mqname.as_deref());
-                        }
+                    if member.kind() != "method_definition" {
+                        continue;
+                    }
+                    let Some(mname) = member.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let method = ctx.slice(mname).trim().to_owned();
+                    let mqname = ctx.push_symbol(
+                        SymbolKind::Fn,
+                        method,
+                        &next_prefix,
+                        qname.clone(),
+                        vis,
+                        member,
+                    );
+                    if let Some(mbody) = member.child_by_field_name("body") {
+                        collect_ts_js_calls(ctx, mbody, mqname.as_deref());
                     }
                 }
             }
@@ -902,15 +931,7 @@ fn extract_ts_heritage(ctx: &mut ExtractCtx<'_>, class_node: tree_sitter::Node<'
                     let mut ccursor = clause.walk();
                     for item in clause.children(&mut ccursor) {
                         if matches!(item.kind(), "type_identifier" | "identifier") {
-                            let target = ctx.slice(item).trim().to_owned();
-                            if !target.is_empty() {
-                                ctx.references.push(ParsedReference {
-                                    kind: ReferenceKind::Implements,
-                                    source_symbol: None,
-                                    source_override: Some(owner.to_owned()),
-                                    target,
-                                });
-                            }
+                            push_implements_reference(ctx, item, owner);
                         }
                     }
                 }
@@ -926,32 +947,33 @@ fn collect_ts_js_calls(
 ) {
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
-        if cur.kind() == "call_expression"
-            && let Some(func) = cur.child_by_field_name("function")
-        {
-            let target = match func.kind() {
-                "identifier" => Some(ctx.slice(func).trim().to_owned()),
-                "member_expression" => func
-                    .child_by_field_name("property")
-                    .map(|p| ctx.slice(p).trim().to_owned()),
-                _ => None,
-            };
-            if let Some(name) = target
-                && !name.is_empty()
-            {
-                ctx.references.push(ParsedReference {
-                    kind: ReferenceKind::Calls,
-                    source_symbol: enclosing_fn.map(str::to_owned),
-                    source_override: None,
-                    target: name,
-                });
-            }
+        if cur.kind() == "call_expression" {
+            collect_ts_js_call(ctx, cur, enclosing_fn);
         }
         let mut cursor = cur.walk();
         for child in cur.children(&mut cursor) {
             stack.push(child);
         }
     }
+}
+
+fn collect_ts_js_call(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let target = match func.kind() {
+        "identifier" => ctx.slice(func).trim().to_owned(),
+        "member_expression" => match func.child_by_field_name("property") {
+            Some(property) => ctx.slice(property).trim().to_owned(),
+            None => return,
+        },
+        _ => return,
+    };
+    push_call_reference(ctx, enclosing_fn, target);
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,20 +1042,11 @@ fn extract_python(
                     raw_node,
                 );
                 if let Some(supers) = node.child_by_field_name("superclasses") {
+                    let owner = qname.clone().unwrap_or_else(|| name.clone());
                     let mut scursor = supers.walk();
                     for sup in supers.children(&mut scursor) {
                         if matches!(sup.kind(), "identifier" | "attribute") {
-                            let target = ctx.slice(sup).trim().to_owned();
-                            if !target.is_empty() {
-                                ctx.references.push(ParsedReference {
-                                    kind: ReferenceKind::Implements,
-                                    source_symbol: None,
-                                    source_override: Some(
-                                        qname.clone().unwrap_or_else(|| name.clone()),
-                                    ),
-                                    target,
-                                });
-                            }
+                            push_implements_reference(ctx, sup, &owner);
                         }
                     }
                 }
@@ -1113,32 +1126,33 @@ fn collect_python_calls(
 ) {
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
-        if cur.kind() == "call"
-            && let Some(func) = cur.child_by_field_name("function")
-        {
-            let target = match func.kind() {
-                "identifier" => Some(ctx.slice(func).trim().to_owned()),
-                "attribute" => func
-                    .child_by_field_name("attribute")
-                    .map(|attr| ctx.slice(attr).trim().to_owned()),
-                _ => None,
-            };
-            if let Some(name) = target
-                && !name.is_empty()
-            {
-                ctx.references.push(ParsedReference {
-                    kind: ReferenceKind::Calls,
-                    source_symbol: enclosing_fn.map(str::to_owned),
-                    source_override: None,
-                    target: name,
-                });
-            }
+        if cur.kind() == "call" {
+            collect_python_call(ctx, cur, enclosing_fn);
         }
         let mut cursor = cur.walk();
         for child in cur.children(&mut cursor) {
             stack.push(child);
         }
     }
+}
+
+fn collect_python_call(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let target = match func.kind() {
+        "identifier" => ctx.slice(func).trim().to_owned(),
+        "attribute" => match func.child_by_field_name("attribute") {
+            Some(attribute) => ctx.slice(attribute).trim().to_owned(),
+            None => return,
+        },
+        _ => return,
+    };
+    push_call_reference(ctx, enclosing_fn, target);
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,48 +1248,66 @@ fn collect_nix_calls_and_imports(
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
         if cur.kind() == "apply_expression" {
-            let func = cur.child_by_field_name("function");
-            let arg = cur.child_by_field_name("argument");
-            if let Some(f) = func {
-                let ftext = ctx.slice(f).trim();
-                if ftext == "import"
-                    && let Some(a) = arg
-                {
-                    let target = ctx.slice(a).trim().to_owned();
-                    if !target.is_empty() {
-                        ctx.references.push(ParsedReference {
-                            kind: ReferenceKind::Imports,
-                            source_symbol: enclosing_fn.map(str::to_owned),
-                            source_override: None,
-                            target,
-                        });
-                    }
-                } else {
-                    let callee = match f.kind() {
-                        "variable_expression" => Some(ftext.to_owned()),
-                        "select_expression" => f
-                            .child_by_field_name("attrpath")
-                            .map(|ap| ctx.slice(ap).trim().to_owned()),
-                        _ => None,
-                    };
-                    if let Some(target) = callee
-                        && !target.is_empty()
-                    {
-                        ctx.references.push(ParsedReference {
-                            kind: ReferenceKind::Calls,
-                            source_symbol: enclosing_fn.map(str::to_owned),
-                            source_override: None,
-                            target,
-                        });
-                    }
-                }
-            }
+            collect_nix_apply(ctx, cur, enclosing_fn);
         }
         let mut cursor = cur.walk();
         for child in cur.children(&mut cursor) {
             stack.push(child);
         }
     }
+}
+
+fn collect_nix_apply(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let arg = node.child_by_field_name("argument");
+    let ftext = ctx.slice(func).trim();
+    if ftext == "import"
+        && let Some(a) = arg
+    {
+        push_nix_import(ctx, a, enclosing_fn);
+        return;
+    }
+    push_nix_call(ctx, func, ftext, enclosing_fn);
+}
+
+fn push_nix_import(
+    ctx: &mut ExtractCtx<'_>,
+    node: tree_sitter::Node<'_>,
+    enclosing_fn: Option<&str>,
+) {
+    let target = ctx.slice(node).trim().to_owned();
+    if target.is_empty() {
+        return;
+    }
+    ctx.references.push(ParsedReference {
+        kind: ReferenceKind::Imports,
+        source_symbol: enclosing_fn.map(str::to_owned),
+        source_override: None,
+        target,
+    });
+}
+
+fn push_nix_call(
+    ctx: &mut ExtractCtx<'_>,
+    func: tree_sitter::Node<'_>,
+    ftext: &str,
+    enclosing_fn: Option<&str>,
+) {
+    let target = match func.kind() {
+        "variable_expression" => ftext.to_owned(),
+        "select_expression" => match func.child_by_field_name("attrpath") {
+            Some(attrpath) => ctx.slice(attrpath).trim().to_owned(),
+            None => return,
+        },
+        _ => return,
+    };
+    push_call_reference(ctx, enclosing_fn, target);
 }
 
 fn unquote(raw: &str) -> String {
@@ -1285,7 +1317,8 @@ fn unquote(raw: &str) -> String {
             || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
             || (trimmed.starts_with('`') && trimmed.ends_with('`')))
     {
-        trimmed[1..trimmed.len() - 1].to_owned()
+        let end = trimmed.len().saturating_sub(1);
+        trimmed[1..end].to_owned()
     } else {
         trimmed.to_owned()
     }
@@ -1318,7 +1351,7 @@ pub(crate) struct ResolvedEdge {
 /// Lookup index across all files and symbols in a repository.
 pub(crate) struct RepoSymbolTable {
     pub(crate) files: BTreeMap<String, mneme_core::RecordId>,
-    pub(crate) by_file_qname: BTreeMap<(String, String), IndexedSymbolRef>,
+    pub(crate) by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>>,
     pub(crate) by_qname: BTreeMap<String, Vec<IndexedSymbolRef>>,
     pub(crate) by_name: BTreeMap<String, Vec<IndexedSymbolRef>>,
 }
@@ -1328,14 +1361,17 @@ impl RepoSymbolTable {
         files: BTreeMap<String, mneme_core::RecordId>,
         symbols: Vec<IndexedSymbolRef>,
     ) -> Self {
-        let mut by_file_qname = BTreeMap::new();
+        let mut by_file_qname: BTreeMap<String, BTreeMap<String, IndexedSymbolRef>> =
+            BTreeMap::new();
+        for sym in &symbols {
+            by_file_qname
+                .entry(sym.file_path.clone())
+                .or_default()
+                .insert(sym.qualified_name.clone(), sym.clone());
+        }
         let mut by_qname: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
         let mut by_name: BTreeMap<String, Vec<IndexedSymbolRef>> = BTreeMap::new();
         for sym in symbols {
-            by_file_qname.insert(
-                (sym.file_path.clone(), sym.qualified_name.clone()),
-                sym.clone(),
-            );
             by_qname
                 .entry(sym.qualified_name.clone())
                 .or_default()
@@ -1356,16 +1392,14 @@ impl RepoSymbolTable {
             return Vec::new();
         };
         let mut edges = BTreeSet::new();
-        let mut imported_files: Vec<String> = Vec::new();
+        let mut imported_files: Vec<String> = Vec::with_capacity(parsed.references.len());
 
         // First pass: resolve imports so calls can prefer symbols in imported files.
         for r in &parsed.references {
             if r.kind != ReferenceKind::Imports {
                 continue;
             }
-            if let Some(target_file) =
-                resolve_import_to_file(&parsed.path, parsed.language, &r.target, &self.files)
-            {
+            if let Some(target_file) = resolve_import_to_file(parsed, &r.target, &self.files) {
                 if let Some(&target_file_id) = self.files.get(&target_file)
                     && target_file_id != file_id
                 {
@@ -1373,7 +1407,11 @@ impl RepoSymbolTable {
                     let from_id = r
                         .source_symbol
                         .as_deref()
-                        .and_then(|q| self.by_file_qname.get(&(parsed.path.clone(), q.to_owned())))
+                        .and_then(|q| {
+                            self.by_file_qname
+                                .get(&parsed.path)
+                                .and_then(|by_qname| by_qname.get(q))
+                        })
                         .map_or(file_id, |s| s.record_id);
                     edges.insert(ResolvedEdge {
                         relation_type: "imports",
@@ -1382,13 +1420,16 @@ impl RepoSymbolTable {
                         origin_file: parsed.path.clone(),
                     });
                 }
-            } else if let Some(target_sym) =
-                self.resolve_symbol(&parsed.path, &imported_files, &r.target)
+            } else if let Some(target_sym) = self.resolve_symbol(parsed, &imported_files, &r.target)
             {
                 let from_id = r
                     .source_symbol
                     .as_deref()
-                    .and_then(|q| self.by_file_qname.get(&(parsed.path.clone(), q.to_owned())))
+                    .and_then(|q| {
+                        self.by_file_qname
+                            .get(&parsed.path)
+                            .and_then(|by_qname| by_qname.get(q))
+                    })
                     .map_or(file_id, |s| s.record_id);
                 if from_id != target_sym.record_id {
                     edges.insert(ResolvedEdge {
@@ -1411,12 +1452,12 @@ impl RepoSymbolTable {
                     };
                     let Some(src_sym) = self
                         .by_file_qname
-                        .get(&(parsed.path.clone(), src_qname.to_owned()))
+                        .get(&parsed.path)
+                        .and_then(|by_qname| by_qname.get(src_qname))
                     else {
                         continue;
                     };
-                    let Some(dst_sym) =
-                        self.resolve_symbol(&parsed.path, &imported_files, &r.target)
+                    let Some(dst_sym) = self.resolve_symbol(parsed, &imported_files, &r.target)
                     else {
                         continue;
                     };
@@ -1442,13 +1483,11 @@ impl RepoSymbolTable {
                     let Some(owner_name) = r.source_override.as_deref() else {
                         continue;
                     };
-                    let Some(src_sym) =
-                        self.resolve_symbol(&parsed.path, &imported_files, owner_name)
+                    let Some(src_sym) = self.resolve_symbol(parsed, &imported_files, owner_name)
                     else {
                         continue;
                     };
-                    let Some(dst_sym) =
-                        self.resolve_symbol(&parsed.path, &imported_files, &r.target)
+                    let Some(dst_sym) = self.resolve_symbol(parsed, &imported_files, &r.target)
                     else {
                         continue;
                     };
@@ -1468,21 +1507,24 @@ impl RepoSymbolTable {
 
     fn resolve_symbol(
         &self,
-        current_file: &str,
+        parsed: &ParsedFile,
         imported_files: &[String],
         query: &str,
     ) -> Option<&IndexedSymbolRef> {
+        let current_file = parsed.path.as_str();
         let normalized = query.strip_prefix("crate::").unwrap_or(query);
         if let Some(exact) = self
             .by_file_qname
-            .get(&(current_file.to_owned(), normalized.to_owned()))
+            .get(current_file)
+            .and_then(|by_qname| by_qname.get(normalized))
         {
             return Some(exact);
         }
         let short = normalized.rsplit("::").next().unwrap_or(normalized);
         if let Some(local) = self
             .by_file_qname
-            .get(&(current_file.to_owned(), short.to_owned()))
+            .get(current_file)
+            .and_then(|by_qname| by_qname.get(short))
         {
             return Some(local);
         }
@@ -1507,32 +1549,28 @@ impl RepoSymbolTable {
 }
 
 fn resolve_import_to_file(
-    importer_path: &str,
-    language: LanguageKind,
+    parsed: &ParsedFile,
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
-    let dir = importer_path
-        .rsplit_once('/')
-        .map_or("", |(parent, _)| parent);
-
-    match language {
-        LanguageKind::Rust => resolve_rust_import(importer_path, dir, target, files),
+    match parsed.language {
+        LanguageKind::Rust => resolve_rust_import(parsed, target, files),
         LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
-            resolve_relative_js_import(dir, target, files)
+            resolve_relative_js_import(parsed, target, files)
         }
-        LanguageKind::Python => resolve_python_import(dir, target, files),
-        LanguageKind::Nix => resolve_nix_import(dir, target, files),
+        LanguageKind::Python => resolve_python_import(parsed, target, files),
+        LanguageKind::Nix => resolve_nix_import(parsed, target, files),
         LanguageKind::Other => None,
     }
 }
 
 fn resolve_rust_import(
-    importer_path: &str,
-    dir: &str,
+    parsed: &ParsedFile,
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
+    let importer_path = parsed.path.as_str();
+    let dir = parent_dir(importer_path);
     if let Some(mod_name) = target.strip_prefix("mod::") {
         let stem = importer_path
             .rsplit_once('/')
@@ -1602,14 +1640,14 @@ fn crate_src_root(importer_path: &str, files: &BTreeMap<String, mneme_core::Reco
 }
 
 fn resolve_relative_js_import(
-    dir: &str,
+    parsed: &ParsedFile,
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     if !target.starts_with("./") && !target.starts_with("../") {
         return None;
     }
-    let normalized = normalize_rel(dir, target);
+    let normalized = normalize_rel(parent_dir(&parsed.path), target);
     [
         normalized.clone(),
         format!("{normalized}.ts"),
@@ -1625,30 +1663,31 @@ fn resolve_relative_js_import(
 }
 
 fn resolve_python_import(
-    dir: &str,
+    parsed: &ParsedFile,
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
+    let dir = parent_dir(&parsed.path);
     let dots = target.chars().take_while(|ch| *ch == '.').count();
     let rest = &target[dots..];
-    let mut base = dir.to_owned();
+    let mut base = dir;
     if dots > 1 {
         for _ in 1..dots {
-            base = base.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
+            base = parent_dir(base);
         }
     }
     let rel_mod = rest.replace('.', "/");
-    let search_base = if dots > 0 { base } else { String::new() };
+    let search_base = if dots > 0 { base } else { "" };
     let candidate_file = if rel_mod.is_empty() {
-        join_rel(&search_base, "__init__.py")
+        join_rel(search_base, "__init__.py")
     } else {
-        join_rel(&search_base, &format!("{rel_mod}.py"))
+        join_rel(search_base, &format!("{rel_mod}.py"))
     };
     if files.contains_key(&candidate_file) {
         return Some(candidate_file);
     }
     if !rel_mod.is_empty() {
-        let pkg_init = join_rel(&search_base, &format!("{rel_mod}/__init__.py"));
+        let pkg_init = join_rel(search_base, &format!("{rel_mod}/__init__.py"));
         if files.contains_key(&pkg_init) {
             return Some(pkg_init);
         }
@@ -1657,14 +1696,14 @@ fn resolve_python_import(
 }
 
 fn resolve_nix_import(
-    dir: &str,
+    parsed: &ParsedFile,
     target: &str,
     files: &BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<String> {
     if !target.starts_with("./") && !target.starts_with("../") {
         return None;
     }
-    let normalized = normalize_rel(dir, target);
+    let normalized = normalize_rel(parent_dir(&parsed.path), target);
     if files.contains_key(&normalized) {
         return Some(normalized);
     }
@@ -1673,6 +1712,10 @@ fn resolve_nix_import(
         return Some(default_nix);
     }
     None
+}
+
+fn parent_dir(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 fn join_rel(base: &str, tail: &str) -> String {
@@ -1707,19 +1750,19 @@ fn normalize_rel(base_dir: &str, rel: &str) -> String {
 /// references and trait/interface implementations.
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ScipDocument {
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) relative_path: String,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) occurrences: Vec<ScipOccurrence>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) symbols: Vec<ScipSymbolInfo>,
 }
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ScipOccurrence {
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) range: Vec<u64>,
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) symbol: String,
     #[serde(default)]
     pub(crate) symbol_roles: u64,
@@ -1727,15 +1770,15 @@ pub(crate) struct ScipOccurrence {
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ScipSymbolInfo {
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) symbol: String,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) relationships: Vec<ScipRelationship>,
 }
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ScipRelationship {
-    #[serde(default)]
+    #[serde(default = "String::new")]
     pub(crate) symbol: String,
     #[serde(default)]
     pub(crate) is_implementation: bool,
@@ -1743,7 +1786,7 @@ pub(crate) struct ScipRelationship {
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ScipIndex {
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub(crate) documents: Vec<ScipDocument>,
 }
 
@@ -1765,13 +1808,14 @@ pub(crate) fn extract_scip_edges(
             if (occ.symbol_roles & 1) != 0
                 && let Some(line) = occ.range.first().copied()
             {
-                let line1 = line + 1;
+                let line1 = line.saturating_add(1);
                 if let Some(matched) = file_syms
                     .iter()
                     .find(|s| line1 >= s.start_line && line1 <= s.end_line)
                     && let Some(rec) = table
                         .by_file_qname
-                        .get(&(doc.relative_path.clone(), matched.qualified_name.clone()))
+                        .get(&doc.relative_path)
+                        .and_then(|by_qname| by_qname.get(&matched.qualified_name))
                 {
                     def_map.insert(occ.symbol.clone(), rec.record_id);
                 }
@@ -1809,7 +1853,11 @@ pub(crate) fn extract_scip_edges(
             let Some(&dst_id) = def_map.get(&occ.symbol) else {
                 continue;
             };
-            let line1 = occ.range.first().copied().map_or(0, |l| l + 1);
+            let line1 = occ
+                .range
+                .first()
+                .copied()
+                .map_or(0, |line| line.saturating_add(1));
             let enclosing_id = file_syms
                 .and_then(|syms| {
                     syms.iter().find(|s| {
@@ -1821,7 +1869,8 @@ pub(crate) fn extract_scip_edges(
                 .and_then(|s| {
                     table
                         .by_file_qname
-                        .get(&(doc.relative_path.clone(), s.qualified_name.clone()))
+                        .get(&doc.relative_path)
+                        .and_then(|by_qname| by_qname.get(&s.qualified_name))
                 })
                 .map_or(file_id, |r| r.record_id);
             if enclosing_id == dst_id {

@@ -6,7 +6,6 @@
 //! 3. Rarity-weighted TF-IDF lexical neighborhood pairs (`lexically_similar`).
 
 use sha2::Digest as _;
-use std::collections::BTreeMap;
 
 const MAX_SHARED_TERMS: usize = 5;
 const MIN_MENTION_LEN: usize = 4;
@@ -76,7 +75,7 @@ pub(crate) struct ProposedRelation {
     pub(crate) relation_type: String,
     pub(crate) from: mneme_core::RecordId,
     pub(crate) to: mneme_core::RecordId,
-    pub(crate) properties: BTreeMap<String, String>,
+    pub(crate) properties: std::collections::BTreeMap<String, String>,
 }
 
 /// Deterministic output of a relation-discovery pass.
@@ -117,20 +116,22 @@ pub(crate) fn discover_relations(
         documents
     };
 
-    let mut entities_by_id: BTreeMap<mneme_core::RecordId, ProposedEntity> = BTreeMap::new();
-    let mut relations_by_id: BTreeMap<mneme_core::RecordId, ProposedRelation> = BTreeMap::new();
+    let mut entities_by_id: std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity> =
+        std::collections::BTreeMap::new();
+    let mut relations_by_id: std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation> =
+        std::collections::BTreeMap::new();
 
     // 1. Canonical headers & links (author, GitHub repo, arXiv ID)
     for doc in bounded_docs {
-        extract_author_relation(doc, &mut entities_by_id, &mut relations_by_id);
-        extract_canonical_links(doc, &mut entities_by_id, &mut relations_by_id);
+        author_relation(doc, &mut entities_by_id, &mut relations_by_id);
+        canonical_links(doc, &mut entities_by_id, &mut relations_by_id);
     }
 
     // 2. Unlinked mentions of existing canonical entities (word-boundary, exact byte span)
-    extract_unlinked_mentions(bounded_docs, existing_entities, &mut relations_by_id);
+    unlinked_mentions(bounded_docs, existing_entities, &mut relations_by_id);
 
     // 3. Rarity-weighted TF-IDF lexical neighborhoods
-    extract_lexical_neighbors(bounded_docs, config, &mut relations_by_id);
+    lexical_neighbors(bounded_docs, config, &mut relations_by_id);
 
     DiscoveryPlan {
         entities: entities_by_id.into_values().collect(),
@@ -139,7 +140,7 @@ pub(crate) fn discover_relations(
 }
 
 fn ensure_entity(
-    entities: &mut BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
     external_id: &str,
     entity_type: &str,
     label: &str,
@@ -156,11 +157,11 @@ fn ensure_entity(
 }
 
 fn insert_relation(
-    relations: &mut BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
     relation_type: &str,
     from: mneme_core::RecordId,
     to: mneme_core::RecordId,
-    mut properties: BTreeMap<String, String>,
+    mut properties: std::collections::BTreeMap<String, String>,
 ) {
     if from == to {
         return;
@@ -180,10 +181,10 @@ fn insert_relation(
         });
 }
 
-fn extract_author_relation(
+fn author_relation(
     doc: &DocumentInput,
-    entities: &mut BTreeMap<mneme_core::RecordId, ProposedEntity>,
-    relations: &mut BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
     for line in doc.text.lines() {
         let Some(rest) = line.strip_prefix(":author:") else {
@@ -193,26 +194,26 @@ fn extract_author_relation(
         if raw.is_empty() {
             continue;
         }
-        let slug = extract_handle(raw).unwrap_or_else(|| sanitize_slug(raw));
+        let slug = handle(raw).unwrap_or_else(|| sanitize_slug(raw));
         if slug.is_empty() {
             continue;
         }
         let target = ensure_entity(entities, &format!("author-{slug}"), "author", raw);
-        let mut props = BTreeMap::new();
+        let mut props = std::collections::BTreeMap::new();
         props.insert("source-document".to_owned(), doc.document_id.to_hex());
         insert_relation(relations, "authored_by", doc.entity_id, target, props);
         break;
     }
 }
 
-fn extract_canonical_links(
+fn canonical_links(
     doc: &DocumentInput,
-    entities: &mut BTreeMap<mneme_core::RecordId, ProposedEntity>,
-    relations: &mut BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
-    let mut offset = 0;
-    while let Some(pos) = find_http_start(&doc.text[offset..]) {
-        let start = offset + pos;
+    let mut offset_bytes = 0;
+    while let Some(pos) = find_http_start(&doc.text[offset_bytes..]) {
+        let start = offset_bytes + pos;
         let tail = &doc.text[start..];
         let end_rel = tail
             .find(|ch: char| {
@@ -220,12 +221,12 @@ fn extract_canonical_links(
             })
             .unwrap_or(tail.len());
         let url = tail[..end_rel].trim_end_matches(['.', ',', ';', ':']);
-        offset = start + end_rel.max(1);
+        offset_bytes = start + end_rel.max(1);
 
         if let Some(repo) = parse_github_repo(url) {
             let ext = format!("repo-{}", repo.replace('/', "__"));
             let target = ensure_entity(entities, &ext, "repo", &format!("github.com/{repo}"));
-            let mut props = BTreeMap::new();
+            let mut props = std::collections::BTreeMap::new();
             props.insert("source-document".to_owned(), doc.document_id.to_hex());
             props.insert("span-start".to_owned(), start.to_string());
             props.insert("span-end".to_owned(), (start + url.len()).to_string());
@@ -233,7 +234,7 @@ fn extract_canonical_links(
         } else if let Some(arxiv_id) = parse_arxiv_id(url) {
             let ext = format!("arxiv-{arxiv_id}");
             let target = ensure_entity(entities, &ext, "paper", &format!("arXiv:{arxiv_id}"));
-            let mut props = BTreeMap::new();
+            let mut props = std::collections::BTreeMap::new();
             props.insert("source-document".to_owned(), doc.document_id.to_hex());
             props.insert("span-start".to_owned(), start.to_string());
             props.insert("span-end".to_owned(), (start + url.len()).to_string());
@@ -242,10 +243,10 @@ fn extract_canonical_links(
     }
 }
 
-fn extract_unlinked_mentions(
+fn unlinked_mentions(
     documents: &[DocumentInput],
     existing_entities: &[EntityInput],
-    relations: &mut BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
     let candidates: Vec<(&EntityInput, String)> = existing_entities
         .iter()
@@ -272,7 +273,7 @@ fn extract_unlinked_mentions(
                 continue;
             }
             if let Some((start, end)) = find_word_boundary_match(&lower, needle) {
-                let mut props = BTreeMap::new();
+                let mut props = std::collections::BTreeMap::new();
                 props.insert("source-document".to_owned(), doc.document_id.to_hex());
                 props.insert("span-start".to_owned(), start.to_string());
                 props.insert("span-end".to_owned(), end.to_string());
@@ -288,20 +289,21 @@ fn extract_unlinked_mentions(
     }
 }
 
-fn extract_lexical_neighbors(
+fn lexical_neighbors(
     documents: &[DocumentInput],
     config: &DiscoveryConfig,
-    relations: &mut BTreeMap<mneme_core::RecordId, ProposedRelation>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
     let doc_count = documents.len();
     if doc_count < 2 || config.top_k == 0 {
         return;
     }
 
-    let mut term_freqs: Vec<BTreeMap<String, usize>> = Vec::with_capacity(doc_count);
-    let mut doc_freq: BTreeMap<String, usize> = BTreeMap::new();
+    let mut term_freqs: Vec<std::collections::BTreeMap<String, usize>> =
+        Vec::with_capacity(doc_count);
+    let mut doc_freq: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for doc in documents {
-        let mut tf: BTreeMap<String, usize> = BTreeMap::new();
+        let mut tf: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
         for token in tokenize(&doc.title).into_iter().chain(tokenize(&doc.text)) {
             *tf.entry(token).or_insert(0) += 1;
         }
@@ -313,12 +315,13 @@ fn extract_lexical_neighbors(
 
     let max_df = ((doc_count as f64) * 0.50).ceil() as usize;
     let n_f64 = doc_count as f64;
-    let mut vectors: Vec<BTreeMap<String, f64>> = Vec::with_capacity(doc_count);
+    let mut vectors: Vec<std::collections::BTreeMap<String, f64>> = Vec::with_capacity(doc_count);
     let mut norms: Vec<f64> = Vec::with_capacity(doc_count);
-    let mut inverted: BTreeMap<String, Vec<(usize, f64)>> = BTreeMap::new();
+    let mut inverted: std::collections::BTreeMap<String, Vec<(usize, f64)>> =
+        std::collections::BTreeMap::new();
 
     for (idx, tf) in term_freqs.iter().enumerate() {
-        let mut vec_map = BTreeMap::new();
+        let mut vec_map = std::collections::BTreeMap::new();
         let mut norm_sq = 0.0_f64;
         for (term, &count) in tf {
             let df = doc_freq.get(term).copied().unwrap_or(0);
@@ -348,7 +351,7 @@ fn extract_lexical_neighbors(
         if norms[idx] == 0.0 {
             continue;
         }
-        let mut dots: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut dots: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
         for (term, &weight) in vec_map {
             if let Some(postings) = inverted.get(term) {
                 for &(other, other_weight) in postings {
@@ -389,7 +392,7 @@ fn extract_lexical_neighbors(
                 (right_id, left_id)
             };
             let shared = top_shared_terms(&vectors[idx], &vectors[other]);
-            let mut props = BTreeMap::new();
+            let mut props = std::collections::BTreeMap::new();
             props.insert("cosine".to_owned(), format!("{cosine:.3}"));
             props.insert("shared-terms".to_owned(), shared.join(", "));
             insert_relation(relations, "lexically_similar", from, to, props);
@@ -397,7 +400,10 @@ fn extract_lexical_neighbors(
     }
 }
 
-fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> Vec<String> {
+fn top_shared_terms(
+    left: &std::collections::BTreeMap<String, f64>,
+    right: &std::collections::BTreeMap<String, f64>,
+) -> Vec<String> {
     let mut pairs: Vec<(f64, String)> = left
         .iter()
         .filter_map(|(term, &lw)| right.get(term).map(|&rw| (lw * rw, term.clone())))
@@ -494,7 +500,7 @@ fn parse_arxiv_id(url: &str) -> Option<String> {
     }
 }
 
-fn extract_handle(raw: &str) -> Option<String> {
+fn handle(raw: &str) -> Option<String> {
     let at = raw.find('@')?;
     let handle: String = raw[at + 1..]
         .chars()
@@ -510,14 +516,14 @@ fn extract_handle(raw: &str) -> Option<String> {
 
 fn sanitize_slug(raw: &str) -> String {
     let mut slug = String::new();
-    let mut last_dash = true;
+    let mut is_last_dash = true;
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash {
+            is_last_dash = false;
+        } else if !is_last_dash {
             slug.push('-');
-            last_dash = true;
+            is_last_dash = true;
         }
     }
     slug.trim_matches('-').to_owned()
@@ -528,17 +534,17 @@ fn truncate_label(label: &str, max_chars: usize) -> String {
 }
 
 fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
-    let mut offset = 0;
+    let mut offset_bytes = 0;
     let bytes = haystack.as_bytes();
-    while let Some(pos) = haystack[offset..].find(needle) {
-        let start = offset + pos;
+    while let Some(pos) = haystack[offset_bytes..].find(needle) {
+        let start = offset_bytes + pos;
         let end = start + needle.len();
-        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if before_ok && after_ok {
+        let is_before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let is_after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if is_before_ok && is_after_ok {
             return Some((start, end));
         }
-        offset = start + 1;
+        offset_bytes = start + 1;
     }
     None
 }

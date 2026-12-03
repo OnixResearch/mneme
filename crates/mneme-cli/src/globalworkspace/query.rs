@@ -7,11 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::globalworkspace::{
-    GLOBAL_WORKSPACE_BUNDLE_SCHEMA, NON_CLAIMS_STATEMENT, SourceRef, WorkspaceError,
-    collect_eligible_source_refs, render_claim_value, usize_to_u64,
-};
-
 /// Whether explicitly disputed assertions are included alongside accepted beliefs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisputedPolicy {
@@ -155,7 +150,7 @@ impl Default for WorkspaceOpinion {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceArgumentationVerdict {
     pub status: String,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    #[serde(skip_serializing_if = "Vec::is_empty", default = "Vec::new")]
     pub defeats: Vec<String>,
 }
 
@@ -182,12 +177,12 @@ pub struct WorkspaceClaimItem {
     pub timestamp: String,
     pub valid_time: ValidTimeInfo,
     pub score: f64,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub salience_activation: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub independent_event_count: Option<u64>,
     pub text_truncated: bool,
-    pub source_refs: Vec<SourceRef>,
+    pub source_refs: Vec<crate::globalworkspace::SourceRef>,
     pub conflict_flags: Vec<ConflictFlag>,
     pub recent_retraction_flags: Vec<RecentRetractionFlag>,
     #[serde(default)]
@@ -208,7 +203,7 @@ pub struct WorkspaceBundle {
     pub at: String,
     pub budget: WorkspaceBudget,
     pub epistemic_summary: EpistemicSummary,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub abstention_signal: Option<AbstentionSignal>,
     pub items: Vec<WorkspaceClaimItem>,
 }
@@ -254,7 +249,7 @@ type EpisodeRefMap = BTreeMap<mneme_core::RecordId, Vec<(SalienceEventKey, i64)>
 pub fn workspace_query(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
-) -> Result<BoundedWorkspaceBundle, WorkspaceError> {
+) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     workspace_query_with_options(workspace, request, &WorkspaceQueryOptions::default())
 }
 
@@ -265,39 +260,41 @@ pub fn workspace_query_with_options(
     workspace: &mut mneme_store::Workspace,
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
-) -> Result<BoundedWorkspaceBundle, WorkspaceError> {
+) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     if request.actor.trim().is_empty() {
-        return Err(WorkspaceError::InvalidInput(
+        return Err(crate::globalworkspace::WorkspaceError::InvalidInput(
             "actor must be non-empty".to_owned(),
         ));
     }
 
     let suppressions = workspace
         .active_suppressions()
-        .map_err(|error| WorkspaceError::Store(error.to_string()))?;
+        .map_err(|error| crate::globalworkspace::WorkspaceError::Store(error.to_string()))?;
 
     let view = {
         let memory = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
         memory
             .view()
-            .map_err(|error| WorkspaceError::Memory(error.to_string()))?
+            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?
     };
 
     let revision = view.revision();
     let eligibility_generation = view.snapshot().eligibility_generation;
     let target_scopes = resolve_target_scopes(&view, request.scope.as_ref());
     let scope_set: BTreeSet<mneme_core::ScopeId> = target_scopes.iter().cloned().collect();
-    let include_disputed = matches!(request.disputed_policy, DisputedPolicy::Include);
+    let should_include_disputed = matches!(request.disputed_policy, DisputedPolicy::Include);
 
     // Run Mneme's real deterministic lexical recall over the exact pinned revision
     // when a non-empty query string is supplied.
     let recall_scores = collect_recall_scores(
         workspace,
-        request,
-        revision,
-        &target_scopes,
-        request.disputed_policy,
-        options.calibration.as_ref(),
+        RecallInput {
+            request,
+            revision,
+            scopes: &target_scopes,
+            disputed_policy: request.disputed_policy,
+            calibration: options.calibration.as_ref(),
+        },
     )?;
 
     // Collect entity labels for lexical matching against subject names.
@@ -314,7 +311,7 @@ pub fn workspace_query_with_options(
     // claims and build metadata-only recent-retraction lookups (never leaking text).
     let all_assertions = view
         .assertions()
-        .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+        .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
     let mut retracted_or_superseded_excluded: u64 = 0;
     let mut provisional_excluded: u64 = 0;
     let mut retracted_by_subject_pred: BTreeMap<
@@ -359,10 +356,11 @@ pub fn workspace_query_with_options(
                 );
             }
             mneme_core::Lifecycle::Accepted | mneme_core::Lifecycle::Disputed => {
-                let (eligible_refs, _) = collect_eligible_source_refs(&view, assertion);
-                let evidence_ineligible =
+                let (eligible_refs, _) =
+                    crate::globalworkspace::collect_eligible_source_refs(&view, assertion);
+                let is_evidence_ineligible =
                     !assertion.evidence.is_empty() && eligible_refs.is_empty();
-                if is_suppressed || evidence_ineligible {
+                if is_suppressed || is_evidence_ineligible {
                     retracted_or_superseded_excluded =
                         retracted_or_superseded_excluded.saturating_add(1);
                     record_retracted_meta(
@@ -395,11 +393,11 @@ pub fn workspace_query_with_options(
             scope: scope.clone(),
             at: request.at,
             include_hypothetical: false,
-            include_disputed,
+            include_disputed: should_include_disputed,
         };
         let active_beliefs = view
             .current_beliefs(&belief_view)
-            .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
 
         for assertion in active_beliefs {
             // Defense-in-depth guard: never leak retracted, superseded, provisional, or suppressed claims.
@@ -414,13 +412,13 @@ pub fn workspace_query_with_options(
             }
 
             let (source_refs, withdrawn_claim_sources) =
-                collect_eligible_source_refs(&view, &assertion);
+                crate::globalworkspace::collect_eligible_source_refs(&view, &assertion);
             // If the assertion cited evidence and none remains eligible, exclude it.
             if !assertion.evidence.is_empty() && source_refs.is_empty() {
                 continue;
             }
 
-            let claim_text = render_claim_value(&assertion.value);
+            let claim_text = crate::globalworkspace::render_claim_value(&assertion.value);
             let subject_label = entity_labels
                 .get(&assertion.subject)
                 .map(String::as_str)
@@ -498,7 +496,9 @@ pub fn workspace_query_with_options(
 
             let raw_verdict = view
                 .argumentation_verdict(assertion.record.record_id)
-                .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+                .map_err(|error| {
+                    crate::globalworkspace::WorkspaceError::Memory(error.to_string())
+                })?;
             let argumentation = WorkspaceArgumentationVerdict {
                 status: raw_verdict.status.name().to_owned(),
                 defeats: raw_verdict
@@ -507,9 +507,9 @@ pub fn workspace_query_with_options(
                     .map(|reason| format!("{}:{}", reason.kind.name(), reason.attacker.to_hex()))
                     .collect(),
             };
-            let raw_opinion = view
-                .opinion(assertion.record.record_id)
-                .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+            let raw_opinion = view.opinion(assertion.record.record_id).map_err(|error| {
+                crate::globalworkspace::WorkspaceError::Memory(error.to_string())
+            })?;
             let opinion = WorkspaceOpinion {
                 b: raw_opinion.b(),
                 d: raw_opinion.d(),
@@ -555,12 +555,14 @@ pub fn workspace_query_with_options(
             .then_with(|| left.2.claim_id.cmp(&right.2.claim_id))
     });
 
-    let total_active_matches = usize_to_u64(ranked.len())?;
+    let total_active_matches = crate::globalworkspace::usize_to_u64(ranked.len())?;
     let max_items_clamped = request.max_items.min(total_active_matches);
     let max_items_usize = usize::try_from(max_items_clamped).map_err(|_| {
-        WorkspaceError::InvalidInput("max_items exceeds platform usize range".to_owned())
+        crate::globalworkspace::WorkspaceError::InvalidInput(
+            "max_items exceeds platform usize range".to_owned(),
+        )
     })?;
-    let truncated_by_items = total_active_matches > request.max_items;
+    let is_truncated_by_items = total_active_matches > request.max_items;
     let items: Vec<WorkspaceClaimItem> = ranked
         .into_iter()
         .take(max_items_usize)
@@ -581,8 +583,8 @@ pub fn workspace_query_with_options(
         });
 
     let mut bundle = WorkspaceBundle {
-        schema: GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
-        non_claims: NON_CLAIMS_STATEMENT.to_owned(),
+        schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
+        non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
         workspace_revision: revision.to_hex(),
         eligibility_generation,
         query: request.query.clone(),
@@ -591,9 +593,9 @@ pub fn workspace_query_with_options(
         budget: WorkspaceBudget {
             max_items: request.max_items,
             max_bytes: request.max_bytes,
-            items_returned: usize_to_u64(items.len())?,
+            items_returned: crate::globalworkspace::usize_to_u64(items.len())?,
             serialized_bytes: 0,
-            truncated_by_items,
+            truncated_by_items: is_truncated_by_items,
             truncated_by_bytes: false,
         },
         epistemic_summary: EpistemicSummary {
@@ -627,95 +629,98 @@ fn resolve_target_scopes(
     scopes.into_iter().collect()
 }
 
+struct RecallInput<'a> {
+    request: &'a WorkspaceQueryRequest,
+    revision: mneme_core::WorkspaceRevisionId,
+    scopes: &'a [mneme_core::ScopeId],
+    disputed_policy: DisputedPolicy,
+    calibration: Option<&'a mneme_recall::CalibrationConfig>,
+}
+
 fn collect_recall_scores(
     workspace: &mut mneme_store::Workspace,
-    request: &WorkspaceQueryRequest,
-    revision: mneme_core::WorkspaceRevisionId,
-    scopes: &[mneme_core::ScopeId],
-    disputed_policy: DisputedPolicy,
-    calibration: Option<&mneme_recall::CalibrationConfig>,
-) -> Result<RecallScores, WorkspaceError> {
-    let include_disputed = matches!(disputed_policy, DisputedPolicy::Include);
-    let mut assertions: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
-    let mut sources: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
-    let mut pre_rrf_assertions: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
-    let mut pre_rrf_sources: BTreeMap<mneme_core::RecordId, f64> = BTreeMap::new();
-    let mut recall_omitted_below_threshold: u64 = 0;
-    if request.query.trim().is_empty() || scopes.is_empty() {
-        return Ok(RecallScores {
-            assertions,
-            sources,
-            pre_rrf_assertions,
-            pre_rrf_sources,
-            recall_omitted_below_threshold,
-        });
+    query: RecallInput<'_>,
+) -> Result<RecallScores, crate::globalworkspace::WorkspaceError> {
+    let should_include_disputed = matches!(query.disputed_policy, DisputedPolicy::Include);
+    let mut scores = RecallScores {
+        assertions: BTreeMap::new(),
+        sources: BTreeMap::new(),
+        pre_rrf_assertions: BTreeMap::new(),
+        pre_rrf_sources: BTreeMap::new(),
+        recall_omitted_below_threshold: 0,
+    };
+    if query.request.query.trim().is_empty() || query.scopes.is_empty() {
+        return Ok(scores);
     }
 
-    let score_mode = calibration.and_then(|cfg| cfg.score_mode);
+    let score_mode = query.calibration.and_then(|cfg| cfg.score_mode);
     let mut recall_service = mneme_recall::Service::new(workspace);
-    for scope in scopes {
+    for scope in query.scopes {
         let mut recall_req = mneme_recall::Request::lexical(
-            request.actor.clone(),
+            query.request.actor.clone(),
             scope.clone(),
-            revision,
-            request.at,
-            request.query.clone(),
+            query.revision,
+            query.request.at,
+            query.request.query.clone(),
         );
         recall_req.access = mneme_memory::Access::Operator;
-        recall_req.include_disputed = include_disputed;
+        recall_req.include_disputed = should_include_disputed;
         recall_req.include_hypothetical = false;
         recall_req.max_items = 256;
         recall_req.max_context_bytes = 262_144;
         recall_req.max_quote_bytes = 4096;
         recall_req.max_time_ms = 5_000;
-        recall_req.calibration = calibration.cloned();
+        recall_req.calibration = query.calibration.cloned();
 
         let response = recall_service
             .recall(recall_req)
-            .map_err(|error| WorkspaceError::Recall(error.to_string()))?;
-
-        let omitted = response
-            .omissions
-            .iter()
-            .filter(|omission| omission.reason == "below-conformal-threshold")
-            .count();
-        recall_omitted_below_threshold =
-            recall_omitted_below_threshold.saturating_add(usize_to_u64(omitted)?);
-
-        for candidate in response.candidates {
-            let candidate_score = if candidate.score.is_finite() && candidate.score > 0.0 {
-                candidate.score
-            } else {
-                0.0
-            };
-            let pre_rrf = mneme_recall::pre_rrf_normalized_score(&candidate, score_mode);
-            if let Some(assertion_id) = candidate.assertion {
-                let entry = assertions.entry(assertion_id).or_insert(0.0);
-                *entry = (*entry).max(candidate_score);
-                let pre_entry = pre_rrf_assertions.entry(assertion_id).or_insert(0.0);
-                *pre_entry = (*pre_entry).max(pre_rrf);
-            }
-            if let Some(source_id) = candidate.source {
-                let entry = sources.entry(source_id).or_insert(0.0);
-                *entry = (*entry).max(candidate_score);
-                let pre_entry = pre_rrf_sources.entry(source_id).or_insert(0.0);
-                *pre_entry = (*pre_entry).max(pre_rrf);
-            }
-        }
+            .map_err(|error| crate::globalworkspace::WorkspaceError::Recall(error.to_string()))?;
+        merge_recall_candidates(&response, score_mode, &mut scores)?;
     }
 
-    Ok(RecallScores {
-        assertions,
-        sources,
-        pre_rrf_assertions,
-        pre_rrf_sources,
-        recall_omitted_below_threshold,
-    })
+    Ok(scores)
+}
+
+fn merge_recall_candidates(
+    response: &mneme_recall::Response,
+    score_mode: Option<mneme_recall::Mode>,
+    scores: &mut RecallScores,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    let omitted = response
+        .omissions
+        .iter()
+        .filter(|omission| omission.reason == "below-conformal-threshold")
+        .count();
+    scores.recall_omitted_below_threshold = scores
+        .recall_omitted_below_threshold
+        .saturating_add(crate::globalworkspace::usize_to_u64(omitted)?);
+
+    for candidate in &response.candidates {
+        let candidate_score = if candidate.score.is_finite() && candidate.score > 0.0 {
+            candidate.score
+        } else {
+            0.0
+        };
+        let pre_rrf = mneme_recall::pre_rrf_normalized_score(candidate, score_mode);
+        if let Some(assertion_id) = candidate.assertion {
+            let entry = scores.assertions.entry(assertion_id).or_insert(0.0);
+            *entry = (*entry).max(candidate_score);
+            let pre_entry = scores.pre_rrf_assertions.entry(assertion_id).or_insert(0.0);
+            *pre_entry = (*pre_entry).max(pre_rrf);
+        }
+        if let Some(source_id) = candidate.source {
+            let entry = scores.sources.entry(source_id).or_insert(0.0);
+            *entry = (*entry).max(candidate_score);
+            let pre_entry = scores.pre_rrf_sources.entry(source_id).or_insert(0.0);
+            *pre_entry = (*pre_entry).max(pre_rrf);
+        }
+    }
+    Ok(())
 }
 
 fn compute_claim_pre_rrf_score(
     assertion: &mneme_memory::AssertionView,
-    source_refs: &[SourceRef],
+    source_refs: &[crate::globalworkspace::SourceRef],
     recall_scores: &RecallScores,
     query_terms: &BTreeSet<String>,
     subject_label: &str,
@@ -794,6 +799,23 @@ fn collect_episode_references(
     map
 }
 
+/// Acceptance decision timestamp for `decision_id`, when the decision record is
+/// present, active, and an acceptance.
+fn accepted_decision_event(
+    view: &mneme_memory::View,
+    decision_id: mneme_core::RecordId,
+) -> Option<i64> {
+    let decision_record = view.record(decision_id).ok()?;
+    if view.suppression_for(decision_record).is_some() || view.is_withdrawn(decision_id) {
+        return None;
+    }
+    let decision = mneme_memory::DecisionView::parse(decision_record.clone()).ok()?;
+    if decision.decision_kind != mneme_memory::DecisionKind::Acceptance {
+        return None;
+    }
+    Some(decision.record.recorded.at().nanos())
+}
+
 fn compute_salience_actr(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
@@ -806,13 +828,8 @@ fn compute_salience_actr(
     // 1. Acceptance decision timestamp `<= t_at`.
     let mut has_acceptance_event = false;
     if let Some(decision_id) = assertion.decision
-        && let Ok(decision_record) = view.record(decision_id)
-        && view.suppression_for(decision_record).is_none()
-        && !view.is_withdrawn(decision_id)
-        && let Ok(decision) = mneme_memory::DecisionView::parse(decision_record.clone())
-        && decision.decision_kind == mneme_memory::DecisionKind::Acceptance
+        && let Some(ts) = accepted_decision_event(view, decision_id)
     {
-        let ts = decision.record.recorded.at().nanos();
         if ts <= t_at {
             record_earliest_event(&mut events, SalienceEventKey::Acceptance(decision_id), ts);
             has_acceptance_event = true;
@@ -958,14 +975,14 @@ fn record_retracted_meta(
         });
     for evidence_id in &assertion.evidence {
         if let Ok(evidence) = view.evidence(*evidence_id) {
-            let source_suppressed = view.is_withdrawn(evidence.source)
+            let is_source_suppressed = view.is_withdrawn(evidence.source)
                 || view.source(evidence.source).ok().is_some_and(|source| {
                     view.suppression_for(&source.record).is_some()
                         || source.availability == mneme_memory::SourceAvailability::Erased
                 });
             if view.is_withdrawn(*evidence_id)
                 || view.suppression_for(&evidence.record).is_some()
-                || source_suppressed
+                || is_source_suppressed
             {
                 withdrawn_sources.insert(evidence.source);
             }
@@ -977,7 +994,8 @@ fn collect_conflict_map(
     view: &mneme_memory::View,
     scopes: &[mneme_core::ScopeId],
     at: mneme_core::Timestamp,
-) -> Result<BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>, WorkspaceError> {
+) -> Result<BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>, crate::globalworkspace::WorkspaceError>
+{
     let mut map: BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>> = BTreeMap::new();
     for scope in scopes {
         let belief = mneme_memory::BeliefView {
@@ -990,10 +1008,11 @@ fn collect_conflict_map(
         // participate in active conflicts; retracted or source-withdrawn claims do not.
         let active_ids: BTreeSet<mneme_core::RecordId> = view
             .current_beliefs(&belief)
-            .map_err(|error| WorkspaceError::Memory(error.to_string()))?
+            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?
             .into_iter()
             .filter(|assertion| {
-                let (eligible_refs, _) = collect_eligible_source_refs(view, assertion);
+                let (eligible_refs, _) =
+                    crate::globalworkspace::collect_eligible_source_refs(view, assertion);
                 assertion.evidence.is_empty() || !eligible_refs.is_empty()
             })
             .map(|assertion| assertion.record.record_id)
@@ -1001,7 +1020,7 @@ fn collect_conflict_map(
 
         let groups = view
             .conflicts(&belief)
-            .map_err(|error| WorkspaceError::Memory(error.to_string()))?;
+            .map_err(|error| crate::globalworkspace::WorkspaceError::Memory(error.to_string()))?;
         for group in groups {
             let active_group: Vec<&mneme_memory::AssertionView> = group
                 .assertions
@@ -1049,7 +1068,7 @@ fn collect_conflict_map(
 
 fn build_retraction_flags(
     assertion: &mneme_memory::AssertionView,
-    source_refs: &[SourceRef],
+    source_refs: &[crate::globalworkspace::SourceRef],
     withdrawn_claim_sources: &[mneme_core::RecordId],
     retracted_by_subject_pred: &BTreeMap<
         (mneme_core::ScopeId, mneme_core::RecordId, String),
@@ -1057,15 +1076,22 @@ fn build_retraction_flags(
     >,
     withdrawn_sources: &BTreeSet<mneme_core::RecordId>,
 ) -> Vec<RecentRetractionFlag> {
-    let mut flags = Vec::new();
     let claim_hex = assertion.record.record_id.to_hex();
     let subject_hex = assertion.subject.to_hex();
-
-    if let Some(entries) = retracted_by_subject_pred.get(&(
+    let claim_key = (
         assertion.record.scope.clone(),
         assertion.subject,
         assertion.predicate.clone(),
-    )) {
+    );
+    let retracted_count = retracted_by_subject_pred
+        .get(&claim_key)
+        .map_or(0, Vec::len);
+    let expected_flags = retracted_count
+        .max(withdrawn_claim_sources.len())
+        .max(source_refs.len());
+    let mut flags = Vec::with_capacity(expected_flags);
+
+    if let Some(entries) = retracted_by_subject_pred.get(&claim_key) {
         for meta in entries {
             if meta.claim_id == claim_hex {
                 continue;
@@ -1131,7 +1157,7 @@ fn compute_claim_score(
     assertion: &mneme_memory::AssertionView,
     claim_text: &str,
     subject_label: &str,
-    source_refs: &[SourceRef],
+    source_refs: &[crate::globalworkspace::SourceRef],
     recall_scores: &RecallScores,
 ) -> f64 {
     if query_trimmed.is_empty() {
@@ -1208,11 +1234,11 @@ fn valid_time_info(valid_time: mneme_core::ValidTime) -> ValidTimeInfo {
 fn pack_bundle_within_budget(
     bundle: &mut WorkspaceBundle,
     max_bytes: u64,
-) -> Result<BoundedWorkspaceBundle, WorkspaceError> {
+) -> Result<BoundedWorkspaceBundle, crate::globalworkspace::WorkspaceError> {
     loop {
         refresh_bundle_counts(bundle)?;
         let serialized = stabilize_serialized_bytes(bundle)?;
-        let current_len = usize_to_u64(serialized.len())?;
+        let current_len = crate::globalworkspace::usize_to_u64(serialized.len())?;
 
         if current_len <= max_bytes {
             return Ok(BoundedWorkspaceBundle {
@@ -1240,15 +1266,17 @@ fn pack_bundle_within_budget(
             continue;
         }
 
-        return Err(WorkspaceError::BudgetTooSmall {
+        return Err(crate::globalworkspace::WorkspaceError::BudgetTooSmall {
             min_bytes: current_len,
             max_bytes,
         });
     }
 }
 
-fn refresh_bundle_counts(bundle: &mut WorkspaceBundle) -> Result<(), WorkspaceError> {
-    bundle.budget.items_returned = usize_to_u64(bundle.items.len())?;
+fn refresh_bundle_counts(
+    bundle: &mut WorkspaceBundle,
+) -> Result<(), crate::globalworkspace::WorkspaceError> {
+    bundle.budget.items_returned = crate::globalworkspace::usize_to_u64(bundle.items.len())?;
     let conflicted = bundle
         .items
         .iter()
@@ -1259,8 +1287,9 @@ fn refresh_bundle_counts(bundle: &mut WorkspaceBundle) -> Result<(), WorkspaceEr
         .iter()
         .filter(|item| !item.recent_retraction_flags.is_empty())
         .count();
-    bundle.epistemic_summary.conflicted_items = usize_to_u64(conflicted)?;
-    bundle.epistemic_summary.items_with_recent_retractions = usize_to_u64(with_retractions)?;
+    bundle.epistemic_summary.conflicted_items = crate::globalworkspace::usize_to_u64(conflicted)?;
+    bundle.epistemic_summary.items_with_recent_retractions =
+        crate::globalworkspace::usize_to_u64(with_retractions)?;
     if let Some(signal) = bundle.abstention_signal.as_mut() {
         signal.abstained = bundle.items.is_empty();
         signal.absence_established = false;
@@ -1270,21 +1299,26 @@ fn refresh_bundle_counts(bundle: &mut WorkspaceBundle) -> Result<(), WorkspaceEr
 
 /// Converge `bundle.budget.serialized_bytes` so it equals the exact UTF-8 byte length
 /// of the emitted compact JSON.
-fn stabilize_serialized_bytes(bundle: &mut WorkspaceBundle) -> Result<String, WorkspaceError> {
-    let mut rendered = serde_json::to_string(bundle)
-        .map_err(|error| WorkspaceError::Serialization(error.to_string()))?;
+fn stabilize_serialized_bytes(
+    bundle: &mut WorkspaceBundle,
+) -> Result<String, crate::globalworkspace::WorkspaceError> {
+    let mut rendered = serde_json::to_string(bundle).map_err(|error| {
+        crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
+    })?;
     for _ in 0..8 {
-        let len = usize_to_u64(rendered.len())?;
+        let len = crate::globalworkspace::usize_to_u64(rendered.len())?;
         if bundle.budget.serialized_bytes == len {
             return Ok(rendered);
         }
         bundle.budget.serialized_bytes = len;
-        rendered = serde_json::to_string(bundle)
-            .map_err(|error| WorkspaceError::Serialization(error.to_string()))?;
+        rendered = serde_json::to_string(bundle).map_err(|error| {
+            crate::globalworkspace::WorkspaceError::Serialization(error.to_string())
+        })?;
     }
-    let final_len = usize_to_u64(rendered.len())?;
+    let final_len = crate::globalworkspace::usize_to_u64(rendered.len())?;
     bundle.budget.serialized_bytes = final_len;
-    serde_json::to_string(bundle).map_err(|error| WorkspaceError::Serialization(error.to_string()))
+    serde_json::to_string(bundle)
+        .map_err(|error| crate::globalworkspace::WorkspaceError::Serialization(error.to_string()))
 }
 
 /// Shorten `text` on a valid UTF-8 boundary, preserving at least 4 bytes plus `"..."`.
@@ -1332,8 +1366,8 @@ mod tests {
     #[test]
     fn pack_bundle_rejects_impossibly_small_budget() {
         let mut bundle = WorkspaceBundle {
-            schema: GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
-            non_claims: NON_CLAIMS_STATEMENT.to_owned(),
+            schema: crate::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA.to_owned(),
+            non_claims: crate::globalworkspace::NON_CLAIMS_STATEMENT.to_owned(),
             workspace_revision: "0".repeat(64),
             eligibility_generation: 0,
             query: "test".to_owned(),
@@ -1358,6 +1392,9 @@ mod tests {
             items: Vec::new(),
         };
         let result = pack_bundle_within_budget(&mut bundle, 32);
-        assert!(matches!(result, Err(WorkspaceError::BudgetTooSmall { .. })));
+        assert!(matches!(
+            result,
+            Err(crate::globalworkspace::WorkspaceError::BudgetTooSmall { .. })
+        ));
     }
 }

@@ -62,26 +62,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[allow(unknown_lints, ambient_env)] // the standalone benchmark reads its command-line inputs
 fn execute() -> Result<()> {
-    let mut arguments = std::env::args_os().skip(1);
-    let [
-        Some(operation),
-        Some(configuration),
-        Some(root),
-        Some(output),
-    ] = [
-        arguments.next(),
-        arguments.next(),
-        arguments.next(),
-        arguments.next(),
-    ]
-    else {
-        return Err("usage: sustained seed|measure|mixed CONFIG.json WORKSPACE REPORT.json".into());
-    };
-    if arguments.next().is_some() {
-        return Err("usage: sustained seed|measure|mixed CONFIG.json WORKSPACE REPORT.json".into());
-    }
+    let [operation, configuration, root, output] = read_arguments()?;
     let parameters: Parameters = serde_json::from_slice(&std::fs::read(configuration)?)?;
     validate_parameters(&parameters)?;
     let root = std::path::Path::new(&root);
@@ -92,7 +74,39 @@ fn execute() -> Result<()> {
         Some("mixed") => sustained_support::mixed(root, &parameters, &mut samples),
         _ => return Err("unknown workload operation".into()),
     };
-    let report = Report {
+    let report = build_report(root, parameters, &outcome, samples)?;
+    write_report(std::path::Path::new(&output), &report)?;
+    outcome
+}
+
+#[allow(unknown_lints, ambient_env)] // the standalone benchmark reads its command-line inputs
+fn read_arguments() -> Result<[std::ffi::OsString; 4]> {
+    let mut arguments = std::env::args_os().skip(1);
+    match [
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+    ] {
+        [
+            Some(operation),
+            Some(configuration),
+            Some(root),
+            Some(output),
+            None,
+        ] => Ok([operation, configuration, root, output]),
+        _ => Err("usage: sustained seed|measure|mixed CONFIG.json WORKSPACE REPORT.json".into()),
+    }
+}
+
+fn build_report(
+    root: &std::path::Path,
+    parameters: Parameters,
+    outcome: &Result<()>,
+    samples: Vec<Sample>,
+) -> Result<Report> {
+    Ok(Report {
         format: "mneme.sustained-workload",
         version: 1,
         parameters,
@@ -110,9 +124,7 @@ fn execute() -> Result<()> {
             "per-phase bytes read and hashed",
             "SQLite VM steps and cache hit counts",
         ],
-    };
-    write_report(std::path::Path::new(&output), &report)?;
-    outcome
+    })
 }
 
 fn validate_parameters(parameters: &Parameters) -> Result<()> {

@@ -131,6 +131,21 @@ pub(crate) fn render_claim_value(value: &mneme_core::Value) -> String {
     serde_json::to_string(&mneme_core::encode_value(value)).unwrap_or_default()
 }
 
+/// Whether one evidence source is currently active and retained.
+fn is_source_eligible(view: &mneme_memory::View, source: &mneme_memory::SourceView) -> bool {
+    if view.suppression_for(&source.record).is_some() || view.is_withdrawn(source.record.record_id)
+    {
+        return false;
+    }
+    source.availability != mneme_memory::SourceAvailability::Erased
+        && view
+            .source_roots(mneme_core::SourcePin::new(
+                source.record.record_id,
+                source.record.revision_id,
+            ))
+            .is_ok()
+}
+
 /// Collect active, non-withdrawn source attribution references for one assertion.
 ///
 /// Evidence whose backing source OR any transitive `ancestry` record is
@@ -140,8 +155,8 @@ pub(crate) fn collect_eligible_source_refs(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
 ) -> (Vec<SourceRef>, Vec<mneme_core::RecordId>) {
-    let mut refs = Vec::new();
-    let mut withdrawn_sources = Vec::new();
+    let mut refs = Vec::with_capacity(assertion.evidence.len());
+    let mut withdrawn_sources = Vec::with_capacity(assertion.evidence.len());
     for evidence_id in &assertion.evidence {
         let Ok(evidence) = view.evidence(*evidence_id) else {
             continue;
@@ -157,16 +172,7 @@ pub(crate) fn collect_eligible_source_refs(
             withdrawn_sources.push(evidence.source);
             continue;
         };
-        if view.suppression_for(&source.record).is_some()
-            || view.is_withdrawn(source.record.record_id)
-            || source.availability == mneme_memory::SourceAvailability::Erased
-            || view
-                .source_roots(mneme_core::SourcePin::new(
-                    source.record.record_id,
-                    source.record.revision_id,
-                ))
-                .is_err()
-        {
+        if !is_source_eligible(view, &source) {
             withdrawn_sources.push(source.record.record_id);
             continue;
         }
@@ -210,15 +216,15 @@ pub(crate) fn check_ancestry_eligible(
     let mut stack: Vec<mneme_core::RecordId> = ancestors.iter().copied().collect();
     let mut visited: std::collections::BTreeSet<mneme_core::RecordId> =
         std::collections::BTreeSet::new();
-    let mut withdrawn_sources = Vec::new();
-    let mut eligible = true;
+    let mut withdrawn_sources = Vec::with_capacity(ancestors.len());
+    let mut is_eligible = true;
 
     while let Some(record_id) = stack.pop() {
         if !visited.insert(record_id) {
             continue;
         }
         if visited.len() > MAX_WALK_NODES {
-            eligible = false;
+            is_eligible = false;
             break;
         }
         let Some(envelope) = view
@@ -227,97 +233,163 @@ pub(crate) fn check_ancestry_eligible(
             .iter()
             .find(|record| record.record_id == record_id)
         else {
-            eligible = false;
+            is_eligible = false;
             continue;
         };
         if view.is_withdrawn(record_id) || view.suppression_for(envelope).is_some() {
-            eligible = false;
+            is_eligible = false;
             if envelope.kind == mneme_core::RecordKind::SourceRevision {
                 withdrawn_sources.push(record_id);
             }
             continue;
         }
-        match envelope.kind {
-            mneme_core::RecordKind::SourceRevision => {
-                let Ok(source) = mneme_memory::SourceView::parse(envelope.clone()) else {
-                    eligible = false;
-                    continue;
-                };
-                if source.availability == mneme_memory::SourceAvailability::Erased
-                    || view
-                        .source_roots(mneme_core::SourcePin::new(
-                            source.record.record_id,
-                            source.record.revision_id,
-                        ))
-                        .is_err()
-                {
-                    eligible = false;
-                    withdrawn_sources.push(record_id);
-                }
-            }
-            mneme_core::RecordKind::Assertion => {
-                let Ok(ancestor) = mneme_memory::AssertionView::parse(envelope.clone()) else {
-                    eligible = false;
-                    continue;
-                };
-                let decision_ok = view.accepted_decision(&ancestor).unwrap_or(false);
-                if ancestor.lifecycle != mneme_core::Lifecycle::Accepted
-                    || ancestor.superseded_by.is_some()
-                    || !decision_ok
-                {
-                    eligible = false;
-                    continue;
-                }
-                if !ancestor.evidence.is_empty() {
-                    let mut has_supporting_evidence = false;
-                    for ev_id in &ancestor.evidence {
-                        let Ok(ev) = view.evidence(*ev_id) else {
-                            continue;
-                        };
-                        if ev.relation != mneme_memory::SupportRelation::Supports {
-                            continue;
-                        }
-                        if view.is_withdrawn(*ev_id) || view.suppression_for(&ev.record).is_some() {
-                            withdrawn_sources.push(ev.source);
-                            continue;
-                        }
-                        has_supporting_evidence = true;
-                        stack.push(*ev_id);
-                    }
-                    if !has_supporting_evidence {
-                        eligible = false;
-                    }
-                }
-            }
-            mneme_core::RecordKind::Evidence => {
-                let Ok(ev) = mneme_memory::EvidenceView::parse(envelope.clone()) else {
-                    eligible = false;
-                    continue;
-                };
-                stack.push(ev.source);
-                for parent in ev.ancestry {
-                    stack.push(parent);
-                }
-            }
-            mneme_core::RecordKind::Episode => {
-                let Ok(ep) = mneme_memory::EpisodeView::parse(envelope.clone()) else {
-                    eligible = false;
-                    continue;
-                };
-                if let Some(src) = ep.source {
-                    stack.push(src);
-                }
-            }
-            _ => {}
+        if !walk_ancestry_record(
+            view,
+            record_id,
+            envelope,
+            &mut stack,
+            &mut withdrawn_sources,
+        ) {
+            is_eligible = false;
         }
     }
 
     withdrawn_sources.sort();
     withdrawn_sources.dedup();
     AncestryEligibility {
-        eligible,
+        eligible: is_eligible,
         withdrawn_sources,
     }
+}
+
+/// Follow one already-non-withdrawn ancestry envelope, pushing newly discovered
+/// parent records and reporting whether this record itself remains eligible.
+fn walk_ancestry_record(
+    view: &mneme_memory::View,
+    record_id: mneme_core::RecordId,
+    envelope: &mneme_core::RecordEnvelope,
+    stack: &mut Vec<mneme_core::RecordId>,
+    withdrawn_sources: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    match envelope.kind {
+        mneme_core::RecordKind::SourceRevision => {
+            source_revision_eligible(view, record_id, envelope, withdrawn_sources)
+        }
+        mneme_core::RecordKind::Assertion => {
+            walk_ancestor_assertion(view, envelope, stack, withdrawn_sources)
+        }
+        mneme_core::RecordKind::Evidence => walk_evidence_ancestry(envelope, stack),
+        mneme_core::RecordKind::Episode => walk_episode_source(envelope, stack),
+        mneme_core::RecordKind::Entity
+        | mneme_core::RecordKind::Relation
+        | mneme_core::RecordKind::Document
+        | mneme_core::RecordKind::Derivation
+        | mneme_core::RecordKind::Checkpoint
+        | mneme_core::RecordKind::Proposal
+        | mneme_core::RecordKind::Decision
+        | mneme_core::RecordKind::RetentionDirective
+        | mneme_core::RecordKind::DocumentBinding
+        | mneme_core::RecordKind::DocumentAnchor
+        | mneme_core::RecordKind::Comment
+        | mneme_core::RecordKind::RecognitionRun
+        | mneme_core::RecordKind::RecognitionSegment => true,
+    }
+}
+
+fn source_revision_eligible(
+    view: &mneme_memory::View,
+    record_id: mneme_core::RecordId,
+    envelope: &mneme_core::RecordEnvelope,
+    withdrawn_sources: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    let Ok(source) = mneme_memory::SourceView::parse(envelope.clone()) else {
+        return false;
+    };
+    if source.availability == mneme_memory::SourceAvailability::Erased
+        || view
+            .source_roots(mneme_core::SourcePin::new(
+                source.record.record_id,
+                source.record.revision_id,
+            ))
+            .is_err()
+    {
+        withdrawn_sources.push(record_id);
+        return false;
+    }
+    true
+}
+
+fn walk_ancestor_assertion(
+    view: &mneme_memory::View,
+    envelope: &mneme_core::RecordEnvelope,
+    stack: &mut Vec<mneme_core::RecordId>,
+    withdrawn_sources: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    let Ok(ancestor) = mneme_memory::AssertionView::parse(envelope.clone()) else {
+        return false;
+    };
+    let is_decision_accepted = view.accepted_decision(&ancestor).unwrap_or(false);
+    if ancestor.lifecycle != mneme_core::Lifecycle::Accepted
+        || ancestor.superseded_by.is_some()
+        || !is_decision_accepted
+    {
+        return false;
+    }
+    if ancestor.evidence.is_empty() {
+        return true;
+    }
+    walk_ancestor_evidence(view, &ancestor, stack, withdrawn_sources)
+}
+
+fn walk_ancestor_evidence(
+    view: &mneme_memory::View,
+    ancestor: &mneme_memory::AssertionView,
+    stack: &mut Vec<mneme_core::RecordId>,
+    withdrawn_sources: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    let mut has_supporting_evidence = false;
+    for ev_id in &ancestor.evidence {
+        let Ok(ev) = view.evidence(*ev_id) else {
+            continue;
+        };
+        if ev.relation != mneme_memory::SupportRelation::Supports {
+            continue;
+        }
+        if view.is_withdrawn(*ev_id) || view.suppression_for(&ev.record).is_some() {
+            withdrawn_sources.push(ev.source);
+            continue;
+        }
+        has_supporting_evidence = true;
+        stack.push(*ev_id);
+    }
+    has_supporting_evidence
+}
+
+fn walk_evidence_ancestry(
+    envelope: &mneme_core::RecordEnvelope,
+    stack: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    let Ok(ev) = mneme_memory::EvidenceView::parse(envelope.clone()) else {
+        return false;
+    };
+    stack.push(ev.source);
+    for parent in ev.ancestry {
+        stack.push(parent);
+    }
+    true
+}
+
+fn walk_episode_source(
+    envelope: &mneme_core::RecordEnvelope,
+    stack: &mut Vec<mneme_core::RecordId>,
+) -> bool {
+    let Ok(ep) = mneme_memory::EpisodeView::parse(envelope.clone()) else {
+        return false;
+    };
+    if let Some(src) = ep.source {
+        stack.push(src);
+    }
+    true
 }
 
 /// Convert `usize` into `u64` without silent fallback.

@@ -137,11 +137,7 @@ pub(crate) fn run(
     options: DiscoverOptions,
     limits: &crate::DatalogLimits,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    if !options.min_cosine.is_finite() || !(0.0..=1.0).contains(&options.min_cosine) {
-        return Err(crate::CliError::Message(
-            "--min-cosine must be a finite number in [0.0, 1.0]".to_owned(),
-        ));
-    }
+    validate_min_cosine(options.min_cosine)?;
     let scope = crate::parse_scope_id(&options.scope)?;
     let attached_vaults = load_attached_vaults(&options.attach)?;
 
@@ -216,6 +212,15 @@ pub(crate) fn run(
     });
     crate::print_json(&output)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn validate_min_cosine(value: f64) -> Result<(), crate::CliError> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err(crate::CliError::Message(
+            "--min-cosine must be a finite number in [0.0, 1.0]".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 struct ReportInputs<'a> {
@@ -365,7 +370,7 @@ fn filter_new_entities<'a>(
     workspace: &mneme_store::Workspace,
     entities: &'a [extract::ProposedEntity],
 ) -> Result<Vec<&'a extract::ProposedEntity>, crate::CliError> {
-    let mut fresh = Vec::new();
+    let mut fresh = Vec::with_capacity(entities.len());
     for entity in entities {
         if !record_exists_or_suppressed(workspace, entity.record_id)? {
             fresh.push(entity);
@@ -391,7 +396,7 @@ fn filter_new_relations<'a>(
     workspace: &mneme_store::Workspace,
     relations: &'a [extract::ProposedRelation],
 ) -> Result<Vec<&'a extract::ProposedRelation>, crate::CliError> {
-    let mut fresh = Vec::new();
+    let mut fresh = Vec::with_capacity(relations.len());
     for relation in relations {
         if !record_exists_or_suppressed(workspace, relation.record_id)? {
             fresh.push(relation);
@@ -1247,23 +1252,23 @@ fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
         "arxivb.org/pdf/",
     ];
     for prefix in url_prefixes {
-        let mut offset = 0;
-        while let Some(pos) = lower[offset..].find(prefix) {
-            let start = offset + pos + prefix.len();
+        let mut offset_bytes = 0;
+        while let Some(pos) = lower[offset_bytes..].find(prefix) {
+            let start = offset_bytes + pos + prefix.len();
             if let Some(id) = parse_arxiv_digits(&lower[start..]) {
                 out.insert(id);
             }
-            offset = start;
+            offset_bytes = start;
         }
     }
     let bytes = lower.as_bytes();
     for prefix in ["arxiv:", "arxiv-"] {
-        let mut offset = 0;
-        while let Some(pos) = lower[offset..].find(prefix) {
-            let abs_pos = offset + pos;
-            let boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
+        let mut offset_bytes = 0;
+        while let Some(pos) = lower[offset_bytes..].find(prefix) {
+            let abs_pos = offset_bytes + pos;
+            let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
             let after_prefix = abs_pos + prefix.len();
-            if boundary_ok {
+            if is_boundary_ok {
                 let tail = if prefix == "arxiv:" {
                     lower[after_prefix..].trim_start_matches(' ')
                 } else {
@@ -1273,7 +1278,7 @@ fn extract_arxiv_ids(lower: &str, out: &mut BTreeSet<String>) {
                     out.insert(id);
                 }
             }
-            offset = after_prefix;
+            offset_bytes = after_prefix;
         }
     }
 }
@@ -1296,12 +1301,12 @@ fn parse_arxiv_digits(tail: &str) -> Option<String> {
 fn extract_doi_ids(lower: &str, out: &mut BTreeSet<String>) {
     let bytes = lower.as_bytes();
     for prefix in ["doi.org/", "dx.doi.org/", "doi:"] {
-        let mut offset = 0;
-        while let Some(pos) = lower[offset..].find(prefix) {
-            let abs_pos = offset + pos;
-            let boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
+        let mut offset_bytes = 0;
+        while let Some(pos) = lower[offset_bytes..].find(prefix) {
+            let abs_pos = offset_bytes + pos;
+            let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
             let after_prefix = abs_pos + prefix.len();
-            if boundary_ok {
+            if is_boundary_ok {
                 let tail = if prefix == "doi:" {
                     lower[after_prefix..].trim_start_matches(' ')
                 } else {
@@ -1311,7 +1316,7 @@ fn extract_doi_ids(lower: &str, out: &mut BTreeSet<String>) {
                     out.insert(doi);
                 }
             }
-            offset = after_prefix;
+            offset_bytes = after_prefix;
         }
     }
 }
@@ -1335,12 +1340,12 @@ fn parse_doi_token(tail: &str) -> Option<String> {
 fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
     let prefix = "github.com/";
     let bytes = lower.as_bytes();
-    let mut offset = 0;
-    while let Some(pos) = lower[offset..].find(prefix) {
-        let abs_pos = offset + pos;
-        let boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
+    let mut offset_bytes = 0;
+    while let Some(pos) = lower[offset_bytes..].find(prefix) {
+        let abs_pos = offset_bytes + pos;
+        let is_boundary_ok = abs_pos == 0 || !bytes[abs_pos - 1].is_ascii_alphanumeric();
         let after_prefix = abs_pos + prefix.len();
-        if boundary_ok {
+        if is_boundary_ok {
             let tail = &lower[after_prefix..];
             let end = tail
                 .find(|ch: char| {
@@ -1353,7 +1358,7 @@ fn extract_github_repos(lower: &str, out: &mut BTreeSet<String>) {
                 out.insert(repo);
             }
         }
-        offset = after_prefix;
+        offset_bytes = after_prefix;
     }
 }
 
@@ -1381,17 +1386,17 @@ fn parse_github_owner_repo(path: &str) -> Option<String> {
 }
 
 fn find_word_boundary_match(haystack: &str, needle: &str) -> Option<(usize, usize)> {
-    let mut offset = 0;
+    let mut offset_bytes = 0;
     let bytes = haystack.as_bytes();
-    while let Some(pos) = haystack[offset..].find(needle) {
-        let start = offset + pos;
+    while let Some(pos) = haystack[offset_bytes..].find(needle) {
+        let start = offset_bytes + pos;
         let end = start + needle.len();
-        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if before_ok && after_ok {
+        let is_before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let is_after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if is_before_ok && is_after_ok {
             return Some((start, end));
         }
-        offset = start + 1;
+        offset_bytes = start + 1;
     }
     None
 }
