@@ -604,10 +604,10 @@ fn step_selection(state: &mut State, forward: bool) -> iced::Task<Message> {
         state.cluster.message = "no cluster graph loaded".to_owned();
         return iced::Task::none();
     };
-    if state.cluster.query.mode == mneme_desktop::model::cluster::ClusterMode::Proposals {
-        if let Some(edge_id) = stepped_proposed_edge(graph, state.cluster.selection, forward) {
-            return select_edge(state, edge_id);
-        }
+    if state.cluster.query.mode == mneme_desktop::model::cluster::ClusterMode::Proposals
+        && let Some(edge_id) = stepped_proposed_edge(graph, state.cluster.selection, forward)
+    {
+        return select_edge(state, edge_id);
     }
     let Some(node_id) = stepped_node(graph, state.cluster.selection, forward) else {
         return iced::Task::none();
@@ -1015,12 +1015,12 @@ fn hover_badge<'a>(
             .nodes
             .iter()
             .find(|node| node.canonical == id)
-            .map_or_else(|| empty_badge(), |node| node_badge(node)),
+            .map_or_else(empty_badge, node_badge),
         Some(mneme_desktop::notes::cluster::CanvasTarget::Edge(id)) => graph
             .edges
             .iter()
             .find(|edge| edge.canonical == id)
-            .map_or_else(|| empty_badge(), |edge| edge_badge(edge)),
+            .map_or_else(empty_badge, edge_badge),
         None => empty_badge(),
     }
 }
@@ -1089,31 +1089,30 @@ fn inspector_body<'a>(
 fn queue_overview(
     graph: &mneme_desktop::model::cluster::ClusterGraph,
 ) -> iced::Element<'_, Message> {
-    let proposed = proposed_edges(graph);
+    let proposed_count = proposed_edges(graph).count();
     let mut col = queue_heading();
-    if proposed.is_empty() {
+    if proposed_count == 0 {
         col = col.push(
             iced::widget::text("No proposed edges in this bounded view.")
                 .size(mneme_desktop::design::TEXT_SM)
                 .style(mneme_desktop::design::faint_text),
         );
     } else {
-        col = col.push(queue_count(proposed.len()));
-        for edge in proposed.iter().take(24) {
-            col = col.push(proposed_edge_button(graph, *edge));
+        col = col.push(queue_count(proposed_count));
+        for edge in proposed_edges(graph).take(24) {
+            col = col.push(proposed_edge_button(graph, edge));
         }
     }
     col.into()
 }
 
-fn proposed_edges<'a>(
-    graph: &'a mneme_desktop::model::cluster::ClusterGraph,
-) -> Vec<&'a mneme_desktop::model::cluster::ClusterEdge> {
+fn proposed_edges(
+    graph: &mneme_desktop::model::cluster::ClusterGraph,
+) -> impl Iterator<Item = &mneme_desktop::model::cluster::ClusterEdge> {
     graph
         .edges
         .iter()
         .filter(|edge| edge.status == mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed)
-        .collect()
 }
 
 fn queue_heading<'a>() -> iced::widget::Column<'a, Message> {
