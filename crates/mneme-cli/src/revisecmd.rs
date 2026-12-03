@@ -87,11 +87,14 @@ fn parse_contract_targets(
 ) -> Result<Vec<mneme_core::RecordId>, crate::CliError> {
     let mut ids = Vec::with_capacity(targets.len());
     for text in targets {
-        let id = mneme_core::RecordId::from_hex(text)
-            .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+        let id = mneme_core::RecordId::from_hex(text).map_err(record_id_error)?;
         ids.push(id);
     }
     Ok(ids)
+}
+
+fn record_id_error(message: &'static str) -> crate::CliError {
+    crate::CliError::Message(message.to_owned())
 }
 
 fn parse_proposed_assertion(
@@ -100,8 +103,7 @@ fn parse_proposed_assertion(
     match (&args.subject, &args.predicate, &args.value) {
         (None, None, None) => Ok(None),
         (Some(subject_hex), Some(predicate), Some(value)) => {
-            let subject = mneme_core::RecordId::from_hex(subject_hex)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+            let subject = mneme_core::RecordId::from_hex(subject_hex).map_err(record_id_error)?;
             let stance = parse_stance(&args.stance)?;
             let origin = mneme_core::Origin::parse(&args.origin).ok_or_else(|| {
                 crate::CliError::Message(format!("unknown assertion origin {:?}", args.origin))
@@ -152,15 +154,6 @@ pub(crate) fn kernel_report_json(
 }
 
 fn revision_plan_json(rev_plan: &mneme_retention::contraction::RevisionPlan) -> serde_json::Value {
-    let proposed = rev_plan.proposed.as_ref().map(|spec| {
-        serde_json::json!({
-            "subject": spec.subject.to_hex(),
-            "predicate": spec.predicate,
-            "value": mneme_core::encode_value(&spec.value),
-            "stance": stance_name(spec.stance),
-            "origin": spec.origin.symbol(),
-        })
-    });
     serde_json::json!({
         "mode": "plan-only",
         "committed": false,
@@ -185,9 +178,23 @@ fn revision_plan_json(rev_plan: &mneme_retention::contraction::RevisionPlan) -> 
         "survivingDerivations": rev_plan.report.surviving_derivations.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
         "survivingAssertions": rev_plan.plan.surviving_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
         "visitedNodes": rev_plan.report.visited_nodes,
-        "proposedAssertion": proposed,
+        "proposedAssertion": proposed_assertion_json(rev_plan.proposed.as_ref()),
         "retainedMetadata": rev_plan.plan.retained_metadata,
         "limitations": rev_plan.plan.limitations,
+    })
+}
+
+fn proposed_assertion_json(
+    spec: Option<&mneme_retention::contraction::ProposedAssertionSpec>,
+) -> Option<serde_json::Value> {
+    spec.map(|spec| {
+        serde_json::json!({
+            "subject": spec.subject.to_hex(),
+            "predicate": spec.predicate,
+            "value": mneme_core::encode_value(&spec.value),
+            "stance": stance_name(spec.stance),
+            "origin": spec.origin.symbol(),
+        })
     })
 }
 

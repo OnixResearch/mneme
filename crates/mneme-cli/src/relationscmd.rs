@@ -1339,7 +1339,11 @@ impl<'a> LexicalScan<'a> {
             return;
         }
         let dots = lexical_dots(vector, inverted);
-        let scored = ranked_lexical(dots, norm, self.attached_norms, self.config.min_cosine);
+        let query = CosineQuery {
+            norm,
+            min_cosine: self.config.min_cosine,
+        };
+        let scored = ranked_lexical(dots, query, self.attached_norms);
         for (cosine, attached_idx) in scored.into_iter().take(self.config.top_k) {
             self.record_match(doc, vector, cosine, attached_idx, acc);
         }
@@ -1397,21 +1401,27 @@ fn lexical_dots(
     dots
 }
 
+/// Per-document cosine scale and the policy cutoff for one ranking pass.
+#[derive(Clone, Copy)]
+struct CosineQuery {
+    norm: f64,
+    min_cosine: f64,
+}
+
 fn ranked_lexical(
     dots: BTreeMap<usize, f64>,
-    norm: f64,
+    query: CosineQuery,
     attached_norms: &[f64],
-    min_cosine: f64,
 ) -> Vec<(f64, usize)> {
     let mut scored: Vec<(f64, usize)> = dots
         .into_iter()
         .filter_map(|(attached_idx, dot)| {
-            let denom = norm * attached_norms[attached_idx];
+            let denom = query.norm * attached_norms[attached_idx];
             if denom <= 0.0 {
                 return None;
             }
             let cosine = dot / denom;
-            (cosine >= min_cosine).then_some((cosine, attached_idx))
+            (cosine >= query.min_cosine).then_some((cosine, attached_idx))
         })
         .collect();
     scored.sort_by(cosine_order);
@@ -1489,22 +1499,30 @@ fn cross_vault_vector(
 ) -> (BTreeMap<String, f64>, f64) {
     let max_terms = tf.len();
     let mut vector = BTreeMap::new();
-    let mut norm_sq = 0.0_f64;
-    for (term, count) in tf {
-        let df = doc_freq.get(&term).copied().unwrap_or(0);
-        let is_common_term = bounds.doc_count <= 4 || df <= bounds.max_df;
-        if df >= 2 && is_common_term {
-            let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
-            let weight = (1.0 + (count as f64).ln()) * idf;
-            if weight > 0.0 {
-                norm_sq += weight * weight;
-                vector.insert(term, weight);
-            }
-        }
-    }
-    debug_assert!(norm_sq >= 0.0);
+    vector.extend(
+        tf.into_iter()
+            .filter_map(|(term, count)| cross_vault_weight(term, count, doc_freq, bounds)),
+    );
     debug_assert!(vector.len() <= max_terms);
+    let norm_sq = vector.values().map(|weight| weight * weight).sum::<f64>();
+    debug_assert!(norm_sq >= 0.0);
     (vector, norm_sq.sqrt())
+}
+
+fn cross_vault_weight(
+    term: String,
+    count: usize,
+    doc_freq: &BTreeMap<String, usize>,
+    bounds: TfidfBounds,
+) -> Option<(String, f64)> {
+    let df = doc_freq.get(&term).copied().unwrap_or(0);
+    let is_common_term = bounds.doc_count <= 4 || df <= bounds.max_df;
+    if df < 2 || !is_common_term {
+        return None;
+    }
+    let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
+    let weight = (1.0 + (count as f64).ln()) * idf;
+    (weight > 0.0).then_some((term, weight))
 }
 
 fn top_shared_terms(left: &BTreeMap<String, f64>, right: &BTreeMap<String, f64>) -> Vec<String> {

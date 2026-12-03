@@ -415,23 +415,38 @@ fn tfidf_vector(
     doc_freq: &std::collections::BTreeMap<String, usize>,
     bounds: TfidfBounds,
 ) -> (std::collections::BTreeMap<String, f64>, f64) {
+    let max_terms = tf.len();
     let mut vec_map = std::collections::BTreeMap::new();
-    for (term, &count) in tf {
-        let df = doc_freq.get(term).copied().unwrap_or(0);
-        if df >= 2 && (bounds.doc_count <= 4 || df <= bounds.max_df) {
-            let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
-            let weight = (1.0 + (count as f64).ln()) * idf;
-            if weight > 0.0 {
-                vec_map.insert(term.clone(), weight);
-            }
-        }
-    }
+    vec_map.extend(
+        tf.iter()
+            .filter_map(|(term, &count)| tfidf_weight(term, count, doc_freq, bounds)),
+    );
+    debug_assert!(vec_map.len() <= max_terms);
     let norm = vec_map
         .values()
         .map(|weight| weight * weight)
         .sum::<f64>()
         .sqrt();
     (vec_map, norm)
+}
+
+fn tfidf_weight(
+    term: &str,
+    count: usize,
+    doc_freq: &std::collections::BTreeMap<String, usize>,
+    bounds: TfidfBounds,
+) -> Option<(String, f64)> {
+    let df = doc_freq.get(term).copied().unwrap_or(0);
+    if df < 2 || (bounds.doc_count > 4 && df > bounds.max_df) {
+        return None;
+    }
+    let idf = 1.0 + ((bounds.n_f64 + 1.0) / (df as f64 + 1.0)).ln();
+    let weight = (1.0 + (count as f64).ln()) * idf;
+    if weight > 0.0 {
+        Some((term.to_owned(), weight))
+    } else {
+        None
+    }
 }
 
 fn tfidf_vectors(

@@ -2209,23 +2209,7 @@ fn split_top_level<'a>(input: &'a str, loc: &SourceLoc) -> Result<Vec<&'a str>, 
     let mut scan = RuleDelimiters::default();
     let mut chars = input.char_indices();
     let mut start = 0;
-    std::iter::from_fn(|| {
-        let next = chars
-            .by_ref()
-            .find_map(|(offset, ch)| scan.boundary_at(offset, ch, loc));
-        match next {
-            Some(Ok(end)) => {
-                let begin = std::mem::replace(&mut start, end.saturating_add(1));
-                Some(Ok(&input[begin..end]))
-            }
-            Some(Err(error)) => Some(Err(error)),
-            None => {
-                let begin = std::mem::replace(&mut start, input.len());
-                scan.finish(&input[begin..], loc).transpose()
-            }
-        }
-    })
-    .collect()
+    std::iter::from_fn(|| scan.next_segment(&mut chars, &mut start, input, loc)).collect()
 }
 
 #[derive(Default)]
@@ -2236,14 +2220,37 @@ struct RuleDelimiters {
 }
 
 impl RuleDelimiters {
+    fn next_segment<'a>(
+        &mut self,
+        chars: &mut std::str::CharIndices<'a>,
+        start: &mut usize,
+        input: &'a str,
+        loc: &SourceLoc,
+    ) -> Option<Result<&'a str, Box<Diagnostic>>> {
+        let next = chars
+            .by_ref()
+            .find_map(|(offset_bytes, ch)| self.boundary_at(offset_bytes, ch, loc));
+        match next {
+            Some(Ok(end)) => {
+                let begin = std::mem::replace(start, end.saturating_add(1));
+                Some(Ok(&input[begin..end]))
+            }
+            Some(Err(error)) => Some(Err(error)),
+            None => {
+                let begin = std::mem::replace(start, input.len());
+                self.finish(&input[begin..], loc).transpose()
+            }
+        }
+    }
+
     fn boundary_at(
         &mut self,
-        offset: usize,
+        offset_bytes: usize,
         ch: char,
         loc: &SourceLoc,
     ) -> Option<Result<usize, Box<Diagnostic>>> {
         self.is_split(ch, loc)
-            .map(|is_split| is_split.then_some(offset))
+            .map(|is_split| is_split.then_some(offset_bytes))
             .transpose()
     }
 

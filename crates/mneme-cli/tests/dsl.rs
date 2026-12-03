@@ -49,16 +49,25 @@ fn init_test_vault() -> (
     mneme_core::RecordId,
 ) {
     let temp = tempfile::tempdir().expect("tempdir");
-    let mut workspace = mneme_store::Workspace::create(
-        temp.path(),
+    let mut workspace = test_workspace(temp.path());
+    commit_test_source(&mut workspace);
+    (temp, workspace, mneme_core::fixtures::entity_id())
+}
+
+fn test_workspace(path: &std::path::Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::create(
+        path,
         mneme_store::WorkspaceConfig {
             clock: Box::new(mneme_store::FixedClock::new(ts(1_000))),
             faults: Box::new(mneme_store::NoFaults),
         },
     )
-    .expect("create vault");
+    .expect("create vault")
+}
+
+fn test_entity_draft() -> mneme_store::RecordDraft {
     let ent = mneme_core::fixtures::entity();
-    let ent_draft = mneme_store::RecordDraft {
+    mneme_store::RecordDraft {
         schema_version: ent.schema_version,
         kind: ent.kind,
         record_id: ent.record_id,
@@ -66,8 +75,11 @@ fn init_test_vault() -> (
         predecessor: ent.predecessor,
         scope: ent.scope,
         payload: ent.payload,
-    };
-    let (source, blob) = mneme_memory::build_source(
+    }
+}
+
+fn test_source_records() -> (mneme_store::RecordDraft, mneme_store::SourceBlobDraft) {
+    mneme_memory::build_source(
         rid(0x02),
         rev(0x52),
         &scope(),
@@ -78,21 +90,22 @@ fn init_test_vault() -> (
             path_hint: Some("project.adoc"),
         },
     )
-    .expect("source");
-    {
-        let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
-        engine
-            .commit(mneme_memory::Batch {
-                actor: "test-author".to_owned(),
-                scope: scope(),
-                idempotency_key: "init".to_owned(),
-                records: vec![ent_draft, source],
-                source_blobs: vec![blob],
-                publications: Vec::new(),
-            })
-            .expect("init commit");
-    }
-    (temp, workspace, mneme_core::fixtures::entity_id())
+    .expect("source")
+}
+
+fn commit_test_source(workspace: &mut mneme_store::Workspace) {
+    let (source, blob) = test_source_records();
+    let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: "test-author".to_owned(),
+            scope: scope(),
+            idempotency_key: "init".to_owned(),
+            records: vec![test_entity_draft(), source],
+            source_blobs: vec![blob],
+            publications: Vec::new(),
+        })
+        .expect("init commit");
 }
 
 struct ProposalInput<'a> {
@@ -106,7 +119,15 @@ fn propose_assertion(
     input: &ProposalInput<'_>,
     ids: (u8, u8),
 ) {
-    let ev = mneme_memory::build_evidence(
+    let records = vec![
+        proposal_evidence(input, ids),
+        proposed_assertion(input, ids),
+    ];
+    commit_proposal(workspace, input, records);
+}
+
+fn proposal_evidence(input: &ProposalInput<'_>, ids: (u8, u8)) -> mneme_store::RecordDraft {
+    mneme_memory::build_evidence(
         rid(ids.0),
         rev(ids.0),
         &scope(),
@@ -120,8 +141,11 @@ fn propose_assertion(
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
         },
-    );
-    let assertion = mneme_memory::build_proposed_assertion(
+    )
+}
+
+fn proposed_assertion(input: &ProposalInput<'_>, ids: (u8, u8)) -> mneme_store::RecordDraft {
+    mneme_memory::build_proposed_assertion(
         rid(ids.1),
         rev(ids.1),
         &scope(),
@@ -140,28 +164,42 @@ fn propose_assertion(
             extraction: None,
             superseded_by: None,
         },
-    );
-    {
-        let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-        engine
-            .commit(mneme_memory::Batch {
-                actor: "test-author".to_owned(),
-                scope: scope(),
-                idempotency_key: format!("prop-{}", input.key),
-                records: vec![ev, assertion],
-                source_blobs: Vec::new(),
-                publications: Vec::new(),
-            })
-            .expect("propose commit");
-    }
+    )
+}
+
+fn commit_proposal(
+    workspace: &mut mneme_store::Workspace,
+    input: &ProposalInput<'_>,
+    records: Vec<mneme_store::RecordDraft>,
+) {
+    let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: "test-author".to_owned(),
+            scope: scope(),
+            idempotency_key: format!("prop-{}", input.key),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("propose commit");
 }
 
 fn accept_assertion(
     workspace: &mut mneme_store::Workspace,
     key: &str,
     target: mneme_core::RecordId,
-    (dec_byte, acc_rev_byte): (u8, u8),
+    ids: (u8, u8),
 ) {
+    let records = acceptance_records(workspace, target, ids);
+    commit_acceptance(workspace, key, records);
+}
+
+fn acceptance_records(
+    workspace: &mneme_store::Workspace,
+    target: mneme_core::RecordId,
+    (dec_byte, acc_rev_byte): (u8, u8),
+) -> Vec<mneme_store::RecordDraft> {
     let base = workspace.current_revision().expect("base");
     let latest = workspace
         .record_revisions(target)
@@ -169,9 +207,20 @@ fn accept_assertion(
         .last()
         .cloned()
         .expect("latest");
-    let decision = mneme_memory::build_decision(
-        rid(dec_byte),
-        rev(dec_byte),
+    vec![
+        acceptance_decision(base, target, dec_byte),
+        acceptance_revision(&latest, acc_rev_byte, dec_byte),
+    ]
+}
+
+fn acceptance_decision(
+    base: mneme_core::WorkspaceRevisionId,
+    target: mneme_core::RecordId,
+    decision_byte: u8,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_decision(
+        rid(decision_byte),
+        rev(decision_byte),
         &scope(),
         mneme_memory::DecisionOptions {
             kind: mneme_memory::DecisionKind::Acceptance,
@@ -184,21 +233,35 @@ fn accept_assertion(
             evidence: &[],
             related: &[],
         },
-    );
-    let revision = mneme_memory::build_assertion_revision(
-        &latest,
+    )
+}
+
+fn acceptance_revision(
+    latest: &mneme_core::RecordEnvelope,
+    acc_rev_byte: u8,
+    decision_byte: u8,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_assertion_revision(
+        latest,
         rev(acc_rev_byte),
         mneme_core::Lifecycle::Accepted,
-        mneme_core::Reference::local(rid(dec_byte), mneme_core::RecordKind::Decision),
+        mneme_core::Reference::local(rid(decision_byte), mneme_core::RecordKind::Decision),
         None,
-    );
+    )
+}
+
+fn commit_acceptance(
+    workspace: &mut mneme_store::Workspace,
+    key: &str,
+    records: Vec<mneme_store::RecordDraft>,
+) {
     let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
     engine
         .commit(mneme_memory::Batch {
             actor: "test-author".to_owned(),
             scope: scope(),
             idempotency_key: format!("acc-{key}"),
-            records: vec![decision, revision],
+            records,
             source_blobs: Vec::new(),
             publications: Vec::new(),
         })
@@ -977,8 +1040,8 @@ fn constructor_depth_accepts_the_declared_limit_and_rejects_the_next_level() {
         line: 7,
         col: 3,
     };
-    let limit = mneme_datalog::MAX_TERM_EXPR_DEPTH;
-    let layers = usize::try_from(limit).expect("nesting limit fits usize");
+    let max_depth = mneme_datalog::MAX_TERM_EXPR_DEPTH;
+    let layers = usize::try_from(max_depth).expect("nesting limit fits usize");
     let input = format!(
         "{}\"café,(notes)\"{}",
         "wrap(".repeat(layers),
@@ -987,7 +1050,7 @@ fn constructor_depth_accepts_the_declared_limit_and_rejects_the_next_level() {
     let leaf = mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::constant(
         mneme_core::Value::string("café,(notes)"),
     ));
-    let expected = (0..limit).fold(leaf, |arg, _| {
+    let expected = (0..max_depth).fold(leaf, |arg, _| {
         mneme_datalog::TermExpr::apply("wrap", vec![arg])
     });
     let parsed =

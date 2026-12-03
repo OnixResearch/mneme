@@ -85,21 +85,22 @@ fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cra
         dry_run,
     } = command
     else {
-        return Err(crate::CliError::Message(
-            "invalid document command dispatch".to_owned(),
-        ));
+        return Err(invalid_document_command());
     };
     let mut workspace = if dry_run {
         open_read_only(&root)?
     } else {
         open(&root)?
     };
+    let scope = parse_scope(&scope)?;
+    let base_revision = workspace.current_revision().map_err(store_error)?;
+    let document_id = document.as_deref().map(parse_record).transpose()?;
     let request = mneme_doc::ImportRequest {
         actor,
-        scope: parse_scope(&scope)?,
-        base_revision: workspace.current_revision().map_err(store_error)?,
+        scope,
+        base_revision,
         idempotency_key,
-        document_id: document.as_deref().map(parse_record).transpose()?,
+        document_id,
         path,
         title,
         policy: import_policy(),
@@ -285,14 +286,12 @@ fn list_working_files(directory: &std::path::Path) -> Result<Vec<String>, crate:
             drop(pending.pop());
             continue;
         };
-        let entry = entry.map_err(|error| crate::CliError::Message(error.to_string()))?;
+        let entry = entry.map_err(io_error)?;
         record_visit(&mut visits)?;
         let Some(relative) = working_relative_path(&entry, &current.prefix) else {
             continue;
         };
-        let kind = entry
-            .file_type()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        let kind = entry.file_type().map_err(io_error)?;
         if kind.is_dir() {
             pending.reserve(1);
             pending.push(Directory::open(&entry.path(), relative)?);
@@ -569,6 +568,10 @@ fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
 }
 
 fn store_error(error: mneme_store::Failure) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
+}
+
+fn io_error(error: std::io::Error) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
