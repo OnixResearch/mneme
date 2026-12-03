@@ -73,34 +73,56 @@ pub(super) fn select_cell(state: &mut State, row: mneme_core::RecordId, column: 
 }
 
 pub(super) fn commit_cell(state: &mut State) -> Option<iced::Task<Message>> {
+    match selected_cell_edit(state) {
+        Ok(edit) => Some(commands::begin_command(
+            state,
+            commands::CommandInstruction::Document(commands::DocumentInstruction::EditTableCell {
+                page: Box::new(edit.page),
+                row: edit.row,
+                column: edit.column,
+                value: edit.value,
+            }),
+        )),
+        Err(message) => {
+            state.table_message = message;
+            Some(iced::Task::none())
+        }
+    }
+}
+
+/// The selected cell and the typed value its form text parsed to.
+struct CellEdit {
+    page: mneme_desktop::model::TablePage,
+    row: mneme_core::RecordId,
+    column: String,
+    value: mneme_core::Value,
+}
+
+/// The typed edit the selected cell and form text describe.
+fn selected_cell_edit(state: &State) -> Result<CellEdit, String> {
     let Some(page) = state.table.clone() else {
-        state.table_message = "no table page is loaded".to_owned();
-        return Some(iced::Task::none());
+        return Err("no table page is loaded".to_owned());
     };
     let Some((row, column)) = state.table_selection.clone() else {
-        state.table_message = "select a table cell first".to_owned();
-        return Some(iced::Task::none());
+        return Err("select a table cell first".to_owned());
     };
-    let value = match page.cell(row, &column) {
-        Some(cell) => match cell.value_from_text(&state.table_value) {
-            Ok(value) => value,
-            Err(error) => {
-                state.table_message = error.to_string();
-                return Some(iced::Task::none());
-            }
-        },
-        None => {
-            state.table_message = "selected cell is not on this page".to_owned();
-            return Some(iced::Task::none());
-        }
+    let Some(cell) = page.cell(row, &column) else {
+        return Err("selected cell is not on this page".to_owned());
     };
-    Some(commands::begin_command(
-        state,
-        commands::CommandInstruction::Document(commands::DocumentInstruction::EditTableCell {
-            page: Box::new(page),
-            row,
-            column,
-            value,
-        }),
-    ))
+    let value = parse_cell_value(cell, &state.table_value)?;
+    Ok(CellEdit {
+        page,
+        row,
+        column,
+        value,
+    })
+}
+
+/// Parse form text with the cell's existing scalar type.
+fn parse_cell_value(
+    cell: &mneme_desktop::model::TableCell,
+    text: &str,
+) -> Result<mneme_core::Value, String> {
+    cell.value_from_text(text)
+        .map_err(|error| error.to_string())
 }

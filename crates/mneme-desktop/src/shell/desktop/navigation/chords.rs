@@ -15,22 +15,38 @@ fn shortcut_for_key(
     key: iced::keyboard::Key<&str>,
     modifiers: iced::keyboard::Modifiers,
 ) -> Option<Message> {
+    chord_shortcut(&key, modifiers).or_else(|| plain_shortcut(&key, modifiers))
+}
+
+/// The control+alt and alt chords, which fall through to each other.
+fn chord_shortcut(
+    key: &iced::keyboard::Key<&str>,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
     if modifiers.control()
         && modifiers.alt()
-        && let Some(message) = control_alt_shortcut(&key)
+        && let Some(message) = control_alt_shortcut(key)
     {
         return Some(message);
     }
     if modifiers.alt()
-        && let Some(message) = alt_shortcut(&key)
+        && let Some(message) = alt_shortcut(key)
     {
         return Some(message);
     }
-    if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
+    None
+}
+
+/// Escape and the plain control chords.
+fn plain_shortcut(
+    key: &iced::keyboard::Key<&str>,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    if key == &iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
         return Some(Message::Escape);
     }
     if modifiers.control() {
-        return control_shortcut_for(&key, modifiers);
+        return control_shortcut_for(key, modifiers);
     }
     None
 }

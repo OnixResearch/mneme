@@ -66,34 +66,32 @@ enum FocusTarget {
 }
 
 impl FocusTarget {
-    fn id(self) -> &'static str {
+    /// The widget id and the screen-reader label of the one control this
+    /// target names.
+    ///
+    /// One match keeps a new target from gaining an id but no label (or the
+    /// reverse): every variant is named once, where both halves are decided.
+    fn spec(self) -> (&'static str, &'static str) {
         match self {
-            FocusTarget::NoteFilter => FOCUS_NOTE_FILTER,
-            FocusTarget::NewNote => FOCUS_NEW_NOTE,
-            FocusTarget::Editor => FOCUS_EDITOR,
-            FocusTarget::PropertyName => FOCUS_PROPERTY_NAME,
-            FocusTarget::PropertyValue => FOCUS_PROPERTY_VALUE,
-            FocusTarget::TableFilter => FOCUS_TABLE_FILTER,
-            FocusTarget::GraphFilter => FOCUS_GRAPH_FILTER,
-            FocusTarget::ClusterFilter => FOCUS_CLUSTER_FILTER,
-            FocusTarget::RecallQuery => FOCUS_RECALL_QUERY,
-            FocusTarget::AssistantQuery => FOCUS_ASSISTANT_QUERY,
+            FocusTarget::NoteFilter => (FOCUS_NOTE_FILTER, "note filter"),
+            FocusTarget::NewNote => (FOCUS_NEW_NOTE, "new note title"),
+            FocusTarget::Editor => (FOCUS_EDITOR, "source editor"),
+            FocusTarget::PropertyName => (FOCUS_PROPERTY_NAME, "property name"),
+            FocusTarget::PropertyValue => (FOCUS_PROPERTY_VALUE, "property value"),
+            FocusTarget::TableFilter => (FOCUS_TABLE_FILTER, "table filter"),
+            FocusTarget::GraphFilter => (FOCUS_GRAPH_FILTER, "graph filter"),
+            FocusTarget::ClusterFilter => (FOCUS_CLUSTER_FILTER, "cluster filter"),
+            FocusTarget::RecallQuery => (FOCUS_RECALL_QUERY, "recall query"),
+            FocusTarget::AssistantQuery => (FOCUS_ASSISTANT_QUERY, "assistant question"),
         }
     }
 
+    fn id(self) -> &'static str {
+        self.spec().0
+    }
+
     fn label(self) -> &'static str {
-        match self {
-            FocusTarget::NoteFilter => "note filter",
-            FocusTarget::NewNote => "new note title",
-            FocusTarget::Editor => "source editor",
-            FocusTarget::PropertyName => "property name",
-            FocusTarget::PropertyValue => "property value",
-            FocusTarget::TableFilter => "table filter",
-            FocusTarget::GraphFilter => "graph filter",
-            FocusTarget::ClusterFilter => "cluster filter",
-            FocusTarget::RecallQuery => "recall query",
-            FocusTarget::AssistantQuery => "assistant question",
-        }
+        self.spec().1
     }
 }
 
@@ -123,6 +121,26 @@ enum LoadDispatch {
     Inline,
     /// Reads run in an iced task and report back with their generation.
     Background,
+}
+
+impl LoadDispatch {
+    /// Run one read where this mode says: inline in the caller's frame, or as
+    /// an iced task whose completion reports back as a message.
+    ///
+    /// Both arms receive the same state and owned argument, so the mode
+    /// changes only where the work runs, never what the operation does.
+    fn dispatch_with<T, A>(
+        self,
+        state: &mut State,
+        argument: A,
+        inline: impl FnOnce(&mut State, A) -> T,
+        background: impl FnOnce(&mut State, A) -> T,
+    ) -> T {
+        match self {
+            LoadDispatch::Inline => inline(state, argument),
+            LoadDispatch::Background => background(state, argument),
+        }
+    }
 }
 
 enum PreviewImage {
@@ -227,80 +245,109 @@ fn uncaptured_paste(
 }
 
 fn subscription(state: &State) -> iced::Subscription<Message> {
-    let revalidate =
-        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate);
+    let mut subscriptions = vec![
+        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate),
+        iced::window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+    ];
+    subscriptions.extend(file_event_subscriptions(state));
+    subscriptions.extend(editor_timer_subscriptions(state));
+    subscriptions.extend(preview_timer_subscriptions(state));
+    subscriptions.extend(media_timer_subscriptions(state));
+    iced::Subscription::batch(subscriptions)
+}
+
+/// File drops and an uncaptured paste, only while no dialog owns the window.
+fn file_event_subscriptions(state: &State) -> impl Iterator<Item = iced::Subscription<Message>> {
+    let has_dialog = state.folder_open.has_dialog();
+    let dropped = (!has_dialog).then(|| {
+        iced::event::listen_with(|event, _status, _window| {
+            if let iced::Event::Window(iced::window::Event::FileDropped(path)) = event {
+                Some(Message::FileDropped(path))
+            } else {
+                None
+            }
+        })
+    });
+    // With no note open no editor takes Ctrl+V, so a paste no field captured
+    // takes in a clipboard image or copied files as a new note.
+    let paste = (state.controller.is_none() && !has_dialog)
+        .then(|| iced::event::listen_with(uncaptured_paste));
+    dropped.into_iter().chain(paste)
+}
+
+/// Autosave and the hover card's delay, only while each is waiting.
+fn editor_timer_subscriptions(state: &State) -> impl Iterator<Item = iced::Subscription<Message>> {
     let has_draft = state
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().draft.is_some());
-    let resized = iced::window::resize_events().map(|(_, size)| Message::WindowResized(size));
-    let dropped = iced::event::listen_with(|event, _status, _window| {
-        if let iced::Event::Window(iced::window::Event::FileDropped(path)) = event {
-            Some(Message::FileDropped(path))
-        } else {
-            None
-        }
-    });
-    let mut subscriptions = vec![revalidate, resized];
-    if !state.folder_open.has_dialog() {
-        subscriptions.push(dropped);
-    }
-    // With no note open no editor takes Ctrl+V, so a paste no field captured
-    // takes in a clipboard image or copied files as a new note.
-    if state.controller.is_none() && !state.folder_open.has_dialog() {
-        subscriptions.push(iced::event::listen_with(uncaptured_paste));
-    }
     // Autosave asks on a short timer only while there is a draft to save.
-    if has_draft {
-        subscriptions.push(
-            iced::time::every(editing::AUTOSAVE_TICK)
-                .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick)),
-        );
-    }
+    let autosave = has_draft.then(|| {
+        iced::time::every(editing::AUTOSAVE_TICK)
+            .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick))
+    });
     // A hover card waits on a short timer only while the pointer rests.
-    if state.navigation.glancing.is_waiting() {
-        subscriptions.push(iced::time::every(GLANCE_TICK).map(Message::GlanceTick));
-    }
+    let glance = state
+        .navigation
+        .glancing
+        .is_waiting()
+        .then(|| iced::time::every(GLANCE_TICK).map(Message::GlanceTick));
+    autosave.into_iter().chain(glance)
+}
+
+/// Inline `[mneme-query]` previews and the cluster filter debounce.
+fn preview_timer_subscriptions(state: &State) -> impl Iterator<Item = iced::Subscription<Message>> {
     // Inline `[mneme-query]` preview blocks wait on a short debounce timer
     // before dispatching strictly read-only evaluation off the UI thread.
-    if state.datalog_preview.is_waiting() {
-        subscriptions.push(iced::time::every(DATALOG_QUERY_TICK).map(Message::DatalogQueryTick));
-    }
+    let datalog = state
+        .datalog_preview
+        .is_waiting()
+        .then(|| iced::time::every(DATALOG_QUERY_TICK).map(Message::DatalogQueryTick));
     // Cluster Explorer text filter debounces before reloading SQLite layout.
-    if state.cluster.is_filter_waiting() {
-        subscriptions.push(
-            iced::time::every(cluster::FILTER_TICK)
-                .map(|now| Message::Cluster(cluster::Action::FilterTick(now))),
-        );
-    }
-    // Playback reports its position, and stops at its interval's end, on a
-    // short timer only while an interval plays.
-    if state.media.playback != mneme_desktop::model::audio::State::Idle {
-        subscriptions.push(
-            iced::time::every(PLAYBACK_TICK).map(|_| Message::Media(editing::media::Event::Tick)),
-        );
-    }
-    // A transcription's progress and a recording's length show on a timer
-    // only while one is under way.
-    if editing::voice::is_ticking(state) {
-        subscriptions.push(
-            iced::time::every(editing::voice::VOICE_TICK)
-                .map(|_| Message::Voice(editing::voice::Event::Tick)),
-        );
-    }
-    if editing::pages::is_ticking(state) {
-        subscriptions.push(
-            iced::time::every(editing::pages::TICK)
-                .map(|_| Message::Pages(editing::pages::Event::Tick)),
-        );
-    }
-    if editing::dictating::is_active(state) {
-        subscriptions.push(
-            iced::time::every(editing::dictating::TICK)
-                .map(|_| Message::Dictation(editing::dictating::Event::Tick)),
-        );
-    }
-    iced::Subscription::batch(subscriptions)
+    let filter = state.cluster.is_filter_waiting().then(|| {
+        iced::time::every(cluster::FILTER_TICK)
+            .map(|now| Message::Cluster(cluster::Action::FilterTick(now)))
+    });
+    datalog.into_iter().chain(filter)
+}
+
+/// Playback, transcription, page render and dictation timers.
+fn media_timer_subscriptions(state: &State) -> impl Iterator<Item = iced::Subscription<Message>> {
+    playback_timer(state)
+        .into_iter()
+        .chain(voice_timer(state))
+        .chain(pages_timer(state))
+        .chain(dictation_timer(state))
+}
+
+/// Playback reports its position only while an interval plays.
+fn playback_timer(state: &State) -> Option<iced::Subscription<Message>> {
+    (state.media.playback != mneme_desktop::model::audio::State::Idle).then(|| {
+        iced::time::every(PLAYBACK_TICK).map(|_| Message::Media(editing::media::Event::Tick))
+    })
+}
+
+/// A transcription's progress shows on a timer only while one is under way.
+fn voice_timer(state: &State) -> Option<iced::Subscription<Message>> {
+    editing::voice::is_ticking(state).then(|| {
+        iced::time::every(editing::voice::VOICE_TICK)
+            .map(|_| Message::Voice(editing::voice::Event::Tick))
+    })
+}
+
+/// A page render's progress shows on a timer only while one is under way.
+fn pages_timer(state: &State) -> Option<iced::Subscription<Message>> {
+    editing::pages::is_ticking(state).then(|| {
+        iced::time::every(editing::pages::TICK).map(|_| Message::Pages(editing::pages::Event::Tick))
+    })
+}
+
+/// A dictation's length shows on a timer only while one is under way.
+fn dictation_timer(state: &State) -> Option<iced::Subscription<Message>> {
+    editing::dictating::is_active(state).then(|| {
+        iced::time::every(editing::dictating::TICK)
+            .map(|_| Message::Dictation(editing::dictating::Event::Tick))
+    })
 }
 
 /// The newest storage read this shell dispatched.
@@ -737,41 +784,47 @@ impl State {
         dispatch: LoadDispatch,
         choice: WorkspaceChoice,
     ) -> (Self, iced::Task<Message>) {
+        let mut state = Self::launch_state(&config, dispatch, choice);
+        let task = dispatch.dispatch_with(
+            &mut state,
+            (config, choice),
+            |state, (config, choice)| apply_boot(state, boot(config, choice)),
+            |state, (config, choice)| {
+                state.message = format!("opening workspace {} …", config.workspace.display());
+                iced::Task::perform(async move { boot(config, choice) }, |result| {
+                    Message::Booted {
+                        result: Delivery::new(result),
+                    }
+                })
+            },
+        );
+        (state, task)
+    }
+
+    /// The shell state a launch starts from, before the workspace opens.
+    fn launch_state(config: &Config, dispatch: LoadDispatch, choice: WorkspaceChoice) -> Self {
         let mut state = State::initial();
         state.work.dispatch = dispatch;
         if choice == WorkspaceChoice::DefaultPath {
             state.folder_open = onboarding::Session::AwaitingDefault;
         }
-        state.canvas.directory = if config.is_folder {
-            Some(config.workspace.clone())
-        } else {
-            config.settings.as_deref().map(|directory| {
-                mneme_desktop::model::canvas::Store::workspace_directory(
-                    directory,
-                    &config.workspace,
-                )
-            })
-        };
+        state.canvas.directory = window_directory(config);
         if let Some(directory) = config.settings.as_deref() {
             navigation::remembered::recall_window(&mut state, directory);
         }
         state.settings_dir = config.settings.clone();
         navigation::remembered::load_assistant_settings(&mut state, config.settings.as_deref());
-        match dispatch {
-            LoadDispatch::Inline => {
-                let task = apply_boot(&mut state, boot(config, choice));
-                (state, task)
-            }
-            LoadDispatch::Background => {
-                state.message = format!("opening workspace {} …", config.workspace.display());
-                let task = iced::Task::perform(async move { boot(config, choice) }, |result| {
-                    Message::Booted {
-                        result: Delivery::new(result),
-                    }
-                });
-                (state, task)
-            }
+        state
+    }
+
+    /// The directory this launch remembers for its canvas, when it has one.
+    fn window_directory(config: &Config) -> Option<std::path::PathBuf> {
+        if config.is_folder {
+            return Some(config.workspace.clone());
         }
+        config.settings.as_deref().map(|directory| {
+            mneme_desktop::model::canvas::Store::workspace_directory(directory, &config.workspace)
+        })
     }
 
     /// Append one clause to the header message.
@@ -847,48 +900,75 @@ impl State {
 
     fn refresh_preview(&mut self) {
         let Some(controller) = self.controller.as_ref() else {
-            self.preview.clear();
-            self.preview_parts.clear();
-            self.preview_source.clear();
-            self.preview_limited = false;
-            self.embeds.clear();
-            self.headings.clear();
-            self.note_properties.clear();
-            self.views.clear();
-            self.clear_datalog_queries();
+            self.clear_preview();
             return;
         };
-        let source = controller.draft_source();
         let format = mneme_notes::Format::of_path(&controller.state().path);
-        if source.len() > mneme_desktop::preview::PREVIEW_SOURCE_LIMIT {
-            self.preview.clear();
-            self.preview_parts.clear();
-            self.preview_source.clear();
+        let source_len = controller.draft_source().len();
+        if source_len > mneme_desktop::preview::PREVIEW_SOURCE_LIMIT {
+            self.clear_preview();
             self.preview_limited = true;
-            self.embeds.clear();
-            self.headings.clear();
-            self.note_properties.clear();
-            self.views.clear();
-            self.clear_datalog_queries();
             return;
         }
-        if !self.preview_limited
-            && self.preview_source == source
-            && self.preview_format == Some(format)
-        {
+        if self.preview_matches(controller.draft_source(), format) {
             // The draft text and its format are unchanged: reuse the parsed
             // blocks instead of re-parsing on every non-edit editor action
             // (DesktopAudit-6).
             return;
         }
+        self.parse_preview(format);
+    }
+
+    /// Whether the parsed preview still belongs to `source` and `format`.
+    fn preview_matches(&self, source: &str, format: mneme_notes::Format) -> bool {
+        !self.preview_limited
+            && self.preview_source == source
+            && self.preview_format == Some(format)
+    }
+
+    /// Drop every derived view of the note.
+    fn clear_preview(&mut self) {
+        self.preview.clear();
+        self.preview_parts.clear();
+        self.preview_source.clear();
+        self.preview_limited = false;
+        self.embeds.clear();
+        self.headings.clear();
+        self.note_properties.clear();
+        self.views.clear();
+        self.clear_datalog_queries();
+    }
+
+    /// Parse the open draft afresh and resolve its embeds.
+    fn parse_preview(&mut self, format: mneme_notes::Format) {
+        let Some(source) = self
+            .controller
+            .as_ref()
+            .map(|controller| controller.draft_source())
+        else {
+            return;
+        };
         let rendered = mneme_desktop::preview::parse_parts(format, source);
-        self.preview = rendered.blocks;
-        self.preview_parts = rendered.parts;
-        self.headings = mneme_notes::editing::outline::headings(source, format);
-        self.note_properties = mneme_notes::vault::properties::of_source(source, format);
-        self.preview_format = Some(format);
+        let headings = mneme_notes::editing::outline::headings(source, format);
+        let properties = mneme_notes::vault::properties::of_source(source, format);
         self.preview_source.clear();
         self.preview_source.push_str(source);
+        self.apply_parsed_preview(rendered, headings, properties, format);
+    }
+
+    /// Install one parsed preview and resolve its embeds.
+    fn apply_parsed_preview(
+        &mut self,
+        rendered: mneme_desktop::preview::Rendered,
+        headings: Vec<mneme_notes::editing::outline::Heading>,
+        properties: Vec<mneme_notes::vault::properties::Property>,
+        format: mneme_notes::Format,
+    ) {
+        self.preview = rendered.blocks;
+        self.preview_parts = rendered.parts;
+        self.headings = headings;
+        self.note_properties = properties;
+        self.preview_format = Some(format);
         self.preview_parses = self.preview_parses.saturating_add(1);
         self.preview_limited = false;
         self.refresh_embeds();
@@ -909,7 +989,8 @@ impl State {
                     .preview
                     .iter()
                     .any(|block| matches!(block, mneme_desktop::preview::Block::Query { .. }));
-                if let (Some(vault), Some(doc_id)) = (self.vault.as_ref(), note_id)
+                if let Some(doc_id) = note_id
+                    && self.vault.is_some()
                     && has_datalog_blocks
                 {
                     if self.datalog_preview.note_id != Some(doc_id) {
@@ -918,24 +999,27 @@ impl State {
                     self.datalog_preview.serial = self.datalog_preview.serial.saturating_add(1);
                     let serial = self.datalog_preview.serial;
                     self.datalog_preview.note_id = Some(doc_id);
-                    match self.work.dispatch {
-                        LoadDispatch::Inline => {
-                            self.datalog_preview.pending = None;
-                            self.datalog_preview.in_flight = false;
-                            self.datalog_queries =
+                    let dispatch = self.work.dispatch;
+                    dispatch.dispatch_with(
+                        self,
+                        (),
+                        |state, ()| {
+                            state.datalog_preview.pending = None;
+                            state.datalog_preview.in_flight = false;
+                            state.datalog_queries =
                                 mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
-                                    Some(vault),
-                                    self.datalog_query_cache.clone(),
-                                    &self.preview,
+                                    state.vault.as_ref(),
+                                    state.datalog_query_cache.clone(),
+                                    &state.preview,
                                 );
-                        }
-                        LoadDispatch::Background => {
+                        },
+                        |state, ()| {
                             // Never execute Datalog queries synchronously on the UI thread:
                             // arm the ~200 ms debounce timer keyed by `(note_id, serial)`.
-                            self.datalog_preview.pending = Some((doc_id, serial, None));
-                            self.datalog_preview.in_flight = false;
-                        }
-                    }
+                            state.datalog_preview.pending = Some((doc_id, serial, None));
+                            state.datalog_preview.in_flight = false;
+                        },
+                    );
                 } else {
                     self.clear_datalog_queries();
                 }
@@ -2061,6 +2145,16 @@ fn begin_note_load(
         state.message = "no workspace is open".to_owned();
         return iced::Task::none();
     }
+    prepare_note_load(state, document);
+    let generation = state.begin_load(LoadWait::Note(document), LOAD_STATUS_NOTE);
+    let Some(input) = note_load_input(state, document, generation) else {
+        return iced::Task::none();
+    };
+    dispatch_note_load(state, input, announcement)
+}
+
+/// Drop the outgoing note's panes before its replacement loads.
+fn prepare_note_load(state: &mut State, document: mneme_core::RecordId) {
     if state
         .controller
         .as_ref()
@@ -2075,24 +2169,31 @@ fn begin_note_load(
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.attachments.message.clear();
-    let generation = state.begin_load(LoadWait::Note(document), LOAD_STATUS_NOTE);
-    let Some(input) = note_load_input(state, document, generation) else {
-        return iced::Task::none();
-    };
-    match state.work.dispatch {
-        LoadDispatch::Inline => {
+}
+
+/// Dispatch one note load, in the background or inline.
+fn dispatch_note_load(
+    state: &mut State,
+    input: NoteLoad,
+    announcement: NoteAnnouncement,
+) -> iced::Task<Message> {
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
+        state,
+        (input, announcement),
+        |state, (input, announcement)| {
             let result = load_note(input);
             apply_note_load(state, result, &announcement)
-        }
-        LoadDispatch::Background => {
+        },
+        |_state, (input, announcement)| {
             iced::Task::perform(async move { load_note(input) }, move |result| {
                 Message::NoteLoaded {
                     result: Delivery::new(result),
                     announcement,
                 }
             })
-        }
-    }
+        },
+    )
 }
 
 /// The note read the shell would dispatch for its current state.
@@ -2128,40 +2229,53 @@ fn engine_panels(state: &State) -> EnginePanels {
     }
 }
 
-/// Dispatch one panel reload, in the background or inline.
+/// Prepare one panel reload and dispatch it.
 fn begin_panel_load(state: &mut State, scope: PanelScope) -> iced::Task<Message> {
     if state.controller.is_none() {
-        match scope {
-            PanelScope::Table => state.table = None,
-            PanelScope::All => {
-                state.table = None;
-                state.graph = None;
-                state.checkpoints.clear();
-                state.checkpoint = None;
-                state.claim_inspector = None;
-                state.claim_message.clear();
-            }
-        }
+        clear_panels_without_controller(state, scope);
         return iced::Task::none();
     }
     let generation = state.begin_load(LoadWait::Panels, LOAD_STATUS_PANELS);
     let Some(input) = panel_load_input(state, scope, generation) else {
         return iced::Task::none();
     };
-    match state.work.dispatch {
-        LoadDispatch::Inline => {
+    dispatch_panel_load(state, input)
+}
+
+/// Drop the panels no controller can replace.
+fn clear_panels_without_controller(state: &mut State, scope: PanelScope) {
+    match scope {
+        PanelScope::Table => state.table = None,
+        PanelScope::All => {
+            state.table = None;
+            state.graph = None;
+            state.checkpoints.clear();
+            state.checkpoint = None;
+            state.claim_inspector = None;
+            state.claim_message.clear();
+        }
+    }
+}
+
+/// Dispatch one panel reload, in the background or inline.
+fn dispatch_panel_load(state: &mut State, input: PanelLoad) -> iced::Task<Message> {
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
+        state,
+        input,
+        |state, input| {
             let result = load_panels(input);
             apply_panel_load(state, result);
             iced::Task::none()
-        }
-        LoadDispatch::Background => {
+        },
+        |_state, input| {
             iced::Task::perform(async move { load_panels(input) }, |result| {
                 Message::PanelsLoaded {
                     result: Delivery::new(result),
                 }
             })
-        }
-    }
+        },
+    )
 }
 
 /// The panel read the shell would dispatch for its current state.
@@ -3340,32 +3454,73 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
 }
 
 fn handle_datalog_query_tick(state: &mut State, now: std::time::Instant) -> iced::Task<Message> {
-    let Some((note_id, serial, since)) = state.datalog_preview.pending.as_mut() else {
+    let Some((note_id, serial)) = debounced_datalog_fence(state, now) else {
         return iced::Task::none();
     };
-    let note_id = *note_id;
-    let serial = *serial;
-    let Some(started) = *since else {
-        *since = Some(now);
+    if !datalog_fence_is_current(state, note_id, serial) {
         return iced::Task::none();
+    }
+    let Some(tick) = due_datalog_tick(state, note_id, serial) else {
+        return iced::Task::none();
+    };
+    state.datalog_preview.in_flight = true;
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
+        state,
+        tick,
+        datalog_queries_inline,
+        datalog_queries_background,
+    )
+}
+
+/// Wait out the debounce for the pending preview evaluation.
+///
+/// Returns the fence once the delay elapsed; arms the timer on the first tick.
+fn debounced_datalog_fence(
+    state: &mut State,
+    now: std::time::Instant,
+) -> Option<(mneme_core::RecordId, u64)> {
+    let (note_id, serial, started) = {
+        let (note_id, serial, since) = state.datalog_preview.pending.as_mut()?;
+        let Some(started) = *since else {
+            *since = Some(now);
+            return None;
+        };
+        (*note_id, *serial, started)
     };
     if now.saturating_duration_since(started) < DATALOG_QUERY_DEBOUNCE {
-        return iced::Task::none();
+        return None;
     }
     state.datalog_preview.pending = None;
-    let is_current_note = state
+    Some((note_id, serial))
+}
+
+/// Whether the fence still names the open note and the newest preview serial.
+fn datalog_fence_is_current(state: &State, note_id: mneme_core::RecordId, serial: u64) -> bool {
+    state
         .controller
         .as_ref()
-        .is_some_and(|controller| controller.state().document == note_id);
-    if !is_current_note
-        || state.datalog_preview.note_id != Some(note_id)
-        || state.datalog_preview.serial != serial
-    {
-        return iced::Task::none();
-    }
-    let Some(vault) = state.vault.clone() else {
-        return iced::Task::none();
-    };
+        .is_some_and(|controller| controller.state().document == note_id)
+        && state.datalog_preview.note_id == Some(note_id)
+        && state.datalog_preview.serial == serial
+}
+
+/// One due inline `[mneme-query]` evaluation and the data it needs.
+struct DatalogTick {
+    vault: crate::notes::Vault,
+    cache: mneme_store::SharedRecordCache,
+    blocks: Vec<mneme_desktop::preview::Block>,
+    note_id: mneme_core::RecordId,
+    serial: u64,
+}
+
+/// The preview's query blocks and the read inputs for their evaluation.
+fn due_datalog_tick(
+    state: &State,
+    note_id: mneme_core::RecordId,
+    serial: u64,
+) -> Option<DatalogTick> {
+    let vault = state.vault.clone()?;
     let blocks: Vec<mneme_desktop::preview::Block> = state
         .preview
         .iter()
@@ -3373,35 +3528,48 @@ fn handle_datalog_query_tick(state: &mut State, now: std::time::Instant) -> iced
         .cloned()
         .collect();
     if blocks.is_empty() {
-        return iced::Task::none();
+        return None;
     }
-    let cache = state.datalog_query_cache.clone();
-    state.datalog_preview.in_flight = true;
-    match state.work.dispatch {
-        LoadDispatch::Inline => {
-            let outcomes = mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
-                Some(&vault),
-                cache,
-                &blocks,
-            );
-            apply_datalog_queries(state, note_id, serial, outcomes);
-            iced::Task::none()
-        }
-        LoadDispatch::Background => iced::Task::perform(
-            async move {
-                mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
-                    Some(&vault),
-                    cache,
-                    &blocks,
-                )
-            },
-            move |outcomes| Message::DatalogQueriesLoaded {
-                note_id,
-                serial,
-                result: Delivery::new(outcomes),
-            },
-        ),
-    }
+    Some(DatalogTick {
+        vault,
+        cache: state.datalog_query_cache.clone(),
+        blocks,
+        note_id,
+        serial,
+    })
+}
+
+fn datalog_queries_inline(state: &mut State, tick: DatalogTick) -> iced::Task<Message> {
+    let DatalogTick {
+        vault,
+        cache,
+        blocks,
+        note_id,
+        serial,
+    } = tick;
+    let outcomes =
+        mneme_desktop::preview::queries::of_datalog_blocks_with_cache(Some(&vault), cache, &blocks);
+    apply_datalog_queries(state, note_id, serial, outcomes);
+    iced::Task::none()
+}
+
+fn datalog_queries_background(_state: &mut State, tick: DatalogTick) -> iced::Task<Message> {
+    let note_id = tick.note_id;
+    let serial = tick.serial;
+    iced::Task::perform(
+        async move {
+            mneme_desktop::preview::queries::of_datalog_blocks_with_cache(
+                Some(&tick.vault),
+                tick.cache,
+                &tick.blocks,
+            )
+        },
+        move |outcomes| Message::DatalogQueriesLoaded {
+            note_id,
+            serial,
+            result: Delivery::new(outcomes),
+        },
+    )
 }
 
 fn apply_datalog_queries(
@@ -3809,24 +3977,26 @@ fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<ic
     let is_vim_normal = state.editing.vim.is_enabled()
         && state.editing.vim.mode() != mneme_notes::editing::VimMode::Insert
         && state.editing.is_editor_focused;
-    if let Some(shortcut) =
-        navigation::chords::shortcut_for_keymap(&event, &state.keymap, is_vim_normal)
-    {
-        // A proposal decision is only legal while a proposal or cluster edge
-        // inspector is visible.
-        let is_cluster_edge_review = state.navigation.link_graph
-            == Some(navigation::GraphScope::Cluster)
-            && state.cluster.edge_inspector.is_some();
-        if matches!(shortcut, Message::AcceptProposal | Message::RejectProposal)
-            && state.claim_inspector.is_none()
-            && !is_cluster_edge_review
-        {
-            state.proposal_message = "open a proposal before deciding".to_owned();
-            return Some(iced::Task::none());
-        }
-        return Some(update(state, shortcut));
+    let shortcut = navigation::chords::shortcut_for_keymap(&event, &state.keymap, is_vim_normal)?;
+    // A proposal decision is only legal while a proposal or cluster edge
+    // inspector is visible.
+    if proposal_decision_without_inspector(state, &shortcut) {
+        state.proposal_message = "open a proposal before deciding".to_owned();
+        return Some(iced::Task::none());
     }
-    None
+    Some(update(state, shortcut))
+}
+
+/// Whether `shortcut` decides a proposal while neither inspector is visible.
+fn proposal_decision_without_inspector(state: &State, shortcut: &Message) -> bool {
+    if !matches!(shortcut, Message::AcceptProposal | Message::RejectProposal) {
+        return false;
+    }
+    if state.claim_inspector.is_some() {
+        return false;
+    }
+    !(state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+        && state.cluster.edge_inspector.is_some())
 }
 
 /// The focusable controls the current tab actually renders.
@@ -3868,6 +4038,16 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
     if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
         targets.push(FocusTarget::ClusterFilter);
     }
+    // Focus cycling walks this list by position, so a control must appear
+    // once: a duplicate would show the same control twice in the cycle.
+    debug_assert!(
+        targets
+            .iter()
+            .enumerate()
+            .all(|(index, target)| !targets[..index].contains(target))
+    );
+    // The sidebar's two controls are always visible, whichever tab is active.
+    debug_assert!(targets.starts_with(&[FocusTarget::NoteFilter, FocusTarget::NewNote]));
     targets
 }
 
@@ -3937,6 +4117,20 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
 
 /// Escape cancels a running recall, closes an inspector, or does nothing.
 fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
+    if let Some(task) = escape_overlays(state) {
+        return Some(task);
+    }
+    if let Some(task) = escape_editing(state) {
+        return Some(task);
+    }
+    if let Some(task) = escape_running_work(state) {
+        return Some(task);
+    }
+    escape_navigation(state)
+}
+
+/// Close a form, plugin panel, picker or clip form first.
+fn escape_overlays(state: &mut State) -> Option<iced::Task<Message>> {
     if state.export_form.take().is_some() {
         return Some(iced::Task::none());
     }
@@ -3953,6 +4147,11 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
         state.clip_message.clear();
         return Some(iced::Task::none());
     }
+    None
+}
+
+/// Cancel an answer, leave the active part, or disarm a deletion next.
+fn escape_editing(state: &mut State) -> Option<iced::Task<Message>> {
     if state.assistant.is_running() {
         reads::asking::cancel_assistant(state);
         return Some(iced::Task::none());
@@ -3966,6 +4165,11 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
         state.message = "deletion cancelled".to_owned();
         return Some(iced::Task::none());
     }
+    None
+}
+
+/// Stop a dispatched command, a running load or a recall.
+fn escape_running_work(state: &mut State) -> Option<iced::Task<Message>> {
     // Escape is also the stop for a dispatched command: it is the only work
     // that holds the workspace, so it answers before anything behind it runs.
     if state.work.command.instruction.is_some() {
@@ -3982,6 +4186,11 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
         handle_cancel_recall(state);
         return Some(iced::Task::none());
     }
+    None
+}
+
+/// Close the inbox, graph selection or graph, then return to the result.
+fn escape_navigation(state: &mut State) -> Option<iced::Task<Message>> {
     if state.claim_inspector.is_none() && state.navigation.is_inbox_open {
         state.navigation.is_inbox_open = false;
         return Some(iced::Task::none());

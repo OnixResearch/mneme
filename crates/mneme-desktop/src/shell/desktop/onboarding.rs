@@ -80,12 +80,7 @@ pub(super) fn pristine_revision(
     if vault.recovery().is_some() {
         return None;
     }
-    let drafts = std::path::Path::new(mneme_desktop::model::DraftStore::INVENTORY_LOCATOR);
-    let ui = vault.root().join(drafts.parent()?);
-    if !ui
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
+    if has_ui_participant_directory(vault)? {
         return None;
     }
     let workspace = mneme_store::Workspace::open_read_only(
@@ -97,12 +92,29 @@ pub(super) fn pristine_revision(
     )
     .ok()?;
     let status = workspace.status().ok()?;
-    (status.sequence == 0
+    status_is_pristine(&status).then_some(status.revision)
+}
+
+/// Whether a UI participant directory exists beside the ledger.
+///
+/// `None` when the inventory locator has no parent directory; an unknown
+/// custody location is not pristine either.
+fn has_ui_participant_directory(vault: &mneme_desktop::notes::Vault) -> Option<bool> {
+    let drafts = std::path::Path::new(mneme_desktop::model::DraftStore::INVENTORY_LOCATOR);
+    let ui = vault.root().join(drafts.parent()?);
+    Some(
+        !ui.symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+    )
+}
+
+/// The empty-ledger shape a first-launch default vault must have.
+fn status_is_pristine(status: &mneme_store::WorkspaceStatus) -> bool {
+    status.sequence == 0
         && status.eligibility_generation == 1
         && status.record_count == 0
         && status.blob_count == 0
-        && status.pending_publications == 0)
-        .then_some(status.revision)
+        && status.pending_publications == 0
 }
 
 pub(super) fn is_offered(state: &State) -> bool {
@@ -182,9 +194,22 @@ fn begin(state: &mut State) -> iced::Task<Message> {
         state.message = LIMIT.to_owned();
         return iced::Task::none();
     };
-    if !is_offered(state) || state.vault.as_ref().and_then(pristine_revision) != Some(revision) {
+    if !default_is_pristine(state, revision) {
         return refuse_default(state);
     }
+    open_entry_dialog(state, revision)
+}
+
+/// Whether the offered default vault is still the pristine ledger.
+fn default_is_pristine(state: &State, revision: mneme_core::WorkspaceRevisionId) -> bool {
+    is_offered(state) && state.vault.as_ref().and_then(pristine_revision) == Some(revision)
+}
+
+/// Show the folder entry dialog for the still-offered default.
+fn open_entry_dialog(
+    state: &mut State,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> iced::Task<Message> {
     state.navigation.picker = None;
     state.folder_open = Session::Initial {
         revision,
@@ -197,47 +222,101 @@ fn begin(state: &mut State) -> iced::Task<Message> {
 }
 
 fn submit(state: &mut State) -> iced::Task<Message> {
+    let Some(read) = read_entry(state) else {
+        return iced::Task::none();
+    };
+    let Ok((workspace, revision)) = read else {
+        return focus_input();
+    };
+    let Some(config) = folder_config(state, workspace) else {
+        return refuse_default(state);
+    };
+    begin_opening(state);
+    dispatch_open(state, config, revision)
+}
+
+/// The folder-open configuration in the default vault's scope.
+fn folder_config(state: &State, workspace: std::path::PathBuf) -> Option<Config> {
+    Some(Config {
+        workspace,
+        scope: state.vault.as_ref()?.scope().clone(),
+        document: None,
+        is_folder: true,
+        settings: state.settings_dir.clone(),
+    })
+}
+
+/// Read and validate the entry dialog's absolute path.
+///
+/// `None` when the entry dialog is not showing; `Err` has already recorded
+/// the refusal in the dialog.
+fn read_entry(
+    state: &mut State,
+) -> Option<Result<(std::path::PathBuf, mneme_core::WorkspaceRevisionId), ()>> {
     let Session::Initial {
         revision,
         dialog: Some(Dialog::Entry { path, error }),
     } = &mut state.folder_open
     else {
-        return iced::Task::none();
+        return None;
     };
     let workspace = std::path::PathBuf::from(path.as_str());
     if !workspace.is_absolute() {
         *error = "Enter an absolute directory path.".to_owned();
-        return focus_input();
+        return Some(Err(()));
     }
-    let Some(source) = state.vault.as_ref() else {
-        return refuse_default(state);
-    };
-    let config = Config {
-        workspace,
-        scope: source.scope().clone(),
-        document: None,
-        is_folder: true,
-        settings: state.settings_dir.clone(),
+    Some(Ok((workspace, *revision)))
+}
+
+/// Mark the entry dialog as opening the folder the read accepted.
+fn begin_opening(state: &mut State) {
+    let Session::Initial {
+        revision,
+        dialog: Some(Dialog::Entry { path, .. }),
+    } = &mut state.folder_open
+    else {
+        return;
     };
     let revision = *revision;
+    let path = std::mem::take(path);
     state.folder_open = Session::Initial {
         revision,
-        dialog: Some(Dialog::Opening {
-            path: std::mem::take(path),
-        }),
+        dialog: Some(Dialog::Opening { path }),
     };
-    match state.work.dispatch {
-        LoadDispatch::Inline => {
-            let result = open(config, source, revision);
-            finish(state, result)
-        }
-        LoadDispatch::Background => {
-            let source = source.clone();
-            iced::Task::perform(async move { open(config, &source, revision) }, |result| {
-                Message::FolderOpen(Action::Finished(Delivery::new(result)))
-            })
-        }
-    }
+}
+
+/// Open the chosen folder inline, or in the background with its result fenced.
+fn dispatch_open(
+    state: &mut State,
+    config: Config,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> iced::Task<Message> {
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
+        state,
+        config,
+        |state, config| {
+            let Some(source) = state.vault.as_ref() else {
+                return refuse_default(state);
+            };
+            finish(state, open(config, source, revision))
+        },
+        |state, config| open_folder_background(state, config, revision),
+    )
+}
+
+/// Open the chosen folder off the UI thread and report its fenced result.
+fn open_folder_background(
+    state: &mut State,
+    config: Config,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> iced::Task<Message> {
+    let Some(source) = state.vault.clone() else {
+        return refuse_default(state);
+    };
+    iced::Task::perform(async move { open(config, &source, revision) }, |result| {
+        Message::FolderOpen(Action::Finished(Delivery::new(result)))
+    })
 }
 
 fn open(
@@ -248,29 +327,40 @@ fn open(
     if pristine_revision(source) != Some(revision) {
         return Err(Refusal::DefaultChanged);
     }
-    config.workspace = config.workspace.canonicalize().map_err(|error| {
-        Refusal::Folder(format!(
-            "Cannot open {}: {error}",
-            config.workspace.display()
-        ))
-    })?;
+    config.workspace = canonical_folder(&config.workspace)?;
     let root = source
         .root()
         .canonicalize()
         .map_err(|_| Refusal::DefaultChanged)?;
-    let folder_root = config
-        .workspace
-        .join(mneme_store::FOLDER_WORKSPACE_DIRECTORY);
-    if config.workspace.starts_with(&root)
-        || root.starts_with(&config.workspace)
+    refuse_overlap(&config.workspace, &root)?;
+    open_folder(config)
+}
+
+/// Canonicalize the picked folder, naming it in the refusal.
+fn canonical_folder(folder: &std::path::Path) -> Result<std::path::PathBuf, Refusal> {
+    folder
+        .canonicalize()
+        .map_err(|error| Refusal::Folder(format!("Cannot open {}: {error}", folder.display())))
+}
+
+/// Refuse a folder that contains or sits inside the default vault.
+fn refuse_overlap(folder: &std::path::Path, root: &std::path::Path) -> Result<(), Refusal> {
+    let folder_root = folder.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY);
+    if folder.starts_with(root)
+        || root.starts_with(folder)
         || folder_root
             .canonicalize()
-            .is_ok_and(|path| path.starts_with(&root) || root.starts_with(path))
+            .is_ok_and(|path| path.starts_with(root) || root.starts_with(path))
     {
         return Err(Refusal::Folder(
             "Choose a folder that does not overlap the default vault.".to_owned(),
         ));
     }
+    Ok(())
+}
+
+/// Boot the validated folder and report the folder that opened.
+fn open_folder(config: Config) -> Result<BootResult, Refusal> {
     let result = boot(config, WorkspaceChoice::ExplicitPath);
     if let Err(error) = &result.opened {
         return Err(Refusal::Folder(format!(
@@ -292,27 +382,35 @@ fn finish(state: &mut State, result: Result<BootResult, Refusal>) -> iced::Task<
     if state.vault.as_ref().and_then(pristine_revision) != Some(revision) {
         return refuse_default(state);
     }
+    finish_result(state, result)
+}
+
+/// Apply one folder-open result to the shell.
+fn finish_result(state: &mut State, result: Result<BootResult, Refusal>) -> iced::Task<Message> {
     match result {
         Ok(result) => {
             reset_vault_state(state);
             apply_boot(state, result)
         }
         Err(Refusal::DefaultChanged) => refuse_default(state),
-        Err(Refusal::Folder(error)) => {
-            if let Session::Initial {
-                dialog: Some(dialog),
-                ..
-            } = &mut state.folder_open
-                && let Dialog::Opening { path } = dialog
-            {
-                *dialog = Dialog::Entry {
-                    path: std::mem::take(path),
-                    error,
-                };
-            }
-            focus_input()
-        }
+        Err(Refusal::Folder(error)) => reopen_entry(state, error),
     }
+}
+
+/// Return the dialog to entry with the folder refusal shown.
+fn reopen_entry(state: &mut State, error: String) -> iced::Task<Message> {
+    if let Session::Initial {
+        dialog: Some(dialog),
+        ..
+    } = &mut state.folder_open
+        && let Dialog::Opening { path } = dialog
+    {
+        *dialog = Dialog::Entry {
+            path: std::mem::take(path),
+            error,
+        };
+    }
+    focus_input()
 }
 
 fn refuse_default(state: &mut State) -> iced::Task<Message> {
@@ -329,6 +427,18 @@ fn reset_vault_state(state: &mut State) {
         zoom: state.zoom,
         unzoomed_window: state.unzoomed_window,
         window_prefs: state.window_prefs.take(),
+        ..carried_process_state(state)
+    };
+    next.navigation.sidebar = state.navigation.sidebar;
+    if state.editing.vim.is_enabled() {
+        next.editing.vim = next.editing.vim.enable();
+    }
+    *state = next;
+}
+
+/// The process-wide configuration that carries across a vault change.
+fn carried_process_state(state: &mut State) -> State {
+    State {
         settings_dir: state.settings_dir.take(),
         assistant_settings: state.assistant_settings.take(),
         assistant_config_problem: state.assistant_config_problem.take(),
@@ -338,18 +448,18 @@ fn reset_vault_state(state: &mut State) {
         keymap: std::mem::take(&mut state.keymap),
         keymap_problem: std::mem::take(&mut state.keymap_problem),
         local_today: state.local_today.take(),
-        work: Work {
-            dispatch: state.work.dispatch,
-            ..Work::default()
-        },
+        work: carried_work(state),
         folder_open: Session::Adopted,
         ..State::shell_defaults()
-    };
-    next.navigation.sidebar = state.navigation.sidebar;
-    if state.editing.vim.is_enabled() {
-        next.editing.vim = next.editing.vim.enable();
     }
-    *state = next;
+}
+
+/// The work dispatch mode a new vault keeps.
+fn carried_work(state: &State) -> Work {
+    Work {
+        dispatch: state.work.dispatch,
+        ..Work::default()
+    }
 }
 
 fn focus_input() -> iced::Task<Message> {
@@ -365,29 +475,45 @@ pub(super) fn view(state: &State) -> Option<iced::Element<'_, Message>> {
         return None;
     };
     let heading = iced::widget::text(LABEL).size(mneme_desktop::design::TEXT_XL);
-    let body = match dialog {
-        Dialog::Entry { path, error } => entry(heading, std::path::Path::new(path), error),
-        Dialog::Opening { path } => {
-            iced::widget::column![heading, iced::widget::text(format!("Opening {path} …"))]
-        }
-    };
+    let body = dialog_body(heading, dialog);
+    Some(escape_layer(dialog_card(body)))
+}
+
+/// The centered raised card the dialog sits in.
+fn dialog_card<'a>(body: iced::widget::Column<'a, Message>) -> iced::Element<'a, Message> {
     let card = iced::widget::container(body.spacing(mneme_desktop::design::SPACE_SM))
         .padding(mneme_desktop::design::SPACE_MD)
         .width(iced::Length::Fixed(560.0))
         .style(mneme_desktop::design::raised_surface);
-    let content = iced::widget::container(card)
+    iced::widget::container(card)
         .center_x(iced::Length::Fill)
         .padding(iced::Padding {
             top: 80.0,
             ..iced::Padding::ZERO
-        });
-    Some(
-        mneme_desktop::keys::KeyLayer::new(content, |event| {
-            navigation::chords::is_escape_key(event)
-                .then_some(mneme_desktop::keys::Claim::Take(Message::Escape))
         })
-        .into(),
-    )
+        .into()
+}
+
+/// The dialog's body for the phase it reports.
+fn dialog_body<'a>(
+    heading: iced::widget::Text<'a>,
+    dialog: &'a Dialog,
+) -> iced::widget::Column<'a, Message> {
+    match dialog {
+        Dialog::Entry { path, error } => entry(heading, std::path::Path::new(path), error),
+        Dialog::Opening { path } => {
+            iced::widget::column![heading, iced::widget::text(format!("Opening {path} …"))]
+        }
+    }
+}
+
+/// Let Escape cancel the dialog before any widget sees the key.
+fn escape_layer<'a>(content: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
+    mneme_desktop::keys::KeyLayer::new(content, |event| {
+        navigation::chords::is_escape_key(event)
+            .then_some(mneme_desktop::keys::Claim::Take(Message::Escape))
+    })
+    .into()
 }
 
 fn entry<'a>(
@@ -410,19 +536,22 @@ fn entry<'a>(
     if !error.is_empty() {
         body = body.push(iced::widget::text(error).style(mneme_desktop::design::danger_text));
     }
-    body.push(
-        iced::widget::row![
-            iced::widget::button("Open folder")
-                .style(mneme_desktop::design::primary_button)
-                .on_press(Message::FolderOpen(Action::Submit)),
-            iced::widget::button("Cancel")
-                .style(mneme_desktop::design::secondary_button)
-                .on_press(Message::FolderOpen(Action::Cancel)),
-            iced::widget::text("Enter opens · Esc cancels")
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
-        ]
-        .spacing(mneme_desktop::design::SPACE_SM)
-        .align_y(iced::Alignment::Center),
-    )
+    body.push(entry_actions())
+}
+
+/// The entry dialog's buttons and the key hint.
+fn entry_actions<'a>() -> iced::widget::Row<'a, Message> {
+    iced::widget::row![
+        iced::widget::button("Open folder")
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::FolderOpen(Action::Submit)),
+        iced::widget::button("Cancel")
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::FolderOpen(Action::Cancel)),
+        iced::widget::text("Enter opens · Esc cancels")
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .align_y(iced::Alignment::Center)
 }

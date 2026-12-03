@@ -361,22 +361,6 @@ fn next_commit_serial(panel: &mut Panel) -> u64 {
     panel.commit_serial
 }
 
-/// Run `inline` or `background` for `dispatch`: both receive the same state and
-/// owned argument, so the mode changes only where the work runs, never what the
-/// operation returns.
-fn dispatch_mode<T, A>(
-    dispatch: LoadDispatch,
-    state: &mut State,
-    argument: A,
-    inline: impl FnOnce(&mut State, A) -> T,
-    background: impl FnOnce(&mut State, A) -> T,
-) -> T {
-    match dispatch {
-        LoadDispatch::Inline => inline(state, argument),
-        LoadDispatch::Background => background(state, argument),
-    }
-}
-
 fn load_graph(state: &mut State) -> iced::Task<Message> {
     state.cluster.filter_pending = None;
     if state.vault.is_none() {
@@ -385,13 +369,8 @@ fn load_graph(state: &mut State) -> iced::Task<Message> {
     }
     let serial = next_graph_serial(&mut state.cluster);
     state.cluster.graph_loading = true;
-    dispatch_mode(
-        state.work.dispatch,
-        state,
-        serial,
-        load_graph_inline,
-        load_graph_background,
-    )
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(state, serial, load_graph_inline, load_graph_background)
 }
 
 fn load_graph_inline(state: &mut State, serial: u64) -> iced::Task<Message> {
@@ -429,8 +408,8 @@ fn inspect_node(
     serial: u64,
     node_id: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    dispatch_mode(
-        state.work.dispatch,
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
         state,
         (serial, node_id),
         |state, capture| inspect_node_inline(state, capture.0, capture.1),
@@ -490,8 +469,8 @@ fn inspect_edge(
     serial: u64,
     edge_id: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    dispatch_mode(
-        state.work.dispatch,
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
         state,
         (serial, edge_id),
         |state, capture| inspect_edge_inline(state, capture.0, capture.1),
@@ -589,8 +568,8 @@ fn dispatch_decision(
     serial: u64,
     request: mneme_desktop::model::cluster::EdgeDecisionRequest,
 ) -> iced::Task<Message> {
-    dispatch_mode(
-        state.work.dispatch,
+    let dispatch = state.work.dispatch;
+    dispatch.dispatch_with(
         state,
         request,
         |state, request| commit_decision_inline(state, serial, request),

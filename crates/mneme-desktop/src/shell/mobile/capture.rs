@@ -1,8 +1,6 @@
 //! App-owned capture journal. Platform callbacks can finalize only their own
 //! capture; saving is independent of recognition and retry preserves identity.
 
-mod ui;
-
 use std::io::{Read, Write};
 
 const JOURNAL_LIMIT: u64 = 16 * 1024;
