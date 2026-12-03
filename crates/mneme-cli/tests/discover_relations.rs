@@ -482,9 +482,10 @@ fn set_tree_mode(root: &std::path::Path, modes: &TreeModes) {
     use std::os::unix::fs::PermissionsExt as _;
 
     // When restoring writable permissions, open directories top-down first.
-    let restoring = (dir_mode & 0o200) != 0;
-    if restoring {
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(dir_mode));
+    let is_writable = (modes.directory & 0o200) != 0;
+    if is_writable {
+        let directory = std::fs::Permissions::from_mode(modes.directory);
+        let _ = std::fs::set_permissions(root, directory);
     }
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
@@ -497,7 +498,7 @@ fn set_tree_mode(root: &std::path::Path, modes: &TreeModes) {
             }
         }
     }
-    if !restoring {
+    if !is_writable {
         let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(modes.directory));
     }
 }
