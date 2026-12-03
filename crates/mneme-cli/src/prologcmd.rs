@@ -21,35 +21,95 @@ pub(crate) struct ProveCommand {
 }
 
 pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate::CliError> {
-    let ProveCommand {
-        root,
-        scope,
-        goal,
-        rules,
-        mode,
-        local_variables,
-        at,
-        attach,
-        remote_attach,
-        limits,
-    } = command;
-    let attachments = crate::federationcmd::parse_attachments(&attach)?;
-    let primary_revision = match at.as_deref() {
-        Some(text) => Some(
-            mneme_core::WorkspaceRevisionId::from_hex(text)
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?,
-        ),
-        None => None,
-    };
+    let prepared = prepare(command)?;
+    let session = mneme_api::LocalSession::for_scope(
+        "local-operator",
+        &prepared.root,
+        prepared.request.scope.clone(),
+    )
+    .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let service = mneme_api::ApiService::new(session)
+        .with_prolog(prepared.engine, prepared.metadata)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let response = dispatch(&service, prepared.request);
+    print_response(&response.value)
+}
+
+struct PreparedProof {
+    root: std::path::PathBuf,
+    engine: std::path::PathBuf,
+    metadata: mneme_prolog::CapabilityMetadata,
+    request: mneme_api::FederatedReasonWithSourcesRequest,
+}
+
+fn prepare(command: ProveCommand) -> Result<PreparedProof, crate::CliError> {
+    let attachments = crate::federationcmd::parse_attachments(&command.attach)?;
+    let primary_revision = command
+        .at
+        .as_deref()
+        .map(mneme_core::WorkspaceRevisionId::from_hex)
+        .transpose()
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
     let engine = configured_engine()?;
-    let program = read_program(&rules)?;
-    let goal = parse_goal(&goal)?;
-    let request_limits = limits.limits();
-    let scope = crate::parse_scope_id(&scope)?;
+    let program = read_program(&command.rules)?;
+    let goal = parse_goal(&command.goal)?;
+    let request_limits = command.limits.limits();
+    let scope = crate::parse_scope_id(&command.scope)?;
     let metadata = capability_metadata(&engine, &program, &goal, &request_limits)?;
-    let goal_variables = mneme_prolog::goal_variables(&goal);
+    let variables = classify_variables(&goal, command.local_variables)?;
+    let sources = crate::federationcmd::resolve_reason_sources(
+        attachments,
+        &command.remote_attach,
+        &scope,
+        &request_limits,
+    )?;
+    Ok(PreparedProof {
+        root: command.root,
+        engine,
+        metadata,
+        request: mneme_api::FederatedReasonWithSourcesRequest {
+            request_id: "memory-prove".to_owned(),
+            scope,
+            primary_revision,
+            sources,
+            query: mneme_api::ReasonQuery {
+                mode: command.mode,
+                goal,
+                variables,
+                rules: program.rules,
+                assumptions: Vec::new(),
+                features: program.features,
+                limits: request_limits,
+            },
+        },
+    })
+}
+
+fn classify_variables(
+    goal: &mneme_prolog::Atom,
+    locals: Vec<String>,
+) -> Result<Vec<mneme_prolog::QueryVariable>, crate::CliError> {
+    let names = mneme_prolog::goal_variables(goal);
+    let locals = validate_local_names(&names, locals)?;
+    Ok(names
+        .into_iter()
+        .map(|name| mneme_prolog::QueryVariable {
+            role: if locals.contains(&name) {
+                mneme_prolog::VariableRole::Local
+            } else {
+                mneme_prolog::VariableRole::Output
+            },
+            name,
+        })
+        .collect())
+}
+
+fn validate_local_names(
+    goal_variables: &[String],
+    locals: Vec<String>,
+) -> Result<std::collections::BTreeSet<String>, crate::CliError> {
     let mut local_names = std::collections::BTreeSet::new();
-    for name in local_variables {
+    for name in locals {
         if !goal_variables.contains(&name) {
             return Err(crate::CliError::Message(format!(
                 "local variable {name} does not occur in the goal"
@@ -61,57 +121,26 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
             ));
         }
     }
-    let variables = goal_variables
-        .into_iter()
-        .map(|name| mneme_prolog::QueryVariable {
-            role: if local_names.contains(&name) {
-                mneme_prolog::VariableRole::Local
-            } else {
-                mneme_prolog::VariableRole::Output
-            },
-            name,
-        })
-        .collect();
-    let query = mneme_api::ReasonQuery {
-        mode,
-        goal,
-        variables,
-        rules: program.rules,
-        assumptions: Vec::new(),
-        features: program.features.clone(),
-        limits: request_limits,
-    };
-    let sources = crate::federationcmd::resolve_reason_sources(
-        attachments,
-        &remote_attach,
-        &scope,
-        &request_limits,
-    )?;
-    let session = mneme_api::LocalSession::for_scope("local-operator", &root, scope.clone())
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let service = mneme_api::ApiService::new(session)
-        .with_prolog(engine, metadata)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let response = if primary_revision.is_none() && sources.is_empty() {
-        let command = mneme_api::ApiCommand::ReasonQuery {
-            request_id: "memory-prove".to_owned(),
-            scope,
-            query: Box::new(query),
-        };
-        service.execute(&command)
-    } else {
-        service.execute_federated_reason_with_sources(
-            &mneme_api::FederatedReasonWithSourcesRequest {
-                request_id: "memory-prove".to_owned(),
-                scope,
-                primary_revision,
-                sources,
-                query,
-            },
-        )
-    };
-    crate::print_json(&mneme_core::encode_document(&response.value))?;
-    if response_status(&response.value)
+    Ok(local_names)
+}
+
+fn dispatch(
+    service: &mneme_api::ApiService,
+    request: mneme_api::FederatedReasonWithSourcesRequest,
+) -> mneme_api::CallResponse {
+    if request.primary_revision.is_some() || !request.sources.is_empty() {
+        return service.execute_federated_reason_with_sources(&request);
+    }
+    service.execute(&mneme_api::ApiCommand::ReasonQuery {
+        request_id: request.request_id,
+        scope: request.scope,
+        query: Box::new(request.query),
+    })
+}
+
+fn print_response(value: &mneme_core::Value) -> Result<std::process::ExitCode, crate::CliError> {
+    crate::print_json(&mneme_core::encode_document(value))?;
+    if response_status(value)
         .is_none_or(|status| !matches!(status, "ok" | "partial" | "timeout" | "cancelled"))
     {
         return Ok(std::process::ExitCode::FAILURE);
