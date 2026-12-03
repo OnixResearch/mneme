@@ -38,6 +38,8 @@ enum Container<'a> {
 
 impl<'a> Container<'a> {
     fn resume(self, value: mneme_core::Value) -> Step<'a> {
+        // Every continuation variant must consume its child; a fallback would
+        // silently drop nested values.
         match self {
             Self::Sequence { tail, mut values } => {
                 values.push(value);

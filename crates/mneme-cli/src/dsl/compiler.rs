@@ -251,6 +251,7 @@ pub fn compile(
     options: &CompileOptions,
 ) -> CompiledProgram {
     let (scope, mut state, source_blobs) = start_compilation(statements, options);
+    debug_assert_eq!(state.scope, scope);
     let ctx = CompileContext {
         actor: effective_actor(options),
         options,
@@ -259,6 +260,7 @@ pub fn compile(
     let inertial_fluents = compile_inertial_fluents(&mut state, ctx);
     compile_decisions(&mut state, statements, ctx);
     let rule_bundle = compile_and_validate_rules(&mut state);
+    debug_assert_eq!(state.fluent_events.len(), state.fluent_event_locs.len());
 
     finalize_program(
         state,
@@ -360,6 +362,8 @@ fn compile_declarations<'a>(
     ctx: CompileContext<'_>,
 ) {
     for (idx, stmt) in statements.iter().enumerate() {
+        // A new statement variant must choose its pass explicitly; silently
+        // ignoring it here would drop the statement from every pass.
         match stmt {
             super::parser::Statement::Scope { .. }
             | super::parser::Statement::Ratify { .. }
@@ -483,6 +487,8 @@ fn compile_decisions(
     ctx: CompileContext<'_>,
 ) {
     for (idx, stmt) in statements.iter().enumerate() {
+        // A new statement variant must choose its pass explicitly; silently
+        // ignoring it here would drop the statement from every pass.
         match stmt {
             super::parser::Statement::Ratify {
                 target,
@@ -954,6 +960,8 @@ fn resolve_event_authority(
     authority: super::parser::EventAuthority,
     ratification: RatificationMode,
 ) -> mneme_kernel::argumentation::Authority {
+    // Map every declared authority explicitly; a new authority must not
+    // silently inherit acceptance.
     match authority {
         super::parser::EventAuthority::Proposed => mneme_kernel::argumentation::Authority::Proposed,
         super::parser::EventAuthority::Accepted => ratification.accepted_event_authority(),

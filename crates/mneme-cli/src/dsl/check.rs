@@ -169,6 +169,16 @@ fn run_evaluation(
             .is_some_and(|bundle| has_egraph_work(bundle, compiled));
     let (view, projected, assertion_count) =
         build_overlay_views(compiled, base, source, is_projection_required);
+    debug_assert!(
+        projected
+            .as_ref()
+            .is_none_or(|projected| projected.revision() == view.revision()),
+        "the projected view must describe the overlay revision"
+    );
+    debug_assert!(
+        compiled.overlay_envelopes.is_empty(),
+        "the overlay envelopes are consumed once"
+    );
     let counts = report_counts(statements, assertion_count);
     let scan = Scan {
         view: &view,
@@ -271,6 +281,14 @@ fn build_overlay_views(
         .then(|| {
             mneme_datalog::narrow_overlay_snapshot(&overlay.snapshot, &compiled.scope, &access).map(
                 |snapshot| {
+                    // The history filter below binary-searches in record-id order.
+                    debug_assert!(
+                        snapshot
+                            .records
+                            .windows(2)
+                            .all(|pair| pair[0].record_id < pair[1].record_id),
+                        "projected records must stay ordered by record id"
+                    );
                     let history = base_history
                         .iter()
                         .filter(|((id, _), _)| {
@@ -294,6 +312,10 @@ fn build_overlay_views(
             )
         })
         .flatten();
+    debug_assert!(
+        base_sequences.contains_key(&overlay.snapshot.revision),
+        "the overlay revision must carry a sequence"
+    );
     let view = mneme_memory::View::with_retention(
         overlay.snapshot,
         base_root,
@@ -323,6 +345,14 @@ fn overlay_snapshot_and_count(
         text_digest,
         merged_records.into_values().collect(),
     );
+    debug_assert!(
+        snapshot
+            .records
+            .windows(2)
+            .all(|pair| pair[0].record_id < pair[1].record_id),
+        "merged overlay records must stay ordered by record id"
+    );
+    debug_assert_eq!(sequences.get(&revision), Some(&sequence));
     (
         OverlaySnapshot {
             snapshot,
@@ -638,11 +668,23 @@ fn evaluate_egraph(
     let Some(bundle) = rules.bundle else {
         return EgraphEvaluation::empty(rule_count);
     };
-    if !has_egraph_work(&bundle, compiled) || !diagnostics.is_empty() {
+    if !has_egraph_work(&bundle, compiled) {
+        debug_assert!(
+            compiled.extractions.is_empty(),
+            "the no-work e-graph path must not drop extraction requests"
+        );
+        return EgraphEvaluation::empty(rule_count);
+    }
+    if !diagnostics.is_empty() {
         return EgraphEvaluation::empty(rule_count);
     }
     match build_evaluated_egraph(compiled, bundle, view) {
-        Ok(table) => EgraphEvaluation::from_table(rule_count, &table, compiled, diagnostics),
+        Ok(table) => {
+            let evaluation =
+                EgraphEvaluation::from_table(rule_count, &table, compiled, diagnostics);
+            debug_assert!(evaluation.extractions.len() <= compiled.extractions.len());
+            evaluation
+        }
         Err(err) => {
             push_egraph_diagnostic(
                 diagnostics,
@@ -678,7 +720,13 @@ fn build_evaluated_egraph(
             scope: compiled.scope.clone(),
             revision: view.revision(),
             bundle,
-            limits: mneme_datalog::Limits::default(),
+            limits: mneme_datalog::Limits {
+                max_work: 100_000,
+                max_time_ms: 2_000,
+                max_result_rows: 1_000,
+                max_supports_per_fact: 8,
+                max_recursion_depth: 32,
+            },
             publish: false,
             incomplete_extents: std::collections::BTreeSet::new(),
             cancellation: None,
@@ -761,12 +809,23 @@ fn extract_costed(
 struct NameResolveFrame<'a> {
     constructor: &'a str,
     pending: std::slice::Iter<'a, mneme_datalog::TermExpr>,
+    arity: usize,
     resolved: Vec<mneme_datalog::TermExpr>,
 }
 
-impl NameResolveFrame<'_> {
+impl<'a> NameResolveFrame<'a> {
+    fn new(constructor: &'a str, args: &'a [mneme_datalog::TermExpr]) -> Self {
+        Self {
+            constructor,
+            pending: args.iter(),
+            arity: args.len(),
+            resolved: Vec::with_capacity(args.len()),
+        }
+    }
+
     fn assemble(&mut self) -> mneme_datalog::TermExpr {
         debug_assert_eq!(self.pending.len(), 0);
+        debug_assert_eq!(self.resolved.len(), self.arity);
         mneme_datalog::TermExpr::apply(
             self.constructor.to_owned(),
             std::mem::take(&mut self.resolved),
@@ -788,14 +847,11 @@ fn resolve_extract_names(
             }
             mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(_)) => target.clone(),
             mneme_datalog::TermExpr::Apply { constructor, args } => {
-                let mut pending = args.iter();
-                if let Some(first) = pending.next() {
+                let mut frame = NameResolveFrame::new(constructor, args);
+                if let Some(first) = frame.pending.next() {
+                    debug_assert_eq!(frame.pending.len().saturating_add(1), frame.arity);
                     parents.reserve(1);
-                    parents.push(NameResolveFrame {
-                        constructor,
-                        pending,
-                        resolved: Vec::with_capacity(args.len()),
-                    });
+                    parents.push(frame);
                     target = first;
                     continue;
                 }
@@ -807,10 +863,15 @@ fn resolve_extract_names(
                 return resolved;
             };
             parent.resolved.push(resolved);
+            debug_assert_eq!(
+                parent.resolved.len().saturating_add(parent.pending.len()),
+                parent.arity
+            );
             if let Some(sibling) = parent.pending.next() {
                 target = sibling;
                 break;
             }
+            debug_assert_eq!(parent.resolved.len(), parent.arity);
             resolved = parent.assemble();
             drop(parents.pop());
         }

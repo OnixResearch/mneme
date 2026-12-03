@@ -137,6 +137,9 @@ impl Block {
     }
 
     /// Whether any inline span of the block's text is one `is_link` accepts.
+    ///
+    /// The shared half of the block's inline-span projection; a new
+    /// span-bearing variant joins this and [`Self::for_each_span_list`].
     fn has_span(&self, is_link: impl Fn(&Span) -> bool) -> bool {
         match self {
             Block::Paragraph(spans) | Block::Admonition { spans, .. } => spans.iter().any(&is_link),
@@ -156,6 +159,47 @@ impl Block {
             | Block::Embed { .. }
             | Block::View { .. }
             | Block::Query { .. } => false,
+        }
+    }
+
+    /// Visit each inline span list the block owns, in source order.
+    ///
+    /// The exclusive half of the block's inline-span projection, so footnote
+    /// numbering and `((id))` relabelling reach the spans without repeating
+    /// the variant match; a new span-bearing variant joins this and
+    /// [`Self::has_span`].
+    fn for_each_span_list(&mut self, mut visit: impl FnMut(&mut Vec<Span>)) {
+        match self {
+            Block::Paragraph(spans) | Block::Admonition { spans, .. } => visit(spans),
+            Block::List { items, .. } => {
+                for item in items {
+                    visit(&mut item.spans);
+                }
+            }
+            Block::Quote(lines) => {
+                for spans in lines {
+                    visit(spans);
+                }
+            }
+            Block::Table { header, rows, .. } => {
+                for cell in header.iter_mut().flatten() {
+                    visit(cell);
+                }
+                for cell in rows.iter_mut().flatten() {
+                    visit(cell);
+                }
+            }
+            Block::Heading { .. }
+            | Block::Code { .. }
+            | Block::Math { .. }
+            | Block::Diagram { .. }
+            | Block::Footnotes { .. }
+            | Block::Fallback { .. }
+            | Block::Image { .. }
+            | Block::Rule
+            | Block::Embed { .. }
+            | Block::View { .. }
+            | Block::Query { .. } => {}
         }
     }
 }
@@ -582,54 +626,11 @@ fn append_unreferenced_footnotes(
 }
 
 fn visit_spans(block: &mut Block, visit: &mut impl FnMut(&mut Span)) {
-    match block {
-        Block::Paragraph(spans) | Block::Admonition { spans, .. } => {
-            for span in spans {
-                visit(span);
-            }
+    block.for_each_span_list(|spans| {
+        for span in spans {
+            visit(span);
         }
-        Block::List { items, .. } => {
-            for item in items {
-                for span in &mut item.spans {
-                    visit(span);
-                }
-            }
-        }
-        Block::Quote(lines) => {
-            for spans in lines {
-                for span in spans {
-                    visit(span);
-                }
-            }
-        }
-        Block::Table { header, rows, .. } => {
-            for row in header.iter_mut() {
-                for cell in row {
-                    for span in cell {
-                        visit(span);
-                    }
-                }
-            }
-            for row in rows {
-                for cell in row {
-                    for span in cell {
-                        visit(span);
-                    }
-                }
-            }
-        }
-        Block::Heading { .. }
-        | Block::Code { .. }
-        | Block::Math { .. }
-        | Block::Diagram { .. }
-        | Block::Footnotes { .. }
-        | Block::Fallback { .. }
-        | Block::Image { .. }
-        | Block::Rule
-        | Block::Embed { .. }
-        | Block::View { .. }
-        | Block::Query { .. } => {}
-    }
+    });
 }
 
 /// An open `|===` table.
@@ -738,17 +739,16 @@ impl<'a> Line<'a> {
     }
 }
 
-/// The fence language a pending block names, consuming the pending state.
+/// The fence language a pending source fence names, consuming the pending
+/// state.
+///
+/// Every other pending state names no fence language; it is consumed so a
+/// stale attribute cannot carry into the fence that follows.
 fn take_pending_language(pending: &mut Pending) -> Option<String> {
-    match std::mem::replace(pending, Pending::None) {
-        Pending::Source(language) => language,
-        Pending::None
-        | Pending::Quote
-        | Pending::Math(_)
-        | Pending::Admonition(_)
-        | Pending::TableHeader
-        | Pending::Query { .. } => None,
-    }
+    let Pending::Source(language) = std::mem::replace(pending, Pending::None) else {
+        return None;
+    };
+    language
 }
 
 impl Parser {

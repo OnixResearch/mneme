@@ -147,6 +147,8 @@ pub struct SourceInput<'a> {
 
 /// Extract (if AsciiDoc) and deterministically parse all DSL statements.
 pub fn parse_source(input: SourceInput<'_>) -> Result<Vec<Statement>, Vec<Diagnostic>> {
+    // Every source format selects its parser explicitly; a new format must not
+    // silently fall back to the `.mneme` grammar.
     match input.format {
         SourceFormat::Mneme => parse_block(SourceBlock {
             file: input.file,

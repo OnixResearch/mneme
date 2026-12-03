@@ -10,24 +10,25 @@ pub(super) struct PullCustody {
     lock: std::fs::File,
 }
 
+struct CustodyPaths {
+    destination: std::path::PathBuf,
+    parent: std::path::PathBuf,
+    stage: std::path::PathBuf,
+    lock_path: std::path::PathBuf,
+}
+
 impl PullCustody {
     pub(super) fn open(requested: &std::path::Path) -> Result<Option<Self>, crate::CliError> {
-        let context = |error| prepare_problem(requested, error);
-        let named = nameable_destination(requested).map_err(context)?;
-        let name = named.file_name().ok_or_else(missing_directory_name)?;
-        let parent = canonical_parent(&named).map_err(context)?;
-        let destination = parent.join(name);
-        let stage = sibling(&parent, ".mneme-sync-stage-", name);
-        if !needs_custody(&destination, &stage).map_err(context)? {
+        let Some(paths) = custody_paths(requested)? else {
             return Ok(None);
-        }
-        let lock_path = sibling(&parent, ".mneme-sync-pull-", name);
-        let lock = open_lock(&lock_path).map_err(context)?;
-        acquire_lock(&lock, &destination)?;
+        };
+        let lock =
+            open_lock(&paths.lock_path).map_err(|error| prepare_problem(requested, error))?;
+        acquire_lock(&lock, &paths.destination)?;
         let staging = Self {
-            destination,
-            stage,
-            parent,
+            destination: paths.destination,
+            stage: paths.stage,
+            parent: paths.parent,
             lock,
         };
         // Repair interrupted pulls before reading (or generating) any local identity.
@@ -92,14 +93,7 @@ impl PullCustody {
             return Ok(());
         };
         require_directory(&metadata)?;
-        // A sibling with foreign contents is a collision, not an abandoned pull.
-        for entry in std::fs::read_dir(&self.stage)? {
-            if entry?.file_name() != SAVED_SYNC {
-                return Err(std::io::Error::other(
-                    "unexpected recovery directory contents",
-                ));
-            }
-        }
+        require_saved_only(&self.stage)?;
         let saved_sync = self.stage.join(SAVED_SYNC);
         if let Some(metadata) = inspect(&saved_sync)? {
             require_directory(&metadata)?;
@@ -131,6 +125,25 @@ impl PullCustody {
             self.stage.display()
         ))
     }
+}
+
+fn custody_paths(requested: &std::path::Path) -> Result<Option<CustodyPaths>, crate::CliError> {
+    let context = |error| prepare_problem(requested, error);
+    let named = nameable_destination(requested).map_err(context)?;
+    let name = named.file_name().ok_or_else(missing_directory_name)?;
+    let parent = canonical_parent(&named).map_err(context)?;
+    let destination = parent.join(name);
+    let stage = sibling(&parent, ".mneme-sync-stage-", name);
+    if !needs_custody(&destination, &stage).map_err(context)? {
+        return Ok(None);
+    }
+    let lock_path = sibling(&parent, ".mneme-sync-pull-", name);
+    Ok(Some(CustodyPaths {
+        destination,
+        parent,
+        stage,
+        lock_path,
+    }))
 }
 
 /// Publish within custody when a first pull needs the destination path absent.
@@ -186,6 +199,18 @@ fn sibling(parent: &std::path::Path, prefix: &str, name: &std::ffi::OsStr) -> st
 
 fn has_ledger(destination: &std::path::Path) -> std::io::Result<bool> {
     destination.join(mneme_store::LEDGER_FILE).try_exists()
+}
+
+fn require_saved_only(stage: &std::path::Path) -> std::io::Result<()> {
+    // A sibling with foreign contents is a collision, not an abandoned pull.
+    for entry in std::fs::read_dir(stage)? {
+        if entry?.file_name() != SAVED_SYNC {
+            return Err(std::io::Error::other(
+                "unexpected recovery directory contents",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn needs_custody(destination: &std::path::Path, stage: &std::path::Path) -> std::io::Result<bool> {

@@ -38,8 +38,10 @@ pub(super) fn fold<'a, T, V, E>(
         let value = match next {
             std::ops::ControlFlow::Break(value) => value,
             std::ops::ControlFlow::Continue(application) => {
+                let arity = application.args.len();
                 let mut frame = Frame::new(application);
                 if let Some(input) = frame.next_input() {
+                    debug_assert_eq!(frame.pending.len().saturating_add(1), arity);
                     parents.reserve(1);
                     parents.push(frame);
                     next = inspect(input, parents.len())?;
@@ -50,7 +52,13 @@ pub(super) fn fold<'a, T, V, E>(
         };
         next = match resume(&mut parents, value, &mut assemble) {
             std::ops::ControlFlow::Break(value) => return Ok(value),
-            std::ops::ControlFlow::Continue(input) => inspect(input, parents.len())?,
+            std::ops::ControlFlow::Continue(input) => {
+                debug_assert!(
+                    !parents.is_empty(),
+                    "a sibling continues under an open parent"
+                );
+                inspect(input, parents.len())?
+            }
         };
     }
 }

@@ -1252,21 +1252,26 @@ pub(crate) fn parse_extract_target(raw: &str) -> Result<mneme_datalog::TermExpr,
         return parse_cli_value(trimmed).map(mneme_datalog::TermExpr::constant);
     }
     if trimmed.contains('(') {
-        let loc = mneme_cli::dsl::SourceLoc {
-            file: "<cli-target>".to_owned(),
-            line: 1,
-            col: 1,
-        };
-        let expr = mneme_cli::dsl::parser::parse_term_expr(trimmed, 0, &loc)
-            .map_err(|diag| crate::CliError::Message(diag.message))?;
-        if let Some(name) = mneme_cli::dsl::parser::extract_target_variable(&expr) {
-            return Err(crate::CliError::Message(format!(
-                "extract target must be ground; found variable `{name}`"
-            )));
-        }
-        return Ok(expr);
+        return parse_ground_term_expr(trimmed);
     }
     parse_atom_text_term(trimmed).map(mneme_datalog::TermExpr::constant)
+}
+
+/// Parse a parenthesized CLI term target and reject unbound variables.
+fn parse_ground_term_expr(trimmed: &str) -> Result<mneme_datalog::TermExpr, crate::CliError> {
+    let loc = mneme_cli::dsl::SourceLoc {
+        file: "<cli-target>".to_owned(),
+        line: 1,
+        col: 1,
+    };
+    let expr = mneme_cli::dsl::parser::parse_term_expr(trimmed, 0, &loc)
+        .map_err(|diag| crate::CliError::Message(diag.message))?;
+    if let Some(name) = mneme_cli::dsl::parser::extract_target_variable(&expr) {
+        return Err(crate::CliError::Message(format!(
+            "extract target must be ground; found variable `{name}`"
+        )));
+    }
+    Ok(expr)
 }
 
 fn parse_cli_weights(

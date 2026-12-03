@@ -386,20 +386,30 @@ fn run_peer_allow(args: PeerAllowArgs) -> Result<std::process::ExitCode, crate::
     let node_id = mneme_sync::parse_endpoint_id(&args.peer).map_err(sync_error)?;
     let allowance = scope_allowance(&args.scopes)?;
     let _policy_lock = paths.lock_policy().map_err(sync_error)?;
-    let mut list = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
-    list.allow(mneme_sync::AllowedPeer {
-        node_id,
-        label: args.label.clone(),
-        allowance: allowance.clone(),
-    });
-    list.save(&paths.allowlist_path()).map_err(sync_error)?;
+    let count = store_allowance(&paths, node_id, args.label.clone(), allowance.clone())?;
     crate::print_json(&peer_allow_json(
         node_id,
         args.label.as_deref(),
         &allowance,
-        list.len_u64(),
+        count,
     ))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn store_allowance(
+    paths: &mneme_sync::SyncPaths,
+    node_id: iroh::EndpointId,
+    label: Option<String>,
+    allowance: mneme_sync::ScopeAllowance,
+) -> Result<u64, crate::CliError> {
+    let mut list = mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(sync_error)?;
+    list.allow(mneme_sync::AllowedPeer {
+        node_id,
+        label,
+        allowance,
+    });
+    list.save(&paths.allowlist_path()).map_err(sync_error)?;
+    Ok(list.len_u64())
 }
 
 fn peer_allow_json(
@@ -704,25 +714,52 @@ fn delegated_json(
     })
 }
 
-fn run_cap_revoke(args: RevokeArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let paths = sync_paths(&args.root, args.state_dir);
+fn run_cap_revoke(mut args: RevokeArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let paths = sync_paths(&args.root, args.state_dir.take());
     let _policy_lock = paths.lock_policy().map_err(sync_error)?;
     let key = mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(sync_error)?;
     let target_id = mneme_sync::TokenId::from_hex(&args.token_id).map_err(sync_error)?;
-    let store = load_capability_store(&paths)?;
-    let vault_id = revocation_vault(&store, args.vault_id, target_id, &args.root, &paths)?;
+    let (tombstone, count) = revoke_capability(args, &paths, &key, target_id)?;
+    crate::print_json(&revoked_json(&tombstone, count))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn revoke_capability(
+    args: RevokeArgs,
+    paths: &mneme_sync::SyncPaths,
+    key: &iroh::SecretKey,
+    target_id: mneme_sync::TokenId,
+) -> Result<(mneme_sync::RevocationTombstone, u64), crate::CliError> {
+    let vault_id = resolve_revocation_vault(args.vault_id, &args.root, paths, target_id)?;
     let tombstone = issue_revocation(
-        &key,
+        key,
         &vault_id,
         target_id,
         current_epoch_secs()?,
         args.reason.as_deref(),
     )?;
-    let mut revocations = load_revocations(&paths)?;
+    persist_revocation(tombstone, paths, args.out.as_deref())
+}
+
+fn resolve_revocation_vault(
+    explicit: Option<String>,
+    root: &std::path::Path,
+    paths: &mneme_sync::SyncPaths,
+    target_id: mneme_sync::TokenId,
+) -> Result<String, crate::CliError> {
+    let store = load_capability_store(paths)?;
+    revocation_vault(&store, explicit, target_id, root, paths)
+}
+
+fn persist_revocation(
+    tombstone: mneme_sync::RevocationTombstone,
+    paths: &mneme_sync::SyncPaths,
+    out: Option<&std::path::Path>,
+) -> Result<(mneme_sync::RevocationTombstone, u64), crate::CliError> {
+    let mut revocations = load_revocations(paths)?;
     revocations.insert(tombstone.clone()).map_err(sync_error)?;
-    save_revocations(&revocations, &paths, args.out.as_deref())?;
-    crate::print_json(&revoked_json(&tombstone, revocations.len_u64()))?;
-    Ok(std::process::ExitCode::SUCCESS)
+    save_revocations(&revocations, paths, out)?;
+    Ok((tombstone, revocations.len_u64()))
 }
 
 fn issue_revocation(
@@ -1170,6 +1207,25 @@ async fn serve_until_stopped(inputs: ServeInputs) -> Result<(), crate::CliError>
         ready_file,
     } = inputs;
     let node = node.bind().await?;
+    let (snapshot, warning, _topic) = publish_and_gossip(&node, &served, bootstrap).await?;
+    announce_ready(&node, &snapshot, ready_file.as_deref())?;
+    wait_for_stop(max_seconds).await?;
+    node.shutdown().await.map_err(sync_error)?;
+    warning
+}
+
+async fn publish_and_gossip(
+    node: &mneme_sync::SyncNode,
+    served: &ServeWorkspace,
+    bootstrap: Vec<iroh::EndpointId>,
+) -> Result<
+    (
+        mneme_sync::VaultSnapshotInfo,
+        Result<(), crate::CliError>,
+        mneme_sync::VaultGossipTopic,
+    ),
+    crate::CliError,
+> {
     let snapshot = node
         .publish_workspace(&served.workspace, &served.vault_id, &served.scope)
         .await
@@ -1182,10 +1238,7 @@ async fn serve_until_stopped(inputs: ServeInputs) -> Result<(), crate::CliError>
         topic.broadcast_head(&snapshot).await,
         "sync head announcement failed",
     );
-    announce_ready(&node, &snapshot, ready_file.as_deref())?;
-    wait_for_stop(max_seconds).await?;
-    node.shutdown().await.map_err(sync_error)?;
-    warning
+    Ok((snapshot, warning, topic))
 }
 
 fn report_sync_warning<T>(
@@ -1297,30 +1350,87 @@ fn parse_sync_peer_addr(
 }
 
 fn run_pull(mut args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let state_dir = args.state_dir.take();
-    let paths = sync_paths(&args.destination, state_dir);
-    let target = open_pull_target(&args)?;
-    let staging = (paths.state_dir == args.destination.join("sync"))
-        .then(|| staging::PullCustody::open(&args.destination))
-        .transpose()?
-        .flatten();
-    let security = open_sync_security(&paths, args.identity.take())?;
-    let cap_token = load_pull_capability(args.cap.as_deref())?;
-    let (discovery, relay) = transport_modes(args.discovery, args.no_relay);
-    let rt = runtime()?;
-    let outcome = staging::with_custody(staging.as_ref(), paths.state_dir, |state_dir| {
-        let request = pull_request(&args.destination, target.peer, target.scope, state_dir);
-        let node = pull_node(security, discovery, relay);
-        rt.block_on(pull_from_peer(
-            node,
-            target.peer,
-            target.peer_addrs,
-            cap_token,
-            request,
-        ))
-    })?;
+    let (plan, custody) = prepare_pull(&mut args)?;
+    let outcome = plan.execute(custody.as_ref())?;
     crate::print_json(&pull_outcome_json(&outcome))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+struct PullPlan {
+    destination: std::path::PathBuf,
+    state_dir: std::path::PathBuf,
+    security: SyncSecurity,
+    target: PullTarget,
+    cap_token: Option<mneme_sync::CapabilityToken>,
+    transport: PullTransport,
+}
+
+struct PullTransport {
+    runtime: tokio::runtime::Runtime,
+    discovery: mneme_sync::DiscoveryMode,
+    relay: mneme_sync::RelayPreference,
+}
+
+impl PullTransport {
+    fn open(discovery: DiscoveryArg, no_relay: bool) -> Result<Self, crate::CliError> {
+        let (discovery, relay) = transport_modes(discovery, no_relay);
+        Ok(Self {
+            runtime: runtime()?,
+            discovery,
+            relay,
+        })
+    }
+}
+
+impl PullPlan {
+    fn execute(
+        self,
+        custody: Option<&staging::PullCustody>,
+    ) -> Result<mneme_sync::PullOutcome, crate::CliError> {
+        let Self {
+            destination,
+            state_dir,
+            security,
+            target,
+            cap_token,
+            transport,
+        } = self;
+        staging::with_custody(custody, state_dir, |state_dir| {
+            let request = pull_request(&destination, target.peer, target.scope, state_dir);
+            pull_once(request, target.peer_addrs, security, cap_token, transport)
+        })
+    }
+}
+
+fn prepare_pull(
+    args: &mut PullArgs,
+) -> Result<(PullPlan, Option<staging::PullCustody>), crate::CliError> {
+    let state_dir = args.state_dir.take();
+    let paths = sync_paths(&args.destination, state_dir);
+    let target = open_pull_target(args)?;
+    let custody = pull_custody(&paths, &args.destination)?;
+    let security = open_sync_security(&paths, args.identity.take())?;
+    let cap_token = load_pull_capability(args.cap.as_deref())?;
+    let transport = PullTransport::open(args.discovery, args.no_relay)?;
+    let plan = PullPlan {
+        destination: std::mem::take(&mut args.destination),
+        state_dir: paths.state_dir,
+        security,
+        target,
+        cap_token,
+        transport,
+    };
+    Ok((plan, custody))
+}
+
+fn pull_custody(
+    paths: &mneme_sync::SyncPaths,
+    destination: &std::path::Path,
+) -> Result<Option<staging::PullCustody>, crate::CliError> {
+    if paths.state_dir != destination.join("sync") {
+        return Ok(None);
+    }
+    staging::PullCustody::open(destination)
 }
 
 struct PullTarget {
@@ -1400,6 +1510,20 @@ fn pull_node(
         discovery,
         relay,
     }
+}
+
+fn pull_once(
+    request: mneme_sync::PullRequest,
+    peer_addrs: Vec<std::net::SocketAddr>,
+    security: SyncSecurity,
+    cap_token: Option<mneme_sync::CapabilityToken>,
+    transport: PullTransport,
+) -> Result<mneme_sync::PullOutcome, crate::CliError> {
+    let peer = request.peer;
+    let node = pull_node(security, transport.discovery, transport.relay);
+    transport
+        .runtime
+        .block_on(pull_from_peer(node, peer, peer_addrs, cap_token, request))
 }
 
 async fn pull_from_peer(
