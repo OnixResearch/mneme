@@ -994,7 +994,6 @@ pub fn evaluate_net(
     validate_dag_and_batch(dag, batch)?;
     let mut arena = Arena::new(config);
     let root = arena.alloc(Agent::Root)?;
-    let fanout = compute_fanouts(dag);
     let source_profiles = build_source_profiles(dag, batch);
     debug_assert_eq!(source_profiles.len(), u32_as_usize(dag.source_count));
     let mut consumer_ports: Vec<Vec<Port>> = vec![Vec::new(); dag.nodes.len()];
@@ -1004,10 +1003,11 @@ pub fn evaluate_net(
     wire_provenance_nodes(
         &mut arena,
         dag,
-        &source_profiles,
-        &consumer_ports,
-        &gate_nodes,
-        &fanout,
+        &WiringPlan {
+            source_profiles: &source_profiles,
+            consumer_ports: &consumer_ports,
+            gate_nodes: &gate_nodes,
+        },
     )?;
     arena.reduce_all(schedule)?;
     let start = arena.nodes[u32_as_usize(root)].ports[0];
@@ -1039,33 +1039,35 @@ fn allocate_provenance_gates(
     Ok(gate_nodes)
 }
 
+struct WiringPlan<'a> {
+    source_profiles: &'a [Vec<u64>],
+    consumer_ports: &'a [Vec<Port>],
+    gate_nodes: &'a [Option<u32>],
+}
+
 fn wire_provenance_nodes(
     arena: &mut Arena,
     dag: &ProvenanceDag,
-    source_profiles: &[Vec<u64>],
-    consumer_ports: &[Vec<Port>],
-    gate_nodes: &[Option<u32>],
-    fanout: &[usize],
+    plan: &WiringPlan<'_>,
 ) -> Result<(), String> {
     // Allocate one producer port per DAG node (topologically), wiring fan-out
     // `Dup` trees or `Era` nodes for every node's consumers.
-    debug_assert_eq!(consumer_ports.len(), dag.nodes.len());
-    debug_assert_eq!(gate_nodes.len(), dag.nodes.len());
+    debug_assert_eq!(plan.consumer_ports.len(), dag.nodes.len());
+    debug_assert_eq!(plan.gate_nodes.len(), dag.nodes.len());
     for (idx, node) in dag.nodes.iter().enumerate() {
         let producer = match *node {
             DagNode::Source { source_index, .. } => {
-                let profile = &source_profiles[u32_as_usize(source_index)];
+                let profile = &plan.source_profiles[u32_as_usize(source_index)];
                 build_compressed_con_tree(arena, profile, 0)?
             }
             DagNode::Gate { .. } => {
-                let Some(gate_id) = gate_nodes[idx] else {
+                let Some(gate_id) = plan.gate_nodes[idx] else {
                     return Err("internal gate allocation missing".to_owned());
                 };
                 Port::new(gate_id, 2)
             }
         };
-        let consumers = &consumer_ports[idx];
-        debug_assert_eq!(consumers.len(), fanout[idx]);
+        let consumers = &plan.consumer_ports[idx];
         wire_fanout(arena, producer, consumers, usize_as_u32(idx))?;
     }
     Ok(())
@@ -1454,7 +1456,13 @@ fn measure_scenario_gate_point(
     )?;
     debug_assert_eq!(batch.scenario_count, scenario_count);
     let oracle = evaluate_dag_oracle(dag, &batch)?;
-    collect_gate_samples(dag, &batch, &oracle, config, spec.repetitions, samples)?;
+    let workload = GateWorkload {
+        dag,
+        batch: &batch,
+        oracle: &oracle,
+        config,
+    };
+    collect_gate_samples(&workload, spec.repetitions, samples)?;
     debug_assert!(!samples.dag_samples_ns.is_empty() && !samples.inet_samples_ns.is_empty());
     let arms = GateArms {
         dag_samples_ns: &samples.dag_samples_ns,
@@ -1494,11 +1502,15 @@ impl GateSamples {
     }
 }
 
-fn collect_gate_samples(
-    dag: &ProvenanceDag,
-    batch: &ScenarioBatch,
-    oracle: &[u64],
+struct GateWorkload<'a> {
+    dag: &'a ProvenanceDag,
+    batch: &'a ScenarioBatch,
+    oracle: &'a [u64],
     config: ArenaConfig,
+}
+
+fn collect_gate_samples(
+    workload: &GateWorkload<'_>,
     repetitions: u32,
     samples: &mut GateSamples,
 ) -> Result<(), String> {
@@ -1566,22 +1578,17 @@ fn scenario_gate_point(spec: &GateSpec, scenario_count: u32, arms: &GateArms<'_>
 }
 
 #[allow(unknown_lints, ambient_clock)] // benchmark harness measures real wall-clock duration
-fn time_repetition(
-    dag: &ProvenanceDag,
-    batch: &ScenarioBatch,
-    oracle: &[u64],
-    config: ArenaConfig,
-) -> Result<(u64, u64, u32, u64, u32), String> {
+fn time_repetition(workload: &GateWorkload<'_>) -> Result<(u64, u64, u32, u64, u32), String> {
     let dag_start = std::time::Instant::now();
-    let dag_out = evaluate_dag_memoized(dag, batch)?;
+    let dag_out = evaluate_dag_memoized(workload.dag, workload.batch)?;
     let dag_ns = elapsed_nanos_u64(dag_start.elapsed());
-    let mut parity_mismatches = count_mismatches(&dag_out, oracle);
+    let mut parity_mismatches = count_mismatches(&dag_out, workload.oracle);
 
     let inet_start = std::time::Instant::now();
     let inet_out = evaluate_net(dag, batch, config, SchedulePolicy::Lifo)?;
     let inet_ns = elapsed_nanos_u64(inet_start.elapsed());
     parity_mismatches =
-        parity_mismatches.saturating_add(count_mismatches(&inet_out.results, oracle));
+        parity_mismatches.saturating_add(count_mismatches(&inet_out.results, workload.oracle));
     Ok((
         dag_ns,
         inet_ns,
