@@ -32,7 +32,7 @@ pub(super) struct Failure {
 pub(super) struct GraphArtifact {
     pub(super) bytes: Vec<u8>,
     pub(super) id: String,
-    pub(super) extraction: super::GraphExtraction,
+    pub(super) extraction: super::measure::GraphExtraction,
 }
 
 /// The rows' scores in input order, and the net's interactions per row.
@@ -165,7 +165,7 @@ pub(super) fn extract(
 fn checked_extraction(
     report: ExtractionReport,
     expected_graph: Option<&str>,
-) -> Option<(String, super::GraphExtraction)> {
+) -> Option<(String, super::measure::GraphExtraction)> {
     let is_normal = report.schema == REPORT_SCHEMA
         && report.command == "extract"
         && report.stage == "extraction"
@@ -185,7 +185,7 @@ fn checked_extraction(
     }
     Some((
         report.graph,
-        super::GraphExtraction {
+        super::measure::GraphExtraction {
             subject: report.subject,
             closure: report.closure,
             live_nodes: report.live_nodes,
