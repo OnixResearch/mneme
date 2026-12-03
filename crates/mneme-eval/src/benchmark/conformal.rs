@@ -344,7 +344,7 @@ fn abstention_thresholds(max_scores: &[f64]) -> Vec<f64> {
     // Exact jump points occur strictly above each observed max_score_i.
     let mut thresholds = Vec::with_capacity(max_scores.len().saturating_add(2));
     thresholds.push(0.0_f64);
-    for &score in &max_scores {
+    for &score in max_scores {
         thresholds.push(clamp_unit(score + THRESHOLD_STEP_EPS));
     }
     thresholds.push(1.0_f64);

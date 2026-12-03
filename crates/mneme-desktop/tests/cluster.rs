@@ -1,4 +1,6 @@
 //! Integration tests for the SQLite-backed graph & cluster explorer model (#108).
+// Fixtures fail by assertion at the setup boundary; the allows below keep the builders
+// reading like the records they construct.
 #![allow(unknown_lints, no_unwrap)]
 // test/fixture code fails by assertion, not a production path
 // Fixtures use expect to fail at the assertion point instead of threading test setup errors.
@@ -41,15 +43,20 @@ fn open_vault(root: &std::path::Path) -> mneme_desktop::notes::Vault {
     mneme_desktop::notes::Vault::ensure(root, "reviewer", scope()).expect("vault")
 }
 
+/// One entity row a fixture commits, with its type, label and optional external id.
+struct EntitySpec<'a> {
+    entity_type: &'a str,
+    label: &'a str,
+    external_id: Option<&'a str>,
+}
+
 fn entity_draft(
     record_id: mneme_core::RecordId,
     revision_id: mneme_core::RevisionId,
-    entity_type: &str,
-    label: &str,
-    external_id: Option<&str>,
+    spec: EntitySpec<'_>,
 ) -> mneme_store::RecordDraft {
     let mut props = std::collections::BTreeMap::new();
-    if let Some(ext) = external_id {
+    if let Some(ext) = spec.external_id {
         props.insert(
             mneme_core::Value::symbol("external-id"),
             mneme_core::Value::string(ext.to_owned()),
@@ -65,11 +72,11 @@ fn entity_draft(
         payload: mneme_core::Payload::new([
             (
                 mneme_core::Symbol::from("entity-type"),
-                mneme_core::Value::symbol(entity_type.to_owned()),
+                mneme_core::Value::symbol(spec.entity_type.to_owned()),
             ),
             (
                 mneme_core::Symbol::from("label"),
-                mneme_core::Value::string(label.to_owned()),
+                mneme_core::Value::string(spec.label.to_owned()),
             ),
             (
                 mneme_core::Symbol::from("properties"),
@@ -79,17 +86,23 @@ fn entity_draft(
     }
 }
 
+/// One relation row a fixture commits, with its kind, endpoints and extra properties.
+struct RelationSpec<'a> {
+    relation_type: &'a str,
+    from: mneme_core::RecordId,
+    to: mneme_core::RecordId,
+    properties: Vec<(&'a str, mneme_core::Value)>,
+}
+
 fn relation_draft(
     record_id: mneme_core::RecordId,
     revision_id: mneme_core::RevisionId,
-    relation_type: &str,
-    from: mneme_core::RecordId,
-    to: mneme_core::RecordId,
-    extra_props: Vec<(&str, mneme_core::Value)>,
+    spec: RelationSpec<'_>,
 ) -> mneme_store::RecordDraft {
-    let props: std::collections::BTreeMap<mneme_core::Value, mneme_core::Value> = extra_props
+    let props: std::collections::BTreeMap<mneme_core::Value, mneme_core::Value> = spec
+        .properties
         .into_iter()
-        .map(|(k, v)| (mneme_core::Value::symbol(k), v))
+        .map(|(key, value)| (mneme_core::Value::symbol(key), value))
         .collect();
     mneme_store::RecordDraft {
         schema_version: 1,
@@ -101,15 +114,15 @@ fn relation_draft(
         payload: mneme_core::Payload::new([
             (
                 mneme_core::Symbol::from("relation-type"),
-                mneme_core::Value::symbol(relation_type.to_owned()),
+                mneme_core::Value::symbol(spec.relation_type.to_owned()),
             ),
             (
                 mneme_core::Symbol::from("from"),
-                mneme_core::Reference::local(from, mneme_core::RecordKind::Entity).to_value(),
+                mneme_core::Reference::local(spec.from, mneme_core::RecordKind::Entity).to_value(),
             ),
             (
                 mneme_core::Symbol::from("to"),
-                mneme_core::Reference::local(to, mneme_core::RecordKind::Entity).to_value(),
+                mneme_core::Reference::local(spec.to, mneme_core::RecordKind::Entity).to_value(),
             ),
             (
                 mneme_core::Symbol::from("properties"),
@@ -131,189 +144,293 @@ struct DemoFixture {
     rel_bridge: mneme_core::RecordId,
 }
 
-fn setup_demo_vault() -> DemoFixture {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
+/// Stable identifiers for the demo vault the graph tests read.
+struct DemoIds {
+    paper_a: mneme_core::RecordId,
+    paper_b: mneme_core::RecordId,
+    author_1: mneme_core::RecordId,
+    hypothesis_c: mneme_core::RecordId,
+    rel_authored: mneme_core::RecordId,
+    rel_lexical: mneme_core::RecordId,
+    rel_bridge: mneme_core::RecordId,
+}
 
-    let paper_a = id(0x11);
-    let paper_b = id(0x12);
-    let author_1 = id(0x13);
-    let hypothesis_c = id(0x14);
-    let rel_authored = id(0x21);
-    let rel_lexical = id(0x22);
-    let rel_bridge = id(0x23);
+impl DemoIds {
+    fn new() -> Self {
+        Self {
+            paper_a: id(0x11),
+            paper_b: id(0x12),
+            author_1: id(0x13),
+            hypothesis_c: id(0x14),
+            rel_authored: id(0x21),
+            rel_lexical: id(0x22),
+            rel_bridge: id(0x23),
+        }
+    }
+}
 
-    let doc_text = format!(
+fn demo_document_text(paper_a: mneme_core::RecordId) -> String {
+    format!(
         "= Sparse Attention Routing\n:author: Ada Lovelace\n:entity-id: {}\n\nSparse routing cuts KV cache latency by 42% on long contexts.\n",
         paper_a.to_hex()
-    );
-    let mut ws = create_ws(root);
+    )
+}
+
+fn demo_document_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+fn demo_render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+fn demo_import_request(base: mneme_core::WorkspaceRevisionId) -> mneme_doc::ImportRequest {
+    mneme_doc::ImportRequest {
+        actor: "test-setup".to_owned(),
+        scope: scope(),
+        base_revision: base,
+        idempotency_key: "demo-doc".to_owned(),
+        document_id: None,
+        path: "papers/sparse-attention.adoc".to_owned(),
+        title: Some("Sparse Attention Routing".to_owned()),
+        policy: demo_document_policy(),
+        render_config: demo_render_config(),
+    }
+}
+
+fn demo_entity_records(ids: &DemoIds) -> Vec<mneme_store::RecordDraft> {
+    vec![
+        entity_draft(
+            ids.paper_a,
+            rev_u32(0x11, 1),
+            EntitySpec {
+                entity_type: "paper",
+                label: "Sparse Attention Routing",
+                external_id: Some("arxiv:2611.0001"),
+            },
+        ),
+        entity_draft(
+            ids.paper_b,
+            rev_u32(0x12, 1),
+            EntitySpec {
+                entity_type: "paper",
+                label: "KV Cache Compression",
+                external_id: Some("arxiv:2611.0002"),
+            },
+        ),
+        entity_draft(
+            ids.author_1,
+            rev_u32(0x13, 1),
+            EntitySpec {
+                entity_type: "author",
+                label: "Ada Lovelace",
+                external_id: Some("author-ada"),
+            },
+        ),
+        entity_draft(
+            ids.hypothesis_c,
+            rev_u32(0x14, 1),
+            EntitySpec {
+                entity_type: "hypothesis",
+                label: "Sublinear Context Scaling",
+                external_id: None,
+            },
+        ),
+    ]
+}
+
+fn commit_demo_entities(ws: &mut mneme_store::Workspace, ids: &DemoIds) {
     let base = ws.current_revision().expect("base");
     ws.commit(mneme_store::CommitCommand {
         base,
         actor: "test-setup".to_owned(),
         scope: scope(),
         idempotency_key: "demo-entities".to_owned(),
-        records: vec![
-            entity_draft(
-                paper_a,
-                rev_u32(0x11, 1),
-                "paper",
-                "Sparse Attention Routing",
-                Some("arxiv:2611.0001"),
-            ),
-            entity_draft(
-                paper_b,
-                rev_u32(0x12, 1),
-                "paper",
-                "KV Cache Compression",
-                Some("arxiv:2611.0002"),
-            ),
-            entity_draft(
-                author_1,
-                rev_u32(0x13, 1),
-                "author",
-                "Ada Lovelace",
-                Some("author-ada"),
-            ),
-            entity_draft(
-                hypothesis_c,
-                rev_u32(0x14, 1),
-                "hypothesis",
-                "Sublinear Context Scaling",
-                None,
-            ),
-        ],
+        records: demo_entity_records(ids),
         source_blobs: Vec::new(),
         publications: Vec::new(),
         import_candidates: Vec::new(),
         retention: None,
     })
     .expect("commit entities");
+}
 
+fn import_demo_document(
+    root: &std::path::Path,
+    ws: &mut mneme_store::Workspace,
+    paper_a: mneme_core::RecordId,
+) -> mneme_core::RecordId {
+    let doc_text = demo_document_text(paper_a);
     mneme_store::payload::publish_working_file(
         root,
         "papers/sparse-attention.adoc",
         doc_text.as_bytes(),
     )
     .expect("publish working file");
-    let doc_base = ws.current_revision().expect("doc base");
-    let doc_id = mneme_doc::Documents::new(&mut ws)
-        .import_working_file(mneme_doc::ImportRequest {
-            actor: "test-setup".to_owned(),
-            scope: scope(),
-            base_revision: doc_base,
-            idempotency_key: "demo-doc".to_owned(),
-            document_id: None,
-            path: "papers/sparse-attention.adoc".to_owned(),
-            title: Some("Sparse Attention Routing".to_owned()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        })
+    let base = ws.current_revision().expect("doc base");
+    mneme_doc::Documents::new(ws)
+        .import_working_file(demo_import_request(base))
         .expect("import doc")
-        .document_id;
+        .document_id
+}
 
+struct DemoSpan {
+    start: usize,
+    end: usize,
+}
+
+fn authored_relation(ids: &DemoIds, doc_id: mneme_core::RecordId) -> mneme_store::RecordDraft {
+    relation_draft(
+        ids.rel_authored,
+        rev_u32(0x21, 1),
+        RelationSpec {
+            relation_type: "authored_by",
+            from: ids.paper_a,
+            to: ids.author_1,
+            properties: vec![(
+                "source-document",
+                mneme_core::Value::string(doc_id.to_hex()),
+            )],
+        },
+    )
+}
+
+fn lexical_relation(
+    ids: &DemoIds,
+    doc_id: mneme_core::RecordId,
+    span: DemoSpan,
+) -> mneme_store::RecordDraft {
+    relation_draft(
+        ids.rel_lexical,
+        rev_u32(0x22, 1),
+        RelationSpec {
+            relation_type: "lexically_similar",
+            from: ids.paper_a,
+            to: ids.paper_b,
+            properties: vec![
+                ("status", mneme_core::Value::symbol("proposed")),
+                ("cosine", mneme_core::Value::string("0.842")),
+                (
+                    "shared-terms",
+                    mneme_core::Value::string("attention, kv-cache, routing"),
+                ),
+                (
+                    "source-document",
+                    mneme_core::Value::string(doc_id.to_hex()),
+                ),
+                (
+                    "span-start",
+                    mneme_core::Value::string(span.start.to_string()),
+                ),
+                ("span-end", mneme_core::Value::string(span.end.to_string())),
+            ],
+        },
+    )
+}
+
+fn bridge_relation(ids: &DemoIds) -> mneme_store::RecordDraft {
+    relation_draft(
+        ids.rel_bridge,
+        rev_u32(0x23, 1),
+        RelationSpec {
+            relation_type: "analogical_bridge",
+            from: ids.paper_b,
+            to: ids.hypothesis_c,
+            properties: vec![
+                ("status", mneme_core::Value::symbol("proposed")),
+                (
+                    "rule-id",
+                    mneme_core::Value::string("cross-domain-bridge-v1"),
+                ),
+                (
+                    "supports",
+                    mneme_core::Value::sequence(vec![
+                        mneme_core::Value::string("cites_arxiv(paper_b, arxiv:2611.0002)"),
+                        mneme_core::Value::string("not falsified_under(hypothesis_c, long_ctx)"),
+                    ]),
+                ),
+            ],
+        },
+    )
+}
+
+fn demo_relation_records(
+    ids: &DemoIds,
+    doc_id: mneme_core::RecordId,
+) -> Vec<mneme_store::RecordDraft> {
+    let doc_text = demo_document_text(ids.paper_a);
     let quote = "Sparse routing cuts KV cache latency by 42% on long contexts.";
     let span_start = doc_text.find(quote).expect("quote start");
     let span_end = span_start.saturating_add(quote.len());
+    vec![
+        authored_relation(ids, doc_id),
+        lexical_relation(
+            ids,
+            doc_id,
+            DemoSpan {
+                start: span_start,
+                end: span_end,
+            },
+        ),
+        bridge_relation(ids),
+    ]
+}
 
-    let rel_base = ws.current_revision().expect("rel base");
+fn commit_demo_relations(
+    ws: &mut mneme_store::Workspace,
+    ids: &DemoIds,
+    doc_id: mneme_core::RecordId,
+) {
+    let base = ws.current_revision().expect("rel base");
     ws.commit(mneme_store::CommitCommand {
-        base: rel_base,
+        base,
         actor: "test-setup".to_owned(),
         scope: scope(),
         idempotency_key: "demo-relations".to_owned(),
-        records: vec![
-            relation_draft(
-                rel_authored,
-                rev_u32(0x21, 1),
-                "authored_by",
-                paper_a,
-                author_1,
-                vec![(
-                    "source-document",
-                    mneme_core::Value::string(doc_id.to_hex()),
-                )],
-            ),
-            relation_draft(
-                rel_lexical,
-                rev_u32(0x22, 1),
-                "lexically_similar",
-                paper_a,
-                paper_b,
-                vec![
-                    ("status", mneme_core::Value::symbol("proposed")),
-                    ("cosine", mneme_core::Value::string("0.842")),
-                    (
-                        "shared-terms",
-                        mneme_core::Value::string("attention, kv-cache, routing"),
-                    ),
-                    (
-                        "source-document",
-                        mneme_core::Value::string(doc_id.to_hex()),
-                    ),
-                    (
-                        "span-start",
-                        mneme_core::Value::string(span_start.to_string()),
-                    ),
-                    ("span-end", mneme_core::Value::string(span_end.to_string())),
-                ],
-            ),
-            relation_draft(
-                rel_bridge,
-                rev_u32(0x23, 1),
-                "analogical_bridge",
-                paper_b,
-                hypothesis_c,
-                vec![
-                    ("status", mneme_core::Value::symbol("proposed")),
-                    (
-                        "rule-id",
-                        mneme_core::Value::string("cross-domain-bridge-v1"),
-                    ),
-                    (
-                        "supports",
-                        mneme_core::Value::sequence(vec![
-                            mneme_core::Value::string("cites_arxiv(paper_b, arxiv:2611.0002)"),
-                            mneme_core::Value::string(
-                                "not falsified_under(hypothesis_c, long_ctx)",
-                            ),
-                        ]),
-                    ),
-                ],
-            ),
-        ],
+        records: demo_relation_records(ids, doc_id),
         source_blobs: Vec::new(),
         publications: Vec::new(),
         import_candidates: Vec::new(),
         retention: None,
     })
     .expect("commit relations");
-    drop(ws);
+}
 
-    let vault = open_vault(root);
+fn seed_demo_vault(root: &std::path::Path, ids: &DemoIds) -> mneme_core::RecordId {
+    let mut ws = create_ws(root);
+    commit_demo_entities(&mut ws, ids);
+    let doc_id = import_demo_document(root, &mut ws, ids.paper_a);
+    commit_demo_relations(&mut ws, ids, doc_id);
+    doc_id
+}
+
+fn setup_demo_vault() -> DemoFixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ids = DemoIds::new();
+    let doc_id = seed_demo_vault(dir.path(), &ids);
+    let vault = open_vault(dir.path());
     DemoFixture {
         _dir: dir,
         vault,
         doc_id,
-        paper_a,
-        paper_b,
-        author_1,
-        rel_authored,
-        rel_lexical,
-        rel_bridge,
+        paper_a: ids.paper_a,
+        paper_b: ids.paper_b,
+        author_1: ids.author_1,
+        rel_authored: ids.rel_authored,
+        rel_lexical: ids.rel_lexical,
+        rel_bridge: ids.rel_bridge,
     }
 }
 
@@ -583,9 +700,11 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
             records.push(entity_draft(
                 id_u32(0xA1, i),
                 rev_u32(0xA1, i),
-                if i % 5 == 0 { "paper" } else { "bookmark" },
-                &format!("Topic Item {i}"),
-                Some(&format!("ext-{i}")),
+                EntitySpec {
+                    entity_type: if i % 5 == 0 { "paper" } else { "bookmark" },
+                    label: &format!("Topic Item {i}"),
+                    external_id: Some(&format!("ext-{i}")),
+                },
             ));
         }
         let base = ws.current_revision().expect("base");
@@ -613,17 +732,19 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
             records.push(relation_draft(
                 id_u32(0xB2, i),
                 rev_u32(0xB2, i),
-                if i % 3 == 0 {
-                    "lexically_similar"
-                } else {
-                    "cites_arxiv"
-                },
-                from,
-                to,
-                if i % 3 == 0 {
-                    vec![("status", mneme_core::Value::symbol("proposed"))]
-                } else {
-                    Vec::new()
+                RelationSpec {
+                    relation_type: if i % 3 == 0 {
+                        "lexically_similar"
+                    } else {
+                        "cites_arxiv"
+                    },
+                    from,
+                    to,
+                    properties: if i % 3 == 0 {
+                        vec![("status", mneme_core::Value::symbol("proposed"))]
+                    } else {
+                        Vec::new()
+                    },
                 },
             ));
         }
@@ -699,17 +820,30 @@ fn ws_config() -> mneme_store::WorkspaceConfig {
     )
 }
 
+/// One proposal row a fixture commits, with its kind, candidate relation and rationale.
+struct ProposalSpec<'a> {
+    proposal_kind: &'a str,
+    candidate_rel: mneme_core::RecordId,
+    rationale: &'a str,
+}
+
 fn proposal_draft(
     id: mneme_core::RecordId,
     rev: mneme_core::RevisionId,
-    proposal_kind: &str,
-    candidate_rel: mneme_core::RecordId,
-    rationale: &str,
+    spec: ProposalSpec<'_>,
 ) -> mneme_store::RecordDraft {
+    assert!(
+        !spec.proposal_kind.is_empty(),
+        "proposal fixture kind is named"
+    );
+    assert!(
+        !spec.rationale.is_empty(),
+        "proposal fixture rationale is stated"
+    );
     let candidate = mneme_core::Value::record(
         mneme_core::Value::symbol("local-ref"),
         vec![
-            candidate_rel.to_value(),
+            spec.candidate_rel.to_value(),
             mneme_core::Value::symbol("relation"),
         ],
     );
@@ -723,12 +857,12 @@ fn proposal_draft(
         payload: mneme_core::Payload::new([
             (
                 mneme_core::Symbol::from("proposal-kind"),
-                mneme_core::Value::symbol(proposal_kind),
+                mneme_core::Value::symbol(spec.proposal_kind),
             ),
             (mneme_core::Symbol::from("candidate"), candidate),
             (
                 mneme_core::Symbol::from("rationale"),
-                mneme_core::Value::string(rationale.to_owned()),
+                mneme_core::Value::string(spec.rationale.to_owned()),
             ),
             (
                 mneme_core::Symbol::from("status"),
@@ -759,38 +893,70 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
         scope: scope(),
         idempotency_key: "seed-ast-clones".to_owned(),
         records: vec![
-            entity_draft(unit_a, rev(0x61), "code_unit", "repo/a.rs::foo", None),
-            entity_draft(unit_b, rev(0x62), "code_unit", "repo/b.rs::bar", None),
-            entity_draft(unit_c, rev(0x63), "code_unit", "repo/c.rs::baz", None),
+            entity_draft(
+                unit_a,
+                rev(0x61),
+                EntitySpec {
+                    entity_type: "code_unit",
+                    label: "repo/a.rs::foo",
+                    external_id: None,
+                },
+            ),
+            entity_draft(
+                unit_b,
+                rev(0x62),
+                EntitySpec {
+                    entity_type: "code_unit",
+                    label: "repo/b.rs::bar",
+                    external_id: None,
+                },
+            ),
+            entity_draft(
+                unit_c,
+                rev(0x63),
+                EntitySpec {
+                    entity_type: "code_unit",
+                    label: "repo/c.rs::baz",
+                    external_id: None,
+                },
+            ),
             relation_draft(
                 rel_accept,
                 rev(0x64),
-                "ast_clone_of",
-                unit_a,
-                unit_b,
-                vec![("status", mneme_core::Value::symbol("proposed"))],
+                RelationSpec {
+                    relation_type: "ast_clone_of",
+                    from: unit_a,
+                    to: unit_b,
+                    properties: vec![("status", mneme_core::Value::symbol("proposed"))],
+                },
             ),
             relation_draft(
                 rel_reject,
                 rev(0x65),
-                "ast_clone_of",
-                unit_a,
-                unit_c,
-                vec![("status", mneme_core::Value::symbol("proposed"))],
+                RelationSpec {
+                    relation_type: "ast_clone_of",
+                    from: unit_a,
+                    to: unit_c,
+                    properties: vec![("status", mneme_core::Value::symbol("proposed"))],
+                },
             ),
             proposal_draft(
                 prop_accept,
                 rev(0x66),
-                "ast_clone_of",
-                rel_accept,
-                "clone candidate A<->B",
+                ProposalSpec {
+                    proposal_kind: "ast_clone_of",
+                    candidate_rel: rel_accept,
+                    rationale: "clone candidate A<->B",
+                },
             ),
             proposal_draft(
                 prop_reject,
                 rev(0x67),
-                "ast_clone_of",
-                rel_reject,
-                "clone candidate A<->C",
+                ProposalSpec {
+                    proposal_kind: "ast_clone_of",
+                    candidate_rel: rel_reject,
+                    rationale: "clone candidate A<->C",
+                },
             ),
         ],
         source_blobs: Vec::new(),
@@ -897,28 +1063,42 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
 fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
     use std::os::unix::fs::PermissionsExt;
 
-    fn set_tree_mode(path: &std::path::Path, dir_mode: u32, file_mode: u32) {
+    #[derive(Clone, Copy)]
+    struct TreeModes {
+        directory: u32,
+        file: u32,
+    }
+
+    fn set_tree_mode(path: &std::path::Path, modes: TreeModes) {
+        let directory = modes.directory;
+        let file = modes.file;
         if path.is_dir() {
-            if dir_mode & 0o200 != 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
+            if directory & 0o200 != 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(directory));
             }
             if let Ok(entries) = std::fs::read_dir(path) {
                 for entry in entries.flatten() {
-                    set_tree_mode(&entry.path(), dir_mode, file_mode);
+                    set_tree_mode(&entry.path(), modes);
                 }
             }
-            if dir_mode & 0o200 == 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode));
+            if directory & 0o200 == 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(directory));
             }
         } else {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(file_mode));
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(file));
         }
     }
 
     struct RestorePerms<'a>(&'a std::path::Path);
     impl Drop for RestorePerms<'_> {
         fn drop(&mut self) {
-            set_tree_mode(self.0, 0o755, 0o644);
+            set_tree_mode(
+                self.0,
+                TreeModes {
+                    directory: 0o755,
+                    file: 0o644,
+                },
+            );
         }
     }
 
@@ -957,24 +1137,42 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
         scope: scope(),
         idempotency_key: "seed-framed-span".to_owned(),
         records: vec![
-            entity_draft(e_a, rev(0x71), "paper", "Framed Paper A", None),
-            entity_draft(e_b, rev(0x72), "paper", "Framed Paper B", None),
+            entity_draft(
+                e_a,
+                rev(0x71),
+                EntitySpec {
+                    entity_type: "paper",
+                    label: "Framed Paper A",
+                    external_id: None,
+                },
+            ),
+            entity_draft(
+                e_b,
+                rev(0x72),
+                EntitySpec {
+                    entity_type: "paper",
+                    label: "Framed Paper B",
+                    external_id: None,
+                },
+            ),
             src_draft,
             relation_draft(
                 rel_id,
                 rev(0x74),
-                "lexically_similar",
-                e_a,
-                e_b,
-                vec![
-                    ("status", mneme_core::Value::symbol("proposed")),
-                    (
-                        "source-revision",
-                        mneme_core::Value::string(src_id.to_hex()),
-                    ),
-                    ("span-start", mneme_core::Value::string(start.to_string())),
-                    ("span-end", mneme_core::Value::string(end.to_string())),
-                ],
+                RelationSpec {
+                    relation_type: "lexically_similar",
+                    from: e_a,
+                    to: e_b,
+                    properties: vec![
+                        ("status", mneme_core::Value::symbol("proposed")),
+                        (
+                            "source-revision",
+                            mneme_core::Value::string(src_id.to_hex()),
+                        ),
+                        ("span-start", mneme_core::Value::string(start.to_string())),
+                        ("span-end", mneme_core::Value::string(end.to_string())),
+                    ],
+                },
             ),
         ],
         source_blobs: vec![src_blob],
@@ -986,7 +1184,13 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
     drop(ws);
 
     let _guard = RestorePerms(root);
-    set_tree_mode(root, 0o555, 0o444);
+    set_tree_mode(
+        root,
+        TreeModes {
+            directory: 0o555,
+            file: 0o444,
+        },
+    );
 
     let vault = mneme_desktop::notes::Vault::open(root, "reviewer", scope());
     let graph = vault
@@ -1072,7 +1276,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     let clique_count = 10_u32;
     let total_nodes = clique_count * 2;
     let nodes: Vec<mneme_core::RecordId> = (0..total_nodes).map(|i| id_u32(0xD1, i)).collect();
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(nodes.len().saturating_mul(nodes.len() / 2));
     // Clique A: 0..10
     for i in 0..clique_count {
         for j in (i + 1)..clique_count {
@@ -1122,28 +1326,30 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let mut ws = create_ws(root);
-    let mut records = Vec::new();
-    for i in 0..total_nodes {
-        records.push(entity_draft(
+    let entity_records = (0..total_nodes).map(|i| {
+        entity_draft(
             id_u32(0xD1, i),
             rev_u32(0xD1, i),
-            "paper",
-            &format!("Clique Paper {i}"),
-            None,
-        ));
-    }
-    let mut rel_seq = 0_u32;
-    for edge in &edges {
-        records.push(relation_draft(
-            id_u32(0xD2, rel_seq),
-            rev_u32(0xD2, rel_seq),
-            "cites",
-            edge.from,
-            edge.to,
-            Vec::new(),
-        ));
-        rel_seq = rel_seq.saturating_add(1);
-    }
+            EntitySpec {
+                entity_type: "paper",
+                label: &format!("Clique Paper {i}"),
+                external_id: None,
+            },
+        )
+    });
+    let relation_records = edges.iter().zip(0_u32..).map(|(edge, seq)| {
+        relation_draft(
+            id_u32(0xD2, seq),
+            rev_u32(0xD2, seq),
+            RelationSpec {
+                relation_type: "cites",
+                from: edge.from,
+                to: edge.to,
+                properties: Vec::new(),
+            },
+        )
+    });
+    let records: Vec<mneme_store::RecordDraft> = entity_records.chain(relation_records).collect();
     let base = ws.current_revision().expect("base");
     ws.commit(mneme_store::CommitCommand {
         base,
@@ -1184,33 +1390,34 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     let mut ws = create_ws(root);
 
     let clique_count = 5_u32;
-    let mut records = Vec::new();
-    for i in 0..(clique_count * 2) {
-        records.push(entity_draft(
+    let entity_records = (0..(clique_count * 2)).map(|i| {
+        entity_draft(
             id_u32(0xE1, i),
             rev_u32(0xE1, i),
-            "paper",
-            &format!("Topic Node {i}"),
-            None,
-        ));
-    }
-    let mut rel_seq = 0_u32;
+            EntitySpec {
+                entity_type: "paper",
+                label: &format!("Topic Node {i}"),
+                external_id: None,
+            },
+        )
+    });
     // Two disjoint 5-node accepted cliques.
-    for offset in [0_u32, clique_count] {
-        for i in 0..clique_count {
-            for j in (i + 1)..clique_count {
-                records.push(relation_draft(
-                    id_u32(0xE2, rel_seq),
-                    rev_u32(0xE2, rel_seq),
-                    "cites",
-                    id_u32(0xE1, offset + i),
-                    id_u32(0xE1, offset + j),
-                    Vec::new(),
-                ));
-                rel_seq = rel_seq.saturating_add(1);
-            }
-        }
-    }
+    let pairs = [0_u32, clique_count].into_iter().flat_map(|offset| {
+        (0..clique_count).flat_map(move |i| ((i + 1)..clique_count).map(move |j| (offset, i, j)))
+    });
+    let relation_records = pairs.zip(0_u32..).map(|((offset, i, j), seq)| {
+        relation_draft(
+            id_u32(0xE2, seq),
+            rev_u32(0xE2, seq),
+            RelationSpec {
+                relation_type: "cites",
+                from: id_u32(0xE1, offset + i),
+                to: id_u32(0xE1, offset + j),
+                properties: Vec::new(),
+            },
+        )
+    });
+    let records: Vec<mneme_store::RecordDraft> = entity_records.chain(relation_records).collect();
     let base = ws.current_revision().expect("base");
     ws.commit(mneme_store::CommitCommand {
         base,
@@ -1244,22 +1451,25 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 
     // Add 10 Proposed cross-edges spanning the two accepted topics.
     let mut ws = mneme_store::Workspace::open(root, ws_config()).expect("reopen");
-    let mut proposed_records = Vec::new();
-    for idx in 0_u32..10 {
-        let a = id_u32(0xE1, idx.rem_euclid(clique_count));
-        let b = id_u32(
-            0xE1,
-            clique_count + (idx / 2 + idx).rem_euclid(clique_count),
-        );
-        proposed_records.push(relation_draft(
-            id_u32(0xE3, idx),
-            rev_u32(0xE3, idx),
-            "lexically_similar",
-            a,
-            b,
-            vec![("status", mneme_core::Value::symbol("proposed"))],
-        ));
-    }
+    let proposed_records: Vec<mneme_store::RecordDraft> = (0_u32..10)
+        .map(|idx| {
+            let a = id_u32(0xE1, idx.rem_euclid(clique_count));
+            let b = id_u32(
+                0xE1,
+                clique_count + (idx / 2 + idx).rem_euclid(clique_count),
+            );
+            relation_draft(
+                id_u32(0xE3, idx),
+                rev_u32(0xE3, idx),
+                RelationSpec {
+                    relation_type: "lexically_similar",
+                    from: a,
+                    to: b,
+                    properties: vec![("status", mneme_core::Value::symbol("proposed"))],
+                },
+            )
+        })
+        .collect();
     let base2 = ws.current_revision().expect("base2");
     ws.commit(mneme_store::CommitCommand {
         base: base2,
@@ -1317,7 +1527,7 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
     let nodes: Vec<mneme_core::RecordId> = (0_u32..30).map(|i| id_u32(0xF1, i)).collect();
     let mut rng = SplitMix64(0x1234_abcd_5678_ef01);
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(nodes.len().saturating_mul(5));
     for cluster in 0..3_usize {
         let base = cluster * 10;
         for i in 0..10_usize {
