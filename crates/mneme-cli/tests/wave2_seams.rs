@@ -7,27 +7,25 @@
     clippy::expect_used
 )]
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, Read, Write};
 
 fn mneme_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mneme")
 }
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(mneme_bin())
+    std::process::Command::new(mneme_bin())
         .args(args)
         .output()
         .expect("run mneme binary")
 }
 
 fn run_mneme_stdin(args: &[&str], stdin_bytes: &[u8]) -> std::process::Output {
-    let mut child = Command::new(mneme_bin())
+    let mut child = std::process::Command::new(mneme_bin())
         .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn mneme");
     child
@@ -131,7 +129,7 @@ const ARXIV_ATOM_TWO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </feed>"#;
 
 fn spawn_pdf_server(pdf_bytes: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let addr = listener.local_addr().expect("local addr");
     let base_url = format!("http://{addr}");
 
@@ -379,7 +377,7 @@ fn ingest_retain_pdf_convert_both_pages_original_verify_and_reingest_pdf_source(
 }
 
 fn git_cmd(repo: &std::path::Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = std::process::Command::new("git")
         .args(args)
         .current_dir(repo)
         .env("GIT_AUTHOR_NAME", "Test")
@@ -883,16 +881,16 @@ fn read_only_vault_commands_and_mcp_repl_succeed_with_zero_writes() {
     );
 
     // 5. MCP Datalog REPL (`open` + `query_relation` + `close`) succeeds on read-only vault.
-    let mut mcp_child = Command::new(mneme_bin())
+    let mut mcp_child = std::process::Command::new(mneme_bin())
         .args(["agent", "mcp", "--session"])
         .arg(&session_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn mcp");
     let mut mcp_in = mcp_child.stdin.take().expect("mcp stdin");
-    let mut mcp_out = BufReader::new(mcp_child.stdout.take().expect("mcp stdout"));
+    let mut mcp_out = std::io::BufReader::new(mcp_child.stdout.take().expect("mcp stdout"));
 
     let mut rpc = |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
         let req = serde_json::json!({
