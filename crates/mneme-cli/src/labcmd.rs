@@ -1139,40 +1139,41 @@ fn add_blocker_entity(
         "{}/{}: {} ({})",
         prepared.lab_name, prepared.suite, blocker.key, blocker.reason
     );
-    let props = mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("blocker-key"),
-            mneme_core::Value::string(blocker.key.clone()),
-        ),
-        (
-            mneme_core::Symbol::from("lab"),
-            mneme_core::Value::string(prepared.lab_name.clone()),
-        ),
-        (
-            mneme_core::Symbol::from("reason"),
-            mneme_core::Value::string(blocker.reason.clone()),
-        ),
-        (
-            mneme_core::Symbol::from("severity"),
-            mneme_core::Value::symbol(blocker.severity.symbol()),
-        ),
-        (
-            mneme_core::Symbol::from("status"),
-            mneme_core::Value::symbol("proposed"),
-        ),
-        (
-            mneme_core::Symbol::from("suite"),
-            mneme_core::Value::string(prepared.suite.clone()),
-        ),
-    ]);
     builder.add_entity(
         draft_header(blocker_ids.entity, &prepared.scope),
         EntityDescriptor {
             entity_type: "blocker",
             label: blocker_label.as_str(),
         },
-        props,
+        blocker_properties(prepared, blocker),
     );
+}
+
+fn blocker_properties(prepared: &PreparedIngest, blocker: &DetectedBlocker) -> mneme_core::Value {
+    proposed_properties([
+        (
+            "blocker-key",
+            mneme_core::Value::string(blocker.key.clone()),
+        ),
+        ("lab", mneme_core::Value::string(prepared.lab_name.clone())),
+        ("reason", mneme_core::Value::string(blocker.reason.clone())),
+        (
+            "severity",
+            mneme_core::Value::symbol(blocker.severity.symbol()),
+        ),
+        ("suite", mneme_core::Value::string(prepared.suite.clone())),
+    ])
+}
+
+fn proposed_properties<const N: usize>(
+    fields: [(&'static str, mneme_core::Value); N],
+) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary(
+        fields
+            .into_iter()
+            .chain([("status", mneme_core::Value::symbol("proposed"))])
+            .map(|(key, value)| (mneme_core::Symbol::from(key), value)),
+    )
 }
 
 fn add_blocker_relations(
@@ -1182,38 +1183,37 @@ fn add_blocker_relations(
     blocker: &DetectedBlocker,
     blocker_ids: &BlockerIds,
 ) {
-    let verdict_hex = ids.verdict.to_hex();
-    let denied_props = mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("metrics-digest"),
-            mneme_core::Value::string(prepared.metrics_digest_hex.clone()),
-        ),
-        (
-            mneme_core::Symbol::from("reason"),
-            mneme_core::Value::string(blocker.reason.clone()),
-        ),
-        // Non-promotion invariant: lab blockers are strictly proposed.
-        (
-            mneme_core::Symbol::from("status"),
-            mneme_core::Value::symbol("proposed"),
-        ),
-        (
-            mneme_core::Symbol::from("verdict"),
-            mneme_core::Value::string(verdict_hex),
-        ),
-    ]);
     builder.add_relation(
         draft_header(blocker_ids.denied_relation, &prepared.scope),
         "denied_because",
         ids.target,
         blocker_ids.entity,
-        denied_props,
+        denial_properties(prepared, ids, blocker),
     );
+    add_blocker_evidence(builder, prepared, ids, blocker_ids);
+}
 
-    let evidenced_props = mneme_core::Value::symbol_dictionary([(
-        mneme_core::Symbol::from("status"),
-        mneme_core::Value::symbol("proposed"),
-    )]);
+fn denial_properties(
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+    blocker: &DetectedBlocker,
+) -> mneme_core::Value {
+    proposed_properties([
+        (
+            "metrics-digest",
+            mneme_core::Value::string(prepared.metrics_digest_hex.clone()),
+        ),
+        ("reason", mneme_core::Value::string(blocker.reason.clone())),
+        ("verdict", mneme_core::Value::string(ids.verdict.to_hex())),
+    ])
+}
+
+fn add_blocker_evidence(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+    blocker_ids: &BlockerIds,
+) {
     let evidenced_rel_id = det_record_id(&format!(
         "lab:rel:blocker_evidenced_by:{}:{}",
         blocker_ids.entity, ids.verdict
@@ -1223,7 +1223,7 @@ fn add_blocker_relations(
         "blocker_evidenced_by",
         blocker_ids.entity,
         ids.verdict,
-        evidenced_props,
+        proposed_properties([]),
     );
 }
 

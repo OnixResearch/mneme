@@ -1254,7 +1254,7 @@ fn parse_rule_body(
     body_raw: &str,
     loc: &SourceLoc,
 ) -> Result<Vec<mneme_datalog::Literal>, Box<Diagnostic>> {
-    let body_parts = split_top_level(body_raw, ',', loc)?;
+    let body_parts = split_top_level(body_raw, loc)?;
     if body_parts.is_empty() {
         return Err(invalid_rule_body(loc));
     }
@@ -1376,7 +1376,7 @@ fn parse_action_list(
     raw: &str,
     loc: &SourceLoc,
 ) -> Result<Vec<mneme_datalog::Action>, Box<Diagnostic>> {
-    let parts = split_top_level(raw, ',', loc)?;
+    let parts = split_top_level(raw, loc)?;
     if parts.is_empty() {
         return Err(Diagnostic::boxed_syntax(
             loc,
@@ -1428,7 +1428,7 @@ fn parse_union_action(
     inner: &str,
     loc: &SourceLoc,
 ) -> Result<mneme_datalog::Action, Box<Diagnostic>> {
-    let args = split_top_level(inner, ',', loc)?;
+    let args = split_top_level(inner, loc)?;
     if args.len() != 2 {
         return Err(invalid_union_arity(loc));
     }
@@ -1516,7 +1516,7 @@ fn parse_make_inner(
     inner: &str,
     loc: &SourceLoc,
 ) -> Result<(String, Vec<mneme_datalog::TermExpr>, Option<String>), Box<Diagnostic>> {
-    let parts = split_top_level(inner, ',', loc)?;
+    let parts = split_top_level(inner, loc)?;
     if parts.is_empty() || parts.len() > 2 {
         return Err(invalid_make_arity(loc));
     }
@@ -1570,7 +1570,7 @@ fn parse_head_with_optional_merge(
     loc: &SourceLoc,
 ) -> Result<(mneme_datalog::Atom, Option<mneme_datalog::LatticeMerge>), Box<Diagnostic>> {
     let (predicate, inner) = split_atom_parts(text, loc)?;
-    let arg_parts = split_top_level(inner, ',', loc)?;
+    let arg_parts = split_top_level(inner, loc)?;
     let mut terms = Vec::with_capacity(arg_parts.len());
     let mut lattice_merge: Option<mneme_datalog::LatticeMerge> = None;
     for arg in arg_parts {
@@ -1667,7 +1667,7 @@ fn parse_lattice_merge(
     column_index: usize,
     loc: &SourceLoc,
 ) -> Result<(u32, mneme_datalog::LatticeOp, mneme_datalog::Term), Box<Diagnostic>> {
-    let parts = split_top_level(inner, ',', loc)?;
+    let parts = split_top_level(inner, loc)?;
     if parts.len() != 2 {
         return Err(Diagnostic::boxed_syntax(
             loc,
@@ -1955,14 +1955,14 @@ impl<'a> TermFrame<'a> {
     }
 }
 
-struct TermParser<'a> {
+struct ConstructorWalk<'a> {
     loc: &'a SourceLoc,
     frames: Vec<TermFrame<'a>>,
     current: &'a str,
     depth: u32,
 }
 
-impl<'a> TermParser<'a> {
+impl<'a> ConstructorWalk<'a> {
     fn new(text: &'a str, depth: u32, loc: &'a SourceLoc) -> Self {
         Self {
             loc,
@@ -2037,7 +2037,7 @@ pub fn parse_term_expr(
     depth: u32,
     loc: &SourceLoc,
 ) -> Result<mneme_datalog::TermExpr, Box<Diagnostic>> {
-    TermParser::new(text, depth, loc).parse()
+    ConstructorWalk::new(text, depth, loc).parse()
 }
 
 fn open_term_frame<'a>(
@@ -2049,7 +2049,7 @@ fn open_term_frame<'a>(
         return Ok(None);
     };
     let constructor = trim_term_constructor(constructor_raw, loc)?;
-    let parts = split_top_level(inner, ',', loc)?;
+    let parts = split_top_level(inner, loc)?;
     Ok(Some(TermFrame {
         constructor,
         args: Vec::with_capacity(parts.len()),
@@ -2152,7 +2152,7 @@ fn try_parse_compare(
 
 fn parse_datalog_atom(text: &str, loc: &SourceLoc) -> Result<mneme_datalog::Atom, Box<Diagnostic>> {
     let (predicate, inner) = split_atom_parts(text, loc)?;
-    let arg_parts = split_top_level(inner, ',', loc)?;
+    let arg_parts = split_top_level(inner, loc)?;
     let terms = parse_atom_terms(arg_parts, loc)?;
     Ok(mneme_datalog::Atom::new(predicate, terms))
 }
@@ -2205,28 +2205,25 @@ fn classify_datalog_term(text: &str) -> mneme_datalog::Term {
     mneme_datalog::Term::constant(mneme_core::Value::symbol(text))
 }
 
-fn split_top_level<'a>(
-    input: &'a str,
-    delimiter: char,
-    loc: &SourceLoc,
-) -> Result<Vec<&'a str>, Box<Diagnostic>> {
+fn split_top_level<'a>(input: &'a str, loc: &SourceLoc) -> Result<Vec<&'a str>, Box<Diagnostic>> {
     let mut scan = RuleDelimiters::default();
     let mut chars = input.char_indices();
     let mut start = 0;
     std::iter::from_fn(|| {
-        for (offset, ch) in chars.by_ref() {
-            match scan.is_split(ch, delimiter, loc) {
-                Ok(true) => {
-                    let part = &input[start..offset];
-                    start = offset.saturating_add(ch.len_utf8());
-                    return Some(Ok(part));
-                }
-                Ok(false) => continue,
-                Err(error) => return Some(Err(error)),
+        let next = chars
+            .by_ref()
+            .find_map(|(offset, ch)| scan.boundary_at(offset, ch, loc));
+        match next {
+            Some(Ok(end)) => {
+                let begin = std::mem::replace(&mut start, end.saturating_add(1));
+                Some(Ok(&input[begin..end]))
+            }
+            Some(Err(error)) => Some(Err(error)),
+            None => {
+                let begin = std::mem::replace(&mut start, input.len());
+                scan.finish(&input[begin..], loc).transpose()
             }
         }
-        let tail = &input[std::mem::replace(&mut start, input.len())..];
-        scan.finish(tail, loc).transpose()
     })
     .collect()
 }
@@ -2239,12 +2236,18 @@ struct RuleDelimiters {
 }
 
 impl RuleDelimiters {
-    fn is_split(
+    fn boundary_at(
         &mut self,
+        offset: usize,
         ch: char,
-        delimiter: char,
         loc: &SourceLoc,
-    ) -> Result<bool, Box<Diagnostic>> {
+    ) -> Option<Result<usize, Box<Diagnostic>>> {
+        self.is_split(ch, loc)
+            .map(|is_split| is_split.then_some(offset))
+            .transpose()
+    }
+
+    fn is_split(&mut self, ch: char, loc: &SourceLoc) -> Result<bool, Box<Diagnostic>> {
         if self.consume_quote(ch) {
             return Ok(false);
         }
@@ -2256,7 +2259,8 @@ impl RuleDelimiters {
                     .checked_sub(1)
                     .ok_or_else(|| unmatched_close(loc))?
             }
-            _ => return Ok(ch == delimiter && self.depth == 0),
+            ',' => return Ok(self.depth == 0),
+            _ => return Ok(false),
         }
         Ok(false)
     }
