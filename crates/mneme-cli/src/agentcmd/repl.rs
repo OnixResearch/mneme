@@ -371,7 +371,7 @@ fn open_session(
     }
     let open = parse_open_request(request.object, request.scope.clone())?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let session = open_session(local_session, &mut workspace, open)?;
+    let session = initialize_session(local_session, &mut workspace, open)?;
     let summary = session
         .summary()
         .map_err(mneme_api::ApiError::from_datalog)?;
@@ -410,7 +410,7 @@ fn parse_open_request(
     })
 }
 
-fn open_session(
+fn initialize_session(
     local_session: &mneme_api::LocalSession,
     workspace: &mut mneme_store::Workspace,
     request: OpenRequest,
