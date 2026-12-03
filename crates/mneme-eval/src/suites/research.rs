@@ -189,35 +189,71 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
     let receipt: serde_json::Value = super::ui::decode(case)?;
     let receipt_text = serde_json::to_string(&receipt).map_err(text)?;
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
-    let doc = vault
-        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
-            title: "Synthetic native receipt",
-            format: mneme_notes::Format::Markdown,
-            source: &receipt_text,
-        })
-        .map_err(text)?;
+    let doc = native_receipt_note(&vault, &receipt_text)?;
     let selection = citations::select(&vault, doc, "adr-reader", 0, 0..receipt_text.len())?;
     let adr = mneme_desktop::model::research::native::receipt(&receipt_text, selection.citation)
         .map_err(text)?;
+    require_native_receipt(&adr, &receipt)?;
+    let citation = require_local_adr_refused(&vault, adr)?;
+    require_forged_lifecycle_refused(receipt, citation)?;
+    Ok(())
+}
+
+fn create_source_note(
+    vault: &mneme_desktop::notes::Vault,
+    note: mneme_desktop::notes::AuthoredNote<'_>,
+) -> Result<mneme_core::RecordId, String> {
+    vault.create_note_from_source(note).map_err(text)
+}
+
+fn native_receipt_note(
+    vault: &mneme_desktop::notes::Vault,
+    receipt_text: &str,
+) -> Result<mneme_core::RecordId, String> {
+    create_source_note(
+        vault,
+        mneme_desktop::notes::AuthoredNote {
+            title: "Synthetic native receipt",
+            format: mneme_notes::Format::Markdown,
+            source: receipt_text,
+        },
+    )
+}
+
+fn require_native_receipt(
+    adr: &mneme_desktop::model::research::native::Adr,
+    receipt: &serde_json::Value,
+) -> Result<(), String> {
     if adr.lifecycle != "accepted"
         || adr.owner_state["lifecycle"]["actor"] != "synthetic-approver"
         || adr.state_identity != receipt["state_identity"]
     {
         return Err("native lifecycle/attribution/identity was lost or fabricated".to_owned());
     }
+    Ok(())
+}
+
+fn require_local_adr_refused(
+    vault: &mneme_desktop::notes::Vault,
+    adr: mneme_desktop::model::research::native::Adr,
+) -> Result<mneme_desktop::model::research::passage::Citation, String> {
+    let citation = adr.receipt.clone();
     let mut local = vault
         .prepare_research(None, Some("Can the graph accept an ADR?"))
         .map_err(text)?;
     local.proposal.adrs.push(adr);
     require_refusal(vault.save_research(&local), "revision changed")?;
+    Ok(citation)
+}
+
+fn require_forged_lifecycle_refused(
+    receipt: serde_json::Value,
+    citation: mneme_desktop::model::research::passage::Citation,
+) -> Result<(), String> {
     let mut forged = receipt;
     forged["lifecycle"] = serde_json::json!("accepted");
-    if mneme_desktop::model::research::native::receipt(
-        &serde_json::to_string(&forged).map_err(text)?,
-        local.proposal.adrs[0].receipt.clone(),
-    )
-    .is_ok()
-    {
+    let text = serde_json::to_string(&forged).map_err(text)?;
+    if mneme_desktop::model::research::native::receipt(&text, citation).is_ok() {
         return Err("invented lifecycle shape was accepted as a native owner receipt".to_owned());
     }
     Ok(())
@@ -226,16 +262,36 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
 fn native_work() -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let report = "{\"schema\":\"mneme.local-verification-observation\",\"version\":1,\"status\":\"unavailable\",\"accepted\":false,\"candidateCommit\":\"synthetic-candidate\",\"work\":{\"workVersion\":\"synthetic-version\"}}";
-    let doc = vault
-        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+    let source = verifier_observation(&vault, report)?;
+    let mut data = investigation();
+    data.work.push(verifier_work(&source));
+    let saved = save(&vault, data)?;
+    let projected = projection(&vault, &saved.id, 32)?;
+    if projected.work[0].text.as_deref() != Some(report)
+        || projected.data.work[0].cue != "ready (planning cue only)"
+    {
+        return Err("cue replaced the exact unavailable verification observation".to_owned());
+    }
+    Ok(())
+}
+
+fn verifier_observation(
+    vault: &mneme_desktop::notes::Vault,
+    report: &str,
+) -> Result<mneme_doc::DocumentView, String> {
+    let document = create_source_note(
+        vault,
+        mneme_desktop::notes::AuthoredNote {
             title: "Synthetic captured verifier observation",
             format: mneme_notes::Format::Markdown,
             source: report,
-        })
-        .map_err(text)?;
-    let source = vault.scoped_document(doc).map_err(text)?;
-    let mut data = investigation();
-    data.work.push(mneme_desktop::model::research::NativeWork {
+        },
+    )?;
+    vault.scoped_document(document).map_err(text)
+}
+
+fn verifier_work(source: &mneme_doc::DocumentView) -> mneme_desktop::model::research::NativeWork {
+    mneme_desktop::model::research::NativeWork {
         id: "verify".to_owned(),
         owner: mneme_desktop::model::research::Owner::CandidateVerifier,
         identity: "synthetic-slice".to_owned(),
@@ -245,15 +301,7 @@ fn native_work() -> Result<(), String> {
             source.source.revision,
         ),
         cue: "ready (planning cue only)".to_owned(),
-    });
-    let saved = save(&vault, data)?;
-    let projected = projection(&vault, &saved.id, 32)?;
-    if projected.work[0].text.as_deref() != Some(report)
-        || projected.data.work[0].cue != "ready (planning cue only)"
-    {
-        return Err("cue replaced the exact unavailable verification observation".to_owned());
     }
-    Ok(())
 }
 
 #[cfg(test)]

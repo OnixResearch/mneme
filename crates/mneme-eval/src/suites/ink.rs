@@ -486,7 +486,12 @@ fn corrections(case: &crate::cases::Case) -> Result<(), String> {
 fn forgetting() -> Result<(), String> {
     let (_temp, root, vault) = super::ui::fresh_vault()?;
     let note = vault.import_ink(&drawing(), "Forget ink").map_err(err)?;
-    let (_raster, derived) = vault.ink_raster(note.capture, &selection()).map_err(err)?;
+    let (_raster, derived) = mneme_desktop::model::media::ink::recognition::retain_raster(
+        &vault,
+        note.capture,
+        &selection(),
+    )
+    .map_err(err)?;
     fixture_text(&vault, note.capture, "private ink phrase", 60)?;
     let mut first =
         mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
@@ -538,12 +543,11 @@ fn forgetting() -> Result<(), String> {
     Ok(())
 }
 
-fn exchange() -> Result<(), String> {
-    let (_a, _root_a, a) = super::ui::fresh_vault()?;
-    let (_b, _root_b, b) = super::ui::fresh_vault()?;
-    let original = drawing();
-    let note = a.import_ink(&original, "Shared ink").map_err(err)?;
-    let (raster, artifacts) = a.ink_raster(note.capture, &selection()).map_err(err)?;
+fn mirror_note(
+    a: &mneme_desktop::notes::Vault,
+    b: &mneme_desktop::notes::Vault,
+    note: &mneme_desktop::model::media::ink::Note,
+) -> Result<(), String> {
     // Notes travel by folder sync, not in bundles: the second device has the
     // same note file, which the exchange maps by path and content.
     let source = a
@@ -557,35 +561,59 @@ fn exchange() -> Result<(), String> {
         format: mneme_notes::Format::Markdown,
         source: &source,
     })
-    .map_err(err)?;
+    .map_err(err)
+}
+
+fn signed_export(
+    a: &mneme_desktop::notes::Vault,
+    secret: &[u8; 32],
+) -> Result<mneme_memory::exchange::Export, String> {
     let workspace = a.open_workspace_handle().map_err(err)?;
-    let secret = [91; 32];
     let exported = mneme_memory::exchange::export_workspace(
         &workspace,
         "ink-device",
-        &secret,
+        secret,
         &std::collections::BTreeSet::from([a.scope().clone()]),
     )
     .map_err(err)?;
     if !exported.assets.is_empty() {
         return Err("small synthetic ink unexpectedly requires the chunk lane; large-media cases live in ui/media-exchange".to_owned());
     }
-    let policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
+    Ok(exported)
+}
+
+fn trusted_policy(
+    secret: &[u8; 32],
+    b: &mneme_desktop::notes::Vault,
+) -> Result<mneme_memory::exchange::Policy, String> {
+    mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
         issuer: "ink-device".to_owned(),
-        public_key: mneme_memory::exchange::public_key(&secret),
+        public_key: mneme_memory::exchange::public_key(secret),
         scopes: std::collections::BTreeSet::from([b.scope().clone()]),
     }])
-    .map_err(err)?;
-    let bundle = mneme_memory::exchange::authenticate_json(exported.bundle.as_bytes(), &policy)
-        .map_err(err)?;
-    let mut receiver = b.open_workspace_handle().map_err(err)?;
-    mneme_memory::exchange::import_records(&mut receiver, bundle, "ink-fixture").map_err(err)?;
-    if b.ink_document(note.capture).map_err(err)? != original {
+    .map_err(err)
+}
+
+fn require_exchanged_media(
+    b: &mneme_desktop::notes::Vault,
+    note: &mneme_desktop::model::media::ink::Note,
+    original: &mneme_notes::ink::Document,
+    raster: &mneme_desktop::model::media::ink::raster::Image,
+    artifacts: &mneme_desktop::model::media::ink::recognition::Artifacts,
+) -> Result<(), String> {
+    if b.ink_document(note.capture).map_err(err)? != *original {
         return Err("signed exchange flattened ink or changed stable stroke identities".to_owned());
     }
     if b.medium_bytes(artifacts.image).map_err(err)? != raster.bytes {
         return Err("signed exchange changed the retained raster derivative".to_owned());
     }
+    require_exchanged_map(b, artifacts)
+}
+
+fn require_exchanged_map(
+    b: &mneme_desktop::notes::Vault,
+    artifacts: &mneme_desktop::model::media::ink::recognition::Artifacts,
+) -> Result<(), String> {
     let map: mneme_desktop::model::media::ink::raster::Mapping =
         serde_json::from_slice(&b.medium_bytes(artifacts.mapping).map_err(err)?).map_err(err)?;
     if map.locate(mneme_desktop::model::media::ink::raster::Rect {
@@ -598,4 +626,26 @@ fn exchange() -> Result<(), String> {
         return Err("exchanged map no longer names its exact retained strokes".to_owned());
     }
     Ok(())
+}
+
+fn exchange() -> Result<(), String> {
+    let (_a, _root_a, a) = super::ui::fresh_vault()?;
+    let (_b, _root_b, b) = super::ui::fresh_vault()?;
+    let original = drawing();
+    let note = a.import_ink(&original, "Shared ink").map_err(err)?;
+    let (raster, artifacts) = mneme_desktop::model::media::ink::recognition::retain_raster(
+        &a,
+        note.capture,
+        &selection(),
+    )
+    .map_err(err)?;
+    mirror_note(&a, &b, &note)?;
+    let secret = [91; 32];
+    let exported = signed_export(&a, &secret)?;
+    let policy = trusted_policy(&secret, &b)?;
+    let bundle = mneme_memory::exchange::authenticate_json(exported.bundle.as_bytes(), &policy)
+        .map_err(err)?;
+    let mut receiver = b.open_workspace_handle().map_err(err)?;
+    mneme_memory::exchange::import_records(&mut receiver, bundle, "ink-fixture").map_err(err)?;
+    require_exchanged_media(&b, &note, &original, &raster, &artifacts)
 }

@@ -607,18 +607,8 @@ impl State {
     }
 
     fn save_capture(&mut self) {
-        let title = self.capture_title.trim().to_owned();
-        let source = self.capture_source.text();
-        let created = match self.vault.as_ref() {
-            Some(vault) => vault.create_note_from_source(crate::notes::AuthoredNote {
-                title: &title,
-                format: mneme_notes::Format::Markdown,
-                source: &source,
-            }),
-            None => {
-                self.status = Some("Open a folder vault before capturing a note.".to_owned());
-                return;
-            }
+        let Some(created) = self.capture_note() else {
+            return;
         };
         match created {
             Ok(document) => {
@@ -628,6 +618,21 @@ impl State {
             }
             Err(error) => self.status = Some(format!("Capture refused: {error}")),
         }
+    }
+
+    /// Create the note from the capture form, or say why it cannot.
+    fn capture_note(&mut self) -> Option<Result<mneme_core::RecordId, crate::model::UiError>> {
+        let title = self.capture_title.trim().to_owned();
+        let source = self.capture_source.text();
+        let Some(vault) = self.vault.as_ref() else {
+            self.status = Some("Open a folder vault before capturing a note.".to_owned());
+            return None;
+        };
+        Some(vault.create_note_from_source(crate::notes::AuthoredNote {
+            title: &title,
+            format: mneme_notes::Format::Markdown,
+            source: &source,
+        }))
     }
 
     /// Open a note from the list, search or Inbox: a new trail of links.

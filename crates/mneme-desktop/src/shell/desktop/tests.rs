@@ -524,29 +524,10 @@ pub(super) fn demo_state() -> (tempfile::TempDir, State) {
 
 fn template_daily_state() -> (tempfile::TempDir, State) {
     let temp = tempfile::tempdir().expect("temp");
-    mneme_store::Workspace::create(
-        temp.path(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .expect("workspace");
-    let scope = parse_scope("project:cedar").expect("scope");
+    let scope = daily_template_workspace(temp.path());
     let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", scope.clone());
-    vault
-        .create_note_at_path("templates/Daily.md", mneme_desktop::notes::AuthoredNote { title: "Daily", format: mneme_notes::Format::Markdown, source: "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n" })
-        .expect("daily template");
-    let document = vault
-        .create_note_at_path(
-            "source.md",
-            mneme_desktop::notes::AuthoredNote {
-                title: "Source",
-                format: mneme_notes::Format::Markdown,
-                source: "# Source\n\nEnd.\n",
-            },
-        )
-        .expect("source note");
+    daily_template(&vault);
+    let document = daily_template_source_note(&vault);
     let state = State::new(Config {
         workspace: temp.path().to_path_buf(),
         scope,
@@ -555,6 +536,47 @@ fn template_daily_state() -> (tempfile::TempDir, State) {
         settings: None,
     });
     (temp, state)
+}
+
+/// The empty workspace the daily-template test runs in, and its scope.
+fn daily_template_workspace(root: &std::path::Path) -> mneme_core::ScopeId {
+    mneme_store::Workspace::create(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    parse_scope("project:cedar").expect("scope")
+}
+
+/// The Daily template with one variable the renderer does not know.
+fn daily_template(vault: &mneme_desktop::notes::Vault) {
+    vault
+        .create_note_at_path(
+            "templates/Daily.md",
+            mneme_desktop::notes::AuthoredNote {
+                title: "Daily",
+                format: mneme_notes::Format::Markdown,
+                source: "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n",
+            },
+        )
+        .expect("daily template");
+}
+
+/// The source note the Daily template renders against.
+fn daily_template_source_note(vault: &mneme_desktop::notes::Vault) -> mneme_core::RecordId {
+    vault
+        .create_note_at_path(
+            "source.md",
+            mneme_desktop::notes::AuthoredNote {
+                title: "Source",
+                format: mneme_notes::Format::Markdown,
+                source: "# Source\n\nEnd.\n",
+            },
+        )
+        .expect("source note")
 }
 
 #[test]

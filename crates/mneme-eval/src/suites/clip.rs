@@ -148,23 +148,47 @@ fn source_case(expectation: &Expectation) -> Result<(), String> {
     let imported =
         mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
     let (_temporary, _root, vault) = super::ui::fresh_vault()?;
-    let document = vault
+    let document = commit_import(&vault, &imported)?;
+    let notes = vault.notes().map_err(|error| error.to_string())?;
+    let controller = opened_controller(&vault, document)?;
+    require_imported_note(notes.total, &controller, &imported)?;
+    require_source_properties(&controller, &page, captured)?;
+    require_fragments(&imported.source, &expectation.contains, &expectation.absent)
+}
+
+/// Commit one clipped page as the note its metadata describes.
+fn commit_import(
+    vault: &mneme_desktop::notes::Vault,
+    imported: &mneme_desktop::notes::workers::clip::ImportedSource,
+) -> Result<mneme_core::RecordId, String> {
+    vault
         .create_note_from_source(mneme_desktop::notes::AuthoredNote {
             title: &imported.title,
             format: mneme_notes::Format::Markdown,
             source: &imported.source,
         })
-        .map_err(|error| error.to_string())?;
-    let notes = vault.notes().map_err(|error| error.to_string())?;
-    let controller = vault
-        .open_note(document)
-        .map_err(|error| error.to_string())?;
-    if notes.total != 1
+        .map_err(|error| error.to_string())
+}
+
+fn require_imported_note(
+    total: usize,
+    controller: &mneme_desktop::model::WorkspaceController,
+    imported: &mneme_desktop::notes::workers::clip::ImportedSource,
+) -> Result<(), String> {
+    if total != 1
         || controller.state().title != imported.title
         || controller.draft_source() != imported.source
     {
         return Err("the clipped page was not committed as exactly one titled note".to_owned());
     }
+    Ok(())
+}
+
+fn require_source_properties(
+    controller: &mneme_desktop::model::WorkspaceController,
+    page: &mneme_desktop::notes::workers::clip::Page,
+    expected_captured: &str,
+) -> Result<(), String> {
     let properties = mneme_notes::vault::properties::of_source(
         controller.draft_source(),
         mneme_notes::Format::Markdown,
@@ -173,12 +197,19 @@ fn source_case(expectation: &Expectation) -> Result<(), String> {
         .map(|property| property.value.as_str());
     let date = mneme_notes::vault::properties::value_of(&properties, "captured")
         .map(|property| property.value.as_str());
-    if source != Some(page.final_url.as_str()) || date != Some(captured) {
+    if source != Some(page.final_url.as_str()) || date != Some(expected_captured) {
         return Err(format!(
             "front matter properties are source={source:?}, captured={date:?}"
         ));
     }
-    require_fragments(&imported.source, &expectation.contains, &expectation.absent)
+    Ok(())
+}
+
+fn opened_controller(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+) -> Result<mneme_desktop::model::WorkspaceController, String> {
+    vault.open_note(document).map_err(|error| error.to_string())
 }
 
 fn refusal_case(expectation: &Expectation) -> Result<(), String> {

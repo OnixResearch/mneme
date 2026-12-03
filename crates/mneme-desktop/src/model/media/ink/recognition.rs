@@ -28,95 +28,94 @@ fn configuration(
     Ok((json, settings))
 }
 
-impl crate::notes::Vault {
-    /// Retain the exact noncanonical image and its declared map as derivatives
-    /// of the exact original. Core forgetting and exchange follow this ancestry.
-    pub fn ink_raster(
-        &self,
-        capture: mneme_core::SourcePin,
-        selection: &crate::model::media::ink::raster::Selection,
-    ) -> Result<(crate::model::media::ink::raster::Image, Artifacts), crate::model::UiError> {
-        let mut workspace = self.open_workspace_handle()?;
-        let generation = workspace.eligibility_generation()?;
-        let drawing = self.ink_document(capture)?;
-        let raster =
-            super::raster::render(&drawing, selection).map_err(crate::model::UiError::State)?;
-        let mapping = serde_json::to_vec(&raster.mapping)?;
-        let image_digest = mneme_core::ContentDigest::of_source_bytes(&raster.bytes);
-        let map_digest = mneme_core::ContentDigest::of_source_bytes(&mapping);
-        let seed = format!(
-            "ink-raster:{}:{}:{}:{}",
-            capture.source().to_hex(),
-            capture.revision().to_hex(),
-            image_digest.to_hex(),
-            map_digest.to_hex()
-        );
-        let image = mneme_core::SourcePin::new(
-            crate::model::derived_record_id(&seed)?,
-            crate::model::derived_revision_id(&seed)?,
-        );
-        let map_seed = format!("{seed}:mapping");
-        let map = mneme_core::SourcePin::new(
-            crate::model::derived_record_id(&map_seed)?,
-            crate::model::derived_revision_id(&map_seed)?,
-        );
-        let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
-        let view = engine.view_at(Some(generation))?;
-        let (records, blobs) = self.raster_sources(
-            &view,
-            &raster,
-            &mapping,
-            (capture, [(image, image_digest), (map, map_digest)]),
-        )?;
-        if !records.is_empty() {
-            engine.commit_at_base(
-                mneme_memory::Batch {
-                    actor: self.actor().to_owned(),
-                    scope: self.scope().clone(),
-                    idempotency_key: seed,
-                    records,
-                    source_blobs: blobs,
-                    publications: Vec::new(),
-                },
-                view.revision(),
-            )?;
-        }
-        let _guard = workspace.eligibility_guard(generation)?;
-        Ok((
-            raster,
-            Artifacts {
-                image,
-                mapping: map,
-                image_digest,
+/// Retain the exact noncanonical image and its declared map as derivatives
+/// of the exact original. Core forgetting and exchange follow this ancestry.
+pub fn retain_raster(
+    vault: &crate::notes::Vault,
+    capture: mneme_core::SourcePin,
+    selection: &crate::model::media::ink::raster::Selection,
+) -> Result<(crate::model::media::ink::raster::Image, Artifacts), crate::model::UiError> {
+    let mut workspace = vault.open_workspace_handle()?;
+    let generation = workspace.eligibility_generation()?;
+    let drawing = vault.ink_document(capture)?;
+    let raster =
+        super::raster::render(&drawing, selection).map_err(crate::model::UiError::State)?;
+    let mapping = serde_json::to_vec(&raster.mapping)?;
+    let image_digest = mneme_core::ContentDigest::of_source_bytes(&raster.bytes);
+    let map_digest = mneme_core::ContentDigest::of_source_bytes(&mapping);
+    let seed = format!(
+        "ink-raster:{}:{}:{}:{}",
+        capture.source().to_hex(),
+        capture.revision().to_hex(),
+        image_digest.to_hex(),
+        map_digest.to_hex()
+    );
+    let image = mneme_core::SourcePin::new(
+        crate::model::derived_record_id(&seed)?,
+        crate::model::derived_revision_id(&seed)?,
+    );
+    let map_seed = format!("{seed}:mapping");
+    let map = mneme_core::SourcePin::new(
+        crate::model::derived_record_id(&map_seed)?,
+        crate::model::derived_revision_id(&map_seed)?,
+    );
+    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let view = engine.view_at(Some(generation))?;
+    let (records, blobs) = raster_sources(
+        &view,
+        vault.scope(),
+        &raster,
+        &mapping,
+        (capture, [(image, image_digest), (map, map_digest)]),
+    )?;
+    if !records.is_empty() {
+        engine.commit_at_base(
+            mneme_memory::Batch {
+                actor: vault.actor().to_owned(),
+                scope: vault.scope().clone(),
+                idempotency_key: seed,
+                records,
+                source_blobs: blobs,
+                publications: Vec::new(),
             },
-        ))
+            view.revision(),
+        )?;
     }
+    let _guard = workspace.eligibility_guard(generation)?;
+    Ok((
+        raster,
+        Artifacts {
+            image,
+            mapping: map,
+            image_digest,
+        },
+    ))
+}
 
-    /// Stage only missing derivatives: idempotency keys are actor-scoped, but
-    /// the raster and map identify the same bytes for the CLI and desktop.
-    fn raster_sources(
-        &self,
-        view: &mneme_memory::View,
-        raster: &super::raster::Image,
-        mapping: &[u8],
-        ids: (
-            mneme_core::SourcePin,
-            [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
-        ),
-    ) -> Result<
-        (
-            Vec<mneme_store::RecordDraft>,
-            Vec<mneme_store::SourceBlobDraft>,
-        ),
-        crate::model::UiError,
-    > {
-        let members = raster_members(raster, mapping, ids);
-        let mut drafts = [None, None];
-        for (slot, member) in drafts.iter_mut().zip(members) {
-            *slot = raster_derivative(view, self.scope(), member)?;
-        }
-        Ok(staged_raster_drafts(drafts))
+/// Stage only missing derivatives: idempotency keys are actor-scoped, but
+/// the raster and map identify the same bytes for the CLI and desktop.
+fn raster_sources(
+    view: &mneme_memory::View,
+    scope: &mneme_core::ScopeId,
+    raster: &super::raster::Image,
+    mapping: &[u8],
+    ids: (
+        mneme_core::SourcePin,
+        [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
+    ),
+) -> Result<
+    (
+        Vec<mneme_store::RecordDraft>,
+        Vec<mneme_store::SourceBlobDraft>,
+    ),
+    crate::model::UiError,
+> {
+    let members = raster_members(raster, mapping, ids);
+    let mut drafts = [None, None];
+    for (slot, member) in drafts.iter_mut().zip(members) {
+        *slot = raster_derivative(view, scope, member)?;
     }
+    Ok(staged_raster_drafts(drafts))
 }
 
 /// One derivative of a selected ink raster: its identity, exact bytes and
@@ -318,9 +317,8 @@ pub fn job(
     let (json, settings) = configuration(&config)?;
     let config_digest = mneme_core::ContentDigest::of_source_bytes(json.as_bytes()).to_hex();
     let mut recognizer = settings.recognizer()?;
-    let (raster, artifacts) = vault
-        .ink_raster(capture, selection)
-        .map_err(|error| error.to_string())?;
+    let (raster, artifacts) =
+        retain_raster(vault, capture, selection).map_err(|error| error.to_string())?;
     let key = selection_key(
         &selection.layer,
         raster

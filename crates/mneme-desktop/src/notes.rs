@@ -296,12 +296,13 @@ impl std::fmt::Debug for Vault {
 ///
 /// Order: `MNEME_WORKSPACE`, then `$XDG_DATA_HOME/mneme`, then
 /// `$HOME/.local/share/mneme`, then `./mneme`.
-#[allow(unknown_lints, ambient_env)] // launcher default-path resolution boundary
-pub fn default_workspace_path() -> std::path::PathBuf {
+pub(crate) fn default_workspace_path(
+    read_env: impl Fn(&'static str) -> Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
     workspace_path_for(
-        std::env::var_os("MNEME_WORKSPACE").map(std::path::PathBuf::from),
-        std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from),
-        std::env::var_os("HOME").map(std::path::PathBuf::from),
+        read_env("MNEME_WORKSPACE").map(std::path::PathBuf::from),
+        read_env("XDG_DATA_HOME").map(std::path::PathBuf::from),
+        read_env("HOME").map(std::path::PathBuf::from),
     )
 }
 
@@ -837,44 +838,36 @@ impl Vault {
         path: &str,
         note: AuthoredNote<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
-        let AuthoredNote {
-            title,
-            format,
-            source,
-        } = note;
-        let title = validate_title(title)?;
+        let title = validate_title(note.title)?;
         let path = validate_note_path(path)?;
-        if mneme_notes::Format::of_path(&path) != format {
+        if mneme_notes::Format::of_path(&path) != note.format {
             return Err(crate::model::UiError::State(format!(
                 "a {} note needs a .{} path",
-                format.label(),
-                format.extension()
+                note.format.label(),
+                note.format.extension()
             )));
         }
         self.create_source(SourceAtPath {
             title: &title,
             path: &path,
-            text: source,
+            text: note.source,
         })
     }
 
-    /// Open the daily note at `path`, creating it once with `source` when it
-    /// does not exist.
+    /// Open the daily note at its logical path, creating it once if absent.
     pub fn open_or_create_daily(
         &self,
-        title: &str,
-        path: &str,
-        source: &str,
+        note: SourceAtPath<'_>,
     ) -> Result<(mneme_core::RecordId, bool), crate::model::UiError> {
-        if let Some(note) = self.index()?.at_path(path) {
-            return Ok((note.document, false));
+        if let Some(existing) = self.index()?.at_path(note.path) {
+            return Ok((existing.document, false));
         }
         self.create_note_at_path(
-            path,
+            note.path,
             AuthoredNote {
-                title,
+                title: note.title,
                 format: mneme_notes::Format::Markdown,
-                source,
+                source: note.text,
             },
         )
         .map(|document| (document, true))

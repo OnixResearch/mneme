@@ -1263,14 +1263,7 @@ fn web_clip_command(
     settings: &mneme_desktop::notes::workers::clip::Settings,
     control: &CommandControl,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let page =
-        mneme_desktop::notes::workers::clip::fetch_with(settings, url, &control.invocation())
-            .map_err(|error| stop_or_failure(control, error))?;
-    let captured = mneme_desktop::notes::workers::clip::captured_now()
-        .map_err(|error| stop_or_failure(control, error))?;
-    let clipped =
-        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, &captured)
-            .map_err(|error| stop_or_failure(control, error))?;
+    let clipped = clip_page(url, settings, control)?;
     // The command's last stop point: a stop that wins this transition discards
     // the page, and one that arrives later is refused as uncancellable while
     // this one commit finishes.
@@ -1279,14 +1272,45 @@ fn web_clip_command(
             "the page was read but stopped before it was committed",
         ));
     }
-    let document = vault
+    let document = commit_clip(vault, &clipped)?;
+    Ok(clip_outcome(&clipped, document))
+}
+
+/// Read and convert the page, honouring stops up to the commit point.
+fn clip_page(
+    url: &str,
+    settings: &mneme_desktop::notes::workers::clip::Settings,
+    control: &CommandControl,
+) -> Result<mneme_desktop::notes::workers::clip::ImportedSource, CommandFailure> {
+    let page =
+        mneme_desktop::notes::workers::clip::fetch_with(settings, url, &control.invocation())
+            .map_err(|error| stop_or_failure(control, error))?;
+    let captured = mneme_desktop::notes::workers::clip::captured_now()
+        .map_err(|error| stop_or_failure(control, error))?;
+    mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, &captured)
+        .map_err(|error| stop_or_failure(control, error))
+}
+
+/// Commit the clipped page as a note, after its stop point.
+fn commit_clip(
+    vault: &mneme_desktop::notes::Vault,
+    clipped: &mneme_desktop::notes::workers::clip::ImportedSource,
+) -> Result<mneme_core::RecordId, CommandFailure> {
+    vault
         .create_note_from_source(mneme_desktop::notes::AuthoredNote {
             title: &clipped.title,
             format: mneme_notes::Format::Markdown,
             source: &clipped.source,
         })
-        .map_err(|error| failure(error.to_string(), false))?;
-    Ok(CommandOutcome::Opened {
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+/// Announce the committed clip with its retained source.
+fn clip_outcome(
+    clipped: &mneme_desktop::notes::workers::clip::ImportedSource,
+    document: mneme_core::RecordId,
+) -> CommandOutcome {
+    CommandOutcome::Opened {
         document,
         announcement: NoteAnnouncement {
             message: Some(format!("clipped \"{}\"", clipped.title)),
@@ -1294,7 +1318,7 @@ fn web_clip_command(
             suffix: Some(format!("source {}", clipped.final_url)),
             is_focus_requested: true,
         },
-    })
+    }
 }
 
 /// Report work stopped by its own request as a cancellation, and any other
@@ -1370,19 +1394,28 @@ fn daily_command(
     note: DailyNote,
 ) -> Result<CommandOutcome, CommandFailure> {
     let (document, is_created) = vault
-        .open_or_create_daily(&note.title, &note.path, &note.source)
+        .open_or_create_daily(crate::notes::SourceAtPath {
+            title: &note.title,
+            path: &note.path,
+            text: &note.source,
+        })
         .map_err(|error| failure(error.to_string(), false))?;
-    let message = if is_created {
-        format!("created today's note · {}", note.path)
-    } else {
-        format!("opened today's note · {}", note.path)
-    };
+    Ok(daily_outcome(&note, document, is_created))
+}
+
+/// Announce today's note with the template details that created it.
+fn daily_outcome(
+    note: &DailyNote,
+    document: mneme_core::RecordId,
+    is_created: bool,
+) -> CommandOutcome {
+    let message = daily_message(note, is_created);
     let unknown = if is_created {
         note.unknown_variables.as_slice()
     } else {
         &[]
     };
-    Ok(CommandOutcome::Opened {
+    CommandOutcome::Opened {
         document,
         announcement: NoteAnnouncement {
             message: Some(message),
@@ -1390,7 +1423,16 @@ fn daily_command(
             suffix: template_status(unknown, note.is_utc_fallback),
             is_focus_requested: true,
         },
-    })
+    }
+}
+
+/// Say whether today's note was created or merely opened.
+fn daily_message(note: &DailyNote, is_created: bool) -> String {
+    if is_created {
+        format!("created today's note · {}", note.path)
+    } else {
+        format!("opened today's note · {}", note.path)
+    }
 }
 
 fn template_status(unknown_variables: &[String], is_utc_fallback: bool) -> Option<String> {

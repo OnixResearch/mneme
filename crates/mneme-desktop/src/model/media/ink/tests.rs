@@ -315,15 +315,13 @@ fn another_actor_reuses_the_same_raster_and_map_without_a_commit() {
             height: 200.0,
         },
     };
-    let (image, artifacts) = author
-        .ink_raster(capture, &selection)
-        .expect("author raster");
+    let (image, artifacts) =
+        super::recognition::retain_raster(&author, capture, &selection).expect("author raster");
     let workspace = author.open_workspace_handle().expect("workspace");
     let before = workspace.current_revision().expect("revision before reuse");
     let reader =
         crate::notes::Vault::open(workspace.root(), "second-editor", author.scope().clone());
-    let (reused, pins) = reader
-        .ink_raster(capture, &selection)
+    let (reused, pins) = super::recognition::retain_raster(&reader, capture, &selection)
         .expect("reuse across actors");
     assert_eq!(pins.image, artifacts.image);
     assert_eq!(pins.mapping, artifacts.mapping);

@@ -56,6 +56,22 @@ fn commit(
 }
 
 fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, String> {
+    let (sources, pins) = seed_sources(vault)?;
+    commit_subject(vault)?;
+    seed_observations(vault, support, &pins)?;
+    Ok(Seed {
+        claim: mneme_desktop::model::research::RecordPin::new(rid(0x60), rev(0x64)),
+        sources,
+        evidence: SUPPORT_BYTES
+            .iter()
+            .map(|b| mneme_desktop::model::research::RecordPin::new(rid(*b), rev(*b)))
+            .collect(),
+    })
+}
+
+fn seed_sources(
+    vault: &mneme_desktop::notes::Vault,
+) -> Result<(Vec<mneme_core::RecordId>, Vec<mneme_doc::SourcePin>), String> {
     let titles = [
         "Synthetic source 0",
         "Synthetic source 1",
@@ -64,17 +80,32 @@ fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, S
     let mut sources = Vec::with_capacity(titles.len());
     let mut pins = Vec::with_capacity(titles.len());
     for (index, title) in titles.iter().enumerate() {
-        let doc = vault
-            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
-                title,
-                format: mneme_notes::Format::Markdown,
-                source: &format!("# Source {index}\n\nRetained observation {index}.\n"),
-            })
-            .map_err(text)?;
-        let doc = vault.scoped_document(doc).map_err(text)?;
-        sources.push(doc.source.source);
-        pins.push(doc.source);
+        let (source, pin) = seed_source(vault, index, title)?;
+        sources.push(source);
+        pins.push(pin);
     }
+    Ok((sources, pins))
+}
+
+fn seed_source(
+    vault: &mneme_desktop::notes::Vault,
+    index: usize,
+    title: &str,
+) -> Result<(mneme_core::RecordId, mneme_doc::SourcePin), String> {
+    let source = format!("# Source {index}\n\nRetained observation {index}.\n");
+    let document = super::create_source_note(
+        vault,
+        mneme_desktop::notes::AuthoredNote {
+            title,
+            format: mneme_notes::Format::Markdown,
+            source: &source,
+        },
+    )?;
+    let document = vault.scoped_document(document).map_err(text)?;
+    Ok((document.source.source, document.source))
+}
+
+fn commit_subject(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
     commit(
         vault,
         "research-subject",
@@ -88,6 +119,14 @@ fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, S
             payload: mneme_core::fixtures::entity().payload,
         }],
     )?;
+    Ok(())
+}
+
+fn seed_observations(
+    vault: &mneme_desktop::notes::Vault,
+    support: Support,
+    pins: &[mneme_doc::SourcePin],
+) -> Result<(), String> {
     let references: Vec<_> = SUPPORT_BYTES
         .iter()
         .map(|b| mneme_core::Reference::local(rid(*b), mneme_core::RecordKind::Evidence))
@@ -100,15 +139,7 @@ fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, S
         mneme_core::Lifecycle::Accepted,
         mneme_memory::DecisionKind::Acceptance,
         "accepted",
-    )?;
-    Ok(Seed {
-        claim: mneme_desktop::model::research::RecordPin::new(rid(0x60), rev(0x64)),
-        sources,
-        evidence: SUPPORT_BYTES
-            .iter()
-            .map(|b| mneme_desktop::model::research::RecordPin::new(rid(*b), rev(*b)))
-            .collect(),
-    })
+    )
 }
 
 fn seed_steps(

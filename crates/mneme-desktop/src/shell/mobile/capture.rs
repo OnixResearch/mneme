@@ -72,6 +72,26 @@ const fn no_pages() -> u32 {
     0
 }
 
+/// The staged file name for a captured photo or a picked original.
+fn original_name(is_captured: bool) -> &'static str {
+    if is_captured {
+        "phone-camera.jpg"
+    } else {
+        "phone-picker"
+    }
+}
+
+/// The acquisition origin of a staged audio original.
+fn audio_origin(capture: &JournalEntry) -> crate::model::media::intake::AudioOrigin {
+    if capture.kind == Kind::Record {
+        crate::model::media::intake::AudioOrigin::Recording
+    } else {
+        crate::model::media::intake::AudioOrigin::File {
+            name: "phone-picker".to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeEvent {
@@ -341,29 +361,47 @@ impl Store {
         bytes: &[u8],
     ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin), String> {
         if crate::model::audio::sniff(bytes).is_some() {
-            let origin = if capture.kind == Kind::Record {
-                crate::model::media::intake::AudioOrigin::Recording
-            } else {
-                crate::model::media::intake::AudioOrigin::File {
-                    name: "phone-picker".to_owned(),
-                }
-            };
-            let imported = vault
-                .import_audio_owned(bytes, &capture.title, &origin, &capture.id)
-                .map_err(|e| e.to_string())?;
-            return Ok((imported.document, imported.capture));
+            return self.import_audio_original(capture, vault, bytes);
         }
+        self.import_pages_original(capture, vault, bytes)
+    }
+
+    /// Admit a staged audio original under the journal's owned identity.
+    fn import_audio_original(
+        &self,
+        capture: &JournalEntry,
+        vault: &crate::notes::Vault,
+        bytes: &[u8],
+    ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin), String> {
+        let origin = audio_origin(capture);
+        let imported = vault
+            .import_audio_owned(
+                bytes,
+                crate::model::media::intake::OwnedAudio {
+                    title: &capture.title,
+                    key: &capture.id,
+                },
+                &origin,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok((imported.document, imported.capture))
+    }
+
+    /// Admit a staged page original with the platform's page-count receipt.
+    fn import_pages_original(
+        &self,
+        capture: &JournalEntry,
+        vault: &crate::notes::Vault,
+        bytes: &[u8],
+    ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin), String> {
         let pages = (capture.pages > 0).then_some(capture.pages);
         let is_captured = capture.kind == Kind::Camera;
+        let name = original_name(is_captured);
         let imported = vault
             .import_pages_owned(&crate::model::media::pages::Owned {
                 bytes,
                 title: &capture.title,
-                name: if is_captured {
-                    "phone-camera.jpg"
-                } else {
-                    "phone-picker"
-                },
+                name,
                 native_page_count: pages,
                 key: &capture.id,
                 is_captured,
@@ -603,9 +641,11 @@ mod tests {
             .vault
             .import_audio_owned(
                 &recovered,
-                &item.title,
+                crate::model::media::intake::OwnedAudio {
+                    title: &item.title,
+                    key: &item.id,
+                },
                 &crate::model::media::intake::AudioOrigin::Recording,
-                &item.id,
             )
             .expect("first admission");
         let document = f.store.admit(&mut item, &f.vault).expect("recover");

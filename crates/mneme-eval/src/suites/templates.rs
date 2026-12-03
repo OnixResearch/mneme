@@ -106,6 +106,16 @@ fn moment(expectation: &Moment) -> Result<mneme_notes::vault::calendar::DateTime
 
 fn creation_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: Creation = super::ui::decode(case)?;
+    let filled = require_filled_template(&expectation)?;
+    let (_temp, _root, vault) = super::ui::fresh_vault()?;
+    let document = create_template_note(&vault, &expectation, &filled.text)?;
+    require_created_template(&vault, &expectation, document)?;
+    Ok(())
+}
+
+fn require_filled_template(
+    expectation: &Creation,
+) -> Result<mneme_notes::vault::templates::Filled, String> {
     let date_time = moment(&expectation.moment)?;
     let filled =
         mneme_notes::vault::templates::fill(&expectation.template, &expectation.title, date_time);
@@ -115,14 +125,28 @@ fn creation_case(case: &crate::cases::Case) -> Result<(), String> {
             filled.text, filled.unknown
         ));
     }
-    let (_temp, _root, vault) = super::ui::fresh_vault()?;
-    let document = vault
+    Ok(filled)
+}
+
+fn create_template_note(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &Creation,
+    source: &str,
+) -> Result<mneme_core::RecordId, String> {
+    vault
         .create_note_from_source(mneme_desktop::notes::AuthoredNote {
             title: &expectation.title,
             format: format_named(&expectation.format)?,
-            source: &filled.text,
+            source,
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+fn require_created_template(
+    vault: &mneme_desktop::notes::Vault,
+    expectation: &Creation,
+    document: mneme_core::RecordId,
+) -> Result<(), String> {
     let index = vault.index().map_err(|error| error.to_string())?;
     let note = index
         .note(document)
@@ -170,59 +194,103 @@ fn projection_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ProjectionExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     for note in [&expectation.template, &expectation.ordinary] {
-        vault
-            .create_note_at_path(
-                &note.path,
-                mneme_desktop::notes::AuthoredNote {
-                    title: &note.title,
-                    format: format_named(if note.path.ends_with(".md") {
-                        "markdown"
-                    } else {
-                        "asciidoc"
-                    })?,
-                    source: &note.source,
-                },
-            )
-            .map_err(|error| error.to_string())?;
+        create_fixture_note(&vault, note)?;
     }
     let index = vault.index().map_err(|error| error.to_string())?;
-    let search = mneme_notes::search::run(&index, &expectation.search, 20)
-        .map_err(|error| error.reason())?;
-    let search_titles: Vec<String> = search
+    require_projections(&index, &expectation)?;
+    Ok(())
+}
+
+fn create_fixture_note(vault: &mneme_desktop::notes::Vault, note: &Note) -> Result<(), String> {
+    vault
+        .create_note_at_path(
+            &note.path,
+            mneme_desktop::notes::AuthoredNote {
+                title: &note.title,
+                format: note_format(&note.path)?,
+                source: &note.source,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn note_format(path: &str) -> Result<mneme_notes::Format, String> {
+    format_named(if path.ends_with(".md") {
+        "markdown"
+    } else {
+        "asciidoc"
+    })
+}
+
+fn search_titles(
+    index: &mneme_notes::vault::NoteIndex,
+    query: &str,
+) -> Result<Vec<String>, String> {
+    let search = mneme_notes::search::run(index, query, 20).map_err(|error| error.reason())?;
+    let titles: Vec<String> = search
         .hits
         .iter()
         .map(|hit| hit.note.title.clone())
         .collect();
+    Ok(titles)
+}
+
+fn view_titles(index: &mneme_notes::vault::NoteIndex) -> Result<Vec<String>, String> {
     let view = mneme_notes::listing::query::parse("from: #daily\n")?;
-    let shown = mneme_notes::listing::query::run(&index, &view);
-    let view_titles: Vec<String> = shown
+    let shown = mneme_notes::listing::query::run(index, &view);
+    let titles: Vec<String> = shown
         .rows
         .iter()
         .map(|row| row.note.title.clone())
         .collect();
-    let graph = mneme_notes::listing::graph::whole(
-        &index,
-        &mneme_notes::listing::graph::Lens::unfiltered(),
-    );
-    let graph_titles: Vec<String> = graph.nodes.iter().map(|node| node.title.clone()).collect();
-    if search_titles != expectation.expected_search
-        || view_titles != expectation.expected_view
-        || graph_titles != expectation.expected_graph
-        || !index.tags().iter().any(|(tag, _)| tag == "daily")
-        || !index.is_template(
-            index
-                .at_path(&expectation.template.path)
-                .ok_or_else(|| "template path is not indexed".to_owned())?
-                .document,
-        )
-        || index
-            .unmerged()
-            .iter()
-            .any(|note| note.path == expectation.template.path)
+    Ok(titles)
+}
+
+fn graph_titles(index: &mneme_notes::vault::NoteIndex) -> Vec<String> {
+    let graph =
+        mneme_notes::listing::graph::whole(index, &mneme_notes::listing::graph::Lens::unfiltered());
+    graph.nodes.iter().map(|node| node.title.clone()).collect()
+}
+
+fn require_projections(
+    index: &mneme_notes::vault::NoteIndex,
+    expectation: &ProjectionExpectation,
+) -> Result<(), String> {
+    let search = search_titles(index, &expectation.search)?;
+    let view = view_titles(index)?;
+    let graph = graph_titles(index);
+    if search != expectation.expected_search
+        || view != expectation.expected_view
+        || graph != expectation.expected_graph
     {
-        return Err(format!(
-            "template projections were search {search_titles:?}, view {view_titles:?}, graph {graph_titles:?}"
-        ));
+        return Err(projection_failure(&search, &view, &graph));
+    }
+    if !template_excluded(index, &expectation.template.path)? {
+        return Err(projection_failure(&search, &view, &graph));
     }
     Ok(())
+}
+
+fn projection_failure(search: &[String], view: &[String], graph: &[String]) -> String {
+    format!("template projections were search {search:?}, view {view:?}, graph {graph:?}")
+}
+
+fn template_excluded(
+    index: &mneme_notes::vault::NoteIndex,
+    template_path: &str,
+) -> Result<bool, String> {
+    if !index.tags().iter().any(|(tag, _)| tag == "daily") {
+        return Ok(false);
+    }
+    let template = index
+        .at_path(template_path)
+        .ok_or_else(|| "template path is not indexed".to_owned())?;
+    if !index.is_template(template.document) {
+        return Ok(false);
+    }
+    Ok(!index
+        .unmerged()
+        .iter()
+        .any(|note| note.path == template_path))
 }

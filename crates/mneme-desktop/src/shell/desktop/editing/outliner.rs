@@ -505,6 +505,18 @@ mod tests {
         notes: &[(&str, &str)],
         settings: Option<&std::path::Path>,
     ) -> (tempfile::TempDir, State, Vec<mneme_core::RecordId>) {
+        let (temp, vault, scope) = noted_vault();
+        let documents = noted_documents(&vault, notes);
+        let state = noted_state(&temp, scope, documents.first().copied(), settings);
+        (temp, state, documents)
+    }
+
+    /// The empty workspace and vault every outline test opens.
+    fn noted_vault() -> (
+        tempfile::TempDir,
+        mneme_desktop::notes::Vault,
+        mneme_core::ScopeId,
+    ) {
         let temp = tempfile::tempdir().expect("temp");
         mneme_store::Workspace::create(
             temp.path(),
@@ -516,7 +528,15 @@ mod tests {
         .expect("workspace");
         let scope = parse_scope("project:cedar").expect("scope");
         let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", scope.clone());
-        let documents: Vec<mneme_core::RecordId> = notes
+        (temp, vault, scope)
+    }
+
+    /// One note per `(title, source)`, at the slug of its title.
+    fn noted_documents(
+        vault: &mneme_desktop::notes::Vault,
+        notes: &[(&str, &str)],
+    ) -> Vec<mneme_core::RecordId> {
+        notes
             .iter()
             .map(|(title, source)| {
                 let path = format!("{}.md", mneme_notes::linking::slug(title));
@@ -531,15 +551,23 @@ mod tests {
                     )
                     .expect("note")
             })
-            .collect();
-        let state = State::new(Config {
-            workspace: temp.path().to_path_buf(),
+            .collect()
+    }
+
+    /// The state a test starts from, with `document` open.
+    fn noted_state(
+        temp: &std::path::Path,
+        scope: mneme_core::ScopeId,
+        document: Option<mneme_core::RecordId>,
+        settings: Option<&std::path::Path>,
+    ) -> State {
+        State::new(Config {
+            workspace: temp.to_path_buf(),
             scope,
-            document: documents.first().copied(),
+            document,
             is_folder: false,
             settings: settings.map(std::path::Path::to_path_buf),
-        });
-        (temp, state, documents)
+        })
     }
 
     fn caret_to(state: &mut State, line: usize, column: usize) {

@@ -3,6 +3,8 @@
 //! transcription.
 
 /// Where an audio original came from.
+// Imported and recorded audio must retain distinct acquisition provenance.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioOrigin {
     /// A file the reader imported, by its name.
@@ -57,6 +59,55 @@ pub struct ImportedAudio {
     pub probe: crate::model::audio::Probe,
 }
 
+/// An owned audio original's title and stable admission key, chosen by the
+/// journal that owns the capture before its bytes finish arriving.
+#[derive(Clone, Copy, Debug)]
+pub struct OwnedAudio<'a> {
+    /// The title the note is created with.
+    pub title: &'a str,
+    /// The capture's 32-hex-digit admission key.
+    pub key: &'a str,
+}
+
+/// The retry wording for the note that embeds an already-saved original.
+#[derive(Clone, Copy)]
+struct AudioRetry(&'static str);
+
+impl AudioRetry {
+    /// The note follows an imported original.
+    const IMPORTED: Self = Self(
+        "the original was saved, but its note was not: the vault kept changing for two minutes, most likely by a running transcription",
+    );
+    /// The note follows an owned capture.
+    const OWNED: Self = Self("the original was saved; retry creating its note");
+
+    const fn message(self) -> &'static str {
+        self.0
+    }
+}
+
+/// The note source embedding `capture` under `title`.
+fn audio_note_source(capture: mneme_core::SourcePin, title: &str) -> String {
+    let target =
+        mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Audio, capture);
+    format!("# {title}\n\n![{title}]({target})\n")
+}
+
+/// The answer for one admitted audio original and its note.
+fn imported_audio(
+    document: mneme_core::RecordId,
+    title: String,
+    capture: mneme_core::SourcePin,
+    probe: crate::model::audio::Probe,
+) -> ImportedAudio {
+    ImportedAudio {
+        document,
+        title,
+        capture,
+        probe,
+    }
+}
+
 impl crate::notes::Vault {
     /// Commit an audio original and a note titled `title` that embeds it.
     ///
@@ -69,34 +120,13 @@ impl crate::notes::Vault {
         title: &str,
         origin: &AudioOrigin,
     ) -> Result<ImportedAudio, crate::model::UiError> {
-        let title = self.free_title(&crate::notes::validate_title(title)?)?;
-        let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
-        let drafts = self.audio_drafts(bytes, &title, origin, probe, None)?;
+        let (title, probe, drafts) = self.admit_imported_audio(bytes, title, origin)?;
         let capture = patiently(
             || self.commit_audio(&drafts),
             "the vault kept changing for two minutes while the original was saved, most likely by a running transcription; nothing was saved, so try again when it finishes",
         )?;
-        let target = mneme_notes::linking::media::target(
-            mneme_notes::linking::media::Medium::Audio,
-            capture,
-        );
-        let source = format!("# {title}\n\n![{title}]({target})\n");
-        let document = patiently(
-            || {
-                self.create_note_from_source(crate::notes::AuthoredNote {
-                    title: &title,
-                    format: mneme_notes::Format::Markdown,
-                    source: &source,
-                })
-            },
-            "the original was saved, but its note was not: the vault kept changing for two minutes, most likely by a running transcription",
-        )?;
-        Ok(ImportedAudio {
-            document,
-            capture,
-            title,
-            probe,
-        })
+        let document = self.create_audio_note(capture, &title, AudioRetry::IMPORTED)?;
+        Ok(imported_audio(document, title, capture, probe))
     }
 
     /// Retry an owned capture with a stable admission identity. Crash recovery
@@ -104,54 +134,74 @@ impl crate::notes::Vault {
     pub fn import_audio_owned(
         &self,
         bytes: &[u8],
+        owned: OwnedAudio<'_>,
+        origin: &AudioOrigin,
+    ) -> Result<ImportedAudio, crate::model::UiError> {
+        let (capture, probe, title) = self.admit_owned_audio(bytes, owned, origin)?;
+        if let Some((document, title)) = self.note_for_capture(capture)? {
+            return Ok(imported_audio(document, title, capture, probe));
+        }
+        let title = self.free_title(&title)?;
+        let document = self.create_audio_note(capture, &title, AudioRetry::OWNED)?;
+        Ok(imported_audio(document, title, capture, probe))
+    }
+
+    /// Admit an imported original under a free title, with its probe and drafts.
+    fn admit_imported_audio(
+        &self,
+        bytes: &[u8],
         title: &str,
         origin: &AudioOrigin,
-        key: &str,
-    ) -> Result<ImportedAudio, crate::model::UiError> {
-        if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+    ) -> Result<(String, crate::model::audio::Probe, AudioDrafts), crate::model::UiError> {
+        let title = self.free_title(&crate::notes::validate_title(title)?)?;
+        let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
+        let drafts = self.audio_drafts(bytes, &title, origin, probe, None)?;
+        Ok((title, probe, drafts))
+    }
+
+    /// Admit an owned original under its journal key, refusing a forgotten one.
+    fn admit_owned_audio(
+        &self,
+        bytes: &[u8],
+        owned: OwnedAudio<'_>,
+        origin: &AudioOrigin,
+    ) -> Result<(mneme_core::SourcePin, crate::model::audio::Probe, String), crate::model::UiError>
+    {
+        if owned.key.len() != 32 || !owned.key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(crate::model::UiError::State(
                 "invalid owned capture key".to_owned(),
             ));
         }
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
-        let title = crate::notes::validate_title(title)?;
-        let drafts = self.audio_drafts(bytes, &title, origin, probe, Some(key))?;
+        let title = crate::notes::validate_title(owned.title)?;
+        let drafts = self.audio_drafts(bytes, &title, origin, probe, Some(owned.key))?;
         let capture = patiently(
             || self.commit_audio(&drafts),
             "the vault kept changing while the captured original was saved",
         )?;
         // Replay of a previously admitted but now forgotten original is denied.
         self.audio_bytes(capture)?;
-        if let Some((document, title)) = self.note_for_capture(capture)? {
-            return Ok(ImportedAudio {
-                document,
-                title,
-                capture,
-                probe,
-            });
-        }
-        let title = self.free_title(&title)?;
-        let target = mneme_notes::linking::media::target(
-            mneme_notes::linking::media::Medium::Audio,
-            capture,
-        );
-        let source = format!("# {title}\n\n![{title}]({target})\n");
-        let document = patiently(
+        Ok((capture, probe, title))
+    }
+
+    /// Create the note that embeds a saved original.
+    fn create_audio_note(
+        &self,
+        capture: mneme_core::SourcePin,
+        title: &str,
+        retry: AudioRetry,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let source = audio_note_source(capture, title);
+        patiently(
             || {
                 self.create_note_from_source(crate::notes::AuthoredNote {
-                    title: &title,
+                    title,
                     format: mneme_notes::Format::Markdown,
                     source: &source,
                 })
             },
-            "the original was saved; retry creating its note",
-        )?;
-        Ok(ImportedAudio {
-            document,
-            title,
-            capture,
-            probe,
-        })
+            retry.message(),
+        )
     }
 
     /// An existing in-scope note that names exactly this original. Used only

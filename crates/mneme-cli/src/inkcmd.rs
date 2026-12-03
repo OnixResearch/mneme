@@ -240,9 +240,13 @@ fn run_raster(
     out: std::path::PathBuf,
 ) -> Result<(), crate::CliError> {
     let selected = serde_json::from_slice(&read(&selection)?).map_err(error)?;
-    let (raster, artifacts) = vault(&drawing.vault)?
-        .ink_raster(pin(&drawing)?, &selected)
-        .map_err(error)?;
+    let vault = vault(&drawing.vault)?;
+    let (raster, artifacts) = mneme_desktop::model::media::ink::recognition::retain_raster(
+        &vault,
+        pin(&drawing)?,
+        &selected,
+    )
+    .map_err(error)?;
     write_new(&out, &raster.bytes)?;
     crate::print_json(
         &serde_json::json!({"mapping":raster.mapping,"image-source":format!("{}/{}",artifacts.image.source(),artifacts.image.revision()),"mapping-source":format!("{}/{}",artifacts.mapping.source(),artifacts.mapping.revision())}),

@@ -196,6 +196,43 @@ fn source_draft(
     )
 }
 
+/// Commit one admitted ink original while other commits may move the vault on.
+fn commit_ink_source(
+    vault: &crate::notes::Vault,
+    seed: &str,
+    record: mneme_store::RecordDraft,
+    blob: mneme_store::SourceBlobDraft,
+) -> Result<(), crate::model::UiError> {
+    super::intake::patiently(
+        || {
+            let mut workspace = vault.open_workspace_handle()?;
+            mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+                mneme_memory::Batch {
+                    actor: vault.actor().to_owned(),
+                    scope: vault.scope().clone(),
+                    idempotency_key: seed.to_owned(),
+                    records: vec![record.clone()],
+                    source_blobs: vec![blob.clone()],
+                    publications: Vec::new(),
+                },
+            )?;
+            Ok(())
+        },
+        "the workspace kept changing; no ink was committed",
+    )
+}
+
+/// The refusal that names a retained ink original whose note was not created.
+fn ink_note_error(
+    capture: mneme_core::SourcePin,
+    error: crate::model::UiError,
+) -> crate::model::UiError {
+    crate::model::UiError::State(format!(
+        "ink retained at {}; create a note embedding this exact target: {error}",
+        target(capture),
+    ))
+}
+
 impl crate::notes::Vault {
     pub fn create_ink(
         &self,
@@ -228,6 +265,30 @@ impl crate::notes::Vault {
         parent: Option<mneme_core::SourcePin>,
     ) -> Result<Note, crate::model::UiError> {
         let title = self.free_title(&crate::notes::validate_title(title)?)?;
+        let capture = self.commit_ink(drawing, acquisition, parent)?;
+        let document = self.attach_ink_note(capture, &title)?;
+        Ok(Note {
+            document,
+            title,
+            capture,
+        })
+    }
+
+    /// Admit the exact ink document, returning its seed, pin and drafts.
+    fn ink_source(
+        &self,
+        drawing: &mneme_notes::ink::Document,
+        acquisition: mneme_core::Acquisition,
+        parent: Option<mneme_core::SourcePin>,
+    ) -> Result<
+        (
+            String,
+            mneme_core::SourcePin,
+            mneme_store::RecordDraft,
+            mneme_store::SourceBlobDraft,
+        ),
+        crate::model::UiError,
+    > {
         let bytes = encode(drawing).map_err(crate::model::UiError::State)?;
         let seed = format!("ink-import:{}", mneme_store::payload::random_hex(16)?);
         let capture = mneme_core::SourcePin::new(
@@ -244,28 +305,32 @@ impl crate::notes::Vault {
             &bytes,
             (acquisition, parent),
         )?;
+        Ok((seed, capture, record, blob))
+    }
+
+    /// Commit the admitted ink, keeping the pin only once it is retained.
+    fn commit_ink(
+        &self,
+        drawing: &mneme_notes::ink::Document,
+        acquisition: mneme_core::Acquisition,
+        parent: Option<mneme_core::SourcePin>,
+    ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
+        let (seed, capture, record, blob) = self.ink_source(drawing, acquisition, parent)?;
+        commit_ink_source(self, &seed, record, blob)?;
+        Ok(capture)
+    }
+
+    /// Create the note that embeds the retained ink.
+    fn attach_ink_note(
+        &self,
+        capture: mneme_core::SourcePin,
+        title: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let source = format!("# {title}\n\n![Ink]({})\n", target(capture));
         super::intake::patiently(
             || {
-                let mut workspace = self.open_workspace_handle()?;
-                mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
-                    mneme_memory::Batch {
-                        actor: self.actor().to_owned(),
-                        scope: self.scope().clone(),
-                        idempotency_key: seed.clone(),
-                        records: vec![record.clone()],
-                        source_blobs: vec![blob.clone()],
-                        publications: Vec::new(),
-                    },
-                )?;
-                Ok(())
-            },
-            "the workspace kept changing; no ink was committed",
-        )?;
-        let source = format!("# {title}\n\n![Ink]({})\n", target(capture));
-        let document = super::intake::patiently(
-            || {
                 self.create_note_from_source(crate::notes::AuthoredNote {
-                    title: &title,
+                    title,
                     format: mneme_notes::Format::Markdown,
                     source: &source,
                 })
@@ -275,17 +340,7 @@ impl crate::notes::Vault {
                 target(capture)
             ),
         )
-        .map_err(|error| {
-            crate::model::UiError::State(format!(
-                "ink retained at {}; create a note embedding this exact target: {error}",
-                target(capture),
-            ))
-        })?;
-        Ok(Note {
-            document,
-            title,
-            capture,
-        })
+        .map_err(|error| ink_note_error(capture, error))
     }
 
     /// Recheck current scope and barriers, then open the exact old or new pin.

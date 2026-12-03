@@ -163,6 +163,22 @@ fn status_invocation(
     }
 }
 
+/// Read the native status receipt and refuse one for another document.
+fn validate_status((text, document): (&str, &str)) -> Result<(), crate::model::UiError> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    if value["document_id"] != document
+        || value["schema"] != "cairn.adr-status-receipt.v1"
+        || value["command"] != "adr status"
+        || value["kind"] != "adr"
+        || !value["lifecycle"]["status"].is_string()
+    {
+        return Err(super::invalid(
+            "native status receipt does not describe the requested ADR",
+        ));
+    }
+    Ok(())
+}
+
 impl crate::notes::Vault {
     /// Capture a native status receipt in a note; the note is not an ADR store.
     pub fn capture_adr(
@@ -172,23 +188,23 @@ impl crate::notes::Vault {
         document: &str,
     ) -> Result<Adr, crate::model::UiError> {
         let text = status(executable, store, document).map_err(super::invalid)?;
-        let value: serde_json::Value = serde_json::from_str(&text)?;
-        if value["document_id"] != document
-            || value["schema"] != "cairn.adr-status-receipt.v1"
-            || value["command"] != "adr status"
-            || value["kind"] != "adr"
-            || !value["lifecycle"]["status"].is_string()
-        {
-            return Err(super::invalid(
-                "native status receipt does not describe the requested ADR",
-            ));
-        }
+        validate_status((&text, document))?;
         let identity = mneme_core::ContentDigest::of_source_bytes(text.as_bytes()).to_hex();
         let note = self.create_note_from_source(crate::notes::AuthoredNote {
             title: &format!("Cairn ADR {document} status {}", &identity[..16]),
             format: mneme_notes::Format::Markdown,
             source: &text,
         })?;
+        let citation = self.adr_citation(note, &text)?;
+        receipt(&text, citation).map_err(super::invalid)
+    }
+
+    /// Select the whole receipt text as the citation it is retained under.
+    fn adr_citation(
+        &self,
+        note: mneme_core::RecordId,
+        text: &str,
+    ) -> Result<super::passage::Citation, crate::model::UiError> {
         let workspace = self.open_workspace_handle()?;
         let selected = self.select_passage(&super::Select {
             document: note.to_hex(),
@@ -199,7 +215,7 @@ impl crate::notes::Vault {
             start: 0,
             end: text.len() as u64,
         })?;
-        receipt(&text, selected.citation).map_err(super::invalid)
+        Ok(selected.citation)
     }
 
     /// The only application path that adds an ADR projection. No acceptance,

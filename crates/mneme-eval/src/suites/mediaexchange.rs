@@ -69,6 +69,10 @@ struct Shared {
     note_on_b: mneme_core::RecordId,
 }
 
+fn audio_target(capture: mneme_core::SourcePin) -> String {
+    mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Audio, capture)
+}
+
 impl Devices {
     fn new() -> Result<Self, String> {
         Ok(Devices {
@@ -168,26 +172,30 @@ impl Devices {
         }
         let passages =
             super::voicenotes::passages_in(&self.a.vault, imported.document, imported.capture)?;
-        let target = mneme_notes::linking::media::target(
-            mneme_notes::linking::media::Medium::Audio,
-            imported.capture,
-        );
-        let title = &imported.title;
-        let note_on_b = self
-            .b
-            .vault
-            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
-                title,
-                format: mneme_notes::Format::Markdown,
-                source: &format!("# {title}\n\n![{title}]({target})\n"),
-            })
-            .map_err(super::voicenotes::err)?;
+        let note_on_b = self.recorded_note_on_b(&imported, &audio_target(imported.capture))?;
         Ok(Shared {
             capture: imported.capture,
             bytes,
             passages,
             note_on_b,
         })
+    }
+
+    /// Give the second device the note that embeds the recording's media.
+    fn recorded_note_on_b(
+        &self,
+        imported: &mneme_desktop::model::media::intake::ImportedAudio,
+        target: &str,
+    ) -> Result<mneme_core::RecordId, String> {
+        let title = &imported.title;
+        self.b
+            .vault
+            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+                title,
+                format: mneme_notes::Format::Markdown,
+                source: &format!("# {title}\n\n![{title}]({target})\n"),
+            })
+            .map_err(super::voicenotes::err)
     }
 
     /// The chunk files of each exported asset, in order, by digest: the order

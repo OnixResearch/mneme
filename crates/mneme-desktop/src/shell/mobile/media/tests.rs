@@ -290,29 +290,61 @@ struct PendingPage {
     output: std::path::PathBuf,
 }
 
-fn request_pdf(state: &mut State, title: &str, key: &str) -> PendingPage {
+/// A synthetic PDF: the seed note's title and its owned-capture key.
+struct PdfRequest<'a> {
+    title: &'a str,
+    key: &'a str,
+}
+
+fn request_pdf(state: &mut State, request: &PdfRequest<'_>) -> PendingPage {
+    let pdf = synthetic_pdf(state, request);
+    let imported = import_pdf(state, &pdf, request);
+    let page = page_render_request(state, &imported);
+    pending_page(&page)
+}
+
+/// The exported PDF of a synthetic seed note titled `request.title`.
+fn synthetic_pdf(state: &State, request: &PdfRequest<'_>) -> crate::preview::export::PdfDocument {
     let vault = state.vault.as_ref().expect("vault");
-    let source = format!("# {title}\n\nSynthetic page.\n");
+    let source = format!("# {}\n\nSynthetic page.\n", request.title);
     let note = vault
         .create_note_from_source(crate::notes::AuthoredNote {
-            title,
+            title: request.title,
             format: mneme_notes::Format::Markdown,
             source: &source,
         })
         .expect("PDF seed note");
-    let pdf = crate::preview::export::pdf(&vault.index().expect("scoped index"), note)
-        .expect("synthetic PDF");
-    let imported = vault
+    crate::preview::export::pdf(&vault.index().expect("scoped index"), note).expect("synthetic PDF")
+}
+
+/// Import the synthetic PDF under the request's owned key and open it.
+fn import_pdf(
+    state: &mut State,
+    pdf: &crate::preview::export::PdfDocument,
+    request: &PdfRequest<'_>,
+) -> crate::model::media::pages::Imported {
+    let imported = state
+        .vault
+        .as_ref()
+        .expect("vault")
         .import_pages_owned(&crate::model::media::pages::Owned {
             bytes: &pdf.bytes,
-            title,
+            title: request.title,
             name: "synthetic.pdf",
             native_page_count: Some(1),
-            key,
+            key: request.key,
             is_captured: false,
         })
         .expect("owned PDF");
     state.update(Message::OpenNote(imported.document));
+    imported
+}
+
+/// Apply the imported PDF and wait for the platform's page render request.
+fn page_render_request(
+    state: &mut State,
+    imported: &crate::model::media::pages::Imported,
+) -> serde_json::Value {
     let effect = state.update(Message::Media(media::Event::Open(Some(imported.capture))));
     let requests = if let Effect::NativeMedia(requests) = effect {
         Some(requests)
@@ -326,6 +358,10 @@ fn request_pdf(state: &mut State, title: &str, key: &str) -> PendingPage {
         .find(|request| request["op"] == "page")
         .expect("page render request");
     assert_eq!(request["page"], 0);
+    request
+}
+
+fn pending_page(request: &serde_json::Value) -> PendingPage {
     PendingPage {
         id: request["id"].as_str().expect("render ID").to_owned(),
         output: std::path::PathBuf::from(request["output"].as_str().expect("raster path")),
@@ -350,7 +386,13 @@ fn rendered_page(pending: &PendingPage, label: &str, rgba: [u8; 4]) -> String {
 fn a_pending_pdf_raster_stays_out_of_the_new_scope() {
     let mut fixture = fixture();
     let state = &mut fixture.state;
-    let previous = request_pdf(state, "Previous", "11111111111111111111111111111111");
+    let previous = request_pdf(
+        state,
+        &PdfRequest {
+            title: "Previous",
+            key: "11111111111111111111111111111111",
+        },
+    );
     let delayed = rendered_page(&previous, "Previous scope page", [240, 40, 20, 255]);
     assert!(
         state.media.image.is_none(),
@@ -364,7 +406,13 @@ fn a_pending_pdf_raster_stays_out_of_the_new_scope() {
         "leaving removes the old raster directory"
     );
     state.update(Message::RetryAccess);
-    let current = request_pdf(state, "Current", "22222222222222222222222222222222");
+    let current = request_pdf(
+        state,
+        &PdfRequest {
+            title: "Current",
+            key: "22222222222222222222222222222222",
+        },
+    );
     let completed = rendered_page(&current, "Current scope page", [20, 80, 160, 255]);
     state.update(Message::NativeEvents(delayed.clone()));
     assert!(

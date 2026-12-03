@@ -172,7 +172,7 @@ fn workspace_choice(
     workspace.map_or_else(
         || {
             (
-                mneme_desktop::notes::default_workspace_path(),
+                mneme_desktop::notes::default_workspace_path(std::env::var_os),
                 WorkspaceChoice::DefaultPath,
             )
         },

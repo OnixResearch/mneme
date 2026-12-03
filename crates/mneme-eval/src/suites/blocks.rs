@@ -128,20 +128,27 @@ fn vault_with(
     let mut documents =
         std::collections::HashMap::with_capacity(notes.len().min(FIXTURE_NOTE_LIMIT));
     for note in notes.iter().take(FIXTURE_NOTE_LIMIT) {
-        let format = mneme_notes::Format::of_path(&note.path);
-        let document = vault
-            .create_note_at_path(
-                &note.path,
-                mneme_desktop::notes::AuthoredNote {
-                    title: &note.title,
-                    format,
-                    source: &note.source,
-                },
-            )
-            .map_err(|error| error.to_string())?;
-        documents.insert(note.title.clone(), document);
+        documents.insert(note.title.clone(), create_authored_note(&vault, note)?);
     }
     Ok((temp, vault, documents))
+}
+
+/// Commit one fixture note at its path, in the path's own format.
+fn create_authored_note(
+    vault: &mneme_desktop::notes::Vault,
+    note: &Note,
+) -> Result<mneme_core::RecordId, String> {
+    let format = mneme_notes::Format::of_path(&note.path);
+    vault
+        .create_note_at_path(
+            &note.path,
+            mneme_desktop::notes::AuthoredNote {
+                title: &note.title,
+                format,
+                source: &note.source,
+            },
+        )
+        .map_err(|error| error.to_string())
 }
 
 fn document_of(
