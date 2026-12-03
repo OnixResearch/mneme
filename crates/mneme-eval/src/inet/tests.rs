@@ -4,34 +4,34 @@ const GRAPH: &str = "ngraph-ir/0 ngraph-i64/0\nsubject extracted bc290982c9c15c8
 
 fn request() -> Request {
     Request {
-        format: REQUEST_FORMAT.to_owned(),
-        version: SCHEMA_VERSION,
+        format: protocol::REQUEST_FORMAT.to_owned(),
+        version: protocol::SCHEMA_VERSION,
         request_id: "test-request".to_owned(),
-        program: ProgramBinding {
+        program: protocol::ProgramBinding {
             profile: "inet-score-7x3-i64/1".to_owned(),
             source_file: "score.noble".to_owned(),
-            source_sha256: check::hash_bytes(SCORE_SOURCE.as_bytes()),
+            source_sha256: check::hash_bytes(protocol::SCORE_SOURCE.as_bytes()),
             graph_file: "score.ngraph".to_owned(),
             graph_sha256: check::hash_bytes(GRAPH.as_bytes()),
             graph_id_blake3: "0".repeat(64),
             program_revision: "mneme-score-7x3/1".to_owned(),
         },
-        backend: BackendBinding {
-            noble_source_revision: NOBLE_SOURCE_REVISION.to_owned(),
+        backend: protocol::BackendBinding {
+            noble_source_revision: versions::NOBLE_SOURCE_REVISION.to_owned(),
             binary_sha256: format!("sha256:{}", "1".repeat(64)),
-            net_contract_revision: NET_CONTRACT_REVISION.to_owned(),
-            lowering_revision: LOWERING_REVISION.to_owned(),
-            rule_revision: RULE_REVISION.to_owned(),
-            representation_revision: REPRESENTATION_REVISION.to_owned(),
+            net_contract_revision: versions::NET_CONTRACT_REVISION.to_owned(),
+            lowering_revision: versions::LOWERING_REVISION.to_owned(),
+            rule_revision: versions::RULE_REVISION.to_owned(),
+            representation_revision: versions::REPRESENTATION_REVISION.to_owned(),
             toolchain: "test toolchain".to_owned(),
             build_artifact_path: "/scratch/noble".to_owned(),
         },
-        score_domain: ScoreDomain {
+        score_domain: protocol::ScoreDomain {
             revision: "score-7x-3y-safe-domain/1".to_owned(),
             minimum_feature: 0,
             maximum_feature: 1_000_000,
         },
-        limits: Limits {
+        limits: protocol::Limits {
             maximum_rows: 8192,
             maximum_source_bytes: 1024,
             maximum_graph_bytes: 16_384,
@@ -78,11 +78,14 @@ fn the_oracles_are_exact_at_every_i64_boundary() {
 
 #[test]
 fn admission_accepts_only_the_frozen_source_and_its_bound_graph() {
-    let directory = assets(SCORE_SOURCE, GRAPH);
+    let directory = assets(protocol::SCORE_SOURCE, GRAPH);
     assert!(check::admit(&request(), directory.path()).is_ok());
     let swapped_source = assets("swap 3 * swap 7 * +\n", GRAPH);
     assert!(check::admit(&request(), swapped_source.path()).is_err());
-    let swapped_graph = assets(SCORE_SOURCE, &GRAPH.replace("const i64 7", "const i64 8"));
+    let swapped_graph = assets(
+        protocol::SCORE_SOURCE,
+        &GRAPH.replace("const i64 7", "const i64 8"),
+    );
     assert!(check::admit(&request(), swapped_graph.path()).is_err());
     let mut other_program = request();
     other_program.program.source_sha256 = check::hash_bytes(b"swap 3 * swap 7 * +\n");

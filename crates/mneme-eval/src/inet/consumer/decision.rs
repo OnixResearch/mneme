@@ -144,8 +144,8 @@ pub fn admit(
 }
 
 /// The frozen score's feature domain.
-fn score_domain() -> crate::inet::ScoreDomain {
-    crate::inet::ScoreDomain {
+fn score_domain() -> crate::inet::protocol::ScoreDomain {
+    crate::inet::protocol::ScoreDomain {
         revision: "score-7x-3y-safe-domain/1".to_owned(),
         minimum_feature: 0,
         maximum_feature: super::contract::MAXIMUM_FEATURE,

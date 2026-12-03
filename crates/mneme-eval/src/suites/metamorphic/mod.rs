@@ -9,19 +9,16 @@ pub mod codeindex;
 pub mod datalog;
 pub mod recall;
 
+mod budgets;
+
+pub use budgets::{
+    DEFAULT_CODE_INCREMENTAL_SEEDS, DEFAULT_CODE_TRIVIA_SEEDS, DEFAULT_DATALOG_FEDERATION_SEEDS,
+    DEFAULT_DATALOG_PERMUTATION_SEEDS, DEFAULT_DATALOG_TLP_SEEDS, DEFAULT_RECALL_COMMUTATION_SEEDS,
+    DEFAULT_RECALL_MONOTONIC_SEEDS, DEFAULT_RECALL_NONINTERFERENCE_SEEDS,
+};
+
 /// Fixed timestamp used by deterministic metamorphic workspaces.
 pub(crate) const FIXED_TIME_NANOS: i64 = 10_000;
-
-/// Default seed budget per relation so the combined suite exceeds 100 seeded
-/// workspaces while completing well under the 15-second verification budget.
-pub const DEFAULT_RECALL_NONINTERFERENCE_SEEDS: u64 = 20;
-pub const DEFAULT_RECALL_COMMUTATION_SEEDS: u64 = 16;
-pub const DEFAULT_RECALL_MONOTONIC_SEEDS: u64 = 16;
-pub const DEFAULT_DATALOG_PERMUTATION_SEEDS: u64 = 20;
-pub const DEFAULT_DATALOG_TLP_SEEDS: u64 = 20;
-pub const DEFAULT_DATALOG_FEDERATION_SEEDS: u64 = 12;
-pub const DEFAULT_CODE_INCREMENTAL_SEEDS: u64 = 6;
-pub const DEFAULT_CODE_TRIVIA_SEEDS: u64 = 6;
 
 /// Deterministic SplitMix64 generator for reproducible seeded workspaces.
 #[derive(Clone, Copy, Debug)]

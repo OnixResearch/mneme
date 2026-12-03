@@ -58,6 +58,17 @@ impl SemiringOp {
             }
         }
     }
+
+    /// The left operand that absorbs every right operand: this operator
+    /// applied to the semiring's two neutral elements (`0` and
+    /// [`SEMIRING_UNIT`]). Deriving it from [`Self::apply`] keeps the absorbing
+    /// case in step with the operator table instead of repeating its match.
+    pub const fn absorbing_value(self) -> u64 {
+        self.apply(WeightPair {
+            lhs: 0,
+            rhs: SEMIRING_UNIT,
+        })
+    }
 }
 
 /// One node in a topologically ordered justification provenance DAG.
@@ -71,6 +82,28 @@ pub enum DagNode {
         left: u32,
         right: u32,
     },
+}
+
+impl DagNode {
+    /// Dispatch a node to exactly one handler.
+    ///
+    /// Every interpretation of the provenance node kinds shares this one
+    /// exhaustive match, so a new kind forces one change rather than one per
+    /// consumer.
+    #[inline]
+    fn fold<T>(
+        self,
+        source: impl FnOnce(u32, u64) -> T,
+        gate: impl FnOnce(SemiringOp, u32, u32) -> T,
+    ) -> T {
+        match self {
+            DagNode::Source {
+                source_index,
+                base_weight,
+            } => source(source_index, base_weight),
+            DagNode::Gate { op, left, right } => gate(op, left, right),
+        }
+    }
 }
 
 /// Topologically ordered provenance DAG.
@@ -116,6 +149,39 @@ pub enum SchedulePolicy {
     Fifo,
     /// Deterministic PRNG choice over the active-pair worklist.
     Randomized { seed: u64 },
+}
+
+/// The active-pair selection state for one reduction: the policy's picker and
+/// its deterministic PRNG.
+///
+/// Selecting the policy once keeps a single exhaustive [`SchedulePolicy`]
+/// match, so the per-pair loop never re-dispatches it.
+struct ScheduleCursor {
+    rng: SplitMix64,
+    pick: fn(&mut std::collections::VecDeque<ActivePair>, &mut SplitMix64) -> Option<ActivePair>,
+}
+
+impl SchedulePolicy {
+    fn cursor(self) -> ScheduleCursor {
+        match self {
+            SchedulePolicy::Lifo => ScheduleCursor {
+                rng: SplitMix64::new(0),
+                pick: |pairs, _| pairs.pop_back(),
+            },
+            SchedulePolicy::Fifo => ScheduleCursor {
+                rng: SplitMix64::new(0),
+                pick: |pairs, _| pairs.pop_front(),
+            },
+            SchedulePolicy::Randomized { seed } => ScheduleCursor {
+                rng: SplitMix64::new(seed),
+                pick: |pairs, rng| {
+                    let len = u32::try_from(pairs.len()).unwrap_or(1);
+                    let pick = u32_as_usize(rng.next_range(u64::from(len)));
+                    pairs.swap_remove_back(pick)
+                },
+            },
+        }
+    }
 }
 
 /// Result of reducing a counterfactual provenance net to normal form.
@@ -427,13 +493,15 @@ fn evaluate_scenario_memoized(
 }
 
 fn memoized_node_value(node: DagNode, active_sources: &[u64], values: &[u64]) -> u64 {
-    match node {
-        DagNode::Source { source_index, .. } => node_value(active_sources, source_index),
-        DagNode::Gate { op, left, right } => op.apply(WeightPair {
-            lhs: node_value(values, left),
-            rhs: node_value(values, right),
-        }),
-    }
+    node.fold(
+        |source_index, _| node_value(active_sources, source_index),
+        |op, left, right| {
+            op.apply(WeightPair {
+                lhs: node_value(values, left),
+                rhs: node_value(values, right),
+            })
+        },
+    )
 }
 
 /// Independent reference oracle checking each scenario from scratch.
@@ -453,16 +521,17 @@ fn evaluate_scenario_oracle(dag: &ProvenanceDag, retracted: &[u32], root_idx: us
     let retracted_set: std::collections::BTreeSet<u32> = retracted.iter().copied().collect();
     let mut memo = Vec::with_capacity(dag.nodes.len());
     for node in &dag.nodes {
-        let val = match *node {
-            DagNode::Source {
-                source_index,
-                base_weight,
-            } => oracle_source_weight(&retracted_set, source_index, base_weight),
-            DagNode::Gate { op, left, right } => op.apply(WeightPair {
-                lhs: node_value(&memo, left),
-                rhs: node_value(&memo, right),
-            }),
-        };
+        let val = (*node).fold(
+            |source_index, base_weight| {
+                oracle_source_weight(&retracted_set, source_index, base_weight)
+            },
+            |op, left, right| {
+                op.apply(WeightPair {
+                    lhs: node_value(&memo, left),
+                    rhs: node_value(&memo, right),
+                })
+            },
+        );
         memo.push(val);
     }
     debug_assert_eq!(memo.len(), dag.nodes.len());
@@ -505,21 +574,24 @@ fn validate_dag(dag: &ProvenanceDag) -> Result<(), String> {
 }
 
 fn validate_dag_node(idx: usize, node: DagNode, source_count: u32) -> Result<(), String> {
-    match node {
-        DagNode::Source { source_index, .. } => {
+    node.fold(
+        |source_index, _| {
             if source_index >= source_count {
-                return Err("source_index out of range".to_owned());
+                Err("source_index out of range".to_owned())
+            } else {
+                Ok(())
             }
-        }
-        DagNode::Gate { left, right, .. } => {
+        },
+        |_, left, right| {
             let left_idx = u32_as_usize(left);
             let right_idx = u32_as_usize(right);
             if left_idx >= idx || right_idx >= idx {
-                return Err("provenance DAG is not topologically ordered".to_owned());
+                Err("provenance DAG is not topologically ordered".to_owned())
+            } else {
+                Ok(())
             }
-        }
-    }
-    Ok(())
+        },
+    )
 }
 
 fn validate_batch(batch: &ScenarioBatch) -> Result<(), String> {
@@ -693,12 +765,10 @@ impl Arena {
     }
 
     fn reduce_all(&mut self, schedule: SchedulePolicy) -> Result<(), String> {
-        let mut rng = match schedule {
-            SchedulePolicy::Randomized { seed } => SplitMix64::new(seed),
-            SchedulePolicy::Lifo | SchedulePolicy::Fifo => SplitMix64::new(0),
-        };
+        let mut cursor = schedule.cursor();
         while !self.active_pairs.is_empty() {
-            let Some(pair) = self.next_active_pair(schedule, &mut rng) else {
+            let pick = cursor.pick;
+            let Some(pair) = pick(&mut self.active_pairs, &mut cursor.rng) else {
                 break;
             };
             let Some(fuel) = mneme_kernel::budget::charge(self.fuel, 1, self.config.max_fuel)
@@ -709,22 +779,6 @@ impl Arena {
             self.interact(pair)?;
         }
         Ok(())
-    }
-
-    fn next_active_pair(
-        &mut self,
-        schedule: SchedulePolicy,
-        rng: &mut SplitMix64,
-    ) -> Option<ActivePair> {
-        match schedule {
-            SchedulePolicy::Lifo => self.active_pairs.pop_back(),
-            SchedulePolicy::Fifo => self.active_pairs.pop_front(),
-            SchedulePolicy::Randomized { .. } => {
-                let len = u32::try_from(self.active_pairs.len()).unwrap_or(1);
-                let pick = u32_as_usize(rng.next_range(u64::from(len)));
-                self.active_pairs.swap_remove_back(pick)
-            }
-        }
     }
 
     fn interact(&mut self, pair: ActivePair) -> Result<(), String> {
@@ -882,14 +936,10 @@ impl Arena {
         out: Port,
     ) -> Result<(), String> {
         // Absorbing elements short-circuit soundly via Lafont Era erasure.
-        let absorbing = match op {
-            SemiringOp::And if lhs == 0 => Some(0_u64),
-            SemiringOp::Or if lhs == SEMIRING_UNIT => Some(SEMIRING_UNIT),
-            SemiringOp::And | SemiringOp::Or => None,
-        };
-        if let Some(absorbed) = absorbing {
+        let absorbing = op.absorbing_value();
+        if lhs == absorbing {
             let era = self.alloc(Agent::Era)?;
-            let val = self.alloc(Agent::Val { value: absorbed })?;
+            let val = self.alloc(Agent::Val { value: absorbing })?;
             self.connect(Port { node: era, slot: 0 }, right_in);
             self.connect(Port { node: val, slot: 0 }, out);
             return Ok(());
@@ -1055,18 +1105,18 @@ fn wire_provenance_nodes(
     debug_assert_eq!(plan.consumer_ports.len(), dag.nodes.len());
     debug_assert_eq!(plan.gate_nodes.len(), dag.nodes.len());
     for (idx, node) in dag.nodes.iter().enumerate() {
-        let producer = match *node {
-            DagNode::Source { source_index, .. } => {
+        let producer = (*node).fold(
+            |source_index, _| {
                 let profile = &plan.source_profiles[u32_as_usize(source_index)];
-                build_compressed_con_tree(arena, profile, 0)?
-            }
-            DagNode::Gate { .. } => {
+                build_compressed_con_tree(arena, profile, 0)
+            },
+            |_, _, _| {
                 let Some(gate_id) = plan.gate_nodes[idx] else {
                     return Err("internal gate allocation missing".to_owned());
                 };
-                Port::new(gate_id, 2)
-            }
-        };
+                Ok(Port::new(gate_id, 2))
+            },
+        )?;
         let consumers = &plan.consumer_ports[idx];
         wire_fanout(arena, producer, consumers, usize_as_u32(idx))?;
     }
@@ -1586,6 +1636,11 @@ fn time_repetition(workload: &GateWorkload<'_>) -> Result<(u64, u64, u32, u64, u
     let dag_start = std::time::Instant::now();
     let dag_out = evaluate_dag_memoized(workload.dag, workload.batch)?;
     let dag_ns = elapsed_nanos_u64(dag_start.elapsed());
+    debug_assert_eq!(
+        dag_out.len(),
+        workload.oracle.len(),
+        "the DAG arm must answer every scenario exactly once"
+    );
     let mut parity_mismatches = count_mismatches(&dag_out, workload.oracle);
 
     let inet_start = std::time::Instant::now();
@@ -1596,6 +1651,11 @@ fn time_repetition(workload: &GateWorkload<'_>) -> Result<(u64, u64, u32, u64, u
         SchedulePolicy::Lifo,
     )?;
     let inet_ns = elapsed_nanos_u64(inet_start.elapsed());
+    debug_assert_eq!(
+        inet_out.results.len(),
+        workload.oracle.len(),
+        "the interaction-net arm must answer every scenario exactly once"
+    );
     parity_mismatches =
         parity_mismatches.saturating_add(count_mismatches(&inet_out.results, workload.oracle));
     Ok((

@@ -868,16 +868,7 @@ fn assert_changed_fingerprint_conflicts(
     records: &[mneme_store::RecordDraft],
     blobs: &[mneme_store::SourceBlobDraft],
 ) -> Result<(), String> {
-    let other = request_fingerprint("retry-key", records, blobs, &[]);
-    let mut changed = blobs.to_vec();
-    changed.push(mneme_store::SourceBlobDraft::inline(
-        b"different".to_vec(),
-        mneme_core::Symbol::from("text/asciidoc"),
-    ));
-    let conflict = request_fingerprint("retry-key", records, &changed, &[]);
-    if conflict == other {
-        return Err("two different requests produced the same fingerprint".to_owned());
-    }
+    let conflict = changed_request_fingerprint("retry-key", records, blobs, b"different")?;
     match workspace.replay_outcome("evaluation-runner", scope, "retry-key", &conflict) {
         Err(mneme_store::Failure::IdempotencyConflict { .. }) => Ok(()),
         Err(error) => Err(format!(
@@ -888,48 +879,110 @@ fn assert_changed_fingerprint_conflicts(
     }
 }
 
+/// The fingerprint of the same request with one extra source blob appended.
+fn changed_request_fingerprint(
+    key: &str,
+    records: &[mneme_store::RecordDraft],
+    blobs: &[mneme_store::SourceBlobDraft],
+    extra: &[u8],
+) -> Result<mneme_core::ContentDigest, String> {
+    let unchanged = request_fingerprint(key, records, blobs, &[]);
+    let mut changed = blobs.to_vec();
+    changed.push(mneme_store::SourceBlobDraft::inline(
+        extra.to_vec(),
+        mneme_core::Symbol::from("text/asciidoc"),
+    ));
+    let conflict = request_fingerprint(key, records, &changed, &[]);
+    if conflict == unchanged {
+        return Err("two different requests produced the same fingerprint".to_owned());
+    }
+    Ok(conflict)
+}
+
+/// The committed conflict baseline a changed-retry check replays against.
+struct ConflictSeed {
+    scope: mneme_core::ScopeId,
+    base: mneme_core::WorkspaceRevisionId,
+    drafts: Vec<mneme_store::RecordDraft>,
+    blobs: Vec<mneme_store::SourceBlobDraft>,
+    fingerprint: mneme_core::ContentDigest,
+}
+
 fn changed_payload_conflicts(
     root: &std::path::Path,
     case: &crate::cases::Case,
 ) -> Result<(), String> {
-    let scope = scope()?;
     let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let seed = commit_conflict_seed(&mut workspace, root, case)?;
+    let before = workspace.status().map_err(store_text)?;
+    let different = changed_request_fingerprint(
+        "conflict-key",
+        &seed.drafts,
+        &seed.blobs,
+        b"changed content",
+    )?;
+    require_identical_fingerprint(&seed)?;
+    require_conflict_refused(&mut workspace, case, &seed, before, different)
+}
+
+fn commit_conflict_seed(
+    workspace: &mut mneme_store::Workspace,
+    root: &std::path::Path,
+    case: &crate::cases::Case,
+) -> Result<ConflictSeed, String> {
+    let scope = scope()?;
     let base = workspace.current_revision().map_err(store_text)?;
     let drafts = drafts(root, case)?;
     let blobs = source_blobs(root, case)?;
     let fingerprint = request_fingerprint("conflict-key", &drafts, &blobs, &[]);
+    let seed = ConflictSeed {
+        scope,
+        base,
+        drafts,
+        blobs,
+        fingerprint,
+    };
+    commit_conflict_baseline(workspace, &seed)?;
+    Ok(seed)
+}
+
+fn commit_conflict_baseline(
+    workspace: &mut mneme_store::Workspace,
+    seed: &ConflictSeed,
+) -> Result<(), String> {
     workspace
         .commit_bound(
             command(
-                &scope,
-                base,
+                &seed.scope,
+                seed.base,
                 "conflict-key",
-                bodies(drafts.clone(), blobs.clone(), Vec::new()),
+                bodies(seed.drafts.clone(), seed.blobs.clone(), Vec::new()),
             ),
-            fingerprint,
+            seed.fingerprint,
         )
         .map_err(store_text)?;
-    let before = workspace.status().map_err(store_text)?;
-    let changed = request_fingerprint("conflict-key", &drafts, &blobs, &[]);
-    let mut different = blobs.clone();
-    different.push(mneme_store::SourceBlobDraft::inline(
-        b"changed content".to_vec(),
-        mneme_core::Symbol::from("text/asciidoc"),
-    ));
-    let different = {
-        let candidate = request_fingerprint("conflict-key", &drafts, &different, &[]);
-        if candidate == fingerprint {
-            return Err("two different requests produced the same fingerprint".to_owned());
-        }
-        candidate
-    };
-    if changed != fingerprint {
+    Ok(())
+}
+
+fn require_identical_fingerprint(seed: &ConflictSeed) -> Result<(), String> {
+    let repeated = request_fingerprint("conflict-key", &seed.drafts, &seed.blobs, &[]);
+    if repeated != seed.fingerprint {
         return Err("an identical request produced a different fingerprint".to_owned());
     }
+    Ok(())
+}
+
+fn require_conflict_refused(
+    workspace: &mut mneme_store::Workspace,
+    case: &crate::cases::Case,
+    seed: &ConflictSeed,
+    before: mneme_store::WorkspaceStatus,
+    different: mneme_core::ContentDigest,
+) -> Result<(), String> {
     match workspace.commit_bound(
         command(
-            &scope,
-            base,
+            &seed.scope,
+            seed.base,
             "conflict-key",
             bodies(Vec::new(), Vec::new(), Vec::new()),
         ),
@@ -937,14 +990,21 @@ fn changed_payload_conflicts(
     ) {
         Err(error) => {
             rejects_with(case, &error)?;
-            let after = workspace.status().map_err(store_text)?;
-            if after.sequence != before.sequence || after.revision != before.revision {
-                return Err("a refused conflicting retry mutated the workspace".to_owned());
-            }
-            Ok(())
+            require_status_unchanged(workspace, &before)
         }
         Ok(_) => Err("fixture requires the conflicting retry to be refused".to_owned()),
     }
+}
+
+fn require_status_unchanged(
+    workspace: &mneme_store::Workspace,
+    before: &mneme_store::WorkspaceStatus,
+) -> Result<(), String> {
+    let after = workspace.status().map_err(store_text)?;
+    if after.sequence != before.sequence || after.revision != before.revision {
+        return Err("a refused conflicting retry mutated the workspace".to_owned());
+    }
+    Ok(())
 }
 
 fn crash_before_commit(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {

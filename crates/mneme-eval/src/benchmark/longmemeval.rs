@@ -206,7 +206,7 @@ pub fn run(
     options: &super::Options,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<super::Report, String> {
-    let (input, bytes) = super::InputFile::read(path)?;
+    let (input, bytes) = super::report::InputFile::read(path)?;
     let instances: Vec<Instance> = serde_json::from_slice(&bytes)
         .map_err(|error| format!("{} is not a LongMemEval file: {error}", path.display()))?;
     drop(bytes);
@@ -234,13 +234,13 @@ pub fn run(
 
 /// What a run read and spent, for its report.
 struct Inputs {
-    input: super::InputFile,
+    input: super::report::InputFile,
     dataset_queries: usize,
     ingest: Vec<u64>,
 }
 
 fn report(
-    rows: Vec<super::QueryRow>,
+    rows: Vec<super::report::QueryRow>,
     inputs: Inputs,
     granularity: Granularity,
     options: &super::Options,
@@ -277,7 +277,7 @@ fn report(
         complete: incomplete_reasons.is_empty(),
         incomplete_reasons,
         exclusions: super::exclusions(&rows),
-        ingest: (!inputs.ingest.is_empty()).then(|| super::Timing::from_samples(&inputs.ingest)),
+        ingest: (!inputs.ingest.is_empty()).then(|| super::timing(&inputs.ingest)),
         headline: granularity.headline(),
         averaging: super::Averaging::Queries,
         retrievers: super::summarize(&rows, &options.retrievers),
@@ -305,8 +305,8 @@ fn question(
     granularity: Granularity,
     options: &super::Options,
     ingest: &mut Vec<u64>,
-) -> super::QueryRow {
-    let mut row = super::QueryRow {
+) -> super::report::QueryRow {
+    let mut row = super::report::QueryRow {
         id: instance.question_id.clone(),
         subset: instance.question_type.clone(),
         scene: None,
@@ -355,7 +355,7 @@ struct Scorer<'a> {
 }
 
 impl Scorer<'_> {
-    fn score(&self, ranking: super::Ranking<'_>) -> super::QueryResult {
+    fn score(&self, ranking: super::Ranking<'_>) -> super::report::QueryResult {
         let values = metrics(ranking.order, self.correct, self.ids, self.granularity);
         super::result(ranking, self.ids, self.depth, values)
     }
@@ -365,7 +365,7 @@ impl Scorer<'_> {
         texts: &[String],
         query: &str,
         tokenizer: super::bm25::Tokenizer,
-    ) -> super::QueryResult {
+    ) -> super::report::QueryResult {
         let documents: Vec<Vec<String>> = texts.iter().map(|text| tokenizer.tokens(text)).collect();
         let statistics = super::bm25::Statistics::new(&documents);
         let index = super::bm25::Scorer::new(&statistics, &documents);
@@ -384,7 +384,7 @@ impl Scorer<'_> {
         query: &str,
         retrievers: &[super::Retriever],
         ingest: &mut Vec<u64>,
-    ) -> Vec<(super::Retriever, super::QueryResult)> {
+    ) -> Vec<(super::Retriever, super::report::QueryResult)> {
         let selected: Vec<(super::Retriever, super::recall::Configuration)> = retrievers
             .iter()
             .filter_map(|retriever| {
@@ -435,7 +435,7 @@ impl Scorer<'_> {
             .collect()
     }
 
-    fn failed(&self, reason: &str) -> super::QueryResult {
+    fn failed(&self, reason: &str) -> super::report::QueryResult {
         self.score(super::Ranking {
             order: &[],
             status: "failed",
@@ -447,7 +447,7 @@ impl Scorer<'_> {
 
 /// Every retriever fails a question whose haystack cannot be read.
 fn fail_all(
-    row: &mut super::QueryRow,
+    row: &mut super::report::QueryRow,
     retrievers: &[super::Retriever],
     reason: &str,
     granularity: Granularity,

@@ -171,6 +171,14 @@ fn validate_history_events(
 }
 
 fn validate_history_event(event: &HistoryEvent) -> Result<Vec<u8>, String> {
+    require_valid_time(event)?;
+    require_media_type(event)?;
+    let bytes = decode_event_bytes(event)?;
+    require_source_digest(event, &bytes)?;
+    Ok(bytes)
+}
+
+fn require_valid_time(event: &HistoryEvent) -> Result<(), String> {
     if let (Some(start), Some(end)) = (event.time.valid_from_ns, event.time.valid_until_ns)
         && end < start
     {
@@ -179,14 +187,25 @@ fn validate_history_event(event: &HistoryEvent) -> Result<Vec<u8>, String> {
             event.id
         ));
     }
+    Ok(())
+}
+
+fn require_media_type(event: &HistoryEvent) -> Result<(), String> {
     if event.media_type.trim().is_empty() {
         return Err(format!("event {} has an empty media type", event.id));
     }
-    let bytes = mneme_core::base64::decode(&event.source_bytes_base64)
-        .map_err(|error| format!("event {} has invalid base64: {error}", event.id))?;
+    Ok(())
+}
+
+fn decode_event_bytes(event: &HistoryEvent) -> Result<Vec<u8>, String> {
+    mneme_core::base64::decode(&event.source_bytes_base64)
+        .map_err(|error| format!("event {} has invalid base64: {error}", event.id))
+}
+
+fn require_source_digest(event: &HistoryEvent, bytes: &[u8]) -> Result<(), String> {
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes_with(&bytes, mneme_core::HashAlgorithm::Sha256)
+        mneme_core::ContentDigest::of_source_bytes_with(bytes, mneme_core::HashAlgorithm::Sha256)
             .to_hex()
     );
     if digest != event.source_digest {
@@ -195,7 +214,7 @@ fn validate_history_event(event: &HistoryEvent) -> Result<Vec<u8>, String> {
             event.id
         ));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn validate_history_claims(

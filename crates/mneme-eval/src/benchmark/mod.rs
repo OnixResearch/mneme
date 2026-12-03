@@ -16,6 +16,7 @@ pub mod longmemeval;
 pub(crate) mod metrics;
 pub mod obliq;
 pub(crate) mod recall;
+pub mod report;
 
 use serde::Serialize;
 
@@ -131,151 +132,6 @@ pub struct Options {
     pub generated_at: String,
 }
 
-/// One input file the run read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InputFile {
-    pub path: String,
-    pub bytes: u64,
-    pub sha256: String,
-}
-
-impl InputFile {
-    /// Read a file and record its size and digest.
-    pub fn read(path: &std::path::Path) -> Result<(InputFile, Vec<u8>), String> {
-        let bytes = std::fs::read(path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let file = InputFile {
-            path: path.display().to_string(),
-            bytes: u64::try_from(bytes.len())
-                .map_err(|_| format!("{} is larger than 2^64 bytes", path.display()))?,
-            sha256: mneme_core::ContentDigest::of_source_bytes_with(
-                &bytes,
-                mneme_core::HashAlgorithm::Sha256,
-            )
-            .to_hex(),
-        };
-        Ok((file, bytes))
-    }
-}
-
-/// Run a closure and return its result with the elapsed wall-clock time in
-/// microseconds.
-///
-/// This is the benchmark harness's single measurement boundary: the clock is
-/// read here and nowhere else, so every ranking and ingest sample is measured
-/// the same way.
-#[allow(unknown_lints, ambient_clock)] // the benchmark's single latency measurement boundary
-pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, u64) {
-    let started = std::time::Instant::now();
-    let value = run();
-    // A measurement past the counter is reported at the counter maximum, about
-    // 584,000 years.
-    let micros = started.elapsed().as_micros();
-    #[allow(unknown_lints, unchecked_narrowing)] // guarded by the explicit `u64::MAX` comparison
-    let elapsed = if micros >= u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        micros as u64
-    };
-    (value, elapsed)
-}
-
-/// Microsecond timing samples. Percentiles are withheld below two samples.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Timing {
-    pub samples: usize,
-    pub total_us: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub p50_us: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub p95_us: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_us: Option<u64>,
-}
-
-impl Timing {
-    /// Summarize raw microsecond samples.
-    pub fn from_samples(samples: &[u64]) -> Self {
-        let mut values = samples.to_vec();
-        values.sort_unstable();
-        let percentiles = (values.len() >= 2).then(|| {
-            (
-                crate::summary::nearest_rank(&values, 50),
-                crate::summary::nearest_rank(&values, 95),
-            )
-        });
-        Timing {
-            samples: values.len(),
-            total_us: values
-                .iter()
-                .fold(0_u64, |sum, value| sum.saturating_add(*value)),
-            p50_us: percentiles.map(|(p50, _)| p50),
-            p95_us: percentiles.map(|(_, p95)| p95),
-            max_us: values.last().copied(),
-        }
-    }
-}
-
-/// One retriever's answer to one query.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryResult {
-    /// `complete`, `incomplete` or `failed`.
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// Documents the retriever ranked.
-    pub returned: usize,
-    /// Ranked corpus identifiers, to the run's ranked depth.
-    pub ranked: Vec<String>,
-    pub metrics: std::collections::BTreeMap<String, f64>,
-    pub micros: u64,
-}
-
-/// One query and every retriever's answer.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryRow {
-    pub id: String,
-    /// Question type (LongMemEval) or subset (LMEB).
-    pub subset: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scene: Option<String>,
-    /// Why the query is left out of the averages, if it is.
-    pub excluded: Option<String>,
-    pub results: std::collections::BTreeMap<String, QueryResult>,
-}
-
-/// Averages over one subset's queries.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubsetSummary {
-    pub queries: usize,
-    pub metrics: std::collections::BTreeMap<String, f64>,
-}
-
-/// One retriever's averages over the queries that count.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RetrieverSummary {
-    pub id: String,
-    pub configuration: String,
-    /// Queries in the averages.
-    pub averaged: usize,
-    /// Result statuses over every query, excluded ones included.
-    pub statuses: std::collections::BTreeMap<String, usize>,
-    /// Mean number of documents ranked per averaged query.
-    pub mean_returned: f64,
-    /// Means over the averaged queries.
-    pub metrics: std::collections::BTreeMap<String, f64>,
-    /// Means of the per-subset means.
-    pub subset_mean: std::collections::BTreeMap<String, f64>,
-    pub subsets: std::collections::BTreeMap<String, SubsetSummary>,
-    pub timing: Timing,
-}
-
 /// How the headline averages are formed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -297,7 +153,7 @@ pub struct Report {
     pub binary_version: String,
     pub source_revision: Option<String>,
     pub generated_at: String,
-    pub inputs: Vec<InputFile>,
+    pub inputs: Vec<report::InputFile>,
     pub granularity: Option<String>,
     pub task: Option<String>,
     /// Separate judgement condition, such as OBLIQ gold or pooled qrels.
@@ -327,11 +183,11 @@ pub struct Report {
     pub exclusions: std::collections::BTreeMap<String, usize>,
     /// Time to commit each scratch workspace and build its recall index, for
     /// Mneme retrievers.
-    pub ingest: Option<Timing>,
+    pub ingest: Option<report::Timing>,
     pub headline: Vec<String>,
     pub averaging: Averaging,
-    pub retrievers: Vec<RetrieverSummary>,
-    pub queries: Vec<QueryRow>,
+    pub retrievers: Vec<report::RetrieverSummary>,
+    pub queries: Vec<report::QueryRow>,
 }
 
 impl Report {
@@ -428,7 +284,7 @@ impl Report {
         )
     }
 
-    fn summary_line(&self, summary: &RetrieverSummary) -> String {
+    fn summary_line(&self, summary: &report::RetrieverSummary) -> String {
         let source = match self.averaging {
             Averaging::Queries => &summary.metrics,
             Averaging::Subsets => &summary.subset_mean,
@@ -459,19 +315,46 @@ fn milliseconds(micros: Option<u64>) -> String {
     )
 }
 
+/// Summarize raw ingest samples for a report.
+pub(crate) fn timing(samples: &[u64]) -> report::Timing {
+    report::Timing::from_samples(samples)
+}
+
+/// Run a closure and return its result with the elapsed wall-clock time in
+/// microseconds.
+///
+/// This is the benchmark harness's single measurement boundary: the clock is
+/// read here and nowhere else, so every ranking and ingest sample is measured
+/// the same way.
+#[allow(unknown_lints, ambient_clock)] // the benchmark's single latency measurement boundary
+pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, u64) {
+    let started = std::time::Instant::now();
+    let value = run();
+    // A measurement past the counter is reported at the counter maximum, about
+    // 584,000 years.
+    let micros = started.elapsed().as_micros();
+    #[allow(unknown_lints, unchecked_narrowing)] // guarded by the explicit `u64::MAX` comparison
+    let elapsed = if micros >= u128::from(u64::MAX) {
+        u64::MAX
+    } else {
+        micros as u64
+    };
+    (value, elapsed)
+}
+
 /// A query result from a ranking of corpus positions.
 pub(crate) fn result(
     ranking: Ranking<'_>,
     ids: &[&str],
     depth: usize,
     metrics: std::collections::BTreeMap<String, f64>,
-) -> QueryResult {
+) -> report::QueryResult {
     let keep = if depth == 0 {
         ranking.order.len()
     } else {
         depth.min(ranking.order.len())
     };
-    QueryResult {
+    report::QueryResult {
         status: ranking.status.to_owned(),
         reason: ranking.reason,
         returned: ranking.order.len(),
@@ -495,18 +378,21 @@ pub(crate) struct Ranking<'a> {
 }
 
 /// Per-retriever averages over the rows that are not excluded.
-pub(crate) fn summarize(rows: &[QueryRow], retrievers: &[Retriever]) -> Vec<RetrieverSummary> {
+pub(crate) fn summarize(
+    rows: &[report::QueryRow],
+    retrievers: &[Retriever],
+) -> Vec<report::RetrieverSummary> {
     retrievers
         .iter()
         .map(|retriever| summarize_one(rows, *retriever))
         .collect()
 }
 
-fn summarize_one(rows: &[QueryRow], retriever: Retriever) -> RetrieverSummary {
+fn summarize_one(rows: &[report::QueryRow], retriever: Retriever) -> report::RetrieverSummary {
     let id = retriever.id();
     let mut statuses = std::collections::BTreeMap::new();
     let mut micros = Vec::with_capacity(rows.len());
-    let mut counted: Vec<(&str, &QueryResult)> = Vec::with_capacity(rows.len());
+    let mut counted: Vec<(&str, &report::QueryResult)> = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(result) = row.results.get(id) else {
             continue;
@@ -519,15 +405,15 @@ fn summarize_one(rows: &[QueryRow], retriever: Retriever) -> RetrieverSummary {
     }
     let metrics = means(counted.iter().map(|(_, result)| *result));
     let names: std::collections::BTreeSet<&str> = counted.iter().map(|(name, _)| *name).collect();
-    let subsets: std::collections::BTreeMap<String, SubsetSummary> = names
+    let subsets: std::collections::BTreeMap<String, report::SubsetSummary> = names
         .into_iter()
         .map(|name| {
-            let members: Vec<&QueryResult> = counted
+            let members: Vec<&report::QueryResult> = counted
                 .iter()
                 .filter(|(subset, _)| *subset == name)
                 .map(|(_, result)| *result)
                 .collect();
-            let summary = SubsetSummary {
+            let summary = report::SubsetSummary {
                 queries: members.len(),
                 metrics: means(members.into_iter()),
             };
@@ -535,7 +421,7 @@ fn summarize_one(rows: &[QueryRow], retriever: Retriever) -> RetrieverSummary {
         })
         .collect();
     let returned: usize = counted.iter().map(|(_, result)| result.returned).sum();
-    RetrieverSummary {
+    report::RetrieverSummary {
         id: id.to_owned(),
         configuration: retriever.configuration(),
         averaged: counted.len(),
@@ -544,12 +430,12 @@ fn summarize_one(rows: &[QueryRow], retriever: Retriever) -> RetrieverSummary {
         subset_mean: subset_means(&subsets),
         metrics,
         subsets,
-        timing: Timing::from_samples(&micros),
+        timing: report::Timing::from_samples(&micros),
     }
 }
 
 fn means<'a>(
-    results: impl Iterator<Item = &'a QueryResult>,
+    results: impl Iterator<Item = &'a report::QueryResult>,
 ) -> std::collections::BTreeMap<String, f64> {
     let mut sums: std::collections::BTreeMap<String, (f64, usize)> =
         std::collections::BTreeMap::new();
@@ -566,7 +452,7 @@ fn means<'a>(
 }
 
 fn subset_means(
-    subsets: &std::collections::BTreeMap<String, SubsetSummary>,
+    subsets: &std::collections::BTreeMap<String, report::SubsetSummary>,
 ) -> std::collections::BTreeMap<String, f64> {
     let mut sums: std::collections::BTreeMap<String, (f64, usize)> =
         std::collections::BTreeMap::new();
@@ -592,7 +478,7 @@ fn mean(sum: f64, count: usize) -> f64 {
 
 /// Why a run cannot stand as a complete benchmark result.
 pub(crate) fn incomplete_reasons(
-    rows: &[QueryRow],
+    rows: &[report::QueryRow],
     dataset_queries: usize,
     retrievers: &[Retriever],
 ) -> Vec<String> {
@@ -621,7 +507,7 @@ pub(crate) fn incomplete_reasons(
 }
 
 /// Counts of excluded rows by reason.
-pub(crate) fn exclusions(rows: &[QueryRow]) -> std::collections::BTreeMap<String, usize> {
+pub(crate) fn exclusions(rows: &[report::QueryRow]) -> std::collections::BTreeMap<String, usize> {
     let mut counts = std::collections::BTreeMap::new();
     for reason in rows.iter().filter_map(|row| row.excluded.as_ref()) {
         *counts.entry(reason.clone()).or_insert(0_usize) += 1;

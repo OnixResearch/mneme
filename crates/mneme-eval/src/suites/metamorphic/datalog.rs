@@ -952,43 +952,79 @@ fn query_tlp_partitions(
 }
 
 fn check_tlp_partitions(seed: u64, partitions: &TlpPartitions) -> Result<(), String> {
-    for (name, res) in [
+    require_complete_tlp_results(seed, partitions)?;
+    require_pairwise_disjoint(seed, partitions)?;
+    check_disjoint_union(seed, partitions)
+}
+
+type TupleSet = std::collections::BTreeSet<Vec<mneme_core::Value>>;
+
+fn tlp_results(partitions: &TlpPartitions) -> [(&'static str, &mneme_datalog::QueryResult); 4] {
+    [
         ("q_true", &partitions.true_result),
         ("q_pos", &partitions.pos_result),
         ("q_neg", &partitions.neg_result),
         ("q_missing", &partitions.miss_result),
-    ] {
-        if res.status != mneme_datalog::ExecutionStatus::Complete {
-            return Err(format!(
-                "MR5 TLP seed {seed} {name} status was {:?}, expected Complete",
-                res.status
-            ));
-        }
-        if res.coverage.is_empty()
-            || res
-                .coverage
-                .iter()
-                .any(|cov| cov.status != mneme_datalog::CoverageStatus::Complete)
-        {
-            return Err(format!(
-                "MR5 TLP seed {seed} {name} coverage was {:?}, expected all Complete",
-                res.coverage
-            ));
-        }
-    }
+    ]
+}
 
-    // Pairwise disjointness:
-    if !partitions.pos_set.is_disjoint(&partitions.neg_set) {
-        return Err(format!("MR5 TLP seed {seed}: q_pos and q_neg overlap"));
+fn require_complete_tlp_results(seed: u64, partitions: &TlpPartitions) -> Result<(), String> {
+    for (name, result) in tlp_results(partitions) {
+        require_complete_status(seed, name, result)?;
+        require_complete_coverage(seed, name, result)?;
     }
-    if !partitions.pos_set.is_disjoint(&partitions.miss_set) {
-        return Err(format!("MR5 TLP seed {seed}: q_pos and q_missing overlap"));
-    }
-    if !partitions.neg_set.is_disjoint(&partitions.miss_set) {
-        return Err(format!("MR5 TLP seed {seed}: q_neg and q_missing overlap"));
-    }
+    Ok(())
+}
 
-    check_disjoint_union(seed, partitions)
+fn require_complete_status(
+    seed: u64,
+    name: &str,
+    result: &mneme_datalog::QueryResult,
+) -> Result<(), String> {
+    if result.status == mneme_datalog::ExecutionStatus::Complete {
+        return Ok(());
+    }
+    Err(format!(
+        "MR5 TLP seed {seed} {name} status was {:?}, expected Complete",
+        result.status
+    ))
+}
+
+fn require_complete_coverage(
+    seed: u64,
+    name: &str,
+    result: &mneme_datalog::QueryResult,
+) -> Result<(), String> {
+    if !result.coverage.is_empty()
+        && result
+            .coverage
+            .iter()
+            .all(|cov| cov.status == mneme_datalog::CoverageStatus::Complete)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "MR5 TLP seed {seed} {name} coverage was {:?}, expected all Complete",
+        result.coverage
+    ))
+}
+
+fn require_pairwise_disjoint(seed: u64, partitions: &TlpPartitions) -> Result<(), String> {
+    let named = [
+        ("q_pos", &partitions.pos_set),
+        ("q_neg", &partitions.neg_set),
+        ("q_missing", &partitions.miss_set),
+    ];
+    for (left_index, (left_name, left)) in named.iter().enumerate() {
+        for (right_name, right) in &named[left_index.saturating_add(1)..] {
+            if !left.is_disjoint(right) {
+                return Err(format!(
+                    "MR5 TLP seed {seed}: {left_name} and {right_name} overlap"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_disjoint_union(seed: u64, partitions: &TlpPartitions) -> Result<(), String> {
@@ -997,25 +1033,32 @@ fn check_disjoint_union(seed: u64, partitions: &TlpPartitions) -> Result<(), Str
         &partitions.neg_set,
         &partitions.miss_set,
     ];
-    let union_count = parts
-        .iter()
-        .try_fold(0_usize, |count, part| count.checked_add(part.len()))
-        .ok_or_else(|| format!("MR5 TLP seed {seed}: disjoint union count exceeds usize"))?;
-    // Disjoint subsets with the same combined cardinality form the entire set.
+    let union_count = disjoint_union_count(seed, &parts)?;
     if union_count != partitions.true_set.len()
         || !parts
             .iter()
             .all(|part| part.is_subset(&partitions.true_set))
     {
-        return Err(format!(
-            "MR5 TLP partition identity violated on seed {seed}: |Q(true)|={} vs |union|={union_count} (pos={}, neg={}, missing={})",
-            partitions.true_set.len(),
-            parts[0].len(),
-            parts[1].len(),
-            parts[2].len()
-        ));
+        return Err(partition_identity_error(seed, partitions, union_count));
     }
     Ok(())
+}
+
+fn disjoint_union_count(seed: u64, parts: &[&TupleSet; 3]) -> Result<usize, String> {
+    parts
+        .iter()
+        .try_fold(0_usize, |count, part| count.checked_add(part.len()))
+        .ok_or_else(|| format!("MR5 TLP seed {seed}: disjoint union count exceeds usize"))
+}
+
+fn partition_identity_error(seed: u64, partitions: &TlpPartitions, union_count: usize) -> String {
+    format!(
+        "MR5 TLP partition identity violated on seed {seed}: |Q(true)|={} vs |union|={union_count} (pos={}, neg={}, missing={})",
+        partitions.true_set.len(),
+        partitions.pos_set.len(),
+        partitions.neg_set.len(),
+        partitions.miss_set.len()
+    )
 }
 
 fn check_tlp_incomplete(

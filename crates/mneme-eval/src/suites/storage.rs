@@ -319,28 +319,25 @@ fn blake3_default_and_sha256_compat() -> Result<(), String> {
     let default_bytes = b"BLAKE3 default source payload for deterministic evaluation.\n";
     let legacy_bytes = b"Legacy SHA-256 source payload retained for backwards compatibility.\n";
     let (blake3_digest, sha256_digest) = require_source_digests(default_bytes, legacy_bytes)?;
-    let blake3_len = source_length(default_bytes)?;
-    let record = source_draft(
-        RECORD_ID_SEED_A,
-        &scope,
-        blake3_digest,
-        blake3_len,
-        "text/plain",
-    )?;
-    let blob = inline_text_blob(default_bytes);
-    commit_inline_blob(
-        &mut workspace,
-        &scope,
-        "storage-blake3-default",
-        record,
-        blob,
-    )?;
+    commit_blake3_default(&mut workspace, &scope, default_bytes, blake3_digest)?;
     // Stage a legacy SHA-256 blob directly into the content-addressed blob tree
     // and verify both algorithms coexist cleanly through `payload::read`.
     stage_legacy_blob(&workspace, sha256_digest, legacy_bytes)?;
     require_blake3_roundtrip(&workspace, blake3_digest, default_bytes)?;
     require_sha256_roundtrip(&workspace, sha256_digest, legacy_bytes)?;
     require_legacy_span(&workspace, sha256_digest)
+}
+
+fn commit_blake3_default(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    bytes: &[u8],
+    digest: mneme_core::ContentDigest,
+) -> Result<(), String> {
+    let byte_len = source_length(bytes)?;
+    let record = source_draft(RECORD_ID_SEED_A, scope, digest, byte_len, "text/plain")?;
+    let blob = inline_text_blob(bytes);
+    commit_inline_blob(workspace, scope, "storage-blake3-default", record, blob)
 }
 
 fn span_bounds() -> Result<(usize, usize), String> {
@@ -947,27 +944,54 @@ fn require_dictionary_roundtrip(
 fn zstd_dict_and_erasure_boundary() -> Result<(), String> {
     let (_temp, mut workspace) = fresh_workspace()?;
     let scope = scope()?;
-    let samples = dictionary_samples();
-    install_dictionary(&mut workspace, &samples)?;
+    let target = seed_dictionary_target(&mut workspace, &scope)?;
+    // Forget the source record via `mneme_retention` and confirm suppression + blob purge.
+    forget_source(&mut workspace, scope, target.record_id)?;
+    require_source_forgotten(&workspace, target.record_id)?;
+    require_blob_purged(&workspace, target.digest, target.byte_len)
+}
+
+struct DictionaryTarget {
+    digest: mneme_core::ContentDigest,
+    byte_len: u64,
+    record_id: mneme_core::RecordId,
+}
+
+fn seed_dictionary_target(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<DictionaryTarget, String> {
+    install_dictionary_fixture(workspace)?;
     let target_text = dictionary_target();
     let target_bytes = target_text.as_bytes();
-    let target_digest = mneme_core::ContentDigest::of_source_bytes(target_bytes);
-    let target_len =
+    let digest = mneme_core::ContentDigest::of_source_bytes(target_bytes);
+    let byte_len =
         u64::try_from(target_bytes.len()).map_err(|_| "target length overflow".to_owned())?;
-    let record = source_draft(
-        RECORD_ID_SEED_A,
-        &scope,
-        target_digest,
-        target_len,
-        "text/plain",
-    )?;
-    let source_record_id = record.record_id;
-    commit_dictionary_target(&mut workspace, &scope, record, target_bytes)?;
-    require_dictionary_roundtrip(&workspace, target_digest, target_bytes)?;
-    // Forget the source record via `mneme_retention` and confirm suppression + blob purge.
-    forget_source(&mut workspace, scope, source_record_id)?;
-    require_source_forgotten(&workspace, source_record_id)?;
-    require_blob_purged(&workspace, target_digest, target_len)
+    let record_id = commit_dictionary_source(workspace, scope, digest, byte_len, target_bytes)?;
+    require_dictionary_roundtrip(workspace, digest, target_bytes)?;
+    Ok(DictionaryTarget {
+        digest,
+        byte_len,
+        record_id,
+    })
+}
+
+fn install_dictionary_fixture(workspace: &mut mneme_store::Workspace) -> Result<(), String> {
+    let samples = dictionary_samples();
+    install_dictionary(workspace, &samples)
+}
+
+fn commit_dictionary_source(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    digest: mneme_core::ContentDigest,
+    byte_len: u64,
+    bytes: &[u8],
+) -> Result<mneme_core::RecordId, String> {
+    let record = source_draft(RECORD_ID_SEED_A, scope, digest, byte_len, "text/plain")?;
+    let record_id = record.record_id;
+    commit_dictionary_target(workspace, scope, record, bytes)?;
+    Ok(record_id)
 }
 
 #[derive(Clone, Copy)]
@@ -1229,13 +1253,7 @@ fn forget_entity(
     target: mneme_core::RecordId,
 ) -> Result<(), String> {
     // Forget e2 via retention barrier commit and verify metadata projection removes it immediately.
-    let forget_base = workspace
-        .current_revision()
-        .map_err(|error| error.to_string())?;
-    let next_gen = workspace
-        .eligibility_generation()
-        .map_err(|error| error.to_string())?
-        .saturating_add(1);
+    let (forget_base, next_gen) = forget_barrier(workspace)?;
     let op_id = format!("metadata-forget-{FORGET_REV_BYTE}");
     workspace
         .commit(retention_commit(
@@ -1247,6 +1265,19 @@ fn forget_entity(
         ))
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+fn forget_barrier(
+    workspace: &mneme_store::Workspace,
+) -> Result<(mneme_core::WorkspaceRevisionId, u64), String> {
+    let base = workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    let generation = workspace
+        .eligibility_generation()
+        .map_err(|error| error.to_string())?
+        .saturating_add(1);
+    Ok((base, generation))
 }
 
 fn require_after_forget(
@@ -1273,26 +1304,45 @@ fn require_after_forget(
 
 fn sqlite_metadata_projection_and_erasure() -> Result<(), String> {
     let (_temp, mut workspace) = fresh_workspace()?;
+    let (scope, e1_id, e2_id) = commit_projection_seed(&mut workspace)?;
+    require_external_id_lookup(&workspace, &scope, e1_id)?;
+    require_relation_lookup(&workspace, &scope, e1_id, e2_id)?;
+    forget_entity(&mut workspace, &scope, e2_id)?;
+    require_after_forget(&workspace, &scope, e1_id)
+}
+
+fn commit_projection_seed(
+    workspace: &mut mneme_store::Workspace,
+) -> Result<
+    (
+        mneme_core::ScopeId,
+        mneme_core::RecordId,
+        mneme_core::RecordId,
+    ),
+    String,
+> {
     let scope = scope()?;
     let other_scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "other-scope")
         .map_err(|error| error.to_string())?;
     let seed = projection_seed(&scope, &other_scope);
+    let ids = (seed.e1_id, seed.e2_id);
+    commit_projection_records(workspace, &scope, &other_scope, seed)?;
+    Ok((scope, ids.0, ids.1))
+}
+
+fn commit_projection_records(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    other_scope: &mneme_core::ScopeId,
+    seed: ProjectionSeed,
+) -> Result<(), String> {
+    commit_records(workspace, scope, "metadata-seed-primary", seed.primary)?;
     commit_records(
-        &mut workspace,
-        &scope,
-        "metadata-seed-primary",
-        seed.primary,
-    )?;
-    commit_records(
-        &mut workspace,
-        &other_scope,
+        workspace,
+        other_scope,
         "metadata-seed-other",
         vec![seed.foreign],
-    )?;
-    require_external_id_lookup(&workspace, &scope, seed.e1_id)?;
-    require_relation_lookup(&workspace, &scope, seed.e1_id, seed.e2_id)?;
-    forget_entity(&mut workspace, &scope, seed.e2_id)?;
-    require_after_forget(&workspace, &scope, seed.e1_id)
+    )
 }
 
 fn write_batch_notes(root: &std::path::Path) -> Result<(), String> {

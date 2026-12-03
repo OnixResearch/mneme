@@ -18,7 +18,7 @@ pub(super) enum Evaluator {
 pub(super) struct Runner<'a> {
     pub(super) binary: &'a std::path::Path,
     pub(super) home: &'a std::path::Path,
-    pub(super) limits: &'a super::Limits,
+    pub(super) limits: &'a super::protocol::Limits,
 }
 
 /// A failed Noble step: its outcome class and the process exit code.

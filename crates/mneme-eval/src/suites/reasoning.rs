@@ -161,17 +161,14 @@ fn text_const(value: &str) -> mneme_datalog::Term {
 
 /// The epistemic status a seeded relation writes into `properties.status`.
 #[derive(Clone, Copy)]
-enum Epistemic {
-    Accepted,
-    Proposed,
-}
+struct Epistemic(&'static str);
 
 impl Epistemic {
+    const ACCEPTED: Self = Self("accepted");
+    const PROPOSED: Self = Self("proposed");
+
     const fn as_symbol(self) -> &'static str {
-        match self {
-            Epistemic::Accepted => "accepted",
-            Epistemic::Proposed => "proposed",
-        }
+        self.0
     }
 }
 
@@ -726,7 +723,7 @@ fn semiring_records(scope: &mneme_core::ScopeId) -> Vec<mneme_store::RecordDraft
                 relation_type: "supports",
                 from: record_id(NODE_A),
                 to: record_id(NODE_B),
-                epistemic: Some(Epistemic::Accepted),
+                epistemic: Some(Epistemic::ACCEPTED),
             },
         ),
         relation_draft(
@@ -736,7 +733,7 @@ fn semiring_records(scope: &mneme_core::ScopeId) -> Vec<mneme_store::RecordDraft
                 relation_type: "supports",
                 from: record_id(NODE_B),
                 to: record_id(NODE_C),
-                epistemic: Some(Epistemic::Proposed),
+                epistemic: Some(Epistemic::PROPOSED),
             },
         ),
     ]
@@ -750,7 +747,7 @@ fn semiring_upgrade_records(scope: &mneme_core::ScopeId) -> Vec<mneme_store::Rec
             relation_type: "supports",
             from: record_id(NODE_A),
             to: record_id(NODE_C),
-            epistemic: Some(Epistemic::Accepted),
+            epistemic: Some(Epistemic::ACCEPTED),
         },
     )]
 }
@@ -1242,7 +1239,7 @@ fn ivm_advance_records(scope: &mneme_core::ScopeId) -> Vec<mneme_store::RecordDr
                 relation_type: "edge",
                 from: record_id(NODE_C),
                 to: record_id(NODE_D),
-                epistemic: Some(Epistemic::Proposed),
+                epistemic: Some(Epistemic::PROPOSED),
             },
         ),
     ]
@@ -1506,13 +1503,7 @@ fn forget_relation(
 fn repl_advance_matches_full_rebuild() -> Result<(), String> {
     let (_temp, mut workspace) = fresh_workspace()?;
     let scope = scope()?;
-    let rev1 = commit_drafts(
-        &mut workspace,
-        &scope,
-        "ivm-rev-1",
-        ivm_base_records(&scope),
-    )?;
-    let mut session = reach_session(&mut workspace, &scope, rev1)?;
+    let mut session = seed_reach_session(&mut workspace, &scope)?;
     // Commit B -> C (accepted) and C -> D (proposed), then advance incrementally.
     let rev2 = commit_drafts(
         &mut workspace,
@@ -1520,15 +1511,31 @@ fn repl_advance_matches_full_rebuild() -> Result<(), String> {
         "ivm-rev-2",
         ivm_advance_records(&scope),
     )?;
-    let step2 = advance_to(&mut workspace, &mut session, rev2)?;
-    require_served_revision(&step2, rev2)?;
-    assert_matches_rebuild(&mut workspace, &scope, rev2, &session)?;
+    require_advanced_match(&mut workspace, &mut session, &scope, rev2)?;
     // Forget B -> C via retention suppression and verify incremental retraction matches fresh rebuild.
     let target = record_id(REL_BASE + 1);
     let rev3 = forget_relation(&mut workspace, &scope, rev2, target)?;
-    let step3 = advance_to(&mut workspace, &mut session, rev3)?;
-    require_served_revision(&step3, rev3)?;
-    assert_matches_rebuild(&mut workspace, &scope, rev3, &session)
+    require_advanced_match(&mut workspace, &mut session, &scope, rev3)
+}
+
+fn seed_reach_session(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<mneme_datalog::ReplSession, String> {
+    let revision = commit_drafts(workspace, scope, "ivm-rev-1", ivm_base_records(scope))?;
+    reach_session(workspace, scope, revision)
+}
+
+/// Advance the REPL and require the served state to equal a fresh rebuild.
+fn require_advanced_match(
+    workspace: &mut mneme_store::Workspace,
+    session: &mut mneme_datalog::ReplSession,
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> Result<(), String> {
+    let step = advance_to(workspace, session, revision)?;
+    require_served_revision(&step, revision)?;
+    assert_matches_rebuild(workspace, scope, revision, session)
 }
 
 fn add_chain_rule(

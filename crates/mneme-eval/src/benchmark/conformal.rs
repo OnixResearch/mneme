@@ -59,7 +59,8 @@ pub struct RecallCoverageCalibration {
     pub lambda_hat: f64,
     pub score_threshold: f64,
     /// Number of answerable calibration samples the risk bound covers.
-    pub calibration_size: u64,
+    #[serde(rename = "calibrationSize")]
+    pub calibration_samples: u64,
     pub empirical_risk: f64,
     pub upper_risk_bound: f64,
 }
@@ -72,7 +73,8 @@ pub struct AbstentionCalibration {
     pub lambda_hat: f64,
     pub score_threshold: f64,
     /// Number of abstention calibration samples the risk bound covers.
-    pub calibration_size: u64,
+    #[serde(rename = "calibrationSize")]
+    pub calibration_samples: u64,
     pub empirical_risk: f64,
     pub upper_risk_bound: f64,
 }
@@ -222,7 +224,7 @@ pub fn calibrate_recall_coverage<'a>(
         alpha,
         lambda_hat: choice.lambda,
         score_threshold: clamp_unit(1.0 - choice.lambda),
-        calibration_size: n,
+        calibration_samples: n,
         empirical_risk: choice.empirical_risk,
         upper_risk_bound: choice.upper,
     })
@@ -311,7 +313,7 @@ pub fn calibrate_abstention<'a>(
         alpha,
         lambda_hat: clamp_unit(1.0 - choice.threshold),
         score_threshold: choice.threshold,
-        calibration_size: n,
+        calibration_samples: n,
         empirical_risk: choice.empirical_risk,
         upper_risk_bound: choice.upper,
     })
@@ -651,6 +653,16 @@ fn measure_repeated_split(
 ) -> Result<RepeatedSplitMeasurement, String> {
     let (ans_cal, ans_test) = split_in_half(&population.answerable);
     let (abs_cal, abs_test) = split_in_half(&population.abstentions);
+    debug_assert_eq!(
+        ans_cal.len() + ans_test.len(),
+        population.answerable.len(),
+        "the calibration and test halves must cover every answerable sample"
+    );
+    debug_assert_eq!(
+        abs_cal.len() + abs_test.len(),
+        population.abstentions.len(),
+        "the calibration and test halves must cover every abstention sample"
+    );
     let test = ans_test.iter().chain(abs_test).copied();
     let recall_cal = calibrate_recall_coverage(ans_cal.iter().copied(), request.recall_alpha)?;
     let recall_eval = evaluate_split(test, recall_cal.score_threshold);

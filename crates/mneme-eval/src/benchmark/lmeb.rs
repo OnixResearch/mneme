@@ -95,7 +95,7 @@ pub fn run(
         .min(dataset_queries);
     let mut remaining = total;
     let mut order = 0_usize;
-    let mut rows: Vec<(usize, super::QueryRow)> = Vec::with_capacity(total);
+    let mut rows: Vec<(usize, super::report::QueryRow)> = Vec::with_capacity(total);
     let mut ingest = Vec::new();
     for collection in &collections {
         let members = select(collection, &mut remaining, &mut order);
@@ -112,7 +112,7 @@ pub fn run(
         });
     }
     rows.sort_by_key(|(position, _)| *position);
-    let rows: Vec<super::QueryRow> = rows.into_iter().map(|(_, row)| row).collect();
+    let rows: Vec<super::report::QueryRow> = rows.into_iter().map(|(_, row)| row).collect();
     let name = task
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -156,13 +156,13 @@ fn select(collection: &Collection, remaining: &mut usize, order: &mut usize) -> 
 
 /// What a run read and spent, for its report.
 struct Totals {
-    inputs: Vec<super::InputFile>,
+    inputs: Vec<super::report::InputFile>,
     dataset_queries: usize,
     ingest: Vec<u64>,
 }
 
 fn report(
-    rows: Vec<super::QueryRow>,
+    rows: Vec<super::report::QueryRow>,
     totals: Totals,
     task: &str,
     options: &super::Options,
@@ -199,7 +199,7 @@ fn report(
         complete: incomplete_reasons.is_empty(),
         incomplete_reasons,
         exclusions: super::exclusions(&rows),
-        ingest: (!totals.ingest.is_empty()).then(|| super::Timing::from_samples(&totals.ingest)),
+        ingest: (!totals.ingest.is_empty()).then(|| super::timing(&totals.ingest)),
         headline: ["ndcg@10", "recall@10", "rcap@10"]
             .iter()
             .map(|name| (*name).to_owned())
@@ -227,7 +227,7 @@ struct Baseline {
 fn rank_collection(
     context: &mut Context<'_>,
     members: &[Member],
-    rows: &mut Vec<(usize, super::QueryRow)>,
+    rows: &mut Vec<(usize, super::report::QueryRow)>,
     progress: &mut dyn FnMut(usize),
 ) {
     let baselines: Vec<Baseline> = context
@@ -278,7 +278,7 @@ impl Context<'_> {
         scene: &str,
         members: &[Member],
         baselines: &[Baseline],
-    ) -> Vec<(usize, super::QueryRow)> {
+    ) -> Vec<(usize, super::report::QueryRow)> {
         let collection = self.collection;
         let candidates = collection
             .scenes
@@ -369,7 +369,7 @@ impl Context<'_> {
         ids: &[&str],
         rankings: &[Rankings],
         index: usize,
-    ) -> super::QueryRow {
+    ) -> super::report::QueryRow {
         let (subset, query) = match self.collection.query(member) {
             Some((subset, query)) => (subset.name.clone(), query),
             None => return unknown_row(scene),
@@ -411,7 +411,7 @@ impl Context<'_> {
                 (rankings.retriever.id().to_owned(), result)
             })
             .collect();
-        super::QueryRow {
+        super::report::QueryRow {
             id: query.id.clone(),
             subset,
             scene: Some(scene.to_owned()),
@@ -425,7 +425,7 @@ impl Context<'_> {
         scene: &str,
         members: &[Member],
         reason: &str,
-    ) -> Vec<(usize, super::QueryRow)> {
+    ) -> Vec<(usize, super::report::QueryRow)> {
         let rankings: Vec<Rankings> = self
             .options
             .retrievers
@@ -475,8 +475,8 @@ fn missing_answer() -> super::recall::Ranked {
     }
 }
 
-fn unknown_row(scene: &str) -> super::QueryRow {
-    super::QueryRow {
+fn unknown_row(scene: &str) -> super::report::QueryRow {
+    super::report::QueryRow {
         id: String::new(),
         subset: String::new(),
         scene: Some(scene.to_owned()),
@@ -519,7 +519,7 @@ fn bm25_rankings(baselines: &[Baseline], texts: &[&str], queries: &[&str]) -> Ve
 /// Read every collection of a task directory.
 fn load(
     task: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Vec<Collection>, String> {
     let directories = subset_directories(task)?;
     if directories.is_empty() {
@@ -565,7 +565,7 @@ fn subset_directories(task: &std::path::Path) -> Result<Vec<std::path::PathBuf>,
 
 fn collection(
     directory: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Collection, String> {
     let documents: Vec<Document> = read_lines(&directory.join("corpus.jsonl"), inputs)?;
     let mut positions = std::collections::HashMap::with_capacity(documents.len());
@@ -604,11 +604,11 @@ fn collection(
 
 fn subset(
     directory: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Subset, String> {
     let queries: Vec<Query> = read_lines(&directory.join("queries.jsonl"), inputs)?;
     let path = directory.join("qrels.tsv");
-    let (input, bytes) = super::InputFile::read(&path)?;
+    let (input, bytes) = super::report::InputFile::read(&path)?;
     inputs.push(input);
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
@@ -651,9 +651,9 @@ fn subset(
 
 fn read_lines<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Vec<T>, String> {
-    let (input, bytes) = super::InputFile::read(path)?;
+    let (input, bytes) = super::report::InputFile::read(path)?;
     inputs.push(input);
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;

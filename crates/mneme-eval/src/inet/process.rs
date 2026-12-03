@@ -26,7 +26,7 @@ pub(super) struct Call<'a> {
     pub(super) executable: &'a std::path::Path,
     pub(super) arguments: &'a [std::ffi::OsString],
     pub(super) home: &'a std::path::Path,
-    pub(super) limits: &'a super::Limits,
+    pub(super) limits: &'a super::protocol::Limits,
     pub(super) cancelled: Option<&'a std::sync::atomic::AtomicBool>,
 }
 

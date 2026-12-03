@@ -1257,35 +1257,46 @@ fn task_case(
 
 fn synthetic_history() -> mneme_eval::SyntheticHistory {
     let source = b"The Cedar project uses SQLite.\n";
-    let digest = format!(
-        "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes_with(source, mneme_core::HashAlgorithm::Sha256)
-            .to_hex()
-    );
     let history: mneme_eval::SyntheticHistory = serde_json::from_value(serde_json::json!({
         "format": "mneme.synthetic-history",
         "version": 1,
         "historyId": "history-inline",
         "scope": "project:cedar",
         "description": "inline synthetic history",
-        "events": [{
-            "id": "event-01",
-            "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
-            "sourceBytesBase64": mneme_core::base64::encode(source),
-            "sourceDigest": digest,
-            "mediaType": "text/plain"
-        }],
-        "expectedClaims": [{
-            "id": "claim-storage",
-            "label": { "kind": "known", "value": "SQLite" },
-            "evidence": [{
-                "span": { "eventId": "event-01", "start": 23, "end": 28 },
-                "quote": "SQLite"
-            }]
-        }]
+        "events": [synthetic_event(source)],
+        "expectedClaims": [synthetic_claim()]
     }))
     .expect("history JSON");
     history.validate_and_normalize().expect("valid history")
+}
+
+fn synthetic_event(source: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "id": "event-01",
+        "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
+        "sourceBytesBase64": mneme_core::base64::encode(source),
+        "sourceDigest": synthetic_digest(source),
+        "mediaType": "text/plain"
+    })
+}
+
+fn synthetic_digest(source: &[u8]) -> String {
+    format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes_with(source, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
+    )
+}
+
+fn synthetic_claim() -> serde_json::Value {
+    serde_json::json!({
+        "id": "claim-storage",
+        "label": { "kind": "known", "value": "SQLite" },
+        "evidence": [{
+            "span": { "eventId": "event-01", "start": 23, "end": 28 },
+            "quote": "SQLite"
+        }]
+    })
 }
 
 fn stage_case(value: serde_json::Value) -> mneme_eval::interpretation::StageCase {

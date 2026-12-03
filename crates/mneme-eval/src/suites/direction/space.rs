@@ -21,30 +21,27 @@ pub(super) struct Decision<'a> {
 
 impl Fixture {
     pub fn new() -> Result<Self, String> {
+        let mut space = Self::open()?;
+        space.seed_entity()?;
+        Ok(space)
+    }
+
+    fn open() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(err)?;
-        let scope =
-            mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").map_err(err)?;
-        let workspace = mneme_store::Workspace::create(
-            temp.path(),
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )
-        .map_err(err)?;
-        let service = mneme_desktop::model::direction::Service::new(
-            temp.path(),
-            ACTOR,
-            scope.clone(),
-            mneme_store::SharedRecordCache::new(),
-        );
-        let mut space = Self {
+        let scope = fixture_scope()?;
+        let workspace = open_workspace(temp.path())?;
+        let service = open_service(temp.path(), &scope);
+        Ok(Self {
             temp,
             workspace,
             service,
             scope,
-        };
-        space.commit(
+        })
+    }
+
+    fn seed_entity(&mut self) -> Result<(), String> {
+        let scope = self.scope.clone();
+        self.commit(
             "entity",
             vec![mneme_store::RecordDraft {
                 schema_version: 1,
@@ -52,12 +49,11 @@ impl Fixture {
                 record_id: mneme_core::fixtures::entity_id(),
                 revision_id: revision(0x0b),
                 predecessor: None,
-                scope: space.scope.clone(),
+                scope,
                 payload: mneme_core::fixtures::entity().payload,
             }],
             Vec::new(),
-        )?;
-        Ok(space)
+        )
     }
 
     pub fn commit(
@@ -347,4 +343,31 @@ impl Fixture {
             .map(|_| ())
             .map_err(err)
     }
+}
+
+fn fixture_scope() -> Result<mneme_core::ScopeId, String> {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").map_err(err)
+}
+
+fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
+    mneme_store::Workspace::create(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(err)
+}
+
+fn open_service(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+) -> mneme_desktop::model::direction::Service {
+    mneme_desktop::model::direction::Service::new(
+        root,
+        ACTOR,
+        scope.clone(),
+        mneme_store::SharedRecordCache::new(),
+    )
 }

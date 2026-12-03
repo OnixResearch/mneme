@@ -1459,25 +1459,28 @@ fn miner_revision(seed: u8) -> mneme_core::RevisionId {
     mneme_core::RevisionId::from_bytes([seed.wrapping_add(MINER_REV_OFFSET); 16])
 }
 
+/// One symbol-valued payload field in a miner fixture record.
+fn symbol_field(field: (&str, &str)) -> (mneme_core::Symbol, mneme_core::Value) {
+    (
+        mneme_core::Symbol::from(field.0),
+        mneme_core::Value::symbol(field.1),
+    )
+}
+
+/// One string-valued payload field in a miner fixture record.
+fn string_field(field: (&str, &str)) -> (mneme_core::Symbol, mneme_core::Value) {
+    (
+        mneme_core::Symbol::from(field.0),
+        mneme_core::Value::string(field.1.to_owned()),
+    )
+}
+
 fn miner_entity(
     scope: &mneme_core::ScopeId,
     ts: mneme_core::RecordedTime,
     refs: MinerRefs,
 ) -> mneme_core::RecordEnvelope {
-    let payload = mneme_core::Payload::new([
-        (
-            mneme_core::Symbol::from("entity-type"),
-            mneme_core::Value::symbol("note"),
-        ),
-        (
-            mneme_core::Symbol::from("label"),
-            mneme_core::Value::string("miner-eval-target"),
-        ),
-        (
-            mneme_core::Symbol::from("properties"),
-            mneme_core::Value::dictionary([]),
-        ),
-    ]);
+    let payload = miner_entity_payload();
     mneme_core::RecordEnvelope {
         schema_version: RECORD_SCHEMA_VERSION,
         kind: mneme_core::RecordKind::Entity,
@@ -1490,22 +1493,24 @@ fn miner_entity(
     }
 }
 
+fn miner_entity_payload() -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        symbol_field(("entity-type", "note")),
+        string_field(("label", "miner-eval-target")),
+        (
+            mneme_core::Symbol::from("properties"),
+            mneme_core::Value::dictionary([]),
+        ),
+    ])
+}
+
 fn miner_source(
     scope: &mneme_core::ScopeId,
     ts: mneme_core::RecordedTime,
     refs: MinerRefs,
     retained: mneme_core::RetainedSource,
 ) -> mneme_core::RecordEnvelope {
-    let payload = mneme_core::Payload::new([
-        (
-            mneme_core::Symbol::from("content"),
-            mneme_core::SourceContent::Retained(retained).to_value(),
-        ),
-        (
-            mneme_core::Symbol::from("acquisition"),
-            mneme_core::Acquisition::Imported.to_value(),
-        ),
-    ]);
+    let payload = miner_source_payload(retained);
     mneme_core::RecordEnvelope {
         schema_version: RECORD_SCHEMA_VERSION,
         kind: mneme_core::RecordKind::SourceRevision,
@@ -1516,6 +1521,19 @@ fn miner_source(
         recorded: ts,
         payload,
     }
+}
+
+fn miner_source_payload(retained: mneme_core::RetainedSource) -> mneme_core::Payload {
+    mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("content"),
+            mneme_core::SourceContent::Retained(retained).to_value(),
+        ),
+        (
+            mneme_core::Symbol::from("acquisition"),
+            mneme_core::Acquisition::Imported.to_value(),
+        ),
+    ])
 }
 
 fn miner_assertion_core(refs: MinerRefs) -> MinerFields<3> {
@@ -1538,22 +1556,10 @@ fn miner_assertion_meta(refs: MinerRefs) -> MinerFields<6> {
     let evidence =
         mneme_core::Reference::local(refs.evidence, mneme_core::RecordKind::Evidence).to_value();
     [
-        (
-            mneme_core::Symbol::from("stance"),
-            mneme_core::Value::symbol("affirm"),
-        ),
-        (
-            mneme_core::Symbol::from("lifecycle"),
-            mneme_core::Value::symbol("proposed"),
-        ),
-        (
-            mneme_core::Symbol::from("origin"),
-            mneme_core::Value::symbol("model-extraction"),
-        ),
-        (
-            mneme_core::Symbol::from("asserted-by"),
-            mneme_core::Value::string("eval-miner"),
-        ),
+        symbol_field(("stance", "affirm")),
+        symbol_field(("lifecycle", "proposed")),
+        symbol_field(("origin", "model-extraction")),
+        string_field(("asserted-by", "eval-miner")),
         (
             mneme_core::Symbol::from("valid-time"),
             mneme_core::ValidTime::Unknown.to_value(),
@@ -1604,22 +1610,13 @@ fn miner_evidence_trail(refs: MinerRefs, quote: &str) -> MinerFields<4> {
         mneme_core::Reference::local(refs.source, mneme_core::RecordKind::SourceRevision)
             .to_value();
     [
-        (
-            mneme_core::Symbol::from("relation"),
-            mneme_core::Value::symbol("supports"),
-        ),
-        (
-            mneme_core::Symbol::from("origin"),
-            mneme_core::Value::symbol("model-extraction"),
-        ),
+        symbol_field(("relation", "supports")),
+        symbol_field(("origin", "model-extraction")),
         (
             mneme_core::Symbol::from("ancestry"),
             mneme_core::Value::set([ancestry]),
         ),
-        (
-            mneme_core::Symbol::from("quote"),
-            mneme_core::Value::string(quote.to_owned()),
-        ),
+        string_field(("quote", quote)),
     ]
 }
 

@@ -39,10 +39,10 @@ impl ReadFailure {
     }
 }
 
-pub(super) fn load_request(path: &std::path::Path) -> Result<super::Request, String> {
+pub(super) fn load_request(path: &std::path::Path) -> Result<super::protocol::Request, String> {
     let bytes =
         read_bounded(path, MAX_REQUEST_BYTES).map_err(|failure| failure.describe("request"))?;
-    let request: super::Request = serde_json::from_slice(&bytes)
+    let request: super::protocol::Request = serde_json::from_slice(&bytes)
         .map_err(|error| format!("request is not a valid versioned JSON document: {error}"))?;
     validate_request(&request)?;
     Ok(request)
@@ -50,7 +50,7 @@ pub(super) fn load_request(path: &std::path::Path) -> Result<super::Request, Str
 
 /// Read and check the source and graph the request binds, below `directory`.
 pub(super) fn admit(
-    request: &super::Request,
+    request: &super::protocol::Request,
     directory: &std::path::Path,
 ) -> Result<Admitted, String> {
     validate_request(request)?;
@@ -61,7 +61,7 @@ pub(super) fn admit(
     let graph_bytes = read_bounded(&graph_path, request.limits.maximum_graph_bytes)
         .map_err(|failure| failure.describe("graph"))?;
     if hash_bytes(&source_bytes) != request.program.source_sha256
-        || source_bytes != super::SCORE_SOURCE.as_bytes()
+        || source_bytes != super::protocol::SCORE_SOURCE.as_bytes()
     {
         return Err("program source differs from the frozen score source".to_owned());
     }
@@ -78,8 +78,10 @@ pub(super) fn admit(
     })
 }
 
-pub(super) fn validate_request(request: &super::Request) -> Result<(), String> {
-    if request.format != super::REQUEST_FORMAT || request.version != super::SCHEMA_VERSION {
+pub(super) fn validate_request(request: &super::protocol::Request) -> Result<(), String> {
+    if request.format != super::protocol::REQUEST_FORMAT
+        || request.version != super::protocol::SCHEMA_VERSION
+    {
         return Err("unsupported interaction-net request format or version".to_owned());
     }
     if request.request_id.trim().is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
@@ -98,11 +100,11 @@ pub(super) fn validate_request(request: &super::Request) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_program(program: &super::ProgramBinding) -> Result<(), String> {
+fn validate_program(program: &super::protocol::ProgramBinding) -> Result<(), String> {
     if program.profile != PROGRAM_PROFILE || program.program_revision != PROGRAM_REVISION {
         return Err("program profile or program revision is not admitted".to_owned());
     }
-    if program.source_sha256 != hash_bytes(super::SCORE_SOURCE.as_bytes()) {
+    if program.source_sha256 != hash_bytes(super::protocol::SCORE_SOURCE.as_bytes()) {
         return Err("the request binds a source other than the frozen score".to_owned());
     }
     if !is_sha256(&program.graph_sha256) || !is_hex_digest(&program.graph_id_blake3) {
@@ -112,12 +114,12 @@ fn validate_program(program: &super::ProgramBinding) -> Result<(), String> {
     validate_relative(&program.graph_file)
 }
 
-fn validate_backend(backend: &super::BackendBinding) -> Result<(), String> {
-    if backend.noble_source_revision != super::NOBLE_SOURCE_REVISION
-        || backend.net_contract_revision != super::NET_CONTRACT_REVISION
-        || backend.lowering_revision != super::LOWERING_REVISION
-        || backend.rule_revision != super::RULE_REVISION
-        || backend.representation_revision != super::REPRESENTATION_REVISION
+fn validate_backend(backend: &super::protocol::BackendBinding) -> Result<(), String> {
+    if backend.noble_source_revision != super::versions::NOBLE_SOURCE_REVISION
+        || backend.net_contract_revision != super::versions::NET_CONTRACT_REVISION
+        || backend.lowering_revision != super::versions::LOWERING_REVISION
+        || backend.rule_revision != super::versions::RULE_REVISION
+        || backend.representation_revision != super::versions::REPRESENTATION_REVISION
     {
         return Err(
             "Noble source, net contract, lowering, rule, or representation identity differs"
@@ -138,7 +140,7 @@ fn validate_backend(backend: &super::BackendBinding) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_limits(limits: &super::Limits) -> Result<(), String> {
+fn validate_limits(limits: &super::protocol::Limits) -> Result<(), String> {
     let is_within = |value: usize, maximum: usize| (1..=maximum).contains(&value);
     if !is_within(limits.maximum_rows, MAX_ROWS)
         || !is_within(limits.maximum_source_bytes, MAX_SOURCE_BYTES)

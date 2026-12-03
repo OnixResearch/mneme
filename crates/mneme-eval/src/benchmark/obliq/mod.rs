@@ -246,7 +246,11 @@ struct QueryScoring<'a> {
 }
 
 impl QueryScoring<'_> {
-    fn query_row(&self, query: &loader::Query, index: usize) -> Result<super::QueryRow, String> {
+    fn query_row(
+        &self,
+        query: &loader::Query,
+        index: usize,
+    ) -> Result<super::report::QueryRow, String> {
         let labels = self
             .loaded
             .qrels
@@ -259,7 +263,7 @@ impl QueryScoring<'_> {
             .iter()
             .map(|set| self.score_result(query, index, set, excluded, &judgements))
             .collect::<Result<_, _>>()?;
-        Ok(super::QueryRow {
+        Ok(super::report::QueryRow {
             id: query.id.clone(),
             subset: self.loaded.task.id().to_owned(),
             scene: None,
@@ -275,7 +279,7 @@ impl QueryScoring<'_> {
         set: &ranking::RankedSet,
         excluded: Option<&[String]>,
         judgements: &super::metrics::Judgements<'_>,
-    ) -> Result<(String, super::QueryResult), String> {
+    ) -> Result<(String, super::report::QueryResult), String> {
         let ranked = set.ranked.get(index).ok_or_else(|| {
             format!(
                 "no ranking for query {:?} in {}",
@@ -323,7 +327,7 @@ fn required_metrics(
 }
 
 fn build_report(
-    rows: Vec<super::QueryRow>,
+    rows: Vec<super::report::QueryRow>,
     loaded: loader::TaskData,
     identity: (Task, Judgements, CorpusScope),
     ingest: Vec<u64>,
@@ -371,7 +375,7 @@ fn build_report(
         complete: incomplete_reasons.is_empty(),
         incomplete_reasons,
         exclusions: super::exclusions(&rows),
-        ingest: (!ingest.is_empty()).then(|| super::Timing::from_samples(&ingest)),
+        ingest: (!ingest.is_empty()).then(|| super::timing(&ingest)),
         headline: ["recall@10", "recall@50", "recall@100", "ndcg@10", "ndcg@50"]
             .iter()
             .map(|name| (*name).to_owned())

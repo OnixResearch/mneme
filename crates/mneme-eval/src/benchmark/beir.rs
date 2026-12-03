@@ -45,7 +45,7 @@ struct Corpus {
 }
 
 struct Dataset {
-    inputs: Vec<super::InputFile>,
+    inputs: Vec<super::report::InputFile>,
     corpus: Corpus,
     queries: Vec<Query>,
     qrels: std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
@@ -83,6 +83,11 @@ pub fn run(
         .unwrap_or(judged_queries.len())
         .min(judged_queries.len());
     let queries = &judged_queries[..selected];
+    debug_assert_eq!(
+        queries.len(),
+        selected,
+        "the selected slice must hold exactly the requested query count"
+    );
     let ids: Vec<&str> = dataset.corpus.ids.iter().map(String::as_str).collect();
     let flat_texts: Vec<&str> = dataset
         .corpus
@@ -115,6 +120,11 @@ pub fn run(
         rows.push(query_row(query, split, index, &scorer)?);
         progress(index.saturating_add(1), selected);
     }
+    debug_assert_eq!(
+        rows.len(),
+        selected,
+        "every selected query must produce exactly one report row"
+    );
     report(rows, dataset, (data_dir, split), ingest, options)
 }
 
@@ -154,7 +164,7 @@ fn validate_split(split: &str) -> Result<(), String> {
 
 fn load_corpus(
     path: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Corpus, String> {
     let documents: Vec<Document> = read_json_lines(path, inputs)?;
     if documents.is_empty() {
@@ -178,6 +188,16 @@ fn load_corpus(
         }));
         ids.push(document.id);
     }
+    debug_assert_eq!(
+        ids.len(),
+        flat_texts.len(),
+        "each corpus id must have one flat retrieval text"
+    );
+    debug_assert_eq!(
+        ids.len(),
+        fielded_texts.len(),
+        "each corpus id must have one fielded retrieval text"
+    );
     let mut corpus_ids = std::collections::HashSet::with_capacity(ids.len());
     for id in &ids {
         if !corpus_ids.insert(id.as_str()) {
@@ -218,7 +238,7 @@ fn format_fielded_document(document: DocumentText<'_>) -> String {
 
 fn load_queries(
     path: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Vec<Query>, String> {
     let queries: Vec<Query> = read_json_lines(path, inputs)?;
     if queries.is_empty() {
@@ -261,9 +281,9 @@ fn validate_relevance(
 
 fn read_json_lines<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<Vec<T>, String> {
-    let (input, bytes) = super::InputFile::read(path)?;
+    let (input, bytes) = super::report::InputFile::read(path)?;
     inputs.push(input);
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
@@ -286,9 +306,9 @@ fn read_qrels(
     path: &std::path::Path,
     query_ids: &std::collections::HashSet<&str>,
     corpus_ids: &std::collections::HashSet<&str>,
-    inputs: &mut Vec<super::InputFile>,
+    inputs: &mut Vec<super::report::InputFile>,
 ) -> Result<std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>, String> {
-    let (input, bytes) = super::InputFile::read(path)?;
+    let (input, bytes) = super::report::InputFile::read(path)?;
     inputs.push(input);
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
@@ -499,7 +519,7 @@ fn query_row(
     split: &str,
     index: usize,
     scorer: &QueryScorer<'_>,
-) -> Result<super::QueryRow, String> {
+) -> Result<super::report::QueryRow, String> {
     let labels = scorer
         .qrels
         .get(&query.id)
@@ -536,7 +556,7 @@ fn query_row(
             Ok((rankings.retriever.id().to_owned(), result))
         })
         .collect::<Result<_, String>>()?;
-    Ok(super::QueryRow {
+    Ok(super::report::QueryRow {
         id: query.id.clone(),
         subset: split.to_owned(),
         scene: None,
@@ -546,7 +566,7 @@ fn query_row(
 }
 
 fn report(
-    rows: Vec<super::QueryRow>,
+    rows: Vec<super::report::QueryRow>,
     dataset: Dataset,
     (data_dir, split): (&std::path::Path, &str),
     ingest: Vec<u64>,
@@ -589,7 +609,7 @@ fn report(
         complete: incomplete_reasons.is_empty(),
         incomplete_reasons,
         exclusions: super::exclusions(&rows),
-        ingest: (!ingest.is_empty()).then(|| super::Timing::from_samples(&ingest)),
+        ingest: (!ingest.is_empty()).then(|| super::timing(&ingest)),
         headline: ["ndcg@10", "recall@10", "rcap@10"]
             .iter()
             .map(|name| (*name).to_owned())

@@ -3,8 +3,8 @@ use super::*;
 type QrelLabels = std::collections::BTreeMap<String, i64>;
 type QrelMap = std::collections::HashMap<String, QrelLabels>;
 type ExclusionMap = std::collections::HashMap<String, Vec<String>>;
-type QrelInput = (QrelMap, super::super::InputFile);
-type ExclusionInput = (Exclusions, Option<super::super::InputFile>);
+type QrelInput = (QrelMap, super::super::report::InputFile);
+type ExclusionInput = (Exclusions, Option<super::super::report::InputFile>);
 
 /// Documents masked from rankings before scoring: per query (math and
 /// writing: snippets from the query's own source) or for the whole task
@@ -85,7 +85,7 @@ pub(super) struct Corpus {
 #[derive(Debug)]
 pub(super) struct TaskData {
     pub task: Task,
-    pub inputs: Vec<super::super::InputFile>,
+    pub inputs: Vec<super::super::report::InputFile>,
     pub corpus: Corpus,
     pub queries: Vec<Query>,
     pub qrels: QrelMap,
@@ -207,8 +207,10 @@ fn validate_upstream_counts(
     Ok(())
 }
 
-fn load_corpus(path: &std::path::Path) -> Result<(Corpus, super::super::InputFile), String> {
-    let (input, documents): (super::super::InputFile, Vec<Document>) = read_lines(path)?;
+fn load_corpus(
+    path: &std::path::Path,
+) -> Result<(Corpus, super::super::report::InputFile), String> {
+    let (input, documents): (super::super::report::InputFile, Vec<Document>) = read_lines(path)?;
     if documents.is_empty() {
         return Err(format!("{} has no corpus documents", path.display()));
     }
@@ -236,8 +238,10 @@ fn load_corpus(path: &std::path::Path) -> Result<(Corpus, super::super::InputFil
     Ok((Corpus { ids, texts }, input))
 }
 
-fn load_queries(path: &std::path::Path) -> Result<(Vec<Query>, super::super::InputFile), String> {
-    let (input, queries): (super::super::InputFile, Vec<Query>) = read_lines(path)?;
+fn load_queries(
+    path: &std::path::Path,
+) -> Result<(Vec<Query>, super::super::report::InputFile), String> {
+    let (input, queries): (super::super::report::InputFile, Vec<Query>) = read_lines(path)?;
     if queries.is_empty() {
         return Err(format!("{} has no queries", path.display()));
     }
@@ -259,8 +263,8 @@ fn load_queries(path: &std::path::Path) -> Result<(Vec<Query>, super::super::Inp
 
 fn read_lines<T: serde::de::DeserializeOwned>(
     path: &std::path::Path,
-) -> Result<(super::super::InputFile, Vec<T>), String> {
-    let (input, bytes) = super::super::InputFile::read(path)?;
+) -> Result<(super::super::report::InputFile, Vec<T>), String> {
+    let (input, bytes) = super::super::report::InputFile::read(path)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
     let rows = text
@@ -286,7 +290,7 @@ fn read_qrels(
     corpus_ids: &std::collections::HashSet<&str>,
     corpus_scope: CorpusScope,
 ) -> Result<QrelInput, String> {
-    let (input, bytes) = super::super::InputFile::read(path)?;
+    let (input, bytes) = super::super::report::InputFile::read(path)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
     let qrels = parse_qrels(&text, path, query_ids, corpus_ids, corpus_scope)?;
@@ -421,7 +425,7 @@ fn load_exclusions(
         return Ok((Exclusions::PerQuery(std::collections::HashMap::new()), None));
     };
     let path = directory.join(file);
-    let (input, bytes) = super::super::InputFile::read(&path)?;
+    let (input, bytes) = super::super::report::InputFile::read(&path)?;
     if task == Task::Wildchat {
         let documents = parse_task_wide(&bytes, &path, task, corpus_ids, corpus_scope)?;
         return Ok((Exclusions::TaskWide(documents), Some(input)));

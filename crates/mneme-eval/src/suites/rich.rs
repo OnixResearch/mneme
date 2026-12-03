@@ -287,47 +287,40 @@ fn unsupported_diagram(blocks: &[mneme_desktop::preview::Block]) -> Result<(), S
 }
 
 fn malformed_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
-    let has_reason = blocks.iter().any(|block| match block {
-        mneme_desktop::preview::Block::Paragraph(spans) => spans.iter().any(|span| match span {
-            mneme_desktop::preview::Span::Math {
-                source,
-                layout: Err(reason),
-            } => {
-                (source.starts_with('$')
-                    || source.starts_with("stem:[")
-                    || source.starts_with("latexmath:["))
-                    && !reason.is_empty()
-            }
-            mneme_desktop::preview::Span::Text(_)
-            | mneme_desktop::preview::Span::Strong(_)
-            | mneme_desktop::preview::Span::Emphasis(_)
-            | mneme_desktop::preview::Span::Code(_)
-            | mneme_desktop::preview::Span::Link { .. }
-            | mneme_desktop::preview::Span::LineBreak
-            | mneme_desktop::preview::Span::Math { layout: Ok(_), .. }
-            | mneme_desktop::preview::Span::FootnoteReference { .. } => false,
-        }),
-        mneme_desktop::preview::Block::Heading { .. }
-        | mneme_desktop::preview::Block::List { .. }
-        | mneme_desktop::preview::Block::Code { .. }
-        | mneme_desktop::preview::Block::Math { .. }
-        | mneme_desktop::preview::Block::Diagram { .. }
-        | mneme_desktop::preview::Block::Footnotes { .. }
-        | mneme_desktop::preview::Block::Fallback { .. }
-        | mneme_desktop::preview::Block::Quote(_)
-        | mneme_desktop::preview::Block::Admonition { .. }
-        | mneme_desktop::preview::Block::Image { .. }
-        | mneme_desktop::preview::Block::Rule
-        | mneme_desktop::preview::Block::Embed { .. }
-        | mneme_desktop::preview::Block::View { .. }
-        | mneme_desktop::preview::Block::Query { .. }
-        | mneme_desktop::preview::Block::Table { .. } => false,
-    });
-    if has_reason {
+    if blocks.iter().any(contains_malformed_math) {
         Ok(())
     } else {
         Err("malformed formula source or its reason was lost".to_owned())
     }
+}
+
+fn contains_malformed_math(block: &mneme_desktop::preview::Block) -> bool {
+    if let mneme_desktop::preview::Block::Paragraph(spans) = block {
+        return spans.iter().any(is_malformed_math_span);
+    }
+    false
+}
+
+/// Whether one inline span is a formula whose malformed source carries a reason.
+fn is_malformed_math_span(span: &mneme_desktop::preview::Span) -> bool {
+    match span {
+        mneme_desktop::preview::Span::Math {
+            source,
+            layout: Err(reason),
+        } => is_math_source(source) && !reason.is_empty(),
+        mneme_desktop::preview::Span::Text(_)
+        | mneme_desktop::preview::Span::Strong(_)
+        | mneme_desktop::preview::Span::Emphasis(_)
+        | mneme_desktop::preview::Span::Code(_)
+        | mneme_desktop::preview::Span::Link { .. }
+        | mneme_desktop::preview::Span::LineBreak
+        | mneme_desktop::preview::Span::Math { layout: Ok(_), .. }
+        | mneme_desktop::preview::Span::FootnoteReference { .. } => false,
+    }
+}
+
+fn is_math_source(source: &str) -> bool {
+    source.starts_with('$') || source.starts_with("stem:[") || source.starts_with("latexmath:[")
 }
 
 fn formula_cost(

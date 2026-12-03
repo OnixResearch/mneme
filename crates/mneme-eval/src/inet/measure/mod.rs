@@ -302,7 +302,7 @@ fn report(request: &super::Request, setup: Setup, measured: Measured) -> Measure
     };
     MeasurementReport {
         format: MEASUREMENT_FORMAT.to_owned(),
-        version: super::SCHEMA_VERSION,
+        version: super::protocol::SCHEMA_VERSION,
         request_sha256: setup.request_sha256,
         harness_build: if cfg!(debug_assertions) {
             "debug"
@@ -487,7 +487,7 @@ fn prepare_workload(
 }
 
 /// Deterministic rows spread over the score domain.
-fn generated_rows(count: usize, domain: &super::ScoreDomain) -> Vec<(i64, i64)> {
+fn generated_rows(count: usize, domain: &super::protocol::ScoreDomain) -> Vec<(i64, i64)> {
     let Some(span) = std::num::NonZeroU64::new(
         domain
             .maximum_feature
@@ -513,7 +513,7 @@ fn generated_rows(count: usize, domain: &super::ScoreDomain) -> Vec<(i64, i64)> 
 /// outside the safe domain before any arm runs.
 pub(super) fn admit_rows(
     rows: &[(i64, i64)],
-    domain: &super::ScoreDomain,
+    domain: &super::protocol::ScoreDomain,
 ) -> Result<Vec<i64>, String> {
     rows.iter()
         .map(|&(x, y)| super::score_oracle(x, y, domain))

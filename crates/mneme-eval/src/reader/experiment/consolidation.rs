@@ -2483,52 +2483,92 @@ fn workspace_source_digest(
         .view()
         .map_err(|_| "cannot inspect time-visible source revisions".to_owned())?;
     let mut rows = Vec::with_capacity(session.sources.len());
-    for ((record_id, revision_id), source) in &session.sources {
-        let event = session
-            .events
-            .get(&source.event_id)
-            .ok_or_else(|| "source event is outside the time-visible workspace".to_owned())?;
-        let pinned = view
-            .source_at(*record_id, *revision_id)
-            .map_err(|_| "time-visible source revision is missing".to_owned())?;
-        let retained = match &pinned.content {
-            mneme_core::SourceContent::Retained(retained) => retained,
-            mneme_core::SourceContent::Unavailable { .. } => {
-                return Err("time-visible source bytes became unavailable".to_owned());
-            }
-        };
-        let bytes = mneme_store::payload::read(session.workspace.root(), retained.digest())
-            .map_err(|_| "cannot verify time-visible source bytes".to_owned())?;
-        let actual_digest = format!(
-            "sha256:{}",
-            mneme_core::ContentDigest::of_source_bytes_with(
-                &bytes,
-                mneme_core::HashAlgorithm::Sha256,
-            )
-            .to_hex()
-        );
-        if bytes != source.bytes || actual_digest != event.source_digest {
-            return Err("time-visible source bytes changed in the experiment workspace".to_owned());
-        }
-        rows.push(format!(
-            "{}:{}:{}:{}:{}",
-            event.id,
-            actual_digest,
-            event.time.recorded_at_ns,
-            event
-                .time
-                .valid_from_ns
-                .map_or_else(|| "open".to_owned(), |value| value.to_string()),
-            event
-                .time
-                .valid_until_ns
-                .map_or_else(|| "open".to_owned(), |value| value.to_string()),
-        ));
+    for (identity, source) in &session.sources {
+        rows.push(visible_source_row(
+            &view,
+            session.workspace.root(),
+            *identity,
+            source,
+            &session.events,
+        )?);
     }
-    if rows.len() != session.events.len() {
+    require_visible_event_count(&session.events, rows.len())?;
+    Ok(digest_joined(&rows))
+}
+
+fn visible_source_row(
+    view: &mneme_memory::beliefs::View,
+    root: &std::path::Path,
+    identity: (mneme_core::RecordId, mneme_core::RevisionId),
+    source: &crate::execution::SourceEntry,
+    events: &std::collections::BTreeMap<String, crate::receipts::HistoryEvent>,
+) -> Result<String, String> {
+    let event = events
+        .get(&source.event_id)
+        .ok_or_else(|| "source event is outside the time-visible workspace".to_owned())?;
+    let retained = retained_source(view, identity)?;
+    let bytes = mneme_store::payload::read(root, retained.digest())
+        .map_err(|_| "cannot verify time-visible source bytes".to_owned())?;
+    let digest = verify_visible_bytes(source, event, &bytes)?;
+    Ok(source_row(event, &digest))
+}
+
+fn retained_source(
+    view: &mneme_memory::beliefs::View,
+    identity: (mneme_core::RecordId, mneme_core::RevisionId),
+) -> Result<mneme_core::RetainedSource, String> {
+    let pinned = view
+        .source_at(identity.0, identity.1)
+        .map_err(|_| "time-visible source revision is missing".to_owned())?;
+    match &pinned.content {
+        mneme_core::SourceContent::Retained(retained) => Ok(retained.clone()),
+        mneme_core::SourceContent::Unavailable { .. } => {
+            Err("time-visible source bytes became unavailable".to_owned())
+        }
+    }
+}
+
+fn verify_visible_bytes(
+    source: &crate::execution::SourceEntry,
+    event: &crate::receipts::HistoryEvent,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let digest = format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes_with(bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
+    );
+    if bytes != source.bytes.as_slice() || digest != event.source_digest {
+        return Err("time-visible source bytes changed in the experiment workspace".to_owned());
+    }
+    Ok(digest)
+}
+
+fn source_row(event: &crate::receipts::HistoryEvent, digest: &str) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        event.id,
+        digest,
+        event.time.recorded_at_ns,
+        event
+            .time
+            .valid_from_ns
+            .map_or_else(|| "open".to_owned(), |value| value.to_string()),
+        event
+            .time
+            .valid_until_ns
+            .map_or_else(|| "open".to_owned(), |value| value.to_string()),
+    )
+}
+
+fn require_visible_event_count(
+    events: &std::collections::BTreeMap<String, crate::receipts::HistoryEvent>,
+    row_count: usize,
+) -> Result<(), String> {
+    if row_count != events.len() {
         return Err("visible event/source counts differ in the experiment workspace".to_owned());
     }
-    Ok(digest_joined(&rows))
+    Ok(())
 }
 
 fn digest_joined(rows: &[String]) -> String {

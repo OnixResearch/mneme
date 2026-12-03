@@ -83,31 +83,33 @@ struct GeneratedDoc {
     path_hint: String,
 }
 
+/// The recall mode set one metamorphic comparison runs under.
 #[derive(Clone, Copy)]
-enum ModeKind {
-    Lexical,
-    Vector,
-    Fused,
+struct ModeKind {
+    label: &'static str,
+    mode_set: &'static [mneme_recall::Mode],
 }
 
 impl ModeKind {
+    const LEXICAL: Self = Self {
+        label: "lexical",
+        mode_set: &[mneme_recall::Mode::Lexical],
+    };
+    const VECTOR: Self = Self {
+        label: "vector",
+        mode_set: &[mneme_recall::Mode::Vector],
+    };
+    const FUSED: Self = Self {
+        label: "fused",
+        mode_set: &[mneme_recall::Mode::Lexical, mneme_recall::Mode::Vector],
+    };
+
     fn modes(self) -> std::collections::BTreeSet<mneme_recall::Mode> {
-        match self {
-            ModeKind::Lexical => std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
-            ModeKind::Vector => std::collections::BTreeSet::from([mneme_recall::Mode::Vector]),
-            ModeKind::Fused => std::collections::BTreeSet::from([
-                mneme_recall::Mode::Lexical,
-                mneme_recall::Mode::Vector,
-            ]),
-        }
+        self.mode_set.iter().copied().collect()
     }
 
     const fn label(self) -> &'static str {
-        match self {
-            ModeKind::Lexical => "lexical",
-            ModeKind::Vector => "vector",
-            ModeKind::Fused => "fused",
-        }
+        self.label
     }
 }
 
@@ -434,7 +436,7 @@ fn run_foreign_scope_seed(
     debug_assert_eq!(docs.len(), doc_count);
 
     let query = format!("{} {}", *rng.pick(VOCAB), *rng.pick(VOCAB));
-    let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
+    let modes = [ModeKind::LEXICAL, ModeKind::VECTOR, ModeKind::FUSED];
     let mut baseline = Vec::with_capacity(modes.len());
     for mode in modes {
         let resp = run_query(
@@ -597,7 +599,7 @@ pub fn verify_commit_order_commutation(
     fault: super::FaultInjection,
 ) -> Result<super::RelationReport, String> {
     let target = super::scope_label(TARGET_SCOPE)?;
-    let modes = [ModeKind::Lexical, ModeKind::Vector, ModeKind::Fused];
+    let modes = [ModeKind::LEXICAL, ModeKind::VECTOR, ModeKind::FUSED];
 
     for seed in 0..seeds {
         run_commit_order_seed(seed, fault, &target, modes)?;
@@ -697,7 +699,7 @@ fn verify_retraction_phase(
         workspace,
         phase.target,
         phase.query,
-        ModeKind::Lexical,
+        ModeKind::LEXICAL,
         temporal,
     )?;
     if after_retract
@@ -741,7 +743,7 @@ fn base_target_score(
         &mut ws_base,
         target,
         query,
-        ModeKind::Lexical,
+        ModeKind::LEXICAL,
         mneme_recall::TemporalMode::Current,
     )?;
     Ok(base_lex
@@ -787,7 +789,7 @@ fn run_monotonic_seed(
         &mut ws_boost,
         target,
         &query,
-        ModeKind::Lexical,
+        ModeKind::LEXICAL,
         mneme_recall::TemporalMode::Current,
     )?;
     let boosted_target_pos = boosted_lex

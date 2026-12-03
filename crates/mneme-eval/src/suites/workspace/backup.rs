@@ -33,6 +33,19 @@ fn export(
 ) -> Result<mneme_store::portability::PortableExportReport, String> {
     let (origin, mut workspace) = super::fresh(Box::new(mneme_store::NoFaults))?;
     let scope = super::scope()?;
+    commit_portable_seed(&mut workspace, &scope)?;
+    let report = workspace
+        .export_portable(path, &scope)
+        .map_err(super::store_text)?;
+    drop(workspace);
+    origin.close().map_err(|error| error.to_string())?;
+    Ok(report)
+}
+
+fn commit_portable_seed(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), String> {
     let payload = super::bodies(
         mneme_core::fixtures::fixture_batch()
             .iter()
@@ -46,14 +59,9 @@ fn export(
     );
     let base = workspace.current_revision().map_err(super::store_text)?;
     workspace
-        .commit(super::command(&scope, base, "portable-seed", payload))
+        .commit(super::command(scope, base, "portable-seed", payload))
         .map_err(super::store_text)?;
-    let report = workspace
-        .export_portable(path, &scope)
-        .map_err(super::store_text)?;
-    drop(workspace);
-    origin.close().map_err(|error| error.to_string())?;
-    Ok(report)
+    Ok(())
 }
 
 fn roundtrip(case: &crate::cases::Case) -> Result<(), String> {
