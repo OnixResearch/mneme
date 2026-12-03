@@ -5,16 +5,28 @@ pub(crate) const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum retained PDF size (256 MiB, matching `mneme pages`).
 pub(crate) const MAX_PDF_BYTES: usize = 256 * 1024 * 1024;
 
+/// Resource, accepted media type, and response budget for one fetch.
+pub(crate) struct GetRequest<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) accept: &'a str,
+    pub(crate) max_bytes: usize,
+}
+
 /// Synchronous HTTP GET transport abstraction so all unit tests run offline.
 pub(crate) trait HttpTransport {
-    fn get(&self, url: &str, accept: &str, max_bytes: usize) -> Result<Vec<u8>, String>;
+    fn get(&self, request: GetRequest<'_>) -> Result<Vec<u8>, String>;
 }
 
 /// Production HTTP transport backed by `curl` (HTTPS/HTTP with redirects and timeouts).
 pub(crate) struct Curl;
 
 impl HttpTransport for Curl {
-    fn get(&self, url: &str, accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    fn get(&self, request: GetRequest<'_>) -> Result<Vec<u8>, String> {
+        let GetRequest {
+            url,
+            accept,
+            max_bytes,
+        } = request;
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err(format!("refusing non-HTTP(S) URL: {url}"));
         }
@@ -85,7 +97,8 @@ impl Mock {
 
 #[cfg(test)]
 impl HttpTransport for Mock {
-    fn get(&self, url: &str, _accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    fn get(&self, request: GetRequest<'_>) -> Result<Vec<u8>, String> {
+        let GetRequest { url, max_bytes, .. } = request;
         let result = self
             .responses
             .get(url)

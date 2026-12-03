@@ -87,11 +87,11 @@ pub(crate) fn fetch(
                 .unwrap_or(DEFAULT_ARXIV_API_BASE)
                 .trim_end_matches('/');
             let url = format!("{base}?id_list={}", percent_encode(query_id));
-            let bytes = transport.get(
-                &url,
-                "application/atom+xml, application/xml",
-                super::transport::MAX_METADATA_BYTES,
-            )?;
+            let bytes = transport.get(super::transport::GetRequest {
+                url: &url,
+                accept: "application/atom+xml, application/xml",
+                max_bytes: super::transport::MAX_METADATA_BYTES,
+            })?;
             let xml = std::str::from_utf8(&bytes)
                 .map_err(|_| format!("arXiv response from {url} is not valid UTF-8"))?;
             parse_arxiv_atom(xml, id, overrides.arxiv_pdf_base.as_deref())
@@ -103,11 +103,11 @@ pub(crate) fn fetch(
                 .unwrap_or(DEFAULT_DOI_API_BASE)
                 .trim_end_matches('/');
             let url = format!("{base}/{}", percent_encode(canonical));
-            let bytes = transport.get(
-                &url,
-                "application/json",
-                super::transport::MAX_METADATA_BYTES,
-            )?;
+            let bytes = transport.get(super::transport::GetRequest {
+                url: &url,
+                accept: "application/json",
+                max_bytes: super::transport::MAX_METADATA_BYTES,
+            })?;
             parse_crossref_json(&bytes, id)
         }
     }

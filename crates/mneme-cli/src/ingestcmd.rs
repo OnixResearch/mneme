@@ -425,7 +425,11 @@ fn fetch_pdf_bytes(
     };
     let pdf_url = pdf_url_for(meta)?;
     let bytes = transport
-        .get(pdf_url, "application/pdf", transport::MAX_PDF_BYTES)
+        .get(transport::GetRequest {
+            url: pdf_url,
+            accept: "application/pdf",
+            max_bytes: transport::MAX_PDF_BYTES,
+        })
         .map_err(crate::CliError::Message)?;
     validate_pdf(&bytes, pdf_url)?;
     Ok(Some(bytes))
