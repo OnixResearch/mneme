@@ -20,6 +20,10 @@ impl std::fmt::Display for LineTag {
 }
 
 /// Input format selector for `mneme code ingest-oracle`.
+///
+/// The accepted oracle payload formats are a fixed,
+/// reviewed set; every variant either parses through its own reader or is
+/// deliberately empty at this stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum InputFormat {
     Auto,
@@ -464,6 +468,27 @@ const ED25519_SIG_HEX_LEN: usize = 128;
 const KERNEL_RECEIPT_V2_VERSION: u64 = 2;
 const KERNEL_RECEIPT_LABEL: &str = "mneme-kernel-proof-receipt-v2";
 
+/// Process environment configuration for `just proofs` receipt verification.
+///
+/// The command shell captures this once; receipt parsing and signature checks
+/// receive the captured values and never read process state themselves.
+#[derive(Debug)]
+struct ProofEnvironment {
+    source_root: Option<std::path::PathBuf>,
+    trusted_signers: Option<String>,
+}
+
+impl ProofEnvironment {
+    fn capture() -> Self {
+        let source_root = std::env::var_os("MNEME_KERNEL_SOURCE_ROOT");
+        let trusted_signers = std::env::var("MNEME_TRUSTED_PROOF_SIGNERS");
+        Self {
+            source_root: source_root.map(std::path::PathBuf::from),
+            trusted_signers: trusted_signers.ok(),
+        }
+    }
+}
+
 /// Parse and cryptographically verify a `just proofs` JSON receipt.
 ///
 /// Signed `mneme-kernel-proof-receipt/v2` receipts must pass Ed25519 signature
@@ -474,22 +499,12 @@ const KERNEL_RECEIPT_LABEL: &str = "mneme-kernel-proof-receipt-v2";
 /// `{"ok": true}`) is downgraded to `unverified-claim` and never admitted as
 /// `verified` or `passed`.
 pub(crate) fn parse_just_proofs(text: &str) -> Result<Vec<ParsedVerdict>, String> {
-    let source_root = std::env::var_os("MNEME_KERNEL_SOURCE_ROOT").map(std::path::PathBuf::from);
-    parse_just_proofs_with_root(text, source_root.as_deref())
-}
-
-pub(crate) fn parse_just_proofs_with_root(
-    text: &str,
-    source_root: Option<&std::path::Path>,
-) -> Result<Vec<ParsedVerdict>, String> {
-    let trusted_signers = std::env::var("MNEME_TRUSTED_PROOF_SIGNERS").ok();
-    parse_just_proofs_with_environment(text, source_root, trusted_signers.as_deref())
+    parse_just_proofs_with_environment(text, &ProofEnvironment::capture())
 }
 
 fn parse_just_proofs_with_environment(
     text: &str,
-    source_root: Option<&std::path::Path>,
-    trusted_signers: Option<&str>,
+    environment: &ProofEnvironment,
 ) -> Result<Vec<ParsedVerdict>, String> {
     let cleaned = strip_trailing_kernel_summary(text.trim());
     let value: serde_json::Value =
@@ -497,7 +512,11 @@ fn parse_just_proofs_with_environment(
     if value.get("format").and_then(serde_json::Value::as_str)
         == Some(mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT)
     {
-        let verified = verify_kernel_proof_receipt_v2(&value, source_root, trusted_signers)?;
+        let verified = verify_kernel_proof_receipt_v2(
+            &value,
+            environment.source_root.as_deref(),
+            environment.trusted_signers.as_deref(),
+        )?;
         return Ok(vec![verified]);
     }
     Ok(vec![legacy_proof_verdict(&value)?])

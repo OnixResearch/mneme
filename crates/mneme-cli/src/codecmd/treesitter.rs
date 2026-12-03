@@ -273,6 +273,9 @@ pub(crate) struct ParsedSymbol {
 }
 
 /// Kind of symbolic reference extracted prior to cross-file linking.
+///
+/// The extracted reference taxonomy is deliberately
+/// closed; an added kind must state how it resolves to graph edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ReferenceKind {
     Imports,
@@ -827,6 +830,10 @@ fn collect_rust_use_paths(
     }
 }
 
+/// Work item for the explicit-stack Rust `use` tree walk.
+///
+/// Traversal frames are either a node visit or a prefix
+/// pop; the same walk loop must handle any added frame kind.
 enum RustUseFrame<'a> {
     Visit(tree_sitter::Node<'a>),
     PopPrefix(usize),
@@ -1603,6 +1610,10 @@ fn collect_nix_node(
     walk.run(ctx);
 }
 
+/// Work item for the explicit-stack Nix binding walk.
+///
+/// Traversal frames are either a node visit or a prefix
+/// pop; the same walk loop must handle any added frame kind.
 enum NixFrame<'a> {
     Visit {
         node: tree_sitter::Node<'a>,

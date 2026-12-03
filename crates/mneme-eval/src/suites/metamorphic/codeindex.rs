@@ -24,12 +24,15 @@ struct CodeGraphSnapshot {
     relations: std::collections::BTreeSet<(String, String, String)>,
 }
 
-static MNEME_BINARY: std::sync::OnceLock<Result<std::path::PathBuf, String>> =
-    std::sync::OnceLock::new();
+static MNEME_BINARY: std::sync::LazyLock<Result<std::path::PathBuf, String>> =
+    std::sync::LazyLock::new(|| {
+        let override_path = process_env("MNEME_BIN").map(std::path::PathBuf::from);
+        resolve_cli_binary(override_path, || process_env("CARGO"))
+    });
 
 /// Locate (or build once if running `cargo test -p mneme-eval` standalone) the `mneme` CLI binary.
 pub(crate) fn cli_binary() -> Result<std::path::PathBuf, String> {
-    MNEME_BINARY.get_or_init(resolve_cli_binary).clone()
+    (*MNEME_BINARY).clone()
 }
 
 /// Find the CLI binary beside a `target/<profile>/deps/<test-bin>` executable.
@@ -44,24 +47,22 @@ fn sibling_binary(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     sibling.is_file().then_some(sibling)
 }
 
-fn resolve_cli_binary() -> Result<std::path::PathBuf, String> {
-    if let Some(explicit) = explicit_binary_override() {
+fn resolve_cli_binary(
+    override_path: Option<std::path::PathBuf>,
+    cargo_program: impl FnOnce() -> Option<String>,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(explicit) = override_path.filter(|path| path.is_file()) {
         return Ok(explicit);
     }
     if let Some(found) = executable_or_sibling_binary() {
         return Ok(found);
     }
-    build_cli_binary()
+    build_cli_binary(cargo_program)
 }
 
 /// Read one process environment variable at the suite's shell boundary.
 fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
-}
-
-fn explicit_binary_override() -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(process_env("MNEME_BIN")?);
-    path.is_file().then_some(path)
 }
 
 fn executable_or_sibling_binary() -> Option<std::path::PathBuf> {
@@ -75,10 +76,12 @@ fn executable_or_sibling_binary() -> Option<std::path::PathBuf> {
 
 /// Fallback for `cargo test -p mneme-eval` when `mneme` has not been compiled
 /// yet: build `mneme-cli` once in the current workspace.
-fn build_cli_binary() -> Result<std::path::PathBuf, String> {
+fn build_cli_binary(
+    cargo_program: impl FnOnce() -> Option<String>,
+) -> Result<std::path::PathBuf, String> {
     let workspace_root = workspace_root()?;
-    let cargo = process_env("CARGO").unwrap_or_else(|| "cargo".to_owned());
-    run_cargo_build(&cargo, workspace_root)?;
+    let cargo_program = cargo_program();
+    run_cargo_build(cargo_program.as_deref().unwrap_or("cargo"), workspace_root)?;
     built_binary_path(workspace_root)
 }
 

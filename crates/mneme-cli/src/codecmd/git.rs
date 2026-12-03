@@ -4,6 +4,10 @@
 //! `git ls-tree`, `git cat-file`, `git diff`).
 
 /// File-level change status returned by `git diff --name-status`.
+///
+/// Git's normalized change kinds are a fixed protocol
+/// set; an unrecognized status is rejected by the reader instead of being
+/// mapped to a default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffKind {
     Added,
@@ -92,6 +96,11 @@ pub(crate) fn diff_revisions(
     parse_diff_records(&output)
 }
 
+/// Path shape of one `git diff --name-status` record.
+///
+/// A record is single-path, rename-shaped, or copy-shaped,
+/// and each shape consumes a different number of following NUL-terminated
+/// fields.
 #[derive(Clone, Copy)]
 enum PathStatus {
     Single(DiffKind),

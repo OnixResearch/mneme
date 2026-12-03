@@ -7,6 +7,9 @@ pub(crate) mod oracle;
 pub(crate) mod treesitter;
 
 /// Code indexing and analysis subcommands.
+///
+/// The code-command surface is deliberately closed; every
+/// variant must be wired to exactly one reviewed dispatch arm.
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
     /// Index a Git repository into Mneme source blobs, symbol entities, and
@@ -2728,6 +2731,10 @@ fn oracle_verdict_seed(verdict: &oracle::ParsedVerdict, rev_tag: &str, idx: usiz
     )
 }
 
+/// Filter applied to document scopes while scanning for symbol references.
+///
+/// A filter is either one exact scope or one scope class,
+/// and both forms are matched explicitly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DocScopeFilter {
     Exact(mneme_core::ScopeId),
@@ -3243,6 +3250,10 @@ fn doc_rel_properties() -> mneme_core::Value {
     )])
 }
 
+/// Classification of one inline backtick span at a scan position.
+///
+/// The scanner must distinguish a complete span, an
+/// unterminated tail, and ordinary text for every scanned position.
 enum InlineSpan<'a> {
     Complete { end: usize, content: &'a str },
     Unterminated,
@@ -3281,6 +3292,10 @@ fn fenced_block_end(bytes: &[u8], text: &str, idx: usize) -> Option<Option<usize
     Some(Some(fence_start.saturating_add(end).saturating_add(3)))
 }
 
+/// Control-flow step returned by backtick scanning.
+///
+/// The scan loop consumes exactly these three decisions,
+/// so a new step must be handled by the loop rather than fall through.
 enum ScanStep {
     Continue(usize),
     Stop,
