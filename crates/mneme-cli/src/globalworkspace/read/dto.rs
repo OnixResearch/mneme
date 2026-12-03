@@ -84,7 +84,7 @@ pub struct WorkspaceClaimItem {
     pub independent_event_count: Option<u64>,
     pub text_truncated: bool,
     pub source_refs: Vec<crate::globalworkspace::SourceRef>,
-    pub conflict_flags: Vec<super::ConflictFlag>,
+    pub conflict_flags: Vec<super::support::ConflictFlag>,
     pub recent_retraction_flags: Vec<RecentRetractionFlag>,
     #[serde(default)]
     pub argumentation: WorkspaceArgumentationVerdict,
@@ -102,10 +102,10 @@ pub struct WorkspaceBundle {
     pub query: String,
     pub scope: Option<String>,
     pub at: String,
-    pub budget: super::WorkspaceBudget,
-    pub epistemic_summary: super::EpistemicSummary,
+    pub budget: super::support::WorkspaceBudget,
+    pub epistemic_summary: super::support::EpistemicSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub abstention_signal: Option<super::AbstentionSignal>,
+    pub abstention_signal: Option<super::support::AbstentionSignal>,
     pub items: Vec<WorkspaceClaimItem>,
 }
 
