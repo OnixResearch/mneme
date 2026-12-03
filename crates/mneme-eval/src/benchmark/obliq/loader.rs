@@ -266,7 +266,7 @@ fn validate_queries(path: &std::path::Path, queries: &[Query]) -> Result<(), Str
         return Err(format!("{} has no queries", path.display()));
     }
     let mut seen = std::collections::HashSet::with_capacity(queries.len());
-    for query in &queries {
+    for query in queries {
         validate_query(path, query, &mut seen)?;
     }
     Ok(())

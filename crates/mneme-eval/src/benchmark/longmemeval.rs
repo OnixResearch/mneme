@@ -408,7 +408,11 @@ impl<'a> Scorer<'a> {
     ) -> std::collections::BTreeMap<String, super::report::QueryResult> {
         let mut results = self.bm25_all(&corpus.texts, &instance.question, retrievers);
         let texts: Vec<&str> = corpus.texts.iter().map(String::as_str).collect();
-        results.extend(self.mneme(&texts, &instance.question, retrievers, ingest));
+        results.extend(
+            self.mneme(&texts, &instance.question, retrievers, ingest)
+                .into_iter()
+                .map(|(retriever, result)| (retriever.id().to_owned(), result)),
+        );
         results
     }
 

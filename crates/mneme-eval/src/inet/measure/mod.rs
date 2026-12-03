@@ -504,7 +504,7 @@ fn generated_rows(count: usize, domain: &super::protocol::ScoreDomain) -> Vec<(i
     ) else {
         return Vec::new();
     };
-    let rows = (0_u64..)
+    let rows: Vec<(i64, i64)> = (0_u64..)
         .take(count)
         .map(|index| {
             let x = index.wrapping_mul(X_STEP) % span;

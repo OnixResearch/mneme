@@ -156,7 +156,7 @@ pub fn run() -> iced::Result {
     match launch::parse_args() {
         Ok(Startup::Run(config, choice)) => run_application(config, choice),
         Ok(Startup::RenderShell(config)) => {
-            print_shell_render(&config);
+            print_headless_report(&config);
             Ok(())
         }
         Ok(Startup::Help) => {
@@ -174,7 +174,7 @@ pub fn run() -> iced::Result {
     }
 }
 
-fn print_shell_render(config: &Config) {
+fn print_headless_report(config: &Config) {
     match render_headless_report(config) {
         Ok(report) => println!("{report}"),
         Err(error) => {
@@ -4849,10 +4849,10 @@ fn view(state: &State) -> iced::Element<'_, Message> {
     if let Some(dialog) = onboarding::view(state) {
         return dialog;
     }
-    with_key_routing(state, dialog_stack(state, responsive_shell(state)))
+    with_key_routing(state, dialog_stack(state, responsive_layout(state)))
 }
 
-fn responsive_shell(state: &State) -> iced::Element<'_, Message> {
+fn responsive_layout(state: &State) -> iced::Element<'_, Message> {
     // The pane arrangement follows the width the compositor actually gives the
     // window, not the width it asked for.
     iced::widget::responsive(move |size| {
