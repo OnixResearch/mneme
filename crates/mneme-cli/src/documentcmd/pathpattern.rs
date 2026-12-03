@@ -12,18 +12,18 @@ impl<'a> Pattern<'a> {
             self.0.split('/'),
             path.split('/'),
             |part| part == "**",
-            matches_segment,
+            |pattern, segment| Pattern::new(pattern).matches_segment(segment),
         )
     }
-}
 
-fn matches_segment(pattern: &str, text: &str) -> bool {
-    scan(
-        pattern.chars(),
-        text.chars(),
-        |token| token == '*',
-        |token, scalar| token == '?' || token == scalar,
-    )
+    fn matches_segment(&self, segment: &str) -> bool {
+        scan(
+            self.0.chars(),
+            segment.chars(),
+            |token| token == '*',
+            |token, scalar| token == '?' || token == scalar,
+        )
+    }
 }
 
 /// Each star initially consumes nothing. When a later token fails, extend the
