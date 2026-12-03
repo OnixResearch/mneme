@@ -48,7 +48,7 @@ fn write(root: &std::path::Path, relative: &str, contents: &str) {
     std::fs::write(path, contents).expect("write fixture");
 }
 
-fn read_required(root: &std::path::Path) -> mneme_eval::RequiredCapabilities {
+fn read_required(root: &std::path::Path) -> mneme_eval::cases::RequiredCapabilities {
     serde_json::from_str(&std::fs::read_to_string(root.join("required.json")).expect("required"))
         .expect("required JSON")
 }
@@ -329,13 +329,13 @@ fn missing_runner_is_unimplemented_and_never_satisfied() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let typed = report
         .capabilities
         .iter()
         .find(|capability| capability.capability == "typed-records")
         .expect("typed-records");
-    assert_eq!(typed.status, mneme_eval::Status::Passed);
+    assert_eq!(typed.status, mneme_eval::summary::Status::Passed);
     assert_eq!(
         report.totals.passed,
         fixture_case_count(&root, "typed-records/transport.json"),
@@ -347,7 +347,7 @@ fn missing_runner_is_unimplemented_and_never_satisfied() {
         .iter()
         .find(|capability| capability.capability == "workspace-transactions")
         .expect("workspace");
-    assert_eq!(workspace.status, mneme_eval::Status::Unimplemented);
+    assert_eq!(workspace.status, mneme_eval::summary::Status::Unimplemented);
     assert!(!report.satisfied);
     assert!(
         report
@@ -360,7 +360,10 @@ fn missing_runner_is_unimplemented_and_never_satisfied() {
         .iter()
         .find(|suite| suite.id == "workspace/no-such-runner")
         .expect("unregistered suite is recorded");
-    assert_eq!(unregistered.status, mneme_eval::Status::Unimplemented);
+    assert_eq!(
+        unregistered.status,
+        mneme_eval::summary::Status::Unimplemented
+    );
     assert!(
         unregistered
             .detail
@@ -416,7 +419,7 @@ fn failed_and_skipped_cases_are_not_passes() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let total = fixture_case_count(&root, "typed-records/transport.json");
     assert_eq!(report.totals.failed, 1);
     assert_eq!(report.totals.skipped, 1);
@@ -428,7 +431,7 @@ fn failed_and_skipped_cases_are_not_passes() {
         .iter()
         .find(|case| case.id == "leading-zero-integer-is-rejected")
         .expect("failed case is recorded");
-    assert_eq!(failed.status, mneme_eval::Status::Failed);
+    assert_eq!(failed.status, mneme_eval::summary::Status::Failed);
     assert!(
         failed
             .detail
@@ -441,7 +444,7 @@ fn failed_and_skipped_cases_are_not_passes() {
         .iter()
         .find(|case| case.id == "symbol-survives-json")
         .expect("skipped case is recorded");
-    assert_eq!(skipped.status, mneme_eval::Status::Skipped);
+    assert_eq!(skipped.status, mneme_eval::summary::Status::Skipped);
     assert!(
         skipped
             .detail
@@ -452,28 +455,28 @@ fn failed_and_skipped_cases_are_not_passes() {
 
 #[test]
 fn a_declared_skip_never_hides_a_failure() {
-    let failed = mneme_eval::CaseOutcome::resolved(
+    let failed = mneme_eval::summary::CaseOutcome::resolved(
         "skipped-but-failed",
         Some("reader adapter unavailable"),
         Err("retrieval is Failed, expected Passed".to_owned()),
     );
-    assert_eq!(failed.status, mneme_eval::Status::Failed);
+    assert_eq!(failed.status, mneme_eval::summary::Status::Failed);
     assert!(
         failed
             .detail
             .as_deref()
             .is_some_and(|detail| detail.contains("retrieval is Failed"))
     );
-    let skipped = mneme_eval::CaseOutcome::resolved(
+    let skipped = mneme_eval::summary::CaseOutcome::resolved(
         "declared-skip",
         Some("reader adapter unavailable"),
         Ok(()),
     );
-    assert_eq!(skipped.status, mneme_eval::Status::Skipped);
-    let passed = mneme_eval::CaseOutcome::resolved("passing", None, Ok(()));
-    assert_eq!(passed.status, mneme_eval::Status::Passed);
-    let suite = mneme_eval::SuiteOutcome::from_cases("s", "c", vec![failed]);
-    assert_eq!(suite.status, mneme_eval::Status::Failed);
+    assert_eq!(skipped.status, mneme_eval::summary::Status::Skipped);
+    let passed = mneme_eval::summary::CaseOutcome::resolved("passing", None, Ok(()));
+    assert_eq!(passed.status, mneme_eval::summary::Status::Passed);
+    let suite = mneme_eval::summary::SuiteOutcome::from_cases("s", "c", vec![failed]);
+    assert_eq!(suite.status, mneme_eval::summary::Status::Failed);
 }
 
 #[test]
@@ -493,9 +496,9 @@ fn required_suite_without_fixtures_is_unimplemented() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let suite = &report.suites[0];
-    assert_eq!(suite.status, mneme_eval::Status::Unimplemented);
+    assert_eq!(suite.status, mneme_eval::summary::Status::Unimplemented);
     assert_eq!(report.totals.passed, 0);
     assert_eq!(report.totals.unimplemented, 1);
     assert!(!report.satisfied);
@@ -507,7 +510,7 @@ fn an_empty_capability_list_is_not_satisfied() {
     write(&root, "manifest.json", &manifest_with(""));
     write(&root, "required.json", &required_for(&root, ""));
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     assert!(report.capabilities.is_empty());
     assert!(!report.satisfied);
     assert!(
@@ -536,9 +539,12 @@ fn a_capability_without_suites_is_unimplemented() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let capability = &report.capabilities[0];
-    assert_eq!(capability.status, mneme_eval::Status::Unimplemented);
+    assert_eq!(
+        capability.status,
+        mneme_eval::summary::Status::Unimplemented
+    );
     assert!(
         capability
             .detail
@@ -579,9 +585,12 @@ fn a_suite_with_zero_cases_is_unimplemented_and_counted() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     assert_eq!(fixture_case_count(&root, "typed-records/transport.json"), 0);
-    assert_eq!(report.suites[0].status, mneme_eval::Status::Unimplemented);
+    assert_eq!(
+        report.suites[0].status,
+        mneme_eval::summary::Status::Unimplemented
+    );
     assert!(
         report.suites[0]
             .detail
@@ -623,14 +632,14 @@ fn suite_labels_come_from_the_required_file() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let unrequired = report
         .suites
         .iter()
         .find(|suite| suite.id == "typed-records/schema")
         .expect("optional suite stays visible");
     assert_eq!(unrequired.capability, "unassigned");
-    assert_eq!(unrequired.status, mneme_eval::Status::Passed);
+    assert_eq!(unrequired.status, mneme_eval::summary::Status::Passed);
     let required_suite = report
         .suites
         .iter()
@@ -678,19 +687,19 @@ fn dropping_a_declared_case_from_a_pinned_fixture_fails_the_suite() {
         "typed-records/transport.json",
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let suite = report
         .suites
         .iter()
         .find(|suite| suite.id == "typed-records/transport")
         .expect("required suite");
-    assert_eq!(suite.status, mneme_eval::Status::Failed);
+    assert_eq!(suite.status, mneme_eval::summary::Status::Failed);
     let refused = suite
         .cases
         .iter()
         .find(|case| case.id == missing)
         .expect("the missing case is recorded");
-    assert_eq!(refused.status, mneme_eval::Status::Failed);
+    assert_eq!(refused.status, mneme_eval::summary::Status::Failed);
     let detail = refused
         .detail
         .as_deref()
@@ -735,19 +744,19 @@ fn dropping_a_declared_case_from_an_unpinned_fixture_fails_the_suite() {
     );
     declare_committed_cases(&root, "ui/launcher", "ui/launcher.json");
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let suite = report
         .suites
         .iter()
         .find(|suite| suite.id == "ui/launcher")
         .expect("required suite");
-    assert_eq!(suite.status, mneme_eval::Status::Failed);
+    assert_eq!(suite.status, mneme_eval::summary::Status::Failed);
     let refused = suite
         .cases
         .iter()
         .find(|case| case.id == missing)
         .expect("the missing case is recorded");
-    assert_eq!(refused.status, mneme_eval::Status::Failed);
+    assert_eq!(refused.status, mneme_eval::summary::Status::Failed);
     assert_eq!(
         refused.detail.as_deref(),
         Some("required case is missing from the fixture"),
@@ -791,19 +800,19 @@ fn an_undeclared_fixture_case_fails_the_suite() {
         }),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     let suite = report
         .suites
         .iter()
         .find(|suite| suite.id == "ui/launcher")
         .expect("required suite");
-    assert_eq!(suite.status, mneme_eval::Status::Failed);
+    assert_eq!(suite.status, mneme_eval::summary::Status::Failed);
     let undeclared = suite
         .cases
         .iter()
         .find(|case| case.id == "undeclared-launcher-case")
         .expect("the undeclared case is recorded");
-    assert_eq!(undeclared.status, mneme_eval::Status::Failed);
+    assert_eq!(undeclared.status, mneme_eval::summary::Status::Failed);
     let detail = undeclared
         .detail
         .as_deref()
@@ -834,7 +843,7 @@ fn a_required_file_must_declare_its_case_lists() {
     }"#;
     let load = |text: &str| {
         write(&root, "required.json", text);
-        mneme_eval::load_required(&root.join("required.json"))
+        mneme_eval::entry::load_required(&root.join("required.json"))
     };
     load(valid).expect("a file that declares its case lists loads");
     let without = load(
@@ -959,7 +968,8 @@ fn duplicate_fixture_entries_are_rejected() {
         ),
     );
     let required = read_required(&root);
-    let error = mneme_eval::run(&root, &required, None).expect_err("duplicate ids are refused");
+    let error =
+        mneme_eval::entry::run(&root, &required, None).expect_err("duplicate ids are refused");
     assert!(
         error.to_string().contains("duplicate fixture entry id"),
         "{error}"
@@ -1010,7 +1020,8 @@ fn duplicate_case_ids_are_rejected() {
         ),
     );
     let required = read_required(&root);
-    let error = mneme_eval::run(&root, &required, None).expect_err("duplicate cases are refused");
+    let error =
+        mneme_eval::entry::run(&root, &required, None).expect_err("duplicate cases are refused");
     assert!(error.to_string().contains("duplicate case id"), "{error}");
 }
 
@@ -1045,7 +1056,7 @@ fn manifest_entries_escaping_the_fixture_root_are_rejected() {
         );
         let required = read_required(&root);
         let error =
-            mneme_eval::run(&root, &required, None).expect_err("escaping paths are refused");
+            mneme_eval::entry::run(&root, &required, None).expect_err("escaping paths are refused");
         assert!(
             error.to_string().contains("canonical relative path"),
             "{error}"
@@ -1077,7 +1088,7 @@ fn reports_record_the_exact_bytes_they_read() {
         ),
     );
     let required = read_required(&root);
-    let report = mneme_eval::run(&root, &required, Some("2026-01-01T00:00:00Z".to_owned()))
+    let report = mneme_eval::entry::run(&root, &required, Some("2026-01-01T00:00:00Z".to_owned()))
         .expect("harness run");
     assert!(report.satisfied, "the committed transport suite passes");
     let manifest_bytes = std::fs::read(root.join("manifest.json")).expect("manifest bytes");
@@ -1118,17 +1129,19 @@ fn generated_at_must_be_an_rfc3339_timestamp() {
         ),
     );
     let required = read_required(&root);
-    let error = mneme_eval::run(
+    let error = mneme_eval::entry::run(
         &root,
         &required,
         Some("not a timestamp; trust me".to_owned()),
     )
     .expect_err("free-form timestamps are refused");
     assert!(error.to_string().contains("RFC 3339"), "{error}");
-    assert!(mneme_eval::is_rfc3339("2026-01-01T00:00:00Z"));
-    assert!(mneme_eval::is_rfc3339("2026-01-01T00:00:00.250+02:00"));
-    assert!(!mneme_eval::is_rfc3339("2026-13-01T00:00:00Z"));
-    assert!(!mneme_eval::is_rfc3339("2026-01-01T00:00:00"));
+    assert!(mneme_eval::summary::is_rfc3339("2026-01-01T00:00:00Z"));
+    assert!(mneme_eval::summary::is_rfc3339(
+        "2026-01-01T00:00:00.250+02:00"
+    ));
+    assert!(!mneme_eval::summary::is_rfc3339("2026-13-01T00:00:00Z"));
+    assert!(!mneme_eval::summary::is_rfc3339("2026-01-01T00:00:00"));
 }
 
 #[test]
@@ -1154,11 +1167,11 @@ fn a_stale_report_can_be_removed_before_a_run_and_written_atomically() {
         "report.json",
         r#"{"format": "mneme.evaluation-report", "satisfied": true}"#,
     );
-    mneme_eval::invalidate_report(&path).expect("stale report removed");
+    mneme_eval::summary::invalidate_report(&path).expect("stale report removed");
     assert!(!path.exists());
-    mneme_eval::invalidate_report(&path).expect("absent report is not an error");
+    mneme_eval::summary::invalidate_report(&path).expect("absent report is not an error");
 
-    let report = mneme_eval::run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::entry::run(&root, &required, None).expect("harness run");
     report.write_atomic(&path).expect("atomic report write");
     let stored: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("report"))
@@ -1184,7 +1197,7 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
     );
     write(&root, "required.json", &required_for(&root, ""));
     let required = read_required(&root);
-    assert!(mneme_eval::run(&root, &required, None).is_err());
+    assert!(mneme_eval::entry::run(&root, &required, None).is_err());
 
     write(
         &root,
@@ -1204,7 +1217,7 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
         }"#,
     );
     let required = read_required(&root);
-    assert!(mneme_eval::run(&root, &required, None).is_err());
+    assert!(mneme_eval::entry::run(&root, &required, None).is_err());
 }
 
 #[test]
@@ -1255,9 +1268,9 @@ fn task_case(
     serde_json::from_value(value).expect("task case")
 }
 
-fn synthetic_history() -> mneme_eval::SyntheticHistory {
+fn synthetic_history() -> mneme_eval::entry::SyntheticHistory {
     let source = b"The Cedar project uses SQLite.\n";
-    let history: mneme_eval::SyntheticHistory = serde_json::from_value(serde_json::json!({
+    let history: mneme_eval::entry::SyntheticHistory = serde_json::from_value(serde_json::json!({
         "format": "mneme.synthetic-history",
         "version": 1,
         "historyId": "history-inline",
@@ -1434,25 +1447,25 @@ fn baseline_run(
     mneme_eval::comparisons::BaselineRun {
         family,
         ablation,
-        manifest: mneme_eval::RunManifest {
-            format: mneme_eval::RUN_MANIFEST_FORMAT.to_owned(),
-            version: mneme_eval::RUN_SCHEMA_VERSION,
+        manifest: mneme_eval::runmanifest::RunManifest {
+            format: mneme_eval::runmanifest::RUN_MANIFEST_FORMAT.to_owned(),
+            version: mneme_eval::runmanifest::RUN_SCHEMA_VERSION,
             run_id: format!("{}-run", family.name()),
             run_kind: mneme_eval::runmanifest::RunKind::AuthoredIngestion,
             fixture_manifest_digest: digest_hex("ab"),
-            backend: mneme_eval::BackendAdapterDescriptor {
+            backend: mneme_eval::runmanifest::BackendAdapterDescriptor {
                 format: mneme_eval::runmanifest::BACKEND_ADAPTER_FORMAT.to_owned(),
-                version: mneme_eval::RUN_SCHEMA_VERSION,
+                version: mneme_eval::runmanifest::RUN_SCHEMA_VERSION,
                 adapter: "mneme-structured".to_owned(),
                 source_revision: "adapter-rev-1".to_owned(),
                 license: "AGPL-3.0-or-later".to_owned(),
-                availability: mneme_eval::BackendAvailability::Available,
+                availability: mneme_eval::runmanifest::BackendAvailability::Available,
                 capabilities: vec!["structured".to_owned()],
                 max_items: 8,
                 max_context_bytes: 4096,
                 max_time_ms: 500,
             },
-            reader: mneme_eval::ReaderDescriptor {
+            reader: mneme_eval::runmanifest::ReaderDescriptor {
                 identity: "deterministic-reader".to_owned(),
                 source_revision: "reader-rev-1".to_owned(),
                 instructions_digest: digest_hex("cd"),

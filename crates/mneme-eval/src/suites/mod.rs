@@ -71,6 +71,11 @@ pub(crate) mod ui;
 pub(crate) mod voicenotes;
 mod workspace;
 
+/// Run a branching-scenario contract fixture.
+pub use crate::branching::run_file;
+/// Run a whisper.cpp tool stand-in for the voice-notes suite.
+pub use crate::standin::{recognize, speech_segments};
+
 /// A registered suite runner.
 pub type Executor = fn(
     &std::path::Path,

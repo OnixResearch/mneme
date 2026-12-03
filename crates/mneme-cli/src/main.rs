@@ -741,6 +741,8 @@ enum RecordCommand {
 }
 
 #[derive(Subcommand)]
+// The evaluation subcommand set is closed; a new subcommand must update this dispatch.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum EvalCommand {
     /// Frozen speech/page/ink quality and production capture lifecycle evaluation.
     Capture {
@@ -802,6 +804,8 @@ enum EvalCommand {
 
 /// The whisper.cpp tools the voice notes suite stands in for.
 #[derive(Subcommand)]
+// The stand-in tool set is closed; a new tool must update this dispatch.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum StandInTool {
     /// `whisper-cli`: write the words of each `--file` beside it.
     Recognize {
@@ -1266,11 +1270,11 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
 fn stand_in(tool: StandInTool) -> Result<std::process::ExitCode, CliError> {
     match tool {
         StandInTool::Recognize { arguments } => {
-            mneme_eval::standin::recognize(&arguments).map_err(CliError::Message)?;
+            mneme_eval::suites::recognize(&arguments).map_err(CliError::Message)?;
         }
         StandInTool::SpeechSegments { arguments } => {
             let report =
-                mneme_eval::standin::speech_segments(&arguments).map_err(CliError::Message)?;
+                mneme_eval::suites::speech_segments(&arguments).map_err(CliError::Message)?;
             write_stdout(&report)?;
         }
     }
@@ -1299,11 +1303,11 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             allow_incomplete,
             generated_at,
         } => {
-            let required: mneme_eval::RequiredCapabilities =
-                mneme_eval::load_required(&required)
+            let required: mneme_eval::cases::RequiredCapabilities =
+                mneme_eval::entry::load_required(&required)
                     .map_err(|error| CliError::Message(error.to_string()))?;
             let generated_at = match generated_at {
-                Some(value) if mneme_eval::is_rfc3339(&value) => Some(value),
+                Some(value) if mneme_eval::summary::is_rfc3339(&value) => Some(value),
                 Some(value) => {
                     return Err(CliError::Message(format!(
                         "--generated-at {value:?} is not an RFC 3339 timestamp"
@@ -1313,10 +1317,10 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             };
             // A run that aborts must never leave the previous satisfying report
             // in place, so the destination is removed before the harness runs.
-            mneme_eval::invalidate_report(&report).map_err(|error| {
+            mneme_eval::summary::invalidate_report(&report).map_err(|error| {
                 CliError::Message(format!("cannot remove {}: {error}", report.display()))
             })?;
-            let outcome = mneme_eval::run(&fixtures, &required, generated_at)
+            let outcome = mneme_eval::entry::run(&fixtures, &required, generated_at)
                 .map_err(|error| CliError::Message(error.to_string()))?;
             outcome.write_atomic(&report).map_err(|error| {
                 CliError::Message(format!("cannot write {}: {error}", report.display()))
@@ -1340,7 +1344,7 @@ fn branching(
     fixture: &std::path::Path,
     report: &std::path::Path,
 ) -> Result<std::process::ExitCode, CliError> {
-    let observed = mneme_eval::branching::run_file(fixtures, fixture).map_err(CliError::Message)?;
+    let observed = mneme_eval::suites::run_file(fixtures, fixture).map_err(CliError::Message)?;
     let value =
         serde_json::to_value(&observed).map_err(|error| CliError::Message(error.to_string()))?;
     let bytes =
@@ -1364,7 +1368,7 @@ fn branching(
 /// never tolerates a failed case, because that is a regression rather than a
 /// gap, and a report that says otherwise would be untruthful.
 fn eval_exit(
-    outcome: &mneme_eval::Report,
+    outcome: &mneme_eval::summary::Report,
     allow_incomplete: bool,
 ) -> Result<std::process::ExitCode, CliError> {
     if outcome.totals.failed > 0 {

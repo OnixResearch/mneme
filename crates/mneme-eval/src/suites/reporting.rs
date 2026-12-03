@@ -1,7 +1,7 @@
 //! Report gates, metrics, budgets, and latency over real harness runs.
 //!
 //! Every case writes a scratch fixture root, runs the real harness over it with
-//! [`crate::run`], and compares the report's machine fields, its human rendering
+//! [`crate::entry::run`], and compares the report's machine fields, its human rendering
 //! and its on-disk artifact with expectations authored in its fixture. No
 //! [`crate::summary::Report`] is built by hand here, so a defect in aggregation,
 //! digest binding, skip resolution or rendering makes a case fail.
@@ -132,7 +132,7 @@ fn run_case(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), Str
 
 /// Attach the declared latency and quality observations to the real run.
 ///
-/// The report comes from `crate::run`; the observations are produced by the
+/// The report comes from `crate::entry::run`; the observations are produced by the
 /// production summary functions (`Latency::from_samples`) and attached by the
 /// production `Report::with_metrics` path, so nothing here is a hand-built
 /// report. The declared summary values are checked against the observed ones
@@ -197,7 +197,7 @@ fn write_and_run(
 ) -> Result<(crate::summary::Report, Vec<String>), String> {
     let (manifest_bytes, written) = write_scratch_root(real_root, scratch_root, spec)?;
     let required = required_capabilities(real_root, scratch_root, &spec.required)?;
-    let report = crate::run(scratch_root, &required, None)
+    let report = crate::entry::run(scratch_root, &required, None)
         .map_err(|error| format!("the harness run failed: {error}"))?;
     check_manifest_digest(&report, &manifest_bytes, spec)?;
     Ok((report, written))

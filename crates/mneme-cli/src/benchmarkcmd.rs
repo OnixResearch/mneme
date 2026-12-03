@@ -163,7 +163,7 @@ fn options(
 
 /// Remove a previous report so an aborted run cannot leave it in place.
 fn invalidate(report: &std::path::Path) -> Result<(), crate::CliError> {
-    mneme_eval::invalidate_report(report).map_err(|error| {
+    mneme_eval::summary::invalidate_report(report).map_err(|error| {
         crate::CliError::Message(format!("cannot remove {}: {error}", report.display()))
     })
 }

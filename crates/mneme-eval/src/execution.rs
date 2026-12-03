@@ -20,18 +20,18 @@ const ACTOR: &str = "evaluation-runner";
 /// fixtures, so the bound is a fixed, readable limit rather than a guess.
 const MAX_HISTORY_RECORDS: usize = 16;
 /// The context construction protocol every executed mode uses.
-pub const CONTEXT_BUILDER: &str = "mneme-recall/excerpt-packing-v1";
+pub(crate) const CONTEXT_BUILDER: &str = "mneme-recall/excerpt-packing-v1";
 /// The unit the reader counts context in.
-pub const TOKENIZER: &str = "utf8-bytes-v1";
+pub(crate) const TOKENIZER: &str = "utf8-bytes-v1";
 /// The scoring protocol: exact value match plus a citation on the authored span.
-pub const SCORING_PROTOCOL: &str = "exact-match+authored-span/v1";
+pub(crate) const SCORING_PROTOCOL: &str = "exact-match+authored-span/v1";
 /// The only tool an executed run permits.
-pub const PERMITTED_TOOL: &str = "recall";
+pub(crate) const PERMITTED_TOOL: &str = "recall";
 
 /// One executed run's request limits, declared by the fixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Limits {
+pub(crate) struct Limits {
     pub max_items: usize,
     pub max_context_bytes: usize,
     pub max_quote_bytes: usize,
@@ -41,7 +41,7 @@ pub struct Limits {
 /// One recall mode set the executed run exercises in-process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Mode {
+pub(crate) enum Mode {
     NoMemory,
     Lexical,
     Vector,
@@ -95,7 +95,7 @@ impl Mode {
 
 /// Where one measured question's outcome belongs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     /// The reading stage passed.
     Correct,
     /// The retrieved context did not support the answer; oracle evidence did.
@@ -120,7 +120,7 @@ impl Verdict {
 
 /// One question's measured outcome in one mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuestionRecord {
+pub(crate) struct QuestionRecord {
     pub question: String,
     pub claim: String,
     /// Whether the label is scored (known or unknown, not unscored).
@@ -145,7 +145,7 @@ pub struct QuestionRecord {
 /// The oracle run does not depend on a recall mode, so it is measured once and
 /// replayed into every mode's scorer input.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OracleRecord {
+pub(crate) struct OracleRecord {
     pub question: String,
     pub claim: String,
     /// The label requires an explicit unknown answer, so it is not part of
@@ -162,7 +162,7 @@ pub struct OracleRecord {
 
 /// One mode's measured run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModeRun {
+pub(crate) struct ModeRun {
     pub mode: Mode,
     pub manifest: crate::runmanifest::RunManifest,
     /// Index versions the recall mode reports for this mode set.
@@ -225,7 +225,7 @@ impl ModeRun {
 
 /// One executed run over one synthetic history.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
+pub(crate) struct Run {
     pub history_id: String,
     /// The scope the recall requests asked for.
     pub scope: String,
@@ -320,7 +320,7 @@ impl Run {
 }
 
 /// The part of a fixture case that declares what to run.
-pub struct RunSpec<'a> {
+pub(crate) struct RunSpec<'a> {
     pub history_file: &'a str,
     /// Scope to request; defaults to the history's own scope.
     pub scope: Option<&'a str>,
@@ -334,7 +334,7 @@ pub struct RunSpec<'a> {
 /// One `evaluation/harness` executed case.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HarnessSpec {
+pub(crate) struct HarnessSpec {
     pub history_file: String,
     pub scope: Option<String>,
     pub modes: Vec<Mode>,
@@ -363,7 +363,7 @@ impl HarnessSpec {
 /// The exact counts an executed harness case is compared with.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HarnessExpectation {
+pub(crate) struct HarnessExpectation {
     pub scored_questions: u64,
     pub answerable_known: u64,
     pub oracle_correct: u64,
@@ -376,7 +376,7 @@ pub struct HarnessExpectation {
 /// One mode's exact expected outcomes.
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModeExpectation {
+pub(crate) struct ModeExpectation {
     pub correct: u64,
     pub retrieval_misses: u64,
     pub reading_failures: u64,
@@ -385,7 +385,7 @@ pub struct ModeExpectation {
 /// One `evaluation/baselines` executed case.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BaselineSpec {
+pub(crate) struct BaselineSpec {
     pub history_file: String,
     pub scope: Option<String>,
     pub modes: Vec<Mode>,
@@ -415,7 +415,7 @@ impl BaselineSpec {
 /// The exact comparison an executed baseline case is compared with.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BaselineExpectation {
+pub(crate) struct BaselineExpectation {
     pub groups: usize,
     pub available_per_group: Option<usize>,
     #[serde(default = "Vec::new")]

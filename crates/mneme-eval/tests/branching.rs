@@ -11,7 +11,7 @@ fn fixture_path() -> std::path::PathBuf {
 
 #[test]
 fn branching_contract_fixture_runs_real_isolated_scenarios() {
-    let report = mneme_eval::branching::run_file(&fixture_root(), &fixture_path())
+    let report = mneme_eval::suites::run_file(&fixture_root(), &fixture_path())
         .expect("the branching contract fixture must execute");
     let report = serde_json::to_value(report).expect("the branching report is serializable");
 
@@ -202,7 +202,7 @@ fn branching_runner_refuses_invalid_tree_links_and_excess_bounds() {
             serde_json::to_vec(&document).expect("mutated fixture remains JSON"),
         )
         .expect("mutated fixture is written");
-        let error = mneme_eval::branching::run_file(temp.path(), &path)
+        let error = mneme_eval::suites::run_file(temp.path(), &path)
             .expect_err("invalid scenario tree must be refused");
         let has_branch_diagnostic = error.contains("branch");
         if !has_branch_diagnostic {
@@ -229,7 +229,7 @@ fn branching_runner_refuses_empty_fixture_envelopes() {
         .to_string(),
     )
     .expect("empty fixture envelope is written");
-    let error = mneme_eval::branching::run_file(temp.path(), &path)
+    let error = mneme_eval::suites::run_file(temp.path(), &path)
         .expect_err("empty branching fixture must be refused");
     assert!(error.contains("at least one scenario case"));
 }

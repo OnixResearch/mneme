@@ -213,7 +213,7 @@ the context cap, not a system under test.
 An `executed-history-*` case declares what to run rather than what to score:
 `historyFile`, optional `scope`, the `modes` to exercise, the request `limits`
 (`maxItems`, `maxContextBytes`, `maxQuoteBytes`, `maxTimeMs`) and authored
-`expectation` counts. `mneme_eval::execution::run` then:
+`expectation` counts. `execution::run` then:
 
 1. loads and validates the history and computes `sha256:` digests of the history
    file bytes and of the ordered event identities and source digests;
@@ -427,7 +427,7 @@ postcondition overrides a claimed success and names the failing path.
 versioned scenario value with a nonzero seed, fixed logical clock, scope,
 bounded rooted branches, worker-visible observations, initial world, and a
 separate hidden oracle. The public runner
-`mneme_eval::branching::run_file(fixtures_root, fixture_path)` validates the
+`mneme_eval::suites::run_file(fixtures_root, fixture_path)` validates the
 whole fixture before executing it and returns a serializable
 `mneme.branching-report` version `1`; the ordinary suite runner uses the same
 implementation. The report is classified as `contract-fixture`.
@@ -484,7 +484,7 @@ an unlicensed adapter an unimplemented-like reason, and an absent family
 `baseline not configured`; no missing baseline can be counted as a win.
 
 The `executed-baseline-*` case supplies measured runs rather than authored
-metrics. `mneme_eval::execution` produces one `BaselineRun` per executed mode:
+metrics. `execution` produces one `BaselineRun` per executed mode:
 `lexical` maps to `lexical-raw-episode`, `vector` to `vector`, and
 `lexical-structured` to `structured-plus-search`. `cases` is the number of
 scored questions, `correct` the number whose reading stage passed,
