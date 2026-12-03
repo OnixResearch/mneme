@@ -54,20 +54,8 @@ pub(super) fn admit(
     directory: &std::path::Path,
 ) -> Result<Admitted, String> {
     validate_request(request)?;
-    let source_path = child_path(directory, &request.program.source_file)?;
-    let graph_path = child_path(directory, &request.program.graph_file)?;
-    let source_bytes = read_bounded(&source_path, request.limits.maximum_source_bytes)
-        .map_err(|failure| failure.describe("program source"))?;
-    let graph_bytes = read_bounded(&graph_path, request.limits.maximum_graph_bytes)
-        .map_err(|failure| failure.describe("graph"))?;
-    if hash_bytes(&source_bytes) != request.program.source_sha256
-        || source_bytes != super::protocol::SCORE_SOURCE.as_bytes()
-    {
-        return Err("program source differs from the frozen score source".to_owned());
-    }
-    if hash_bytes(&graph_bytes) != request.program.graph_sha256 {
-        return Err("graph artifact digest differs from the request binding".to_owned());
-    }
+    let (source_bytes, graph_bytes) = read_bound_artifacts(request, directory)?;
+    check_bound_artifacts(request, &source_bytes, &graph_bytes)?;
     let graph = graph_summary(&graph_bytes)?;
     if graph.inputs != 2 || graph.outputs != 1 || graph.input_nodes != 2 {
         return Err("the selected profile requires two I64 inputs and one I64 output".to_owned());
@@ -76,6 +64,37 @@ pub(super) fn admit(
         source_bytes,
         graph_bytes,
     })
+}
+
+/// Read the request's source and graph below `directory`, within its limits.
+fn read_bound_artifacts(
+    request: &super::protocol::Request,
+    directory: &std::path::Path,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let source_path = child_path(directory, &request.program.source_file)?;
+    let graph_path = child_path(directory, &request.program.graph_file)?;
+    let source_bytes = read_bounded(&source_path, request.limits.maximum_source_bytes)
+        .map_err(|failure| failure.describe("program source"))?;
+    let graph_bytes = read_bounded(&graph_path, request.limits.maximum_graph_bytes)
+        .map_err(|failure| failure.describe("graph"))?;
+    Ok((source_bytes, graph_bytes))
+}
+
+/// Require the read source and graph bytes to match the request's bindings.
+fn check_bound_artifacts(
+    request: &super::protocol::Request,
+    source_bytes: &[u8],
+    graph_bytes: &[u8],
+) -> Result<(), String> {
+    if hash_bytes(source_bytes) != request.program.source_sha256
+        || source_bytes != super::protocol::SCORE_SOURCE.as_bytes()
+    {
+        return Err("program source differs from the frozen score source".to_owned());
+    }
+    if hash_bytes(graph_bytes) != request.program.graph_sha256 {
+        return Err("graph artifact digest differs from the request binding".to_owned());
+    }
+    Ok(())
 }
 
 pub(super) fn validate_request(request: &super::protocol::Request) -> Result<(), String> {
@@ -90,7 +109,10 @@ pub(super) fn validate_request(request: &super::protocol::Request) -> Result<(),
     validate_program(&request.program)?;
     validate_backend(&request.backend)?;
     validate_limits(&request.limits)?;
-    let domain = &request.score_domain;
+    validate_score_domain(&request.score_domain)
+}
+
+fn validate_score_domain(domain: &super::protocol::ScoreDomain) -> Result<(), String> {
     if domain.revision != DOMAIN_REVISION
         || domain.minimum_feature != 0
         || domain.maximum_feature != DOMAIN_MAXIMUM
@@ -124,12 +146,19 @@ fn validate_backend(backend: &super::protocol::BackendBinding) -> Result<(), Str
     if !is_sha256(&backend.binary_sha256) {
         return Err("Noble binary identity must be canonical SHA-256".to_owned());
     }
-    if backend.toolchain.trim().is_empty() || backend.toolchain.len() > MAX_TOOLCHAIN_BYTES {
+    validate_toolchain(&backend.toolchain)?;
+    validate_artifact_path(&backend.build_artifact_path)
+}
+
+fn validate_toolchain(toolchain: &str) -> Result<(), String> {
+    if toolchain.trim().is_empty() || toolchain.len() > MAX_TOOLCHAIN_BYTES {
         return Err("toolchain identity must contain 1 to 512 bytes".to_owned());
     }
-    if !std::path::Path::new(&backend.build_artifact_path).is_absolute()
-        || backend.build_artifact_path.len() > MAX_PATH_BYTES
-    {
+    Ok(())
+}
+
+fn validate_artifact_path(path: &str) -> Result<(), String> {
+    if !std::path::Path::new(path).is_absolute() || path.len() > MAX_PATH_BYTES {
         return Err("build artifact path must be absolute and at most 4096 bytes".to_owned());
     }
     Ok(())

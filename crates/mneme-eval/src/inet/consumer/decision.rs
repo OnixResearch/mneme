@@ -119,9 +119,14 @@ pub fn admit(
         return Err(Refusal::CorruptRecord);
     }
     let score = super::document::complete_result(record, document)?;
-    let expected =
-        crate::inet::score_oracle(record.computation.x, record.computation.y, &score_domain())
-            .map_err(|_| Refusal::IncorrectResult)?;
+    let expected = crate::inet::score_oracle(
+        crate::inet::protocol::ScoreFeatures {
+            x: record.computation.x,
+            y: record.computation.y,
+        },
+        &score_domain(),
+    )
+    .map_err(|_| Refusal::IncorrectResult)?;
     if score != expected {
         return Err(Refusal::IncorrectResult);
     }

@@ -166,24 +166,46 @@ fn checked_extraction(
     report: ExtractionReport,
     expected_graph: Option<&str>,
 ) -> Option<(String, super::measure::GraphExtraction)> {
-    let is_normal = report.schema == REPORT_SCHEMA
+    let is_expected = is_normal_extraction(&report)
+        && has_frozen_extraction_profile(&report)
+        && is_bound(&report, expected_graph);
+    if !is_expected || report.subject.trim().is_empty() {
+        return None;
+    }
+    Some(project_extraction(report))
+}
+
+/// Whether the report's graph identity matches the expected identity, or is
+/// merely non-empty when no identity is bound.
+fn is_bound(report: &ExtractionReport, expected_graph: Option<&str>) -> bool {
+    expected_graph.map_or(!report.graph.trim().is_empty(), |expected| {
+        report.graph == expected
+    })
+}
+
+/// Whether the report is a normal, non-error extraction.
+fn is_normal_extraction(report: &ExtractionReport) -> bool {
+    report.schema == REPORT_SCHEMA
         && report.command == "extract"
         && report.stage == "extraction"
         && report.outcome == "normal"
         && report.code.is_none()
         && report.site.is_none()
-        && report.guest_requests == 0;
-    let has_profile = report.profile == GRAPH_PROFILE
+        && report.guest_requests == 0
+}
+
+/// Whether the extraction declares exactly the frozen two-input, one-output
+/// `ngraph-i64/0` profile.
+fn has_frozen_extraction_profile(report: &ExtractionReport) -> bool {
+    report.profile == GRAPH_PROFILE
         && report.inputs == ["i64", "i64"]
         && report.outputs == ["i64"]
-        && report.params == 0;
-    let is_bound = expected_graph.map_or(!report.graph.trim().is_empty(), |expected| {
-        report.graph == expected
-    });
-    if !(is_normal && has_profile && is_bound) || report.subject.trim().is_empty() {
-        return None;
-    }
-    Some((
+        && report.params == 0
+}
+
+/// The checked graph identity and extraction statistics.
+fn project_extraction(report: ExtractionReport) -> (String, super::measure::GraphExtraction) {
+    (
         report.graph,
         super::measure::GraphExtraction {
             subject: report.subject,
@@ -197,7 +219,7 @@ fn checked_extraction(
             pruned_nodes: report.pruned_nodes,
             inline_depth: report.inline_depth,
         },
-    ))
+    )
 }
 
 /// Evaluate `graph` over the rows in `vectors` with one of Noble's evaluators

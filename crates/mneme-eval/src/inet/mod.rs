@@ -34,15 +34,18 @@ const Y_WEIGHT: i128 = 3;
 
 /// Independent oracle for the frozen score: exact `7*x + 3*y` within the
 /// safe domain, computed in `i128`, refusing features outside it.
-pub fn score_oracle(x: i64, y: i64, domain: &protocol::ScoreDomain) -> Result<i64, String> {
+pub fn score_oracle(
+    features: protocol::ScoreFeatures,
+    domain: &protocol::ScoreDomain,
+) -> Result<i64, String> {
     let is_inside =
         |feature: i64| (domain.minimum_feature..=domain.maximum_feature).contains(&feature);
-    if !(is_inside(x) && is_inside(y)) {
+    if !(is_inside(features.x) && is_inside(features.y)) {
         return Err(
             "feature is outside the score's safe domain; values are never clamped".to_owned(),
         );
     }
-    i64::try_from(i128::from(x) * X_WEIGHT + i128::from(y) * Y_WEIGHT)
+    i64::try_from(i128::from(features.x) * X_WEIGHT + i128::from(features.y) * Y_WEIGHT)
         .map_err(|_| "the score is outside I64".to_owned())
 }
 

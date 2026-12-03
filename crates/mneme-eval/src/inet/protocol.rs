@@ -1,4 +1,5 @@
-//! The versioned measurement request and its binding types.
+//! The versioned measurement request, its binding types, and the frozen
+//! score's feature pair.
 //!
 //! [`Request`] and [`Outcome`] are re-exported from the parent module; the
 //! remaining binding types stay beside the request they compose.
@@ -130,6 +131,15 @@ pub struct Limits {
     pub interaction_fuel: u64,
     /// Maximum executable bytes read for identity verification.
     pub maximum_binary_bytes: usize,
+}
+
+/// The frozen score's two features, named so a caller cannot transpose them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScoreFeatures {
+    /// The feature weighted by the score's first weight.
+    pub x: i64,
+    /// The feature weighted by the score's second weight.
+    pub y: i64,
 }
 
 /// Load a strictly versioned request document from a local fixture path.

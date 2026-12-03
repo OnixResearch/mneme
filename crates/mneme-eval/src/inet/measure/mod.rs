@@ -295,6 +295,13 @@ struct Measured {
 }
 
 fn report(request: &super::Request, setup: Setup, measured: Measured) -> MeasurementReport {
+    debug_assert_eq!(measured.workloads.len(), WORKLOAD_ROWS.len());
+    debug_assert!(
+        measured
+            .workloads
+            .iter()
+            .all(|workload| !workload.samples.is_empty())
+    );
     let binary_path = setup.binary.display().to_string();
     let scratch_cleanup = match setup.scratch.close() {
         Ok(()) => "removed".to_owned(),
@@ -488,6 +495,7 @@ fn prepare_workload(
 
 /// Deterministic rows spread over the score domain.
 fn generated_rows(count: usize, domain: &super::protocol::ScoreDomain) -> Vec<(i64, i64)> {
+    debug_assert!(domain.minimum_feature <= domain.maximum_feature);
     let Some(span) = std::num::NonZeroU64::new(
         domain
             .maximum_feature
@@ -496,7 +504,7 @@ fn generated_rows(count: usize, domain: &super::protocol::ScoreDomain) -> Vec<(i
     ) else {
         return Vec::new();
     };
-    (0_u64..)
+    let rows = (0_u64..)
         .take(count)
         .map(|index| {
             let x = index.wrapping_mul(X_STEP) % span;
@@ -506,7 +514,9 @@ fn generated_rows(count: usize, domain: &super::protocol::ScoreDomain) -> Vec<(i
                 domain.minimum_feature.saturating_add_unsigned(y),
             )
         })
-        .collect()
+        .collect();
+    debug_assert_eq!(rows.len(), count);
+    rows
 }
 
 /// The host's admission of rows: the oracle score of each, refusing any row
@@ -516,7 +526,7 @@ pub(super) fn admit_rows(
     domain: &super::protocol::ScoreDomain,
 ) -> Result<Vec<i64>, String> {
     rows.iter()
-        .map(|&(x, y)| super::score_oracle(x, y, domain))
+        .map(|&(x, y)| super::score_oracle(super::protocol::ScoreFeatures { x, y }, domain))
         .collect()
 }
 

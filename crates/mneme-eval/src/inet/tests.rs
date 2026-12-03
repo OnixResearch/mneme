@@ -66,12 +66,27 @@ fn the_oracles_are_exact_at_every_i64_boundary() {
     let edge = 1_i64 << 53;
     assert_eq!(wrapping_oracle(edge, edge + 1).0, (1_i64 << 54) + 1);
     let domain = request().score_domain;
-    assert_eq!(score_oracle(3, 0, &domain), Ok(21));
-    assert_eq!(score_oracle(0, 7, &domain), Ok(21));
-    assert_eq!(score_oracle(1_000_000, 1_000_000, &domain), Ok(10_000_000));
-    assert!(score_oracle(-1, 0, &domain).is_err());
+    assert_eq!(
+        score_oracle(protocol::ScoreFeatures { x: 3, y: 0 }, &domain),
+        Ok(21)
+    );
+    assert_eq!(
+        score_oracle(protocol::ScoreFeatures { x: 0, y: 7 }, &domain),
+        Ok(21)
+    );
+    assert_eq!(
+        score_oracle(
+            protocol::ScoreFeatures {
+                x: 1_000_000,
+                y: 1_000_000
+            },
+            &domain
+        ),
+        Ok(10_000_000)
+    );
+    assert!(score_oracle(protocol::ScoreFeatures { x: -1, y: 0 }, &domain).is_err());
     assert!(
-        score_oracle(0, 1_000_001, &domain).is_err(),
+        score_oracle(protocol::ScoreFeatures { x: 0, y: 1_000_001 }, &domain).is_err(),
         "never clamped"
     );
 }
