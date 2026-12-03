@@ -17,12 +17,6 @@ pub(super) const TOOL_DOCUMENT_LIST: &str = "mneme_document_list";
 pub(super) const TOOL_CHECK_DSL: &str = "mneme_check_dsl";
 pub(super) const TOOL_BITEMPORAL_DIFF: &str = "mneme_bitemporal_diff";
 
-/// One typed domain tool call: the exact request text and the selected tool.
-pub(super) struct ToolRequest<'a> {
-    pub(super) raw: &'a str,
-    pub(super) name: &'a str,
-}
-
 /// Whether `name` is one of this module's typed domain tools.
 pub(super) fn is_tool(name: &str) -> bool {
     matches!(
@@ -53,7 +47,7 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
 /// Execute one Global-Workspace or indexed metadata MCP tool call.
 pub(super) fn call(
     server: &super::Server<'_>,
-    request: ToolRequest<'_>,
+    request: super::ToolCall<'_>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = match parse_arguments(request.raw) {
         Ok(arguments) => arguments,

@@ -23,15 +23,10 @@ pub(super) fn is_tool(name: &str) -> bool {
     )
 }
 
-pub(super) struct CallInput<'a> {
-    pub(super) raw: &'a str,
-    pub(super) tool_name: &'a str,
-}
-
 /// Lower one MCP call and execute it through the regular service.
 pub(super) fn call(
     server: &super::Server<'_>,
-    input: CallInput<'_>,
+    input: super::ToolCall<'_>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let command = match decode_call(input) {
         Ok(command) => command,
@@ -47,14 +42,14 @@ pub(super) fn call(
     Ok(super::tool_result(&text, !response.ok))
 }
 
-fn decode_call(input: CallInput<'_>) -> Result<mneme_api::ApiCommand, mneme_api::ApiError> {
+fn decode_call(input: super::ToolCall<'_>) -> Result<mneme_api::ApiCommand, mneme_api::ApiError> {
     let text = raw_arguments(input.raw).ok_or_else(|| {
         malformed_arguments("typed tool arguments must be one unambiguous JSON object")
     })?;
     let UniqueJson(arguments) = serde_json::from_str(text).map_err(|_| {
         malformed_arguments("typed tool arguments must be valid JSON without duplicate members")
     })?;
-    lower(input.tool_name, &arguments)
+    lower(input.name, &arguments)
 }
 
 /// Preserve the original argument text so duplicate JSON members are refused.

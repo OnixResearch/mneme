@@ -26,6 +26,13 @@ struct Envelope<'a> {
     params: Option<&'a serde_json::Value>,
 }
 
+/// Selected tool and the original bytes used to decode its arguments.
+#[derive(Clone, Copy)]
+struct ToolCall<'a> {
+    raw: &'a str,
+    name: &'a str,
+}
+
 /// One line read from MCP stdin.
 enum RequestLine<'a> {
     Blank,
@@ -557,24 +564,25 @@ impl Server<'_> {
         let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
             return Err((INVALID_PARAMS, "missing tool name"));
         };
-        match self.special_tool(repl_registry, raw, params, name) {
+        let tool = ToolCall { raw, name };
+        match self.special_tool(repl_registry, tool, params) {
             Some(result) => result,
-            None => self.builtin_tool(name, params.get("arguments"), raw),
+            None => self.builtin_tool(tool, params.get("arguments")),
         }
     }
 
     fn special_tool(
         &self,
         repl_registry: &mut repl::Registry,
-        raw: &str,
+        tool: ToolCall<'_>,
         params: &serde_json::Map<String, serde_json::Value>,
-        name: &str,
     ) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
+        let ToolCall { raw, name } = tool;
         if name == repl::TOOL_NAME {
             return Some(repl::call(self, repl_registry, raw));
         }
         if domain::is_tool(name) {
-            return Some(domain::call(self, domain::ToolRequest { raw, name }));
+            return Some(domain::call(self, tool));
         }
         if name == "mneme_direction_context" {
             return Some(crate::directioncmd::mcp(self.session, self.cache, raw));
@@ -583,30 +591,23 @@ impl Server<'_> {
             return Some(image_tool(self, params.get("arguments")));
         }
         if typed::is_tool(name) {
-            return Some(typed::call(
-                self,
-                typed::CallInput {
-                    raw,
-                    tool_name: name,
-                },
-            ));
+            return Some(typed::call(self, tool));
         }
         None
     }
 
     fn builtin_tool(
         &self,
-        name: &str,
+        tool: ToolCall<'_>,
         arguments: Option<&serde_json::Value>,
-        raw: &str,
     ) -> Result<serde_json::Value, (i64, &'static str)> {
-        match name {
+        match tool.name {
             "mneme_capabilities" => {
                 let request_id = "mcp-capabilities".to_owned();
                 let command = mneme_api::ApiCommand::Capabilities { request_id };
                 encode_tool_response(self.execute(&command)?, self.diagnostics)
             }
-            "mneme_command" => self.command_tool(raw, arguments),
+            "mneme_command" => self.command_tool(tool.raw, arguments),
             _ => Err((INVALID_PARAMS, "unknown tool")),
         }
     }
