@@ -265,7 +265,6 @@ struct EntityDescriptor<'a> {
 const DRAFTS_PER_BLOCKER: usize = 4;
 
 struct LabDraftBuilder<'a> {
-    scope: &'a mneme_core::ScopeId,
     next_sequence: u64,
     records: &'a [mneme_core::RecordEnvelope],
     existing_by_id: BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
@@ -291,7 +290,6 @@ impl<'a> LabDraftBuilder<'a> {
         let draft_capacity =
             artifact_count.saturating_add(blocker_count.saturating_mul(DRAFTS_PER_BLOCKER));
         let builder = Self {
-            scope,
             next_sequence,
             records,
             existing_by_id,
@@ -2773,13 +2771,11 @@ fn choose_outcome(
     if let Some(top) = explicit_outcome(results) {
         return top;
     }
-    let has_blocker_veto = blockers
-        .iter()
-        .any(|blocker| blocker.severity == BlockerSeverity::NoGo);
-    if let Some(passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
-        return outcome_from_passed(has_blocker_veto, passed);
+    let impact = BlockerImpact::from_blockers(blockers);
+    if let Some(is_passed) = results.get("passed").and_then(serde_json::Value::as_bool) {
+        return outcome_from_passed(impact, is_passed);
     }
-    outcome_from_arms(has_blocker_veto, blockers.is_empty(), arms)
+    outcome_from_arms(impact, arms)
 }
 
 fn explicit_outcome(results: &serde_json::Value) -> Option<LabOutcome> {
@@ -2791,30 +2787,48 @@ fn explicit_outcome(results: &serde_json::Value) -> Option<LabOutcome> {
         .and_then(parse_outcome_str)
 }
 
-fn outcome_from_passed(has_blocker_veto: bool, passed: bool) -> LabOutcome {
-    if has_blocker_veto {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockerImpact {
+    None,
+    Falsified,
+    Veto,
+}
+
+impl BlockerImpact {
+    fn from_blockers(blockers: &[DetectedBlocker]) -> Self {
+        if blockers.is_empty() {
+            Self::None
+        } else if blockers
+            .iter()
+            .any(|blocker| blocker.severity == BlockerSeverity::NoGo)
+        {
+            Self::Veto
+        } else {
+            Self::Falsified
+        }
+    }
+}
+
+fn outcome_from_passed(impact: BlockerImpact, is_passed: bool) -> LabOutcome {
+    if impact == BlockerImpact::Veto {
         LabOutcome::NoGo
-    } else if passed {
+    } else if is_passed {
         LabOutcome::Verified
     } else {
         LabOutcome::Falsified
     }
 }
 
-fn outcome_from_arms(
-    has_blocker_veto: bool,
-    has_no_blockers: bool,
-    arms: ArmSummary,
-) -> LabOutcome {
+fn outcome_from_arms(impact: BlockerImpact, arms: ArmSummary) -> LabOutcome {
     let has_failed_all = arms.total > 0 && arms.failed == arms.total;
-    if arms.has_explicit_no_go || (has_failed_all && has_blocker_veto) {
+    if arms.has_explicit_no_go || (has_failed_all && impact == BlockerImpact::Veto) {
         LabOutcome::NoGo
     } else if has_failed_all {
         LabOutcome::Falsified
-    } else if has_no_blockers || (arms.total > 1 && arms.failed < arms.total) {
+    } else if impact == BlockerImpact::None || (arms.total > 1 && arms.failed < arms.total) {
         // A clean candidate can still pass when a comparative control recorded a blocker.
         LabOutcome::Verified
-    } else if has_blocker_veto {
+    } else if impact == BlockerImpact::Veto {
         LabOutcome::NoGo
     } else {
         LabOutcome::Falsified

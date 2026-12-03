@@ -22,8 +22,9 @@ pub(crate) struct IrSection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IrBlockKind {
     Paragraph,
+    // Synthetic rendering fixture; current converters do not emit math blocks.
+    #[cfg(test)]
     MathBlock,
-    CodeBlock,
     ListItem,
 }
 
@@ -43,16 +44,11 @@ impl IrBlockKind {
                 xhtml_prefix: "  <p>",
                 xhtml_suffix: "</p>\n",
             },
+            #[cfg(test)]
             Self::MathBlock => &Markup {
                 asciidoc_prefix: "[latexmath]\n++++\n",
                 asciidoc_suffix: "\n++++\n\n",
                 xhtml_prefix: "  <pre class=\"math\"><code>",
-                xhtml_suffix: "</code></pre>\n",
-            },
-            Self::CodeBlock => &Markup {
-                asciidoc_prefix: "----\n",
-                asciidoc_suffix: "\n----\n\n",
-                xhtml_prefix: "  <pre><code>",
                 xhtml_suffix: "</code></pre>\n",
             },
             Self::ListItem => &Markup {
