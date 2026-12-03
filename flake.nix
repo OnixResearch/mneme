@@ -95,6 +95,8 @@
                 fd
                 just
                 nixfmt
+                curl
+                poppler-utils
                 # The pinned engine for the optional bounded Prolog profile.
                 scryer-prolog
               ])
@@ -453,6 +455,9 @@
                   # and run the profile's real first gate, `npm run check`.
                   pkgs.git
                   pkgs.nodejs_22
+                  # The offline ingest and PDF tests invoke these real tools.
+                  pkgs.curl
+                  pkgs.poppler-utils
                 ];
                 buildInputs = [
                   pkgs.openssl
