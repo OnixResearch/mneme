@@ -157,15 +157,21 @@ fn verify_investigation_citation(
     citation: mneme_desktop::model::research::passage::Citation,
 ) -> Result<(), String> {
     let current = projection(vault, id, 32)?;
-    if !current
+    if current
         .data
         .passages
         .first()
-        .is_some_and(|passage| passage.citation == citation)
+        .is_none_or(|passage| passage.citation != citation)
     {
         return Err("investigation lost its exact passage identity".to_owned());
     }
-    let mut mismatched = citation;
+    verify_changed_range_is_refused(vault, citation)
+}
+
+fn verify_changed_range_is_refused(
+    vault: &mneme_desktop::notes::Vault,
+    mut mismatched: mneme_desktop::model::research::passage::Citation,
+) -> Result<(), String> {
     mismatched.start = mismatched
         .start
         .checked_sub(1)

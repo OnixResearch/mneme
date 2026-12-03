@@ -567,25 +567,14 @@ pub(super) enum ProposalDecision {
 
 /// One command that changes the note list through the vault.
 #[derive(Clone)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum NoteInstruction {
     Create {
         title: String,
         format: mneme_notes::Format,
     },
-    CreateFromTemplate {
-        title: String,
-        format: mneme_notes::Format,
-        source: String,
-        unknown_variables: Vec<String>,
-        is_utc_fallback: bool,
-    },
-    OpenDaily {
-        title: String,
-        path: String,
-        source: String,
-        unknown_variables: Vec<String>,
-        is_utc_fallback: bool,
-    },
+    CreateFromTemplate(TemplateNote),
+    OpenDaily(DailyNote),
     Rename {
         title: String,
         path: String,
@@ -693,8 +682,8 @@ impl NoteInstruction {
     fn label(&self) -> &'static str {
         match self {
             NoteInstruction::Create { .. } => "creating the note",
-            NoteInstruction::CreateFromTemplate { .. } => "creating a note from a template",
-            NoteInstruction::OpenDaily { .. } => "opening today's note",
+            NoteInstruction::CreateFromTemplate(_) => "creating a note from a template",
+            NoteInstruction::OpenDaily(_) => "opening today's note",
             NoteInstruction::Rename { .. } => "renaming the note",
             NoteInstruction::Archive => "archiving the note",
             NoteInstruction::Restore => "restoring the note",
@@ -720,8 +709,8 @@ impl NoteInstruction {
     fn panel(&self) -> Panel {
         match self {
             NoteInstruction::Create { .. }
-            | NoteInstruction::CreateFromTemplate { .. }
-            | NoteInstruction::OpenDaily { .. }
+            | NoteInstruction::CreateFromTemplate(_)
+            | NoteInstruction::OpenDaily(_)
             | NoteInstruction::Delete
             | NoteInstruction::SetProperty { .. }
             | NoteInstruction::LinkMention { .. }
@@ -1355,12 +1344,13 @@ fn create_command(
     }
 }
 
-struct TemplateNote {
-    title: String,
-    format: mneme_notes::Format,
-    source: String,
-    unknown_variables: Vec<String>,
-    is_utc_fallback: bool,
+#[derive(Clone)]
+pub(super) struct TemplateNote {
+    pub(super) title: String,
+    pub(super) format: mneme_notes::Format,
+    pub(super) source: String,
+    pub(super) unknown_variables: Vec<String>,
+    pub(super) is_utc_fallback: bool,
 }
 
 fn create_from_template_command(
@@ -1385,12 +1375,13 @@ fn create_from_template_command(
         .map_err(|error| failure(error.to_string(), false))
 }
 
-struct DailyNote {
-    title: String,
-    path: String,
-    source: String,
-    unknown_variables: Vec<String>,
-    is_utc_fallback: bool,
+#[derive(Clone)]
+pub(super) struct DailyNote {
+    pub(super) title: String,
+    pub(super) path: String,
+    pub(super) source: String,
+    pub(super) unknown_variables: Vec<String>,
+    pub(super) is_utc_fallback: bool,
 }
 
 fn daily_command(
@@ -1557,38 +1548,8 @@ fn run_note_command(
 ) -> Result<CommandOutcome, CommandFailure> {
     match instruction {
         NoteInstruction::Create { title, format } => create_command(vault, &title, format),
-        NoteInstruction::CreateFromTemplate {
-            title,
-            format,
-            source,
-            unknown_variables,
-            is_utc_fallback,
-        } => create_from_template_command(
-            vault,
-            TemplateNote {
-                title,
-                format,
-                source,
-                unknown_variables,
-                is_utc_fallback,
-            },
-        ),
-        NoteInstruction::OpenDaily {
-            title,
-            path,
-            source,
-            unknown_variables,
-            is_utc_fallback,
-        } => daily_command(
-            vault,
-            DailyNote {
-                title,
-                path,
-                source,
-                unknown_variables,
-                is_utc_fallback,
-            },
-        ),
+        NoteInstruction::CreateFromTemplate(note) => create_from_template_command(vault, note),
+        NoteInstruction::OpenDaily(note) => daily_command(vault, note),
         NoteInstruction::Rename { title, path } => rename_note_command(
             vault,
             document,

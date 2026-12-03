@@ -299,10 +299,10 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    verify_relinked_blocks(&vault, source, &expectation.expected_source)
+    verify_relink(&vault, source, &expectation.expected_source)
 }
 
-fn verify_relinked_blocks(
+fn verify_relink(
     vault: &mneme_desktop::notes::Vault,
     source: mneme_core::RecordId,
     expected: &str,
@@ -312,13 +312,16 @@ fn verify_relinked_blocks(
     if actual != expected {
         return Err(format!("the referring note became {actual:?}"));
     }
-    if !all_blocks_resolve(&index, source) {
+    if !all_anchors_resolve(&index, source) {
         return Err("a block link stopped resolving after the rename".to_owned());
     }
     Ok(())
 }
 
-fn all_blocks_resolve(index: &mneme_notes::vault::NoteIndex, source: mneme_core::RecordId) -> bool {
+fn all_anchors_resolve(
+    index: &mneme_notes::vault::NoteIndex,
+    source: mneme_core::RecordId,
+) -> bool {
     index.links(source).is_some_and(|report| {
         report.blocks.iter().all(|checked| {
             matches!(

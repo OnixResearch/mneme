@@ -104,26 +104,24 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    verify_relinked_source(
-        &vault,
-        source,
-        change.relinked,
-        &expectation.expected_source,
-    )?;
+    verify_relinked_source(&vault, source, &change, &expectation)?;
     verify_alias_backlink(&vault, target, source, &expectation.alias)
 }
 
 fn verify_relinked_source(
     vault: &mneme_desktop::notes::Vault,
     source: mneme_core::RecordId,
-    relinked: usize,
-    expected: &str,
+    change: &mneme_desktop::notes::creation::NoteChange,
+    expectation: &RenameExpectation,
 ) -> Result<(), String> {
-    if relinked != 1 {
-        return Err(format!("the rename rewrote {relinked} source notes"));
+    if change.relinked != 1 {
+        return Err(format!(
+            "the rename rewrote {} source notes",
+            change.relinked
+        ));
     }
     let actual = committed_source(vault, source)?;
-    if actual != expected {
+    if actual != expectation.expected_source {
         return Err(format!("the renamed source became {actual:?}"));
     }
     Ok(())

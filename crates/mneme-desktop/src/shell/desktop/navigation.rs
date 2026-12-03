@@ -1337,33 +1337,43 @@ fn use_template(
 }
 
 fn create_from_template(state: &mut State, title: String) -> iced::Task<Message> {
-    let Some(document) = state.navigation.pending_template.take() else {
-        state.message = "choose a template before entering a title".to_owned();
+    let Some(note) = prepare_templated_note(state, &title) else {
         return iced::Task::none();
     };
-    let title = title.trim().to_owned();
-    if title.is_empty() {
-        state.message = "enter a title for the new note".to_owned();
-        return iced::Task::none();
-    }
-    let Some((format, source)) = selected_template(state, document) else {
-        state.message = "the selected template is no longer available".to_owned();
-        return iced::Task::none();
-    };
-    let Some((date_time, is_utc_fallback)) = local_time(state) else {
-        return iced::Task::none();
-    };
-    let filled = mneme_notes::vault::templates::fill(&source, &title, date_time);
     commands::begin_command(
         state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::CreateFromTemplate {
-            title,
-            format,
-            source: filled.text,
-            unknown_variables: filled.unknown,
-            is_utc_fallback,
-        }),
+        commands::CommandInstruction::Note(commands::NoteInstruction::CreateFromTemplate(note)),
     )
+}
+
+fn take_template_title(state: &mut State, title: &str) -> Option<(mneme_core::RecordId, String)> {
+    let Some(document) = state.navigation.pending_template.take() else {
+        state.message = "choose a template before entering a title".to_owned();
+        return None;
+    };
+    let title = title.trim();
+    if title.is_empty() {
+        state.message = "enter a title for the new note".to_owned();
+        return None;
+    }
+    Some((document, title.to_owned()))
+}
+
+fn prepare_templated_note(state: &mut State, title: &str) -> Option<commands::TemplateNote> {
+    let (document, title) = take_template_title(state, title)?;
+    let Some((format, source)) = selected_template(state, document) else {
+        state.message = "the selected template is no longer available".to_owned();
+        return None;
+    };
+    let (date_time, is_utc_fallback) = local_time(state)?;
+    let filled = mneme_notes::vault::templates::fill(&source, &title, date_time);
+    Some(commands::TemplateNote {
+        title,
+        format,
+        source: filled.text,
+        unknown_variables: filled.unknown,
+        is_utc_fallback,
+    })
 }
 
 fn selected_template(
@@ -1392,25 +1402,30 @@ fn open_today(state: &mut State) -> iced::Task<Message> {
             "daily-note settings are invalid; edit them in the command palette".to_owned();
         return iced::Task::none();
     }
-    let Some((date_time, is_utc_fallback)) = local_time(state) else {
+    let Some(note) = prepare_daily_note(state) else {
         return iced::Task::none();
     };
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::OpenDaily(note)),
+    )
+}
+
+fn prepare_daily_note(state: &mut State) -> Option<commands::DailyNote> {
+    let (date_time, is_utc_fallback) = local_time(state)?;
     let Some(path) = state.daily_settings.date_path(date_time.date) else {
         state.message = "daily-note settings cannot name a safe path".to_owned();
-        return iced::Task::none();
+        return None;
     };
     let title = date_time.date_text();
     let (source, unknown_variables) = daily_source(state, &title, date_time);
-    commands::begin_command(
-        state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::OpenDaily {
-            title,
-            path,
-            source,
-            unknown_variables,
-            is_utc_fallback,
-        }),
-    )
+    Some(commands::DailyNote {
+        title,
+        path,
+        source,
+        unknown_variables,
+        is_utc_fallback,
+    })
 }
 
 fn daily_source(
