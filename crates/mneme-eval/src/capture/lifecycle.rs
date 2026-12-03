@@ -647,10 +647,10 @@ pub fn run_suites(
     let executors = suite_executors();
     let mut report = SuiteReport::new(executors.len());
     let build = crate::capture::protocol::build(source)?;
-    report.write(directory, &build, false)?;
+    report.write_interim(directory, &build)?;
     for (suite, execute) in executors {
         if run_suite(fixtures, &manifest, suite, execute, &mut report)? {
-            report.write(directory, &build, false)?;
+            report.write_interim(directory, &build)?;
         }
     }
     let has_passed = all_checks_passed(&report.checks);
@@ -674,15 +674,14 @@ impl SuiteReport {
     }
 
     /// Publish the in-progress report as each suite completes.
-    fn write(
+    fn write_interim(
         &self,
         directory: &std::path::Path,
-        build: &serde_json::Value,
-        complete: bool,
+        build: &crate::capture::BuildIdentity,
     ) -> Result<(), String> {
         crate::capture::corpus::atomic_json(
             &directory.join("report.json"),
-            &serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":self.files,"checks":self.checks,"complete":complete}),
+            &serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":self.files,"checks":self.checks,"complete":false}),
         )
     }
 }
@@ -772,11 +771,11 @@ fn all_checks_passed(checks: &[super::Check]) -> bool {
 
 /// The final report, including the lane's own non-claims.
 fn report_value(
-    build: &serde_json::Value,
+    build: &crate::capture::BuildIdentity,
     report: &SuiteReport,
-    complete: bool,
+    is_complete: bool,
 ) -> serde_json::Value {
-    serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":report.files,"checks":report.checks,"complete":complete,
+    serde_json::json!({"version":super::VERSION,"lane":"deterministic-lifecycle","build":build,"fixtures":report.files,"checks":report.checks,"complete":is_complete,
         "non-claims":["no model quality or physical playback/stylus result follows from these deterministic controls","jobs and storage and signed folder transfers execute production code; SQLite is never a transported artifact"]})
 }
 
