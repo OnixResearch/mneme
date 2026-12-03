@@ -4,8 +4,6 @@
 //! before opening the workspace, rejecting duplicate JSON keys and unknown
 //! properties fail-closed.
 
-use mneme_cli::globalworkspace;
-
 const CONTRACT_VERSION: u64 = 1;
 const DEFAULT_WORKSPACE_MAX_ITEMS: u64 = 8;
 const DEFAULT_WORKSPACE_MAX_BYTES: u64 = 4096;
@@ -18,6 +16,12 @@ pub(super) const TOOL_ENTITY_FIND: &str = "mneme_entity_find";
 pub(super) const TOOL_DOCUMENT_LIST: &str = "mneme_document_list";
 pub(super) const TOOL_CHECK_DSL: &str = "mneme_check_dsl";
 pub(super) const TOOL_BITEMPORAL_DIFF: &str = "mneme_bitemporal_diff";
+
+/// One typed domain tool call: the exact request text and the selected tool.
+pub(super) struct ToolRequest<'a> {
+    pub(super) raw: &'a str,
+    pub(super) name: &'a str,
+}
 
 /// Whether `name` is one of this module's typed domain tools.
 pub(super) fn is_tool(name: &str) -> bool {
@@ -50,33 +54,36 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
 pub(super) fn call(
     session_path: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
-    raw: &str,
-    name: &str,
+    request: ToolRequest<'_>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
-    let arguments = match super::typed::raw_arguments(raw) {
-        Some(text) => match serde_json::from_str::<super::typed::UniqueJson>(text) {
-            Ok(super::typed::UniqueJson(value)) => value,
-            Err(_) => {
-                return error_result(mneme_api::ApiError::invalid(
-                    "domain tool arguments must be valid JSON without duplicate members",
-                ));
-            }
-        },
-        None => {
-            return error_result(mneme_api::ApiError::invalid(
-                "domain tool arguments must be one unambiguous JSON object",
-            ));
-        }
+    let arguments = match parse_arguments(request.raw) {
+        Ok(arguments) => arguments,
+        Err(error) => return error_result(error),
     };
-
-    match execute_call(session_path, cache, name, &arguments) {
-        Ok(payload) => {
-            let text = serde_json::to_string(&payload)
-                .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
-            Ok(super::tool_result(&text, false))
-        }
+    match execute_call(session_path, cache, request.name, &arguments) {
+        Ok(payload) => encode_payload(payload),
         Err(error) => error_result(error),
     }
+}
+
+fn parse_arguments(raw: &str) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let Some(text) = super::typed::raw_arguments(raw) else {
+        return Err(mneme_api::ApiError::invalid(
+            "domain tool arguments must be one unambiguous JSON object",
+        ));
+    };
+    match serde_json::from_str::<super::typed::UniqueJson>(text) {
+        Ok(super::typed::UniqueJson(value)) => Ok(value),
+        Err(_) => Err(mneme_api::ApiError::invalid(
+            "domain tool arguments must be valid JSON without duplicate members",
+        )),
+    }
+}
+
+fn encode_payload(payload: serde_json::Value) -> Result<serde_json::Value, (i64, &'static str)> {
+    serde_json::to_string(&payload)
+        .map(|text| super::tool_result(&text, false))
+        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))
 }
 
 fn error_result(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &'static str)> {
@@ -85,6 +92,11 @@ fn error_result(error: mneme_api::ApiError) -> Result<serde_json::Value, (i64, &
     let text = serde_json::to_string(&mneme_core::encode_document(&value))
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode error result"))?;
     Ok(super::tool_result(&text, true))
+}
+
+struct AuthorizedRequest<'a> {
+    request_id: &'a str,
+    scope: mneme_core::ScopeId,
 }
 
 fn execute_call(
@@ -96,96 +108,179 @@ fn execute_call(
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
+    let request = validated_request(name, object)?;
+    let local_session = mneme_api::LocalSession::load(session_path)?;
+    local_session.authorize(&request.scope)?;
+    dispatch_call(&local_session, cache, name, request, object)
+}
+
+fn validated_request<'a>(
+    name: &str,
+    object: &'a serde_json::Map<String, serde_json::Value>,
+) -> Result<AuthorizedRequest<'a>, mneme_api::ApiError> {
     check_allowed_fields(name, object)?;
     check_contract_version(object)?;
-
     let request_id = required_non_empty_str(object, "request_id")?;
     let scope_text = required_non_empty_str(object, "scope")?;
     let scope = crate::parse_scope_id(scope_text)
         .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
+    Ok(AuthorizedRequest { request_id, scope })
+}
 
-    let local_session = mneme_api::LocalSession::load(session_path)?;
-    local_session.authorize(&scope)?;
-
+fn dispatch_call(
+    local_session: &mneme_api::LocalSession,
+    cache: &mneme_store::SharedRecordCache,
+    name: &str,
+    request: AuthorizedRequest<'_>,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
     match name {
-        TOOL_WORKSPACE_QUERY => {
-            run_workspace_query(&local_session, cache, request_id, scope, object)
-        }
+        TOOL_WORKSPACE_QUERY => run_workspace_query(local_session, cache, request, object),
         TOOL_PROPOSE_CONSOLIDATION => {
-            run_propose_consolidation(&local_session, cache, request_id, scope, object)
+            run_propose_consolidation(local_session, cache, request, object)
         }
         TOOL_REVIEW_CONSOLIDATION => {
-            run_review_consolidation(&local_session, cache, request_id, scope, object)
+            run_review_consolidation(local_session, cache, request, object)
         }
-        TOOL_ENTITY_FIND => run_entity_find(&local_session, cache, request_id, scope, object),
-        TOOL_DOCUMENT_LIST => run_document_list(&local_session, cache, request_id, scope, object),
-        TOOL_CHECK_DSL => run_check_dsl(&local_session, request_id, scope, object),
-        TOOL_BITEMPORAL_DIFF => run_bitemporal_diff(&local_session, request_id, scope, object),
+        TOOL_ENTITY_FIND => run_entity_find(local_session, cache, request, object),
+        TOOL_DOCUMENT_LIST => run_document_list(local_session, cache, request, object),
+        TOOL_CHECK_DSL => run_check_dsl(local_session, request, object),
+        TOOL_BITEMPORAL_DIFF => run_bitemporal_diff(local_session, request, object),
         _ => Err(mneme_api::ApiError::invalid(format!(
             "unsupported domain tool {name}"
         ))),
     }
 }
 
+struct WorkspaceQueryInput {
+    query: String,
+    at: mneme_core::Timestamp,
+    max_items: u64,
+    max_bytes: u64,
+    disputed_policy: mneme_cli::globalworkspace::DisputedPolicy,
+    actor: String,
+}
+
 fn run_workspace_query(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
-    let query = required_str(object, "query")?.to_owned();
-    let at = parse_optional_timestamp(object.get("at"))?;
-    let max_items =
-        optional_positive_u64(object, "max_items")?.unwrap_or(DEFAULT_WORKSPACE_MAX_ITEMS);
-    let max_bytes =
-        optional_positive_u64(object, "max_bytes")?.unwrap_or(DEFAULT_WORKSPACE_MAX_BYTES);
-    let should_include_disputed = optional_bool(object, "include_disputed")?.unwrap_or(false);
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(local_session.principal.as_str())
-        .to_owned();
-    let disputed_policy = if should_include_disputed {
-        globalworkspace::DisputedPolicy::Include
-    } else {
-        globalworkspace::DisputedPolicy::Exclude
-    };
-
+    let AuthorizedRequest { request_id, scope } = request;
+    let input = parse_workspace_query(object, local_session.principal.as_str())?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let bounded = globalworkspace::workspace_query(
-        &mut workspace,
-        &globalworkspace::WorkspaceQueryRequest {
-            query,
-            scope: Some(scope),
-            at,
-            max_items,
-            max_bytes,
-            disputed_policy,
-            actor,
-        },
-    )
-    .map_err(gw_api_error)?;
-    let response: serde_json::Value =
-        serde_json::from_str(&bounded.serialized_json).map_err(|error| {
-            mneme_api::ApiError::invalid(format!("invalid workspace response: {error}"))
-        })?;
+    let response = workspace_query_response(&mut workspace, scope, input)?;
     Ok(serde_json::json!({
         "requestId": request_id,
         "result": response,
     }))
 }
 
+fn parse_workspace_query(
+    object: &serde_json::Map<String, serde_json::Value>,
+    default_actor: &str,
+) -> Result<WorkspaceQueryInput, mneme_api::ApiError> {
+    let query = required_str(object, "query")?.to_owned();
+    let at = parse_optional_timestamp(object.get("at"))?;
+    let max_items =
+        optional_positive_u64(object, "max_items")?.unwrap_or(DEFAULT_WORKSPACE_MAX_ITEMS);
+    let max_bytes =
+        optional_positive_u64(object, "max_bytes")?.unwrap_or(DEFAULT_WORKSPACE_MAX_BYTES);
+    let disputed_policy = parse_disputed_policy(object)?;
+    let actor = optional_non_empty_str(object, "actor")?
+        .unwrap_or(default_actor)
+        .to_owned();
+    Ok(WorkspaceQueryInput {
+        query,
+        at,
+        max_items,
+        max_bytes,
+        disputed_policy,
+        actor,
+    })
+}
+
+fn parse_disputed_policy(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<mneme_cli::globalworkspace::DisputedPolicy, mneme_api::ApiError> {
+    if optional_bool(object, "include_disputed")?.unwrap_or(false) {
+        Ok(mneme_cli::globalworkspace::DisputedPolicy::Include)
+    } else {
+        Ok(mneme_cli::globalworkspace::DisputedPolicy::Exclude)
+    }
+}
+
+fn workspace_query_response(
+    workspace: &mut mneme_store::Workspace,
+    scope: mneme_core::ScopeId,
+    input: WorkspaceQueryInput,
+) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let bounded = mneme_cli::globalworkspace::workspace_query(
+        workspace,
+        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
+            query: input.query,
+            scope: Some(scope),
+            at: input.at,
+            max_items: input.max_items,
+            max_bytes: input.max_bytes,
+            disputed_policy: input.disputed_policy,
+            actor: input.actor,
+        },
+    )
+    .map_err(gw_api_error)?;
+    serde_json::from_str(&bounded.serialized_json).map_err(|error| {
+        mneme_api::ApiError::invalid(format!("invalid workspace response: {error}"))
+    })
+}
+
 fn run_propose_consolidation(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let AuthorizedRequest { request_id, scope } = request;
+    let proposal = parse_proposal(object, scope, local_session.principal.as_str())?;
+    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+    let receipt = mneme_cli::globalworkspace::propose_consolidation(&mut workspace, &proposal)
+        .map_err(gw_api_error)?;
+    let receipt_json = serde_json::to_value(&receipt)
+        .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "receipt": receipt_json,
+    }))
+}
+
+fn parse_proposal(
+    object: &serde_json::Map<String, serde_json::Value>,
+    scope: mneme_core::ScopeId,
+    default_actor: &str,
+) -> Result<mneme_cli::globalworkspace::ProposeConsolidationRequest, mneme_api::ApiError> {
     let proposal_value = object
         .get("proposal")
         .ok_or_else(|| mneme_api::ApiError::invalid("proposal object is required"))?;
-    let mut input: globalworkspace::ProvisionalConsolidationInput =
-        serde_json::from_value(proposal_value.clone()).map_err(|error| {
+    let input = parse_proposal_input(proposal_value, scope)?;
+    let at = parse_optional_timestamp(object.get("at"))?;
+    let actor = optional_non_empty_str(object, "actor")?
+        .unwrap_or(default_actor)
+        .to_owned();
+    let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
+    Ok(mneme_cli::globalworkspace::ProposeConsolidationRequest {
+        input,
+        actor,
+        idempotency_key,
+        at,
+    })
+}
+
+fn parse_proposal_input(
+    value: &serde_json::Value,
+    scope: mneme_core::ScopeId,
+) -> Result<mneme_cli::globalworkspace::ProvisionalConsolidationInput, mneme_api::ApiError> {
+    let mut input: mneme_cli::globalworkspace::ProvisionalConsolidationInput =
+        serde_json::from_value(value.clone()).map_err(|error| {
             mneme_api::ApiError::invalid(format!("invalid proposal payload: {error}"))
         })?;
     let input_scope = crate::parse_scope_id(&input.scope)
@@ -197,99 +292,28 @@ fn run_propose_consolidation(
         ));
     }
     input.scope = scope.to_string();
-    let at = parse_optional_timestamp(object.get("at"))?;
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(local_session.principal.as_str())
-        .to_owned();
-    let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
-
-    let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let receipt = globalworkspace::propose_consolidation(
-        &mut workspace,
-        &globalworkspace::ProposeConsolidationRequest {
-            input,
-            actor,
-            idempotency_key,
-            at,
-        },
-    )
-    .map_err(gw_api_error)?;
-    let receipt_json = serde_json::to_value(&receipt)
-        .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
-    Ok(serde_json::json!({
-        "requestId": request_id,
-        "receipt": receipt_json,
-    }))
+    Ok(input)
 }
 
 fn run_review_consolidation(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
-    let proposal_hex = required_non_empty_str(object, "proposal_id")?;
-    let proposal_id = mneme_core::RecordId::from_hex(proposal_hex)
-        .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))?;
-    let action_text = required_non_empty_str(object, "action")?;
-    let action = match action_text {
-        "validate" => globalworkspace::ReviewAction::Validate,
-        "promote" => globalworkspace::ReviewAction::Promote,
-        "reject" => globalworkspace::ReviewAction::Reject,
-        other => {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "unsupported review action {other:?}; expected validate, promote, or reject"
-            )));
-        }
-    };
-    let at = parse_optional_timestamp(object.get("at"))?;
-    let actor = optional_non_empty_str(object, "actor")?
-        .unwrap_or(local_session.principal.as_str())
-        .to_owned();
-    let policy = optional_non_empty_str(object, "policy")?
-        .unwrap_or(DEFAULT_REVIEW_POLICY)
-        .to_owned();
-    let rationale = match optional_non_empty_str(object, "rationale")? {
-        Some(text) => text.to_owned(),
-        None => match action {
-            globalworkspace::ReviewAction::Validate => {
-                "read-only provisional consolidation validation".to_owned()
-            }
-            globalworkspace::ReviewAction::Promote => {
-                "explicit operator promotion of validated provisional consolidation proposal"
-                    .to_owned()
-            }
-            globalworkspace::ReviewAction::Reject => {
-                "explicit operator rejection of provisional consolidation proposal".to_owned()
-            }
-        },
-    };
-    let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
-
+    let AuthorizedRequest { request_id, scope } = request;
+    let review = parse_review(object, local_session.principal.as_str())?;
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     // Fail closed if the target proposal does not exist in the authorized scope.
     let target = workspace
-        .current_record(proposal_id)
+        .current_record(review.proposal_id)
         .map_err(mneme_api::ApiError::from_store)?
         .ok_or_else(mneme_api::ApiError::missing)?;
     if target.scope != scope {
         return Err(mneme_api::ApiError::missing());
     }
-
-    let receipt = globalworkspace::review_consolidation(
-        &mut workspace,
-        &globalworkspace::ReviewConsolidationRequest {
-            proposal_id,
-            action,
-            actor,
-            policy,
-            rationale,
-            at,
-            idempotency_key,
-        },
-    )
-    .map_err(gw_api_error)?;
+    let receipt = mneme_cli::globalworkspace::review_consolidation(&mut workspace, &review)
+        .map_err(gw_api_error)?;
     let receipt_json = serde_json::to_value(&receipt)
         .map_err(|error| mneme_api::ApiError::invalid(error.to_string()))?;
     Ok(serde_json::json!({
@@ -298,48 +322,106 @@ fn run_review_consolidation(
     }))
 }
 
+fn parse_review(
+    object: &serde_json::Map<String, serde_json::Value>,
+    default_actor: &str,
+) -> Result<mneme_cli::globalworkspace::ReviewConsolidationRequest, mneme_api::ApiError> {
+    let proposal_id = parse_record_id(required_non_empty_str(object, "proposal_id")?)?;
+    let action = parse_review_action(required_non_empty_str(object, "action")?)?;
+    let options = parse_review_options(object, action, default_actor)?;
+    Ok(mneme_cli::globalworkspace::ReviewConsolidationRequest {
+        proposal_id,
+        action,
+        actor: options.actor,
+        policy: options.policy,
+        rationale: options.rationale,
+        at: options.at,
+        idempotency_key: options.idempotency_key,
+    })
+}
+
+struct ReviewOptions {
+    actor: String,
+    policy: String,
+    rationale: String,
+    at: mneme_core::Timestamp,
+    idempotency_key: Option<String>,
+}
+
+fn parse_review_options(
+    object: &serde_json::Map<String, serde_json::Value>,
+    action: mneme_cli::globalworkspace::ReviewAction,
+    default_actor: &str,
+) -> Result<ReviewOptions, mneme_api::ApiError> {
+    let at = parse_optional_timestamp(object.get("at"))?;
+    let actor = optional_non_empty_str(object, "actor")?
+        .unwrap_or(default_actor)
+        .to_owned();
+    let policy = optional_non_empty_str(object, "policy")?
+        .unwrap_or(DEFAULT_REVIEW_POLICY)
+        .to_owned();
+    let rationale = review_rationale(object, action)?;
+    let idempotency_key = optional_non_empty_str(object, "idempotency_key")?.map(ToOwned::to_owned);
+    Ok(ReviewOptions {
+        actor,
+        policy,
+        rationale,
+        at,
+        idempotency_key,
+    })
+}
+
+fn parse_review_action(
+    text: &str,
+) -> Result<mneme_cli::globalworkspace::ReviewAction, mneme_api::ApiError> {
+    match text {
+        "validate" => Ok(mneme_cli::globalworkspace::ReviewAction::Validate),
+        "promote" => Ok(mneme_cli::globalworkspace::ReviewAction::Promote),
+        "reject" => Ok(mneme_cli::globalworkspace::ReviewAction::Reject),
+        other => Err(mneme_api::ApiError::invalid(format!(
+            "unsupported review action {other:?}; expected validate, promote, or reject"
+        ))),
+    }
+}
+
+fn review_rationale(
+    object: &serde_json::Map<String, serde_json::Value>,
+    action: mneme_cli::globalworkspace::ReviewAction,
+) -> Result<String, mneme_api::ApiError> {
+    let rationale = match optional_non_empty_str(object, "rationale")? {
+        Some(text) => text.to_owned(),
+        None => match action {
+            mneme_cli::globalworkspace::ReviewAction::Validate => {
+                "read-only provisional consolidation validation".to_owned()
+            }
+            mneme_cli::globalworkspace::ReviewAction::Promote => {
+                "explicit operator promotion of validated provisional consolidation proposal"
+                    .to_owned()
+            }
+            mneme_cli::globalworkspace::ReviewAction::Reject => {
+                "explicit operator rejection of provisional consolidation proposal".to_owned()
+            }
+        },
+    };
+    Ok(rationale)
+}
+
+fn parse_record_id(text: &str) -> Result<mneme_core::RecordId, mneme_api::ApiError> {
+    mneme_core::RecordId::from_hex(text)
+        .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))
+}
+
 fn run_entity_find(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
-    let external_id = optional_non_empty_str(object, "external_id")?.map(ToOwned::to_owned);
-    let entity_type = optional_non_empty_str(object, "entity_type")?.map(ToOwned::to_owned);
-    let after = match optional_non_empty_str(object, "after")? {
-        Some(hex) => Some(
-            mneme_core::RecordId::from_hex(hex)
-                .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))?,
-        ),
-        None => None,
-    };
-    let limit = optional_positive_u32(object, "limit")?;
-
+    let AuthorizedRequest { request_id, scope } = request;
+    let input = parse_entity_query(object)?;
     let workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let page = workspace
-        .query_entities(&mneme_store::EntityQuery {
-            scope: Some(scope),
-            entity_type,
-            external_id,
-            after,
-            limit,
-        })
-        .map_err(mneme_api::ApiError::from_store)?;
-    let entities = page
-        .items
-        .iter()
-        .map(|entity| {
-            serde_json::json!({
-                "recordId": entity.record_id.to_hex(),
-                "revisionId": entity.revision_id.to_hex(),
-                "scope": entity.scope.to_string(),
-                "entityType": entity.entity_type,
-                "label": entity.label,
-                "externalId": entity.external_id,
-            })
-        })
-        .collect::<Vec<_>>();
+    let page = entity_page(&workspace, scope, input)?;
+    let entities = page.items.iter().map(entity_json).collect::<Vec<_>>();
     Ok(serde_json::json!({
         "requestId": request_id,
         "entities": entities,
@@ -348,46 +430,62 @@ fn run_entity_find(
     }))
 }
 
+struct EntityQueryInput {
+    external_id: Option<String>,
+    entity_type: Option<String>,
+    after: Option<mneme_core::RecordId>,
+    limit: Option<u32>,
+}
+
+fn parse_entity_query(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<EntityQueryInput, mneme_api::ApiError> {
+    Ok(EntityQueryInput {
+        external_id: optional_non_empty_str(object, "external_id")?.map(ToOwned::to_owned),
+        entity_type: optional_non_empty_str(object, "entity_type")?.map(ToOwned::to_owned),
+        after: optional_record_id(object, "after")?,
+        limit: optional_positive_u32(object, "limit")?,
+    })
+}
+
+fn entity_page(
+    workspace: &mneme_store::Workspace,
+    scope: mneme_core::ScopeId,
+    input: EntityQueryInput,
+) -> Result<mneme_store::MetadataPage<mneme_store::EntityMetadata>, mneme_api::ApiError> {
+    workspace
+        .query_entities(&mneme_store::EntityQuery {
+            scope: Some(scope),
+            entity_type: input.entity_type,
+            external_id: input.external_id,
+            after: input.after,
+            limit: input.limit,
+        })
+        .map_err(mneme_api::ApiError::from_store)
+}
+
+fn entity_json(entity: &mneme_store::EntityMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "recordId": entity.record_id.to_hex(),
+        "revisionId": entity.revision_id.to_hex(),
+        "scope": entity.scope.to_string(),
+        "entityType": entity.entity_type,
+        "label": entity.label,
+        "externalId": entity.external_id,
+    })
+}
+
 fn run_document_list(
     local_session: &mneme_api::LocalSession,
     cache: &mneme_store::SharedRecordCache,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
-    let path = optional_non_empty_str(object, "path")?.map(ToOwned::to_owned);
-    let after = match optional_non_empty_str(object, "after")? {
-        Some(hex) => Some(
-            mneme_core::RecordId::from_hex(hex)
-                .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))?,
-        ),
-        None => None,
-    };
-    let limit = optional_positive_u32(object, "limit")?;
-
+    let AuthorizedRequest { request_id, scope } = request;
+    let input = parse_document_query(object)?;
     let workspace = open_workspace(&local_session.workspace_root, cache)?;
-    let page = workspace
-        .query_documents(&mneme_store::DocumentQuery {
-            scope: Some(scope),
-            path,
-            after,
-            limit,
-        })
-        .map_err(mneme_api::ApiError::from_store)?;
-    let documents = page
-        .items
-        .iter()
-        .map(|doc| {
-            serde_json::json!({
-                "recordId": doc.record_id.to_hex(),
-                "revisionId": doc.revision_id.to_hex(),
-                "scope": doc.scope.to_string(),
-                "path": doc.path,
-                "title": doc.title,
-                "sourceRevisionId": doc.source_revision_id.map(|id| id.to_hex()),
-            })
-        })
-        .collect::<Vec<_>>();
+    let page = document_page(&workspace, scope, input)?;
+    let documents = page.items.iter().map(document_json).collect::<Vec<_>>();
     Ok(serde_json::json!({
         "requestId": request_id,
         "documents": documents,
@@ -396,85 +494,149 @@ fn run_document_list(
     }))
 }
 
+struct DocumentQueryInput {
+    path: Option<String>,
+    after: Option<mneme_core::RecordId>,
+    limit: Option<u32>,
+}
+
+fn parse_document_query(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<DocumentQueryInput, mneme_api::ApiError> {
+    Ok(DocumentQueryInput {
+        path: optional_non_empty_str(object, "path")?.map(ToOwned::to_owned),
+        after: optional_record_id(object, "after")?,
+        limit: optional_positive_u32(object, "limit")?,
+    })
+}
+
+fn document_page(
+    workspace: &mneme_store::Workspace,
+    scope: mneme_core::ScopeId,
+    input: DocumentQueryInput,
+) -> Result<mneme_store::MetadataPage<mneme_store::DocumentMetadata>, mneme_api::ApiError> {
+    workspace
+        .query_documents(&mneme_store::DocumentQuery {
+            scope: Some(scope),
+            path: input.path,
+            after: input.after,
+            limit: input.limit,
+        })
+        .map_err(mneme_api::ApiError::from_store)
+}
+
+fn document_json(document: &mneme_store::DocumentMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "recordId": document.record_id.to_hex(),
+        "revisionId": document.revision_id.to_hex(),
+        "scope": document.scope.to_string(),
+        "path": document.path,
+        "title": document.title,
+        "sourceRevisionId": document.source_revision_id.map(|id| id.to_hex()),
+    })
+}
+
+fn optional_record_id(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<Option<mneme_core::RecordId>, mneme_api::ApiError> {
+    let Some(hex) = optional_non_empty_str(object, field)? else {
+        return Ok(None);
+    };
+    parse_record_id(hex).map(Some)
+}
+
+const WORKSPACE_QUERY_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "query",
+    "at",
+    "max_items",
+    "max_bytes",
+    "include_disputed",
+    "actor",
+];
+const PROPOSE_CONSOLIDATION_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "proposal",
+    "actor",
+    "idempotency_key",
+    "at",
+];
+const REVIEW_CONSOLIDATION_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "proposal_id",
+    "action",
+    "actor",
+    "policy",
+    "rationale",
+    "at",
+    "idempotency_key",
+];
+const ENTITY_FIND_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "external_id",
+    "entity_type",
+    "after",
+    "limit",
+];
+const DOCUMENT_LIST_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "path",
+    "after",
+    "limit",
+];
+const CHECK_DSL_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "source",
+    "format",
+    "file",
+    "layer",
+    "strict",
+    "accept",
+];
+const BITEMPORAL_DIFF_FIELDS: &[&str] = &[
+    "contract_version",
+    "request_id",
+    "scope",
+    "from_revision",
+    "to_revision",
+    "at",
+    "start",
+    "end",
+    "layer",
+    "slots",
+];
+
+fn allowed_fields(name: &str) -> &'static [&'static str] {
+    match name {
+        TOOL_WORKSPACE_QUERY => WORKSPACE_QUERY_FIELDS,
+        TOOL_PROPOSE_CONSOLIDATION => PROPOSE_CONSOLIDATION_FIELDS,
+        TOOL_REVIEW_CONSOLIDATION => REVIEW_CONSOLIDATION_FIELDS,
+        TOOL_ENTITY_FIND => ENTITY_FIND_FIELDS,
+        TOOL_DOCUMENT_LIST => DOCUMENT_LIST_FIELDS,
+        TOOL_CHECK_DSL => CHECK_DSL_FIELDS,
+        TOOL_BITEMPORAL_DIFF => BITEMPORAL_DIFF_FIELDS,
+        _ => &[],
+    }
+}
+
 fn check_allowed_fields(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), mneme_api::ApiError> {
-    let allowed: &[&str] = match name {
-        TOOL_WORKSPACE_QUERY => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "query",
-            "at",
-            "max_items",
-            "max_bytes",
-            "include_disputed",
-            "actor",
-        ],
-        TOOL_PROPOSE_CONSOLIDATION => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "proposal",
-            "actor",
-            "idempotency_key",
-            "at",
-        ],
-        TOOL_REVIEW_CONSOLIDATION => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "proposal_id",
-            "action",
-            "actor",
-            "policy",
-            "rationale",
-            "at",
-            "idempotency_key",
-        ],
-        TOOL_ENTITY_FIND => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "external_id",
-            "entity_type",
-            "after",
-            "limit",
-        ],
-        TOOL_DOCUMENT_LIST => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "path",
-            "after",
-            "limit",
-        ],
-        TOOL_CHECK_DSL => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "source",
-            "format",
-            "file",
-            "layer",
-            "strict",
-            "accept",
-        ],
-        TOOL_BITEMPORAL_DIFF => &[
-            "contract_version",
-            "request_id",
-            "scope",
-            "from_revision",
-            "to_revision",
-            "at",
-            "start",
-            "end",
-            "layer",
-            "slots",
-        ],
-        _ => &[],
-    };
+    let allowed = allowed_fields(name);
     for key in object.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(mneme_api::ApiError::invalid(format!(
@@ -614,22 +776,22 @@ fn parse_optional_timestamp(
     }
 }
 
-fn gw_api_error(error: globalworkspace::WorkspaceError) -> mneme_api::ApiError {
+fn gw_api_error(error: mneme_cli::globalworkspace::WorkspaceError) -> mneme_api::ApiError {
     match error {
-        globalworkspace::WorkspaceError::InvalidInput(message) => {
+        mneme_cli::globalworkspace::WorkspaceError::InvalidInput(message) => {
             mneme_api::ApiError::invalid(message)
         }
-        error @ globalworkspace::WorkspaceError::BudgetTooSmall { .. } => {
+        error @ mneme_cli::globalworkspace::WorkspaceError::BudgetTooSmall { .. } => {
             mneme_api::ApiError::new(mneme_api::ApiErrorCode::Limit, error.to_string())
         }
-        globalworkspace::WorkspaceError::NotFound(_) => mneme_api::ApiError::missing(),
-        globalworkspace::WorkspaceError::PolicyRefused(message) => {
+        mneme_cli::globalworkspace::WorkspaceError::NotFound(_) => mneme_api::ApiError::missing(),
+        mneme_cli::globalworkspace::WorkspaceError::PolicyRefused(message) => {
             mneme_api::ApiError::new(mneme_api::ApiErrorCode::Conflict, message)
         }
-        globalworkspace::WorkspaceError::Store(message)
-        | globalworkspace::WorkspaceError::Memory(message)
-        | globalworkspace::WorkspaceError::Recall(message)
-        | globalworkspace::WorkspaceError::Serialization(message) => {
+        mneme_cli::globalworkspace::WorkspaceError::Store(message)
+        | mneme_cli::globalworkspace::WorkspaceError::Memory(message)
+        | mneme_cli::globalworkspace::WorkspaceError::Recall(message)
+        | mneme_cli::globalworkspace::WorkspaceError::Serialization(message) => {
             mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, message)
         }
     }
@@ -729,59 +891,14 @@ fn entity_find_tool() -> serde_json::Value {
 
 fn run_check_dsl(
     local_session: &mneme_api::LocalSession,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let AuthorizedRequest { request_id, scope } = request;
     let source = required_str(object, "source")?;
     let file = optional_non_empty_str(object, "file")?.unwrap_or("<mcp-inline>.mneme");
-    let format = match optional_non_empty_str(object, "format")? {
-        None | Some("mneme") => mneme_cli::dsl::SourceFormat::Mneme,
-        Some("asciidoc") | Some("adoc") => mneme_cli::dsl::SourceFormat::AsciiDoc,
-        Some(other) => {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "unsupported format {other:?}; expected mneme or asciidoc"
-            )));
-        }
-    };
-    let layer = match optional_non_empty_str(object, "layer")? {
-        None | Some("shadow") => mneme_memory::QueryLayer::Shadow,
-        Some("certain") => mneme_memory::QueryLayer::Certain,
-        Some(other) => {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "unsupported layer {other:?}; expected certain or shadow"
-            )));
-        }
-    };
-    let is_strict = optional_bool(object, "strict")?.unwrap_or(false);
-    let is_accept = optional_bool(object, "accept")?.unwrap_or(false);
-
-    // Ensure scope in DSL text defaults to the authorized tool scope if absent.
-    let scoped_source = if source
-        .lines()
-        .any(|line| line.trim_start().starts_with("scope "))
-    {
-        source.to_owned()
-    } else if matches!(format, mneme_cli::dsl::SourceFormat::Mneme) {
-        format!("scope {scope}\n{source}")
-    } else {
-        source.to_owned()
-    };
-
-    let options = mneme_cli::dsl::CheckOptions {
-        vault: Some(local_session.workspace_root.clone()),
-        layer,
-        strict: if is_strict {
-            mneme_cli::dsl::StrictMode::Strict
-        } else {
-            mneme_cli::dsl::StrictMode::Normal
-        },
-        ratification: if is_accept {
-            mneme_cli::dsl::RatificationMode::AcceptAllAsserts
-        } else {
-            mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly
-        },
-    };
+    let (options, format) = parse_check_options(object, &local_session.workspace_root)?;
+    let scoped_source = scoped_dsl_source(source, format, scope);
     let report = mneme_cli::dsl::check_text(file, &scoped_source, format, &options)
         .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err))?;
     let report_json = serde_json::to_value(&report)
@@ -792,24 +909,203 @@ fn run_check_dsl(
     }))
 }
 
+fn parse_check_options(
+    object: &serde_json::Map<String, serde_json::Value>,
+    vault: &std::path::Path,
+) -> Result<(mneme_cli::dsl::CheckOptions, mneme_cli::dsl::SourceFormat), mneme_api::ApiError> {
+    let format = parse_dsl_format(object)?;
+    let layer = parse_check_layer(object)?;
+    let (strict, ratification) = parse_check_modes(object)?;
+    let options = mneme_cli::dsl::CheckOptions {
+        vault: Some(vault.to_path_buf()),
+        layer,
+        strict,
+        ratification,
+    };
+    Ok((options, format))
+}
+
+fn parse_check_modes(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(mneme_cli::dsl::StrictMode, mneme_cli::dsl::RatificationMode), mneme_api::ApiError> {
+    let is_strict = optional_bool(object, "strict")?.unwrap_or(false);
+    let is_accept = optional_bool(object, "accept")?.unwrap_or(false);
+    let strict = if is_strict {
+        mneme_cli::dsl::StrictMode::Strict
+    } else {
+        mneme_cli::dsl::StrictMode::Normal
+    };
+    let ratification = if is_accept {
+        mneme_cli::dsl::RatificationMode::AcceptAllAsserts
+    } else {
+        mneme_cli::dsl::RatificationMode::ExplicitRatifyOnly
+    };
+    Ok((strict, ratification))
+}
+
+fn parse_dsl_format(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<mneme_cli::dsl::SourceFormat, mneme_api::ApiError> {
+    match optional_non_empty_str(object, "format")? {
+        None | Some("mneme") => Ok(mneme_cli::dsl::SourceFormat::Mneme),
+        Some("asciidoc") | Some("adoc") => Ok(mneme_cli::dsl::SourceFormat::AsciiDoc),
+        Some(other) => Err(mneme_api::ApiError::invalid(format!(
+            "unsupported format {other:?}; expected mneme or asciidoc"
+        ))),
+    }
+}
+
+fn parse_check_layer(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<mneme_memory::QueryLayer, mneme_api::ApiError> {
+    match optional_non_empty_str(object, "layer")? {
+        None | Some("shadow") => Ok(mneme_memory::QueryLayer::Shadow),
+        Some("certain") => Ok(mneme_memory::QueryLayer::Certain),
+        Some(other) => Err(mneme_api::ApiError::invalid(format!(
+            "unsupported layer {other:?}; expected certain or shadow"
+        ))),
+    }
+}
+
+fn scoped_dsl_source(
+    source: &str,
+    format: mneme_cli::dsl::SourceFormat,
+    scope: mneme_core::ScopeId,
+) -> String {
+    if source
+        .lines()
+        .any(|line| line.trim_start().starts_with("scope "))
+    {
+        source.to_owned()
+    } else if matches!(format, mneme_cli::dsl::SourceFormat::Mneme) {
+        format!("scope {scope}\n{source}")
+    } else {
+        source.to_owned()
+    }
+}
+
+struct SlotQuery {
+    scope: mneme_core::ScopeId,
+    at: mneme_core::Timestamp,
+    layer: mneme_memory::QueryLayer,
+    slots: Vec<(mneme_core::RecordId, String)>,
+}
+
 fn run_bitemporal_diff(
     local_session: &mneme_api::LocalSession,
-    request_id: &str,
-    scope: mneme_core::ScopeId,
+    request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
+    let AuthorizedRequest { request_id, scope } = request;
     let at = parse_optional_timestamp(object.get("at"))?;
-    let layer = match optional_non_empty_str(object, "layer")? {
-        None | Some("certain") => mneme_memory::QueryLayer::Certain,
-        Some("shadow") => mneme_memory::QueryLayer::Shadow,
-        Some(other) => {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "unsupported layer {other:?}; expected certain or shadow"
-            )));
-        }
-    };
-    let workspace = mneme_store::Workspace::open_read_only(
-        &local_session.workspace_root,
+    let layer = parse_diff_layer(object)?;
+    let (diff, queried_slots) =
+        compute_bitemporal_diff(local_session, object, scope.clone(), at, layer)?;
+    Ok(serde_json::json!({
+        "requestId": request_id,
+        "diff": crate::memorycmd::bitemporal_diff_json(&diff, &scope, at, &queried_slots),
+    }))
+}
+
+fn compute_bitemporal_diff(
+    local_session: &mneme_api::LocalSession,
+    object: &serde_json::Map<String, serde_json::Value>,
+    scope: mneme_core::ScopeId,
+    at: mneme_core::Timestamp,
+    layer: mneme_memory::QueryLayer,
+) -> Result<
+    (
+        mneme_memory::BitemporalDiff,
+        Vec<mneme_memory::SlotDiffEntry>,
+    ),
+    mneme_api::ApiError,
+> {
+    let setup = prepare_diff(local_session, object)?;
+    compute_diff(
+        &setup.workspace,
+        setup.revisions,
+        DiffQuery {
+            valid_window: setup.valid_window,
+            slots: SlotQuery {
+                scope,
+                at,
+                layer,
+                slots: setup.slots,
+            },
+        },
+    )
+}
+
+struct DiffSetup {
+    workspace: mneme_store::Workspace,
+    revisions: (
+        mneme_core::WorkspaceRevisionId,
+        mneme_core::WorkspaceRevisionId,
+    ),
+    valid_window: mneme_kernel::temporal::Period,
+    slots: Vec<(mneme_core::RecordId, String)>,
+}
+
+fn prepare_diff(
+    local_session: &mneme_api::LocalSession,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<DiffSetup, mneme_api::ApiError> {
+    let workspace = read_only_workspace(&local_session.workspace_root)?;
+    let head = workspace
+        .current_revision()
+        .map_err(mneme_api::ApiError::from_store)?;
+    let revisions = parse_diff_revisions(object, head)?;
+    let valid_window = parse_valid_window(object)?;
+    let slots = parse_mcp_slots(object.get("slots"))?;
+    Ok(DiffSetup {
+        workspace,
+        revisions,
+        valid_window,
+        slots,
+    })
+}
+
+struct DiffQuery {
+    valid_window: mneme_kernel::temporal::Period,
+    slots: SlotQuery,
+}
+
+fn compute_diff(
+    workspace: &mneme_store::Workspace,
+    revisions: (
+        mneme_core::WorkspaceRevisionId,
+        mneme_core::WorkspaceRevisionId,
+    ),
+    query: DiffQuery,
+) -> Result<
+    (
+        mneme_memory::BitemporalDiff,
+        Vec<mneme_memory::SlotDiffEntry>,
+    ),
+    mneme_api::ApiError,
+> {
+    let (view_a, view_b) = load_views(workspace, revisions)?;
+    let diff = bitemporal_diff(&view_a, &view_b, query.valid_window, query.slots.layer)?;
+    let slots = requested_slots(&view_a, &view_b, query.slots, &diff)?;
+    Ok((diff, slots))
+}
+
+fn bitemporal_diff(
+    view_a: &mneme_memory::View,
+    view_b: &mneme_memory::View,
+    valid_window: mneme_kernel::temporal::Period,
+    layer: mneme_memory::QueryLayer,
+) -> Result<mneme_memory::BitemporalDiff, mneme_api::ApiError> {
+    mneme_memory::View::bitemporal_diff_in_layer(view_a, view_b, valid_window, layer).map_err(
+        |error| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, error.to_string()),
+    )
+}
+
+fn read_only_workspace(
+    root: &std::path::Path,
+) -> Result<mneme_store::Workspace, mneme_api::ApiError> {
+    mneme_store::Workspace::open_read_only(
+        root,
         mneme_store::WorkspaceConfig {
             clock: Box::new(mneme_store::FixedClock::new(
                 mneme_core::Timestamp::from_nanos(0),
@@ -817,70 +1113,113 @@ fn run_bitemporal_diff(
             faults: Box::new(mneme_store::NoFaults),
         },
     )
-    .map_err(mneme_api::ApiError::from_store)?;
-    let head = workspace
-        .current_revision()
-        .map_err(mneme_api::ApiError::from_store)?;
-    let rev_a_id = match optional_non_empty_str(object, "from_revision")? {
-        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
-            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?,
+    .map_err(mneme_api::ApiError::from_store)
+}
+
+fn parse_diff_layer(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<mneme_memory::QueryLayer, mneme_api::ApiError> {
+    match optional_non_empty_str(object, "layer")? {
+        None | Some("certain") => Ok(mneme_memory::QueryLayer::Certain),
+        Some("shadow") => Ok(mneme_memory::QueryLayer::Shadow),
+        Some(other) => Err(mneme_api::ApiError::invalid(format!(
+            "unsupported layer {other:?}; expected certain or shadow"
+        ))),
+    }
+}
+
+fn parse_diff_revisions(
+    object: &serde_json::Map<String, serde_json::Value>,
+    head: mneme_core::WorkspaceRevisionId,
+) -> Result<
+    (
+        mneme_core::WorkspaceRevisionId,
+        mneme_core::WorkspaceRevisionId,
+    ),
+    mneme_api::ApiError,
+> {
+    let rev_a = match optional_non_empty_str(object, "from_revision")? {
+        Some(hex) => parse_workspace_revision(hex)?,
         None => head,
     };
-    let rev_b_id = match optional_non_empty_str(object, "to_revision")? {
-        Some(hex) => mneme_core::WorkspaceRevisionId::from_hex(hex)
-            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?,
+    let rev_b = match optional_non_empty_str(object, "to_revision")? {
+        Some(hex) => parse_workspace_revision(hex)?,
         None => head,
     };
+    Ok((rev_a, rev_b))
+}
+
+fn parse_workspace_revision(
+    text: &str,
+) -> Result<mneme_core::WorkspaceRevisionId, mneme_api::ApiError> {
+    mneme_core::WorkspaceRevisionId::from_hex(text)
+        .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))
+}
+
+fn parse_valid_window(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<mneme_kernel::temporal::Period, mneme_api::ApiError> {
     let start_bound = match optional_non_empty_str(object, "start")? {
-        Some(text) => i128::from(
-            mneme_core::Timestamp::parse(text)
-                .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?
-                .nanos(),
-        ),
+        Some(text) => i128::from(parse_timestamp_nanos(text)?),
         None => mneme_kernel::temporal::NEG_INF,
     };
     let end_bound = match optional_non_empty_str(object, "end")? {
-        Some(text) => i128::from(
-            mneme_core::Timestamp::parse(text)
-                .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?
-                .nanos(),
-        ),
+        Some(text) => i128::from(parse_timestamp_nanos(text)?),
         None => mneme_kernel::temporal::POS_INF,
     };
-    let valid_window = mneme_kernel::temporal::Period {
+    Ok(mneme_kernel::temporal::Period {
         start: start_bound,
         stop: end_bound,
-    };
-    let parsed_slots = parse_mcp_slots(object.get("slots"))?;
-    let view_a = crate::memorycmd::load_view_at(&workspace, rev_a_id).map_err(|err| {
-        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
-    })?;
-    let view_b = crate::memorycmd::load_view_at(&workspace, rev_b_id).map_err(|err| {
-        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
-    })?;
-    let diff = mneme_memory::View::bitemporal_diff_in_layer(&view_a, &view_b, valid_window, layer)
-        .map_err(|err| {
-            mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string())
-        })?;
-    let queried_slots = if parsed_slots.is_empty() {
-        diff.slots.clone()
-    } else {
-        mneme_memory::View::slot_diff(
-            &view_a,
-            &view_b,
-            &mneme_memory::SlotDiffRequest {
-                scope: scope.clone(),
-                at,
-                layer,
-                slots: parsed_slots,
-            },
-        )
-        .map_err(|err| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, err.to_string()))?
-    };
-    Ok(serde_json::json!({
-        "requestId": request_id,
-        "diff": crate::memorycmd::bitemporal_diff_json(&diff, &scope, at, &queried_slots),
-    }))
+    })
+}
+
+fn parse_timestamp_nanos(text: &str) -> Result<i64, mneme_api::ApiError> {
+    mneme_core::Timestamp::parse(text)
+        .map(mneme_core::Timestamp::nanos)
+        .map_err(|message| mneme_api::ApiError::invalid(message.to_owned()))
+}
+
+fn load_views(
+    workspace: &mneme_store::Workspace,
+    revisions: (
+        mneme_core::WorkspaceRevisionId,
+        mneme_core::WorkspaceRevisionId,
+    ),
+) -> Result<(mneme_memory::View, mneme_memory::View), mneme_api::ApiError> {
+    let view_a = load_view(workspace, revisions.0)?;
+    let view_b = load_view(workspace, revisions.1)?;
+    Ok((view_a, view_b))
+}
+
+fn load_view(
+    workspace: &mneme_store::Workspace,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> Result<mneme_memory::View, mneme_api::ApiError> {
+    crate::memorycmd::load_view_at(workspace, revision).map_err(|error| {
+        mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, error.to_string())
+    })
+}
+
+fn requested_slots(
+    view_a: &mneme_memory::View,
+    view_b: &mneme_memory::View,
+    query: SlotQuery,
+    diff: &mneme_memory::BitemporalDiff,
+) -> Result<Vec<mneme_memory::SlotDiffEntry>, mneme_api::ApiError> {
+    if query.slots.is_empty() {
+        return Ok(diff.slots.clone());
+    }
+    mneme_memory::View::slot_diff(
+        view_a,
+        view_b,
+        &mneme_memory::SlotDiffRequest {
+            scope: query.scope,
+            at: query.at,
+            layer: query.layer,
+            slots: query.slots,
+        },
+    )
+    .map_err(|error| mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, error.to_string()))
 }
 
 fn parse_mcp_slots(
@@ -892,18 +1231,20 @@ fn parse_mcp_slots(
     let items = raw
         .as_array()
         .ok_or_else(|| mneme_api::ApiError::invalid("slots must be an array"))?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| mneme_api::ApiError::invalid("each slot must be an object"))?;
-        let subject_hex = required_non_empty_str(obj, "subject")?;
-        let predicate = required_non_empty_str(obj, "predicate")?;
-        let subject = mneme_core::RecordId::from_hex(subject_hex)
-            .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?;
-        out.push((subject, predicate.to_owned()));
-    }
-    Ok(out)
+    items.iter().map(parse_mcp_slot).collect()
+}
+
+fn parse_mcp_slot(
+    item: &serde_json::Value,
+) -> Result<(mneme_core::RecordId, String), mneme_api::ApiError> {
+    let object = item
+        .as_object()
+        .ok_or_else(|| mneme_api::ApiError::invalid("each slot must be an object"))?;
+    let subject_hex = required_non_empty_str(object, "subject")?;
+    let predicate = required_non_empty_str(object, "predicate")?;
+    let subject = mneme_core::RecordId::from_hex(subject_hex)
+        .map_err(|msg| mneme_api::ApiError::invalid(msg.to_owned()))?;
+    Ok((subject, predicate.to_owned()))
 }
 
 fn check_dsl_tool() -> serde_json::Value {

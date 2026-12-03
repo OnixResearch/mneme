@@ -11,6 +11,29 @@ mod domain;
 mod repl;
 mod typed;
 
+/// Shared state for one long-lived MCP server.
+struct Server<'a> {
+    session: &'a std::path::Path,
+    cache: &'a mneme_store::SharedRecordCache,
+    semantic: Option<&'a mneme_recall::semantic::SemanticRequest>,
+    diagnostics: &'a DiagnosticOutput,
+}
+
+/// One validated request envelope removed from its raw line.
+struct Envelope<'a> {
+    id: serde_json::Value,
+    method: &'a str,
+    params: Option<&'a serde_json::Value>,
+}
+
+/// One line read from MCP stdin.
+enum RequestLine<'a> {
+    Blank,
+    Text(&'a str),
+    TooLong,
+    InvalidUtf8,
+}
+
 /// Largest request line the server will buffer, in bytes.
 ///
 /// A peer that sends more is answered with an error and resynchronised at the
@@ -48,22 +71,24 @@ fn execute(
     let session = mneme_api::LocalSession::load(session).map_err(api_error)?;
     let service = configured_service(session, semantic).map_err(api_error)?;
     let text = crate::read_input(input)?;
+    let diagnostics = DiagnosticOutput::new();
     let command = match mneme_api::decode(&text) {
         Ok(command) => command,
         Err(error) => {
-            report(&format!("error: {}", crate::api_error_text(&error)));
+            diagnostics.line(format_args!("error: {}", crate::api_error_text(&error)));
             print_value(&mneme_api::error_document(error.code, &error.message))?;
-            return Ok(std::process::ExitCode::from(2));
+            return diagnostics.finish(Ok(std::process::ExitCode::from(2)));
         }
     };
     let response = service.execute(&command);
     print_value(&response.value)?;
-    Ok(if response.ok {
+    let code = if response.ok {
         std::process::ExitCode::SUCCESS
     } else {
-        report_error_document(&response.value);
+        report_error_document(&response.value, &diagnostics);
         std::process::ExitCode::from(2)
-    })
+    };
+    diagnostics.finish(Ok(code))
 }
 
 fn capabilities(
@@ -111,18 +136,29 @@ fn mcp(
     // verified across calls, so a long conversation does not re-verify the
     // same records in every per-call service.
     let cache = mneme_store::SharedRecordCache::new();
-    recover_at_startup(&loaded.workspace_root, &cache);
+    let diagnostics = DiagnosticOutput::new();
+    recover_at_startup(&loaded.workspace_root, &cache, &diagnostics);
     // Every call re-reads the session document at this same path.
-    serve_loop(session, &cache, semantic)
+    let outcome = serve_loop(&Server {
+        session,
+        cache: &cache,
+        semantic,
+        diagnostics: &diagnostics,
+    });
+    diagnostics.finish(outcome)
 }
 
 /// D5: a long-lived process recovers at startup and reports a failure without
 /// aborting read-only use.
-fn recover_at_startup(root: &std::path::Path, cache: &mneme_store::SharedRecordCache) {
+fn recover_at_startup(
+    root: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    diagnostics: &DiagnosticOutput,
+) {
     let mut workspace = match recovery_workspace(root, cache) {
         Ok(workspace) => workspace,
         Err(error) => {
-            report(&format!("MCP: recovery unavailable: {error}"));
+            diagnostics.line(format_args!("MCP: recovery unavailable: {error}"));
             return;
         }
     };
@@ -133,7 +169,7 @@ fn recover_at_startup(root: &std::path::Path, cache: &mneme_store::SharedRecordC
                 + recovery.working_temporaries_removed
                 > 0
             {
-                report(&format!(
+                diagnostics.line(format_args!(
                     "MCP: recovery removed {} staged file(s), {} orphan blob(s) and {} working temporary file(s)",
                     recovery.staged_files_removed,
                     recovery.orphan_blobs_removed,
@@ -143,14 +179,14 @@ fn recover_at_startup(root: &std::path::Path, cache: &mneme_store::SharedRecordC
             // An interrupted publication intent is completed by recovery; the
             // operator sees which path was settled and how.
             for publication in &recovery.publications {
-                report(&format!(
+                diagnostics.line(format_args!(
                     "MCP: recovery settled publication {} as {}",
                     publication.path,
                     publication.state.as_str()
                 ));
             }
         }
-        Err(error) => report(&format!("MCP: recovery failed: {error}")),
+        Err(error) => diagnostics.line(format_args!("MCP: recovery failed: {error}")),
     }
 }
 
@@ -169,60 +205,138 @@ fn recovery_workspace(
     )
 }
 
-/// Report one diagnostic on stderr without letting a closed stderr panic.
-#[allow(unknown_lints, ignored_result)] // the served request is already decided; a closed stderr must not abort serving
-fn report(text: &str) {
-    let _ = crate::write_stderr(&format!("{text}\n"));
+/// Stderr failure does not interrupt protocol output. Report it at session exit.
+struct DiagnosticOutput {
+    failure: std::cell::OnceCell<std::io::Error>,
+}
+
+impl DiagnosticOutput {
+    const fn new() -> Self {
+        Self {
+            failure: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn line(&self, text: std::fmt::Arguments<'_>) {
+        self.line_to(&mut std::io::stderr().lock(), text);
+    }
+
+    fn line_to(&self, output: &mut impl Write, text: std::fmt::Arguments<'_>) {
+        if self.failure.get().is_none()
+            && let Err(error) = writeln!(output, "{text}")
+        {
+            self.failure.get_or_init(|| error);
+        }
+    }
+
+    fn finish(
+        self,
+        outcome: Result<std::process::ExitCode, crate::CliError>,
+    ) -> Result<std::process::ExitCode, crate::CliError> {
+        let Some(error) = self.failure.into_inner() else {
+            return outcome;
+        };
+        outcome.and_then(|_| {
+            Err(crate::CliError::Message(format!(
+                "cannot write agent diagnostics: {error}"
+            )))
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_delivery_failure_is_reported_at_exit() -> std::io::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let mut unavailable = std::fs::File::open(file.path())?;
+    let output = DiagnosticOutput::new();
+    output.line_to(&mut unavailable, format_args!("first diagnostic"));
+    let mut later = Vec::new();
+    output.line_to(&mut later, format_args!("second diagnostic"));
+    assert!(later.is_empty());
+    assert!(matches!(
+        output.finish(Ok(std::process::ExitCode::SUCCESS)),
+        Err(crate::CliError::Message(message)) if message.starts_with("cannot write agent diagnostics:")
+    ));
+    Ok(())
 }
 
 /// Read request lines and answer them until stdin closes.
-fn serve_loop(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-) -> Result<std::process::ExitCode, crate::CliError> {
+fn serve_loop(server: &Server<'_>) -> Result<std::process::ExitCode, crate::CliError> {
     let stdin = std::io::stdin();
     let mut input = std::io::BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
     let mut repl_registry = repl::Registry::default();
+    let mut buffer = Vec::new();
     loop {
-        let mut buffer = Vec::new();
-        let read = (&mut input)
-            .take(MAX_REQUEST_LINE_BYTES as u64 + 1)
-            .read_until(b'\n', &mut buffer)
-            .map_err(|error| crate::CliError::Message(format!("MCP stdin: {error}")))?;
-        if read == 0 {
+        let Some(line) = read_request_line(&mut input, &mut buffer)? else {
             return Ok(std::process::ExitCode::SUCCESS);
-        }
-        if buffer.len() > MAX_REQUEST_LINE_BYTES {
-            // The over-long line is not parsed and not buffered whole: the
-            // remainder is discarded up to the next newline.
-            if buffer.last() != Some(&b'\n') {
-                discard_line(&mut input)?;
-            }
-            write_frame(
-                &mut output,
-                &error_frame(
-                    serde_json::Value::Null,
-                    INVALID_REQUEST,
-                    "request line exceeds the maximum length",
-                ),
-            )?;
-            continue;
-        }
-        match line_text(&buffer) {
-            Ok(None) => continue,
-            Ok(Some(text)) => {
-                if let Some(frame) = respond(session, cache, semantic, &mut repl_registry, text) {
-                    write_frame(&mut output, &frame)?;
-                }
-            }
-            Err(()) => write_frame(
-                &mut output,
-                &error_frame(serde_json::Value::Null, PARSE_ERROR, "parse error"),
-            )?,
-        }
+        };
+        answer_line(server, &mut repl_registry, &mut output, line)?;
+    }
+}
+
+fn read_request_line<'a, B: BufRead>(
+    input: &mut B,
+    buffer: &'a mut Vec<u8>,
+) -> Result<Option<RequestLine<'a>>, crate::CliError> {
+    buffer.clear();
+    let read = input
+        .by_ref()
+        .take(MAX_REQUEST_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', buffer)
+        .map_err(|error| crate::CliError::Message(format!("MCP stdin: {error}")))?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buffer.len() > MAX_REQUEST_LINE_BYTES {
+        discard_over_long_remainder(input, buffer)?;
+        return Ok(Some(RequestLine::TooLong));
+    }
+    Ok(Some(match line_text(buffer) {
+        Ok(None) => RequestLine::Blank,
+        Ok(Some(text)) => RequestLine::Text(text),
+        Err(()) => RequestLine::InvalidUtf8,
+    }))
+}
+
+/// The over-long line is not parsed and not buffered whole: the remainder is
+/// discarded up to the next newline.
+fn discard_over_long_remainder<B: BufRead>(
+    input: &mut B,
+    buffer: &[u8],
+) -> Result<(), crate::CliError> {
+    if buffer.last() != Some(&b'\n') {
+        discard_line(input)?;
+    }
+    Ok(())
+}
+
+fn answer_line<W: Write>(
+    server: &Server<'_>,
+    repl_registry: &mut repl::Registry,
+    output: &mut W,
+    line: RequestLine<'_>,
+) -> Result<(), crate::CliError> {
+    match line {
+        RequestLine::Blank => Ok(()),
+        RequestLine::Text(text) => match respond(server, repl_registry, text) {
+            Some(frame) => write_frame(output, &frame),
+            None => Ok(()),
+        },
+        RequestLine::TooLong => write_frame(
+            output,
+            &error_frame(
+                serde_json::Value::Null,
+                INVALID_REQUEST,
+                "request line exceeds the maximum length",
+            ),
+        ),
+        RequestLine::InvalidUtf8 => write_frame(
+            output,
+            &error_frame(serde_json::Value::Null, PARSE_ERROR, "parse error"),
+        ),
     }
 }
 
@@ -265,9 +379,7 @@ fn discard_line<B: BufRead>(input: &mut B) -> Result<(), crate::CliError> {
 
 /// Answer one request line, or return `None` for a notification.
 fn respond(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+    server: &Server<'_>,
     repl_registry: &mut repl::Registry,
     text: &str,
 ) -> Option<serde_json::Value> {
@@ -281,7 +393,7 @@ fn respond(
             ));
         }
     };
-    handle_message(session, cache, semantic, repl_registry, text, &message)
+    server.handle_message(repl_registry, text, &message)
 }
 
 /// JSON-RPC 2.0 parse error.
@@ -295,79 +407,115 @@ const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC 2.0 internal error.
 const INTERNAL_ERROR: i64 = -32603;
 
-/// Validate one message and answer it.
-fn handle_message(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut repl::Registry,
-    raw: &str,
+fn request_object(
     message: &serde_json::Value,
-) -> Option<serde_json::Value> {
-    let Some(object) = message.as_object() else {
+) -> Result<&serde_json::Map<String, serde_json::Value>, (serde_json::Value, i64, &'static str)> {
+    message.as_object().ok_or_else(|| {
         let detail = if message.is_array() {
             "batch requests are not supported"
         } else {
             "request must be a JSON object"
         };
-        return Some(error_frame(
-            serde_json::Value::Null,
-            INVALID_REQUEST,
-            detail,
-        ));
-    };
-    if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
-        return Some(error_frame(
-            serde_json::Value::Null,
-            INVALID_REQUEST,
-            "jsonrpc must be \"2.0\"",
-        ));
-    }
+        (serde_json::Value::Null, INVALID_REQUEST, detail)
+    })
+}
+
+fn request_id(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<serde_json::Value>, (serde_json::Value, i64, &'static str)> {
     let Some(id) = object.get("id").cloned() else {
         // A request without an id is a notification and is never executed here.
-        return None;
+        return Ok(None);
     };
     if !matches!(
         &id,
         serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Null
     ) {
-        return Some(error_frame(
+        return Err((
             serde_json::Value::Null,
             INVALID_REQUEST,
             "id must be a string, number or null",
         ));
     }
-    let Some(method) = object.get("method").and_then(serde_json::Value::as_str) else {
-        return Some(error_frame(id, INVALID_REQUEST, "method must be a string"));
-    };
-    if method.starts_with("notifications/") {
-        // Notification methods carry no id; a client that supplies one is still
-        // answered rather than left waiting.
-        return Some(result_frame(id, serde_json::json!({})));
+    Ok(Some(id))
+}
+
+fn request_envelope(
+    message: &serde_json::Value,
+) -> Result<Option<Envelope<'_>>, (serde_json::Value, i64, &'static str)> {
+    let object = request_object(message)?;
+    if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
+        return Err((
+            serde_json::Value::Null,
+            INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"",
+        ));
     }
-    let answered = match method {
-        "initialize" => Ok(serde_json::json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "mneme", "version": env!("CARGO_PKG_VERSION") }
-        })),
-        "ping" => Ok(serde_json::json!({})),
-        "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
-        "tools/call" => call_tool(
-            session,
-            cache,
-            semantic,
-            repl_registry,
-            raw,
-            object.get("params"),
-        ),
-        "shutdown" => Ok(serde_json::Value::Null),
-        _ => Err((METHOD_NOT_FOUND, "method not found")),
+    let Some(id) = request_id(object)? else {
+        return Ok(None);
     };
-    Some(match answered {
-        Ok(result) => result_frame(id, result),
-        Err((code, message)) => error_frame(id, code, message),
-    })
+    let Some(method) = object.get("method").and_then(serde_json::Value::as_str) else {
+        return Err((id, INVALID_REQUEST, "method must be a string"));
+    };
+    Ok(Some(Envelope {
+        id,
+        method,
+        params: object.get("params"),
+    }))
+}
+
+impl Server<'_> {
+    /// Validate one message and answer it.
+    fn handle_message(
+        &self,
+        repl_registry: &mut repl::Registry,
+        raw: &str,
+        message: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let envelope = match request_envelope(message) {
+            Ok(Some(envelope)) => envelope,
+            Ok(None) => return None,
+            Err((id, code, detail)) => return Some(error_frame(id, code, detail)),
+        };
+        Some(self.answer(&envelope, repl_registry, raw))
+    }
+
+    fn answer(
+        &self,
+        envelope: &Envelope<'_>,
+        repl_registry: &mut repl::Registry,
+        raw: &str,
+    ) -> serde_json::Value {
+        if envelope.method.starts_with("notifications/") {
+            // Notification methods carry no id; a client that supplies one is
+            // still answered rather than left waiting.
+            return result_frame(envelope.id.clone(), serde_json::json!({}));
+        }
+        match self.dispatch(repl_registry, raw, envelope) {
+            Ok(result) => result_frame(envelope.id.clone(), result),
+            Err((code, message)) => error_frame(envelope.id.clone(), code, message),
+        }
+    }
+
+    fn dispatch(
+        &self,
+        repl_registry: &mut repl::Registry,
+        raw: &str,
+        envelope: &Envelope<'_>,
+    ) -> Result<serde_json::Value, (i64, &'static str)> {
+        match envelope.method {
+            "initialize" => Ok(serde_json::json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "mneme", "version": env!("CARGO_PKG_VERSION") }
+            })),
+            "ping" => Ok(serde_json::json!({})),
+            "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
+            "tools/call" => self.call_tool(repl_registry, raw, envelope.params),
+            "shutdown" => Ok(serde_json::Value::Null),
+            _ => Err((METHOD_NOT_FOUND, "method not found")),
+        }
+    }
 }
 
 /// Load the session again for one call.
@@ -395,74 +543,127 @@ fn service(
     }
 }
 
-/// Answer one `tools/call`.
-fn call_tool(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
-    repl_registry: &mut repl::Registry,
-    raw: &str,
-    params: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, (i64, &'static str)> {
-    let Some(params) = params.and_then(serde_json::Value::as_object) else {
-        return Err((INVALID_PARAMS, "params must be an object"));
-    };
-    let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
-        return Err((INVALID_PARAMS, "missing tool name"));
-    };
-    if name == repl::TOOL_NAME {
-        return repl::call(session, cache, repl_registry, raw);
-    }
-    if domain::is_tool(name) {
-        return domain::call(session, cache, raw, name);
-    }
-    if name == "mneme_direction_context" {
-        return crate::directioncmd::mcp(session, cache, raw);
-    }
-    if name == "mneme_image" {
-        return image_tool(session, cache, semantic, params.get("arguments"));
-    }
-    if typed::is_tool(name) {
-        return typed::call(session, cache, semantic, raw, name);
-    }
-    let response = match name {
-        "mneme_capabilities" => {
-            let request_id = "mcp-capabilities".to_owned();
-            let command = mneme_api::ApiCommand::Capabilities { request_id };
-            service(session, cache, semantic)?.execute(&command)
+impl Server<'_> {
+    /// Answer one `tools/call`.
+    fn call_tool(
+        &self,
+        repl_registry: &mut repl::Registry,
+        raw: &str,
+        params: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, (i64, &'static str)> {
+        let Some(params) = params.and_then(serde_json::Value::as_object) else {
+            return Err((INVALID_PARAMS, "params must be an object"));
+        };
+        let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
+            return Err((INVALID_PARAMS, "missing tool name"));
+        };
+        match self.special_tool(repl_registry, raw, params, name) {
+            Some(result) => result,
+            None => self.builtin_tool(name, params.get("arguments"), raw),
         }
-        "mneme_command" => {
-            let document = document_text(raw, params.get("arguments"))?;
-            match mneme_api::decode(&document) {
-                Ok(command) => service(session, cache, semantic)?.execute(&command),
-                Err(error) => {
-                    report(&format!("error: {}", crate::api_error_text(&error)));
-                    let value = mneme_core::encode_document(&mneme_api::error_document(
-                        error.code,
-                        &error.message,
-                    ));
-                    let text = serde_json::to_string(&value)
-                        .map_err(|_| (INTERNAL_ERROR, "cannot encode result"))?;
-                    return Ok(tool_result(&text, true));
-                }
+    }
+
+    fn special_tool(
+        &self,
+        repl_registry: &mut repl::Registry,
+        raw: &str,
+        params: &serde_json::Map<String, serde_json::Value>,
+        name: &str,
+    ) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
+        if name == repl::TOOL_NAME {
+            return Some(repl::call(self.session, self.cache, repl_registry, raw));
+        }
+        if domain::is_tool(name) {
+            return Some(domain::call(
+                self.session,
+                self.cache,
+                domain::ToolRequest { raw, name },
+            ));
+        }
+        if name == "mneme_direction_context" {
+            return Some(crate::directioncmd::mcp(self.session, self.cache, raw));
+        }
+        if name == "mneme_image" {
+            return Some(image_tool(self, params.get("arguments")));
+        }
+        if typed::is_tool(name) {
+            return Some(typed::call(
+                self.session,
+                self.cache,
+                self.semantic,
+                raw,
+                name,
+            ));
+        }
+        None
+    }
+
+    fn builtin_tool(
+        &self,
+        name: &str,
+        arguments: Option<&serde_json::Value>,
+        raw: &str,
+    ) -> Result<serde_json::Value, (i64, &'static str)> {
+        match name {
+            "mneme_capabilities" => {
+                let request_id = "mcp-capabilities".to_owned();
+                let command = mneme_api::ApiCommand::Capabilities { request_id };
+                encode_tool_response(self.execute(&command)?, self.diagnostics)
             }
+            "mneme_command" => self.command_tool(raw, arguments),
+            _ => Err((INVALID_PARAMS, "unknown tool")),
         }
-        _ => return Err((INVALID_PARAMS, "unknown tool")),
-    };
+    }
+
+    fn command_tool(
+        &self,
+        raw: &str,
+        arguments: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, (i64, &'static str)> {
+        let document = document_text(raw, arguments)?;
+        match mneme_api::decode(&document) {
+            Ok(command) => encode_tool_response(self.execute(&command)?, self.diagnostics),
+            Err(error) => tool_error_document(error, self.diagnostics),
+        }
+    }
+
+    fn execute(
+        &self,
+        command: &mneme_api::ApiCommand,
+    ) -> Result<mneme_api::CallResponse, (i64, &'static str)> {
+        Ok(service(self.session, self.cache, self.semantic)?.execute(command))
+    }
+}
+
+fn encode_tool_response(
+    response: mneme_api::CallResponse,
+    diagnostics: &DiagnosticOutput,
+) -> Result<serde_json::Value, (i64, &'static str)> {
     let document = mneme_core::encode_document(&response.value);
     let text =
         serde_json::to_string(&document).map_err(|_| (INTERNAL_ERROR, "cannot encode result"))?;
     if !response.ok {
-        report_error_document(&response.value);
+        report_error_document(&response.value, diagnostics);
     }
     Ok(tool_result(&text, !response.ok))
+}
+
+fn tool_error_document(
+    error: mneme_api::ApiError,
+    diagnostics: &DiagnosticOutput,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    diagnostics.line(format_args!("error: {}", crate::api_error_text(&error)));
+    let value = mneme_core::encode_document(&mneme_api::error_document(error.code, &error.message));
+    let text =
+        serde_json::to_string(&value).map_err(|_| (INTERNAL_ERROR, "cannot encode result"))?;
+    Ok(tool_result(&text, true))
 }
 
 /// Report the error members of one result document on stderr.
 ///
 /// Protocol stdout stays machine-readable; an operator reading stderr still
 /// gets the error class and every field diagnostic the request produced.
-fn report_error_document(value: &mneme_core::Value) {
+fn report_error_document(value: &mneme_core::Value, output: &DiagnosticOutput) {
     let Some(entries) = value.as_dictionary() else {
         return;
     };
@@ -480,14 +681,14 @@ fn report_error_document(value: &mneme_core::Value) {
         .get(&mneme_core::Value::symbol("message"))
         .and_then(mneme_core::Value::as_string)
         .unwrap_or("request failed");
-    report(&format!("error: {code}: {message}"));
+    output.line(format_args!("error: {code}: {message}"));
     if let Some(diagnostics) = fields
         .get(&mneme_core::Value::symbol("diagnostics"))
         .and_then(mneme_core::Value::as_sequence)
     {
         for diagnostic in diagnostics {
             if let Some(text) = diagnostic.as_string() {
-                report(&format!("  {text}"));
+                output.line(format_args!("  {text}"));
             }
         }
     }
@@ -679,9 +880,7 @@ fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<()
 }
 
 fn image_tool(
-    session: &std::path::Path,
-    cache: &mneme_store::SharedRecordCache,
-    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+    server: &Server<'_>,
     arguments: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = arguments
@@ -721,14 +920,15 @@ fn image_tool(
         source_revision: pin.revision,
         revision,
     };
-    image_content(service(session, cache, semantic)?.execute(&command))
+    image_content(server.execute(&command)?, server.diagnostics)
 }
 
 fn image_content(
     response: mneme_api::CallResponse,
+    diagnostics: &DiagnosticOutput,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     if !response.ok {
-        report_error_document(&response.value);
+        report_error_document(&response.value, diagnostics);
         let text = serde_json::to_string(&mneme_core::encode_document(&response.value))
             .map_err(|_| (INTERNAL_ERROR, "cannot encode image refusal"))?;
         return Ok(tool_result(&text, true));
@@ -789,43 +989,55 @@ fn tool_result(text: &str, is_error: bool) -> serde_json::Value {
 
 fn tools() -> Vec<serde_json::Value> {
     let mut tools = vec![
-        serde_json::json!({
-            "name": "mneme_command",
-            "description": "Execute one versioned tagged-JSON Mneme agent command.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "document": {
-                        "type": ["object", "string"],
-                        "description": "A mneme.agent-command tagged JSON document, as an object or as its JSON text."
-                    }
-                },
-                "required": ["document"]
-            }
-        }),
-        serde_json::json!({
-            "name": "mneme_image",
-            "description": "Read an exact authorized retained PNG/JPEG as image content; no OCR or caption generation.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scope": { "type": "string", "description": "Authorized class:local scope" },
-                    "target": { "type": "string", "description": "mneme-image:SOURCE/REVISION" },
-                    "revision": { "type": "string", "description": "Optional pinned workspace revision" }
-                },
-                "required": ["scope", "target"],
-                "additionalProperties": false
-            }
-        }),
-        serde_json::json!({
-            "name": "mneme_capabilities",
-            "description": "List the local Mneme API versions, operations, and modes. The typed MCP tool contracts and their versions are listed by tools/list.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }),
+        command_tool_schema(),
+        image_tool_schema(),
+        capabilities_tool_schema(),
     ];
     tools.extend(typed::tools());
     tools.push(crate::directioncmd::tool());
     tools.push(repl::tool());
     tools.extend(domain::tools());
     tools
+}
+
+fn command_tool_schema() -> serde_json::Value {
+    serde_json::json!({
+        "name": "mneme_command",
+        "description": "Execute one versioned tagged-JSON Mneme agent command.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "document": {
+                    "type": ["object", "string"],
+                    "description": "A mneme.agent-command tagged JSON document, as an object or as its JSON text."
+                }
+            },
+            "required": ["document"]
+        }
+    })
+}
+
+fn image_tool_schema() -> serde_json::Value {
+    serde_json::json!({
+        "name": "mneme_image",
+        "description": "Read an exact authorized retained PNG/JPEG as image content; no OCR or caption generation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": { "type": "string", "description": "Authorized class:local scope" },
+                "target": { "type": "string", "description": "mneme-image:SOURCE/REVISION" },
+                "revision": { "type": "string", "description": "Optional pinned workspace revision" }
+            },
+            "required": ["scope", "target"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn capabilities_tool_schema() -> serde_json::Value {
+    serde_json::json!({
+        "name": "mneme_capabilities",
+        "description": "List the local Mneme API versions, operations, and modes. The typed MCP tool contracts and their versions are listed by tools/list.",
+        "inputSchema": { "type": "object", "properties": {} }
+    })
 }
