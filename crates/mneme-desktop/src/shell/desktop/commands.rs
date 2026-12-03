@@ -491,7 +491,7 @@ fn report(state: &mut State, panel: Panel, message: String) {
 pub(super) enum DocumentInstruction {
     SaveDraft,
     ListDrafts,
-    RecoverDraft(mneme_desktop::model::DraftCandidate),
+    RecoverDraft(mneme_desktop::model::views::persistence::DraftCandidate),
     /// Reload the open document from the committed state.
     Refresh(RefreshCause),
     DiscardDraft,
@@ -500,22 +500,22 @@ pub(super) enum DocumentInstruction {
     /// Refresh the note and rebase its unsaved draft after importing an image.
     RebaseAfterImageImport,
     EditProperty {
-        selection: mneme_desktop::model::Selection,
+        selection: mneme_desktop::model::views::entities::Selection,
         name: String,
         value: mneme_core::Value,
     },
     ChangeBinding {
-        selection: mneme_desktop::model::Selection,
+        selection: mneme_desktop::model::views::entities::Selection,
         entity: Option<mneme_core::RecordId>,
     },
     EditTableCell {
-        page: Box<mneme_desktop::model::TablePage>,
+        page: Box<mneme_desktop::model::views::tables::TablePage>,
         row: mneme_core::RecordId,
         column: String,
         value: mneme_core::Value,
     },
     DecideProposal {
-        inspector: Box<mneme_desktop::model::ClaimInspector>,
+        inspector: Box<mneme_desktop::model::views::audit::ClaimInspector>,
         rationale: String,
         decision: ProposalDecision,
     },
@@ -805,7 +805,7 @@ pub(super) enum CommandOutcome {
         settled: Option<String>,
         message: String,
     },
-    DraftInventory(mneme_desktop::model::DraftInventory),
+    DraftInventory(mneme_desktop::model::views::persistence::DraftInventory),
     /// A reviewable set of proposed search replacements.
     ReplacementPreview(Box<mneme_desktop::notes::ReplacementPreview>),
     /// The one revision that committed the reviewed replacement.
@@ -818,7 +818,7 @@ pub(super) enum CommandOutcome {
 /// The controller and report a completed document command returns.
 pub(super) struct DocumentCommand {
     pub(super) controller: mneme_desktop::model::WorkspaceController,
-    pub(super) selection: Result<mneme_desktop::model::Selection, String>,
+    pub(super) selection: Result<mneme_desktop::model::views::entities::Selection, String>,
     pub(super) message: String,
     pub(super) effect: CommitEffect,
 }
@@ -933,7 +933,7 @@ fn changed(
 /// Describe one applied commit outcome.
 fn commit_outcome(
     controller: mneme_desktop::model::WorkspaceController,
-    outcome: mneme_desktop::model::UiOutcome,
+    outcome: mneme_desktop::model::views::runtime::UiOutcome,
     effect: CommitEffect,
 ) -> CommandOutcome {
     changed(
@@ -950,7 +950,7 @@ fn commit_outcome(
 fn save_command(
     mut controller: mneme_desktop::model::WorkspaceController,
 ) -> Result<CommandOutcome, CommandFailure> {
-    match controller.apply(mneme_desktop::model::UiIntent::SaveDraft) {
+    match controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft) {
         Ok(Some(outcome)) => Ok(changed(
             controller,
             format!(
@@ -988,7 +988,7 @@ fn refresh_command(
     mut controller: mneme_desktop::model::WorkspaceController,
     cause: RefreshCause,
 ) -> Result<CommandOutcome, CommandFailure> {
-    match controller.apply(mneme_desktop::model::UiIntent::Refresh) {
+    match controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh) {
         Ok(_) => Ok(changed(
             controller,
             cause.report().to_owned(),
@@ -1002,7 +1002,7 @@ fn refresh_command(
 fn discard_command(
     mut controller: mneme_desktop::model::WorkspaceController,
 ) -> Result<CommandOutcome, CommandFailure> {
-    match controller.apply(mneme_desktop::model::UiIntent::DiscardDraft) {
+    match controller.apply(mneme_desktop::model::views::runtime::UiIntent::DiscardDraft) {
         Ok(_) => Ok(changed(
             controller,
             "draft discarded".to_owned(),
@@ -1016,7 +1016,7 @@ fn discard_command(
 fn rebase_command(
     mut controller: mneme_desktop::model::WorkspaceController,
 ) -> Result<CommandOutcome, CommandFailure> {
-    match controller.apply(mneme_desktop::model::UiIntent::RebaseDraft) {
+    match controller.apply(mneme_desktop::model::views::runtime::UiIntent::RebaseDraft) {
         Ok(_) => Ok(changed(
             controller,
             "draft rebased on the current committed revision".to_owned(),
@@ -1038,7 +1038,7 @@ fn rebase_after_image_import(
         );
         return Err(failure);
     }
-    match controller.apply(mneme_desktop::model::UiIntent::RebaseDraft) {
+    match controller.apply(mneme_desktop::model::views::runtime::UiIntent::RebaseDraft) {
         Ok(_) => Ok(changed(
             controller,
             "image inserted · draft rebased to the current revision · note not saved".to_owned(),
@@ -1072,11 +1072,11 @@ fn copy_command(
 /// Commit one property through its typed control.
 fn property_command(
     mut controller: mneme_desktop::model::WorkspaceController,
-    selection: mneme_desktop::model::Selection,
+    selection: mneme_desktop::model::views::entities::Selection,
     name: String,
     value: mneme_core::Value,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let intent = mneme_desktop::model::UiIntent::EditProperty {
+    let intent = mneme_desktop::model::views::runtime::UiIntent::EditProperty {
         selection,
         name,
         value,
@@ -1094,10 +1094,11 @@ fn property_command(
 /// Change or clear the document's bound entity.
 fn binding_command(
     mut controller: mneme_desktop::model::WorkspaceController,
-    selection: mneme_desktop::model::Selection,
+    selection: mneme_desktop::model::views::entities::Selection,
     entity: Option<mneme_core::RecordId>,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let intent = mneme_desktop::model::UiIntent::ChangeBinding { selection, entity };
+    let intent =
+        mneme_desktop::model::views::runtime::UiIntent::ChangeBinding { selection, entity };
     match controller.apply(intent) {
         Ok(Some(outcome)) => Ok(changed(
             controller,
@@ -1112,7 +1113,7 @@ fn binding_command(
 /// Commit one authored table cell.
 fn cell_command(
     mut controller: mneme_desktop::model::WorkspaceController,
-    page: Box<mneme_desktop::model::TablePage>,
+    page: Box<mneme_desktop::model::views::tables::TablePage>,
     row: mneme_core::RecordId,
     column: String,
     value: mneme_core::Value,
@@ -1126,7 +1127,7 @@ fn cell_command(
 /// Decide one proposal through its inspector.
 fn proposal_command(
     mut controller: mneme_desktop::model::WorkspaceController,
-    inspector: Box<mneme_desktop::model::ClaimInspector>,
+    inspector: Box<mneme_desktop::model::views::audit::ClaimInspector>,
     rationale: String,
     decision: ProposalDecision,
 ) -> Result<CommandOutcome, CommandFailure> {
@@ -2106,7 +2107,7 @@ fn keep_typed_edit(state: &mut State, edit_mark: u64) {
 fn apply_effect(
     state: &mut State,
     effect: CommitEffect,
-    selection: &Result<mneme_desktop::model::Selection, String>,
+    selection: &Result<mneme_desktop::model::views::entities::Selection, String>,
 ) {
     match effect {
         CommitEffect::Keep => {}
@@ -2145,7 +2146,7 @@ fn report_other_note(
 /// The form and report a reloaded document leaves in the shell.
 fn apply_reloaded_form(
     state: &mut State,
-    selection: Result<mneme_desktop::model::Selection, String>,
+    selection: Result<mneme_desktop::model::views::entities::Selection, String>,
 ) {
     if state.property_dirty {
         // The form holds text the user typed; reloading it would silently
@@ -2527,7 +2528,7 @@ fn apply_note_updated(state: &mut State, message: String) -> iced::Task<Message>
 /// Show a refreshed draft inventory.
 fn apply_draft_inventory(
     state: &mut State,
-    inventory: mneme_desktop::model::DraftInventory,
+    inventory: mneme_desktop::model::views::persistence::DraftInventory,
 ) -> iced::Task<Message> {
     state.draft_inventory = Some(inventory);
     state.draft_inventory_message =
@@ -2540,7 +2541,7 @@ fn apply_draft_inventory_result(
     has_moved_note: bool,
     label: &str,
     subject: Option<mneme_core::RecordId>,
-    inventory: mneme_desktop::model::DraftInventory,
+    inventory: mneme_desktop::model::views::persistence::DraftInventory,
 ) -> iced::Task<Message> {
     if has_moved_note {
         report_other_note(state, label, subject, None);

@@ -197,7 +197,7 @@ fn source_draft(
 }
 
 /// Commit one admitted ink original while other commits may move the vault on.
-fn commit_ink_source(
+fn commit_capture_source(
     vault: &crate::notes::Vault,
     seed: &str,
     record: mneme_store::RecordDraft,
@@ -223,7 +223,7 @@ fn commit_ink_source(
 }
 
 /// The refusal that names a retained ink original whose note was not created.
-fn ink_note_error(
+fn note_save_error(
     capture: mneme_core::SourcePin,
     error: crate::model::UiError,
 ) -> crate::model::UiError {
@@ -316,7 +316,7 @@ impl crate::notes::Vault {
         parent: Option<mneme_core::SourcePin>,
     ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
         let (seed, capture, record, blob) = self.ink_source(drawing, acquisition, parent)?;
-        commit_ink_source(self, &seed, record, blob)?;
+        commit_capture_source(self, &seed, record, blob)?;
         Ok(capture)
     }
 
@@ -340,7 +340,7 @@ impl crate::notes::Vault {
                 target(capture)
             ),
         )
-        .map_err(|error| ink_note_error(capture, error))
+        .map_err(|error| note_save_error(capture, error))
     }
 
     /// Recheck current scope and barriers, then open the exact old or new pin.

@@ -642,25 +642,25 @@ struct State {
     property_name: String,
     property_value: String,
     /// The projection selection the property form was populated from.
-    property_selection: Option<mneme_desktop::model::Selection>,
+    property_selection: Option<mneme_desktop::model::views::entities::Selection>,
     /// Whether the loaded control is read-only (unsupported typed value).
     property_read_only: bool,
     /// Whether the user changed the form since it was populated.
     property_dirty: bool,
     /// Set when the document changed under an edited form.
     property_stale: bool,
-    table: Option<mneme_desktop::model::TablePage>,
+    table: Option<mneme_desktop::model::views::tables::TablePage>,
     /// Whether the table, graph and checkpoint panels describe the open
     /// note's current view; they are read only while the Engine tab is shown.
     panels_loaded: bool,
     table_filter: String,
-    table_sort: Option<mneme_desktop::model::TableSort>,
+    table_sort: Option<mneme_desktop::model::views::tables::TableSort>,
     table_offset: usize,
     table_limit: usize,
     table_selection: Option<(mneme_core::RecordId, String)>,
     table_value: String,
     table_message: String,
-    graph: Option<mneme_desktop::model::GraphPage>,
+    graph: Option<mneme_desktop::model::views::relations::GraphPage>,
     graph_selection: Option<GraphSelection>,
     graph_message: String,
     graph_filter: String,
@@ -668,16 +668,16 @@ struct State {
     focus_status: String,
     focus_target: Option<FocusTarget>,
     focus_return: Option<FocusTarget>,
-    claim_inspector: Option<mneme_desktop::model::ClaimInspector>,
+    claim_inspector: Option<mneme_desktop::model::views::audit::ClaimInspector>,
     claim_message: String,
     proposal_rationale: String,
     proposal_message: String,
-    checkpoints: Vec<mneme_desktop::model::CheckpointSummary>,
+    checkpoints: Vec<mneme_desktop::model::views::audit::CheckpointSummary>,
     checkpoint_limit: usize,
-    checkpoint: Option<mneme_desktop::model::CheckpointInspection>,
+    checkpoint: Option<mneme_desktop::model::views::audit::CheckpointInspection>,
     checkpoint_message: String,
-    recall: mneme_desktop::model::RecallSession,
-    recall_runner: Option<mneme_desktop::model::RecallRunner>,
+    recall: mneme_desktop::model::views::search::RecallSession,
+    recall_runner: Option<mneme_desktop::model::views::search::RecallRunner>,
     recall_query: String,
     recall_message: String,
     /// The optional note assistant panel and its one active bounded call.
@@ -685,7 +685,7 @@ struct State {
     /// Workspace recovery report from startup, when recovery ran.
     recovery: Option<String>,
     /// Cached non-mutating inventory of this document's recoverable versions.
-    draft_inventory: Option<mneme_desktop::model::DraftInventory>,
+    draft_inventory: Option<mneme_desktop::model::views::persistence::DraftInventory>,
     draft_inventory_message: String,
     /// Storage work this shell dispatched and how its results are matched.
     work: Work,
@@ -755,7 +755,7 @@ impl State {
         State {
             dark: true,
             backlink_limit: BACKLINK_PAGE,
-            table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
+            table_limit: mneme_desktop::model::views::limits::TABLE_DEFAULT_LIMIT,
             graph_detail_limit: GRAPH_DETAIL_PAGE,
             checkpoint_limit: CHECKPOINT_PAGE,
             ..State::default()
@@ -855,7 +855,7 @@ impl State {
     /// Populate the property form from a selection captured with the note load.
     fn load_property_form_from(
         &mut self,
-        selection: Result<mneme_desktop::model::Selection, String>,
+        selection: Result<mneme_desktop::model::views::entities::Selection, String>,
     ) {
         self.property_selection = None;
         self.property_read_only = false;
@@ -1037,7 +1037,7 @@ impl State {
     }
 
     /// Whether a cached panel still belongs to the current document view.
-    fn panel_is_current(&self, metadata: &mneme_desktop::model::ViewMetadata) -> bool {
+    fn panel_is_current(&self, metadata: &mneme_desktop::model::views::ViewMetadata) -> bool {
         let Some(controller) = self.controller.as_ref() else {
             return false;
         };
@@ -1047,8 +1047,8 @@ impl State {
 
 /// The projected entities bound to this document, when one is bound.
 fn bound_entity(
-    state: &mneme_desktop::model::DocumentState,
-) -> Option<&mneme_desktop::model::ProjectedEntity> {
+    state: &mneme_desktop::model::views::runtime::DocumentState,
+) -> Option<&mneme_desktop::model::views::entities::ProjectedEntity> {
     let entity = state.entity?;
     state
         .cached_rows
@@ -1261,7 +1261,7 @@ enum Message {
     RestoreNote,
     DiscardDraft,
     FindDrafts,
-    RecoverDraft(mneme_desktop::model::DraftCandidate),
+    RecoverDraft(mneme_desktop::model::views::persistence::DraftCandidate),
     RebaseDraft,
     SaveAsCopy,
     Edit(iced::widget::text_editor::Action),
@@ -1403,7 +1403,7 @@ struct NoteLoad {
     vault: mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
     panels: EnginePanels,
-    table: mneme_desktop::model::TableQuery,
+    table: mneme_desktop::model::views::tables::TableQuery,
     checkpoint: Option<mneme_core::RecordId>,
 }
 
@@ -1419,7 +1419,7 @@ enum EnginePanels {
 /// One note and every panel the shell shows for it, owned and `Send`.
 struct LoadedNote {
     controller: mneme_desktop::model::WorkspaceController,
-    selection: Result<mneme_desktop::model::Selection, String>,
+    selection: Result<mneme_desktop::model::views::entities::Selection, String>,
     panels: PanelData,
 }
 
@@ -1433,10 +1433,10 @@ struct NoteLoadResult {
 struct PanelLoad {
     generation: u64,
     scope: PanelScope,
-    reader: mneme_desktop::model::ViewReader,
+    reader: mneme_desktop::model::views::runtime::ViewReader,
     document: mneme_core::RecordId,
     entity: Option<mneme_core::RecordId>,
-    table: mneme_desktop::model::TableQuery,
+    table: mneme_desktop::model::views::tables::TableQuery,
     checkpoint: Option<mneme_core::RecordId>,
 }
 
@@ -1446,15 +1446,15 @@ struct PanelLoad {
 /// catalog read builds for every note at once.
 struct PanelData {
     scope: PanelScope,
-    table: Option<Result<mneme_desktop::model::TablePage, String>>,
-    graph: Option<Result<Option<mneme_desktop::model::GraphPage>, String>>,
+    table: Option<Result<mneme_desktop::model::views::tables::TablePage, String>>,
+    graph: Option<Result<Option<mneme_desktop::model::views::relations::GraphPage>, String>>,
     checkpoints: Option<CheckpointData>,
 }
 
 /// Checkpoint summaries and the re-inspection of the selected checkpoint.
 struct CheckpointData {
-    summaries: Result<Vec<mneme_desktop::model::CheckpointSummary>, String>,
-    selected: Option<Result<mneme_desktop::model::CheckpointInspection, String>>,
+    summaries: Result<Vec<mneme_desktop::model::views::audit::CheckpointSummary>, String>,
+    selected: Option<Result<mneme_desktop::model::views::audit::CheckpointInspection, String>>,
 }
 
 /// Outcome of one panel reload.
@@ -1536,18 +1536,18 @@ impl<T> std::fmt::Debug for Delivery<T> {
 /// The table request the shell would send for one filter, sort and page.
 fn table_query(
     filter: &str,
-    sort: Option<mneme_desktop::model::TableSort>,
+    sort: Option<mneme_desktop::model::views::tables::TableSort>,
     offset: usize,
     limit: usize,
-) -> mneme_desktop::model::TableQuery {
+) -> mneme_desktop::model::views::tables::TableQuery {
     let filter = if filter.trim().is_empty() {
         None
     } else {
-        Some(mneme_desktop::model::TableFilter {
+        Some(mneme_desktop::model::views::tables::TableFilter {
             text: filter.to_owned(),
         })
     };
-    mneme_desktop::model::TableQuery {
+    mneme_desktop::model::views::tables::TableQuery {
         offset,
         limit,
         filter,
@@ -1556,12 +1556,12 @@ fn table_query(
 }
 
 /// The bounded graph query for one entity root.
-fn graph_query(root: mneme_core::RecordId) -> mneme_desktop::model::GraphQuery {
-    mneme_desktop::model::GraphQuery::new(
+fn graph_query(root: mneme_core::RecordId) -> mneme_desktop::model::views::relations::GraphQuery {
+    mneme_desktop::model::views::relations::GraphQuery::new(
         root,
-        mneme_desktop::model::GRAPH_DEFAULT_NODES,
-        mneme_desktop::model::GRAPH_DEFAULT_EDGES,
-        mneme_desktop::model::GRAPH_DEFAULT_DEPTH,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_NODES,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_EDGES,
+        mneme_desktop::model::views::limits::GRAPH_DEFAULT_DEPTH,
     )
 }
 
@@ -1569,14 +1569,14 @@ fn graph_query(root: mneme_core::RecordId) -> mneme_desktop::model::GraphQuery {
 /// rows the open document was loaded with, without reading another snapshot.
 fn capture_selection_from(
     controller: &mneme_desktop::model::WorkspaceController,
-) -> Result<mneme_desktop::model::Selection, String> {
+) -> Result<mneme_desktop::model::views::entities::Selection, String> {
     let loaded = controller.state();
     let entity = loaded
         .cached_rows
         .iter()
         .find(|entity| Some(entity.canonical) == loaded.entity)
         .ok_or_else(|| "document has no bound entity".to_owned())?;
-    Ok(mneme_desktop::model::Selection {
+    Ok(mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: loaded.revision,
@@ -2203,7 +2203,7 @@ fn apply_loaded_note(
         // Every other pane is replaced below. Recall responses are the one
         // cache a note load keeps, and these were read before the erasure
         // generation changed (DesktopAudit-1).
-        state.recall = mneme_desktop::model::RecallSession::new();
+        state.recall = mneme_desktop::model::views::search::RecallSession::new();
         state.recall_message = "recall responses cleared: erasure generation changed".to_owned();
     }
     // Search results are the vault's, kept while their notes are opened, but
@@ -2365,7 +2365,7 @@ fn append_announcement_suffix(state: &mut State, announcement: &NoteAnnouncement
 /// Explain a failed save, naming the reconciliation controls when the draft is
 /// behind the committed revision (DesktopAudit-5).
 fn save_failure_message(
-    document: &mneme_desktop::model::DocumentState,
+    document: &mneme_desktop::model::views::runtime::DocumentState,
     error: &mneme_desktop::model::UiError,
 ) -> String {
     if document.draft.is_some() && document.draft_base_is_behind() {
@@ -2450,7 +2450,7 @@ fn invalidate_note_surfaces(state: &mut State, reason: &str) {
     editing::dictating::reset_review(state);
     state.attachments.cache.clear();
     state.attachments.pending.clear();
-    state.recall = mneme_desktop::model::RecallSession::new();
+    state.recall = mneme_desktop::model::views::search::RecallSession::new();
     state.recall_message = format!("recall responses cleared: {reason}");
 }
 
@@ -2559,7 +2559,10 @@ fn refresh_links(state: &mut State) {
 }
 
 /// Apply one table page, keeping a selection that survives on the new page.
-fn apply_table(state: &mut State, page: Result<mneme_desktop::model::TablePage, String>) {
+fn apply_table(
+    state: &mut State,
+    page: Result<mneme_desktop::model::views::tables::TablePage, String>,
+) {
     match page {
         Ok(page) => {
             state.table_offset = page.offset;
@@ -2579,7 +2582,10 @@ fn apply_table(state: &mut State, page: Result<mneme_desktop::model::TablePage, 
 }
 
 /// Apply one graph page, keeping a selection that survives on the new page.
-fn apply_graph(state: &mut State, page: Result<Option<mneme_desktop::model::GraphPage>, String>) {
+fn apply_graph(
+    state: &mut State,
+    page: Result<Option<mneme_desktop::model::views::relations::GraphPage>, String>,
+) {
     match page {
         Ok(Some(graph)) => {
             let is_selection_present = match &state.graph_selection {
@@ -4149,7 +4155,7 @@ fn handle_find_drafts(state: &mut State) -> iced::Task<Message> {
 /// Recover one exact candidate only when no newer editor input arrived.
 fn handle_recover_draft(
     state: &mut State,
-    candidate: mneme_desktop::model::DraftCandidate,
+    candidate: mneme_desktop::model::views::persistence::DraftCandidate,
 ) -> iced::Task<Message> {
     if state
         .controller

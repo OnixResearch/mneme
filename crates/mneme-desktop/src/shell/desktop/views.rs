@@ -120,7 +120,7 @@ pub(in crate::shell::desktop) fn bold_font() -> iced::Font {
 ///
 /// Panels must use one revision or mark the difference, and a view of an
 /// erased scope must name the generation it reflects (DesktopAudit-15).
-fn metadata_label(metadata: &mneme_desktop::model::ViewMetadata, state: &State) -> String {
+fn metadata_label(metadata: &mneme_desktop::model::views::ViewMetadata, state: &State) -> String {
     let mut label = format!(
         "revision {} · erasure generation {} · scope {}",
         metadata.revision, metadata.generation, metadata.scope
@@ -1368,7 +1368,7 @@ fn inbox_review_card<'a>(
     state: &'a State,
     inbox: &'a mneme_desktop::model::review::Inbox,
 ) -> Option<iced::Element<'a, Message>> {
-    let mneme_desktop::model::ClaimInspector::Available {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available {
         explanation,
         evidence,
         ..
@@ -1408,7 +1408,7 @@ fn inbox_review_card<'a>(
 fn review_card_claim<'a>(
     assertion: &mneme_memory::AssertionView,
     inbox: &mneme_desktop::model::review::Inbox,
-    evidence: &[mneme_desktop::model::ClaimEvidence],
+    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
 ) -> iced::widget::Column<'a, Message> {
     let claim = inbox
         .proposals
@@ -2046,7 +2046,7 @@ fn note_pane(
 /// The path, title, actions and draft state of the open note.
 fn note_heading<'a>(
     state: &'a State,
-    document: &'a mneme_desktop::model::DocumentState,
+    document: &'a mneme_desktop::model::views::runtime::DocumentState,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'a, Message> {
     // Back, forward and the tabs share the path's row, so they cost the
@@ -2613,7 +2613,7 @@ fn draft_recovery_section(state: &State) -> iced::Element<'_, Message> {
 }
 
 fn draft_inventory_content(
-    inventory: &mneme_desktop::model::DraftInventory,
+    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
 ) -> iced::Element<'_, Message> {
     let mut content = iced::widget::column![].spacing(2);
     if !inventory.complete {
@@ -2646,7 +2646,7 @@ fn draft_inventory_content(
 }
 
 fn draft_candidate_row(
-    candidate: &mneme_desktop::model::DraftCandidate,
+    candidate: &mneme_desktop::model::views::persistence::DraftCandidate,
 ) -> iced::Element<'_, Message> {
     let preview = candidate.draft.source.chars().take(160).collect::<String>();
     let identity = format!(
@@ -2655,9 +2655,10 @@ fn draft_candidate_row(
         candidate.session_id.as_deref().unwrap_or("legacy"),
         candidate.version,
         match candidate.artifact {
-            mneme_desktop::model::DraftArtifact::Final => "final",
-            mneme_desktop::model::DraftArtifact::Temporary => "interrupted temporary",
-            mneme_desktop::model::DraftArtifact::Quarantined => "quarantined",
+            mneme_desktop::model::views::persistence::DraftArtifact::Final => "final",
+            mneme_desktop::model::views::persistence::DraftArtifact::Temporary =>
+                "interrupted temporary",
+            mneme_desktop::model::views::persistence::DraftArtifact::Quarantined => "quarantined",
         }
     );
     let mut row = iced::widget::column![
@@ -2669,7 +2670,7 @@ fn draft_candidate_row(
             .style(mneme_desktop::design::muted_text),
     ]
     .spacing(2);
-    if candidate.artifact == mneme_desktop::model::DraftArtifact::Final {
+    if candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final {
         row = row.push(
             iced::widget::button("Recover this exact version")
                 .padding([4, 9])
@@ -4076,15 +4077,19 @@ fn property_value_controls(state: &State) -> iced::Element<'_, Message> {
 fn property_selection_label(state: &State) -> Option<iced::Element<'_, Message>> {
     let selection = state.property_selection.as_ref()?;
     Some(
-        iced::widget::text(mneme_desktop::model::selection_label(selection))
-            .size(mneme_desktop::design::TEXT_XS)
-            .style(mneme_desktop::design::faint_text)
-            .into(),
+        iced::widget::text(mneme_desktop::model::views::runtime::selection_label(
+            selection,
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text)
+        .into(),
     )
 }
 
 /// Explicit draft reconciliation: rebase, save as a copy, or discard.
-fn draft_controls(document: &mneme_desktop::model::DocumentState) -> iced::Element<'_, Message> {
+fn draft_controls(
+    document: &mneme_desktop::model::views::runtime::DocumentState,
+) -> iced::Element<'_, Message> {
     let behind = if document.draft_base_is_behind() {
         format!(
             " The draft is behind revision {}; rebase it, save it as a copy, or discard it.",

@@ -568,8 +568,8 @@ fn property_edit_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn first_entity(
-    projection: &mneme_desktop::model::WorkspaceProjection,
-) -> Result<&mneme_desktop::model::ProjectedEntity, String> {
+    projection: &mneme_desktop::model::views::entities::WorkspaceProjection,
+) -> Result<&mneme_desktop::model::views::entities::ProjectedEntity, String> {
     projection
         .entities
         .first()
@@ -577,9 +577,9 @@ fn first_entity(
 }
 
 fn property_control<'a>(
-    entity: &'a mneme_desktop::model::ProjectedEntity,
+    entity: &'a mneme_desktop::model::views::entities::ProjectedEntity,
     name: &str,
-) -> Result<&'a mneme_desktop::model::PropertyControl, String> {
+) -> Result<&'a mneme_desktop::model::views::entities::PropertyControl, String> {
     entity
         .editable_properties
         .iter()
@@ -588,7 +588,7 @@ fn property_control<'a>(
 }
 
 fn check_original_property(
-    control: &mneme_desktop::model::PropertyControl,
+    control: &mneme_desktop::model::views::entities::PropertyControl,
     expectation: &PropertyEditExpectation,
 ) -> Result<(), String> {
     if control.value != mneme_core::Value::string(expectation.expected_original.clone()) {
@@ -601,10 +601,10 @@ fn check_original_property(
 }
 
 fn edit_selection(
-    projection: &mneme_desktop::model::WorkspaceProjection,
-    entity: &mneme_desktop::model::ProjectedEntity,
-) -> mneme_desktop::model::Selection {
-    mneme_desktop::model::Selection {
+    projection: &mneme_desktop::model::views::entities::WorkspaceProjection,
+    entity: &mneme_desktop::model::views::entities::ProjectedEntity,
+) -> mneme_desktop::model::views::entities::Selection {
+    mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -614,9 +614,9 @@ fn edit_selection(
 
 fn commit_property_edit(
     controller: &mut mneme_desktop::model::WorkspaceController,
-    selection: &mneme_desktop::model::Selection,
+    selection: &mneme_desktop::model::views::entities::Selection,
     expectation: &PropertyEditExpectation,
-) -> Result<mneme_desktop::model::UiOutcome, String> {
+) -> Result<mneme_desktop::model::views::runtime::UiOutcome, String> {
     controller
         .edit_property(
             selection,
@@ -691,7 +691,7 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
     let inspector = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?;
-    let mneme_desktop::model::ClaimInspector::Available {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available {
         explanation,
         evidence,
         ancestry_roots,
@@ -759,7 +759,7 @@ fn pruned_claim_case(case: &crate::cases::Case) -> Result<(), String> {
         mneme_retention::OperationKind::SourcePruning,
         "prune",
     )?;
-    let mneme_desktop::model::ClaimInspector::Available { evidence, .. } = controller
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { evidence, .. } = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?
     else {
@@ -799,7 +799,7 @@ fn forget_claim_case(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let is_inspectable = matches!(
         inspector,
-        mneme_desktop::model::ClaimInspector::Available { .. }
+        mneme_desktop::model::views::audit::ClaimInspector::Available { .. }
     );
     if is_inspectable != expectation.expect_inspectable {
         return Err(format!(

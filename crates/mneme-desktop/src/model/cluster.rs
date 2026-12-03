@@ -152,7 +152,7 @@ define_epistemic_status! {
     Rejected => ("rejected", REJECTED_EDGE_WEIGHT),
 }
 
-impl super::ViewReader {
+impl super::views::runtime::ViewReader {
     /// Open a read-only workspace handle sharing the verified-record cache,
     /// without mutating retention-participant registration on every read.
     fn read_only_workspace(&self) -> Result<mneme_store::Workspace, super::UiError> {
@@ -699,7 +699,7 @@ fn build_graph(
         max_edges,
         max_depth,
     };
-    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let metadata = super::views::ViewMetadata::capture(workspace, scope)?;
     let suppressions = workspace.active_suppressions()?;
     let filter = ParsedFilter::parse(query);
     let request = SelectionRequest {
@@ -1844,7 +1844,10 @@ fn materialize_edges(
             continue;
         };
         edges.push(surface::ExplorerEdge {
-            projection: super::ProjectionId(format!("edge.{}", cand.meta.record_id)),
+            projection: super::views::entities::ProjectionId(format!(
+                "edge.{}",
+                cand.meta.record_id
+            )),
             canonical: cand.meta.record_id,
             revision: cand.meta.revision_id,
             from: cand.from,
@@ -1869,7 +1872,7 @@ fn materialize_edges(
 }
 
 fn finalize_graph(
-    metadata: super::ViewMetadata,
+    metadata: super::views::ViewMetadata,
     query: &surface::ExplorerQuery,
     bounds: GraphBounds,
     selection: WalkSelection,
@@ -1901,7 +1904,7 @@ fn finalize_graph(
     for ((id, cluster), (x, y)) in ordered_ids.iter().zip(node_clusters.iter()).zip(positions) {
         let meta = &selection.nodes[id];
         nodes.push(surface::ExplorerNode {
-            projection: super::ProjectionId(format!("node.{id}")),
+            projection: super::views::entities::ProjectionId(format!("node.{id}")),
             canonical: *id,
             revision: meta.revision_id,
             entity_type: meta.entity_type.clone(),
@@ -2356,7 +2359,7 @@ fn inspect_node_in(
     graph: &surface::ExplorerGraph,
     node_id: mneme_core::RecordId,
 ) -> Result<review::NodeInspector, super::UiError> {
-    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let metadata = super::views::ViewMetadata::capture(workspace, scope)?;
     let node = graph
         .nodes
         .iter()
@@ -2459,7 +2462,7 @@ fn inspect_edge_in(
     graph: &surface::ExplorerGraph,
     edge_id: mneme_core::RecordId,
 ) -> Result<review::EdgeInspector, super::UiError> {
-    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let metadata = super::views::ViewMetadata::capture(workspace, scope)?;
     let edge = graph
         .edges
         .iter()
@@ -2743,7 +2746,7 @@ fn validate_edge_decision(
     scope: &mneme_core::ScopeId,
     request: &review::EdgeDecisionRequest,
 ) -> Result<(mneme_core::RecordEnvelope, String), super::UiError> {
-    let current_meta = super::ViewMetadata::capture(workspace, scope)?;
+    let current_meta = super::views::ViewMetadata::capture(workspace, scope)?;
     if current_meta.revision != request.base.revision
         || current_meta.generation != request.base.generation
     {

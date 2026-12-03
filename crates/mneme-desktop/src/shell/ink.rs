@@ -74,8 +74,8 @@ pub enum Event {
     Undo,
     Redo,
     Save,
-    Recover(crate::model::DraftCandidate),
-    RecoverCopy(crate::model::DraftCandidate),
+    Recover(crate::model::views::persistence::DraftCandidate),
+    RecoverCopy(crate::model::views::persistence::DraftCandidate),
     Recognize,
     Reprocess,
     Review,
@@ -520,7 +520,7 @@ impl Panel {
     fn recover(
         &mut self,
         vault: &crate::notes::Vault,
-        candidate: &crate::model::DraftCandidate,
+        candidate: &crate::model::views::persistence::DraftCandidate,
     ) -> Result<Effect, crate::model::UiError> {
         let saved = self.session.recover(vault, candidate)?;
         self.cancel_pointer();
@@ -534,7 +534,7 @@ impl Panel {
     fn recover_copy(
         &self,
         vault: &crate::notes::Vault,
-        candidate: &crate::model::DraftCandidate,
+        candidate: &crate::model::views::persistence::DraftCandidate,
     ) -> Result<Effect, crate::model::UiError> {
         self.session
             .recover_as_copy(vault, candidate)

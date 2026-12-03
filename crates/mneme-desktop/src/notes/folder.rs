@@ -386,7 +386,8 @@ impl super::Vault {
     ) -> Result<mneme_retention::Outcome, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
-        let inventory = crate::model::DraftStore::new(&self.root).discover(reviewed.document);
+        let inventory = crate::model::views::persistence::DraftStore::new(&self.root)
+            .discover(reviewed.document);
         if !inventory.complete || !inventory.candidates.is_empty() {
             return Err(crate::model::UiError::State(
                 "save or discard this note's drafts before forgetting it".to_owned(),
@@ -518,7 +519,8 @@ impl super::Vault {
         let conflict = &review.conflict;
         let (original, base) =
             self.check_reviewed_note(workspace, &conflict.original, review.note)?;
-        let inventory = crate::model::DraftStore::new(&self.root).discover(review.note.document);
+        let inventory = crate::model::views::persistence::DraftStore::new(&self.root)
+            .discover(review.note.document);
         if !inventory.complete || !inventory.candidates.is_empty() {
             return Err(crate::model::UiError::State(format!(
                 "could not establish that {} has no unsaved changes; save or discard drafts first",

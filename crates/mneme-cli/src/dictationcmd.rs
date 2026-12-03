@@ -280,7 +280,7 @@ fn finish(
         .live
         .journal
         .finish_capture(session.recording.stop());
-    session.live.journal.elapsed_ms = mneme_desktop::model::elapsed_ms(started);
+    session.live.journal.elapsed_ms = mneme_desktop::model::views::runtime::elapsed_ms(started);
     let saved = session.live.store.save(&session.live.journal);
     if session.live.is_non_retained {
         session.live.store.discard_audio().map_err(cli)?;

@@ -2190,7 +2190,9 @@ fn change(state: &mut State, edit: impl FnOnce(&mut Navigator)) -> iced::Task<Me
 /// claim is committed.
 pub(super) fn before_decision(state: &mut State, is_accepted: bool) {
     let claim = state.claim_inspector.as_ref().and_then(|inspector| {
-        let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+        let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
+            inspector
+        else {
             return None;
         };
         let assertion = &explanation.assertion;

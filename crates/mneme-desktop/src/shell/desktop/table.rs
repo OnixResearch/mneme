@@ -22,11 +22,11 @@ pub(super) fn filter(state: &mut State, text: String) -> iced::Task<Message> {
 
 pub(super) fn sort(state: &mut State, column: String) -> iced::Task<Message> {
     state.table_sort = Some(match &state.table_sort {
-        Some(sort) if sort.column == column => mneme_desktop::model::TableSort {
+        Some(sort) if sort.column == column => mneme_desktop::model::views::tables::TableSort {
             column,
             descending: !sort.descending,
         },
-        Some(_) | None => mneme_desktop::model::TableSort {
+        Some(_) | None => mneme_desktop::model::views::tables::TableSort {
             column,
             descending: false,
         },
@@ -92,7 +92,7 @@ pub(super) fn commit_cell(state: &mut State) -> Option<iced::Task<Message>> {
 
 /// The selected cell and the typed value its form text parsed to.
 struct CellEdit {
-    page: mneme_desktop::model::TablePage,
+    page: mneme_desktop::model::views::tables::TablePage,
     row: mneme_core::RecordId,
     column: String,
     value: mneme_core::Value,
@@ -120,7 +120,7 @@ fn selected_cell_edit(state: &State) -> Result<CellEdit, String> {
 
 /// Parse form text with the cell's existing scalar type.
 fn parse_cell_value(
-    cell: &mneme_desktop::model::TableCell,
+    cell: &mneme_desktop::model::views::tables::TableCell,
     text: &str,
 ) -> Result<mneme_core::Value, String> {
     cell.value_from_text(text)

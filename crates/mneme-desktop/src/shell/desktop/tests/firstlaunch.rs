@@ -266,7 +266,9 @@ fn a_commit_and_durable_draft_after_dispatch_prevent_adoption() {
         .expect("inventory")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("durable draft");
     let durable_bytes = std::fs::read(candidate.path()).expect("draft bytes");
 

@@ -12,9 +12,9 @@ pub struct DocumentLink {
 /// Detailed read-only provenance inspector for one selected node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeInspector {
-    pub metadata: super::super::ViewMetadata,
+    pub metadata: super::super::views::ViewMetadata,
     pub node: super::surface::ExplorerNode,
-    pub properties: Vec<super::super::PropertyControl>,
+    pub properties: Vec<super::super::views::entities::PropertyControl>,
     pub documents: Vec<DocumentLink>,
     pub incident_edges: Vec<super::surface::ExplorerEdge>,
 }
@@ -22,7 +22,7 @@ pub struct NodeInspector {
 /// Detailed read-only provenance inspector for one selected edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeInspector {
-    pub metadata: super::super::ViewMetadata,
+    pub metadata: super::super::views::ViewMetadata,
     pub edge: super::surface::ExplorerEdge,
     pub from_label: String,
     pub to_label: String,
@@ -38,7 +38,7 @@ pub struct EdgeInspector {
     pub blocker_id: Option<String>,
     pub decision_rationale: Option<String>,
     pub decided_by: Option<String>,
-    pub properties: Vec<super::super::PropertyControl>,
+    pub properties: Vec<super::super::views::entities::PropertyControl>,
     pub availability_note: String,
 }
 
@@ -94,7 +94,7 @@ define_edge_decision_kind! {
 pub struct EdgeDecisionRequest {
     pub edge: mneme_core::RecordId,
     pub expected_revision: mneme_core::RevisionId,
-    pub base: super::super::ViewMetadata,
+    pub base: super::super::views::ViewMetadata,
     pub decision: EdgeDecisionKind,
     pub rationale: String,
     pub blocker_id: Option<String>,

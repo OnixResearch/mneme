@@ -132,7 +132,7 @@ pub struct State {
     capture_title: String,
     capture_source: iced::widget::text_editor::Content,
     inbox: Option<crate::model::review::Inbox>,
-    proposal: Option<crate::model::ClaimInspector>,
+    proposal: Option<crate::model::views::audit::ClaimInspector>,
     /// The open note's blocks as the rendered view shows them.
     rendered: Vec<crate::preview::Block>,
     is_source_shown: bool,
@@ -1239,7 +1239,7 @@ impl State {
             return iced::widget::text("No proposal is open.").into();
         };
         match inspector {
-            crate::model::ClaimInspector::Unavailable { target, reason, .. } => {
+            crate::model::views::audit::ClaimInspector::Unavailable { target, reason, .. } => {
                 iced::widget::column![
                     iced::widget::text(format!("Claim {target} is unavailable.")),
                     iced::widget::text(reason.clone()).style(crate::design::muted_text),
@@ -1247,7 +1247,7 @@ impl State {
                 .spacing(crate::design::SPACE_SM)
                 .into()
             }
-            crate::model::ClaimInspector::Available {
+            crate::model::views::audit::ClaimInspector::Available {
                 metadata,
                 explanation,
                 evidence,

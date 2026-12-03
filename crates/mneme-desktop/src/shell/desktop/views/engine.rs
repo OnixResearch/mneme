@@ -68,7 +68,7 @@ fn table_controls(state: &State) -> iced::Element<'_, Message> {
 
 fn table_rows(
     state: &State,
-    page: &mneme_desktop::model::TablePage,
+    page: &mneme_desktop::model::views::tables::TablePage,
 ) -> iced::Element<'static, Message> {
     let mut header = iced::widget::row![iced::widget::text("Row").width(220.0)];
     for column in &page.columns {
@@ -125,7 +125,7 @@ fn table_rows(
 
 fn table_selection<'a>(
     state: &'a State,
-    page: &'a mneme_desktop::model::TablePage,
+    page: &'a mneme_desktop::model::views::tables::TablePage,
 ) -> Option<iced::Element<'a, Message>> {
     if let Some((row, column)) = &state.table_selection
         && let Some(cell) = page.cell(*row, column)
@@ -223,7 +223,7 @@ fn graph_filter_control(state: &State) -> iced::Element<'_, Message> {
 }
 
 fn graph_nodes(
-    graph: &mneme_desktop::model::GraphPage,
+    graph: &mneme_desktop::model::views::relations::GraphPage,
     filter: &str,
 ) -> iced::Element<'static, Message> {
     let mut nodes = iced::widget::column![iced::widget::text(
@@ -258,7 +258,7 @@ fn graph_nodes(
 }
 
 fn graph_edges(
-    graph: &mneme_desktop::model::GraphPage,
+    graph: &mneme_desktop::model::views::relations::GraphPage,
     filter: &str,
 ) -> iced::Element<'static, Message> {
     let mut edges =
@@ -306,7 +306,7 @@ fn graph_edges(
 
 fn graph_selection_detail<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::GraphPage,
+    graph: &'a mneme_desktop::model::views::relations::GraphPage,
 ) -> Option<iced::Element<'a, Message>> {
     match &state.graph_selection {
         Some(GraphSelection::Node(id)) => graph_node_detail(state, graph, *id),
@@ -317,7 +317,7 @@ fn graph_selection_detail<'a>(
 
 fn graph_node_detail<'a>(
     state: &'a State,
-    graph: &'a mneme_desktop::model::GraphPage,
+    graph: &'a mneme_desktop::model::views::relations::GraphPage,
     id: mneme_core::RecordId,
 ) -> Option<iced::Element<'a, Message>> {
     let node = graph.nodes.iter().find(|node| node.canonical == id)?;
@@ -409,7 +409,7 @@ fn evidence_detail(evidence: &[mneme_core::RecordId], shown: usize) -> iced::Ele
 }
 
 fn graph_edge_detail(
-    graph: &mneme_desktop::model::GraphPage,
+    graph: &mneme_desktop::model::views::relations::GraphPage,
     id: mneme_core::RecordId,
 ) -> Option<iced::Element<'_, Message>> {
     let edge = graph.edges.iter().find(|edge| edge.canonical == id)?;
@@ -459,12 +459,14 @@ pub(in crate::shell::desktop) fn inspector_section(state: &State) -> iced::Eleme
         .spacing(8),
     );
     match inspector {
-        mneme_desktop::model::ClaimInspector::Unavailable { target, reason, .. } => {
+        mneme_desktop::model::views::audit::ClaimInspector::Unavailable {
+            target, reason, ..
+        } => {
             section = section.push(iced::widget::text(format!(
                 "Unavailable target {target}: {reason}"
             )));
         }
-        mneme_desktop::model::ClaimInspector::Available { .. } => {
+        mneme_desktop::model::views::audit::ClaimInspector::Available { .. } => {
             section = section.push(inspector_available_content(state, inspector));
         }
     }
@@ -490,9 +492,11 @@ fn inspector_heading() -> iced::Element<'static, Message> {
 
 fn inspector_available_content<'a>(
     state: &'a State,
-    inspector: &'a mneme_desktop::model::ClaimInspector,
+    inspector: &'a mneme_desktop::model::views::audit::ClaimInspector,
 ) -> iced::Element<'a, Message> {
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
+        inspector
+    else {
         return iced::widget::column![].into();
     };
     let mut content = iced::widget::column![inspector_claim_summary(inspector)].spacing(6);
@@ -508,9 +512,11 @@ fn inspector_available_content<'a>(
 }
 
 fn inspector_claim_summary(
-    inspector: &mneme_desktop::model::ClaimInspector,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
 ) -> iced::Element<'_, Message> {
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
+        inspector
+    else {
         return iced::widget::column![].into();
     };
     let assertion = &explanation.assertion;
@@ -564,9 +570,9 @@ fn inspector_claim_summary(
 
 fn inspector_proposal_controls<'a>(
     state: &'a State,
-    inspector: &mneme_desktop::model::ClaimInspector,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
 ) -> Option<iced::Element<'a, Message>> {
-    let mneme_desktop::model::ClaimInspector::Available {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available {
         metadata,
         explanation,
         ..
@@ -604,8 +610,10 @@ fn inspector_proposal_controls<'a>(
     )
 }
 
-fn inspector_proposal_validation(inspector: &mneme_desktop::model::ClaimInspector) -> String {
-    let mneme_desktop::model::ClaimInspector::Available {
+fn inspector_proposal_validation(
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
+) -> String {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available {
         explanation,
         evidence,
         ..
@@ -643,9 +651,10 @@ fn inspector_proposal_validation(inspector: &mneme_desktop::model::ClaimInspecto
 }
 
 fn inspector_evidence_section(
-    inspector: &mneme_desktop::model::ClaimInspector,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
 ) -> iced::Element<'_, Message> {
-    let mneme_desktop::model::ClaimInspector::Available { evidence, .. } = inspector else {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { evidence, .. } = inspector
+    else {
         return iced::widget::column![].into();
     };
     let mut section =
@@ -701,9 +710,9 @@ fn inspector_evidence_section(
 }
 
 fn inspector_ancestry_section(
-    inspector: &mneme_desktop::model::ClaimInspector,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
 ) -> iced::Element<'_, Message> {
-    let mneme_desktop::model::ClaimInspector::Available {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available {
         explanation,
         ancestry_roots,
         ..
@@ -730,9 +739,11 @@ fn inspector_ancestry_section(
 }
 
 fn inspector_derivation_section(
-    inspector: &mneme_desktop::model::ClaimInspector,
+    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
 ) -> iced::Element<'_, Message> {
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+    let mneme_desktop::model::views::audit::ClaimInspector::Available { explanation, .. } =
+        inspector
+    else {
         return iced::widget::column![].into();
     };
     let mut section = iced::widget::column![iced::widget::text("Derivation support")].spacing(6);
@@ -855,7 +866,7 @@ fn checkpoint_detail(state: &State) -> Option<iced::Element<'_, Message>> {
 }
 
 fn checkpoint_snapshot(
-    checkpoint: &mneme_desktop::model::CheckpointInspection,
+    checkpoint: &mneme_desktop::model::views::audit::CheckpointInspection,
 ) -> iced::Element<'_, Message> {
     let mut snapshot = iced::widget::column![iced::widget::text(format!(
         "Task {} · state {} · checkpoint revision {} · current revision {}",
@@ -891,7 +902,7 @@ fn checkpoint_snapshot(
 }
 
 fn checkpoint_episodes(
-    checkpoint: &mneme_desktop::model::CheckpointInspection,
+    checkpoint: &mneme_desktop::model::views::audit::CheckpointInspection,
 ) -> iced::Element<'_, Message> {
     let mut episodes_view = iced::widget::column![].spacing(6);
     for (label, episodes) in [
@@ -936,7 +947,7 @@ fn checkpoint_episodes(
 }
 
 fn checkpoint_outcomes(
-    checkpoint: &mneme_desktop::model::CheckpointInspection,
+    checkpoint: &mneme_desktop::model::views::audit::CheckpointInspection,
 ) -> iced::Element<'_, Message> {
     iced::widget::text(format!(
         "Verified outcomes: {}",
@@ -1166,7 +1177,7 @@ fn recall_superseded_responses(state: &State) -> Option<iced::Element<'_, Messag
 }
 
 pub(super) fn property_row(
-    property: &mneme_desktop::model::PropertyControl,
+    property: &mneme_desktop::model::views::entities::PropertyControl,
 ) -> iced::Element<'static, Message> {
     let status = if property.editable {
         "editable"
@@ -1176,7 +1187,7 @@ pub(super) fn property_row(
     iced::widget::text(format!(
         "{}: {} · {}{}",
         property.name,
-        mneme_desktop::model::property_text(&property.value),
+        mneme_desktop::model::views::runtime::property_text(&property.value),
         status,
         property
             .reason

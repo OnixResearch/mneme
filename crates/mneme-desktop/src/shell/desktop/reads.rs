@@ -246,9 +246,9 @@ pub(super) struct ImageReadOutcome {
 /// What one read returned, owned so it can cross the task boundary.
 pub(super) enum ReadOutcome {
     Notes(Result<mneme_notes::vault::NoteIndex, String>),
-    Metadata(Result<mneme_desktop::model::ViewMetadata, String>),
-    Claim(Result<mneme_desktop::model::ClaimInspector, String>),
-    Checkpoint(Result<Box<mneme_desktop::model::CheckpointInspection>, String>),
+    Metadata(Result<mneme_desktop::model::views::ViewMetadata, String>),
+    Claim(Result<mneme_desktop::model::views::audit::ClaimInspector, String>),
+    Checkpoint(Result<Box<mneme_desktop::model::views::audit::CheckpointInspection>, String>),
     Images(ImageReadOutcome),
     Inbox(Result<mneme_desktop::model::review::Inbox, String>),
     HistoryPage {
@@ -1461,7 +1461,7 @@ pub(super) fn apply_search(
 /// Apply one revision-metadata read: a changed revision refreshes in a task.
 fn apply_metadata(
     state: &mut State,
-    outcome: Result<mneme_desktop::model::ViewMetadata, String>,
+    outcome: Result<mneme_desktop::model::views::ViewMetadata, String>,
 ) -> iced::Task<Message> {
     let metadata = match outcome {
         Ok(metadata) => metadata,
@@ -1501,7 +1501,10 @@ fn apply_metadata(
 }
 
 /// Apply one claim or evidence inspector read.
-fn apply_claim(state: &mut State, outcome: Result<mneme_desktop::model::ClaimInspector, String>) {
+fn apply_claim(
+    state: &mut State,
+    outcome: Result<mneme_desktop::model::views::audit::ClaimInspector, String>,
+) {
     match outcome {
         Ok(inspector) => {
             state.claim_inspector = Some(inspector);
@@ -1520,7 +1523,7 @@ fn apply_claim(state: &mut State, outcome: Result<mneme_desktop::model::ClaimIns
 /// Apply one checkpoint inspector read.
 fn apply_checkpoint(
     state: &mut State,
-    outcome: Result<Box<mneme_desktop::model::CheckpointInspection>, String>,
+    outcome: Result<Box<mneme_desktop::model::views::audit::CheckpointInspection>, String>,
 ) {
     match outcome {
         Ok(inspection) => {

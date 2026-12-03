@@ -758,7 +758,7 @@ struct BranchContext {
     initial_repo_digest: String,
     draft_document: Option<mneme_core::RecordId>,
     draft_source: Option<mneme_core::RecordId>,
-    draft_candidates: Vec<mneme_desktop::model::DraftCandidate>,
+    draft_candidates: Vec<mneme_desktop::model::views::persistence::DraftCandidate>,
     draft_root: Option<std::path::PathBuf>,
 }
 
@@ -837,10 +837,11 @@ impl mneme_store::FaultInjector for DraftOmissionFaults {
 }
 
 fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result<(), String> {
-    let locator = mneme_desktop::model::DraftStore::INVENTORY_LOCATOR.to_owned();
+    let locator =
+        mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
     workspace
         .register_retention_participant(mneme_store::RetentionParticipant {
-            name: mneme_desktop::model::DRAFT_PARTICIPANT_NAME.to_owned(),
+            name: mneme_desktop::model::views::persistence::DRAFT_PARTICIPANT_NAME.to_owned(),
             storage_role: "document-keyed-files".to_owned(),
             supports_invalidation: true,
             supports_purge: true,
@@ -850,7 +851,8 @@ fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result
         .map_err(|error| format!("cannot register legacy draft retention participant: {error}"))?;
     workspace
         .register_retention_participant(mneme_store::RetentionParticipant {
-            name: mneme_desktop::model::DRAFT_SESSION_PARTICIPANT_NAME.to_owned(),
+            name: mneme_desktop::model::views::persistence::DRAFT_SESSION_PARTICIPANT_NAME
+                .to_owned(),
             storage_role: "document-session-files".to_owned(),
             supports_invalidation: true,
             supports_purge: true,
@@ -2383,7 +2385,7 @@ impl BranchContext {
         self.draft_document = Some(revision.document_id);
         self.draft_source = Some(revision.source.source);
         self.draft_root = Some(
-            mneme_desktop::model::DraftStore::new(&self.workspace_root)
+            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root)
                 .root()
                 .to_path_buf(),
         );
@@ -2579,7 +2581,8 @@ impl BranchContext {
             .ok_or_else(|| "draft cleanup has no pre-cleanup candidate".to_owned())?;
         let original_bytes = std::fs::read(original.path())
             .map_err(|error| format!("cannot read original draft artifact: {error}"))?;
-        let orphan_path = original.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+        let orphan_path = original
+            .artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
         if orphan_path.exists() {
             return Err("declared unplanned draft artifact already exists".to_owned());
         }
@@ -2698,7 +2701,7 @@ impl BranchContext {
         report: &mut crate::branching::BranchReport,
         setup: &OmittedDraftSetup,
         outcome: &mneme_retention::Outcome,
-    ) -> Result<mneme_desktop::model::DraftCandidate, String> {
+    ) -> Result<mneme_desktop::model::views::persistence::DraftCandidate, String> {
         let is_orphan_present = setup.orphan_path.is_file();
         let orphan_relative = setup
             .orphan_path
@@ -2711,7 +2714,8 @@ impl BranchContext {
             .iter()
             .any(|location| location.locator == orphan_relative);
         let inventory =
-            mneme_desktop::model::DraftStore::new(&self.workspace_root).discover(setup.document);
+            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root)
+                .discover(setup.document);
         let is_orphan_in_inventory = inventory
             .candidates
             .iter()
@@ -2758,9 +2762,10 @@ impl BranchContext {
         report: &mut crate::branching::BranchReport,
         setup: &OmittedDraftSetup,
         outcome: &mneme_retention::Outcome,
-        orphan: &mneme_desktop::model::DraftCandidate,
+        orphan: &mneme_desktop::model::views::persistence::DraftCandidate,
     ) -> Result<BranchControl, String> {
-        let draft_store = mneme_desktop::model::DraftStore::new(&self.workspace_root);
+        let draft_store =
+            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root);
         let workspace = self.workspace()?;
         let generation = workspace
             .eligibility_generation()

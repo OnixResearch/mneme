@@ -53,7 +53,7 @@ impl Default for ExplorerQuery {
 /// One laid-out entity node in the bounded cluster graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExplorerNode {
-    pub projection: super::super::ProjectionId,
+    pub projection: super::super::views::entities::ProjectionId,
     pub canonical: mneme_core::RecordId,
     pub revision: mneme_core::RevisionId,
     pub entity_type: String,
@@ -70,7 +70,7 @@ pub struct ExplorerNode {
 /// One canonical relation edge in the bounded cluster graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerEdge {
-    pub projection: super::super::ProjectionId,
+    pub projection: super::super::views::entities::ProjectionId,
     pub canonical: mneme_core::RecordId,
     pub revision: mneme_core::RevisionId,
     pub from: mneme_core::RecordId,
@@ -111,7 +111,7 @@ pub struct ExplorerCoverage {
 /// One bounded, deterministically laid-out cluster/neighborhood graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExplorerGraph {
-    pub metadata: super::super::ViewMetadata,
+    pub metadata: super::super::views::ViewMetadata,
     pub mode: ExplorerMode,
     pub center: Option<mneme_core::RecordId>,
     pub nodes: Vec<ExplorerNode>,

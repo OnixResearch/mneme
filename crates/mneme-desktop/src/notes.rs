@@ -75,7 +75,7 @@ pub struct NoteChange {
 /// the revision it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteSearch {
-    pub metadata: crate::model::ViewMetadata,
+    pub metadata: crate::model::views::ViewMetadata,
     pub query: String,
     pub hits: Vec<mneme_notes::search::Hit>,
     /// In-scope notes examined, whether decided by title, path or source text.
@@ -137,7 +137,7 @@ pub struct ReplacementSource {
 
 struct ReplacementReviewBuilder<'a> {
     index: &'a mneme_notes::vault::NoteIndex,
-    drafts: &'a crate::model::DraftStore,
+    drafts: &'a crate::model::views::persistence::DraftStore,
     find: &'a str,
     replacement: &'a str,
     source_bytes: usize,
@@ -153,7 +153,7 @@ struct ReplacementCommitInputs {
 /// A revision-bound, reviewed set of literal source replacements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplacementPreview {
-    pub metadata: crate::model::ViewMetadata,
+    pub metadata: crate::model::views::ViewMetadata,
     pub query: String,
     pub find: String,
     pub replacement: String,
@@ -164,7 +164,7 @@ pub struct ReplacementPreview {
 /// Derived link state for one note, with the labels of the revision it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteLinks {
-    pub metadata: crate::model::ViewMetadata,
+    pub metadata: crate::model::views::ViewMetadata,
     pub outgoing: Vec<mneme_notes::linking::NoteLink>,
     pub backlinks: Vec<mneme_notes::vault::NoteSummary>,
     /// The note's references to blocks and where each leads.
@@ -672,7 +672,7 @@ impl Vault {
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
         let sources = reads.list_sources_in(&self.scope);
         let suppressions = workspace.active_suppressions()?;
-        let drafts = crate::model::DraftStore::new(&self.root);
+        let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         let has_media = sources.iter().any(|source| {
             source
                 .source
@@ -722,8 +722,12 @@ impl Vault {
         self.view_reader().inbox(&self.actor)
     }
 
-    pub(crate) fn view_reader(&self) -> crate::model::ViewReader {
-        crate::model::ViewReader::open(&self.root, self.scope.clone(), self.cache.clone())
+    pub(crate) fn view_reader(&self) -> crate::model::views::runtime::ViewReader {
+        crate::model::views::runtime::ViewReader::open(
+            &self.root,
+            self.scope.clone(),
+            self.cache.clone(),
+        )
     }
 
     /// List committed notes in the authorized scope.
@@ -1309,7 +1313,7 @@ impl Vault {
         find: &str,
         replacement: &str,
     ) -> Result<ReplacementPreview, crate::model::UiError> {
-        let drafts = crate::model::DraftStore::new(&self.root);
+        let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         let mut review = ReplacementReviewBuilder {
             index,
             drafts: &drafts,
@@ -1354,7 +1358,7 @@ impl Vault {
         let metadata = catalog_metadata(index.key());
         let base_revision = workspace.current_revision()?;
         verify_replacement_revision(&metadata, &self.scope, base_revision, preview)?;
-        let drafts = crate::model::DraftStore::new(&self.root);
+        let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         let ReplacementCommitInputs {
             documents,
             originals,
@@ -1657,7 +1661,7 @@ fn require_exhaustive_replacement_search(
 }
 
 fn ensure_replacement_note_is_clean(
-    drafts: &crate::model::DraftStore,
+    drafts: &crate::model::views::persistence::DraftStore,
     note: &mneme_notes::vault::NoteSummary,
 ) -> Result<(), crate::model::UiError> {
     let inventory = drafts.discover(note.document);
@@ -1719,7 +1723,7 @@ fn validate_replacement_preview(preview: &ReplacementPreview) -> Result<(), crat
 }
 
 fn verify_replacement_revision(
-    metadata: &crate::model::ViewMetadata,
+    metadata: &crate::model::views::ViewMetadata,
     scope: &mneme_core::ScopeId,
     base_revision: mneme_core::WorkspaceRevisionId,
     preview: &ReplacementPreview,
@@ -1739,7 +1743,7 @@ fn verify_replacement_revision(
 fn replacement_commit_inputs(
     root: &std::path::Path,
     index: &mneme_notes::vault::NoteIndex,
-    drafts: &crate::model::DraftStore,
+    drafts: &crate::model::views::persistence::DraftStore,
     preview: &ReplacementPreview,
 ) -> Result<ReplacementCommitInputs, crate::model::UiError> {
     let mut inputs = ReplacementCommitInputs {
@@ -1757,7 +1761,7 @@ fn replacement_commit_inputs(
 fn replacement_commit_input(
     root: &std::path::Path,
     index: &mneme_notes::vault::NoteIndex,
-    drafts: &crate::model::DraftStore,
+    drafts: &crate::model::views::persistence::DraftStore,
     source: &ReplacementSource,
 ) -> Result<(mneme_doc::BatchDocument, (String, Vec<u8>)), crate::model::UiError> {
     let note = index.note(source.document).ok_or_else(|| {
@@ -2007,14 +2011,14 @@ fn unpublished_paths(
 }
 
 /// The labels of the revision one note catalog was read from.
-fn catalog_metadata(key: &mneme_notes::ports::CatalogKey) -> crate::model::ViewMetadata {
-    crate::model::ViewMetadata {
+fn catalog_metadata(key: &mneme_notes::ports::CatalogKey) -> crate::model::views::ViewMetadata {
+    crate::model::views::ViewMetadata {
         revision: key.revision,
         generation: key.generation,
         scope: key.scope.clone(),
         schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
-        rule_version: crate::model::VIEW_RULE_VERSION.to_owned(),
-        index_version: crate::model::VIEW_INDEX_VERSION.to_owned(),
+        rule_version: crate::model::views::VIEW_RULE_VERSION.to_owned(),
+        index_version: crate::model::views::VIEW_INDEX_VERSION.to_owned(),
     }
 }
 
@@ -2111,7 +2115,7 @@ fn recognized_text(
 
 /// One authorized document as a catalog note, its source decoded as text.
 fn catalog_note(
-    drafts: &crate::model::DraftStore,
+    drafts: &crate::model::views::persistence::DraftStore,
     source: mneme_doc::DocumentSource,
     recognition: &CatalogRecognition<'_>,
 ) -> mneme_notes::ports::CatalogNote {

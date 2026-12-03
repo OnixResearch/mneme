@@ -22,8 +22,8 @@ mod workers;
 fn table_panel_renders_bounded_rows_and_computed_cells() {
     let scope = parse_scope("project:cedar").expect("scope");
     let row_id = mneme_core::RecordId::from_bytes([7; 16]);
-    let page = mneme_desktop::model::TablePage {
-        metadata: mneme_desktop::model::ViewMetadata {
+    let page = mneme_desktop::model::views::tables::TablePage {
+        metadata: mneme_desktop::model::views::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             generation: 2,
             scope,
@@ -32,33 +32,35 @@ fn table_panel_renders_bounded_rows_and_computed_cells() {
             index_version: "direct-workspace".to_owned(),
         },
         columns: vec![
-            mneme_desktop::model::TableColumn {
+            mneme_desktop::model::views::tables::TableColumn {
                 id: "property:owner".to_owned(),
                 label: "owner".to_owned(),
-                kind: mneme_desktop::model::TableColumnKind::AuthoredProperty,
+                kind: mneme_desktop::model::views::tables::TableColumnKind::AuthoredProperty,
             },
-            mneme_desktop::model::TableColumn {
+            mneme_desktop::model::views::tables::TableColumn {
                 id: "computed:bound-documents".to_owned(),
                 label: "Bound documents".to_owned(),
-                kind: mneme_desktop::model::TableColumnKind::BoundDocuments,
+                kind: mneme_desktop::model::views::tables::TableColumnKind::BoundDocuments,
             },
         ],
-        rows: vec![mneme_desktop::model::TableRow {
-            projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
+        rows: vec![mneme_desktop::model::views::tables::TableRow {
+            projection: mneme_desktop::model::views::entities::ProjectionId(
+                "component.7".to_owned(),
+            ),
             canonical: row_id,
             label: "Cedar".to_owned(),
             cells: vec![
-                mneme_desktop::model::TableCell {
+                mneme_desktop::model::views::tables::TableCell {
                     column: "property:owner".to_owned(),
                     display: "alice".to_owned(),
                     typed: Some(mneme_core::Value::string("alice")),
-                    mapping: Some(mneme_desktop::model::TableCellMapping {
+                    mapping: Some(mneme_desktop::model::views::tables::TableCellMapping {
                         entity: row_id,
                         property: "owner".to_owned(),
                     }),
                     explanation: None,
                 },
-                mneme_desktop::model::TableCell {
+                mneme_desktop::model::views::tables::TableCell {
                     column: "computed:bound-documents".to_owned(),
                     display: "1".to_owned(),
                     typed: Some(mneme_core::Value::integer(1)),
@@ -70,12 +72,12 @@ fn table_panel_renders_bounded_rows_and_computed_cells() {
         total_matching: 1,
         offset: 0,
         limit: 10,
-        ordering: mneme_desktop::model::OrderingCoverage::LoadedPage,
+        ordering: mneme_desktop::model::views::tables::OrderingCoverage::LoadedPage,
     };
     let state = State {
         table: Some(page),
         table_filter: "alice".to_owned(),
-        table_sort: Some(mneme_desktop::model::TableSort {
+        table_sort: Some(mneme_desktop::model::views::tables::TableSort {
             column: "property:owner".to_owned(),
             descending: false,
         }),
@@ -103,7 +105,7 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
     let root = mneme_core::RecordId::from_bytes([7; 16]);
     let beta = mneme_core::RecordId::from_bytes([8; 16]);
     let relation = mneme_core::RecordId::from_bytes([9; 16]);
-    let metadata = mneme_desktop::model::ViewMetadata {
+    let metadata = mneme_desktop::model::views::ViewMetadata {
         revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
         generation: 2,
         scope: scope.clone(),
@@ -111,11 +113,13 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
         rule_version: "none".to_owned(),
         index_version: "direct-workspace".to_owned(),
     };
-    let graph = mneme_desktop::model::GraphPage {
+    let graph = mneme_desktop::model::views::relations::GraphPage {
         metadata,
         nodes: vec![
-            mneme_desktop::model::GraphNode {
-                projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
+            mneme_desktop::model::views::relations::GraphNode {
+                projection: mneme_desktop::model::views::entities::ProjectionId(
+                    "component.7".to_owned(),
+                ),
                 canonical: root,
                 label: "Cedar".to_owned(),
                 depth: 0,
@@ -124,8 +128,10 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
                 assertions: Vec::new(),
                 evidence: Vec::new(),
             },
-            mneme_desktop::model::GraphNode {
-                projection: mneme_desktop::model::ProjectionId("component.8".to_owned()),
+            mneme_desktop::model::views::relations::GraphNode {
+                projection: mneme_desktop::model::views::entities::ProjectionId(
+                    "component.8".to_owned(),
+                ),
                 canonical: beta,
                 label: "Beta".to_owned(),
                 depth: 1,
@@ -135,12 +141,12 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
                 evidence: Vec::new(),
             },
         ],
-        edges: vec![mneme_desktop::model::GraphEdge {
-            projection: mneme_desktop::model::ProjectionId("edge.9".to_owned()),
+        edges: vec![mneme_desktop::model::views::relations::GraphEdge {
+            projection: mneme_desktop::model::views::entities::ProjectionId("edge.9".to_owned()),
             canonical: relation,
             from: root,
             to: beta,
-            provenance: mneme_desktop::model::GraphEdgeProvenance {
+            provenance: mneme_desktop::model::views::relations::GraphEdgeProvenance {
                 relation,
                 revision: mneme_core::RevisionId::from_bytes([9; 16]),
                 recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(9), 9),
@@ -156,7 +162,7 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
         max_nodes: 2,
         max_edges: 4,
         max_depth: 2,
-        coverage: mneme_desktop::model::GraphCoverage {
+        coverage: mneme_desktop::model::views::relations::GraphCoverage {
             node_limit_reached: true,
             edge_limit_reached: false,
             depth_limit_reached: false,
@@ -185,7 +191,7 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
 #[test]
 fn inspector_panel_renders_times_status_and_corroboration() {
     let scope = parse_scope("project:cedar").expect("scope");
-    let metadata = mneme_desktop::model::ViewMetadata {
+    let metadata = mneme_desktop::model::views::ViewMetadata {
         revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
         generation: 2,
         scope: scope.clone(),
@@ -215,12 +221,14 @@ fn inspector_panel_renders_times_status_and_corroboration() {
         inaccessible_decisions: 0,
     };
     let state = State {
-        claim_inspector: Some(mneme_desktop::model::ClaimInspector::Available {
-            metadata,
-            explanation: Box::new(explanation),
-            evidence: Vec::new(),
-            ancestry_roots: Vec::new(),
-        }),
+        claim_inspector: Some(
+            mneme_desktop::model::views::audit::ClaimInspector::Available {
+                metadata,
+                explanation: Box::new(explanation),
+                evidence: Vec::new(),
+                ancestry_roots: Vec::new(),
+            },
+        ),
         message: "ready".to_owned(),
         ..State::initial()
     };
@@ -241,7 +249,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
     let scope = parse_scope("project:cedar").expect("scope");
     let checkpoint = mneme_core::RecordId::from_bytes([0x70; 16]);
     let attempt = mneme_core::RecordId::from_bytes([0x71; 16]);
-    let metadata = mneme_desktop::model::ViewMetadata {
+    let metadata = mneme_desktop::model::views::ViewMetadata {
         revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
         generation: 2,
         scope: scope.clone(),
@@ -249,7 +257,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
         rule_version: "none".to_owned(),
         index_version: "direct-workspace".to_owned(),
     };
-    let inspection = mneme_desktop::model::CheckpointInspection {
+    let inspection = mneme_desktop::model::views::audit::CheckpointInspection {
         metadata,
         checkpoint,
         goal: "resume external task".to_owned(),
@@ -259,7 +267,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
         current_revision: mneme_core::WorkspaceRevisionId::from_bytes([2; 16]),
         revision_changed: true,
         planned: Vec::new(),
-        attempts: vec![mneme_desktop::model::CheckpointEpisode {
+        attempts: vec![mneme_desktop::model::views::audit::CheckpointEpisode {
             record: attempt,
             episode_type: "attempt".to_owned(),
             actor: "ui-test".to_owned(),
@@ -277,7 +285,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
         unresolved_attempts: vec![attempt],
     };
     let state = State {
-        checkpoints: vec![mneme_desktop::model::CheckpointSummary {
+        checkpoints: vec![mneme_desktop::model::views::audit::CheckpointSummary {
             checkpoint,
             goal: "resume external task".to_owned(),
             state: "paused".to_owned(),
@@ -341,7 +349,7 @@ fn recall_panel_renders_timeout_and_coverage_separately() {
         reason: Some("synthetic timeout".to_owned()),
         boundary: mneme_recall::DataBoundary::default(),
     };
-    let mut session = mneme_desktop::model::RecallSession::new();
+    let mut session = mneme_desktop::model::views::search::RecallSession::new();
     let (query_id, _) = session.begin("timeout query");
     assert!(session.finish(query_id, "timeout query", Ok(response)));
     let state = State {
@@ -447,7 +455,7 @@ fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
 #[test]
 fn return_to_result_clears_evidence_and_sets_focus_target() {
     let scope = parse_scope("project:cedar").expect("scope");
-    let metadata = mneme_desktop::model::ViewMetadata {
+    let metadata = mneme_desktop::model::views::ViewMetadata {
         revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
         generation: 1,
         scope,
@@ -455,8 +463,8 @@ fn return_to_result_clears_evidence_and_sets_focus_target() {
         rule_version: "none".to_owned(),
         index_version: "direct-workspace".to_owned(),
     };
-    let inspector = |metadata: mneme_desktop::model::ViewMetadata| {
-        mneme_desktop::model::ClaimInspector::Unavailable {
+    let inspector = |metadata: mneme_desktop::model::views::ViewMetadata| {
+        mneme_desktop::model::views::audit::ClaimInspector::Unavailable {
             metadata,
             target: mneme_core::RecordId::from_bytes([0x71; 16]),
             reason: "unavailable".to_owned(),
@@ -2641,18 +2649,20 @@ fn stale_property_form_is_refused_after_a_concurrent_commit() {
         .iter()
         .find(|entity| Some(entity.canonical) == other.state().entity)
         .expect("bound entity");
-    let selection = mneme_desktop::model::Selection {
+    let selection = mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
         generation: projection.generation,
     };
     let outcome = other
-        .apply(mneme_desktop::model::UiIntent::EditProperty {
-            selection,
-            name: "owner".to_owned(),
-            value: mneme_core::Value::string("agent"),
-        })
+        .apply(
+            mneme_desktop::model::views::runtime::UiIntent::EditProperty {
+                selection,
+                name: "owner".to_owned(),
+                value: mneme_core::Value::string("agent"),
+            },
+        )
         .expect("agent property edit");
     assert!(outcome.is_some(), "the agent edit produced no outcome");
     // The user typed into the form before the refresh arrived.

@@ -5,7 +5,7 @@
 /// One inbox read at one revision and erasure generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inbox {
-    pub metadata: super::ViewMetadata,
+    pub metadata: super::views::ViewMetadata,
     pub proposals: mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Proposal>,
     pub activity: mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Event>,
     /// Comments from other devices or agents that wait for the reader.
@@ -18,12 +18,12 @@ struct Collected {
     events: Vec<mneme_notes::listing::inbox::Event>,
 }
 
-impl super::ViewReader {
+impl super::views::runtime::ViewReader {
     /// Read the inbox: proposed claims in the scope, and the episodes,
     /// assertions and decisions of actors other than `own_actor`.
     pub fn inbox(&self, own_actor: &str) -> Result<Inbox, super::UiError> {
         let mut workspace = self.workspace_handle()?;
-        let metadata = super::ViewMetadata::capture(&workspace, &self.scope)?;
+        let metadata = super::views::ViewMetadata::capture(&workspace, &self.scope)?;
         let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
         let view = memory.view()?;
         let records: Vec<&mneme_core::RecordEnvelope> = view

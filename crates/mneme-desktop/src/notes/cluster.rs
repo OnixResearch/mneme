@@ -685,8 +685,8 @@ mod tests {
     use super::*;
     use iced::widget::canvas::Program as _;
 
-    fn sample_metadata() -> crate::model::ViewMetadata {
-        crate::model::ViewMetadata {
+    fn sample_metadata() -> crate::model::views::ViewMetadata {
+        crate::model::views::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([0x01; 16]),
             generation: 1,
             scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar")
@@ -710,7 +710,7 @@ mod tests {
                     depth: u32,
                     x: f32,
                     y: f32| crate::model::cluster::surface::ExplorerNode {
-            projection: crate::model::ProjectionId(projection.to_owned()),
+            projection: crate::model::views::entities::ProjectionId(projection.to_owned()),
             canonical,
             revision: mneme_core::RevisionId::from_bytes(revision),
             label: label.to_owned(),
@@ -740,7 +740,7 @@ mod tests {
     ) -> crate::model::cluster::surface::ExplorerEdge {
         let (node_a, node_b, edge_ab) = endpoints;
         crate::model::cluster::surface::ExplorerEdge {
-            projection: crate::model::ProjectionId("e0".to_owned()),
+            projection: crate::model::views::entities::ProjectionId("e0".to_owned()),
             canonical: edge_ab,
             revision: mneme_core::RevisionId::from_bytes([0x44; 16]),
             from: node_a,

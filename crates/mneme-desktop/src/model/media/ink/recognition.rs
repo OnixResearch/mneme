@@ -41,55 +41,106 @@ pub fn retain_raster(
     let raster =
         super::raster::render(&drawing, selection).map_err(crate::model::UiError::State)?;
     let mapping = serde_json::to_vec(&raster.mapping)?;
+    let identity = identify_raster(capture, &raster, &mapping)?;
+    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let view = engine.view_at(Some(generation))?;
+    let (artifacts, batch) = derivative_batch(vault, &view, identity, &raster, &mapping)?;
+    if let Some(batch) = batch {
+        engine.commit_at_base(batch, view.revision())?;
+    }
+    let _guard = workspace.eligibility_guard(generation)?;
+    Ok((raster, artifacts))
+}
+
+/// The original and both exact derivatives, bound before reading custody.
+struct RasterIdentity {
+    capture: mneme_core::SourcePin,
+    seed: String,
+    artifacts: Artifacts,
+    map_digest: mneme_core::ContentDigest,
+}
+
+fn identify_raster(
+    capture: mneme_core::SourcePin,
+    raster: &super::raster::Image,
+    mapping: &[u8],
+) -> Result<RasterIdentity, crate::model::UiError> {
     let image_digest = mneme_core::ContentDigest::of_source_bytes(&raster.bytes);
-    let map_digest = mneme_core::ContentDigest::of_source_bytes(&mapping);
-    let seed = format!(
+    let map_digest = mneme_core::ContentDigest::of_source_bytes(mapping);
+    let seed = derivative_key(capture, image_digest, map_digest);
+    let image = derivative_pin(&seed)?;
+    let mapping = derivative_pin(&format!("{seed}:mapping"))?;
+    Ok(RasterIdentity {
+        capture,
+        seed,
+        artifacts: Artifacts {
+            image,
+            mapping,
+            image_digest,
+        },
+        map_digest,
+    })
+}
+
+fn derivative_key(
+    capture: mneme_core::SourcePin,
+    image_digest: mneme_core::ContentDigest,
+    map_digest: mneme_core::ContentDigest,
+) -> String {
+    format!(
         "ink-raster:{}:{}:{}:{}",
         capture.source().to_hex(),
         capture.revision().to_hex(),
         image_digest.to_hex(),
         map_digest.to_hex()
-    );
-    let image = mneme_core::SourcePin::new(
-        crate::model::derived_record_id(&seed)?,
-        crate::model::derived_revision_id(&seed)?,
-    );
-    let map_seed = format!("{seed}:mapping");
-    let map = mneme_core::SourcePin::new(
-        crate::model::derived_record_id(&map_seed)?,
-        crate::model::derived_revision_id(&map_seed)?,
-    );
-    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
-    let view = engine.view_at(Some(generation))?;
-    let (records, blobs) = raster_sources(
-        &view,
-        vault.scope(),
-        &raster,
-        &mapping,
-        (capture, [(image, image_digest), (map, map_digest)]),
-    )?;
-    if !records.is_empty() {
-        engine.commit_at_base(
-            mneme_memory::Batch {
-                actor: vault.actor().to_owned(),
-                scope: vault.scope().clone(),
-                idempotency_key: seed,
-                records,
-                source_blobs: blobs,
-                publications: Vec::new(),
-            },
-            view.revision(),
-        )?;
-    }
-    let _guard = workspace.eligibility_guard(generation)?;
-    Ok((
-        raster,
-        Artifacts {
-            image,
-            mapping: map,
-            image_digest,
-        },
+    )
+}
+
+fn derivative_pin(seed: &str) -> Result<mneme_core::SourcePin, crate::model::UiError> {
+    Ok(mneme_core::SourcePin::new(
+        crate::model::derived_record_id(seed)?,
+        crate::model::derived_revision_id(seed)?,
     ))
+}
+
+impl RasterIdentity {
+    fn members(
+        &self,
+    ) -> (
+        mneme_core::SourcePin,
+        [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
+    ) {
+        (
+            self.capture,
+            [
+                (self.artifacts.image, self.artifacts.image_digest),
+                (self.artifacts.mapping, self.map_digest),
+            ],
+        )
+    }
+}
+
+fn derivative_batch(
+    vault: &crate::notes::Vault,
+    view: &mneme_memory::View,
+    identity: RasterIdentity,
+    raster: &super::raster::Image,
+    mapping: &[u8],
+) -> Result<(Artifacts, Option<mneme_memory::Batch>), crate::model::UiError> {
+    let (records, source_blobs) =
+        raster_sources(view, vault.scope(), raster, mapping, identity.members())?;
+    if records.is_empty() {
+        return Ok((identity.artifacts, None));
+    }
+    let batch = mneme_memory::Batch {
+        actor: vault.actor().to_owned(),
+        scope: vault.scope().clone(),
+        idempotency_key: identity.seed,
+        records,
+        source_blobs,
+        publications: Vec::new(),
+    };
+    Ok((identity.artifacts, Some(batch)))
 }
 
 /// Stage only missing derivatives: idempotency keys are actor-scoped, but
@@ -319,6 +370,22 @@ pub fn job(
     let mut recognizer = settings.recognizer()?;
     let (raster, artifacts) =
         retain_raster(vault, capture, selection).map_err(|error| error.to_string())?;
+    let plan = region_plan(selection, &raster)?;
+    let selection_json = serde_json::to_string(selection).map_err(|error| error.to_string())?;
+    bind_worker(
+        &mut recognizer,
+        config,
+        config_digest,
+        &selection_json,
+        &artifacts,
+    );
+    Ok(recognition_request(vault, capture, recognizer, plan))
+}
+
+fn region_plan(
+    selection: &super::raster::Selection,
+    raster: &super::raster::Image,
+) -> Result<mneme_consolidation::recognition::UnitPlan, String> {
     let key = selection_key(
         &selection.layer,
         raster
@@ -327,11 +394,19 @@ pub fn job(
             .iter()
             .map(|stroke| stroke.id.as_str()),
     )?;
-    let plan = mneme_consolidation::recognition::UnitPlan::Region {
+    Ok(mneme_consolidation::recognition::UnitPlan::Region {
         page: selection.page,
         key,
-    };
-    let selection_json = serde_json::to_string(selection).map_err(|error| error.to_string())?;
+    })
+}
+
+fn bind_worker(
+    recognizer: &mut mneme_consolidation::recognition::Recognizer,
+    config: std::path::PathBuf,
+    config_digest: String,
+    selection_json: &str,
+    artifacts: &Artifacts,
+) {
     // Keep the configured, digest-pinned mneme executable from the shared
     // recognizer, but route it through this image-to-stroke protocol adapter.
     recognizer.worker.args = vec![
@@ -342,18 +417,33 @@ pub fn job(
         "--config-digest".into(),
         config_digest.into(),
         "--selection".into(),
-        selection_json.clone().into(),
+        selection_json.into(),
         "--raster-digest".into(),
         artifacts.image_digest.to_hex().into(),
     ];
-    recognizer.adapter.push_str("; mneme ink worker/2; same official handwriting pipeline; readable regions mapped to exact selected stroke IDs, layout reports mapped to the original page");
-    recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; report dimensions describe the derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
+    describe_adapter(recognizer, artifacts);
     recognizer
         .configuration
         .push_str(&format!("; ink-selection={selection_json}"));
+}
+
+fn describe_adapter(
+    recognizer: &mut mneme_consolidation::recognition::Recognizer,
+    artifacts: &Artifacts,
+) {
+    recognizer.adapter.push_str("; mneme ink worker/2; same official handwriting pipeline; readable regions mapped to exact selected stroke IDs, layout reports mapped to the original page");
+    recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; report dimensions describe the derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
+}
+
+fn recognition_request(
+    vault: &crate::notes::Vault,
+    capture: mneme_core::SourcePin,
+    recognizer: mneme_consolidation::recognition::Recognizer,
+    plan: mneme_consolidation::recognition::UnitPlan,
+) -> mneme_consolidation::recognition::Job {
     let identity = format!("{capture:?}\n{recognizer:?}\n{plan:?}");
     let digest = mneme_core::ContentDigest::of_source_bytes(identity.as_bytes()).to_hex();
-    Ok(mneme_consolidation::recognition::Job {
+    mneme_consolidation::recognition::Job {
         job_id: format!(
             "ink:{}:{}:{digest}",
             capture.source().to_hex(),
@@ -365,17 +455,21 @@ pub fn job(
         media: capture,
         recognizer,
         plan,
-        limits: mneme_consolidation::recognition::Limits {
-            max_units: 1,
-            max_attempts_per_unit: 3,
-            unit: mneme_recall::inference::MediaInvocationLimits {
-                max_media_bytes: mneme_notes::ink::MAX_DOCUMENT_BYTES,
-                max_output_bytes: 4 * 1024 * 1024,
-                max_wall_time: std::time::Duration::from_secs(900),
-            },
-            max_run_time: mneme_consolidation::recognition::MAX_RUN_TIME,
+        limits: region_limits(),
+    }
+}
+
+fn region_limits() -> mneme_consolidation::recognition::Limits {
+    mneme_consolidation::recognition::Limits {
+        max_units: 1,
+        max_attempts_per_unit: 3,
+        unit: mneme_recall::inference::MediaInvocationLimits {
+            max_media_bytes: mneme_notes::ink::MAX_DOCUMENT_BYTES,
+            max_output_bytes: 4 * 1024 * 1024,
+            max_wall_time: std::time::Duration::from_secs(900),
         },
-    })
+        max_run_time: mneme_consolidation::recognition::MAX_RUN_TIME,
+    }
 }
 
 /// Worker implementation shared by CLI dispatch and edge fixtures. Provider

@@ -440,7 +440,7 @@ impl Connection {
     }
     /// Milliseconds since the stream started.
     pub fn elapsed_ms(&self) -> u64 {
-        crate::model::elapsed_ms(self.started)
+        crate::model::views::runtime::elapsed_ms(self.started)
     }
     pub fn stats(&self) -> Stats {
         Stats {

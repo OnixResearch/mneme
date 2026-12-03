@@ -25,7 +25,7 @@ struct StageRef<'a> {
 
 #[derive(Clone, Debug)]
 pub struct Recovery {
-    pub candidate: crate::model::DraftCandidate,
+    pub candidate: crate::model::views::persistence::DraftCandidate,
     pub strokes: usize,
 }
 
@@ -51,8 +51,8 @@ pub struct Session {
     pub editor: mneme_notes::ink::Editor,
     embedded: mneme_core::SourcePin,
     note_digest: mneme_core::ContentDigest,
-    drafts: crate::model::DraftStore,
-    staged: Option<crate::model::DraftCandidate>,
+    drafts: crate::model::views::persistence::DraftStore,
+    staged: Option<crate::model::views::persistence::DraftCandidate>,
 }
 
 impl Session {
@@ -84,7 +84,7 @@ impl Session {
                 controller.state().source.as_bytes(),
             ),
             editor: mneme_notes::ink::Editor::new(drawing).map_err(crate::model::UiError::State)?,
-            drafts: crate::model::DraftStore::new(vault.root()),
+            drafts: crate::model::views::persistence::DraftStore::new(vault.root()),
             staged: None,
         })
     }
@@ -137,7 +137,7 @@ impl Session {
     pub fn recover(
         &mut self,
         vault: &crate::notes::Vault,
-        candidate: &crate::model::DraftCandidate,
+        candidate: &crate::model::views::persistence::DraftCandidate,
     ) -> Result<Saved, crate::model::UiError> {
         let edit = self.read_recovery(vault, candidate)?;
         let note_digest = source_digest(&edit.note_digest).map_err(crate::model::UiError::State)?;
@@ -155,7 +155,7 @@ impl Session {
     pub fn recover_as_copy(
         &self,
         vault: &crate::notes::Vault,
-        candidate: &crate::model::DraftCandidate,
+        candidate: &crate::model::views::persistence::DraftCandidate,
     ) -> Result<Note, crate::model::UiError> {
         let edit = self.read_recovery(vault, candidate)?;
         let parent = parse_target(&edit.base).map_err(crate::model::UiError::State)?;
@@ -170,7 +170,7 @@ impl Session {
     fn read_recovery(
         &self,
         vault: &crate::notes::Vault,
-        candidate: &crate::model::DraftCandidate,
+        candidate: &crate::model::views::persistence::DraftCandidate,
     ) -> Result<Staged, crate::model::UiError> {
         self.revalidate(vault)?;
         if candidate.draft.document != self.pin.source() {
@@ -390,7 +390,7 @@ impl Session {
         self.staged = Some(self.drafts.save(
             workspace,
             generation,
-            &crate::model::Draft {
+            &crate::model::views::persistence::Draft {
                 document: self.pin.source(),
                 path: format!("{}.ink", self.pin.source().to_hex()),
                 title: None,

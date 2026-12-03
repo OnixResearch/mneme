@@ -15,9 +15,9 @@ enum Counter<'a> {
 
 /// An original's recorded media type, with the note target spelling it implies.
 #[derive(Clone, Copy)]
-struct MediaType(&'static str);
+struct Mime(&'static str);
 
-impl MediaType {
+impl Mime {
     /// The media type written to the original's source record.
     fn name(self) -> &'static str {
         self.0
@@ -35,7 +35,7 @@ impl MediaType {
 
 /// What admission learned about one original before anything is committed.
 struct Admitted {
-    media_type: MediaType,
+    media_type: Mime,
     page_count: u32,
     frame: Option<mneme_core::CoordinateFrame>,
 }
@@ -140,7 +140,7 @@ fn admit(bytes: &[u8], counter: Counter<'_>) -> Result<Admitted, crate::model::U
 fn admit_image(bytes: &[u8]) -> Result<Admitted, crate::model::UiError> {
     let decoded = mneme_doc::images::decode(bytes)?;
     Ok(Admitted {
-        media_type: MediaType(decoded.media_type),
+        media_type: Mime(decoded.media_type),
         page_count: 1,
         frame: Some(mneme_core::CoordinateFrame::Pixels {
             width: decoded.width,
@@ -152,7 +152,7 @@ fn admit_image(bytes: &[u8]) -> Result<Admitted, crate::model::UiError> {
 /// Admit a PDF original counted by `counter`, never guessing its extent.
 fn admit_pdf(bytes: &[u8], counter: Counter<'_>) -> Result<Admitted, crate::model::UiError> {
     Ok(Admitted {
-        media_type: MediaType("application/pdf"),
+        media_type: Mime("application/pdf"),
         page_count: pdf_page_count(bytes, counter)?,
         frame: None,
     })
@@ -254,7 +254,7 @@ fn commit_page_original(
 }
 
 /// The note target that embeds a retained original.
-fn embed_target(capture: mneme_core::SourcePin, media_type: MediaType) -> String {
+fn embed_target(capture: mneme_core::SourcePin, media_type: Mime) -> String {
     format!(
         "{}:{}/{}",
         media_type.prefix(),
@@ -275,7 +275,7 @@ fn create_note(
     vault: &crate::notes::Vault,
     title: &str,
     capture: mneme_core::SourcePin,
-    media_type: MediaType,
+    media_type: Mime,
 ) -> Result<mneme_core::RecordId, crate::model::UiError> {
     let caption = mneme_doc::images::encode_caption(title)?;
     let target = embed_target(capture, media_type);

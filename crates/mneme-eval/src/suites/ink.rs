@@ -493,47 +493,73 @@ fn forgetting() -> Result<(), String> {
     )
     .map_err(err)?;
     fixture_text(&vault, note.capture, "private ink phrase", 60)?;
-    let mut first =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
-            .map_err(err)?;
-    let mut second =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
-            .map_err(err)?;
-    first.apply(&vault, move_a(10.0)).map_err(err)?;
-    if second.apply(&vault, move_a(20.0)).is_ok() {
-        return Err("divergent ink was not refused".to_owned());
-    }
-    let staged = second
-        .recoveries(&vault)
-        .map_err(err)?
-        .into_iter()
-        .next()
-        .ok_or("missing divergent ink recovery")?;
-    let recovered = second
-        .recover_as_copy(&vault, &staged.candidate)
-        .map_err(err)?;
-    let other = mneme_desktop::notes::Vault::open(&root, "other-reader", super::ui::other_scope()?);
-    if other.ink_original(note.capture).is_ok() {
-        return Err("another scope read editable ink".to_owned());
-    }
+    let recovered = divergent_copy(&vault, &note)?;
+    require_other_scope_denied(&root, note.capture)?;
+    forget_original(&vault, note.capture)?;
+    require_forgotten(&vault, note.capture, &recovered, &derived)
+}
+
+fn forget_original(
+    vault: &mneme_desktop::notes::Vault,
+    capture: mneme_core::SourcePin,
+) -> Result<(), String> {
     let mut workspace = vault.open_workspace_handle().map_err(err)?;
     super::recognition::retain(
         &mut workspace,
         vault.scope(),
-        note.capture,
+        capture,
         mneme_retention::OperationKind::Forget,
-    )?;
-    if vault.ink_original(note.capture).is_ok()
-        || vault.ink_original(recovered.capture).is_ok()
-        || vault.medium_bytes(derived.image).is_ok()
-        || vault.medium_bytes(derived.mapping).is_ok()
-    {
-        return Err(
-            "forgetting left ink, a recovered copy or a raster derivative readable".to_owned(),
-        );
+    )
+}
+
+fn divergent_copy(
+    vault: &mneme_desktop::notes::Vault,
+    note: &mneme_desktop::model::media::ink::Note,
+) -> Result<mneme_desktop::model::media::ink::Note, String> {
+    let mut first =
+        mneme_desktop::model::media::ink::Session::open(vault, note.document, note.capture)
+            .map_err(err)?;
+    let mut second =
+        mneme_desktop::model::media::ink::Session::open(vault, note.document, note.capture)
+            .map_err(err)?;
+    first.apply(vault, move_a(10.0)).map_err(err)?;
+    if second.apply(vault, move_a(20.0)).is_ok() {
+        return Err("divergent ink was not refused".to_owned());
     }
+    recover_first_draft(vault, &second)
+}
+
+fn recover_first_draft(
+    vault: &mneme_desktop::notes::Vault,
+    session: &mneme_desktop::model::media::ink::Session,
+) -> Result<mneme_desktop::model::media::ink::Note, String> {
+    let drafts = session.recoveries(vault).map_err(err)?;
+    let draft = drafts.first().ok_or("missing divergent ink recovery")?;
+    session
+        .recover_as_copy(vault, &draft.candidate)
+        .map_err(err)
+}
+
+fn require_other_scope_denied(
+    root: &std::path::Path,
+    capture: mneme_core::SourcePin,
+) -> Result<(), String> {
+    let other = mneme_desktop::notes::Vault::open(root, "other-reader", super::ui::other_scope()?);
+    if other.ink_original(capture).is_ok() {
+        return Err("another scope read editable ink".to_owned());
+    }
+    Ok(())
+}
+
+fn require_forgotten(
+    vault: &mneme_desktop::notes::Vault,
+    capture: mneme_core::SourcePin,
+    recovered: &mneme_desktop::model::media::ink::Note,
+    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+) -> Result<(), String> {
+    require_ink_sources_absent(vault, capture, recovered.capture, derived)?;
     if !vault
-        .capture_review(note.capture)
+        .capture_review(capture)
         .map_err(err)?
         .selected
         .is_empty()
@@ -541,6 +567,32 @@ fn forgetting() -> Result<(), String> {
         return Err("forgotten ink text is still selected".to_owned());
     }
     Ok(())
+}
+
+fn require_ink_sources_absent(
+    vault: &mneme_desktop::notes::Vault,
+    capture: mneme_core::SourcePin,
+    recovered: mneme_core::SourcePin,
+    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+) -> Result<(), String> {
+    let original_is_readable = [capture, recovered]
+        .into_iter()
+        .any(|pin| vault.ink_original(pin).is_ok());
+    if original_is_readable || derivative_is_readable(vault, derived) {
+        return Err(
+            "forgetting left ink, a recovered copy or a raster derivative readable".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn derivative_is_readable(
+    vault: &mneme_desktop::notes::Vault,
+    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+) -> bool {
+    [derived.image, derived.mapping]
+        .into_iter()
+        .any(|pin| vault.medium_bytes(pin).is_ok())
 }
 
 fn mirror_note(
@@ -641,12 +693,20 @@ fn exchange() -> Result<(), String> {
     )
     .map_err(err)?;
     mirror_note(&a, &b, &note)?;
+    receive_signed_media(&a, &b)?;
+    require_exchanged_media(&b, &note, &original, &raster, &artifacts)
+}
+
+fn receive_signed_media(
+    a: &mneme_desktop::notes::Vault,
+    b: &mneme_desktop::notes::Vault,
+) -> Result<(), String> {
     let secret = [91; 32];
-    let exported = signed_export(&a, &secret)?;
-    let policy = trusted_policy(&secret, &b)?;
+    let exported = signed_export(a, &secret)?;
+    let policy = trusted_policy(&secret, b)?;
     let bundle = mneme_memory::exchange::authenticate_json(exported.bundle.as_bytes(), &policy)
         .map_err(err)?;
     let mut receiver = b.open_workspace_handle().map_err(err)?;
     mneme_memory::exchange::import_records(&mut receiver, bundle, "ink-fixture").map_err(err)?;
-    require_exchanged_media(&b, &note, &original, &raster, &artifacts)
+    Ok(())
 }

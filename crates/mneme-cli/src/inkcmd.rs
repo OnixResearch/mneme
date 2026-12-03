@@ -62,14 +62,7 @@ pub(crate) enum Command {
         as_new_note: bool,
     },
     /// Retain a bounded derived raster and its exact stroke map.
-    Raster {
-        #[command(flatten)]
-        drawing: DrawingArgs,
-        #[arg(long)]
-        selection: std::path::PathBuf,
-        #[arg(long)]
-        out: std::path::PathBuf,
-    },
+    Raster(RasterArgs),
     /// Recognize selected retained strokes with the configured page pipeline.
     Recognize(RecognitionArgs),
     /// Deliberately publish a new recognition version, preserving corrections.
@@ -79,6 +72,16 @@ pub(crate) enum Command {
     /// Engine worker: original JSON on stdin, stroke-located answer on stdout.
     #[command(hide = true)]
     Worker(WorkerArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct RasterArgs {
+    #[command(flatten)]
+    drawing: DrawingArgs,
+    #[arg(long)]
+    selection: std::path::PathBuf,
+    #[arg(long)]
+    out: std::path::PathBuf,
 }
 
 #[derive(clap::Args)]
@@ -219,13 +222,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         } => {
             run_recover(drawing, named, index, as_new_note)?;
         }
-        Command::Raster {
-            drawing,
-            selection,
-            out,
-        } => {
-            run_raster(drawing, selection, out)?;
-        }
+        Command::Raster(args) => run_raster(&args)?,
         Command::Recognize(args) => recognition(&args, Recognition::Run)?,
         Command::Reprocess(args) => recognition(&args, Recognition::Reprocess)?,
         Command::Status(args) => recognition(&args, Recognition::Status)?,
@@ -234,20 +231,16 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn run_raster(
-    drawing: DrawingArgs,
-    selection: std::path::PathBuf,
-    out: std::path::PathBuf,
-) -> Result<(), crate::CliError> {
-    let selected = serde_json::from_slice(&read(&selection)?).map_err(error)?;
-    let vault = vault(&drawing.vault)?;
+fn run_raster(args: &RasterArgs) -> Result<(), crate::CliError> {
+    let selected = serde_json::from_slice(&read(&args.selection)?).map_err(error)?;
+    let vault = vault(&args.drawing.vault)?;
     let (raster, artifacts) = mneme_desktop::model::media::ink::recognition::retain_raster(
         &vault,
-        pin(&drawing)?,
+        pin(&args.drawing)?,
         &selected,
     )
     .map_err(error)?;
-    write_new(&out, &raster.bytes)?;
+    write_new(&args.out, &raster.bytes)?;
     crate::print_json(
         &serde_json::json!({"mapping":raster.mapping,"image-source":format!("{}/{}",artifacts.image.source(),artifacts.image.revision()),"mapping-source":format!("{}/{}",artifacts.mapping.source(),artifacts.mapping.revision())}),
     )?;

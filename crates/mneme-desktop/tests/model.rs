@@ -597,14 +597,14 @@ fn forget_source_with_outcome(
 fn selection_for(
     controller: &mneme_desktop::model::WorkspaceController,
     canonical: mneme_core::RecordId,
-) -> mneme_desktop::model::Selection {
+) -> mneme_desktop::model::views::entities::Selection {
     let projection = controller.projection().expect("projection");
     let entity = projection
         .entities
         .iter()
         .find(|entity| entity.canonical == canonical)
         .expect("entity");
-    mneme_desktop::model::Selection {
+    mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -613,15 +613,17 @@ fn selection_for(
 }
 
 struct AvailableClaim {
-    metadata: mneme_desktop::model::ViewMetadata,
+    metadata: mneme_desktop::model::views::ViewMetadata,
     explanation: Box<mneme_memory::Explanation>,
-    evidence: Vec<mneme_desktop::model::ClaimEvidence>,
+    evidence: Vec<mneme_desktop::model::views::audit::ClaimEvidence>,
     ancestry_roots: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
 }
 
-fn available_claim(inspector: mneme_desktop::model::ClaimInspector) -> Option<AvailableClaim> {
+fn available_claim(
+    inspector: mneme_desktop::model::views::audit::ClaimInspector,
+) -> Option<AvailableClaim> {
     match inspector {
-        mneme_desktop::model::ClaimInspector::Available {
+        mneme_desktop::model::views::audit::ClaimInspector::Available {
             metadata,
             explanation,
             evidence,
@@ -632,14 +634,18 @@ fn available_claim(inspector: mneme_desktop::model::ClaimInspector) -> Option<Av
             evidence,
             ancestry_roots,
         }),
-        mneme_desktop::model::ClaimInspector::Unavailable { .. } => None,
+        mneme_desktop::model::views::audit::ClaimInspector::Unavailable { .. } => None,
     }
 }
 
-fn unavailable_reason(inspector: mneme_desktop::model::ClaimInspector) -> Option<String> {
+fn unavailable_reason(
+    inspector: mneme_desktop::model::views::audit::ClaimInspector,
+) -> Option<String> {
     match inspector {
-        mneme_desktop::model::ClaimInspector::Available { .. } => None,
-        mneme_desktop::model::ClaimInspector::Unavailable { reason, .. } => Some(reason),
+        mneme_desktop::model::views::audit::ClaimInspector::Available { .. } => None,
+        mneme_desktop::model::views::audit::ClaimInspector::Unavailable { reason, .. } => {
+            Some(reason)
+        }
     }
 }
 
@@ -667,7 +673,7 @@ fn draft_survives_restart_without_becoming_committed_source() {
     assert_eq!(reopened.state().source, committed);
     assert_ne!(reopened.state().source, draft.source);
     assert_eq!(
-        mneme_desktop::model::DraftStore::new(&harness.root)
+        mneme_desktop::model::views::persistence::DraftStore::new(&harness.root)
             .load(harness.document)
             .expect("load")
             .map(|d| d.source),
@@ -690,7 +696,7 @@ fn discarding_one_controller_does_not_delete_another_controllers_draft() {
     first.discard_draft().expect("discard first window draft");
 
     assert_eq!(
-        mneme_desktop::model::DraftStore::new(&harness.root)
+        mneme_desktop::model::views::persistence::DraftStore::new(&harness.root)
             .load(harness.document)
             .expect("read remaining draft")
             .map(|draft| draft.source),
@@ -804,7 +810,7 @@ fn an_older_save_completion_does_not_remove_a_newer_persisted_edit() {
     background_save.save_draft().expect("complete older save");
 
     assert_eq!(
-        mneme_desktop::model::DraftStore::new(&harness.root)
+        mneme_desktop::model::views::persistence::DraftStore::new(&harness.root)
             .load(harness.document)
             .expect("read newer draft")
             .map(|draft| draft.source),
@@ -828,9 +834,12 @@ fn reading_a_post_flush_interrupted_draft_does_not_unlink_its_temporary() {
         .expect("inventory")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("final candidate");
-    let temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+    let temporary =
+        candidate.artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
     let bytes = std::fs::read(candidate.path()).expect("persisted bytes");
     let mut interrupted_writer = std::fs::OpenOptions::new()
         .create_new(true)
@@ -844,11 +853,12 @@ fn reading_a_post_flush_interrupted_draft_does_not_unlink_its_temporary() {
         .sync_all()
         .expect("flush interrupted bytes");
 
-    let inventory = mneme_desktop::model::DraftStore::new(&harness.root).discover(document);
+    let inventory =
+        mneme_desktop::model::views::persistence::DraftStore::new(&harness.root).discover(document);
     assert!(inventory.complete, "{inventory:?}");
     assert!(
         inventory.candidates.iter().any(|candidate| {
-            candidate.artifact == mneme_desktop::model::DraftArtifact::Temporary
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Temporary
                 && candidate.path() == temporary
         }),
         "the flushed temporary remains discoverable while the writer owns its session"
@@ -955,7 +965,7 @@ fn property_edit_preserves_source_and_revalidates_stale_selection() {
         .iter()
         .find(|entity| entity.canonical == mneme_core::fixtures::entity_id())
         .expect("entity");
-    let selection = mneme_desktop::model::Selection {
+    let selection = mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -963,25 +973,29 @@ fn property_edit_preserves_source_and_revalidates_stale_selection() {
     };
     assert_ne!(
         selection.projection,
-        mneme_desktop::model::ProjectionId(selection.canonical.to_hex())
+        mneme_desktop::model::views::entities::ProjectionId(selection.canonical.to_hex())
     );
     let before = controller.state().source.clone();
     let outcome = controller
-        .apply(mneme_desktop::model::UiIntent::EditProperty {
-            selection: selection.clone(),
-            name: "owner".to_owned(),
-            value: mneme_core::Value::string("ui"),
-        })
+        .apply(
+            mneme_desktop::model::views::runtime::UiIntent::EditProperty {
+                selection: selection.clone(),
+                name: "owner".to_owned(),
+                value: mneme_core::Value::string("ui"),
+            },
+        )
         .expect("property")
         .expect("outcome");
     assert!(outcome.revision != selection.revision);
     assert_eq!(controller.state().source, before);
 
-    let stale = controller.apply(mneme_desktop::model::UiIntent::EditProperty {
-        selection,
-        name: "owner".to_owned(),
-        value: mneme_core::Value::string("other"),
-    });
+    let stale = controller.apply(
+        mneme_desktop::model::views::runtime::UiIntent::EditProperty {
+            selection,
+            name: "owner".to_owned(),
+            value: mneme_core::Value::string("other"),
+        },
+    );
     assert!(stale.is_err());
 }
 
@@ -998,10 +1012,13 @@ fn unsupported_values_are_read_only_and_render_as_typed_data() {
         .expect("properties control");
     assert!(!control.editable);
     assert!(control.reason.is_some());
-    assert_eq!(mneme_desktop::model::property_text(&control.value), "[1]");
+    assert_eq!(
+        mneme_desktop::model::views::runtime::property_text(&control.value),
+        "[1]"
+    );
 
     let mut controller = controller;
-    let selection = mneme_desktop::model::Selection {
+    let selection = mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -1051,7 +1068,7 @@ fn binding_change_is_an_explicit_source_edit_not_a_property_edit() {
     let mut controller = harness.open();
     let projection = controller.projection().expect("projection");
     let entity = &projection.entities[0];
-    let selection = mneme_desktop::model::Selection {
+    let selection = mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -1073,7 +1090,7 @@ fn generation_change_invalidates_a_live_projection_selection() {
     let mut controller = harness.open();
     let projection = controller.projection().expect("projection");
     let entity = &projection.entities[0];
-    let selection = mneme_desktop::model::Selection {
+    let selection = mneme_desktop::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -1129,7 +1146,10 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
             .iter()
             .any(|snippet| snippet.contains("Exact source bytes."))
     );
-    assert!(mneme_desktop::model::preview_label(&before).contains("Exact source bytes."));
+    assert!(
+        mneme_desktop::model::views::runtime::preview_label(&before)
+            .contains("Exact source bytes.")
+    );
     assert_eq!(
         before.schema_version,
         mneme_core::wire::PRODUCTION_SCHEMA_VERSION
@@ -1201,7 +1221,7 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
         (head.revision, head.generation),
         (after.revision, after.generation)
     );
-    let preview = mneme_desktop::model::preview_label(after);
+    let preview = mneme_desktop::model::views::runtime::preview_label(after);
     assert!(preview.contains("UNAVAILABLE"));
     assert!(!preview.contains("Exact source bytes."));
     assert_eq!(controller.draft_source(), "");
@@ -1220,7 +1240,7 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     let controller = harness.open();
 
     let first = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 2,
             filter: None,
@@ -1232,7 +1252,7 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     assert_eq!(first.limit, 2);
     assert_eq!(
         first.ordering,
-        mneme_desktop::model::OrderingCoverage::FullResult
+        mneme_desktop::model::views::tables::OrderingCoverage::FullResult
     );
     assert!(
         first
@@ -1253,13 +1273,13 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     );
 
     let sorted = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 2,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "alice".to_owned(),
             }),
-            sort: Some(mneme_desktop::model::TableSort {
+            sort: Some(mneme_desktop::model::views::tables::TableSort {
                 column: "property:score".to_owned(),
                 descending: true,
             }),
@@ -1274,11 +1294,11 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     );
 
     let numeric = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 2,
             filter: None,
-            sort: Some(mneme_desktop::model::TableSort {
+            sort: Some(mneme_desktop::model::views::tables::TableSort {
                 column: "property:score".to_owned(),
                 descending: true,
             }),
@@ -1288,7 +1308,7 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     assert_eq!(numeric.rows[1].canonical, beta);
 
     let second = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 2,
             limit: 2,
             filter: None,
@@ -1305,10 +1325,10 @@ fn table_pages_sort_the_full_result_and_label_that_coverage() {
     );
 
     let beta_page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 2,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "Beta".to_owned(),
             }),
             sort: None,
@@ -1328,10 +1348,10 @@ fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() 
     let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
     let mut controller = harness.open();
     let document_page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "Cedar Notes".to_owned(),
             }),
             sort: None,
@@ -1357,10 +1377,10 @@ fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() 
     assert!(matches!(error, mneme_desktop::model::UiError::State(_)));
 
     let beta_page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "Beta".to_owned(),
             }),
             sort: None,
@@ -1387,10 +1407,10 @@ fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() 
         )
         .expect("authored table edit");
     let after = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "carol".to_owned(),
             }),
             sort: None,
@@ -1406,10 +1426,10 @@ fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() 
     );
 
     let unsupported_page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "Cedar Notes".to_owned(),
             }),
             sort: None,
@@ -1436,7 +1456,9 @@ fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
     let controller = harness.open();
 
     let bounded = controller
-        .graph(&mneme_desktop::model::GraphQuery::new(root, 2, 10, 4))
+        .graph(&mneme_desktop::model::views::relations::GraphQuery::new(
+            root, 2, 10, 4,
+        ))
         .expect("bounded graph");
     assert_eq!(bounded.nodes.len(), 2);
     assert_eq!(bounded.edges.len(), 1);
@@ -1457,7 +1479,9 @@ fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
     );
 
     let edge_bounded = controller
-        .graph(&mneme_desktop::model::GraphQuery::new(root, 10, 1, 5))
+        .graph(&mneme_desktop::model::views::relations::GraphQuery::new(
+            root, 10, 1, 5,
+        ))
         .expect("edge graph");
     assert_eq!(edge_bounded.nodes.len(), 2);
     assert_eq!(edge_bounded.edges.len(), 1);
@@ -1470,7 +1494,9 @@ fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
     );
 
     let shallow = controller
-        .graph(&mneme_desktop::model::GraphQuery::new(root, 10, 10, 1))
+        .graph(&mneme_desktop::model::views::relations::GraphQuery::new(
+            root, 10, 10, 1,
+        ))
         .expect("depth graph");
     assert_eq!(shallow.nodes.len(), 2);
     assert_eq!(shallow.edges.len(), 1);
@@ -1479,7 +1505,9 @@ fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
     assert!(shallow.edges.iter().all(|edge| edge.canonical != second));
 
     let full = controller
-        .graph(&mneme_desktop::model::GraphQuery::new(root, 10, 10, 5))
+        .graph(&mneme_desktop::model::views::relations::GraphQuery::new(
+            root, 10, 10, 5,
+        ))
         .expect("full graph");
     assert_eq!(full.nodes.len(), 4);
     assert_eq!(full.edges.len(), 3);
@@ -1552,7 +1580,7 @@ fn claim_inspector_reports_times_spans_and_deduplicated_ancestry() {
         controller
             .evidence_inspector(claim.evidence[0])
             .expect("evidence inspector"),
-        mneme_desktop::model::ClaimInspector::Available { .. }
+        mneme_desktop::model::views::audit::ClaimInspector::Available { .. }
     ));
 }
 
@@ -1902,7 +1930,7 @@ fn checkpoint_resume_separates_states_and_never_executes_an_attempt() {
 
 #[test]
 fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
-    let mut session = mneme_desktop::model::RecallSession::default();
+    let mut session = mneme_desktop::model::views::search::RecallSession::default();
     let (old_id, old_token) = session.begin("old query");
     let (new_id, _new_token) = session.begin("new query");
     assert!(old_token.load(std::sync::atomic::Ordering::Relaxed));
@@ -1983,10 +2011,10 @@ fn unrelated_commit_never_reopens_an_erased_note() {
 
     // An unrelated commit in the same scope must not clear the erasure gate.
     let page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
-            filter: Some(mneme_desktop::model::TableFilter {
+            filter: Some(mneme_desktop::model::views::tables::TableFilter {
                 text: "Beta".to_owned(),
             }),
             sort: None,
@@ -2003,9 +2031,9 @@ fn unrelated_commit_never_reopens_an_erased_note() {
     assert!(controller.state().unavailable.is_some());
     assert_eq!(controller.draft_source(), "");
     assert!(
-        !mneme_desktop::model::preview_label(controller.state()).contains("edited"),
+        !mneme_desktop::model::views::runtime::preview_label(controller.state()).contains("edited"),
         "{}",
-        mneme_desktop::model::preview_label(controller.state())
+        mneme_desktop::model::views::runtime::preview_label(controller.state())
     );
     assert!(matches!(
         controller.set_draft("must not become visible"),
@@ -2020,23 +2048,26 @@ fn forget_drops_the_retained_draft_and_every_snippet() {
     controller
         .set_draft("= Cedar Notes\n\nsecret words\n")
         .expect("draft");
-    let drafts = mneme_desktop::model::DraftStore::new(&harness.root);
+    let drafts = mneme_desktop::model::views::persistence::DraftStore::new(&harness.root);
     assert!(drafts.load(harness.document).expect("load").is_some());
     let candidate = controller
         .available_drafts()
         .expect("session candidate")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("persisted session draft");
     let session_directory = candidate
         .path()
         .parent()
         .expect("session directory")
         .to_path_buf();
-    let session_temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
-    let session_quarantine =
-        candidate.artifact_path(mneme_desktop::model::DraftArtifact::Quarantined);
+    let session_temporary =
+        candidate.artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
+    let session_quarantine = candidate
+        .artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Quarantined);
     let owner_lock = session_directory.join(".owner.lock");
     std::fs::write(&session_temporary, b"session interrupted bytes").expect("session temporary");
     std::fs::write(&session_quarantine, b"session quarantined bytes").expect("session quarantine");
@@ -2170,10 +2201,13 @@ fn forgetting_after_a_flushed_session_temporary_removes_the_crash_artifact() {
         .expect("session candidate")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("persisted session draft");
     let bytes = std::fs::read(candidate.path()).expect("production serialized draft");
-    let temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+    let temporary =
+        candidate.artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
     std::fs::remove_file(candidate.path()).expect("simulate interruption before rename");
     let mut writer = std::fs::OpenOptions::new()
         .write(true)
@@ -2223,7 +2257,9 @@ fn unknown_session_artifacts_keep_cleanup_incomplete() {
         .expect("session inventory")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("session candidate");
     let unknown = candidate
         .path()
@@ -2259,7 +2295,9 @@ fn symlinked_session_directory_is_not_followed_or_reported_complete() {
         .expect("session inventory")
         .candidates
         .into_iter()
-        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .find(|candidate| {
+            candidate.artifact == mneme_desktop::model::views::persistence::DraftArtifact::Final
+        })
         .expect("session candidate");
     let session_id = candidate.session_id.clone().expect("session identity");
     let document_directory = harness
@@ -2283,7 +2321,7 @@ fn symlinked_session_directory_is_not_followed_or_reported_complete() {
         "a session write must refuse the symlinked participant path"
     );
     assert!(
-        !mneme_desktop::model::DraftStore::new(&harness.root)
+        !mneme_desktop::model::views::persistence::DraftStore::new(&harness.root)
             .discover(harness.document)
             .complete,
         "an escaped draft root is an incomplete inventory"
@@ -2456,7 +2494,7 @@ fn edits_reload_the_committed_source_they_relabel() {
     assert_eq!(controller.state().revision, outcome.revision);
 
     let page = controller
-        .table(&mneme_desktop::model::TableQuery {
+        .table(&mneme_desktop::model::views::tables::TableQuery {
             offset: 0,
             limit: 10,
             filter: None,
@@ -2473,7 +2511,7 @@ fn edits_reload_the_committed_source_they_relabel() {
         .expect("table edit");
     assert_eq!(
         controller
-            .table(&mneme_desktop::model::TableQuery {
+            .table(&mneme_desktop::model::views::tables::TableQuery {
                 offset: 0,
                 limit: 10,
                 filter: None,
@@ -2488,8 +2526,11 @@ fn edits_reload_the_committed_source_they_relabel() {
     assert_eq!(controller.state().source, external);
     assert!(
         controller.panel_is_current(
-            &mneme_desktop::model::ViewMetadata::capture(&test_workspace(&harness.root), &scope())
-                .expect("metadata")
+            &mneme_desktop::model::views::ViewMetadata::capture(
+                &test_workspace(&harness.root),
+                &scope()
+            )
+            .expect("metadata")
         ),
         "a reloaded document is labelled with its own revision"
     );
@@ -2543,7 +2584,7 @@ fn a_draft_behind_an_unrelated_commit_rebases_instead_of_stranding() {
 #[test]
 fn a_torn_draft_is_quarantined_and_reported() {
     let harness = Harness::new();
-    let drafts = mneme_desktop::model::DraftStore::new(&harness.root);
+    let drafts = mneme_desktop::model::views::persistence::DraftStore::new(&harness.root);
     let directory = harness.root.join(".mneme-ui").join("drafts");
     std::fs::create_dir_all(&directory).expect("draft directory");
     let path = directory.join(format!("{}.json", harness.document.to_hex()));

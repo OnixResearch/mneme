@@ -48,7 +48,9 @@ impl Store {
         let _guard = workspace.eligibility_guard(generation).map_err(error)?;
         let session = mneme_store::payload::random_hex(16).map_err(error)?;
         let directory = session_directory(vault, document, &session, true)?;
-        let owner = crate::model::open_owner_lock(&directory.join(".owner.lock")).map_err(error)?;
+        let owner =
+            crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
+                .map_err(error)?;
         owner.try_lock().map_err(error)?;
         let mut journal = crate::model::dictation::Journal::new(super::Start {
             session_id: session.clone(),
@@ -86,7 +88,9 @@ impl Store {
     ) -> Result<(Self, crate::model::dictation::Journal), String> {
         vault.scoped_document(document).map_err(error)?;
         let directory = session_directory(vault, document, session, false)?;
-        let owner = crate::model::open_owner_lock(&directory.join(".owner.lock")).map_err(error)?;
+        let owner =
+            crate::model::views::persistence::open_owner_lock(&directory.join(".owner.lock"))
+                .map_err(error)?;
         owner
             .try_lock()
             .map_err(|e| format!("dictation is owned by another process: {e}"))?;
@@ -307,7 +311,7 @@ pub fn discover(
 ) -> Result<Vec<Recovered>, String> {
     vault.scoped_document(document).map_err(error)?;
     let path = vault.root().join(DIRECTORY).join(document.to_hex());
-    let safe = crate::model::DraftStore::new(vault.root());
+    let safe = crate::model::views::persistence::DraftStore::new(vault.root());
     let Some(path) = safe.safe_directory(&path, false).map_err(error)? else {
         return Ok(Vec::new());
     };
@@ -351,7 +355,7 @@ fn session_directory(
         .join(DIRECTORY)
         .join(document.to_hex())
         .join(session);
-    crate::model::DraftStore::new(vault.root())
+    crate::model::views::persistence::DraftStore::new(vault.root())
         .safe_directory(&path, create)
         .map_err(error)?
         .ok_or("dictation session no longer exists".to_owned())
@@ -388,7 +392,7 @@ fn latest(directory: &std::path::Path) -> Result<(u64, crate::model::dictation::
             }
             return Err("unknown dictation session artifact".to_owned());
         };
-        if kind != crate::model::DraftArtifact::Final {
+        if kind != crate::model::views::persistence::DraftArtifact::Final {
             continue;
         }
         if latest.as_ref().is_none_or(|(old, _)| version > *old) {

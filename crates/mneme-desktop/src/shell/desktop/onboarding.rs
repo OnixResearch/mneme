@@ -104,7 +104,9 @@ pub(super) fn pristine_revision(
 /// `None` when the inventory locator has no parent directory; an unknown
 /// custody location is not pristine either.
 fn has_ui_participant_directory(vault: &mneme_desktop::notes::Vault) -> Option<bool> {
-    let drafts = std::path::Path::new(mneme_desktop::model::DraftStore::INVENTORY_LOCATOR);
+    let drafts = std::path::Path::new(
+        mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR,
+    );
     let ui = vault.root().join(drafts.parent()?);
     Some(
         !ui.symlink_metadata()
