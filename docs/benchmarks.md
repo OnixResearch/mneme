@@ -309,6 +309,38 @@ improving p95. ZFS sensitivity cells were mixed: medians improved with 1,000
 live records and 1 MiB sources, but worsened with 400 historical revisions,
 32 sources, and eight scopes. These cells do not affect the decision.
 
+### Verified save base: comparison plan
+
+The control is app `c33ad69be78e` with engine `6917da342cb8`. The candidate
+uses the same app and one engine change: document preparation and commit
+validation share a store-issued base snapshot for one save. The coordinator
+still checks the head, scope, eligibility generation and blob presence before
+writing. Both Nix packages use the same local-only instrumentation: it tags
+accepted manual and automatic commands and observes when the shell applies
+the save result. Tests and raw receipts are retained separately from the app
+source; the application pin does not change for this experiment.
+
+At each of 1,000 and 10,000 notes, copy one synthetic ZFS vault imported by
+the shipped binary to all four sessions. Use the same edit sequence within
+each pair, with control/candidate then candidate/control order. Discard the
+first save of each session as warmup; time the next ten, giving 20 paired
+saves per size. Require one-minute load below 4.0 at each dispatch. First
+exercise manual and idle autosave attribution on a separate 32-note pilot;
+pilot timings never enter the comparison.
+
+Time XTest Ctrl+S to the ledger's terminal `published` intent and exact
+working bytes, and independently to the shell accepting that command's
+result (not paint). Join the dispatch, draft key, committed revision, source
+digest and acknowledgement; a timeout, admission failure or inconsistent
+witness withholds the comparison rather than excluding a row. Report
+nearest-rank p50 and p95 for both endpoints and the paired differences.
+
+The desktop screening rule is **GO for release review** only if both
+10,000-note p50s improve by at least 10%, neither 1,000-note p50 rises by
+more than 10%, and neither endpoint's p95 rises by more than 10% at either
+size. Otherwise do not adopt this candidate on these measurements. This
+does not qualify the separate frozen #17 retained-workload gate.
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
