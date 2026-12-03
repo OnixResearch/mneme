@@ -532,18 +532,8 @@ fn slug_or_fallback(title: &str, pin: mneme_core::SourcePin) -> String {
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        unknown_lints,
-        no_unwrap,
-        no_expect,
-        clippy::unwrap_used,
-        clippy::expect_used
-    )]
-
-    use super::*;
-
     #[test]
-    fn arxiv_html_parser_preserves_math_alttext_and_annotations() {
+    fn arxiv_html_parser_preserves_math_alttext_and_annotations() -> Result<(), &'static str> {
         let html = r#"
         <html><head><title>ScholarCatalyst</title></head>
         <body>
@@ -552,17 +542,17 @@ mod tests {
           <h2>1 Introduction</h2>
           <p>Inline math <math alttext="\alpha + \beta"><mi>a</mi></math> is kept.</p>
         </body></html>"#;
-        let source = identity::ArxivSource {
+        let source = super::identity::ArxivSource {
             id: "2610.02202",
             url: "https://arxiv.org/html/2610.02202",
         };
-        let ir = html::parse_arxiv_to_ir(html, source);
+        let ir = super::html::parse_arxiv_to_ir(html, source);
         assert!(
             ir.title.contains(r"stem:[\mathcal{C}]"),
             "title: {}",
             ir.title
         );
-        let abs = ir.abstract_text.as_deref().expect("abstract");
+        let abs = ir.abstract_text.as_deref().ok_or("missing abstract")?;
         assert!(abs.contains("stem:[x^2 + y^2 = z^2]"), "abstract: {abs}");
         assert_eq!(ir.sections.len(), 1);
         assert_eq!(ir.sections[0].heading, "1 Introduction");
@@ -573,12 +563,13 @@ mod tests {
                 text: r"Inline math stem:[\alpha + \beta] is kept.".to_owned(),
             }]
         );
+        Ok(())
     }
 
     #[test]
     fn pdftotext_ir_prefers_pdfinfo_title_over_first_line() {
         let raw = "TECHNICAL REPORT\n\n1. Introduction\nThis is a hyphen-\nated word.\n";
-        let ir = pdf::parse_text_to_ir(
+        let ir = super::pdf::parse_text_to_ir(
             raw,
             None,
             Some("Actual Paper Title"),
