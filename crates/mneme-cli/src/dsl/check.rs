@@ -77,25 +77,10 @@ pub fn check_text(
 ) -> Result<CheckReport, String> {
     let statements = match super::parser::parse_source(file, text, format) {
         Ok(stmts) => stmts,
-        Err(diagnostics) => {
-            return Ok(CheckReport {
-                consistent: false,
-                file: file.to_owned(),
-                scope: "workspace:default".to_owned(),
-                layer: options.layer.name().to_owned(),
-                statements: 0,
-                assertions: 0,
-                inertial_fluents: 0,
-                rules: 0,
-                diagnostics,
-                eclasses: None,
-                extractions: Vec::new(),
-            });
-        }
+        Err(diagnostics) => return Ok(parse_failure_report(file, options, diagnostics)),
     };
 
-    let (base_snapshot, base_root, base_history, mut base_sequences, base_suppressions) =
-        load_base_readonly(options.vault.as_deref())?;
+    let base = load_base_readonly(options.vault.as_deref())?;
 
     let default_scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Workspace, "default")
         .map_err(|err| format!("failed to construct default scope: {err}"))?;
@@ -104,50 +89,117 @@ pub fn check_text(
         source_bytes: text.as_bytes().to_vec(),
         actor: "mneme-check".to_owned(),
         default_scope,
-        base_revision: base_snapshot.revision,
-        base_sequence: base_snapshot.sequence,
+        base_revision: base.0.revision,
+        base_sequence: base.0.sequence,
         ratification: options.ratification,
     };
-    let compiled = super::compiler::compile(&statements, &compile_opts);
-    let mut diagnostics = compiled.diagnostics.clone();
+    let mut compiled = super::compiler::compile(&statements, &compile_opts);
+    let mut diagnostics = std::mem::take(&mut compiled.diagnostics);
+    let (view, overlay_assertion_count) = build_overlay_view(&mut compiled, base, text);
 
+    let scan = CheckScan {
+        view: &view,
+        compiled: &compiled,
+        layer: options.layer,
+        strict: options.strict,
+        file,
+    };
+    let mut reported_ids = std::collections::BTreeSet::new();
+    scan_functional_violations(&scan, &mut reported_ids, &mut diagnostics)?;
+    scan_grounding_conflicts(&scan, &mut reported_ids, &mut diagnostics)?;
+
+    let rule_bundle = compiled.rule_bundle.take();
+    let rule_count = rule_bundle
+        .as_ref()
+        .map_or(0_usize, |bundle| bundle.rules.len());
+    let (eclasses, extractions) = evaluate_egraph(&compiled, rule_bundle, &mut diagnostics)?;
+
+    Ok(CheckReport {
+        consistent: diagnostics.is_empty(),
+        file: file.to_owned(),
+        scope: compiled.scope.to_string(),
+        layer: options.layer.name().to_owned(),
+        statements: statements.len() as u64,
+        assertions: overlay_assertion_count,
+        inertial_fluents: compiled.inertial_fluents.len() as u64,
+        rules: rule_count as u64,
+        diagnostics,
+        eclasses,
+        extractions,
+    })
+}
+
+fn parse_failure_report(
+    file: &str,
+    options: &CheckOptions,
+    diagnostics: Vec<super::parser::DslDiagnostic>,
+) -> CheckReport {
+    CheckReport {
+        consistent: false,
+        file: file.to_owned(),
+        scope: "workspace:default".to_owned(),
+        layer: options.layer.name().to_owned(),
+        statements: 0,
+        assertions: 0,
+        inertial_fluents: 0,
+        rules: 0,
+        diagnostics,
+        eclasses: None,
+        extractions: Vec::new(),
+    }
+}
+
+/// Read-only base view inputs shared by every `mneme check` evaluation.
+struct CheckScan<'a> {
+    view: &'a mneme_memory::View,
+    compiled: &'a super::compiler::CompiledProgram,
+    layer: mneme_memory::QueryLayer,
+    strict: StrictMode,
+    file: &'a str,
+}
+
+/// Merge compiled overlay envelopes over the read-only base snapshot.
+fn build_overlay_view(
+    compiled: &mut super::compiler::CompiledProgram,
+    base: ReadonlyBase,
+    text: &str,
+) -> (mneme_memory::View, u64) {
+    let (base_snapshot, base_root, base_history, mut base_sequences, base_suppressions) = base;
     let mut merged_records: std::collections::BTreeMap<
         mneme_core::RecordId,
         mneme_core::RecordEnvelope,
     > = base_snapshot
         .records
         .into_iter()
-        .map(|r| (r.record_id, r))
+        .map(|record| (record.record_id, record))
         .collect();
-    for env in &compiled.overlay_envelopes {
-        merged_records.insert(env.record_id, env.clone());
+    let mut overlay_assertion_count = 0_u64;
+    for envelope in std::mem::take(&mut compiled.overlay_envelopes) {
+        if envelope.kind == mneme_core::RecordKind::Assertion {
+            overlay_assertion_count = overlay_assertion_count.saturating_add(1);
+        }
+        merged_records.insert(envelope.record_id, envelope);
     }
     let records_vec: Vec<mneme_core::RecordEnvelope> = merged_records.into_values().collect();
+    let text_digest = mneme_core::ContentDigest::of_source_bytes(text.as_bytes());
     let overlay_seq = base_snapshot.sequence.saturating_add(1);
     let overlay_rev = mneme_core::WorkspaceRevisionId::from_bytes({
-        let d = mneme_core::ContentDigest::of_source_bytes(text.as_bytes());
-        let mut b = [0_u8; 16];
-        b.copy_from_slice(&d.as_bytes()[..16]);
-        b
+        let mut bytes = [0_u8; 16];
+        bytes.copy_from_slice(&text_digest.as_bytes()[..16]);
+        bytes
     });
-    base_sequences.extend(
-        compiled
-            .overlay_revision_sequences
-            .iter()
-            .map(|(k, v)| (*k, *v)),
-    );
+    base_sequences.extend(std::mem::take(&mut compiled.overlay_revision_sequences));
     base_sequences.insert(overlay_rev, overlay_seq);
 
     let overlay_snapshot = mneme_store::Snapshot {
         revision: overlay_rev,
         sequence: overlay_seq,
         parent: Some(base_snapshot.revision),
-        manifest_digest: mneme_core::ContentDigest::of_source_bytes(text.as_bytes()),
+        manifest_digest: text_digest,
         eligibility_generation: base_snapshot.eligibility_generation,
         index: base_snapshot.index,
         records: records_vec,
     };
-
     let view = mneme_memory::View::with_retention(
         overlay_snapshot,
         base_root,
@@ -156,24 +208,30 @@ pub fn check_text(
         base_suppressions,
     )
     .with_access(mneme_memory::Access::Operator);
+    (view, overlay_assertion_count)
+}
 
-    let mut reported_ids: std::collections::BTreeSet<mneme_core::RecordId> =
-        std::collections::BTreeSet::new();
-
-    // 1. Functional-predicate overlaps across half-open ValidTime.
-    let violations = view
-        .functional_violations(&compiled.scope, options.layer)
+/// Functional-predicate overlaps across half-open `ValidTime`.
+fn scan_functional_violations(
+    scan: &CheckScan<'_>,
+    reported_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
+    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
+) -> Result<(), String> {
+    let violations = scan
+        .view
+        .functional_violations(&scan.compiled.scope, scan.layer)
         .map_err(|err| format!("functional check failed: {err}"))?;
     for violation in violations {
         reported_ids.insert(violation.left);
         reported_ids.insert(violation.right);
-        let loc = compiled
+        let loc = scan
+            .compiled
             .record_locs
             .get(&violation.right)
-            .or_else(|| compiled.record_locs.get(&violation.left))
+            .or_else(|| scan.compiled.record_locs.get(&violation.left))
             .cloned()
-            .unwrap_or_else(|| default_loc(file));
-        let antichains = collect_antichains(&view, &[violation.left, violation.right]);
+            .unwrap_or_else(|| default_loc(scan.file));
+        let antichains = collect_antichains(scan.view, &[violation.left, violation.right]);
         diagnostics.push(super::parser::DslDiagnostic {
             file: loc.file,
             line: loc.line,
@@ -187,13 +245,21 @@ pub fn check_text(
             minimal_antichains: antichains,
         });
     }
+    Ok(())
+}
 
-    // 2. Unresolved Accepted conflicts and strict UNDEC grounding violations.
-    let assertions = view
+/// Unresolved Accepted conflicts and strict UNDEC grounding violations.
+fn scan_grounding_conflicts(
+    scan: &CheckScan<'_>,
+    reported_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
+    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
+) -> Result<(), String> {
+    let assertions = scan
+        .view
         .assertions()
         .map_err(|err| format!("assertion scan failed: {err}"))?;
     for assertion in &assertions {
-        if assertion.record.scope != compiled.scope {
+        if assertion.record.scope != scan.compiled.scope {
             continue;
         }
         if assertion.predicate == mneme_memory::PREDICATE_TRAIT_PREDICATE {
@@ -202,10 +268,10 @@ pub fn check_text(
         if reported_ids.contains(&assertion.record.record_id) {
             continue;
         }
-        let is_in_layer = match options.layer {
+        let is_in_layer = match scan.layer {
             mneme_memory::QueryLayer::Certain => {
                 matches!(assertion.lifecycle, mneme_core::Lifecycle::Accepted)
-                    && view.accepted_decision(assertion).unwrap_or(false)
+                    && scan.view.accepted_decision(assertion).unwrap_or(false)
             }
             mneme_memory::QueryLayer::Shadow => matches!(
                 assertion.lifecycle,
@@ -217,79 +283,74 @@ pub fn check_text(
         if !is_in_layer {
             continue;
         }
-        let Ok(verdict) = view.argumentation_verdict(assertion.record.record_id) else {
+        let Ok(verdict) = scan.view.argumentation_verdict(assertion.record.record_id) else {
             continue;
         };
         if !matches!(verdict.status, mneme_memory::ArgumentationStatus::Undec) {
             continue;
         }
         let is_accepted = matches!(assertion.lifecycle, mneme_core::Lifecycle::Accepted);
-        if is_accepted || matches!(options.strict, StrictMode::Strict) {
-            let loc = compiled
-                .record_locs
-                .get(&assertion.record.record_id)
-                .cloned()
-                .unwrap_or_else(|| default_loc(file));
-            let code = if is_accepted {
-                "accepted-conflict"
-            } else {
-                "strict-undec-violation"
-            };
-            let mut conflicting_ids = vec![assertion.record.record_id.to_hex()];
-            for reason in &verdict.defeats {
-                let attacker_hex = reason.attacker.to_hex();
-                if !conflicting_ids.contains(&attacker_hex) {
-                    conflicting_ids.push(attacker_hex);
-                }
-            }
-            let antichains = collect_antichains(&view, &[assertion.record.record_id]);
-            diagnostics.push(super::parser::DslDiagnostic {
-                file: loc.file,
-                line: loc.line,
-                col: loc.col,
-                code: code.to_owned(),
-                message: format!(
-                    "unresolved UNDEC grounding conflict on predicate `{}`",
-                    assertion.predicate
-                ),
-                conflicting_ids,
-                minimal_antichains: antichains,
-            });
+        if is_accepted || matches!(scan.strict, StrictMode::Strict) {
+            emit_undec_conflict(scan, assertion, &verdict, is_accepted, diagnostics);
         }
     }
-
-    let (eclasses, extractions) = evaluate_egraph(&compiled, &mut diagnostics)?;
-
-    let overlay_assertion_count = compiled
-        .overlay_envelopes
-        .iter()
-        .filter(|env| env.kind == mneme_core::RecordKind::Assertion)
-        .count();
-    let rule_count = compiled
-        .rule_bundle
-        .as_ref()
-        .map_or(0_usize, |bundle| bundle.rules.len());
-
-    Ok(CheckReport {
-        consistent: diagnostics.is_empty(),
-        file: file.to_owned(),
-        scope: compiled.scope.to_string(),
-        layer: options.layer.name().to_owned(),
-        statements: statements.len() as u64,
-        assertions: overlay_assertion_count as u64,
-        inertial_fluents: compiled.inertial_fluents.len() as u64,
-        rules: rule_count as u64,
-        diagnostics,
-        eclasses,
-        extractions,
-    })
+    Ok(())
 }
+
+fn emit_undec_conflict(
+    scan: &CheckScan<'_>,
+    assertion: &mneme_memory::AssertionView,
+    verdict: &mneme_memory::ArgumentationVerdict,
+    is_accepted: bool,
+    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
+) {
+    let loc = scan
+        .compiled
+        .record_locs
+        .get(&assertion.record.record_id)
+        .cloned()
+        .unwrap_or_else(|| default_loc(scan.file));
+    let code = if is_accepted {
+        "accepted-conflict"
+    } else {
+        "strict-undec-violation"
+    };
+    let mut conflicting_ids = vec![assertion.record.record_id.to_hex()];
+    for reason in &verdict.defeats {
+        let attacker_hex = reason.attacker.to_hex();
+        if !conflicting_ids.contains(&attacker_hex) {
+            conflicting_ids.push(attacker_hex);
+        }
+    }
+    let antichains = collect_antichains(scan.view, &[assertion.record.record_id]);
+    diagnostics.push(super::parser::DslDiagnostic {
+        file: loc.file,
+        line: loc.line,
+        col: loc.col,
+        code: code.to_owned(),
+        message: format!(
+            "unresolved UNDEC grounding conflict on predicate `{}`",
+            assertion.predicate
+        ),
+        conflicting_ids,
+        minimal_antichains: antichains,
+    });
+}
+
+const EGRAPH_LIMITS: mneme_datalog::Limits = mneme_datalog::Limits {
+    max_work: 100_000,
+    max_time_ms: 2_000,
+    max_result_rows: 1_000,
+    max_supports_per_fact: 8,
+    max_recursion_depth: 32,
+};
 
 fn evaluate_egraph(
     compiled: &super::compiler::CompiledProgram,
+    rule_bundle: Option<mneme_datalog::RuleBundle>,
     diagnostics: &mut Vec<super::parser::DslDiagnostic>,
 ) -> Result<(Option<DslEClassSummary>, Vec<DslExtractionReport>), String> {
-    let Some(bundle) = compiled.rule_bundle.as_ref() else {
+    let Some(bundle) = rule_bundle else {
         return Ok((None, Vec::new()));
     };
     let has_egraph = bundle
@@ -315,39 +376,19 @@ fn evaluate_egraph(
         },
     )
     .map_err(|err| format!("failed to initialize ephemeral e-graph workspace: {err}"))?;
-    {
-        if let Err(err) = commit_compiled_batch(&mut ephemeral, &compiled.batch) {
-            diagnostics.push(super::parser::DslDiagnostic::syntax(
-                &default_loc("dsl-egraph"),
-                "egraph-overlay-commit",
-                format!("ephemeral e-graph overlay commit failed: {err}"),
-            ));
-            return Ok((None, Vec::new()));
-        }
+    if let Err(err) = commit_compiled_batch(&mut ephemeral, &compiled.batch) {
+        diagnostics.push(super::parser::DslDiagnostic::syntax(
+            &default_loc("dsl-egraph"),
+            "egraph-overlay-commit",
+            format!("ephemeral e-graph overlay commit failed: {err}"),
+        ));
+        return Ok((None, Vec::new()));
     }
     let revision = ephemeral
         .current_revision()
         .map_err(|err| format!("failed to read ephemeral revision: {err}"))?;
-    let mut service = mneme_datalog::Service::new(&mut ephemeral);
-    let build = match service.build(mneme_datalog::BuildRequest {
-        actor: "mneme-check".to_owned(),
-        scope: compiled.scope.clone(),
-        revision,
-        bundle: bundle.clone(),
-        limits: mneme_datalog::Limits {
-            max_work: 100_000,
-            max_time_ms: 2_000,
-            max_result_rows: 1_000,
-            max_supports_per_fact: 8,
-            max_recursion_depth: 32,
-        },
-        publish: false,
-        incomplete_extents: std::collections::BTreeSet::new(),
-        cancellation: None,
-        access: mneme_memory::Access::Operator,
-        at: None,
-    }) {
-        Ok(b) => b,
+    let build = match build_egraph(&mut ephemeral, compiled, revision, bundle) {
+        Ok(build) => build,
         Err(err) => {
             diagnostics.push(super::parser::DslDiagnostic::syntax(
                 &default_loc("dsl-egraph"),
@@ -358,28 +399,67 @@ fn evaluate_egraph(
         }
     };
 
-    let table = build.eclasses();
-    let summary = DslEClassSummary {
+    let summary = summarize_eclasses(build.eclasses());
+    let extractions = extract_terms(&build, compiled, diagnostics);
+    Ok((Some(summary), extractions))
+}
+
+fn build_egraph(
+    workspace: &mut mneme_store::Workspace,
+    compiled: &super::compiler::CompiledProgram,
+    revision: mneme_core::WorkspaceRevisionId,
+    bundle: mneme_datalog::RuleBundle,
+) -> Result<mneme_datalog::Build, mneme_datalog::Error> {
+    let mut service = mneme_datalog::Service::new(workspace);
+    service.build(mneme_datalog::BuildRequest {
+        actor: "mneme-check".to_owned(),
+        scope: compiled.scope.clone(),
+        revision,
+        bundle,
+        limits: EGRAPH_LIMITS,
+        publish: false,
+        incomplete_extents: std::collections::BTreeSet::new(),
+        cancellation: None,
+        access: mneme_memory::Access::Operator,
+        at: None,
+    })
+}
+
+fn summarize_eclasses(table: &mneme_datalog::EClassTable) -> DslEClassSummary {
+    DslEClassSummary {
         accepted_unions: table.accepted_unions(),
         proposed_unions: table.proposed_unions(),
         rebuild_rounds: table.rebuild_rounds(),
         enode_count: table.enode_count(),
         accepted_classes: table.accepted_classes().len() as u64,
         proposed_classes: table.proposed_classes().len() as u64,
-    };
+    }
+}
 
+fn extract_terms(
+    build: &mneme_datalog::Build,
+    compiled: &super::compiler::CompiledProgram,
+    diagnostics: &mut Vec<super::parser::DslDiagnostic>,
+) -> Vec<DslExtractionReport> {
+    if compiled.extractions.is_empty() {
+        return Vec::new();
+    }
+    let table = build.eclasses();
+    let enodes = table.enodes();
     let mut extractions = Vec::with_capacity(compiled.extractions.len());
     for req in &compiled.extractions {
-        let Some(target_val) =
-            resolve_extract_target(&req.target, table, req.stratum, &compiled.scope)
-        else {
+        let target_call = req.target.display_call();
+        let resolve = ExtractResolve {
+            table,
+            stratum: req.stratum,
+            scope: &compiled.scope,
+            enodes: enodes.as_slice(),
+        };
+        let Some(target_val) = resolve_extract_target(&req.target, &resolve) else {
             diagnostics.push(super::parser::DslDiagnostic::syntax(
                 &req.loc,
                 "invalid-extract-target",
-                format!(
-                    "extract target `{}` must be ground (no unbound variables)",
-                    req.target.display_call()
-                ),
+                format!("extract target `{target_call}` must be ground (no unbound variables)"),
             ));
             continue;
         };
@@ -394,7 +474,7 @@ fn evaluate_egraph(
             build.extract_term(&target_val, req.stratum, &cost)
         };
         extractions.push(DslExtractionReport {
-            target: req.target.display_call(),
+            target: target_call,
             stratum: req.stratum.name().to_owned(),
             extracted_sexp: extracted
                 .as_ref()
@@ -406,8 +486,7 @@ fn evaluate_egraph(
             status: extracted.as_ref().map(|e| e.status.name().to_owned()),
         });
     }
-
-    Ok((Some(summary), extractions))
+    extractions
 }
 
 /// Commit a compiled DSL batch into a workspace, staging base proposals first
@@ -418,8 +497,7 @@ pub fn commit_compiled_batch(
     batch: &mneme_memory::Batch,
 ) -> Result<(), String> {
     let mut base_records = Vec::with_capacity(batch.records.len());
-    let mut promotions: Vec<Vec<mneme_store::RecordDraft>> =
-        Vec::with_capacity(batch.records.len());
+    let mut promotions: Vec<Vec<mneme_store::RecordDraft>> = Vec::new();
     let mut idx = 0_usize;
     while idx < batch.records.len() {
         let rec = &batch.records[idx];
@@ -480,78 +558,106 @@ pub fn commit_compiled_batch(
     Ok(())
 }
 
+struct ExtractResolve<'a> {
+    table: &'a mneme_datalog::EClassTable,
+    stratum: mneme_datalog::EpistemicStatus,
+    scope: &'a mneme_core::ScopeId,
+    enodes: &'a [mneme_datalog::StoredENode],
+}
+
+impl ExtractResolve<'_> {
+    fn canonical(&self, value: &mneme_core::Value) -> mneme_core::Value {
+        if self.stratum == mneme_datalog::EpistemicStatus::Accepted {
+            self.table.find_accepted(value).clone()
+        } else {
+            self.table.find_proposed(value).clone()
+        }
+    }
+}
+
 fn resolve_extract_target(
     expr: &mneme_datalog::TermExpr,
-    table: &mneme_datalog::EClassTable,
-    stratum: mneme_datalog::EpistemicStatus,
-    scope: &mneme_core::ScopeId,
+    resolve: &ExtractResolve<'_>,
 ) -> Option<mneme_core::Value> {
     match expr {
         mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Variable(_)) => None,
         mneme_datalog::TermExpr::Leaf(mneme_datalog::Term::Constant(val)) => {
-            if let Some(sym) = val.as_symbol() {
-                let is_known_direct = table.proposed_classes().values().any(|m| m.contains(val))
-                    || table
-                        .enodes()
-                        .iter()
-                        .any(|e| &e.eclass == val || e.node.args.contains(val));
-                if !is_known_direct {
-                    let key = format!("{scope}:{}", sym.as_str());
-                    let entity_val =
-                        super::compiler::deterministic_record_id("dsl-entity", &key).to_value();
-                    if table
-                        .proposed_classes()
-                        .values()
-                        .any(|m| m.contains(&entity_val))
-                    {
-                        return Some(entity_val);
-                    }
-                }
-            }
-            Some(val.clone())
+            Some(resolve_constant_target(val, resolve))
         }
         mneme_datalog::TermExpr::Apply { constructor, args } => {
             let mut resolved_args = Vec::with_capacity(args.len());
             for arg in args {
-                let raw = resolve_extract_target(arg, table, stratum, scope)?;
-                let canon = if stratum == mneme_datalog::EpistemicStatus::Accepted {
-                    table.find_accepted(&raw).clone()
-                } else {
-                    table.find_proposed(&raw).clone()
-                };
-                resolved_args.push(canon);
+                let raw = resolve_extract_target(arg, resolve)?;
+                resolved_args.push(resolve.canonical(&raw));
             }
-            for stored in table.enodes() {
-                if stratum == mneme_datalog::EpistemicStatus::Accepted
-                    && stored.status != mneme_datalog::EpistemicStatus::Accepted
-                {
-                    continue;
-                }
-                if stored.node.constructor != *constructor
-                    || stored.node.args.len() != resolved_args.len()
-                {
-                    continue;
-                }
-                let is_args_match =
-                    stored
-                        .node
-                        .args
-                        .iter()
-                        .zip(resolved_args.iter())
-                        .all(|(a, b)| {
-                            if stratum == mneme_datalog::EpistemicStatus::Accepted {
-                                table.find_accepted(a) == b
-                            } else {
-                                table.find_proposed(a) == b
-                            }
-                        });
-                if is_args_match {
+            for stored in resolve.enodes {
+                if enode_matches(stored, constructor, &resolved_args, resolve) {
                     return Some(stored.eclass.clone());
                 }
             }
             Some(mneme_datalog::skolem_eclass_id(constructor, &resolved_args))
         }
     }
+}
+
+fn resolve_constant_target(
+    val: &mneme_core::Value,
+    resolve: &ExtractResolve<'_>,
+) -> mneme_core::Value {
+    let Some(sym) = val.as_symbol() else {
+        return val.clone();
+    };
+    let proposed_classes = resolve.table.proposed_classes();
+    let is_known_direct = proposed_classes
+        .values()
+        .any(|members| members.contains(val))
+        || resolve
+            .enodes
+            .iter()
+            .any(|enode| &enode.eclass == val || enode.node.args.contains(val));
+    if is_known_direct {
+        return val.clone();
+    }
+    let key = format!("{}:{}", resolve.scope, sym.as_str());
+    let entity_val = super::compiler::deterministic_record_id("dsl-entity", &key).to_value();
+    if proposed_classes
+        .values()
+        .any(|members| members.contains(&entity_val))
+    {
+        entity_val
+    } else {
+        val.clone()
+    }
+}
+
+fn enode_matches(
+    stored: &mneme_datalog::StoredENode,
+    constructor: &str,
+    resolved_args: &[mneme_core::Value],
+    resolve: &ExtractResolve<'_>,
+) -> bool {
+    if resolve.stratum == mneme_datalog::EpistemicStatus::Accepted
+        && stored.status != mneme_datalog::EpistemicStatus::Accepted
+    {
+        return false;
+    }
+    if stored.node.constructor.as_str() != constructor
+        || stored.node.args.len() != resolved_args.len()
+    {
+        return false;
+    }
+    stored
+        .node
+        .args
+        .iter()
+        .zip(resolved_args.iter())
+        .all(|(stored_arg, expected)| {
+            if resolve.stratum == mneme_datalog::EpistemicStatus::Accepted {
+                resolve.table.find_accepted(stored_arg) == expected
+            } else {
+                resolve.table.find_proposed(stored_arg) == expected
+            }
+        })
 }
 
 type ReadonlyBase = (
