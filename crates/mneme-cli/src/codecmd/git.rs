@@ -89,62 +89,79 @@ pub(crate) fn diff_revisions(
 ) -> Result<Vec<DiffEntry>, String> {
     let range = format!("{}..{}", prev_rev.0, new_rev.0);
     let output = run(repo_root, &["diff", "--name-status", "-M", "-z", &range])?;
-    let tokens: Vec<&str> = output
-        .split(|byte| *byte == 0)
-        .filter(|slice| !slice.is_empty())
-        .map(std::str::from_utf8)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("git diff returned non-UTF-8 path: {error}"))?;
+    parse_diff_records(&output)
+}
 
-    let mut entries = Vec::with_capacity(tokens.len());
-    let mut idx = 0_usize;
-    while idx < tokens.len() {
-        let status = tokens[idx];
-        idx = idx.saturating_add(1);
-        if status.starts_with('R') {
-            if idx.saturating_add(1) >= tokens.len() {
-                return Err("malformed git diff rename entry".to_owned());
-            }
-            let old_path = tokens[idx].to_owned();
-            let new_path = tokens[idx.saturating_add(1)].to_owned();
-            idx = idx.saturating_add(2);
-            entries.push(DiffEntry {
-                kind: DiffKind::Deleted,
-                path: old_path,
-            });
-            entries.push(DiffEntry {
-                kind: DiffKind::Added,
-                path: new_path,
-            });
-        } else if status.starts_with('C') {
-            if idx.saturating_add(1) >= tokens.len() {
-                return Err("malformed git diff copy entry".to_owned());
-            }
-            let new_path = tokens[idx.saturating_add(1)].to_owned();
-            idx = idx.saturating_add(2);
-            entries.push(DiffEntry {
-                kind: DiffKind::Added,
-                path: new_path,
-            });
-        } else {
-            if idx >= tokens.len() {
-                return Err("malformed git diff entry".to_owned());
-            }
-            let path = tokens[idx].to_owned();
-            idx = idx.saturating_add(1);
-            let Some(code) = status.chars().next() else {
-                return Err("malformed git diff entry".to_owned());
-            };
-            let kind = match code {
-                'A' => DiffKind::Added,
-                'D' => DiffKind::Deleted,
-                'M' | 'T' => DiffKind::Modified,
-                _ => DiffKind::Modified,
-            };
-            entries.push(DiffEntry { kind, path });
-        }
+#[derive(Clone, Copy)]
+enum PathStatus {
+    Single(DiffKind),
+    Renamed,
+    Copied,
+}
+
+fn path_status(text: &str) -> Result<PathStatus, String> {
+    match text.as_bytes().first() {
+        Some(b'A') => Ok(PathStatus::Single(DiffKind::Added)),
+        Some(b'D') => Ok(PathStatus::Single(DiffKind::Deleted)),
+        Some(b'M' | b'T') => Ok(PathStatus::Single(DiffKind::Modified)),
+        Some(b'R') => Ok(PathStatus::Renamed),
+        Some(b'C') => Ok(PathStatus::Copied),
+        Some(_) | None => Err(format!("unsupported git diff status {text:?}")),
+    }
+}
+
+fn parse_diff_records(output: &[u8]) -> Result<Vec<DiffEntry>, String> {
+    let text = std::str::from_utf8(output).map_err(|error| diff_utf8_error(output, error))?;
+    let mut fields = text.split('\0').filter(|field| !field.is_empty());
+    let mut entries = Vec::with_capacity(fields.clone().count());
+    while let Some(status) = fields.next() {
+        read_diff_paths(path_status(status)?, &mut fields, &mut entries)?;
     }
     Ok(entries)
+}
+
+fn diff_utf8_error(output: &[u8], error: std::str::Utf8Error) -> String {
+    // The existing diagnostic measures from the start of the offending field.
+    let field_error = output
+        .split(|byte| *byte == 0)
+        .find_map(|field| std::str::from_utf8(field).err())
+        .unwrap_or(error);
+    format!("git diff returned non-UTF-8 path: {field_error}")
+}
+
+fn read_diff_paths<'a>(
+    status: PathStatus,
+    fields: &mut impl Iterator<Item = &'a str>,
+    entries: &mut Vec<DiffEntry>,
+) -> Result<(), String> {
+    match status {
+        PathStatus::Single(kind) => {
+            entries.push(diff_path(kind, fields, "malformed git diff entry")?)
+        }
+        PathStatus::Renamed => {
+            let message = "malformed git diff rename entry";
+            entries.push(diff_path(DiffKind::Deleted, fields, message)?);
+            entries.push(diff_path(DiffKind::Added, fields, message)?);
+        }
+        PathStatus::Copied => {
+            let message = "malformed git diff copy entry";
+            fields.next().ok_or_else(|| message.to_owned())?;
+            entries.push(diff_path(DiffKind::Added, fields, message)?);
+        }
+    }
+    Ok(())
+}
+
+fn diff_path<'a>(
+    kind: DiffKind,
+    fields: &mut impl Iterator<Item = &'a str>,
+    error: &str,
+) -> Result<DiffEntry, String> {
+    let path = fields.next().ok_or_else(|| error.to_owned())?;
+    Ok(DiffEntry {
+        kind,
+        path: path.to_owned(),
+    })
 }
 
 fn run(repo_root: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -164,4 +181,35 @@ fn run(repo_root: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn diff_reader_preserves_path_order_for_renames_and_copies() -> Result<(), String> {
+        let changes =
+            super::parse_diff_records(b"R100\0old.rs\0new.rs\0C100\0one.rs\0two.rs\0T\0link.rs\0")?;
+        let decoded = changes
+            .iter()
+            .map(|change| (change.kind, change.path.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decoded,
+            [
+                (super::DiffKind::Deleted, "old.rs"),
+                (super::DiffKind::Added, "new.rs"),
+                (super::DiffKind::Added, "two.rs"),
+                (super::DiffKind::Modified, "link.rs"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn diff_reader_refuses_unclassified_changes() {
+        assert_eq!(
+            super::parse_diff_records(b"X\0unknown.rs\0"),
+            Err("unsupported git diff status \"X\"".to_owned())
+        );
+    }
 }
