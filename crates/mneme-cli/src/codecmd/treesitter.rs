@@ -1769,12 +1769,12 @@ impl RepoSymbolTable {
     ) {
         if let Some(target_file_id) = self.resolve_import_file(parsed, file_id, r, imported_files) {
             if let Some(target_file_id) = target_file_id {
-                edges.insert(resolved_edge(
-                    "imports",
-                    self.reference_source(parsed, r, file_id),
-                    target_file_id,
-                    &parsed.path,
-                ));
+                edges.insert(ResolvedEdge {
+                    relation_type: "imports",
+                    from: self.reference_source(parsed, r, file_id),
+                    to: target_file_id,
+                    origin_file: parsed.path.clone(),
+                });
             }
             return;
         }
@@ -1794,12 +1794,12 @@ impl RepoSymbolTable {
         };
         let from_id = self.reference_source(parsed, r, file_id);
         if from_id != target_sym.record_id {
-            edges.insert(resolved_edge(
-                "imports",
-                from_id,
-                target_sym.record_id,
-                &parsed.path,
-            ));
+            edges.insert(ResolvedEdge {
+                relation_type: "imports",
+                from: from_id,
+                to: target_sym.record_id,
+                origin_file: parsed.path.clone(),
+            });
         }
     }
 
@@ -1879,19 +1879,19 @@ impl RepoSymbolTable {
         dst_sym: &IndexedSymbolRef,
         edges: &mut BTreeSet<ResolvedEdge>,
     ) {
-        edges.insert(resolved_edge(
-            "calls",
-            src_sym.record_id,
-            dst_sym.record_id,
-            &parsed.path,
-        ));
+        edges.insert(ResolvedEdge {
+            relation_type: "calls",
+            from: src_sym.record_id,
+            to: dst_sym.record_id,
+            origin_file: parsed.path.clone(),
+        });
         if src_sym.kind == SymbolKind::Test {
-            edges.insert(resolved_edge(
-                "tests",
-                src_sym.record_id,
-                dst_sym.record_id,
-                &parsed.path,
-            ));
+            edges.insert(ResolvedEdge {
+                relation_type: "tests",
+                from: src_sym.record_id,
+                to: dst_sym.record_id,
+                origin_file: parsed.path.clone(),
+            });
         }
     }
 
@@ -1927,12 +1927,12 @@ impl RepoSymbolTable {
             return;
         };
         if src_sym.record_id != dst_sym.record_id {
-            edges.insert(resolved_edge(
-                "implements",
-                src_sym.record_id,
-                dst_sym.record_id,
-                &parsed.path,
-            ));
+            edges.insert(ResolvedEdge {
+                relation_type: "implements",
+                from: src_sym.record_id,
+                to: dst_sym.record_id,
+                origin_file: parsed.path.clone(),
+            });
         }
     }
 
@@ -2020,20 +2020,6 @@ fn index_symbol_names(
         by_name.entry(symbol.name.clone()).or_default().push(symbol);
     }
     (by_qname, by_name)
-}
-
-fn resolved_edge(
-    relation_type: &'static str,
-    from: mneme_core::RecordId,
-    to: mneme_core::RecordId,
-    origin_file: &str,
-) -> ResolvedEdge {
-    ResolvedEdge {
-        relation_type,
-        from,
-        to,
-        origin_file: origin_file.to_owned(),
-    }
 }
 
 fn resolve_import_to_file(
@@ -2417,12 +2403,12 @@ fn push_scip_relationship_edge(
         return;
     };
     if src_id != dst_id {
-        edges.insert(resolved_edge(
-            "implements",
-            src_id,
-            dst_id,
-            &doc.relative_path,
-        ));
+        edges.insert(ResolvedEdge {
+            relation_type: "implements",
+            from: src_id,
+            to: dst_id,
+            origin_file: doc.relative_path.clone(),
+        });
     }
 }
 
@@ -2472,12 +2458,12 @@ fn push_scip_occurrence_edge(
     dst_id: mneme_core::RecordId,
     edges: &mut BTreeSet<ResolvedEdge>,
 ) {
-    edges.insert(resolved_edge(
-        scip_occurrence_relation(occ),
-        enclosing_id,
-        dst_id,
-        &context.doc.relative_path,
-    ));
+    edges.insert(ResolvedEdge {
+        relation_type: scip_occurrence_relation(occ),
+        from: enclosing_id,
+        to: dst_id,
+        origin_file: context.doc.relative_path.clone(),
+    });
 }
 
 fn scip_occurrence_line(occ: &ScipOccurrence) -> u64 {
