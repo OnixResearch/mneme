@@ -13,11 +13,7 @@
 //! `AllActive` (and `AcceptedOnly` / `IncludeRejected`), so unreviewed
 //! proposals render as cross-cluster bridges without merging accepted topics.
 
-mod types;
-pub use types::{
-    CPM_GAMMA_BALANCED, CPM_GAMMA_COARSE, CPM_GAMMA_FINE, CpmResolution, MAX_LEIDEN_ITERS,
-    MAX_LOCAL_MOVES, Partition, WEIGHT_ACCEPTED, WEIGHT_PROPOSED_ONLY, WEIGHT_ZERO, WeightedEdge,
-};
+pub mod types;
 
 /// Minimum strict CPM improvement required to accept a local move, preventing
 /// floating-point oscillation.
@@ -36,13 +32,13 @@ pub const fn epistemic_edge_weight(
     filter: super::cluster::EpistemicFilter,
 ) -> f64 {
     match (status, filter) {
-        (super::cluster::EdgeEpistemicStatus::Accepted, _) => WEIGHT_ACCEPTED,
+        (super::cluster::EdgeEpistemicStatus::Accepted, _) => types::WEIGHT_ACCEPTED,
         (
             super::cluster::EdgeEpistemicStatus::Proposed,
             super::cluster::EpistemicFilter::ProposedOnly,
-        ) => WEIGHT_PROPOSED_ONLY,
-        (super::cluster::EdgeEpistemicStatus::Proposed, _) => WEIGHT_ZERO,
-        (super::cluster::EdgeEpistemicStatus::Rejected, _) => WEIGHT_ZERO,
+        ) => types::WEIGHT_PROPOSED_ONLY,
+        (super::cluster::EdgeEpistemicStatus::Proposed, _) => types::WEIGHT_ZERO,
+        (super::cluster::EdgeEpistemicStatus::Rejected, _) => types::WEIGHT_ZERO,
     }
 }
 
@@ -53,12 +49,12 @@ pub const fn epistemic_edge_weight(
 /// accumulated in canonical pair order before running the algorithm.
 pub fn detect_communities(
     nodes: &[mneme_core::RecordId],
-    edges: &[WeightedEdge],
-    resolution: CpmResolution,
-) -> Partition {
+    edges: &[types::WeightedEdge],
+    resolution: types::CpmResolution,
+) -> types::Partition {
     let sorted_ids = canonical_nodes(nodes);
     if sorted_ids.is_empty() {
-        return Partition {
+        return types::Partition {
             communities: Vec::new(),
             membership: std::collections::BTreeMap::new(),
             cpm_quality: 0.0,
@@ -73,7 +69,7 @@ pub fn detect_communities(
     let mut super_to_orig: Vec<Vec<usize>> = (0..graph.len()).map(|idx| vec![idx]).collect();
     let mut iterations = 0_u32;
 
-    for _ in 0..MAX_LEIDEN_ITERS {
+    for _ in 0..types::MAX_LEIDEN_ITERS {
         iterations = iterations.saturating_add(1);
         move_nodes_fast(&graph, &mut partition, gamma);
         let refined = refine_partition(&graph, &partition, gamma);
@@ -97,7 +93,7 @@ pub fn detect_communities(
     }
     // The outer loop never exceeds its iteration budget and every canonical
     // node receives a lifted community.
-    debug_assert!(iterations <= MAX_LEIDEN_ITERS);
+    debug_assert!(iterations <= types::MAX_LEIDEN_ITERS);
     debug_assert_eq!(orig_comm.len(), sorted_ids.len());
 
     finalize_result(&sorted_ids, &base_graph, &orig_comm, gamma, iterations)
@@ -109,7 +105,7 @@ fn finalize_result(
     orig_comm: &[usize],
     gamma: f64,
     iterations: u32,
-) -> Partition {
+) -> types::Partition {
     let connected_groups = split_disconnected_communities(base_graph, orig_comm);
     let mut communities: Vec<Vec<mneme_core::RecordId>> = connected_groups
         .into_iter()
@@ -154,7 +150,7 @@ fn finalize_result(
     );
     debug_assert!(cpm_quality.is_finite());
 
-    Partition {
+    types::Partition {
         communities,
         membership,
         cpm_quality,
@@ -165,7 +161,7 @@ fn finalize_result(
 /// Newman–Girvan modularity `Q` of a community partition on positive-weight edges.
 pub fn modularity_q(
     nodes: &[mneme_core::RecordId],
-    edges: &[WeightedEdge],
+    edges: &[types::WeightedEdge],
     membership: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) -> f64 {
     let sorted_ids = canonical_nodes(nodes);
@@ -209,7 +205,7 @@ pub fn modularity_q(
 /// positive-weight edges in `edges`.
 pub fn is_community_connected(
     nodes: &[mneme_core::RecordId],
-    edges: &[WeightedEdge],
+    edges: &[types::WeightedEdge],
     members: &[mneme_core::RecordId],
 ) -> bool {
     if members.len() <= 1 {
@@ -269,7 +265,7 @@ fn canonical_nodes(nodes: &[mneme_core::RecordId]) -> Vec<mneme_core::RecordId> 
 
 fn build_canonical_graph(
     sorted_ids: &[mneme_core::RecordId],
-    edges: &[WeightedEdge],
+    edges: &[types::WeightedEdge],
 ) -> WeightedGraph {
     let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
@@ -338,7 +334,7 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
     let mut moves_done = 0_u32;
 
     while let Some(node) = queue.pop_front() {
-        if moves_done >= MAX_LOCAL_MOVES {
+        if moves_done >= types::MAX_LOCAL_MOVES {
             break;
         }
         in_queue[node] = false;
@@ -378,7 +374,7 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
     }
     // Local moves stay inside the partition and inside the move budget.
     debug_assert!(partition.iter().all(|&comm| comm < n));
-    debug_assert!(moves_done <= MAX_LOCAL_MOVES);
+    debug_assert!(moves_done <= types::MAX_LOCAL_MOVES);
 }
 
 #[derive(Clone, Copy)]

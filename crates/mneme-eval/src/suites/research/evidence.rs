@@ -95,7 +95,7 @@ fn seed_source(
     let source = format!("# Source {index}\n\nRetained observation {index}.\n");
     let document = super::create_source_note(
         vault,
-        mneme_desktop::notes::AuthoredNote {
+        mneme_desktop::notes::creation::AuthoredNote {
             title,
             format: mneme_notes::Format::Markdown,
             source: &source,

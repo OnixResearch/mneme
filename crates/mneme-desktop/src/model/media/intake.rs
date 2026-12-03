@@ -194,7 +194,7 @@ impl crate::notes::Vault {
         let source = audio_note_source(capture, title);
         patiently(
             || {
-                self.create_note_from_source(crate::notes::AuthoredNote {
+                self.create_note_from_source(crate::notes::creation::AuthoredNote {
                     title,
                     format: mneme_notes::Format::Markdown,
                     source: &source,

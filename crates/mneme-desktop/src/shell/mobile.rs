@@ -121,13 +121,13 @@ pub struct State {
     route: Route,
     routes: Vec<Route>,
     vault: Option<crate::notes::Vault>,
-    listing: Option<crate::notes::NoteListing>,
+    listing: Option<crate::notes::query::NoteListing>,
     folder_scan: crate::notes::folder::Scan,
     folder_report: Option<crate::notes::folder::Report>,
     status: Option<String>,
     is_access_denied: bool,
     query: String,
-    search: Option<crate::notes::NoteSearch>,
+    search: Option<crate::notes::query::NoteSearch>,
     controller: Option<crate::model::WorkspaceController>,
     capture_title: String,
     capture_source: iced::widget::text_editor::Content,
@@ -224,11 +224,11 @@ impl State {
         &self.scope_text
     }
 
-    pub fn listing(&self) -> Option<&crate::notes::NoteListing> {
+    pub fn listing(&self) -> Option<&crate::notes::query::NoteListing> {
         self.listing.as_ref()
     }
 
-    pub fn search_results(&self) -> Option<&crate::notes::NoteSearch> {
+    pub fn search_results(&self) -> Option<&crate::notes::query::NoteSearch> {
         self.search.as_ref()
     }
 
@@ -628,11 +628,13 @@ impl State {
             self.status = Some("Open a folder vault before capturing a note.".to_owned());
             return None;
         };
-        Some(vault.create_note_from_source(crate::notes::AuthoredNote {
-            title: &title,
-            format: mneme_notes::Format::Markdown,
-            source: &source,
-        }))
+        Some(
+            vault.create_note_from_source(crate::notes::creation::AuthoredNote {
+                title: &title,
+                format: mneme_notes::Format::Markdown,
+                source: &source,
+            }),
+        )
     }
 
     /// Open a note from the list, search or Inbox: a new trail of links.

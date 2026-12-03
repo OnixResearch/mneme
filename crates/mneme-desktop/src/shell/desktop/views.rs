@@ -698,7 +698,7 @@ fn sidebar_clip_form(state: &State) -> iced::Element<'_, Message> {
 }
 
 fn search_results<'a>(
-    search: &'a mneme_desktop::notes::NoteSearch,
+    search: &'a mneme_desktop::notes::query::NoteSearch,
     state: &'a State,
 ) -> iced::Element<'a, Message> {
     let mut results = iced::widget::column![
@@ -755,7 +755,7 @@ fn search_result_pager(total: usize, offset: usize, end: usize) -> iced::Element
 }
 
 fn search_completeness(
-    search: &mneme_desktop::notes::NoteSearch,
+    search: &mneme_desktop::notes::query::NoteSearch,
 ) -> iced::Element<'static, Message> {
     let mut status = iced::widget::column![];
     if !search.exhaustive {
@@ -787,7 +787,7 @@ fn search_completeness(
 }
 
 fn search_hit_lines<'a>(
-    search: &'a mneme_desktop::notes::NoteSearch,
+    search: &'a mneme_desktop::notes::query::NoteSearch,
     offset: usize,
 ) -> iced::Element<'a, Message> {
     let mut hits = iced::widget::column![];
@@ -910,7 +910,7 @@ fn replacement_controls(state: &State) -> iced::Element<'_, Message> {
 
 fn replacement_review<'a>(
     state: &'a State,
-    preview: &'a mneme_desktop::notes::ReplacementPreview,
+    preview: &'a mneme_desktop::notes::replace::ReplacementPreview,
 ) -> iced::Element<'a, Message> {
     let total = preview.changes.len();
     let last_start =
@@ -956,7 +956,7 @@ fn replacement_review<'a>(
 }
 
 fn replacement_change_card(
-    change: &mneme_desktop::notes::ReplacementChange,
+    change: &mneme_desktop::notes::replace::ReplacementChange,
 ) -> iced::Element<'_, Message> {
     iced::widget::container(
         iced::widget::column![
@@ -3069,7 +3069,7 @@ fn history_controls() -> iced::Element<'static, Message> {
 }
 
 fn history_entry(
-    entry: &mneme_desktop::notes::NoteHistoryEntry,
+    entry: &mneme_desktop::notes::revisions::NoteHistoryEntry,
     selected_sequence: Option<u64>,
 ) -> iced::Element<'static, Message> {
     let timestamp = entry.committed_at_ns;
@@ -3155,7 +3155,7 @@ fn history_comparison(state: &State) -> iced::Element<'_, Message> {
 }
 
 fn history_diff(
-    comparison: &mneme_desktop::notes::NoteHistoryComparison,
+    comparison: &mneme_desktop::notes::revisions::NoteHistoryComparison,
 ) -> iced::Element<'static, Message> {
     let mut lines = iced::widget::column![].spacing(1);
     for line in &comparison.lines {
@@ -3261,7 +3261,7 @@ fn links_section(state: &State) -> iced::Element<'_, Message> {
 /// Unlinked title and alias matches in other committed notes.
 fn unlinked_mentions<'a>(
     state: &'a State,
-    links: &'a mneme_desktop::notes::NoteLinks,
+    links: &'a mneme_desktop::notes::query::NoteLinks,
 ) -> iced::Element<'a, Message> {
     let report = &links.mentions;
     let mut content = iced::widget::column![
@@ -3355,7 +3355,7 @@ fn mention_coverage(report: &mneme_notes::linking::mentions::ScanReport) -> Stri
 /// The note's outgoing links, or the read failure that stopped the scan.
 fn outgoing_links<'a>(
     state: &'a State,
-    links: &'a mneme_desktop::notes::NoteLinks,
+    links: &'a mneme_desktop::notes::query::NoteLinks,
 ) -> iced::Element<'a, Message> {
     let mut content = iced::widget::column![].spacing(8);
     content = content.push(iced::widget::text("Outgoing links").size(14));
@@ -3410,7 +3410,7 @@ fn outgoing_links<'a>(
 /// The bounded backlink list with its scan coverage.
 fn backlinks<'a>(
     state: &'a State,
-    links: &'a mneme_desktop::notes::NoteLinks,
+    links: &'a mneme_desktop::notes::query::NoteLinks,
 ) -> iced::Element<'a, Message> {
     let mut content = iced::widget::column![].spacing(8);
     content =

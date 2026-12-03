@@ -1073,7 +1073,7 @@ fn launcher_path_case(case: &crate::cases::Case) -> Result<(), String> {
         return Err("the fixture declares no workspace path cases".to_owned());
     }
     for declared in &expectation.cases {
-        let resolved = mneme_desktop::notes::workspace_path_for(
+        let resolved = mneme_desktop::notes::creation::workspace_path_for(
             declared.explicit.clone().map(std::path::PathBuf::from),
             declared.xdg_data_home.clone().map(std::path::PathBuf::from),
             declared.home.clone().map(std::path::PathBuf::from),
@@ -2461,7 +2461,7 @@ fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Resu
 }
 
 fn verify_replace_review(
-    preview: &mneme_desktop::notes::ReplacementPreview,
+    preview: &mneme_desktop::notes::replace::ReplacementPreview,
     expectation: &SearchReplaceExpectation,
 ) -> Result<(), String> {
     if preview.sources.len() != 2 || preview.changes.len() != 2 {

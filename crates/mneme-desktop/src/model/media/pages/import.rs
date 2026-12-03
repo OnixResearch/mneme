@@ -282,7 +282,7 @@ fn create_note(
     let source = format!("# {title}\n\n![{caption}]({target})\n");
     super::super::intake::patiently(
         || {
-            vault.create_note_from_source(crate::notes::AuthoredNote {
+            vault.create_note_from_source(crate::notes::creation::AuthoredNote {
                 title,
                 format: mneme_notes::Format::Markdown,
                 source: &source,

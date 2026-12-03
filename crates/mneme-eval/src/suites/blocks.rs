@@ -142,7 +142,7 @@ fn create_authored_note(
     vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &note.title,
                 format,
                 source: &note.source,

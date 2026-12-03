@@ -55,7 +55,7 @@ impl crate::notes::Vault {
                 "the supplied retained README does not contain the reviewed 18.3%/10% report, or exceeds the source bound",
             ));
         }
-        let note = self.create_note_from_source(crate::notes::AuthoredNote {
+        let note = self.create_note_from_source(crate::notes::creation::AuthoredNote {
             title: "Manifest reuse retained README",
             format: mneme_notes::Format::Markdown,
             source: readme,
@@ -82,7 +82,7 @@ impl crate::notes::Vault {
 
     /// The pinned source for one retained result artifact.
     fn retained_result(&self, result: &str) -> Result<super::RecordPin, crate::model::UiError> {
-        let id = self.create_note_from_source(crate::notes::AuthoredNote {
+        let id = self.create_note_from_source(crate::notes::creation::AuthoredNote {
             title: "Manifest reuse retained result (not rerun)",
             format: mneme_notes::Format::Markdown,
             source: result,

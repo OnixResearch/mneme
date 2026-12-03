@@ -543,7 +543,7 @@ mod tests {
                 vault
                     .create_note_at_path(
                         &path,
-                        mneme_desktop::notes::AuthoredNote {
+                        mneme_desktop::notes::creation::AuthoredNote {
                             title,
                             format: mneme_notes::Format::Markdown,
                             source,

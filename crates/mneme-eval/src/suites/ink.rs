@@ -608,7 +608,7 @@ fn mirror_note(
         .state()
         .source
         .clone();
-    b.create_note_from_source(mneme_desktop::notes::AuthoredNote {
+    b.create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
         title: &note.title,
         format: mneme_notes::Format::Markdown,
         source: &source,

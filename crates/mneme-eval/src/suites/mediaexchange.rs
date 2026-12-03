@@ -190,7 +190,7 @@ impl Devices {
         let title = &imported.title;
         self.b
             .vault
-            .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+            .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
                 title,
                 format: mneme_notes::Format::Markdown,
                 source: &format!("# {title}\n\n![{title}]({target})\n"),

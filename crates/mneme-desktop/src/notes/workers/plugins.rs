@@ -763,7 +763,7 @@ impl crate::notes::Vault {
             .iter()
             .take(mneme_notes::vault::plugins::CREATED_LIMIT)
         {
-            match self.commit_source(crate::notes::SourceAtPath {
+            match self.commit_source(crate::notes::creation::SourceAtPath {
                 title: &note.title,
                 path: &note.path,
                 text: &note.text,

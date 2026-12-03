@@ -252,17 +252,17 @@ pub(super) enum ReadOutcome {
     Images(ImageReadOutcome),
     Inbox(Result<mneme_desktop::model::review::Inbox, String>),
     HistoryPage {
-        outcome: Result<mneme_desktop::notes::NoteHistoryPage, String>,
+        outcome: Result<mneme_desktop::notes::revisions::NoteHistoryPage, String>,
         before_sequence: Option<u64>,
         is_reset: bool,
     },
     HistoryComparison {
-        outcome: Result<mneme_desktop::notes::NoteHistoryComparison, String>,
+        outcome: Result<mneme_desktop::notes::revisions::NoteHistoryComparison, String>,
         sequence: u64,
         edit_sequence: u64,
     },
     HistoryRestore {
-        outcome: Result<mneme_desktop::notes::NoteHistorySource, String>,
+        outcome: Result<mneme_desktop::notes::revisions::NoteHistorySource, String>,
         action: Option<HistoryAction>,
     },
     Mentions(Result<MentionRead, String>),
@@ -814,7 +814,7 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
 
 fn apply_history_page(
     state: &mut State,
-    outcome: Result<mneme_desktop::notes::NoteHistoryPage, String>,
+    outcome: Result<mneme_desktop::notes::revisions::NoteHistoryPage, String>,
     before_sequence: Option<u64>,
     is_reset: bool,
 ) -> iced::Task<Message> {
@@ -855,7 +855,10 @@ fn apply_history_page(
     iced::Task::none()
 }
 
-fn history_page_is_current(state: &State, page: &mneme_desktop::notes::NoteHistoryPage) -> bool {
+fn history_page_is_current(
+    state: &State,
+    page: &mneme_desktop::notes::revisions::NoteHistoryPage,
+) -> bool {
     state.controller.as_ref().is_some_and(|controller| {
         controller.state().revision == page.revision
             && controller.state().generation == page.generation
@@ -887,7 +890,7 @@ fn discard_oldest_history_page(state: &mut State) {
 
 fn apply_history_comparison(
     state: &mut State,
-    outcome: Result<mneme_desktop::notes::NoteHistoryComparison, String>,
+    outcome: Result<mneme_desktop::notes::revisions::NoteHistoryComparison, String>,
     sequence: u64,
     edit_sequence: u64,
 ) {
@@ -921,7 +924,7 @@ fn apply_history_comparison(
 
 fn apply_history_restore(
     state: &mut State,
-    outcome: Result<mneme_desktop::notes::NoteHistorySource, String>,
+    outcome: Result<mneme_desktop::notes::revisions::NoteHistorySource, String>,
     action: Option<HistoryAction>,
 ) -> iced::Task<Message> {
     let Some(HistoryAction::Restore {
@@ -1394,7 +1397,7 @@ fn apply_mentions(state: &mut State, outcome: Result<MentionRead, String>) {
 fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteIndex, String>) {
     match outcome {
         Ok(index) => {
-            let listing = mneme_desktop::notes::NoteListing::of(&index);
+            let listing = mneme_desktop::notes::query::NoteListing::of(&index);
             state.archived_count = listing
                 .notes
                 .iter()
@@ -1425,7 +1428,7 @@ fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteInde
 /// Apply one search over the note index.
 pub(super) fn apply_search(
     state: &mut State,
-    outcome: Result<mneme_desktop::notes::NoteSearch, String>,
+    outcome: Result<mneme_desktop::notes::query::NoteSearch, String>,
 ) {
     match outcome {
         Ok(search) => {

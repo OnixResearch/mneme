@@ -201,7 +201,7 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
 
 fn create_source_note(
     vault: &mneme_desktop::notes::Vault,
-    note: mneme_desktop::notes::AuthoredNote<'_>,
+    note: mneme_desktop::notes::creation::AuthoredNote<'_>,
 ) -> Result<mneme_core::RecordId, String> {
     vault.create_note_from_source(note).map_err(text)
 }
@@ -212,7 +212,7 @@ fn native_receipt_note(
 ) -> Result<mneme_core::RecordId, String> {
     create_source_note(
         vault,
-        mneme_desktop::notes::AuthoredNote {
+        mneme_desktop::notes::creation::AuthoredNote {
             title: "Synthetic native receipt",
             format: mneme_notes::Format::Markdown,
             source: receipt_text,
@@ -281,7 +281,7 @@ fn verifier_observation(
 ) -> Result<mneme_doc::DocumentView, String> {
     let document = create_source_note(
         vault,
-        mneme_desktop::notes::AuthoredNote {
+        mneme_desktop::notes::creation::AuthoredNote {
             title: "Synthetic captured verifier observation",
             format: mneme_notes::Format::Markdown,
             source: report,

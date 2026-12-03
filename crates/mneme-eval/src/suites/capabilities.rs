@@ -223,7 +223,7 @@ fn cluster_query_default() -> mneme_desktop::model::cluster::surface::ExplorerQu
         cluster_filter: None,
         grouping: mneme_desktop::model::cluster::ExplorerGrouping::Component,
         epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
-        leiden_resolution: mneme_desktop::model::leiden::CpmResolution::Balanced,
+        leiden_resolution: mneme_desktop::model::leiden::types::CpmResolution::Balanced,
     }
 }
 

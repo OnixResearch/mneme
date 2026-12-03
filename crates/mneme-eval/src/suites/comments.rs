@@ -87,7 +87,7 @@ fn vault_at_root(
     let document = vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &note.title,
                 format: mneme_notes::Format::of_path(&note.path),
                 source: &note.source,

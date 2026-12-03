@@ -219,7 +219,7 @@ fn a_seek_on_one_original_never_moves_playback_of_another() {
         target(second.capture)
     );
     let document = vault
-        .create_note_from_source(crate::notes::AuthoredNote {
+        .create_note_from_source(crate::notes::creation::AuthoredNote {
             title: "Both",
             format: mneme_notes::Format::Markdown,
             source: &source,
@@ -262,7 +262,7 @@ fn a_late_page_result_and_failed_note_open_cannot_reuse_the_previous_note() {
         .vault
         .as_ref()
         .expect("vault")
-        .create_note_from_source(crate::notes::AuthoredNote {
+        .create_note_from_source(crate::notes::creation::AuthoredNote {
             title: "Note",
             format: mneme_notes::Format::Markdown,
             source: "# Note\n",
@@ -308,7 +308,7 @@ fn synthetic_pdf(state: &State, request: &PdfRequest<'_>) -> crate::preview::exp
     let vault = state.vault.as_ref().expect("vault");
     let source = format!("# {}\n\nSynthetic page.\n", request.title);
     let note = vault
-        .create_note_from_source(crate::notes::AuthoredNote {
+        .create_note_from_source(crate::notes::creation::AuthoredNote {
             title: request.title,
             format: mneme_notes::Format::Markdown,
             source: &source,
@@ -452,7 +452,7 @@ fn changing_scope_clears_originals_and_a_previous_exchanges_report() {
         .vault
         .as_ref()
         .expect("vault")
-        .create_note_from_source(crate::notes::AuthoredNote {
+        .create_note_from_source(crate::notes::creation::AuthoredNote {
             title: "Private",
             format: mneme_notes::Format::Markdown,
             source: "# Private\n",

@@ -564,7 +564,7 @@ fn daily_template(vault: &mneme_desktop::notes::Vault) {
     vault
         .create_note_at_path(
             "templates/Daily.md",
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: "Daily",
                 format: mneme_notes::Format::Markdown,
                 source: "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n",
@@ -578,7 +578,7 @@ fn daily_template_source_note(vault: &mneme_desktop::notes::Vault) -> mneme_core
     vault
         .create_note_at_path(
             "source.md",
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: "Source",
                 format: mneme_notes::Format::Markdown,
                 source: "# Source\n\nEnd.\n",
@@ -631,7 +631,7 @@ fn daily_previous_and_next_skip_missing_dates() {
     let earlier = vault
         .create_note_at_path(
             &earlier_path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &earlier_date.iso(),
                 format: mneme_notes::Format::Markdown,
                 source: "earlier\n",
@@ -641,7 +641,7 @@ fn daily_previous_and_next_skip_missing_dates() {
     let later = vault
         .create_note_at_path(
             &later_path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &later_date.iso(),
                 format: mneme_notes::Format::Markdown,
                 source: "later\n",
@@ -1714,7 +1714,7 @@ fn workspace_default_order_skips_empty_and_relative_values() {
     let home = std::path::PathBuf::from("/home/u");
     let fallback = home.join(".local/share/mneme");
     assert_eq!(
-        mneme_desktop::notes::workspace_path_for(
+        mneme_desktop::notes::creation::workspace_path_for(
             None,
             Some(std::path::PathBuf::from("")),
             Some(home.clone())
@@ -1722,7 +1722,7 @@ fn workspace_default_order_skips_empty_and_relative_values() {
         fallback
     );
     assert_eq!(
-        mneme_desktop::notes::workspace_path_for(
+        mneme_desktop::notes::creation::workspace_path_for(
             Some(std::path::PathBuf::from("")),
             Some(std::path::PathBuf::from("/var/data")),
             Some(home.clone())
@@ -1730,7 +1730,7 @@ fn workspace_default_order_skips_empty_and_relative_values() {
         std::path::PathBuf::from("/var/data/mneme")
     );
     assert_eq!(
-        mneme_desktop::notes::workspace_path_for(
+        mneme_desktop::notes::creation::workspace_path_for(
             None,
             Some(std::path::PathBuf::from("relative/data")),
             Some(home.clone())
@@ -1738,11 +1738,15 @@ fn workspace_default_order_skips_empty_and_relative_values() {
         fallback
     );
     assert_eq!(
-        mneme_desktop::notes::workspace_path_for(None, None, Some(std::path::PathBuf::from(""))),
+        mneme_desktop::notes::creation::workspace_path_for(
+            None,
+            None,
+            Some(std::path::PathBuf::from(""))
+        ),
         std::path::PathBuf::from("./mneme")
     );
     assert_eq!(
-        mneme_desktop::notes::workspace_path_for(
+        mneme_desktop::notes::creation::workspace_path_for(
             Some(std::path::PathBuf::from("/explicit")),
             Some(std::path::PathBuf::from("/var/data")),
             Some(home)
@@ -2072,7 +2076,7 @@ fn a_cloned_background_message_delivers_its_value_once() {
 fn history_sequence_for_source(
     vault: &mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::NoteHistoryEntry],
+    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
     expected: &str,
 ) -> u64 {
     entries
@@ -3614,7 +3618,7 @@ fn window_renders_each_panel_content_the_acceptance_suite_credits() {
         );
     });
     changes("the search panel", |state| {
-        state.search = Some(mneme_desktop::notes::NoteSearch {
+        state.search = Some(mneme_desktop::notes::query::NoteSearch {
             metadata: state
                 .controller
                 .as_ref()
@@ -3649,7 +3653,7 @@ fn window_renders_each_panel_content_the_acceptance_suite_credits() {
     });
     changes("the links panel", |state| {
         state.context_tab = ContextTab::Links;
-        state.links = Some(mneme_desktop::notes::NoteLinks {
+        state.links = Some(mneme_desktop::notes::query::NoteLinks {
             metadata: state
                 .controller
                 .as_ref()

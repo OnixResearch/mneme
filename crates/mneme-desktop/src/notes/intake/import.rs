@@ -54,7 +54,7 @@ impl crate::notes::Vault {
         let revision = self.index()?.key().revision.to_hex();
         let path = format!("imports/{}-report-{revision}.md", export_report_slug(kind));
         let title = format!("{} import report", kind.label());
-        self.commit_source(crate::notes::SourceAtPath {
+        self.commit_source(crate::notes::creation::SourceAtPath {
             title: &title,
             path: &path,
             text: &source,
@@ -69,7 +69,7 @@ impl crate::notes::Vault {
         let mut imported = Vec::with_capacity(batch.notes.len());
         let mut failures = Vec::with_capacity(batch.notes.len());
         for note in &batch.notes {
-            match self.commit_source(crate::notes::SourceAtPath {
+            match self.commit_source(crate::notes::creation::SourceAtPath {
                 title: &note.title,
                 path: &note.path,
                 text: &note.source,
@@ -89,11 +89,11 @@ impl crate::notes::Vault {
     /// An error can describe an already committed note whose file was not published.
     pub fn commit_source(
         &self,
-        candidate: crate::notes::SourceAtPath<'_>,
+        candidate: crate::notes::creation::SourceAtPath<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = crate::notes::validate_title(candidate.title)?;
         let path = crate::notes::validate_note_path(candidate.path)?;
-        self.create_source(crate::notes::SourceAtPath {
+        self.create_source(crate::notes::creation::SourceAtPath {
             title: &title,
             path: &path,
             text: candidate.text,

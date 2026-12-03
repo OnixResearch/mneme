@@ -190,7 +190,7 @@ impl crate::notes::Vault {
         let text = status(executable, store, document).map_err(super::invalid)?;
         validate_status((&text, document))?;
         let identity = mneme_core::ContentDigest::of_source_bytes(text.as_bytes()).to_hex();
-        let note = self.create_note_from_source(crate::notes::AuthoredNote {
+        let note = self.create_note_from_source(crate::notes::creation::AuthoredNote {
             title: &format!("Cairn ADR {document} status {}", &identity[..16]),
             format: mneme_notes::Format::Markdown,
             source: &text,

@@ -115,7 +115,7 @@ fn open_journal(
     note: JournalNote<'_>,
 ) -> Result<(mneme_core::RecordId, bool), String> {
     vault
-        .open_or_create_daily(mneme_desktop::notes::SourceAtPath {
+        .open_or_create_daily(mneme_desktop::notes::creation::SourceAtPath {
             title: note.title,
             path: note.path,
             text: note.text,
@@ -260,7 +260,7 @@ fn adjacent_case(case: &crate::cases::Case) -> Result<(), String> {
 fn create_markdown_note(
     vault: &mneme_desktop::notes::Vault,
     path: &str,
-    note: mneme_desktop::notes::AuthoredNote<'_>,
+    note: mneme_desktop::notes::creation::AuthoredNote<'_>,
 ) -> Result<mneme_core::RecordId, String> {
     vault
         .create_note_at_path(path, note)
@@ -278,7 +278,7 @@ fn seed_journal_notes(
         create_markdown_note(
             vault,
             &path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &date.iso(),
                 format: mneme_notes::Format::Markdown,
                 source: &date.iso(),
@@ -343,7 +343,7 @@ fn create_link_source(
     create_markdown_note(
         vault,
         "source.md",
-        mneme_desktop::notes::AuthoredNote {
+        mneme_desktop::notes::creation::AuthoredNote {
             title: "Source",
             format: mneme_notes::Format::Markdown,
             source: &expectation.source,
@@ -359,7 +359,7 @@ fn create_link_target(
     create_markdown_note(
         vault,
         path,
-        mneme_desktop::notes::AuthoredNote {
+        mneme_desktop::notes::creation::AuthoredNote {
             title: &date.iso(),
             format: mneme_notes::Format::Markdown,
             source: &date.iso(),

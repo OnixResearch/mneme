@@ -1520,7 +1520,7 @@ fn assign_clusters(
     edges: &[CandidateEdge],
     grouping: ExplorerGrouping,
     epistemic: EpistemicFilter,
-    leiden_resolution: super::leiden::CpmResolution,
+    leiden_resolution: super::leiden::types::CpmResolution,
 ) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
     match grouping {
         ExplorerGrouping::EntityType => assign_by_entity_type(nodes),
@@ -1593,12 +1593,12 @@ fn assign_by_community(
     nodes: &std::collections::BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
     edges: &[CandidateEdge],
     epistemic: EpistemicFilter,
-    leiden_resolution: super::leiden::CpmResolution,
+    leiden_resolution: super::leiden::types::CpmResolution,
 ) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
     let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
     let mut weighted_degree: std::collections::BTreeMap<mneme_core::RecordId, u32> =
         std::collections::BTreeMap::new();
-    let leiden_edges: Vec<super::leiden::WeightedEdge> = edges
+    let leiden_edges: Vec<super::leiden::types::WeightedEdge> = edges
         .iter()
         .filter_map(|edge| {
             let weight = super::leiden::epistemic_edge_weight(edge.status, epistemic);
@@ -1613,7 +1613,7 @@ fn assign_by_community(
                 .entry(edge.to)
                 .and_modify(|count| *count = count.saturating_add(1))
                 .or_insert(1);
-            Some(super::leiden::WeightedEdge {
+            Some(super::leiden::types::WeightedEdge {
                 from: edge.from,
                 to: edge.to,
                 weight,

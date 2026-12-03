@@ -248,7 +248,7 @@ fn converted_note_creation_refuses_collisions_and_preserves_exact_bytes() {
     let base = workspace.current_revision().expect("base");
 
     for source in ["# Team plan\n\nConverted text.\n", original] {
-        let collision = vault.commit_source(mneme_desktop::notes::SourceAtPath {
+        let collision = vault.commit_source(mneme_desktop::notes::creation::SourceAtPath {
             title: "Team plan",
             path,
             text: source,
@@ -266,7 +266,7 @@ fn converted_note_creation_refuses_collisions_and_preserves_exact_bytes() {
 
     let new_path = "team/plan-copy.md";
     let document = vault
-        .commit_source(mneme_desktop::notes::SourceAtPath {
+        .commit_source(mneme_desktop::notes::creation::SourceAtPath {
             title: "Team plan",
             path: new_path,
             text: original,

@@ -587,7 +587,7 @@ struct State {
     /// Whether the user edited the rename fields since they were populated.
     rename_dirty: bool,
     settings_message: String,
-    search: Option<mneme_desktop::notes::NoteSearch>,
+    search: Option<mneme_desktop::notes::query::NoteSearch>,
     search_message: String,
     /// Per-vault note, heading and search targets; in-memory without prefs.
     bookmarks: Vec<mneme_desktop::notes::pins::Target>,
@@ -596,7 +596,7 @@ struct State {
     search_offset: usize,
     replacement_find: String,
     replacement_text: String,
-    replacement_preview: Option<std::sync::Arc<mneme_desktop::notes::ReplacementPreview>>,
+    replacement_preview: Option<std::sync::Arc<mneme_desktop::notes::replace::ReplacementPreview>>,
     replacement_offset: usize,
     replacement_message: String,
     /// One-based result line to place under the editor caret after a note load.
@@ -615,16 +615,16 @@ struct State {
     preview_limited: bool,
     attachments: Attachments,
     export_form: Option<ExportForm>,
-    links: Option<mneme_desktop::notes::NoteLinks>,
+    links: Option<mneme_desktop::notes::query::NoteLinks>,
     links_message: String,
     backlink_limit: usize,
     context_tab: ContextTab,
     direction: direction::Panel,
     /// Bounded pages of the open note's retained committed history.
-    history_pages: Vec<mneme_desktop::notes::NoteHistoryPage>,
+    history_pages: Vec<mneme_desktop::notes::revisions::NoteHistoryPage>,
     history_page_index: usize,
     history_selected_sequence: Option<u64>,
-    history_comparison: Option<mneme_desktop::notes::NoteHistoryComparison>,
+    history_comparison: Option<mneme_desktop::notes::revisions::NoteHistoryComparison>,
     history_message: String,
     /// The open note's comments, when the Comments tab read them.
     comments: Option<mneme_desktop::model::comments::Discussion>,
@@ -2543,8 +2543,11 @@ fn refresh_links(state: &mut State) {
                         && links.mentions.target == document.document
                 })
                 .map(|links| links.mentions.clone());
-            let mut links =
-                mneme_desktop::notes::NoteLinks::from_report(index, document.document, report);
+            let mut links = mneme_desktop::notes::query::NoteLinks::from_report(
+                index,
+                document.document,
+                report,
+            );
             if let Some(mentions) = mentions {
                 links.mentions = mentions;
             }
@@ -4360,7 +4363,7 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
             &state.note_filter,
             mneme_notes::search::SEARCH_RESULT_LIMIT,
         )
-        .map(|report| mneme_desktop::notes::NoteSearch::from_report(index, report))
+        .map(|report| mneme_desktop::notes::query::NoteSearch::from_report(index, report))
         .map_err(|refusal| refusal.reason()),
         None => Err("search unavailable: the note index is still loading".to_owned()),
     };

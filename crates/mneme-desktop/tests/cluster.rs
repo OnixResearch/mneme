@@ -1267,9 +1267,9 @@ impl SplitMix64 {
 #[test]
 fn leiden_500_random_graphs_guarantee_connected_communities() {
     let resolutions = [
-        mneme_desktop::model::leiden::CpmResolution::Coarse,
-        mneme_desktop::model::leiden::CpmResolution::Balanced,
-        mneme_desktop::model::leiden::CpmResolution::Fine,
+        mneme_desktop::model::leiden::types::CpmResolution::Coarse,
+        mneme_desktop::model::leiden::types::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::types::CpmResolution::Fine,
     ];
     let mut rng = SplitMix64(0x5eed_cafe_1234_5678);
 
@@ -1289,7 +1289,7 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
                 2 => 1.0,
                 _ => 2.0,
             };
-            edges.push(mneme_desktop::model::leiden::WeightedEdge {
+            edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
                 from: nodes[u],
                 to: nodes[v],
                 weight,
@@ -1303,7 +1303,7 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
         let total_members: usize = result.communities.iter().map(Vec::len).sum();
         assert_eq!(total_members, node_count);
         assert_eq!(result.membership.len(), node_count);
-        assert!(result.iterations <= mneme_desktop::model::leiden::MAX_LEIDEN_ITERS);
+        assert!(result.iterations <= mneme_desktop::model::leiden::types::MAX_LEIDEN_ITERS);
         for community in &result.communities {
             assert!(
                 mneme_desktop::model::leiden::is_community_connected(&nodes, &edges, community,),
@@ -1322,7 +1322,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     // Clique A: 0..10
     for i in 0..clique_count {
         for j in (i + 1)..clique_count {
-            edges.push(mneme_desktop::model::leiden::WeightedEdge {
+            edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1332,7 +1332,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     // Clique B: 10..20
     for i in clique_count..total_nodes {
         for j in (i + 1)..total_nodes {
-            edges.push(mneme_desktop::model::leiden::WeightedEdge {
+            edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1340,16 +1340,16 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         }
     }
     // Single accepted bridge between node 0 and node 10.
-    edges.push(mneme_desktop::model::leiden::WeightedEdge {
+    edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
         from: nodes[0],
         to: nodes[usize::try_from(clique_count).expect("clique_count")],
         weight: 1.0,
     });
 
     for resolution in [
-        mneme_desktop::model::leiden::CpmResolution::Coarse,
-        mneme_desktop::model::leiden::CpmResolution::Balanced,
-        mneme_desktop::model::leiden::CpmResolution::Fine,
+        mneme_desktop::model::leiden::types::CpmResolution::Coarse,
+        mneme_desktop::model::leiden::types::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::types::CpmResolution::Fine,
     ] {
         let result = mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         assert_eq!(result.communities.len(), 2, "resolution {resolution:?}");
@@ -1575,7 +1575,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         for i in 0..10_usize {
             for j in (i + 1)..10_usize {
                 if rng.next_usize(3) != 0 {
-                    edges.push(mneme_desktop::model::leiden::WeightedEdge {
+                    edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
                         from: nodes[base + i],
                         to: nodes[base + j],
                         weight: 1.0,
@@ -1585,12 +1585,12 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         }
     }
     // Cross-links between clusters.
-    edges.push(mneme_desktop::model::leiden::WeightedEdge {
+    edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
         from: nodes[0],
         to: nodes[10],
         weight: 0.5,
     });
-    edges.push(mneme_desktop::model::leiden::WeightedEdge {
+    edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
         from: nodes[15],
         to: nodes[20],
         weight: 0.5,
@@ -1599,7 +1599,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
     let reference = mneme_desktop::model::leiden::detect_communities(
         &nodes,
         &edges,
-        mneme_desktop::model::leiden::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::types::CpmResolution::Balanced,
     );
 
     for trial in 0..16_u64 {
@@ -1622,7 +1622,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         let actual = mneme_desktop::model::leiden::detect_communities(
             &perm_nodes,
             &perm_edges,
-            mneme_desktop::model::leiden::CpmResolution::Balanced,
+            mneme_desktop::model::leiden::types::CpmResolution::Balanced,
         );
         assert_eq!(actual, reference, "permutation trial {trial} diverged");
     }
@@ -1646,7 +1646,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
         if u == v {
             v = base + ((v + 1) % 20);
         }
-        edges.push(mneme_desktop::model::leiden::WeightedEdge {
+        edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1655,7 +1655,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     for _ in 0..40 {
         let u = rng.next_usize(node_count);
         let v = rng.next_usize(node_count);
-        edges.push(mneme_desktop::model::leiden::WeightedEdge {
+        edges.push(mneme_desktop::model::leiden::types::WeightedEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1666,7 +1666,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     let warm = mneme_desktop::model::leiden::detect_communities(
         &nodes,
         &edges,
-        mneme_desktop::model::leiden::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::types::CpmResolution::Balanced,
     );
     assert!(!warm.communities.is_empty());
 
@@ -1676,7 +1676,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
         let res = mneme_desktop::model::leiden::detect_communities(
             &nodes,
             &edges,
-            mneme_desktop::model::leiden::CpmResolution::Balanced,
+            mneme_desktop::model::leiden::types::CpmResolution::Balanced,
         );
         let elapsed = start.elapsed();
         assert_eq!(res.communities.len(), warm.communities.len());

@@ -12,18 +12,19 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
-pub mod cluster;
+pub(crate) mod cluster;
+pub mod creation;
 pub mod daily;
 pub mod exchange;
 pub mod folder;
-pub mod graph;
+pub(crate) mod graph;
 pub mod intake;
 pub mod pins;
 pub mod prefs;
+pub mod query;
+pub mod replace;
+pub mod revisions;
 pub mod workers;
-
-/// Maximum title length accepted by note creation.
-pub const NOTE_TITLE_LIMIT: usize = 200;
 
 /// Note files one import commit carries at most.
 const FOLDER_IMPORT_BATCH: usize = 500;
@@ -37,20 +38,10 @@ const REPLACEMENT_LINE_LIMIT: usize = 10_000;
 /// Maximum record revisions returned by one engine history page.
 const HISTORY_RECORD_PAGE_ENTRIES: usize = 10;
 
-/// The vault inventory of one committed revision.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteListing {
-    pub notes: Vec<mneme_notes::vault::NoteSummary>,
-    /// Notes in the authorized scope, including any beyond the index bound.
-    pub total: usize,
-    /// Set when the scope holds more notes than the index bound.
-    pub truncated: bool,
-}
-
-impl NoteListing {
+impl query::NoteListing {
     /// The listing of one index, in listing order.
-    pub fn of(index: &mneme_notes::vault::NoteIndex) -> NoteListing {
-        NoteListing {
+    pub fn of(index: &mneme_notes::vault::NoteIndex) -> query::NoteListing {
+        query::NoteListing {
             notes: index.notes().cloned().collect(),
             total: index.total(),
             truncated: index.is_truncated(),
@@ -58,48 +49,13 @@ impl NoteListing {
     }
 }
 
-/// A committed note after a rename, archive, or restore.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteChange {
-    pub document: mneme_core::RecordId,
-    pub title: String,
-    pub path: String,
-    pub revision: mneme_core::WorkspaceRevisionId,
-    /// Other notes whose links to this one were pointed at its new name in
-    /// the same revision.
-    #[allow(unknown_lints, usize_in_public_api)] // a count of notes
-    pub relinked: usize,
-}
-
-/// One search over the committed sources of one revision, with the labels of
-/// the revision it read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteSearch {
-    pub metadata: crate::model::views::ViewMetadata,
-    pub query: String,
-    pub hits: Vec<mneme_notes::search::Hit>,
-    /// In-scope notes examined, whether decided by title, path or source text.
-    pub scanned: usize,
-    /// Total notes in the authorized scope, including notes outside the index bound.
-    pub total: usize,
-    /// Whether the note index omitted notes beyond its storage bound.
-    pub index_truncated: bool,
-    /// In-scope notes whose source was not searched, with the reason.
-    pub skipped: Vec<String>,
-    /// Set when hits were cut at the limit, the index was bounded, or matcher
-    /// work stopped before every in-scope note could be checked.
-    pub truncated: bool,
-    /// Set when every in-scope note was searched and every hit returned.
-    pub exhaustive: bool,
-}
-
-impl NoteSearch {
+impl query::NoteSearch {
     /// Label one core search report with the index's revision.
     pub fn from_report(
         index: &mneme_notes::vault::NoteIndex,
         report: mneme_notes::search::Report,
-    ) -> NoteSearch {
-        NoteSearch {
+    ) -> query::NoteSearch {
+        query::NoteSearch {
             metadata: catalog_metadata(index.key()),
             query: report.query,
             hits: report.hits,
@@ -113,36 +69,14 @@ impl NoteSearch {
     }
 }
 
-/// One changed line shown before a vault-wide replacement is committed.
-#[allow(unknown_lints, usize_in_public_api)] // source line numbers match search results
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReplacementChange {
-    pub document: mneme_core::RecordId,
-    pub title: String,
-    pub path: String,
-    pub line: usize,
-    pub before: String,
-    pub after: String,
-}
-
-/// One complete source replacement held by the review until it is committed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReplacementSource {
-    pub document: mneme_core::RecordId,
-    pub title: String,
-    pub path: String,
-    pub before: String,
-    pub after: String,
-}
-
 struct ReplacementReviewBuilder<'a> {
     index: &'a mneme_notes::vault::NoteIndex,
     drafts: &'a crate::model::views::persistence::DraftStore,
     find: &'a str,
     replacement: &'a str,
     source_bytes: usize,
-    sources: Vec<ReplacementSource>,
-    changes: Vec<ReplacementChange>,
+    sources: Vec<replace::ReplacementSource>,
+    changes: Vec<replace::ReplacementChange>,
 }
 
 struct ReplacementCommitInputs {
@@ -155,51 +89,14 @@ struct ReplacementText<'a> {
     replacement: &'a str,
 }
 
-/// A revision-bound, reviewed set of literal source replacements.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReplacementPreview {
-    pub metadata: crate::model::views::ViewMetadata,
-    pub query: String,
-    pub find: String,
-    pub replacement: String,
-    pub changes: Vec<ReplacementChange>,
-    pub sources: Vec<ReplacementSource>,
-}
-
-/// Derived link state for one note, with the labels of the revision it read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteLinks {
-    pub metadata: crate::model::views::ViewMetadata,
-    pub outgoing: Vec<mneme_notes::linking::NoteLink>,
-    pub backlinks: Vec<mneme_notes::vault::NoteSummary>,
-    /// The note's references to blocks and where each leads.
-    pub blocks: Vec<mneme_notes::linking::blocks::Checked>,
-    pub mentions: mneme_notes::linking::mentions::ScanReport,
-    /// Why this note's own source produced no outgoing links, when it has none.
-    ///
-    /// An unavailable or non-UTF-8 source is a failure to read, never evidence
-    /// that the note contains no links.
-    pub outgoing_unavailable: Option<String>,
-    /// Other in-scope notes whose source was parsed for links.
-    pub scanned: usize,
-    /// Number of notes in the authorized scope at the scanned revision.
-    pub total_in_scope: usize,
-    /// Other notes whose source was not parsed, with the reason.
-    pub skipped: Vec<String>,
-    /// Set when the scope held more notes than the index bound.
-    pub truncated: bool,
-    /// Set when every other in-scope note was parsed.
-    pub exhaustive: bool,
-}
-
-impl NoteLinks {
+impl query::NoteLinks {
     /// Label one core link report with the index's revision.
     pub fn from_report(
         index: &mneme_notes::vault::NoteIndex,
         document: mneme_core::RecordId,
         report: mneme_notes::vault::LinkReport,
-    ) -> NoteLinks {
-        NoteLinks {
+    ) -> query::NoteLinks {
+        query::NoteLinks {
             metadata: catalog_metadata(index.key()),
             outgoing: report.outgoing,
             backlinks: report.backlinks,
@@ -213,54 +110,6 @@ impl NoteLinks {
             exhaustive: report.exhaustive,
         }
     }
-}
-
-/// One retained committed note version and its introducing workspace commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteHistoryEntry {
-    pub revision: mneme_core::WorkspaceRevisionId,
-    pub sequence: u64,
-    pub actor: String,
-    pub committed_at_ns: i64,
-    /// The current committed source size minus this version's source size.
-    pub current_minus_revision_bytes: i64,
-}
-
-/// One bounded page of a note's retained committed versions, newest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteHistoryPage {
-    pub entries: Vec<NoteHistoryEntry>,
-    pub has_more: bool,
-    pub next_before_sequence: Option<u64>,
-    pub revision: mneme_core::WorkspaceRevisionId,
-    pub generation: u64,
-}
-
-/// A selected retained version compared with the current editor text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteHistoryComparison {
-    pub sequence: u64,
-    pub revision: mneme_core::WorkspaceRevisionId,
-    pub generation: u64,
-    /// Exact source text that a restore command re-reads before saving.
-    pub source: String,
-    pub lines: Vec<mneme_notes::listing::revisions::LineChange>,
-}
-
-/// One retained source reread for a restore operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteHistorySource {
-    pub sequence: u64,
-    pub revision: mneme_core::WorkspaceRevisionId,
-    pub generation: u64,
-    pub source: String,
-}
-
-/// Author-supplied identity and source for one new note.
-pub struct AuthoredNote<'a> {
-    pub title: &'a str,
-    pub format: mneme_notes::Format,
-    pub source: &'a str,
 }
 
 /// A workspace-level notes controller.
@@ -304,37 +153,11 @@ impl std::fmt::Debug for Vault {
 pub(crate) fn default_workspace_path(
     read_env: impl Fn(&'static str) -> Option<std::ffi::OsString>,
 ) -> std::path::PathBuf {
-    workspace_path_for(
+    creation::workspace_path_for(
         read_env("MNEME_WORKSPACE").map(std::path::PathBuf::from),
         read_env("XDG_DATA_HOME").map(std::path::PathBuf::from),
         read_env("HOME").map(std::path::PathBuf::from),
     )
-}
-
-pub fn workspace_path_for(
-    explicit: Option<std::path::PathBuf>,
-    xdg_data_home: Option<std::path::PathBuf>,
-    home: Option<std::path::PathBuf>,
-) -> std::path::PathBuf {
-    // An empty variable is an unset variable, and a relative data directory is
-    // not a data directory: both fall through to the next documented choice
-    // instead of resolving to a path relative to whatever the cwd happens to be.
-    if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
-        return path;
-    }
-    let data_home = xdg_data_home
-        .filter(|path| is_usable_base(path))
-        .or_else(|| {
-            home.filter(|path| is_usable_base(path))
-                .map(|home| home.join(".local/share"))
-        });
-    data_home
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("mneme")
-}
-
-fn is_usable_base(path: &std::path::Path) -> bool {
-    !path.as_os_str().is_empty() && path.is_absolute()
 }
 
 impl Vault {
@@ -713,8 +536,8 @@ impl Vault {
     ///
     /// A note whose retained source is forgotten is absent from the committed
     /// snapshot and is never listed, so an erased note leaves the vault.
-    pub fn notes(&self) -> Result<NoteListing, crate::model::UiError> {
-        Ok(NoteListing::of(&self.index()?))
+    pub fn notes(&self) -> Result<query::NoteListing, crate::model::UiError> {
+        Ok(query::NoteListing::of(&self.index()?))
     }
 
     /// Open one committed note with the shared document controller.
@@ -784,7 +607,7 @@ impl Vault {
         let initial = format.initial_source(&title);
         let slug = mneme_notes::linking::slug(&title);
         let path = format!("{slug}.{}", format.extension());
-        self.create_source(SourceAtPath {
+        self.create_source(creation::SourceAtPath {
             title: &title,
             path: &path,
             text: &initial,
@@ -795,9 +618,9 @@ impl Vault {
     /// source larger than a note may be.
     pub fn create_note_from_source(
         &self,
-        note: AuthoredNote<'_>,
+        note: creation::AuthoredNote<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
-        let AuthoredNote {
+        let creation::AuthoredNote {
             title,
             format,
             source,
@@ -808,7 +631,7 @@ impl Vault {
             mneme_notes::linking::slug(&title),
             format.extension()
         );
-        self.create_source(SourceAtPath {
+        self.create_source(creation::SourceAtPath {
             title: &title,
             path: &path,
             text: source,
@@ -819,7 +642,7 @@ impl Vault {
     pub fn create_note_at_path(
         &self,
         path: &str,
-        note: AuthoredNote<'_>,
+        note: creation::AuthoredNote<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(note.title)?;
         let path = validate_note_path(path)?;
@@ -830,7 +653,7 @@ impl Vault {
                 note.format.extension()
             )));
         }
-        self.create_source(SourceAtPath {
+        self.create_source(creation::SourceAtPath {
             title: &title,
             path: &path,
             text: note.source,
@@ -840,14 +663,14 @@ impl Vault {
     /// Open the daily note at its logical path, creating it once if absent.
     pub fn open_or_create_daily(
         &self,
-        note: SourceAtPath<'_>,
+        note: creation::SourceAtPath<'_>,
     ) -> Result<(mneme_core::RecordId, bool), crate::model::UiError> {
         if let Some(existing) = self.index()?.at_path(note.path) {
             return Ok((existing.document, false));
         }
         self.create_note_at_path(
             note.path,
-            AuthoredNote {
+            creation::AuthoredNote {
                 title: note.title,
                 format: mneme_notes::Format::Markdown,
                 source: note.text,
@@ -859,7 +682,7 @@ impl Vault {
     /// The commit identity for exact initial bytes at one logical path.
     fn source_import_request(
         &self,
-        source: &SourceAtPath<'_>,
+        source: &creation::SourceAtPath<'_>,
         base: mneme_core::WorkspaceRevisionId,
         bytes: &[u8],
     ) -> mneme_doc::ImportRequest {
@@ -879,9 +702,9 @@ impl Vault {
     /// Commit and publish exact initial bytes as one new note at `path`.
     fn create_source(
         &self,
-        SourceAtPath { title, path, text }: SourceAtPath<'_>,
+        creation::SourceAtPath { title, path, text }: creation::SourceAtPath<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
-        let source = SourceAtPath { title, path, text };
+        let source = creation::SourceAtPath { title, path, text };
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let base = workspace.current_revision()?;
         let bytes = source.text.as_bytes();
@@ -904,7 +727,7 @@ impl Vault {
         document: mneme_core::RecordId,
         title: &str,
         path: &str,
-    ) -> Result<NoteChange, crate::model::UiError> {
+    ) -> Result<creation::NoteChange, crate::model::UiError> {
         let title = validate_title(title)?;
         let path = validate_note_path(path)?;
         // The source bytes move unchanged, so the path must keep naming the
@@ -929,7 +752,7 @@ impl Vault {
     pub fn archive_note(
         &self,
         document: mneme_core::RecordId,
-    ) -> Result<NoteChange, crate::model::UiError> {
+    ) -> Result<creation::NoteChange, crate::model::UiError> {
         let view = self.scoped_document(document)?;
         let path = view
             .path
@@ -947,7 +770,7 @@ impl Vault {
     pub fn restore_note(
         &self,
         document: mneme_core::RecordId,
-    ) -> Result<NoteChange, crate::model::UiError> {
+    ) -> Result<creation::NoteChange, crate::model::UiError> {
         let view = self.scoped_document(document)?;
         let path = view
             .path
@@ -978,7 +801,7 @@ impl Vault {
         document: mneme_core::RecordId,
         path: &str,
         title: Option<String>,
-    ) -> Result<NoteChange, crate::model::UiError> {
+    ) -> Result<creation::NoteChange, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let (current_path, current_title, source) =
             self.current_note_state(&mut workspace, document)?;
@@ -1260,13 +1083,13 @@ impl Vault {
         &self,
         query: &str,
         limit: usize,
-    ) -> Result<NoteSearch, crate::model::UiError> {
+    ) -> Result<query::NoteSearch, crate::model::UiError> {
         let query = mneme_notes::search::validated_query(query)
             .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
         let index = self.index()?;
         let report = mneme_notes::search::run(&index, &query, limit)
             .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
-        Ok(NoteSearch::from_report(&index, report))
+        Ok(query::NoteSearch::from_report(&index, report))
     }
 
     /// Preview a literal replacement in every note matched by an exhaustive query.
@@ -1275,7 +1098,7 @@ impl Vault {
         query: &str,
         find: &str,
         replacement: &str,
-    ) -> Result<ReplacementPreview, crate::model::UiError> {
+    ) -> Result<replace::ReplacementPreview, crate::model::UiError> {
         validate_replacement_text(find, replacement)?;
         let index = self.index()?;
         let report =
@@ -1290,7 +1113,7 @@ impl Vault {
         index: &mneme_notes::vault::NoteIndex,
         report: mneme_notes::search::Report,
         text: ReplacementText<'_>,
-    ) -> Result<ReplacementPreview, crate::model::UiError> {
+    ) -> Result<replace::ReplacementPreview, crate::model::UiError> {
         let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         let mut review = ReplacementReviewBuilder {
             index,
@@ -1310,7 +1133,7 @@ impl Vault {
     /// Commit a reviewed replacement as one revision, updating the working files too.
     pub fn commit_replace(
         &self,
-        preview: &ReplacementPreview,
+        preview: &replace::ReplacementPreview,
     ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
         validate_replacement_preview(preview)?;
         let mut workspace = self.workspace_for_replacement()?;
@@ -1344,7 +1167,7 @@ impl Vault {
         workspace: &mut mneme_store::Workspace,
         request: mneme_doc::BatchImportRequest,
         originals: &[(String, Vec<u8>)],
-        sources: &[ReplacementSource],
+        sources: &[replace::ReplacementSource],
     ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
         stage_replacement_files(&self.root, originals, sources)?;
         commit_replacement_batch(workspace, request, &self.root, originals, sources)
@@ -1354,10 +1177,10 @@ impl Vault {
     pub fn links_for(
         &self,
         document: mneme_core::RecordId,
-    ) -> Result<NoteLinks, crate::model::UiError> {
+    ) -> Result<query::NoteLinks, crate::model::UiError> {
         let index = self.index()?;
         let report = index.links(document).ok_or(crate::model::UiError::Denied)?;
-        let mut links = NoteLinks::from_report(&index, document, report);
+        let mut links = query::NoteLinks::from_report(&index, document, report);
         links.mentions = index
             .unlinked_occurrences(document)
             .ok_or(crate::model::UiError::Denied)?;
@@ -1447,7 +1270,7 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
         before_sequence: Option<u64>,
-    ) -> Result<NoteHistoryPage, crate::model::UiError> {
+    ) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
         read_history_page(self, document, before_sequence)
     }
 
@@ -1457,7 +1280,7 @@ impl Vault {
         document: mneme_core::RecordId,
         sequence: u64,
         current_text: &str,
-    ) -> Result<NoteHistoryComparison, crate::model::UiError> {
+    ) -> Result<revisions::NoteHistoryComparison, crate::model::UiError> {
         let source = self.history_source(document, sequence)?;
         let lines = mneme_notes::listing::revisions::compare(&source.text, current_text).map_err(
             |error| {
@@ -1467,7 +1290,7 @@ impl Vault {
                 ))
             },
         )?;
-        Ok(NoteHistoryComparison {
+        Ok(revisions::NoteHistoryComparison {
             sequence,
             revision: source.revision,
             generation: source.generation,
@@ -1481,9 +1304,9 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
         sequence: u64,
-    ) -> Result<NoteHistorySource, crate::model::UiError> {
+    ) -> Result<revisions::NoteHistorySource, crate::model::UiError> {
         let source = self.history_source(document, sequence)?;
-        Ok(NoteHistorySource {
+        Ok(revisions::NoteHistorySource {
             sequence,
             revision: source.revision,
             generation: source.generation,
@@ -1596,7 +1419,7 @@ impl ReplacementReviewBuilder<'_> {
                     "replace preview exceeds its {REPLACEMENT_LINE_LIMIT}-line review bound"
                 )));
             }
-            self.changes.push(ReplacementChange {
+            self.changes.push(replace::ReplacementChange {
                 document: note.document,
                 title: note.title.clone(),
                 path: note.path.clone(),
@@ -1605,7 +1428,7 @@ impl ReplacementReviewBuilder<'_> {
                 after: after.to_owned(),
             });
         }
-        self.sources.push(ReplacementSource {
+        self.sources.push(replace::ReplacementSource {
             document: note.document,
             title: note.title.clone(),
             path: note.path.clone(),
@@ -1671,7 +1494,9 @@ fn pending_mentions(
     }
 }
 
-fn validate_replacement_preview(preview: &ReplacementPreview) -> Result<(), crate::model::UiError> {
+fn validate_replacement_preview(
+    preview: &replace::ReplacementPreview,
+) -> Result<(), crate::model::UiError> {
     if preview.sources.is_empty() || preview.changes.is_empty() {
         return Err(crate::model::UiError::State(
             "replace review has no changes".to_owned(),
@@ -1701,7 +1526,7 @@ fn verify_replacement_revision(
     metadata: &crate::model::views::ViewMetadata,
     scope: &mneme_core::ScopeId,
     base_revision: mneme_core::WorkspaceRevisionId,
-    preview: &ReplacementPreview,
+    preview: &replace::ReplacementPreview,
 ) -> Result<(), crate::model::UiError> {
     if metadata.revision != preview.metadata.revision
         || metadata.generation != preview.metadata.generation
@@ -1719,7 +1544,7 @@ fn replacement_commit_inputs(
     root: &std::path::Path,
     index: &mneme_notes::vault::NoteIndex,
     drafts: &crate::model::views::persistence::DraftStore,
-    preview: &ReplacementPreview,
+    preview: &replace::ReplacementPreview,
 ) -> Result<ReplacementCommitInputs, crate::model::UiError> {
     let mut inputs = ReplacementCommitInputs {
         documents: Vec::with_capacity(preview.sources.len()),
@@ -1737,7 +1562,7 @@ fn replacement_commit_input(
     root: &std::path::Path,
     index: &mneme_notes::vault::NoteIndex,
     drafts: &crate::model::views::persistence::DraftStore,
-    source: &ReplacementSource,
+    source: &replace::ReplacementSource,
 ) -> Result<(mneme_doc::BatchDocument, (String, Vec<u8>)), crate::model::UiError> {
     let note = index.note(source.document).ok_or_else(|| {
         crate::model::UiError::Conflict(format!(
@@ -1782,7 +1607,7 @@ fn replacement_batch_request(
     actor: &str,
     scope: &mneme_core::ScopeId,
     base_revision: mneme_core::WorkspaceRevisionId,
-    preview: &ReplacementPreview,
+    preview: &replace::ReplacementPreview,
     documents: Vec<mneme_doc::BatchDocument>,
 ) -> mneme_doc::BatchImportRequest {
     let capacity = preview.sources.iter().fold(0_usize, |total, source| {
@@ -1824,7 +1649,7 @@ fn append_fingerprint_field(fingerprint: &mut Vec<u8>, value: &[u8]) {
 fn stage_replacement_files(
     root: &std::path::Path,
     originals: &[(String, Vec<u8>)],
-    sources: &[ReplacementSource],
+    sources: &[replace::ReplacementSource],
 ) -> Result<(), crate::model::UiError> {
     for (position, source) in sources.iter().enumerate() {
         if let Err(error) =
@@ -1848,7 +1673,7 @@ fn commit_replacement_batch(
     request: mneme_doc::BatchImportRequest,
     root: &std::path::Path,
     originals: &[(String, Vec<u8>)],
-    sources: &[ReplacementSource],
+    sources: &[replace::ReplacementSource],
 ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
     let outcome = mneme_doc::Documents::new(workspace).import_working_files(request.clone());
     let revisions = match outcome {
@@ -1887,7 +1712,7 @@ fn commit_replacement_batch(
 fn restore_replacement_files(
     root: &std::path::Path,
     originals: &[(String, Vec<u8>)],
-    sources: &[ReplacementSource],
+    sources: &[replace::ReplacementSource],
     count: usize,
 ) -> Option<String> {
     let bounded_count = count.min(originals.len()).min(sources.len());
@@ -1947,7 +1772,7 @@ fn import_render_config() -> mneme_doc::RenderConfig {
 
 /// The idempotency key for creating one note from exact source bytes.
 fn created_source_key(
-    source: &SourceAtPath<'_>,
+    source: &creation::SourceAtPath<'_>,
     base: mneme_core::WorkspaceRevisionId,
     bytes: &[u8],
 ) -> String {
@@ -2131,13 +1956,13 @@ fn catalog_notes(
 fn finish_replacement_review(
     review: ReplacementReviewBuilder<'_>,
     query: String,
-) -> Result<ReplacementPreview, crate::model::UiError> {
+) -> Result<replace::ReplacementPreview, crate::model::UiError> {
     if review.sources.is_empty() {
         return Err(crate::model::UiError::State(
             "no matching text was found in the searched notes".to_owned(),
         ));
     }
-    Ok(ReplacementPreview {
+    Ok(replace::ReplacementPreview {
         metadata: catalog_metadata(review.index.key()),
         query,
         find: review.find.to_owned(),
@@ -2200,7 +2025,7 @@ fn read_history_page(
     vault: &Vault,
     document: mneme_core::RecordId,
     before_sequence: Option<u64>,
-) -> Result<NoteHistoryPage, crate::model::UiError> {
+) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
     let workspace = vault.open_workspace_handle()?;
     let snapshot = workspace.snapshot()?;
     let suppressions = workspace.active_suppressions()?;
@@ -2238,7 +2063,7 @@ fn read_history_page_entries(
     vault: &Vault,
     history: HistorySnapshot,
     before_sequence: Option<u64>,
-) -> Result<NoteHistoryPage, crate::model::UiError> {
+) -> Result<revisions::NoteHistoryPage, crate::model::UiError> {
     let HistorySnapshot {
         workspace,
         snapshot,
@@ -2263,7 +2088,7 @@ fn read_history_page_entries(
     let current_size = history_byte_size(current_bytes.len())?;
     let entries = history_entries(retained.documents, &reader, current_size)?;
     check_history_snapshot(&workspace, &snapshot)?;
-    Ok(NoteHistoryPage {
+    Ok(revisions::NoteHistoryPage {
         entries,
         has_more: page.has_more,
         next_before_sequence: page.next_before_sequence,
@@ -2300,7 +2125,7 @@ fn history_entries(
     documents: Vec<(mneme_store::RecordRevisionCommit, mneme_doc::DocumentView)>,
     reader: &HistorySourceReader,
     current_size: i64,
-) -> Result<Vec<NoteHistoryEntry>, crate::model::UiError> {
+) -> Result<Vec<revisions::NoteHistoryEntry>, crate::model::UiError> {
     let mut entries = Vec::with_capacity(documents.len());
     for (entry, document) in documents {
         if reader.is_forgotten(&entry.record) {
@@ -2313,7 +2138,7 @@ fn history_entries(
         let current_minus_revision_bytes = current_size.checked_sub(size).ok_or_else(|| {
             crate::model::UiError::State("history source size change overflows".to_owned())
         })?;
-        entries.push(NoteHistoryEntry {
+        entries.push(revisions::NoteHistoryEntry {
             revision: entry.commit.revision,
             sequence: entry.commit.sequence,
             actor: entry.commit.actor,
@@ -2410,8 +2235,8 @@ fn history_source_unavailable() -> crate::model::UiError {
     crate::model::UiError::State("history source is no longer retained".to_owned())
 }
 
-fn empty_history_page(snapshot: &mneme_store::Snapshot) -> NoteHistoryPage {
-    NoteHistoryPage {
+fn empty_history_page(snapshot: &mneme_store::Snapshot) -> revisions::NoteHistoryPage {
+    revisions::NoteHistoryPage {
         entries: Vec::new(),
         has_more: false,
         next_before_sequence: None,
@@ -2545,16 +2370,6 @@ impl HistorySourceReader {
     }
 }
 
-/// Borrowed note inputs for committing already-authored text at a logical path.
-pub struct SourceAtPath<'a> {
-    /// Human-readable note title.
-    pub title: &'a str,
-    /// Vault-relative logical path.
-    pub path: &'a str,
-    /// Exact source text to commit.
-    pub text: &'a str,
-}
-
 /// Report a document-layer failure against the note path the reader chose.
 fn document_error(error: mneme_doc::DocumentError, path: &str) -> crate::model::UiError {
     match error {
@@ -2606,8 +2421,8 @@ fn note_change(
     title: Option<String>,
     current_title: String,
     revision: mneme_doc::DocumentRevision,
-) -> Result<NoteChange, crate::model::UiError> {
-    Ok(NoteChange {
+) -> Result<creation::NoteChange, crate::model::UiError> {
+    Ok(creation::NoteChange {
         document,
         title: title.unwrap_or(current_title),
         path: path.to_owned(),
@@ -2641,9 +2456,10 @@ pub(crate) fn validate_title(title: &str) -> Result<String, crate::model::UiErro
             "note title is required".to_owned(),
         ));
     }
-    if title.chars().count() > NOTE_TITLE_LIMIT {
+    if title.chars().count() > creation::NOTE_TITLE_LIMIT {
         return Err(crate::model::UiError::State(format!(
-            "note title exceeds {NOTE_TITLE_LIMIT} characters"
+            "note title exceeds {} characters",
+            creation::NOTE_TITLE_LIMIT
         )));
     }
     if title.chars().any(char::is_control) {
@@ -2667,7 +2483,7 @@ mod tests {
     #[test]
     fn titles_reject_empty_long_and_control_input() {
         assert!(validate_title("  ").is_err());
-        assert!(validate_title(&"x".repeat(NOTE_TITLE_LIMIT + 1)).is_err());
+        assert!(validate_title(&"x".repeat(creation::NOTE_TITLE_LIMIT + 1)).is_err());
         assert!(validate_title("bad\u{7}title").is_err());
         assert_eq!(
             validate_title("  Good\tTitle ").expect("title"),
@@ -2678,7 +2494,7 @@ mod tests {
     #[test]
     fn workspace_path_resolution_prefers_explicit_then_xdg_then_home() {
         assert_eq!(
-            workspace_path_for(
+            creation::workspace_path_for(
                 Some(std::path::PathBuf::from("/explicit")),
                 Some(std::path::PathBuf::from("/xdg")),
                 Some(std::path::PathBuf::from("/home/user")),
@@ -2686,7 +2502,7 @@ mod tests {
             std::path::PathBuf::from("/explicit")
         );
         assert_eq!(
-            workspace_path_for(
+            creation::workspace_path_for(
                 None,
                 Some(std::path::PathBuf::from("/xdg")),
                 Some(std::path::PathBuf::from("/home/user")),
@@ -2694,11 +2510,11 @@ mod tests {
             std::path::PathBuf::from("/xdg/mneme")
         );
         assert_eq!(
-            workspace_path_for(None, None, Some(std::path::PathBuf::from("/home/user"))),
+            creation::workspace_path_for(None, None, Some(std::path::PathBuf::from("/home/user"))),
             std::path::PathBuf::from("/home/user/.local/share/mneme")
         );
         assert_eq!(
-            workspace_path_for(None, None, None),
+            creation::workspace_path_for(None, None, None),
             std::path::PathBuf::from("./mneme")
         );
     }
@@ -2706,7 +2522,7 @@ mod tests {
     #[test]
     fn workspace_path_resolution_ignores_empty_and_relative_values() {
         assert_eq!(
-            workspace_path_for(
+            creation::workspace_path_for(
                 Some(std::path::PathBuf::from("")),
                 Some(std::path::PathBuf::from("relative/data")),
                 Some(std::path::PathBuf::from("/home/user")),
@@ -2714,7 +2530,7 @@ mod tests {
             std::path::PathBuf::from("/home/user/.local/share/mneme")
         );
         assert_eq!(
-            workspace_path_for(
+            creation::workspace_path_for(
                 Some(std::path::PathBuf::from("")),
                 Some(std::path::PathBuf::from("")),
                 Some(std::path::PathBuf::from("")),
@@ -2722,7 +2538,7 @@ mod tests {
             std::path::PathBuf::from("./mneme")
         );
         assert_eq!(
-            workspace_path_for(None, Some(std::path::PathBuf::from("/xdg")), None),
+            creation::workspace_path_for(None, Some(std::path::PathBuf::from("/xdg")), None),
             std::path::PathBuf::from("/xdg/mneme")
         );
     }

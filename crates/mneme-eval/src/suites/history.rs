@@ -112,7 +112,7 @@ fn metadata_case(case: &crate::cases::Case) -> Result<(), String> {
 fn verify_engine_metadata(
     vault: &mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::NoteHistoryEntry],
+    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
     expected_actor: &str,
 ) -> Result<(), String> {
     let workspace = vault
@@ -143,7 +143,7 @@ fn verify_engine_metadata(
 fn verify_size_changes(
     vault: &mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::NoteHistoryEntry],
+    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
     current: Option<&String>,
 ) -> Result<(), String> {
     let current = current.ok_or_else(|| "fixture has no current source".to_owned())?;
@@ -353,7 +353,7 @@ fn forgotten_case(case: &crate::cases::Case) -> Result<(), String> {
 fn sequence_for_source(
     vault: &mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::NoteHistoryEntry],
+    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
     expected_source: &str,
 ) -> Result<u64, String> {
     for entry in entries {

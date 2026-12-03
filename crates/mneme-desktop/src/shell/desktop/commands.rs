@@ -635,7 +635,7 @@ pub(super) enum NoteInstruction {
         replacement: String,
     },
     /// Commit a reviewed replacement as one batch revision.
-    CommitReplace(std::sync::Arc<mneme_desktop::notes::ReplacementPreview>),
+    CommitReplace(std::sync::Arc<mneme_desktop::notes::replace::ReplacementPreview>),
     /// A change the reader decided on: a plugin's edit or import, or a comment.
     Review(ReviewInstruction),
 }
@@ -807,7 +807,7 @@ pub(super) enum CommandOutcome {
     },
     DraftInventory(mneme_desktop::model::views::persistence::DraftInventory),
     /// A reviewable set of proposed search replacements.
-    ReplacementPreview(Box<mneme_desktop::notes::ReplacementPreview>),
+    ReplacementPreview(Box<mneme_desktop::notes::replace::ReplacementPreview>),
     /// The one revision that committed the reviewed replacement.
     Replaced {
         documents: usize,
@@ -1298,7 +1298,7 @@ fn commit_clip(
     clipped: &mneme_desktop::notes::workers::clip::ImportedSource,
 ) -> Result<mneme_core::RecordId, CommandFailure> {
     vault
-        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
             title: &clipped.title,
             format: mneme_notes::Format::Markdown,
             source: &clipped.source,
@@ -1365,7 +1365,7 @@ fn create_from_template_command(
     note: TemplateNote,
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
-        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
             title: &note.title,
             format: note.format,
             source: &note.source,
@@ -1395,7 +1395,7 @@ fn daily_command(
     note: DailyNote,
 ) -> Result<CommandOutcome, CommandFailure> {
     let (document, is_created) = vault
-        .open_or_create_daily(crate::notes::SourceAtPath {
+        .open_or_create_daily(crate::notes::creation::SourceAtPath {
             title: &note.title,
             path: &note.path,
             text: &note.source,
@@ -1454,7 +1454,7 @@ fn template_status(unknown_variables: &[String], is_utc_fallback: bool) -> Optio
 fn move_command(
     document: mneme_core::RecordId,
     label: &'static str,
-    result: Result<mneme_desktop::notes::NoteChange, mneme_desktop::model::UiError>,
+    result: Result<mneme_desktop::notes::creation::NoteChange, mneme_desktop::model::UiError>,
 ) -> Result<CommandOutcome, CommandFailure> {
     match result {
         Ok(change) => Ok(CommandOutcome::Opened {
@@ -1537,7 +1537,7 @@ fn preview_replace_command(
 
 fn commit_replace_command(
     vault: &mneme_desktop::notes::Vault,
-    preview: std::sync::Arc<mneme_desktop::notes::ReplacementPreview>,
+    preview: std::sync::Arc<mneme_desktop::notes::replace::ReplacementPreview>,
 ) -> Result<CommandOutcome, CommandFailure> {
     let documents = preview.sources.len();
     vault
@@ -2601,7 +2601,7 @@ fn apply_note_deletion(
 
 fn apply_replacement_preview(
     state: &mut State,
-    preview: Box<mneme_desktop::notes::ReplacementPreview>,
+    preview: Box<mneme_desktop::notes::replace::ReplacementPreview>,
 ) -> iced::Task<Message> {
     state.replacement_message = format!(
         "{} line changes across {} notes · review before committing",

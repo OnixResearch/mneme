@@ -29,7 +29,7 @@ pub struct ExplorerQuery {
     pub epistemic: super::EpistemicFilter,
     /// Constant-Potts-Model resolution `gamma in {0.1, 0.25, 0.5}` used when
     /// `grouping == ExplorerGrouping::Community`.
-    pub leiden_resolution: super::super::leiden::CpmResolution,
+    pub leiden_resolution: super::super::leiden::types::CpmResolution,
 }
 
 impl Default for ExplorerQuery {
@@ -45,7 +45,7 @@ impl Default for ExplorerQuery {
             cluster_filter: None,
             grouping: super::ExplorerGrouping::Component,
             epistemic: super::EpistemicFilter::AllActive,
-            leiden_resolution: super::super::leiden::CpmResolution::Balanced,
+            leiden_resolution: super::super::leiden::types::CpmResolution::Balanced,
         }
     }
 }

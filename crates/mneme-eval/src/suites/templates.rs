@@ -134,7 +134,7 @@ fn create_template_note(
     source: &str,
 ) -> Result<mneme_core::RecordId, String> {
     vault
-        .create_note_from_source(mneme_desktop::notes::AuthoredNote {
+        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
             title: &expectation.title,
             format: format_named(&expectation.format)?,
             source,
@@ -205,7 +205,7 @@ fn create_fixture_note(vault: &mneme_desktop::notes::Vault, note: &Note) -> Resu
     vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::AuthoredNote {
+            mneme_desktop::notes::creation::AuthoredNote {
                 title: &note.title,
                 format: note_format(&note.path)?,
                 source: &note.source,
