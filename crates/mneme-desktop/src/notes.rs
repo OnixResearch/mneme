@@ -150,6 +150,11 @@ struct ReplacementCommitInputs {
     originals: Vec<(String, Vec<u8>)>,
 }
 
+struct ReplacementText<'a> {
+    find: &'a str,
+    replacement: &'a str,
+}
+
 /// A revision-bound, reviewed set of literal source replacements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplacementPreview {
@@ -673,40 +678,14 @@ impl Vault {
         let sources = reads.list_sources_in(&self.scope);
         let suppressions = workspace.active_suppressions()?;
         let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
-        let has_media = sources.iter().any(|source| {
-            source
-                .source
-                .as_deref()
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .is_some_and(|text| !mneme_notes::linking::media::references(text).is_empty())
-        });
-        let view = if has_media {
-            Some(crate::model::media::recognition_view(
-                &mut workspace,
-                &reads,
-            )?)
-        } else {
-            None
-        };
-        let recognition = CatalogRecognition {
-            selections: view
-                .as_ref()
-                .map(|view| view.capture_selections(Some(&self.scope)))
-                .unwrap_or_default(),
-            view: view.as_ref(),
-            scope: &self.scope,
-        };
-        let notes = sources
-            .into_iter()
-            .filter(|source| !is_forgotten(&suppressions, source.document_id))
-            .map(|source| catalog_note(&drafts, source, &recognition))
-            .collect();
+        let view = sources
+            .iter()
+            .any(references_media)
+            .then(|| crate::model::media::recognition_view(&mut workspace, &reads))
+            .transpose()?;
+        let notes = catalog_notes(sources, &suppressions, &drafts, view.as_ref(), &self.scope);
         Ok(mneme_notes::ports::Catalog {
-            key: mneme_notes::ports::CatalogKey {
-                revision: reads.revision(),
-                generation: reads.eligibility_generation(),
-                scope: self.scope.clone(),
-            },
+            key: catalog_key(&reads, &self.scope),
             notes,
         })
     }
@@ -1303,22 +1282,21 @@ impl Vault {
             mneme_notes::search::run(&index, query, mneme_notes::search::SEARCH_RESULT_LIMIT)
                 .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
         require_exhaustive_replacement_search(&index, &report)?;
-        self.preview_from_report(&index, report, find, replacement)
+        self.preview_from_report(&index, report, ReplacementText { find, replacement })
     }
 
     fn preview_from_report(
         &self,
         index: &mneme_notes::vault::NoteIndex,
         report: mneme_notes::search::Report,
-        find: &str,
-        replacement: &str,
+        text: ReplacementText<'_>,
     ) -> Result<ReplacementPreview, crate::model::UiError> {
         let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         let mut review = ReplacementReviewBuilder {
             index,
             drafts: &drafts,
-            find,
-            replacement,
+            find: text.find,
+            replacement: text.replacement,
             source_bytes: 0,
             sources: Vec::with_capacity(report.hits.len().min(mneme_doc::MAX_BATCH_DOCUMENTS)),
             changes: Vec::new(),
@@ -1326,19 +1304,7 @@ impl Vault {
         for hit in report.hits {
             review.append_hit(hit)?;
         }
-        if review.sources.is_empty() {
-            return Err(crate::model::UiError::State(
-                "no matching text was found in the searched notes".to_owned(),
-            ));
-        }
-        Ok(ReplacementPreview {
-            metadata: catalog_metadata(index.key()),
-            query: report.query,
-            find: find.to_owned(),
-            replacement: replacement.to_owned(),
-            changes: review.changes,
-            sources: review.sources,
-        })
+        finish_replacement_review(review, report.query)
     }
 
     /// Commit a reviewed replacement as one revision, updating the working files too.
@@ -1347,13 +1313,7 @@ impl Vault {
         preview: &ReplacementPreview,
     ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
         validate_replacement_preview(preview)?;
-        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        if let Some(failure) = crate::model::opening::recover_workspace(
-            &mut workspace,
-            crate::model::opening::OpenRecovery::Publications,
-        ) {
-            return Err(crate::model::UiError::State(failure));
-        }
+        let mut workspace = self.workspace_for_replacement()?;
         let index = self.index()?;
         let metadata = catalog_metadata(index.key());
         let base_revision = workspace.current_revision()?;
@@ -1365,14 +1325,29 @@ impl Vault {
         } = replacement_commit_inputs(&self.root, &index, &drafts, preview)?;
         let request =
             replacement_batch_request(&self.actor, &self.scope, base_revision, preview, documents);
-        stage_replacement_files(&self.root, &originals, &preview.sources)?;
-        commit_replacement_batch(
+        self.stage_replacement(&mut workspace, request, &originals, &preview.sources)
+    }
+
+    fn workspace_for_replacement(&self) -> Result<mneme_store::Workspace, crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        if let Some(failure) = crate::model::opening::recover_workspace(
             &mut workspace,
-            request,
-            &self.root,
-            &originals,
-            &preview.sources,
-        )
+            crate::model::opening::OpenRecovery::Publications,
+        ) {
+            return Err(crate::model::UiError::State(failure));
+        }
+        Ok(workspace)
+    }
+
+    fn stage_replacement(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        request: mneme_doc::BatchImportRequest,
+        originals: &[(String, Vec<u8>)],
+        sources: &[ReplacementSource],
+    ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
+        stage_replacement_files(&self.root, originals, sources)?;
+        commit_replacement_batch(workspace, request, &self.root, originals, sources)
     }
 
     /// Derive outgoing links and backlinks for one committed note.
@@ -2111,6 +2086,65 @@ fn recognized_text(
             })
             .collect(),
     }
+}
+
+fn catalog_key(
+    reads: &mneme_doc::DocumentReads,
+    scope: &mneme_core::ScopeId,
+) -> mneme_notes::ports::CatalogKey {
+    mneme_notes::ports::CatalogKey {
+        revision: reads.revision(),
+        generation: reads.eligibility_generation(),
+        scope: scope.clone(),
+    }
+}
+
+fn references_media(source: &mneme_doc::DocumentSource) -> bool {
+    source
+        .source
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .is_some_and(|text| !mneme_notes::linking::media::references(text).is_empty())
+}
+
+fn catalog_notes(
+    sources: Vec<mneme_doc::DocumentSource>,
+    suppressions: &[mneme_store::RetentionSuppression],
+    drafts: &crate::model::views::persistence::DraftStore,
+    view: Option<&mneme_memory::View>,
+    scope: &mneme_core::ScopeId,
+) -> Vec<mneme_notes::ports::CatalogNote> {
+    let recognition = CatalogRecognition {
+        selections: view
+            .map(|view| view.capture_selections(Some(scope)))
+            .unwrap_or_default(),
+        view,
+        scope,
+    };
+    sources
+        .into_iter()
+        .filter(|source| !is_forgotten(suppressions, source.document_id))
+        .map(|source| catalog_note(drafts, source, &recognition))
+        .collect()
+}
+
+fn finish_replacement_review(
+    review: ReplacementReviewBuilder<'_>,
+    query: String,
+) -> Result<ReplacementPreview, crate::model::UiError> {
+    if review.sources.is_empty() {
+        return Err(crate::model::UiError::State(
+            "no matching text was found in the searched notes".to_owned(),
+        ));
+    }
+    Ok(ReplacementPreview {
+        metadata: catalog_metadata(review.index.key()),
+        query,
+        find: review.find.to_owned(),
+        replacement: review.replacement.to_owned(),
+        changes: review.changes,
+        sources: review.sources,
+    })
 }
 
 /// One authorized document as a catalog note, its source decoded as text.

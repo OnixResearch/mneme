@@ -519,18 +519,8 @@ impl super::Vault {
         let conflict = &review.conflict;
         let (original, base) =
             self.check_reviewed_note(workspace, &conflict.original, review.note)?;
-        let inventory = crate::model::views::persistence::DraftStore::new(&self.root)
-            .discover(review.note.document);
-        if !inventory.complete || !inventory.candidates.is_empty() {
-            return Err(crate::model::UiError::State(format!(
-                "could not establish that {} has no unsaved changes; save or discard drafts first",
-                conflict.original
-            )));
-        }
-        let copy = working_bytes(&self.root, &conflict.copy)?;
-        if digest(&copy) != review.copy_digest {
-            return Err(stale_review(&conflict.copy));
-        }
+        self.require_conflict_draft_free(review)?;
+        let copy = self.read_reviewed_copy(review)?;
         let expected_note = match resolution {
             Resolution::UseOther => {
                 self.save_reviewed_copy(workspace, review, base, original, &copy)?
@@ -538,6 +528,13 @@ impl super::Vault {
             Resolution::KeepCurrent | Resolution::KeepBoth => review.note,
         };
         let result = self.consume_reviewed_copy(workspace, review, expected_note, resolution);
+        Self::conflict_cleanup_result(resolution, result)
+    }
+
+    fn conflict_cleanup_result(
+        resolution: Resolution,
+        result: Result<String, crate::model::UiError>,
+    ) -> Result<String, crate::model::UiError> {
         match resolution {
             Resolution::UseOther => result.map_err(|error| {
                 crate::model::UiError::Conflict(format!(
@@ -546,6 +543,33 @@ impl super::Vault {
             }),
             Resolution::KeepCurrent | Resolution::KeepBoth => result,
         }
+    }
+
+    fn require_conflict_draft_free(
+        &self,
+        review: &ConflictReview,
+    ) -> Result<(), crate::model::UiError> {
+        let inventory = crate::model::views::persistence::DraftStore::new(&self.root)
+            .discover(review.note.document);
+        if !inventory.complete || !inventory.candidates.is_empty() {
+            return Err(crate::model::UiError::State(format!(
+                "could not establish that {} has no unsaved changes; save or discard drafts first",
+                review.conflict.original
+            )));
+        }
+        Ok(())
+    }
+
+    fn read_reviewed_copy(
+        &self,
+        review: &ConflictReview,
+    ) -> Result<Vec<u8>, crate::model::UiError> {
+        let path = &review.conflict.copy;
+        let copy = working_bytes(&self.root, path)?;
+        if digest(&copy) != review.copy_digest {
+            return Err(stale_review(path));
+        }
+        Ok(copy)
     }
 
     fn check_reviewed_note(
