@@ -10,7 +10,7 @@ pub(crate) enum Command {
     /// Retain an exact PNG/JPEG or PDF and create its note, without inference.
     Import(ImportArgs),
     /// Convert a retained PDF into a derived AsciiDoc companion and/or EPUB 3 export.
-    Convert(convert::ConvertArgs),
+    Convert(convert::Args),
     /// Recognize pending pages; Ctrl-C durably stops and reaps the worker.
     Recognize(jobs::Args),
     /// Explicitly retry uncertain/failed/cancelled pages and continue the job.
@@ -117,7 +117,7 @@ pub(crate) struct ImportArgs {
     renderer: Option<std::path::PathBuf>,
     /// Optionally convert an imported PDF immediately into AsciiDoc and/or EPUB 3.
     #[arg(long, value_enum)]
-    convert: Option<convert::ConvertFormat>,
+    convert: Option<convert::Format>,
 }
 
 fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
@@ -165,23 +165,20 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
             ));
         }
         let scope = crate::parse_scope_id(&args.scope)?;
-        Some(convert::convert_source(
+        Some(convert::export_source(
             &args.root,
             &args.actor,
             &scope,
             imported.capture,
-            convert::ConvertOptions {
+            convert::Options {
                 format,
-                backend: convert::ConvertBackend::Auto,
+                backend: convert::Backend::Auto,
                 out: None,
                 allow_network: false,
                 source_url: None,
                 title: args.title.as_deref(),
                 path: None,
-                retain_epub: matches!(
-                    format,
-                    convert::ConvertFormat::Epub | convert::ConvertFormat::Both
-                ),
+                retain_epub: matches!(format, convert::Format::Epub | convert::Format::Both),
             },
         )?)
     } else {

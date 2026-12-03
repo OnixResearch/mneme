@@ -2,7 +2,7 @@
 
 /// Canonical bibliographic identifier supported by `mneme ingest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PaperIdentifier {
+pub(crate) enum PaperId {
     Arxiv {
         /// Version-stripped canonical arXiv ID (e.g. `2611.18859` or `hep-th/9901001`).
         canonical: String,
@@ -15,7 +15,7 @@ pub(crate) enum PaperIdentifier {
     },
 }
 
-impl PaperIdentifier {
+impl PaperId {
     /// Canonical `external-id` string (e.g. `arxiv:2611.18859` or `doi:10.1145/12345`).
     pub(crate) fn external_id(&self) -> String {
         match self {
@@ -31,7 +31,7 @@ impl PaperIdentifier {
 /// `arXiv:`/`arxiv:` prefixes, and `https://arxiv.org/{abs,pdf}/<id>` URLs.
 /// Refuses empty strings, whitespace, path traversal, queries, fragments, and
 /// malformed identifiers.
-pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperIdentifier, String> {
+pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperId, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("arXiv ID must not be empty".to_owned());
@@ -54,7 +54,7 @@ pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperIdentifier, String> {
             Some(v) => format!("{query_base}{v}"),
             None => query_base,
         };
-        return Ok(PaperIdentifier::Arxiv {
+        return Ok(PaperId::Arxiv {
             canonical: canonical_base,
             query_id,
         });
@@ -65,7 +65,7 @@ pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperIdentifier, String> {
             Some(v) => format!("{query_base}{v}"),
             None => query_base,
         };
-        return Ok(PaperIdentifier::Arxiv {
+        return Ok(PaperId::Arxiv {
             canonical: canonical_base,
             query_id,
         });
@@ -80,7 +80,7 @@ pub(crate) fn parse_arxiv_id(raw: &str) -> Result<PaperIdentifier, String> {
 /// `https://doi.org/<doi>` / `https://dx.doi.org/<doi>` URLs.
 /// Refuses empty strings, whitespace, control characters, path traversal, and
 /// malformed registrant/suffix syntax.
-pub(crate) fn parse_doi(raw: &str) -> Result<PaperIdentifier, String> {
+pub(crate) fn parse_doi(raw: &str) -> Result<PaperId, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("DOI must not be empty".to_owned());
@@ -121,7 +121,7 @@ pub(crate) fn parse_doi(raw: &str) -> Result<PaperIdentifier, String> {
         return Err(format!("malformed DOI suffix: {raw}"));
     }
 
-    Ok(PaperIdentifier::Doi {
+    Ok(PaperId::Doi {
         canonical: stripped.to_ascii_lowercase(),
     })
 }
@@ -167,7 +167,7 @@ fn split_arxiv_version(input: &str) -> Result<(&str, Option<String>), String> {
     // Only treat `vN` as a version suffix if everything after `v` is ASCII digits
     // and the part before `v` ends with a digit (so old-style archive names with `v`
     // like `math-ph/0101001` are not mis-split).
-    let after = &input[v_pos + 1..];
+    let after = &input[v_pos.saturating_add(1)..];
     let before = &input[..v_pos];
     if !after.is_empty()
         && after.bytes().all(|b| b.is_ascii_digit())
@@ -227,35 +227,35 @@ mod tests {
     fn parses_new_and_old_arxiv_ids() {
         assert_eq!(
             parse_arxiv_id("2611.18859"),
-            Ok(PaperIdentifier::Arxiv {
+            Ok(PaperId::Arxiv {
                 canonical: "2611.18859".to_owned(),
                 query_id: "2611.18859".to_owned(),
             })
         );
         assert_eq!(
             parse_arxiv_id("arXiv:2611.18859v2"),
-            Ok(PaperIdentifier::Arxiv {
+            Ok(PaperId::Arxiv {
                 canonical: "2611.18859".to_owned(),
                 query_id: "2611.18859v2".to_owned(),
             })
         );
         assert_eq!(
             parse_arxiv_id("https://arxiv.org/abs/2203.16684"),
-            Ok(PaperIdentifier::Arxiv {
+            Ok(PaperId::Arxiv {
                 canonical: "2203.16684".to_owned(),
                 query_id: "2203.16684".to_owned(),
             })
         );
         assert_eq!(
             parse_arxiv_id("https://arxiv.org/pdf/2203.16684v1.pdf"),
-            Ok(PaperIdentifier::Arxiv {
+            Ok(PaperId::Arxiv {
                 canonical: "2203.16684".to_owned(),
                 query_id: "2203.16684v1".to_owned(),
             })
         );
         assert_eq!(
             parse_arxiv_id("hep-th/9901001v1"),
-            Ok(PaperIdentifier::Arxiv {
+            Ok(PaperId::Arxiv {
                 canonical: "hep-th/9901001".to_owned(),
                 query_id: "hep-th/9901001v1".to_owned(),
             })
@@ -284,19 +284,19 @@ mod tests {
     fn parses_and_normalizes_dois() {
         assert_eq!(
             parse_doi("10.48550/arXiv.2611.18859"),
-            Ok(PaperIdentifier::Doi {
+            Ok(PaperId::Doi {
                 canonical: "10.48550/arxiv.2611.18859".to_owned(),
             })
         );
         assert_eq!(
             parse_doi("https://doi.org/10.1145/358916.361990"),
-            Ok(PaperIdentifier::Doi {
+            Ok(PaperId::Doi {
                 canonical: "10.1145/358916.361990".to_owned(),
             })
         );
         assert_eq!(
             parse_doi("DOI: 10.1000/182"),
-            Ok(PaperIdentifier::Doi {
+            Ok(PaperId::Doi {
                 canonical: "10.1000/182".to_owned(),
             })
         );

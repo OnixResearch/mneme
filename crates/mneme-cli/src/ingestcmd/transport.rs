@@ -11,9 +11,9 @@ pub(crate) trait HttpTransport {
 }
 
 /// Production HTTP transport backed by `curl` (HTTPS/HTTP with redirects and timeouts).
-pub(crate) struct CurlTransport;
+pub(crate) struct Curl;
 
-impl HttpTransport for CurlTransport {
+impl HttpTransport for Curl {
     fn get(&self, url: &str, accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return Err(format!("refusing non-HTTP(S) URL: {url}"));
@@ -62,12 +62,12 @@ impl HttpTransport for CurlTransport {
 }
 
 #[cfg(test)]
-pub(crate) struct MockTransport {
+pub(crate) struct Mock {
     responses: std::collections::BTreeMap<String, Result<Vec<u8>, String>>,
 }
 
 #[cfg(test)]
-impl MockTransport {
+impl Mock {
     pub(crate) fn new() -> Self {
         Self {
             responses: std::collections::BTreeMap::new(),
@@ -84,7 +84,7 @@ impl MockTransport {
 }
 
 #[cfg(test)]
-impl HttpTransport for MockTransport {
+impl HttpTransport for Mock {
     fn get(&self, url: &str, _accept: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         let result = self
             .responses

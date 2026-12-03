@@ -1,7 +1,5 @@
 //! Convert retained PDFs into searchable AsciiDoc companions and EPUB 3 exports.
 
-use super::epub::{IrBlock, IrDocument, IrSection};
-
 const MAX_TOOL_SECONDS: u64 = 60;
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INFO_BYTES: usize = 256 * 1024;
@@ -9,14 +7,14 @@ const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum ConvertFormat {
+pub(crate) enum Format {
     Adoc,
     Epub,
     Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum ConvertBackend {
+pub(crate) enum Backend {
     Auto,
     ArxivHtml,
     Pdftotext,
@@ -25,17 +23,17 @@ pub(crate) enum ConvertBackend {
 }
 
 #[derive(clap::Args)]
-pub(crate) struct ConvertArgs {
+pub(crate) struct Args {
     root: std::path::PathBuf,
     #[arg(long)]
     scope: String,
     /// Source pin: SOURCE/REVISION, SOURCE@REVISION, or mneme-pages:SOURCE/REVISION.
     #[arg(long)]
     source: String,
-    #[arg(long, value_enum, default_value_t = ConvertFormat::Adoc)]
-    format: ConvertFormat,
-    #[arg(long, value_enum, default_value_t = ConvertBackend::Auto)]
-    backend: ConvertBackend,
+    #[arg(long, value_enum, default_value_t = Format::Adoc)]
+    format: Format,
+    #[arg(long, value_enum, default_value_t = Backend::Auto)]
+    backend: Backend,
     /// Optional output directory for `.adoc` / `.epub` exports.
     #[arg(long)]
     out: Option<std::path::PathBuf>,
@@ -58,15 +56,15 @@ pub(crate) struct ConvertArgs {
     retain_epub: bool,
 }
 
-pub(crate) fn run(args: &ConvertArgs) -> Result<std::process::ExitCode, crate::CliError> {
+pub(crate) fn run(args: &Args) -> Result<std::process::ExitCode, crate::CliError> {
     let scope = crate::parse_scope_id(&args.scope)?;
     let source_pin = parse_source_pin(&args.source)?;
-    let result = convert_source(
+    let result = export_source(
         &args.root,
         &args.actor,
         &scope,
         source_pin,
-        ConvertOptions {
+        Options {
             format: args.format,
             backend: args.backend,
             out: args.out.as_deref(),
@@ -81,9 +79,9 @@ pub(crate) fn run(args: &ConvertArgs) -> Result<std::process::ExitCode, crate::C
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-pub(crate) struct ConvertOptions<'a> {
-    pub format: ConvertFormat,
-    pub backend: ConvertBackend,
+pub(crate) struct Options<'a> {
+    pub format: Format,
+    pub backend: Backend,
     pub out: Option<&'a std::path::Path>,
     pub allow_network: bool,
     pub source_url: Option<&'a str>,
@@ -92,12 +90,12 @@ pub(crate) struct ConvertOptions<'a> {
     pub retain_epub: bool,
 }
 
-pub(crate) fn convert_source(
+pub(crate) fn export_source(
     root: &std::path::Path,
     actor: &str,
     scope: &mneme_core::ScopeId,
     source_pin: mneme_core::SourcePin,
-    options: ConvertOptions<'_>,
+    options: Options<'_>,
 ) -> Result<serde_json::Value, crate::CliError> {
     let vault = mneme_desktop::notes::Vault::open(root, actor, scope.clone());
     let pdf_bytes = vault.page_original(source_pin).map_err(super::failure)?;
@@ -135,7 +133,7 @@ pub(crate) fn convert_source(
     }
 
     let mut adoc_json = serde_json::Value::Null;
-    if matches!(options.format, ConvertFormat::Adoc | ConvertFormat::Both) {
+    if matches!(options.format, Format::Adoc | Format::Both) {
         let adoc_text = render_asciidoc(&extracted.ir, source_pin, &pdf_sha256, &derivation);
         let mut workspace = mneme_store::Workspace::open(root, crate::workspace_config())
             .map_err(super::failure)?;
@@ -181,7 +179,7 @@ pub(crate) fn convert_source(
     }
 
     let mut epub_json = serde_json::Value::Null;
-    if matches!(options.format, ConvertFormat::Epub | ConvertFormat::Both) {
+    if matches!(options.format, Format::Epub | Format::Both) {
         let book_id = format!(
             "urn:mneme:pages:{}:{}",
             source_pin.source().to_hex(),
@@ -330,20 +328,20 @@ fn parse_source_pin(named: &str) -> Result<mneme_core::SourcePin, crate::CliErro
 }
 
 struct Extracted {
-    ir: IrDocument,
+    ir: super::epub::IrDocument,
     backend: String,
     backend_version: String,
 }
 
 fn extract_ir(
     pdf_bytes: &[u8],
-    backend: ConvertBackend,
+    backend: Backend,
     allow_network: bool,
     source_url: Option<&str>,
     title_override: Option<&str>,
 ) -> Result<Extracted, crate::CliError> {
     match backend {
-        ConvertBackend::ArxivHtml => {
+        Backend::ArxivHtml => {
             if !allow_network {
                 return Err(crate::CliError::Message(
                     "arxiv-html backend requires --allow-network".to_owned(),
@@ -356,18 +354,18 @@ fn extract_ir(
             })?;
             extract_via_arxiv_html(&arxiv_id, title_override)
         }
-        ConvertBackend::Pdftotext => {
+        Backend::Pdftotext => {
             extract_via_pdftotext(pdf_bytes, source_url, title_override)
         }
-        ConvertBackend::OcriaNano => Err(crate::CliError::Message(
+        Backend::OcriaNano => Err(crate::CliError::Message(
             "OCR backend 'ocria-nano' is not configured; run 'mneme pages recognize' or configure OCRia-nano-1"
                 .to_owned(),
         )),
-        ConvertBackend::UnlimitedOcr => Err(crate::CliError::Message(
+        Backend::UnlimitedOcr => Err(crate::CliError::Message(
             "OCR backend 'unlimited-ocr' is not configured; run 'mneme pages recognize' or configure Unlimited-OCR"
                 .to_owned(),
         )),
-        ConvertBackend::Auto => {
+        Backend::Auto => {
             if allow_network
                 && let Some(arxiv_id) = source_url.and_then(extract_arxiv_id)
                 && let Ok(extracted) = extract_via_arxiv_html(&arxiv_id, title_override)
@@ -591,15 +589,15 @@ fn run_bounded_tool(
     Ok(out_bytes)
 }
 
-fn read_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, String> {
+fn read_bounded<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     std::io::Read::read_to_end(
-        &mut std::io::Read::take(&mut reader, (limit + 1) as u64),
+        &mut std::io::Read::take(&mut reader, max_bytes.saturating_add(1) as u64),
         &mut buf,
     )
     .map_err(|error| error.to_string())?;
-    if buf.len() > limit {
-        return Err(format!("tool output exceeded {limit} bytes"));
+    if buf.len() > max_bytes {
+        return Err(format!("tool output exceeded {max_bytes} bytes"));
     }
     Ok(buf)
 }
@@ -655,7 +653,7 @@ fn estimate_pdf_page_count(pdf_bytes: &[u8]) -> u32 {
     let mut page_objects = 0_u32;
     let mut rest = text.as_ref();
     while let Some(pos) = rest.find("/Type") {
-        let after_type = rest[pos + "/Type".len()..].trim_start();
+        let after_type = rest[pos.saturating_add("/Type".len())..].trim_start();
         if let Some(after_page) = after_type.strip_prefix("/Page") {
             let is_pages_node = after_page
                 .as_bytes()
@@ -665,7 +663,7 @@ fn estimate_pdf_page_count(pdf_bytes: &[u8]) -> u32 {
                 page_objects = page_objects.saturating_add(1);
             }
         }
-        rest = &rest[pos + "/Type".len()..];
+        rest = &rest[pos.saturating_add("/Type".len())..];
     }
     if page_objects > 0 {
         return page_objects;
@@ -674,21 +672,20 @@ fn estimate_pdf_page_count(pdf_bytes: &[u8]) -> u32 {
 }
 
 fn parse_pdfinfo_metadata(info: &str) -> (Option<String>, Vec<String>) {
-    let mut title = None;
-    let mut authors = Vec::new();
-    for line in info.lines() {
-        if let Some(rest) = line.strip_prefix("Title:") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                title = Some(trimmed.to_owned());
-            }
-        } else if let Some(rest) = line.strip_prefix("Author:") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                authors.push(trimmed.to_owned());
-            }
-        }
-    }
+    let title = info
+        .lines()
+        .filter_map(|line| line.strip_prefix("Title:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .next_back()
+        .map(str::to_owned);
+    let authors = info
+        .lines()
+        .filter_map(|line| line.strip_prefix("Author:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect();
     (title, authors)
 }
 
@@ -698,7 +695,7 @@ fn parse_pdftotext_to_ir(
     meta_title: Option<&str>,
     authors: Vec<String>,
     source_url: Option<&str>,
-) -> IrDocument {
+) -> super::epub::IrDocument {
     let normalized = normalize_hyphenation_and_whitespace(raw_text);
 
     // Prefer explicit override, then PDF /Title metadata, then first non-empty body line.
@@ -714,9 +711,9 @@ fn parse_pdftotext_to_ir(
         .unwrap_or(first_line)
         .to_owned();
 
-    let mut sections: Vec<IrSection> = Vec::new();
+    let mut sections: Vec<super::epub::IrSection> = Vec::new();
     let mut current_heading = "Document".to_owned();
-    let mut current_blocks: Vec<IrBlock> = Vec::new();
+    let mut current_blocks: Vec<super::epub::IrBlock> = Vec::new();
     let mut paragraph_buf = String::new();
 
     for line in normalized.lines() {
@@ -728,14 +725,15 @@ fn parse_pdftotext_to_ir(
         if is_heading_candidate(trimmed) {
             flush_paragraph(&mut paragraph_buf, &mut current_blocks);
             if !current_blocks.is_empty() {
-                sections.push(IrSection {
-                    id: make_section_id(&current_heading, sections.len()),
-                    heading: current_heading,
-                    level: 2,
-                    blocks: std::mem::take(&mut current_blocks),
-                });
+                push_section(
+                    &mut sections,
+                    std::mem::take(&mut current_heading),
+                    2,
+                    std::mem::take(&mut current_blocks),
+                );
             }
-            current_heading = trimmed.to_owned();
+            current_heading.clear();
+            current_heading.push_str(trimmed);
         } else {
             if !paragraph_buf.is_empty() {
                 paragraph_buf.push(' ');
@@ -745,15 +743,10 @@ fn parse_pdftotext_to_ir(
     }
     flush_paragraph(&mut paragraph_buf, &mut current_blocks);
     if !current_blocks.is_empty() || sections.is_empty() {
-        sections.push(IrSection {
-            id: make_section_id(&current_heading, sections.len()),
-            heading: current_heading,
-            level: 2,
-            blocks: current_blocks,
-        });
+        push_section(&mut sections, current_heading, 2, current_blocks);
     }
 
-    IrDocument {
+    super::epub::IrDocument {
         title,
         authors,
         abstract_text: None,
@@ -762,10 +755,25 @@ fn parse_pdftotext_to_ir(
     }
 }
 
-fn flush_paragraph(buf: &mut String, blocks: &mut Vec<IrBlock>) {
+fn push_section(
+    sections: &mut Vec<super::epub::IrSection>,
+    heading: String,
+    level: u8,
+    blocks: Vec<super::epub::IrBlock>,
+) {
+    let id = make_section_id(&heading, sections.len());
+    sections.push(super::epub::IrSection {
+        id,
+        heading,
+        level,
+        blocks,
+    });
+}
+
+fn flush_paragraph(buf: &mut String, blocks: &mut Vec<super::epub::IrBlock>) {
     let trimmed = buf.trim();
     if !trimmed.is_empty() {
-        blocks.push(IrBlock::Paragraph(trimmed.to_owned()));
+        blocks.push(super::epub::IrBlock::Paragraph(trimmed.to_owned()));
     }
     buf.clear();
 }
@@ -804,20 +812,20 @@ fn normalize_hyphenation_and_whitespace(input: &str) -> String {
         if let Some(stem) = line.strip_suffix('-')
             && !stem.is_empty()
             && stem.chars().last().is_some_and(char::is_alphabetic)
-            && i + 1 < lines.len()
+            && i.saturating_add(1) < lines.len()
         {
-            let next = lines[i + 1].trim_start();
+            let next = lines[i.saturating_add(1)].trim_start();
             if next.chars().next().is_some_and(char::is_lowercase) {
                 out.push_str(stem);
                 out.push_str(next);
                 out.push('\n');
-                i += 2;
+                i = i.saturating_add(2);
                 continue;
             }
         }
         out.push_str(line);
         out.push('\n');
-        i += 1;
+        i = i.saturating_add(1);
     }
     out
 }
@@ -830,7 +838,7 @@ pub(crate) fn extract_arxiv_id(input: &str) -> Option<String> {
         "arXiv:",
     ] {
         if let Some(pos) = input.find(marker) {
-            let rest = &input[pos + marker.len()..];
+            let rest = &input[pos.saturating_add(marker.len())..];
             let id: String = rest
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '/')
@@ -846,7 +854,11 @@ pub(crate) fn extract_arxiv_id(input: &str) -> Option<String> {
 
 /// Parse arXiv HTML5 into `IrDocument`, preserving `<math alttext="...">` and
 /// `<annotation encoding="application/x-tex">` as AsciiDoc/TeX math rather than stripping `<math>`.
-pub(crate) fn parse_arxiv_html_to_ir(html: &str, arxiv_id: &str, url: &str) -> IrDocument {
+pub(crate) fn parse_arxiv_html_to_ir(
+    html: &str,
+    arxiv_id: &str,
+    url: &str,
+) -> super::epub::IrDocument {
     let title = extract_tag_text_preserving_math(html, "<h1", "</h1>")
         .or_else(|| extract_tag_text_preserving_math(html, "<title", "</title>"))
         .map(|s| collapse_ws(&s))
@@ -864,32 +876,29 @@ pub(crate) fn parse_arxiv_html_to_ir(html: &str, arxiv_id: &str, url: &str) -> I
         let Some(content_start) = html[tag_end..].find('>') else {
             break;
         };
-        let content_abs = tag_end + content_start + 1;
+        let content_abs = tag_end.saturating_add(content_start).saturating_add(1);
         let Some(close_rel) = html[content_abs..].find(close_tag) else {
             break;
         };
-        let heading_raw = &html[content_abs..content_abs + close_rel];
+        let heading_raw = &html[content_abs..content_abs.saturating_add(close_rel)];
         let heading = collapse_ws(&strip_tags_preserving_math(heading_raw));
-        let body_start = content_abs + close_rel + close_tag.len();
+        let body_start = content_abs
+            .saturating_add(close_rel)
+            .saturating_add(close_tag.len());
         let next_pos = find_next_heading(html, body_start)
             .map(|(idx, _, _)| idx)
             .unwrap_or(html.len());
         let body_html = &html[body_start..next_pos];
         let blocks = extract_html_blocks(body_html);
         if !heading.is_empty() {
-            sections.push(IrSection {
-                id: make_section_id(&heading, sections.len()),
-                heading,
-                level,
-                blocks,
-            });
+            push_section(&mut sections, heading, level, blocks);
         }
         pos = next_pos;
     }
 
     if sections.is_empty() {
         let blocks = extract_html_blocks(html);
-        sections.push(IrSection {
+        sections.push(super::epub::IrSection {
             id: "document".to_owned(),
             heading: "Document".to_owned(),
             level: 2,
@@ -897,7 +906,7 @@ pub(crate) fn parse_arxiv_html_to_ir(html: &str, arxiv_id: &str, url: &str) -> I
         });
     }
 
-    IrDocument {
+    super::epub::IrDocument {
         title,
         authors: Vec::new(),
         abstract_text,
@@ -908,8 +917,12 @@ pub(crate) fn parse_arxiv_html_to_ir(html: &str, arxiv_id: &str, url: &str) -> I
 
 fn find_next_heading(html: &str, from: usize) -> Option<(usize, u8, &'static str)> {
     let slice = &html[from..];
-    let h2 = slice.find("<h2").map(|i| (from + i, 2_u8, "</h2>"));
-    let h3 = slice.find("<h3").map(|i| (from + i, 3_u8, "</h3>"));
+    let h2 = slice
+        .find("<h2")
+        .map(|i| (from.saturating_add(i), 2_u8, "</h2>"));
+    let h3 = slice
+        .find("<h3")
+        .map(|i| (from.saturating_add(i), 3_u8, "</h3>"));
     [h2, h3]
         .into_iter()
         .flatten()
@@ -922,43 +935,50 @@ fn extract_tag_text_preserving_math(
     close_tag: &str,
 ) -> Option<String> {
     let start = html.find(open_prefix)?;
-    let open_end = html[start..].find('>')? + start + 1;
-    let close = html[open_end..].find(close_tag)? + open_end;
+    let open_end = html[start..]
+        .find('>')?
+        .saturating_add(start)
+        .saturating_add(1);
+    let close = html[open_end..].find(close_tag)?.saturating_add(open_end);
     Some(strip_tags_preserving_math(&html[open_end..close]))
 }
 
 fn extract_class_section<'a>(html: &'a str, class_name: &str) -> Option<&'a str> {
     let idx = html.find(class_name)?;
-    let start = html[idx..].find('>')? + idx + 1;
+    let start = html[idx..].find('>')?.saturating_add(idx).saturating_add(1);
     let end = html[start..]
         .find("</div")
         .or_else(|| html[start..].find("</section"))
-        .map(|off| start + off)
+        .map(|off| start.saturating_add(off))
         .unwrap_or(html.len());
     Some(&html[start..end])
 }
 
-fn extract_html_blocks(html: &str) -> Vec<IrBlock> {
+fn extract_html_blocks(html: &str) -> Vec<super::epub::IrBlock> {
     let mut blocks = Vec::new();
     let mut pos = 0;
     while let Some(p_rel) = html[pos..].find("<p") {
-        let p_start = pos + p_rel;
+        let p_start = pos.saturating_add(p_rel);
         let Some(open_end_rel) = html[p_start..].find('>') else {
             break;
         };
-        let content_start = p_start + open_end_rel + 1;
+        let content_start = p_start.saturating_add(open_end_rel).saturating_add(1);
         let close_rel = html[content_start..]
             .find("</p>")
-            .unwrap_or(html.len() - content_start);
+            .unwrap_or(html.len().saturating_sub(content_start));
         let text = collapse_ws(&strip_tags_preserving_math(
-            &html[content_start..content_start + close_rel],
+            &html[content_start..content_start.saturating_add(close_rel)],
         ));
-        if !text.is_empty() {
-            blocks.push(IrBlock::Paragraph(text));
-        }
-        pos = content_start + close_rel;
+        push_paragraph(&mut blocks, text);
+        pos = content_start.saturating_add(close_rel);
     }
     blocks
+}
+
+fn push_paragraph(blocks: &mut Vec<super::epub::IrBlock>, text: String) {
+    if !text.is_empty() {
+        blocks.push(super::epub::IrBlock::Paragraph(text));
+    }
 }
 
 /// Strip HTML tags while preserving `<math alttext="...">` or
@@ -971,12 +991,16 @@ pub(crate) fn strip_tags_preserving_math(html: &str) -> String {
             out.push_str(&decode_html_entities(&html[pos..]));
             break;
         };
-        out.push_str(&decode_html_entities(&html[pos..pos + lt_rel]));
-        let tag_start = pos + lt_rel;
+        out.push_str(&decode_html_entities(
+            &html[pos..pos.saturating_add(lt_rel)],
+        ));
+        let tag_start = pos.saturating_add(lt_rel);
         if html[tag_start..].starts_with("<math")
             && let Some(math_close_rel) = html[tag_start..].find("</math>")
         {
-            let math_end = tag_start + math_close_rel + "</math>".len();
+            let math_end = tag_start
+                .saturating_add(math_close_rel)
+                .saturating_add("</math>".len());
             let math_fragment = &html[tag_start..math_end];
             if let Some(tex) = extract_math_tex(math_fragment) {
                 out.push_str("stem:[");
@@ -989,7 +1013,7 @@ pub(crate) fn strip_tags_preserving_math(html: &str) -> String {
         let Some(gt_rel) = html[tag_start..].find('>') else {
             break;
         };
-        pos = tag_start + gt_rel + 1;
+        pos = tag_start.saturating_add(gt_rel).saturating_add(1);
     }
     out
 }
@@ -1007,10 +1031,11 @@ fn extract_math_tex(math_fragment: &str) -> Option<String> {
     if let Some(ann_start) = math_fragment.find("application/x-tex")
         && let Some(gt) = math_fragment[ann_start..].find('>')
     {
-        let content_start = ann_start + gt + 1;
+        let content_start = ann_start.saturating_add(gt).saturating_add(1);
         if let Some(end) = math_fragment[content_start..].find("</annotation>") {
-            let tex =
-                decode_html_entities(math_fragment[content_start..content_start + end].trim());
+            let tex = decode_html_entities(
+                math_fragment[content_start..content_start.saturating_add(end)].trim(),
+            );
             if !tex.is_empty() {
                 return Some(tex);
             }
@@ -1022,9 +1047,9 @@ fn extract_math_tex(math_fragment: &str) -> Option<String> {
 fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let needle = format!("{attr}=\"");
     if let Some(start) = tag.find(&needle) {
-        let val_start = start + needle.len();
+        let val_start = start.saturating_add(needle.len());
         let end = tag[val_start..].find('"')?;
-        return Some(&tag[val_start..val_start + end]);
+        return Some(&tag[val_start..val_start.saturating_add(end)]);
     }
     None
 }
@@ -1044,7 +1069,7 @@ fn collapse_ws(input: &str) -> String {
 }
 
 fn render_asciidoc(
-    doc: &IrDocument,
+    doc: &super::epub::IrDocument,
     source_pin: mneme_core::SourcePin,
     pdf_sha256: &str,
     derivation: &mneme_core::DerivedAcquisition,
@@ -1092,21 +1117,21 @@ fn render_asciidoc(
         ));
         for block in &section.blocks {
             match block {
-                IrBlock::Paragraph(text) => {
+                super::epub::IrBlock::Paragraph(text) => {
                     out.push_str(text);
                     out.push_str("\n\n");
                 }
-                IrBlock::MathBlock(tex) => {
+                super::epub::IrBlock::MathBlock(tex) => {
                     out.push_str("[latexmath]\n++++\n");
                     out.push_str(tex);
                     out.push_str("\n++++\n\n");
                 }
-                IrBlock::CodeBlock(code) => {
+                super::epub::IrBlock::CodeBlock(code) => {
                     out.push_str("----\n");
                     out.push_str(code);
                     out.push_str("\n----\n\n");
                 }
-                IrBlock::ListItem(item) => {
+                super::epub::IrBlock::ListItem(item) => {
                     out.push_str(&format!("* {item}\n"));
                 }
             }
@@ -1176,7 +1201,7 @@ mod tests {
         assert_eq!(ir.sections[0].heading, "1 Introduction");
         assert_eq!(
             ir.sections[0].blocks,
-            vec![IrBlock::Paragraph(
+            vec![crate::pagescmd::epub::IrBlock::Paragraph(
                 r"Inline math stem:[\alpha + \beta] is kept.".to_owned()
             )]
         );
@@ -1198,7 +1223,7 @@ mod tests {
         assert_eq!(ir.sections[1].heading, "1. Introduction");
         assert_eq!(
             ir.sections[1].blocks[0],
-            IrBlock::Paragraph("This is a hyphenated word.".to_owned())
+            crate::pagescmd::epub::IrBlock::Paragraph("This is a hyphenated word.".to_owned())
         );
     }
 }

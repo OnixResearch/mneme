@@ -1,7 +1,6 @@
 //! Bibliographic metadata fetching, parsing, normalization, and citekey generation.
 
-use super::identifier::PaperIdentifier;
-use super::transport::{HttpTransport, MAX_METADATA_BYTES};
+use super::transport::HttpTransport;
 
 const DEFAULT_ARXIV_API_BASE: &str = "https://export.arxiv.org/api/query";
 const DEFAULT_DOI_API_BASE: &str = "https://api.crossref.org/works";
@@ -14,7 +13,7 @@ const STOPWORDS: &[&str] = &[
 
 /// Normalized bibliographic metadata for one paper.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct PaperMetadata {
+pub(crate) struct Paper {
     pub(crate) canonical_id: String,
     pub(crate) arxiv_id: Option<String>,
     pub(crate) doi: Option<String>,
@@ -36,14 +35,14 @@ pub(crate) struct EndpointOverrides {
     pub(crate) arxiv_pdf_base: Option<String>,
 }
 
-/// Fetch and normalize metadata for a validated `PaperIdentifier`.
-pub(crate) fn fetch_metadata(
+/// Fetch and normalize metadata for a validated `PaperId`.
+pub(crate) fn fetch(
     transport: &dyn HttpTransport,
-    id: &PaperIdentifier,
+    id: &super::identifier::PaperId,
     overrides: &EndpointOverrides,
-) -> Result<PaperMetadata, String> {
+) -> Result<Paper, String> {
     match id {
-        PaperIdentifier::Arxiv { query_id, .. } => {
+        super::identifier::PaperId::Arxiv { query_id, .. } => {
             let base = overrides
                 .arxiv_api_base
                 .as_deref()
@@ -53,32 +52,36 @@ pub(crate) fn fetch_metadata(
             let bytes = transport.get(
                 &url,
                 "application/atom+xml, application/xml",
-                MAX_METADATA_BYTES,
+                super::transport::MAX_METADATA_BYTES,
             )?;
             let xml = std::str::from_utf8(&bytes)
                 .map_err(|_| format!("arXiv response from {url} is not valid UTF-8"))?;
             parse_arxiv_atom(xml, id, overrides.arxiv_pdf_base.as_deref())
         }
-        PaperIdentifier::Doi { canonical } => {
+        super::identifier::PaperId::Doi { canonical } => {
             let base = overrides
                 .doi_api_base
                 .as_deref()
                 .unwrap_or(DEFAULT_DOI_API_BASE)
                 .trim_end_matches('/');
             let url = format!("{base}/{}", percent_encode(canonical));
-            let bytes = transport.get(&url, "application/json", MAX_METADATA_BYTES)?;
+            let bytes = transport.get(
+                &url,
+                "application/json",
+                super::transport::MAX_METADATA_BYTES,
+            )?;
             parse_crossref_json(&bytes, id)
         }
     }
 }
 
-/// Parse an arXiv Atom XML response into normalized `PaperMetadata`.
+/// Parse an arXiv Atom XML response into normalized `Paper`.
 pub(crate) fn parse_arxiv_atom(
     xml: &str,
-    id: &PaperIdentifier,
+    id: &super::identifier::PaperId,
     pdf_base_override: Option<&str>,
-) -> Result<PaperMetadata, String> {
-    let PaperIdentifier::Arxiv {
+) -> Result<Paper, String> {
+    let super::identifier::PaperId::Arxiv {
         canonical,
         query_id,
     } = id
@@ -139,7 +142,7 @@ pub(crate) fn parse_arxiv_atom(
 
     let citekey = generate_citekey(&authors, published_year, &title);
 
-    Ok(PaperMetadata {
+    Ok(Paper {
         canonical_id: id.external_id(),
         arxiv_id: Some(canonical.clone()),
         doi,
@@ -154,12 +157,12 @@ pub(crate) fn parse_arxiv_atom(
     })
 }
 
-/// Parse a CrossRef `/works/<doi>` JSON response into normalized `PaperMetadata`.
+/// Parse a CrossRef `/works/<doi>` JSON response into normalized `Paper`.
 pub(crate) fn parse_crossref_json(
     bytes: &[u8],
-    id: &PaperIdentifier,
-) -> Result<PaperMetadata, String> {
-    let PaperIdentifier::Doi { canonical } = id else {
+    id: &super::identifier::PaperId,
+) -> Result<Paper, String> {
+    let super::identifier::PaperId::Doi { canonical } = id else {
         return Err("expected DOI identifier".to_owned());
     };
 
@@ -201,7 +204,7 @@ pub(crate) fn parse_crossref_json(
 
     let citekey = generate_citekey(&authors, published_year, &title);
 
-    Ok(PaperMetadata {
+    Ok(Paper {
         canonical_id: id.external_id(),
         arxiv_id,
         doi: Some(canonical.clone()),
@@ -259,33 +262,40 @@ fn extract_crossref_authors(message: &serde_json::Map<String, serde_json::Value>
     };
     let mut authors = Vec::new();
     for item in arr {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let given = obj
-            .get("given")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim);
-        let family = obj
-            .get("family")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim);
-        let full = match (given, family) {
-            (Some(g), Some(f)) if !g.is_empty() && !f.is_empty() => format!("{g} {f}"),
-            (_, Some(f)) if !f.is_empty() => f.to_owned(),
-            (Some(g), _) if !g.is_empty() => g.to_owned(),
-            _ => obj
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_owned(),
-        };
-        if !full.is_empty() {
-            authors.push(collapse_whitespace(&full));
-        }
+        push_crossref_author(&mut authors, item);
     }
     authors
+}
+
+fn json_trimmed<'a>(
+    obj: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+}
+
+fn crossref_author_name(item: &serde_json::Value) -> String {
+    let Some(obj) = item.as_object() else {
+        return String::new();
+    };
+    let given = json_trimmed(obj, "given");
+    let family = json_trimmed(obj, "family");
+    match (given, family) {
+        (Some(g), Some(f)) if !g.is_empty() && !f.is_empty() => format!("{g} {f}"),
+        (_, Some(f)) if !f.is_empty() => f.to_owned(),
+        (Some(g), _) if !g.is_empty() => g.to_owned(),
+        _ => json_trimmed(obj, "name").unwrap_or("").to_owned(),
+    }
+}
+
+/// Append one normalized Crossref author name when the entry carries one.
+fn push_crossref_author(authors: &mut Vec<String>, item: &serde_json::Value) {
+    let full = crossref_author_name(item);
+    if !full.is_empty() {
+        authors.push(collapse_whitespace(&full));
+    }
 }
 
 fn extract_crossref_date(
@@ -350,20 +360,24 @@ fn extract_arxiv_authors(entry: &str) -> Vec<String> {
     let mut authors = Vec::new();
     let mut rest = entry;
     while let Some(start) = rest.find("<author>") {
-        let after_start = &rest[start + "<author>".len()..];
+        let after_start = &rest[start.saturating_add("<author>".len())..];
         let Some(end) = after_start.find("</author>") else {
             break;
         };
-        let block = &after_start[..end];
-        if let Some(name) = extract_tag_inner(block, "name") {
-            let normalized = normalize_xml_text(name);
-            if !normalized.is_empty() {
-                authors.push(normalized);
-            }
-        }
-        rest = &after_start[end + "</author>".len()..];
+        push_arxiv_author(&mut authors, &after_start[..end]);
+        rest = &after_start[end.saturating_add("</author>".len())..];
     }
     authors
+}
+
+/// Append the normalized `<name>` of one arXiv `<author>` block when present.
+fn push_arxiv_author(authors: &mut Vec<String>, block: &str) {
+    if let Some(name) = extract_tag_inner(block, "name") {
+        let normalized = normalize_xml_text(name);
+        if !normalized.is_empty() {
+            authors.push(normalized);
+        }
+    }
 }
 
 fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
@@ -380,7 +394,7 @@ fn extract_arxiv_pdf_link(entry: &str) -> Option<String> {
         {
             return Some(decode_xml_entities(href));
         }
-        rest = &after[close + 1..];
+        rest = &after[close.saturating_add(1)..];
     }
     None
 }
@@ -389,7 +403,7 @@ fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     for quote in ['"', '\''] {
         let needle = format!("{attr}={quote}");
         if let Some(idx) = tag.find(&needle) {
-            let after = &tag[idx + needle.len()..];
+            let after = &tag[idx.saturating_add(needle.len())..];
             if let Some(end) = after.find(quote) {
                 return Some(&after[..end]);
             }
@@ -404,12 +418,12 @@ fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let close = format!("</{tag}>");
 
     let start_idx = if let Some(idx) = xml.find(&open_exact) {
-        idx + open_exact.len()
+        idx.saturating_add(open_exact.len())
     } else {
         let idx = xml.find(&open_with_attrs)?;
         let after = &xml[idx..];
         let gt = after.find('>')?;
-        idx + gt + 1
+        idx.saturating_add(gt).saturating_add(1)
     };
 
     let rest = &xml[start_idx..];
@@ -441,7 +455,7 @@ fn normalize_markup_text(raw: &str) -> String {
     let mut rest = raw;
     while let Some(lt) = rest.find('<') {
         stripped.push_str(&rest[..lt]);
-        let after = &rest[lt + 1..];
+        let after = &rest[lt.saturating_add(1)..];
         let Some(gt) = after.find('>') else {
             stripped.push_str(&rest[lt..]);
             rest = "";
@@ -457,7 +471,7 @@ fn normalize_markup_text(raw: &str) -> String {
         {
             stripped.push(' ');
         }
-        rest = &after[gt + 1..];
+        rest = &after[gt.saturating_add(1)..];
     }
     stripped.push_str(rest);
     collapse_whitespace(&decode_xml_entities(&stripped))
@@ -472,12 +486,12 @@ fn decode_xml_entities(input: &str) -> String {
     let mut rest = input;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
-        let after_amp = &rest[amp + 1..];
+        let after_amp = &rest[amp.saturating_add(1)..];
         if let Some(semi) = after_amp.find(';') {
             let entity = &after_amp[..semi];
             if let Some(decoded) = decode_single_entity(entity) {
                 out.push_str(&decoded);
-                rest = &after_amp[semi + 1..];
+                rest = &after_amp[semi.saturating_add(1)..];
                 continue;
             }
         }
@@ -526,8 +540,8 @@ fn percent_encode(input: &str) -> String {
 
 fn hex_upper(nibble: u8) -> char {
     match nibble {
-        0..=9 => char::from(b'0' + nibble),
-        10..=15 => char::from(b'A' + (nibble - 10)),
+        0..=9 => char::from(b'0'.saturating_add(nibble)),
+        10..=15 => char::from(b'A'.saturating_add(nibble.saturating_sub(10))),
         _ => '0',
     }
 }
@@ -535,8 +549,6 @@ fn hex_upper(nibble: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingestcmd::identifier::{parse_arxiv_id, parse_doi};
-    use crate::ingestcmd::transport::MockTransport;
 
     const SAMPLE_ARXIV_ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -573,13 +585,13 @@ mod tests {
 
     #[test]
     fn fetches_and_normalizes_arxiv_atom_offline() -> Result<(), String> {
-        let id = parse_arxiv_id("2611.18859")?;
-        let mut transport = MockTransport::new();
+        let id = crate::ingestcmd::identifier::parse_arxiv_id("2611.18859")?;
+        let mut transport = crate::ingestcmd::transport::Mock::new();
         transport.insert_ok(
             "https://export.arxiv.org/api/query?id_list=2611.18859",
             SAMPLE_ARXIV_ATOM.as_bytes(),
         );
-        let meta = fetch_metadata(&transport, &id, &EndpointOverrides::default())?;
+        let meta = fetch(&transport, &id, &EndpointOverrides::default())?;
         assert_eq!(meta.canonical_id, "arxiv:2611.18859");
         assert_eq!(meta.arxiv_id.as_deref(), Some("2611.18859"));
         assert_eq!(meta.doi.as_deref(), Some("10.48550/arxiv.2611.18859"));
@@ -597,13 +609,13 @@ mod tests {
 
     #[test]
     fn fetches_and_normalizes_crossref_doi_offline() -> Result<(), String> {
-        let id = parse_doi("10.1145/358916.361990")?;
-        let mut transport = MockTransport::new();
+        let id = crate::ingestcmd::identifier::parse_doi("10.1145/358916.361990")?;
+        let mut transport = crate::ingestcmd::transport::Mock::new();
         transport.insert_ok(
             "https://api.crossref.org/works/10.1145%2F358916.361990",
             SAMPLE_CROSSREF_JSON.as_bytes(),
         );
-        let meta = fetch_metadata(&transport, &id, &EndpointOverrides::default())?;
+        let meta = fetch(&transport, &id, &EndpointOverrides::default())?;
         assert_eq!(meta.canonical_id, "doi:10.1145/358916.361990");
         assert_eq!(meta.doi.as_deref(), Some("10.1145/358916.361990"));
         assert_eq!(meta.title, "Mneme: Durable External Memory");
@@ -624,20 +636,20 @@ mod tests {
 
     #[test]
     fn fails_closed_on_fetch_error_or_empty_feed() -> Result<(), String> {
-        let id = parse_arxiv_id("2611.18859")?;
-        let mut transport = MockTransport::new();
+        let id = crate::ingestcmd::identifier::parse_arxiv_id("2611.18859")?;
+        let mut transport = crate::ingestcmd::transport::Mock::new();
         transport.insert_err(
             "https://export.arxiv.org/api/query?id_list=2611.18859",
             "HTTP 503",
         );
-        assert!(fetch_metadata(&transport, &id, &EndpointOverrides::default()).is_err());
+        assert!(fetch(&transport, &id, &EndpointOverrides::default()).is_err());
 
-        let mut empty_feed = MockTransport::new();
+        let mut empty_feed = crate::ingestcmd::transport::Mock::new();
         empty_feed.insert_ok(
             "https://export.arxiv.org/api/query?id_list=2611.18859",
             b"<feed></feed>".to_vec(),
         );
-        assert!(fetch_metadata(&empty_feed, &id, &EndpointOverrides::default()).is_err());
+        assert!(fetch(&empty_feed, &id, &EndpointOverrides::default()).is_err());
         Ok(())
     }
 

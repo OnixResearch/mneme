@@ -13,9 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::Digest;
 
-use identifier::{PaperIdentifier, parse_arxiv_id, parse_doi};
-use metadata::{EndpointOverrides, PaperMetadata, fetch_metadata};
-use transport::{CurlTransport, HttpTransport, MAX_PDF_BYTES};
+use transport::HttpTransport;
 
 /// Exactly-one bibliographic identifier selector.
 #[derive(clap::Args)]
@@ -38,11 +36,11 @@ pub(crate) enum ConvertTarget {
 }
 
 impl ConvertTarget {
-    fn into_convert_format(self) -> crate::pagescmd::convert::ConvertFormat {
+    fn into_convert_format(self) -> crate::pagescmd::convert::Format {
         match self {
-            ConvertTarget::Adoc => crate::pagescmd::convert::ConvertFormat::Adoc,
-            ConvertTarget::Epub => crate::pagescmd::convert::ConvertFormat::Epub,
-            ConvertTarget::Both => crate::pagescmd::convert::ConvertFormat::Both,
+            ConvertTarget::Adoc => crate::pagescmd::convert::Format::Adoc,
+            ConvertTarget::Epub => crate::pagescmd::convert::Format::Epub,
+            ConvertTarget::Both => crate::pagescmd::convert::Format::Both,
         }
     }
 }
@@ -93,14 +91,14 @@ pub(crate) fn run(args: IngestArgs) -> Result<std::process::ExitCode, crate::Cli
         ));
     }
 
-    let overrides = EndpointOverrides {
+    let overrides = metadata::EndpointOverrides {
         arxiv_api_base: args.arxiv_api_base,
         doi_api_base: args.doi_api_base,
         arxiv_pdf_base: args.arxiv_pdf_base,
     };
 
-    let transport = CurlTransport;
-    let meta = fetch_metadata(&transport, &id, &overrides).map_err(crate::CliError::Message)?;
+    let transport = transport::Curl;
+    let meta = metadata::fetch(&transport, &id, &overrides).map_err(crate::CliError::Message)?;
     let mut workspace = if args.dry_run {
         mneme_store::Workspace::open_read_only(&args.root, crate::workspace_config())
             .map_err(|error| crate::CliError::Message(error.to_string()))?
@@ -147,14 +145,14 @@ pub(crate) fn run(args: IngestArgs) -> Result<std::process::ExitCode, crate::Cli
                 .map_err(|msg| crate::CliError::Message(msg.to_owned()))?;
             let citekey = receipt["citekey"].as_str().unwrap_or(&meta.citekey);
             let derived_path = format!("derived/{citekey}.adoc");
-            let converted = crate::pagescmd::convert::convert_source(
+            let converted = crate::pagescmd::convert::export_source(
                 &args.root,
                 args.actor.trim(),
                 &scope,
                 mneme_core::SourcePin::new(pdf_id, pdf_rev),
-                crate::pagescmd::convert::ConvertOptions {
+                crate::pagescmd::convert::Options {
                     format: target.into_convert_format(),
-                    backend: crate::pagescmd::convert::ConvertBackend::Auto,
+                    backend: crate::pagescmd::convert::Backend::Auto,
                     out: None,
                     allow_network: false,
                     source_url: Some(meta.source_url.as_str()),
@@ -193,10 +191,10 @@ pub(crate) enum ExecutionMode {
     DryRun,
 }
 
-fn parse_selector(selector: &IdentifierSelector) -> Result<PaperIdentifier, String> {
+fn parse_selector(selector: &IdentifierSelector) -> Result<identifier::PaperId, String> {
     match (&selector.arxiv, &selector.doi) {
-        (Some(raw), None) => parse_arxiv_id(raw),
-        (None, Some(raw)) => parse_doi(raw),
+        (Some(raw), None) => identifier::parse_arxiv_id(raw),
+        (None, Some(raw)) => identifier::parse_doi(raw),
         _ => Err("exactly one of --arxiv or --doi must be provided".to_owned()),
     }
 }
@@ -208,7 +206,7 @@ pub(crate) fn ingest_with_transport(
     scope: &mneme_core::ScopeId,
     actor: &str,
     idempotency_key: Option<&str>,
-    meta: &PaperMetadata,
+    meta: &metadata::Paper,
     pdf_mode: PdfMode<'_>,
     execution_mode: ExecutionMode,
 ) -> Result<serde_json::Value, crate::CliError> {
@@ -257,7 +255,7 @@ pub(crate) fn ingest_with_transport(
                 ))
             })?;
             let bytes = transport
-                .get(pdf_url, "application/pdf", MAX_PDF_BYTES)
+                .get(pdf_url, "application/pdf", transport::MAX_PDF_BYTES)
                 .map_err(crate::CliError::Message)?;
             if !bytes.starts_with(b"%PDF-") {
                 return Err(crate::CliError::Message(format!(
@@ -299,7 +297,7 @@ pub(crate) fn ingest_with_transport(
     }
 
     let mut committed_revision = base_revision;
-    let mut mutated = false;
+    let mut was_mutated = false;
 
     if needs_entity || needs_metadata_source || pdf_bytes.is_some() {
         let mut records = Vec::new();
@@ -394,7 +392,7 @@ pub(crate) fn ingest_with_transport(
             })
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
         committed_revision = outcome.revision;
-        mutated = true;
+        was_mutated = true;
     }
 
     let mut document_id = existing_doc
@@ -419,7 +417,7 @@ pub(crate) fn ingest_with_transport(
         )?;
         document_id = doc_rev.document_id;
         committed_revision = doc_rev.workspace_revision;
-        mutated = true;
+        was_mutated = true;
     } else if let (Some(existing), Some((pid, prev))) = (&existing_doc, pdf_pin)
         && let Some(updated_adoc) =
             update_existing_doc_pdf_source(workspace, root, existing, &doc_rel_path, pid, prev)?
@@ -447,10 +445,10 @@ pub(crate) fn ingest_with_transport(
         )?;
         document_id = doc_rev.document_id;
         committed_revision = doc_rev.workspace_revision;
-        mutated = true;
+        was_mutated = true;
     }
 
-    let disposition = if mutated {
+    let disposition = if was_mutated {
         IngestDisposition::Committed
     } else {
         IngestDisposition::Replayed
@@ -565,7 +563,7 @@ fn upsert_pdf_source_attribute(
         .iter()
         .position(|line| line.trim_start().starts_with(":source-url:"))
     {
-        lines.insert(source_url_idx + 1, target_line);
+        lines.insert(source_url_idx.saturating_add(1), target_line);
     } else if let Some(blank_idx) = lines.iter().position(|line| line.trim().is_empty()) {
         lines.insert(blank_idx, target_line);
     } else {
@@ -655,82 +653,120 @@ fn query_paper_entities(
 ) -> Result<(Vec<ExistingPaperEntity>, BTreeSet<String>), crate::CliError> {
     let mut papers = Vec::new();
     let mut citekeys = BTreeSet::new();
-    let mut after = None;
+    let mut query = mneme_store::EntityQuery {
+        scope: Some(scope.clone()),
+        entity_type: Some("paper".to_owned()),
+        external_id: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    };
     loop {
         let page = workspace
-            .query_entities(&mneme_store::EntityQuery {
-                scope: Some(scope.clone()),
-                entity_type: Some("paper".to_owned()),
-                external_id: None,
-                after,
-                limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
-            })
+            .query_entities(&query)
             .map_err(|error| crate::CliError::Message(error.to_string()))?;
         for row in &page.items {
             let Some(record) = lookup_record(workspace, row.record_id)? else {
                 continue;
             };
-            let Some(props) = record
-                .payload
-                .get("properties")
-                .and_then(mneme_core::Value::as_dictionary)
-            else {
-                continue;
-            };
-            let props_key = |name: &str| mneme_core::Value::symbol(name);
-            let mut ext_ids = Vec::new();
-            if let Some(ext) = props
-                .get(&props_key("external-id"))
-                .and_then(mneme_core::Value::as_string)
-            {
-                ext_ids.push(ext.to_owned());
-            }
-            if let Some(seq) = props
-                .get(&props_key("external-ids"))
-                .and_then(mneme_core::Value::as_sequence)
-            {
-                for item in seq {
-                    if let Some(s) = item.as_string()
-                        && !ext_ids.iter().any(|existing| existing == s)
-                    {
-                        ext_ids.push(s.to_owned());
-                    }
-                }
-            }
-            let citekey = props
-                .get(&props_key("citekey"))
-                .and_then(mneme_core::Value::as_string)
-                .unwrap_or("")
-                .to_owned();
-            if !citekey.is_empty() {
-                citekeys.insert(citekey.clone());
-            }
-            let paper_key = props
-                .get(&props_key("paper-key"))
-                .and_then(mneme_core::Value::as_string)
-                .map(str::to_owned)
-                .or_else(|| {
-                    ext_ids
-                        .first()
-                        .map(|ext| format!("mneme-paper-v1:{scope}:{ext}"))
-                })
-                .unwrap_or_default();
-            papers.push(ExistingPaperEntity {
-                record_id: record.record_id,
-                citekey,
-                paper_key,
-                external_ids: ext_ids,
-            });
+            record_paper_entity(&mut papers, &mut citekeys, &record, scope);
         }
         if !page.has_more {
             break;
         }
-        after = page.next_after;
+        query.after = page.next_after;
     }
     Ok((papers, citekeys))
 }
 
-fn collect_external_ids(meta: &PaperMetadata) -> Vec<String> {
+fn property_string<'a>(
+    props: &'a BTreeMap<mneme_core::Value, mneme_core::Value>,
+    name: &str,
+) -> Option<&'a str> {
+    let key = mneme_core::Value::symbol(name);
+    props.get(&key).and_then(mneme_core::Value::as_string)
+}
+
+fn property_sequence<'a>(
+    props: &'a BTreeMap<mneme_core::Value, mneme_core::Value>,
+    name: &str,
+) -> Option<&'a [mneme_core::Value]> {
+    let key = mneme_core::Value::symbol(name);
+    props.get(&key).and_then(mneme_core::Value::as_sequence)
+}
+
+fn paper_entity_ids(props: &BTreeMap<mneme_core::Value, mneme_core::Value>) -> Vec<String> {
+    let mut ext_ids = Vec::new();
+    if let Some(ext) = property_string(props, "external-id") {
+        push_unique_id(&mut ext_ids, ext);
+    }
+    if let Some(seq) = property_sequence(props, "external-ids") {
+        for item in seq {
+            if let Some(s) = item.as_string() {
+                push_unique_id(&mut ext_ids, s);
+            }
+        }
+    }
+    ext_ids
+}
+
+fn paper_entity_labels(
+    props: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    scope: &mneme_core::ScopeId,
+    ext_ids: &[String],
+) -> (String, String) {
+    let citekey = property_string(props, "citekey").unwrap_or("").to_owned();
+    let paper_key = property_string(props, "paper-key")
+        .map(str::to_owned)
+        .or_else(|| {
+            ext_ids
+                .first()
+                .map(|ext| format!("mneme-paper-v1:{scope}:{ext}"))
+        })
+        .unwrap_or_default();
+    (citekey, paper_key)
+}
+
+fn paper_entity_from_record(
+    record: &mneme_core::RecordEnvelope,
+    scope: &mneme_core::ScopeId,
+) -> Option<ExistingPaperEntity> {
+    let props = record
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)?;
+    let ext_ids = paper_entity_ids(props);
+    let (citekey, paper_key) = paper_entity_labels(props, scope, &ext_ids);
+    Some(ExistingPaperEntity {
+        record_id: record.record_id,
+        citekey,
+        paper_key,
+        external_ids: ext_ids,
+    })
+}
+
+/// Record the paper entity a stored record projects, when it projects one.
+fn record_paper_entity(
+    papers: &mut Vec<ExistingPaperEntity>,
+    citekeys: &mut BTreeSet<String>,
+    record: &mneme_core::RecordEnvelope,
+    scope: &mneme_core::ScopeId,
+) {
+    let Some(paper) = paper_entity_from_record(record, scope) else {
+        return;
+    };
+    if !paper.citekey.is_empty() {
+        citekeys.insert(paper.citekey.clone());
+    }
+    papers.push(paper);
+}
+
+fn push_unique_id(ids: &mut Vec<String>, value: &str) {
+    if !ids.iter().any(|existing| existing == value) {
+        ids.push(value.to_owned());
+    }
+}
+
+fn collect_external_ids(meta: &metadata::Paper) -> Vec<String> {
     let mut ids = vec![meta.canonical_id.clone()];
     if let Some(arxiv) = &meta.arxiv_id {
         let tagged = format!("arxiv:{arxiv}");
@@ -791,7 +827,7 @@ fn build_paper_entity_draft(
     entity_id: mneme_core::RecordId,
     entity_rev: mneme_core::RevisionId,
     scope: &mneme_core::ScopeId,
-    meta: &PaperMetadata,
+    meta: &metadata::Paper,
     citekey: &str,
     paper_key: &str,
 ) -> mneme_store::RecordDraft {
@@ -863,7 +899,7 @@ fn build_paper_entity_draft(
 }
 
 fn serialize_metadata_provenance(
-    meta: &PaperMetadata,
+    meta: &metadata::Paper,
     citekey: &str,
     scope: &mneme_core::ScopeId,
 ) -> Result<Vec<u8>, crate::CliError> {
@@ -886,7 +922,7 @@ fn serialize_metadata_provenance(
 }
 
 fn render_paper_asciidoc(
-    meta: &PaperMetadata,
+    meta: &metadata::Paper,
     citekey: &str,
     entity_id: mneme_core::RecordId,
     pdf_pin: Option<(mneme_core::RecordId, mneme_core::RevisionId)>,
@@ -933,7 +969,7 @@ enum IngestDisposition {
 
 #[allow(clippy::too_many_arguments)]
 fn build_receipt(
-    meta: &PaperMetadata,
+    meta: &metadata::Paper,
     citekey: &str,
     entity_id: mneme_core::RecordId,
     metadata_source_id: mneme_core::RecordId,
@@ -943,14 +979,14 @@ fn build_receipt(
     workspace_revision: mneme_core::WorkspaceRevisionId,
     disposition: IngestDisposition,
 ) -> serde_json::Value {
-    let committed = disposition == IngestDisposition::Committed;
-    let dry_run = disposition == IngestDisposition::DryRun;
-    let replayed = disposition == IngestDisposition::Replayed;
+    let is_committed = disposition == IngestDisposition::Committed;
+    let is_dry_run = disposition == IngestDisposition::DryRun;
+    let was_replayed = disposition == IngestDisposition::Replayed;
     serde_json::json!({
         "schema": "mneme.ingest.receipt.v1",
-        "committed": committed,
-        "dry_run": dry_run,
-        "replayed": replayed,
+        "committed": is_committed,
+        "dry_run": is_dry_run,
+        "replayed": was_replayed,
         "workspace_revision": workspace_revision.to_hex(),
         "canonical_id": meta.canonical_id,
         "citekey": citekey,
@@ -990,9 +1026,6 @@ fn deterministic_revision_id(seed: &str) -> mneme_core::RevisionId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingestcmd::identifier::parse_arxiv_id;
-    use crate::ingestcmd::metadata::parse_arxiv_atom;
-    use crate::ingestcmd::transport::MockTransport;
 
     const TEST_ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -1014,10 +1047,10 @@ mod tests {
         let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "papers")
             .map_err(|e| e.to_owned())?;
 
-        let id = parse_arxiv_id("2611.18859")?;
-        let meta = parse_arxiv_atom(TEST_ATOM, &id, None)?;
+        let id = crate::ingestcmd::identifier::parse_arxiv_id("2611.18859")?;
+        let meta = crate::ingestcmd::metadata::parse_arxiv_atom(TEST_ATOM, &id, None)?;
 
-        let mut transport = MockTransport::new();
+        let mut transport = crate::ingestcmd::transport::Mock::new();
         transport.insert_ok(
             "https://arxiv.org/pdf/2611.18859v1",
             b"%PDF-1.4\n%test-pdf\n".to_vec(),
@@ -1069,10 +1102,10 @@ mod tests {
         let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "papers")
             .map_err(|e| e.to_owned())?;
 
-        let id = parse_arxiv_id("2611.18859")?;
-        let meta = parse_arxiv_atom(TEST_ATOM, &id, None)?;
+        let id = crate::ingestcmd::identifier::parse_arxiv_id("2611.18859")?;
+        let meta = crate::ingestcmd::metadata::parse_arxiv_atom(TEST_ATOM, &id, None)?;
 
-        let mut transport = MockTransport::new();
+        let mut transport = crate::ingestcmd::transport::Mock::new();
         transport.insert_ok(
             "https://arxiv.org/pdf/2611.18859v1",
             b"<html>Not a PDF</html>".to_vec(),

@@ -63,7 +63,7 @@ pub(crate) fn build_epub3(doc: &IrDocument, identifier: &str) -> Result<Vec<u8>,
     let mut nav_links = Vec::with_capacity(chapters.len());
 
     for (index, chapter) in chapters.iter().enumerate() {
-        let num = index + 1;
+        let num = index.saturating_add(1);
         let filename = format!("chapter-{num:03}.xhtml");
         let item_id = format!("chap-{num:03}");
         manifest_items.push(format!(
@@ -74,11 +74,7 @@ pub(crate) fn build_epub3(doc: &IrDocument, identifier: &str) -> Result<Vec<u8>,
             r#"        <li><a href="{filename}">{}</a></li>"#,
             escape_xml(&chapter.title)
         ));
-        entries.push((
-            format!("OEBPS/{filename}"),
-            chapter.xhtml.as_bytes().to_vec(),
-            true,
-        ));
+        push_chapter_entry(&mut entries, &filename, chapter);
     }
 
     // 5. OEBPS/nav.xhtml
@@ -143,6 +139,18 @@ pub(crate) fn build_epub3(doc: &IrDocument, identifier: &str) -> Result<Vec<u8>,
     write_deterministic_zip(&entries)
 }
 
+fn push_chapter_entry(
+    entries: &mut Vec<(String, Vec<u8>, bool)>,
+    filename: &str,
+    chapter: &Chapter,
+) {
+    entries.push((
+        format!("OEBPS/{filename}"),
+        chapter.xhtml.as_bytes().to_vec(),
+        true,
+    ));
+}
+
 struct Chapter {
     title: String,
     xhtml: String,
@@ -197,20 +205,20 @@ fn build_chapters(doc: &IrDocument) -> Vec<Chapter> {
 }
 
 fn render_blocks(blocks: &[IrBlock], out: &mut String) {
-    let mut in_list = false;
+    let mut is_in_list = false;
     for block in blocks {
         match block {
             IrBlock::ListItem(text) => {
-                if !in_list {
+                if !is_in_list {
                     out.push_str("  <ul>\n");
-                    in_list = true;
+                    is_in_list = true;
                 }
                 out.push_str(&format!("    <li>{}</li>\n", escape_xml(text)));
             }
             other => {
-                if in_list {
+                if is_in_list {
                     out.push_str("  </ul>\n");
-                    in_list = false;
+                    is_in_list = false;
                 }
                 match other {
                     IrBlock::Paragraph(text) => {
@@ -230,7 +238,7 @@ fn render_blocks(blocks: &[IrBlock], out: &mut String) {
             }
         }
     }
-    if in_list {
+    if is_in_list {
         out.push_str("  </ul>\n");
     }
 }
@@ -289,11 +297,18 @@ const STYLE_CSS: &str = concat!(
 
 struct ZipRecord {
     name: Vec<u8>,
+    name_len: u16,
     crc: u32,
-    compressed_size: u32,
-    uncompressed_size: u32,
+    compressed_size_bytes: u32,
+    uncompressed_size_bytes: u32,
     method: u16,
-    local_offset: u32,
+    local_offset_bytes: u32,
+}
+
+struct ZipDirectorySummary {
+    entry_count: u16,
+    cd_size_bytes: u32,
+    cd_offset_bytes: u32,
 }
 
 fn write_deterministic_zip(entries: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8>, String> {
@@ -301,102 +316,148 @@ fn write_deterministic_zip(entries: &[(String, Vec<u8>, bool)]) -> Result<Vec<u8
     let mut records = Vec::with_capacity(entries.len());
 
     for (name, data, compress) in entries {
-        let name_bytes = name.as_bytes();
-        let name_len = u16::try_from(name_bytes.len())
-            .map_err(|_| "EPUB entry path exceeds u16 length".to_owned())?;
-        let uncompressed_size = u32::try_from(data.len())
-            .map_err(|_| "EPUB entry exceeds 4 GiB ZIP limit".to_owned())?;
-        let mut crc = flate2::Crc::new();
-        crc.update(data);
-        let crc32 = crc.sum();
-
-        let (method, payload): (u16, Vec<u8>) = if *compress {
-            let mut encoder =
-                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-            encoder
-                .write_all(data)
-                .map_err(|error| format!("EPUB deflate error: {error}"))?;
-            let compressed = encoder
-                .finish()
-                .map_err(|error| format!("EPUB deflate finish error: {error}"))?;
-            if compressed.len() < data.len() {
-                (8, compressed)
-            } else {
-                (0, data.clone())
-            }
-        } else {
-            (0, data.clone())
-        };
-        let compressed_size = u32::try_from(payload.len())
-            .map_err(|_| "EPUB compressed entry exceeds 4 GiB ZIP limit".to_owned())?;
-        let local_offset = u32::try_from(out.len())
-            .map_err(|_| "EPUB archive exceeds 4 GiB ZIP limit".to_owned())?;
-
-        // Local file header (30 bytes + name)
-        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
-        out.extend_from_slice(&20_u16.to_le_bytes()); // version needed: 2.0
-        out.extend_from_slice(&0x0800_u16.to_le_bytes()); // UTF-8 filename flag
-        out.extend_from_slice(&method.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes()); // fixed DOS time
-        out.extend_from_slice(&0x0021_u16.to_le_bytes()); // fixed DOS date (1980-01-01)
-        out.extend_from_slice(&crc32.to_le_bytes());
-        out.extend_from_slice(&compressed_size.to_le_bytes());
-        out.extend_from_slice(&uncompressed_size.to_le_bytes());
-        out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes()); // extra len
-        out.extend_from_slice(name_bytes);
-        out.extend_from_slice(&payload);
-
-        records.push(ZipRecord {
-            name: name_bytes.to_vec(),
-            crc: crc32,
-            compressed_size,
-            uncompressed_size,
-            method,
-            local_offset,
-        });
+        write_zip_entry(&mut out, &mut records, name, data, *compress)?;
     }
 
-    let cd_offset = u32::try_from(out.len())
-        .map_err(|_| "EPUB central directory offset exceeds u32".to_owned())?;
-    for record in &records {
-        let name_len = u16::try_from(record.name.len())
-            .map_err(|_| "EPUB entry path exceeds u16 length".to_owned())?;
-        out.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
-        out.extend_from_slice(&20_u16.to_le_bytes()); // version made by
-        out.extend_from_slice(&20_u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0x0800_u16.to_le_bytes()); // UTF-8 flag
-        out.extend_from_slice(&record.method.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes()); // fixed DOS time
-        out.extend_from_slice(&0x0021_u16.to_le_bytes()); // fixed DOS date
-        out.extend_from_slice(&record.crc.to_le_bytes());
-        out.extend_from_slice(&record.compressed_size.to_le_bytes());
-        out.extend_from_slice(&record.uncompressed_size.to_le_bytes());
-        out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes()); // extra len
-        out.extend_from_slice(&0_u16.to_le_bytes()); // comment len
-        out.extend_from_slice(&0_u16.to_le_bytes()); // disk number
-        out.extend_from_slice(&0_u16.to_le_bytes()); // internal attrs
-        out.extend_from_slice(&0_u32.to_le_bytes()); // external attrs
-        out.extend_from_slice(&record.local_offset.to_le_bytes());
-        out.extend_from_slice(&record.name);
+    write_zip_central_directory(&mut out, &records)?;
+    Ok(out)
+}
+
+fn write_zip_entry(
+    out: &mut Vec<u8>,
+    records: &mut Vec<ZipRecord>,
+    name: &str,
+    data: &[u8],
+    compress: bool,
+) -> Result<(), String> {
+    let (record, payload) = zip_entry_record(name, data, compress, out.len())?;
+    write_zip_local_header(out, &record, &payload);
+    records.push(record);
+    Ok(())
+}
+
+fn zip_entry_record(
+    name: &str,
+    data: &[u8],
+    compress: bool,
+    out_len: usize,
+) -> Result<(ZipRecord, Vec<u8>), String> {
+    let name_len = zip_u16(name.len(), "EPUB entry path exceeds u16 length")?;
+    let uncompressed_size_bytes = zip_u32(data.len(), "EPUB entry exceeds 4 GiB ZIP limit")?;
+    let crc = zip_crc(data);
+    let (method, payload) = zip_payload(data, compress)?;
+    let compressed_size_bytes = zip_u32(
+        payload.len(),
+        "EPUB compressed entry exceeds 4 GiB ZIP limit",
+    )?;
+    let local_offset_bytes = zip_u32(out_len, "EPUB archive exceeds 4 GiB ZIP limit")?;
+    let record = ZipRecord {
+        name: name.as_bytes().to_vec(),
+        name_len,
+        crc,
+        compressed_size_bytes,
+        uncompressed_size_bytes,
+        method,
+        local_offset_bytes,
+    };
+    Ok((record, payload))
+}
+
+fn write_zip_local_header(out: &mut Vec<u8>, record: &ZipRecord, payload: &[u8]) {
+    // Local file header (30 bytes + name)
+    out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&20_u16.to_le_bytes()); // version needed: 2.0
+    out.extend_from_slice(&0x0800_u16.to_le_bytes()); // UTF-8 filename flag
+    out.extend_from_slice(&record.method.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes()); // fixed DOS time
+    out.extend_from_slice(&0x0021_u16.to_le_bytes()); // fixed DOS date (1980-01-01)
+    out.extend_from_slice(&record.crc.to_le_bytes());
+    out.extend_from_slice(&record.compressed_size_bytes.to_le_bytes());
+    out.extend_from_slice(&record.uncompressed_size_bytes.to_le_bytes());
+    out.extend_from_slice(&record.name_len.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes()); // extra len
+    out.extend_from_slice(&record.name);
+    out.extend_from_slice(payload);
+}
+
+fn write_zip_central_directory(out: &mut Vec<u8>, records: &[ZipRecord]) -> Result<(), String> {
+    let cd_offset_bytes = zip_u32(out.len(), "EPUB central directory offset exceeds u32")?;
+    for record in records {
+        write_zip_central_header(out, record);
     }
-    let cd_size = u32::try_from(out.len())
+    let cd_size_bytes = u32::try_from(out.len())
         .map_err(|_| "EPUB archive exceeds u32".to_owned())?
-        .saturating_sub(cd_offset);
-    let entry_count =
-        u16::try_from(records.len()).map_err(|_| "EPUB entry count exceeds u16".to_owned())?;
+        .saturating_sub(cd_offset_bytes);
+    let summary = ZipDirectorySummary {
+        entry_count: zip_u16(records.len(), "EPUB entry count exceeds u16")?,
+        cd_size_bytes,
+        cd_offset_bytes,
+    };
+    write_zip_end_of_central_directory(out, &summary);
+    Ok(())
+}
 
-    // End of central directory
+fn write_zip_central_header(out: &mut Vec<u8>, record: &ZipRecord) {
+    out.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&20_u16.to_le_bytes()); // version made by
+    out.extend_from_slice(&20_u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0x0800_u16.to_le_bytes()); // UTF-8 flag
+    out.extend_from_slice(&record.method.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes()); // fixed DOS time
+    out.extend_from_slice(&0x0021_u16.to_le_bytes()); // fixed DOS date
+    out.extend_from_slice(&record.crc.to_le_bytes());
+    out.extend_from_slice(&record.compressed_size_bytes.to_le_bytes());
+    out.extend_from_slice(&record.uncompressed_size_bytes.to_le_bytes());
+    out.extend_from_slice(&record.name_len.to_le_bytes());
+    out.extend_from_slice(&0_u64.to_le_bytes()); // extra len, comment len, disk number, internal attrs
+    out.extend_from_slice(&0_u32.to_le_bytes()); // external attrs
+    out.extend_from_slice(&record.local_offset_bytes.to_le_bytes());
+    out.extend_from_slice(&record.name);
+}
+
+fn write_zip_end_of_central_directory(out: &mut Vec<u8>, summary: &ZipDirectorySummary) {
     out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes()); // disk number
     out.extend_from_slice(&0_u16.to_le_bytes()); // cd start disk
-    out.extend_from_slice(&entry_count.to_le_bytes());
-    out.extend_from_slice(&entry_count.to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&summary.entry_count.to_le_bytes());
+    out.extend_from_slice(&summary.entry_count.to_le_bytes());
+    out.extend_from_slice(&summary.cd_size_bytes.to_le_bytes());
+    out.extend_from_slice(&summary.cd_offset_bytes.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes()); // comment len
-    Ok(out)
+}
+
+fn zip_u16(value: usize, message: &'static str) -> Result<u16, String> {
+    u16::try_from(value).map_err(|_| message.to_owned())
+}
+
+fn zip_u32(value: usize, message: &'static str) -> Result<u32, String> {
+    u32::try_from(value).map_err(|_| message.to_owned())
+}
+
+fn zip_crc(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
+}
+
+fn zip_payload(data: &[u8], compress: bool) -> Result<(u16, Vec<u8>), String> {
+    if compress {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(data)
+            .map_err(|error| format!("EPUB deflate error: {error}"))?;
+        let compressed = encoder
+            .finish()
+            .map_err(|error| format!("EPUB deflate finish error: {error}"))?;
+        if compressed.len() < data.len() {
+            Ok((8, compressed))
+        } else {
+            Ok((0, data.to_vec()))
+        }
+    } else {
+        Ok((0, data.to_vec()))
+    }
 }
 
 #[cfg(test)]
