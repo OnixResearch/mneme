@@ -5,8 +5,6 @@
 //! tool outputs are recorded as `oracle_verdict` `Episode` + `Entity` +
 //! `Relation` observations without silently promoting any epistemic assertion.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use sha2::Digest as _;
 
 /// Renders an optional line number into a record seed without allocating.
@@ -809,7 +807,7 @@ fn verify_canonical_preserves_fields(
 }
 
 fn canonical_str_field(
-    dict: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     field: (&str, &str),
 ) -> Result<(), String> {
     let (key, want) = field;
@@ -824,7 +822,7 @@ fn canonical_str_field(
 }
 
 fn canonical_u64_field(
-    dict: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     field: (&str, u64),
 ) -> Result<(), String> {
     let (key, want) = field;
@@ -841,7 +839,7 @@ fn canonical_u64_field(
 }
 
 fn canonical_fields_match(
-    dict: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     expected: &CanonicalReceiptExpectation<'_>,
 ) -> Result<(), String> {
     canonical_str_field(dict, ("format", mneme_core::KERNEL_PROOF_RECEIPT_V2_FORMAT))?;
@@ -857,7 +855,7 @@ fn canonical_fields_match(
 }
 
 fn canonical_verdict_is_passed(
-    dict: &BTreeMap<mneme_core::Value, mneme_core::Value>,
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
 ) -> Result<(), String> {
     let verdict_sym = dict
         .get(&mneme_core::Value::symbol("verdict"))
@@ -1172,7 +1170,7 @@ pub(crate) fn build_vein_drafts(
     let indexed_symbols = index_vein_symbols(existing, scope);
 
     let mut drafts = Vec::with_capacity(report.matches.len().saturating_mul(2));
-    let mut emitted_ids = BTreeSet::new();
+    let mut emitted_ids = std::collections::BTreeSet::new();
     let mut counters = VeinCounters::default();
 
     let ctx = VeinBuildCtx {
@@ -1192,7 +1190,7 @@ pub(crate) fn build_vein_drafts(
 fn existing_vein_records<'a>(
     existing: &'a [mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
-) -> BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope> {
+) -> std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope> {
     existing
         .iter()
         .filter(|record| record.scope == *scope)
@@ -1219,7 +1217,7 @@ impl VeinCounters {
 fn emit_vein_match(
     ctx: &VeinBuildCtx<'_>,
     m: &VeinCloneMatch,
-    emitted_ids: &mut BTreeSet<mneme_core::RecordId>,
+    emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &mut Vec<mneme_store::RecordDraft>,
     counters: &mut VeinCounters,
 ) {
@@ -1242,7 +1240,7 @@ fn emit_vein_match(
 fn index_vein_symbols<'a>(
     existing: &'a [mneme_core::RecordEnvelope],
     scope: &mneme_core::ScopeId,
-) -> BTreeMap<(&'a str, &'a str, &'a str), mneme_core::RecordId> {
+) -> std::collections::BTreeMap<(&'a str, &'a str, &'a str), mneme_core::RecordId> {
     existing
         .iter()
         .filter(|rec| rec.scope == *scope && rec.kind == mneme_core::RecordKind::Entity)
@@ -1274,14 +1272,14 @@ fn vein_symbol_keys(rec: &mneme_core::RecordEnvelope) -> Option<VeinSymbolKeys<'
 
 fn payload_properties(
     rec: &mneme_core::RecordEnvelope,
-) -> Option<&BTreeMap<mneme_core::Value, mneme_core::Value>> {
+) -> Option<&std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>> {
     rec.payload
         .get("properties")
         .and_then(mneme_core::Value::as_dictionary)
 }
 
 fn property_string<'a>(
-    props: &'a BTreeMap<mneme_core::Value, mneme_core::Value>,
+    props: &'a std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
     key: &str,
 ) -> Option<&'a str> {
     props
@@ -1424,8 +1422,10 @@ pub(crate) struct VeinImportStats {
 }
 
 struct VeinBuildCtx<'a> {
-    existing_by_id: &'a BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
-    indexed_symbols: &'a BTreeMap<(&'a str, &'a str, &'a str), mneme_core::RecordId>,
+    existing_by_id:
+        &'a std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
+    indexed_symbols:
+        &'a std::collections::BTreeMap<(&'a str, &'a str, &'a str), mneme_core::RecordId>,
     scope: &'a mneme_core::ScopeId,
     next_sequence: u64,
 }
@@ -1433,7 +1433,7 @@ struct VeinBuildCtx<'a> {
 fn ensure_vein_repo(
     ctx: &VeinBuildCtx<'_>,
     repo_name: &str,
-    emitted_ids: &mut BTreeSet<mneme_core::RecordId>,
+    emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &mut Vec<mneme_store::RecordDraft>,
 ) -> mneme_core::RecordId {
     let rid = det_record_id(&format!("code:repo:{repo_name}"));
@@ -1469,7 +1469,7 @@ fn vein_repo_draft(
 fn ensure_vein_unit(
     ctx: &VeinBuildCtx<'_>,
     u: &VeinCodeUnitRef,
-    emitted_ids: &mut BTreeSet<mneme_core::RecordId>,
+    emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &mut Vec<mneme_store::RecordDraft>,
 ) -> mneme_core::RecordId {
     let repo_id = ensure_vein_repo(ctx, &u.repo, emitted_ids, drafts);
@@ -1546,7 +1546,7 @@ fn ensure_vein_unit_in_repo(
     ctx: &VeinBuildCtx<'_>,
     unit_id: mneme_core::RecordId,
     repo_id: mneme_core::RecordId,
-    emitted_ids: &mut BTreeSet<mneme_core::RecordId>,
+    emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &mut Vec<mneme_store::RecordDraft>,
 ) {
     let in_repo_id = det_record_id(&format!("code:rel:in_repo:{unit_id}:{repo_id}"));
@@ -1613,7 +1613,7 @@ pub(crate) fn build_verdict_drafts(
 fn emit_verdicts(
     verdicts: &[ParsedVerdict],
     ctx: &VerdictContext<'_>,
-    existing_ids: &mut BTreeSet<mneme_core::RecordId>,
+    existing_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &mut Vec<mneme_store::RecordDraft>,
     targets: VerdictTargets<'_>,
 ) -> u64 {
@@ -1632,7 +1632,7 @@ fn emit_verdicts(
 fn existing_verdict_ids(
     existing: &[mneme_core::RecordEnvelope],
     ctx: &VerdictContext<'_>,
-) -> BTreeSet<mneme_core::RecordId> {
+) -> std::collections::BTreeSet<mneme_core::RecordId> {
     existing
         .iter()
         .filter(|record| record.scope == *ctx.scope)
@@ -1641,12 +1641,12 @@ fn existing_verdict_ids(
 }
 
 struct VerdictTargets<'a> {
-    file_entities: BTreeMap<&'a str, mneme_core::RecordId>,
-    source_pins: BTreeMap<&'a str, mneme_core::SourcePin>,
+    file_entities: std::collections::BTreeMap<&'a str, mneme_core::RecordId>,
+    source_pins: std::collections::BTreeMap<&'a str, mneme_core::SourcePin>,
 }
 
 struct VerdictDraftState<'a, 'e> {
-    existing_ids: &'a mut BTreeSet<mneme_core::RecordId>,
+    existing_ids: &'a mut std::collections::BTreeSet<mneme_core::RecordId>,
     drafts: &'a mut Vec<mneme_store::RecordDraft>,
     targets: VerdictTargets<'e>,
     count: u64,
@@ -1726,8 +1726,8 @@ fn index_verdict_targets<'a>(
     existing: &'a [mneme_core::RecordEnvelope],
     ctx: &VerdictContext<'_>,
 ) -> (
-    BTreeMap<&'a str, mneme_core::RecordId>,
-    BTreeMap<&'a str, mneme_core::SourcePin>,
+    std::collections::BTreeMap<&'a str, mneme_core::RecordId>,
+    std::collections::BTreeMap<&'a str, mneme_core::SourcePin>,
 ) {
     (
         file_entity_targets(existing, ctx),
@@ -1738,7 +1738,7 @@ fn index_verdict_targets<'a>(
 fn file_entity_targets<'a>(
     existing: &'a [mneme_core::RecordEnvelope],
     ctx: &VerdictContext<'_>,
-) -> BTreeMap<&'a str, mneme_core::RecordId> {
+) -> std::collections::BTreeMap<&'a str, mneme_core::RecordId> {
     existing
         .iter()
         .filter(|rec| rec.scope == *ctx.scope)
@@ -1778,7 +1778,7 @@ fn file_entity_path<'a>(
 fn source_pin_targets<'a>(
     existing: &'a [mneme_core::RecordEnvelope],
     ctx: &VerdictContext<'_>,
-) -> BTreeMap<&'a str, mneme_core::SourcePin> {
+) -> std::collections::BTreeMap<&'a str, mneme_core::SourcePin> {
     existing
         .iter()
         .filter(|rec| rec.scope == *ctx.scope)
@@ -1849,8 +1849,8 @@ fn extend_episode_provenance(
     entries: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
     v: &ParsedVerdict,
     ctx: &VerdictContext<'_>,
-    source_pins: &BTreeMap<&str, mneme_core::SourcePin>,
-    file_entities: &BTreeMap<&str, mneme_core::RecordId>,
+    source_pins: &std::collections::BTreeMap<&str, mneme_core::SourcePin>,
+    file_entities: &std::collections::BTreeMap<&str, mneme_core::RecordId>,
 ) -> Option<mneme_core::RecordId> {
     push_source_provenance(entries, v, ctx, source_pins);
     push_span_provenance(entries, v);
@@ -1861,7 +1861,7 @@ fn push_source_provenance(
     entries: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
     v: &ParsedVerdict,
     ctx: &VerdictContext<'_>,
-    source_pins: &BTreeMap<&str, mneme_core::SourcePin>,
+    source_pins: &std::collections::BTreeMap<&str, mneme_core::SourcePin>,
 ) {
     if let Some(pin) = v.file.as_deref().and_then(|f| source_pins.get(f)) {
         entries.push((mneme_core::Symbol::from("source"), pin.to_value()));
@@ -1895,7 +1895,7 @@ fn push_span_provenance(
 fn push_linked_target(
     entries: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
     v: &ParsedVerdict,
-    file_entities: &BTreeMap<&str, mneme_core::RecordId>,
+    file_entities: &std::collections::BTreeMap<&str, mneme_core::RecordId>,
 ) -> Option<mneme_core::RecordId> {
     let linked_target = v
         .file

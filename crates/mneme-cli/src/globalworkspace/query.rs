@@ -5,8 +5,6 @@
 //! conflict and recent-retraction flags, and strictly bounds both returned item
 //! count and serialized byte length.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 fn memory_error(error: impl std::fmt::Display) -> crate::globalworkspace::WorkspaceError {
     crate::globalworkspace::WorkspaceError::Memory(error.to_string())
 }
@@ -240,17 +238,17 @@ struct RetractedMeta {
 
 #[derive(Default)]
 struct RecallScores {
-    assertions: BTreeMap<mneme_core::RecordId, f64>,
-    sources: BTreeMap<mneme_core::RecordId, f64>,
-    pre_rrf_assertions: BTreeMap<mneme_core::RecordId, f64>,
-    pre_rrf_sources: BTreeMap<mneme_core::RecordId, f64>,
+    assertions: std::collections::BTreeMap<mneme_core::RecordId, f64>,
+    sources: std::collections::BTreeMap<mneme_core::RecordId, f64>,
+    pre_rrf_assertions: std::collections::BTreeMap<mneme_core::RecordId, f64>,
+    pre_rrf_sources: std::collections::BTreeMap<mneme_core::RecordId, f64>,
     recall_omitted_below_threshold: u64,
 }
 
 struct ClaimScoreInput<'a> {
     query_trimmed: &'a str,
     query_lower: &'a str,
-    query_terms: &'a BTreeSet<String>,
+    query_terms: &'a std::collections::BTreeSet<String>,
     assertion: &'a mneme_memory::AssertionView,
     claim_text: &'a str,
     subject_label: &'a str,
@@ -271,7 +269,7 @@ struct SalienceMetrics {
     independent_event_count: u64,
 }
 
-type EpisodeRefMap = BTreeMap<mneme_core::RecordId, Vec<(SalienceEventKey, i64)>>;
+type EpisodeRefMap = std::collections::BTreeMap<mneme_core::RecordId, Vec<(SalienceEventKey, i64)>>;
 
 /// Pinned revision and resolved policy shared by every phase of one query.
 struct PinnedPolicySnapshot {
@@ -279,7 +277,7 @@ struct PinnedPolicySnapshot {
     revision: mneme_core::WorkspaceRevisionId,
     eligibility_generation: u64,
     target_scopes: Vec<mneme_core::ScopeId>,
-    scope_set: BTreeSet<mneme_core::ScopeId>,
+    scope_set: std::collections::BTreeSet<mneme_core::ScopeId>,
     should_include_disputed: bool,
     suppressions: Vec<mneme_store::RetentionSuppression>,
 }
@@ -287,20 +285,22 @@ struct PinnedPolicySnapshot {
 /// Metadata-only selection inputs shared by ranking and materialization.
 struct CandidateSelection {
     recall_scores: RecallScores,
-    entity_labels: BTreeMap<mneme_core::RecordId, String>,
+    entity_labels: std::collections::BTreeMap<mneme_core::RecordId, String>,
     episode_refs: EpisodeRefMap,
     assertion_count: usize,
     exclusions: LifecycleExclusions,
-    conflict_map: BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    conflict_map: std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
 }
 
 /// Lifecycle scan totals with metadata-only retraction indexes.
 struct LifecycleExclusions {
     retracted_or_superseded_excluded: u64,
     provisional_excluded: u64,
-    retracted_by_subject_pred:
-        BTreeMap<(mneme_core::ScopeId, mneme_core::RecordId, String), Vec<RetractedMeta>>,
-    withdrawn_sources: BTreeSet<mneme_core::RecordId>,
+    retracted_by_subject_pred: std::collections::BTreeMap<
+        (mneme_core::ScopeId, mneme_core::RecordId, String),
+        Vec<RetractedMeta>,
+    >,
+    withdrawn_sources: std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 /// One filtered, scored claim held until the report window is materialized.
@@ -339,7 +339,7 @@ struct ReportWindow {
 struct TermFilters<'a> {
     trimmed: &'a str,
     lower: &'a str,
-    terms: &'a BTreeSet<String>,
+    terms: &'a std::collections::BTreeSet<String>,
 }
 
 /// Read-only context for ranking one scope's active beliefs.
@@ -353,10 +353,12 @@ struct RankingContext<'a> {
 
 /// Read-only context for materializing ranked claims into wire items.
 struct MaterializationContext<'a> {
-    conflict_map: &'a BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
-    retracted_by_subject_pred:
-        &'a BTreeMap<(mneme_core::ScopeId, mneme_core::RecordId, String), Vec<RetractedMeta>>,
-    withdrawn_sources: &'a BTreeSet<mneme_core::RecordId>,
+    conflict_map: &'a std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    retracted_by_subject_pred: &'a std::collections::BTreeMap<
+        (mneme_core::ScopeId, mneme_core::RecordId, String),
+        Vec<RetractedMeta>,
+    >,
+    withdrawn_sources: &'a std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 /// Subject fields shared by every retraction flag built for one claim.
@@ -425,7 +427,8 @@ fn snapshot_pinned_policy(
     let revision = view.revision();
     let eligibility_generation = view.snapshot().eligibility_generation;
     let target_scopes = resolve_target_scopes(&view, request.scope.as_ref());
-    let scope_set: BTreeSet<mneme_core::ScopeId> = target_scopes.iter().cloned().collect();
+    let scope_set: std::collections::BTreeSet<mneme_core::ScopeId> =
+        target_scopes.iter().cloned().collect();
     debug_assert!(
         request.scope.is_some()
             || scope_set
@@ -490,21 +493,21 @@ fn select_candidates(
 /// Pre-index referencing episodes `<= request.at` only for ACT-R salience.
 fn collect_ranked_episode_refs(
     view: &mneme_memory::View,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
     request: &WorkspaceQueryRequest,
     options: &WorkspaceQueryOptions,
 ) -> EpisodeRefMap {
     if matches!(options.ranking_policy, RankingPolicy::SalienceActR) {
         collect_episode_references(view, scopes, request.at)
     } else {
-        BTreeMap::new()
+        std::collections::BTreeMap::new()
     }
 }
 
 /// Count excluded lifecycle states and build metadata-only retraction indexes.
 fn collect_lifecycle_exclusions(
     view: &mneme_memory::View,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
     suppressions: &[mneme_store::RetentionSuppression],
     assertions: &[mneme_memory::AssertionView],
 ) -> LifecycleExclusions {
@@ -529,7 +532,7 @@ fn seed_lifecycle_exclusions(
     LifecycleExclusions {
         retracted_or_superseded_excluded: 0,
         provisional_excluded: 0,
-        retracted_by_subject_pred: BTreeMap::new(),
+        retracted_by_subject_pred: std::collections::BTreeMap::new(),
         withdrawn_sources: suppressions
             .iter()
             .map(|suppression| suppression.target)
@@ -596,9 +599,10 @@ fn rank_active_claims(
 ) -> Result<RankedClaims, crate::globalworkspace::WorkspaceError> {
     let query_trimmed = request.query.trim();
     let query_lower = query_trimmed.to_lowercase();
-    let query_terms: BTreeSet<String> = mneme_recall::lexical_terms(query_trimmed)
-        .into_iter()
-        .collect();
+    let query_terms: std::collections::BTreeSet<String> =
+        mneme_recall::lexical_terms(query_trimmed)
+            .into_iter()
+            .collect();
     let context = RankingContext {
         snapshot,
         selection,
@@ -934,7 +938,7 @@ fn materialize_claim(
 }
 
 fn build_conflict_flags(
-    conflict_map: &BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    conflict_map: &std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
     assertion: &mneme_memory::AssertionView,
 ) -> Vec<ConflictFlag> {
     let mut flags = conflict_map
@@ -1023,7 +1027,7 @@ fn resolve_target_scopes(
     if let Some(scope) = explicit_scope {
         return vec![scope.clone()];
     }
-    let scopes: BTreeSet<mneme_core::ScopeId> = view
+    let scopes: std::collections::BTreeSet<mneme_core::ScopeId> = view
         .snapshot()
         .records
         .iter()
@@ -1134,7 +1138,7 @@ fn normalized_candidate_score(candidate: &mneme_recall::Candidate) -> f64 {
 }
 
 fn update_best(
-    scores: &mut BTreeMap<mneme_core::RecordId, f64>,
+    scores: &mut std::collections::BTreeMap<mneme_core::RecordId, f64>,
     record_id: mneme_core::RecordId,
     value: f64,
 ) {
@@ -1182,11 +1186,11 @@ fn pre_rrf_fallback_coverage(input: &ClaimScoreInput<'_>) -> f64 {
 
 fn collect_episode_references(
     view: &mneme_memory::View,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
     at: mneme_core::Timestamp,
 ) -> EpisodeRefMap {
     let t_at = at.nanos();
-    let mut map: EpisodeRefMap = BTreeMap::new();
+    let mut map: EpisodeRefMap = std::collections::BTreeMap::new();
     for record in &view.snapshot().records {
         let Some((episode, ep_ts)) = episode_event_time(view, scopes, record, t_at) else {
             continue;
@@ -1201,7 +1205,7 @@ fn collect_episode_references(
 
 fn episode_event_time(
     view: &mneme_memory::View,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
     record: &mneme_core::RecordEnvelope,
     t_at: i64,
 ) -> Option<(mneme_memory::EpisodeView, i64)> {
@@ -1260,7 +1264,8 @@ fn compute_salience_actr(
     at: mneme_core::Timestamp,
 ) -> SalienceMetrics {
     let t_at = at.nanos();
-    let mut events: BTreeMap<SalienceEventKey, i64> = BTreeMap::new();
+    let mut events: std::collections::BTreeMap<SalienceEventKey, i64> =
+        std::collections::BTreeMap::new();
     record_acceptance_event(view, assertion, t_at, &mut events);
     record_evidence_events(view, assertion, t_at, &mut events);
     record_episode_events(episode_refs, assertion, t_at, &mut events);
@@ -1272,7 +1277,7 @@ fn record_acceptance_event(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
     t_at: i64,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     if let Some((decision_id, ts)) = accepted_acceptance_event(view, assertion, t_at) {
         record_earliest_event(events, SalienceEventKey::Acceptance(decision_id), ts);
@@ -1306,7 +1311,7 @@ fn record_evidence_events(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
     t_at: i64,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     let Ok(explanation) = view.explain(
         assertion.record.record_id,
@@ -1326,7 +1331,7 @@ fn record_evidence_item(
     view: &mneme_memory::View,
     item: &mneme_memory::EvidenceExplanation,
     t_at: i64,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     let Some(evidence_ts) = supporting_evidence_timestamp(view, item) else {
         return;
@@ -1357,9 +1362,9 @@ fn supporting_evidence_timestamp(
 
 fn record_evidence_roots(
     view: &mneme_memory::View,
-    roots: &BTreeSet<(mneme_core::RecordId, mneme_core::RevisionId)>,
+    roots: &std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RevisionId)>,
     timing: SalienceTiming,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     for &(root_id, root_rev) in roots {
         record_ancestry_root_event(view, root_id, root_rev, timing, events);
@@ -1371,7 +1376,7 @@ fn record_ancestry_root_event(
     root_id: mneme_core::RecordId,
     root_rev: mneme_core::RevisionId,
     timing: SalienceTiming,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     let root_ts = view
         .source_at(root_id, root_rev)
@@ -1393,7 +1398,7 @@ fn record_episode_events(
     episode_refs: &EpisodeRefMap,
     assertion: &mneme_memory::AssertionView,
     t_at: i64,
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
 ) {
     let Some(episode_events) = episode_refs.get(&assertion.record.record_id) else {
         return;
@@ -1407,7 +1412,7 @@ fn record_episode_events(
 
 fn salience_metrics_from_events(
     t_at: i64,
-    events: &BTreeMap<SalienceEventKey, i64>,
+    events: &std::collections::BTreeMap<SalienceEventKey, i64>,
 ) -> SalienceMetrics {
     debug_assert!(events.values().all(|event_ts| *event_ts <= t_at));
     let independent_event_count = events.len() as u64;
@@ -1438,7 +1443,7 @@ fn activation_prior(activation: f64) -> f64 {
 }
 
 fn record_earliest_event(
-    events: &mut BTreeMap<SalienceEventKey, i64>,
+    events: &mut std::collections::BTreeMap<SalienceEventKey, i64>,
     key: SalienceEventKey,
     ts: i64,
 ) {
@@ -1450,8 +1455,8 @@ fn record_earliest_event(
 
 fn collect_entity_labels(
     view: &mneme_memory::View,
-    scopes: &BTreeSet<mneme_core::ScopeId>,
-) -> BTreeMap<mneme_core::RecordId, String> {
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
+) -> std::collections::BTreeMap<mneme_core::RecordId, String> {
     view.snapshot()
         .records
         .iter()
@@ -1474,11 +1479,11 @@ fn record_retracted_meta(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
     kind: &'static str,
-    by_subject_pred: &mut BTreeMap<
+    by_subject_pred: &mut std::collections::BTreeMap<
         (mneme_core::ScopeId, mneme_core::RecordId, String),
         Vec<RetractedMeta>,
     >,
-    withdrawn_sources: &mut BTreeSet<mneme_core::RecordId>,
+    withdrawn_sources: &mut std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
     by_subject_pred
         .entry((
@@ -1498,7 +1503,7 @@ fn record_retracted_meta(
 fn record_withdrawn_evidence(
     view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
-    withdrawn_sources: &mut BTreeSet<mneme_core::RecordId>,
+    withdrawn_sources: &mut std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
     for evidence_id in &assertion.evidence {
         if let Ok(evidence) = view.evidence(*evidence_id)
@@ -1528,9 +1533,12 @@ fn collect_conflict_map(
     view: &mneme_memory::View,
     scopes: &[mneme_core::ScopeId],
     at: mneme_core::Timestamp,
-) -> Result<BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>, crate::globalworkspace::WorkspaceError>
-{
-    let mut map: BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>> = BTreeMap::new();
+) -> Result<
+    std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    crate::globalworkspace::WorkspaceError,
+> {
+    let mut map: std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>> =
+        std::collections::BTreeMap::new();
     for scope in scopes {
         collect_scope_conflicts(view, scope, at, &mut map)?;
     }
@@ -1541,7 +1549,7 @@ fn collect_scope_conflicts(
     view: &mneme_memory::View,
     scope: &mneme_core::ScopeId,
     at: mneme_core::Timestamp,
-    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
 ) -> Result<(), crate::globalworkspace::WorkspaceError> {
     let belief = mneme_memory::BeliefView {
         scope: scope.clone(),
@@ -1560,7 +1568,8 @@ fn collect_scope_conflicts(
 fn active_conflict_ids(
     view: &mneme_memory::View,
     belief: &mneme_memory::BeliefView,
-) -> Result<BTreeSet<mneme_core::RecordId>, crate::globalworkspace::WorkspaceError> {
+) -> Result<std::collections::BTreeSet<mneme_core::RecordId>, crate::globalworkspace::WorkspaceError>
+{
     Ok(view
         .current_beliefs(belief)
         .map_err(memory_error)?
@@ -1579,9 +1588,9 @@ fn evidence_basis_eligible(
 }
 
 fn append_group_conflicts(
-    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
-    active_ids: &BTreeSet<mneme_core::RecordId>,
+    active_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
     let active_group: Vec<&mneme_memory::AssertionView> = group
         .assertions
@@ -1593,7 +1602,7 @@ fn append_group_conflicts(
 }
 
 fn append_pair_conflicts(
-    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     active_group: &[&mneme_memory::AssertionView],
 ) {
@@ -1608,7 +1617,7 @@ fn append_pair_conflicts(
 }
 
 fn push_pair_conflict(
-    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
     left: &mneme_memory::AssertionView,
     right: &mneme_memory::AssertionView,
@@ -1632,9 +1641,9 @@ fn conflict_kind(left: mneme_memory::Stance, right: mneme_memory::Stance) -> &'s
 }
 
 fn append_defeat_conflicts(
-    map: &mut BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
+    map: &mut std::collections::BTreeMap<mneme_core::RecordId, Vec<ConflictFlag>>,
     group: &mneme_memory::ConflictGroup,
-    active_ids: &BTreeSet<mneme_core::RecordId>,
+    active_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) {
     for defeat in &group.argumentation.defeats {
         if defeat.kind == mneme_memory::DefeatKind::Undercut && active_ids.contains(&defeat.target)
@@ -1657,11 +1666,11 @@ fn build_retraction_flags(
     assertion: &mneme_memory::AssertionView,
     source_refs: &[crate::globalworkspace::SourceRef],
     withdrawn_claim_sources: &[mneme_core::RecordId],
-    retracted_by_subject_pred: &BTreeMap<
+    retracted_by_subject_pred: &std::collections::BTreeMap<
         (mneme_core::ScopeId, mneme_core::RecordId, String),
         Vec<RetractedMeta>,
     >,
-    withdrawn_sources: &BTreeSet<mneme_core::RecordId>,
+    withdrawn_sources: &std::collections::BTreeSet<mneme_core::RecordId>,
 ) -> Vec<RecentRetractionFlag> {
     let claim_key = (
         assertion.record.scope.clone(),
@@ -1706,7 +1715,7 @@ fn retraction_flag_capacity(
     claim_key: &(mneme_core::ScopeId, mneme_core::RecordId, String),
     source_refs: &[crate::globalworkspace::SourceRef],
     withdrawn_claim_sources: &[mneme_core::RecordId],
-    retracted_by_subject_pred: &BTreeMap<
+    retracted_by_subject_pred: &std::collections::BTreeMap<
         (mneme_core::ScopeId, mneme_core::RecordId, String),
         Vec<RetractedMeta>,
     >,
@@ -1760,7 +1769,7 @@ fn push_withdrawn_claim_source_flags(
 fn push_withdrawn_source_ref_flags(
     flags: &mut Vec<RecentRetractionFlag>,
     source_refs: &[crate::globalworkspace::SourceRef],
-    withdrawn_sources: &BTreeSet<mneme_core::RecordId>,
+    withdrawn_sources: &std::collections::BTreeSet<mneme_core::RecordId>,
     tag: &RetractionFlagTag<'_>,
     recorded_at: &str,
 ) {
@@ -1875,8 +1884,9 @@ fn add_lexical_score(input: &ClaimScoreInput<'_>, combined_text: &str, mut score
     score
 }
 
-fn matched_term_count(query_terms: &BTreeSet<String>, text: &str) -> usize {
-    let doc_terms: BTreeSet<String> = mneme_recall::lexical_terms(text).into_iter().collect();
+fn matched_term_count(query_terms: &std::collections::BTreeSet<String>, text: &str) -> usize {
+    let doc_terms: std::collections::BTreeSet<String> =
+        mneme_recall::lexical_terms(text).into_iter().collect();
     query_terms
         .iter()
         .filter(|term| doc_terms.contains(*term))
