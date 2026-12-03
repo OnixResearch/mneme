@@ -189,7 +189,7 @@ fn recover_at_startup(
 }
 
 fn report_recovery(recovery: &mneme_store::RecoveryReport, diagnostics: &DiagnosticOutput) {
-    if recovery_removals(recovery) > 0 {
+    if has_recovery_removals(recovery) {
         diagnostics.line(format_args!(
             "MCP: recovery removed {} staged file(s), {} orphan blob(s) and {} working temporary file(s)",
             recovery.staged_files_removed,
@@ -200,10 +200,10 @@ fn report_recovery(recovery: &mneme_store::RecoveryReport, diagnostics: &Diagnos
     report_recovery_publications(recovery, diagnostics);
 }
 
-fn recovery_removals(recovery: &mneme_store::RecoveryReport) -> usize {
-    recovery.staged_files_removed
-        + recovery.orphan_blobs_removed
-        + recovery.working_temporaries_removed
+fn has_recovery_removals(recovery: &mneme_store::RecoveryReport) -> bool {
+    recovery.staged_files_removed != 0
+        || recovery.orphan_blobs_removed != 0
+        || recovery.working_temporaries_removed != 0
 }
 
 fn report_recovery_publications(

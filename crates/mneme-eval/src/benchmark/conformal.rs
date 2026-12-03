@@ -654,13 +654,13 @@ fn measure_repeated_split(
     let (ans_cal, ans_test) = split_in_half(&population.answerable);
     let (abs_cal, abs_test) = split_in_half(&population.abstentions);
     debug_assert_eq!(
-        ans_cal.len() + ans_test.len(),
-        population.answerable.len(),
+        ans_cal.len().checked_add(ans_test.len()),
+        Some(population.answerable.len()),
         "the calibration and test halves must cover every answerable sample"
     );
     debug_assert_eq!(
-        abs_cal.len() + abs_test.len(),
-        population.abstentions.len(),
+        abs_cal.len().checked_add(abs_test.len()),
+        Some(population.abstentions.len()),
         "the calibration and test halves must cover every abstention sample"
     );
     let test = ans_test.iter().chain(abs_test).copied();

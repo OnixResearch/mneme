@@ -75,9 +75,9 @@ fn parse_arguments(raw: &str) -> Result<serde_json::Value, mneme_api::ApiError> 
 
 /// A domain success owns its one MCP frame, or its RPC encoding error.
 #[derive(Debug)]
-struct DomainReply(Result<serde_json::Value, (i64, &'static str)>);
+struct FramedReply(Result<serde_json::Value, (i64, &'static str)>);
 
-impl DomainReply {
+impl FramedReply {
     fn from_payload(payload: serde_json::Value) -> Self {
         Self(
             serde_json::to_string(&payload)
@@ -105,7 +105,7 @@ fn execute_call(
     cache: &mneme_store::SharedRecordCache,
     name: &str,
     arguments: &serde_json::Value,
-) -> Result<DomainReply, mneme_api::ApiError> {
+) -> Result<FramedReply, mneme_api::ApiError> {
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
@@ -134,7 +134,7 @@ fn dispatch_call(
     name: &str,
     request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<DomainReply, mneme_api::ApiError> {
+) -> Result<FramedReply, mneme_api::ApiError> {
     let payload = match name {
         TOOL_WORKSPACE_QUERY => return run_workspace_query(local_session, cache, request, object),
         TOOL_PROPOSE_CONSOLIDATION => {
@@ -151,7 +151,7 @@ fn dispatch_call(
             "unsupported domain tool {name}"
         ))),
     }?;
-    Ok(DomainReply::from_payload(payload))
+    Ok(FramedReply::from_payload(payload))
 }
 
 struct WorkspaceQueryInput {
@@ -168,7 +168,7 @@ fn run_workspace_query(
     cache: &mneme_store::SharedRecordCache,
     request: AuthorizedRequest<'_>,
     object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<DomainReply, mneme_api::ApiError> {
+) -> Result<FramedReply, mneme_api::ApiError> {
     let AuthorizedRequest { request_id, scope } = request;
     let input = parse_workspace_query(object, local_session.principal.as_str())?;
     let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
@@ -180,7 +180,7 @@ fn workspace_query_result(
     workspace: &mneme_store::Workspace,
     request_id: &str,
     bounded: &mneme_cli::globalworkspace::BoundedWorkspaceBundle,
-) -> Result<DomainReply, mneme_api::ApiError> {
+) -> Result<FramedReply, mneme_api::ApiError> {
     let id = serde_json::to_string(request_id).map_err(|_| {
         mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, "cannot encode request ID")
     })?;
@@ -189,7 +189,7 @@ fn workspace_query_result(
         r#"{{"requestId":{id},"result":{}}}"#,
         bounded.serialized_json
     );
-    let reply = DomainReply::from_text(&text);
+    let reply = FramedReply::from_text(&text);
     // Framing is complete. Never hand a stale bundle to the stdio adapter.
     bounded
         .recheck_eligibility(workspace)

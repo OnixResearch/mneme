@@ -115,12 +115,7 @@ fn validate_program(program: &super::protocol::ProgramBinding) -> Result<(), Str
 }
 
 fn validate_backend(backend: &super::protocol::BackendBinding) -> Result<(), String> {
-    if backend.noble_source_revision != super::versions::NOBLE_SOURCE_REVISION
-        || backend.net_contract_revision != super::versions::NET_CONTRACT_REVISION
-        || backend.lowering_revision != super::versions::LOWERING_REVISION
-        || backend.rule_revision != super::versions::RULE_REVISION
-        || backend.representation_revision != super::versions::REPRESENTATION_REVISION
-    {
+    if !has_admitted_revisions(backend) {
         return Err(
             "Noble source, net contract, lowering, rule, or representation identity differs"
                 .to_owned(),
@@ -138,6 +133,22 @@ fn validate_backend(backend: &super::protocol::BackendBinding) -> Result<(), Str
         return Err("build artifact path must be absolute and at most 4096 bytes".to_owned());
     }
     Ok(())
+}
+
+fn has_admitted_revisions(backend: &super::protocol::BackendBinding) -> bool {
+    [
+        backend.noble_source_revision.as_str(),
+        backend.net_contract_revision.as_str(),
+        backend.lowering_revision.as_str(),
+        backend.rule_revision.as_str(),
+        backend.representation_revision.as_str(),
+    ] == [
+        super::versions::NOBLE_SOURCE_REVISION,
+        super::versions::NET_CONTRACT_REVISION,
+        super::versions::LOWERING_REVISION,
+        super::versions::RULE_REVISION,
+        super::versions::REPRESENTATION_REVISION,
+    ]
 }
 
 fn validate_limits(limits: &super::protocol::Limits) -> Result<(), String> {
