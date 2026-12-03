@@ -71,13 +71,22 @@ pub(crate) fn project_snapshot(
         .iter()
         .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
     {
-        let label = record
+        entities.push(project_record(record));
+    }
+    entities
+}
+
+fn project_record(record: &mneme_core::RecordEnvelope) -> ProjectedEntity {
+    ProjectedEntity {
+        projection: ProjectionId(format!("component.{}", record.record_id)),
+        canonical: record.record_id,
+        label: record
             .payload
             .get("label")
             .and_then(mneme_core::Value::as_string)
             .unwrap_or("<unlabelled>")
-            .to_owned();
-        let properties = record
+            .to_owned(),
+        editable_properties: record
             .payload
             .get("properties")
             .and_then(mneme_core::Value::as_dictionary)
@@ -91,15 +100,8 @@ pub(crate) fn project_snapshot(
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        entities.push(ProjectedEntity {
-            projection: ProjectionId(format!("component.{}", record.record_id)),
-            canonical: record.record_id,
-            label,
-            editable_properties: properties,
-        });
+            .unwrap_or_default(),
     }
-    entities
 }
 
 pub(crate) fn editable_scalar(value: &mneme_core::Value) -> bool {

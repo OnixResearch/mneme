@@ -165,26 +165,21 @@ impl WorkspaceController {
         )?;
         let recovery = opening::recover_workspace(&mut workspace, request.recovery);
         let loaded = load_document(&mut workspace, request.document, &request.scope)?;
-        let drafts = views::persistence::DraftStore::new(&request.root);
-        let draft_recovery =
-            drafts.recover_for_open(&workspace, loaded.generation, request.document)?;
-        let (state, draft_identity) = open_state(&request, loaded, draft_recovery, recovery);
-        Ok(Self::assemble_opened(
-            request,
-            state,
-            drafts,
-            draft_identity,
-        ))
+        Self::assemble_opened(request, &workspace, loaded, recovery)
     }
 
     /// Build a controller around one opened workspace and its recovered drafts.
     fn assemble_opened(
         request: opening::ControllerOpen,
-        state: views::runtime::DocumentState,
-        drafts: views::persistence::DraftStore,
-        draft_identity: Option<views::persistence::DraftCandidate>,
-    ) -> Self {
-        WorkspaceController {
+        workspace: &mneme_store::Workspace,
+        loaded: LoadedDocument,
+        recovery: Option<String>,
+    ) -> Result<Self, UiError> {
+        let drafts = views::persistence::DraftStore::new(&request.root);
+        let draft_recovery =
+            drafts.recover_for_open(workspace, loaded.generation, request.document)?;
+        let (state, draft_identity) = open_state(&request, loaded, draft_recovery, recovery);
+        Ok(WorkspaceController {
             workspace_root: request.root,
             actor: request.actor,
             scope: request.scope,
@@ -196,7 +191,7 @@ impl WorkspaceController {
             drafts,
             draft_identity,
             recovered_saves: Vec::new(),
-        }
+        })
     }
 
     /// The current document state and its revision labels.
@@ -1097,7 +1092,6 @@ impl WorkspaceController {
         rationale: &str,
     ) -> Result<views::runtime::UiOutcome, UiError> {
         let (metadata, explanation) = proposal_parts(inspector)?;
-        let claim = explanation.assertion.record.record_id;
         let mut workspace = self.workspace_handle()?;
         self.require_proposal_base(&workspace, metadata)?;
         let mut memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);

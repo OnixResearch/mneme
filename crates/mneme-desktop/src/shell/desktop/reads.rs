@@ -244,6 +244,7 @@ pub(super) struct ImageReadOutcome {
 }
 
 /// What one read returned, owned so it can cross the task boundary.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum ReadOutcome {
     Notes(Result<mneme_notes::vault::NoteIndex, String>),
     Metadata(Result<mneme_desktop::model::views::ViewMetadata, String>),
@@ -753,6 +754,10 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
         // A superseded read never changes the screen.
         return iced::Task::none();
     }
+    apply_current_outcome(state, result)
+}
+
+fn apply_current_outcome(state: &mut State, result: ReadResult) -> iced::Task<Message> {
     match result.outcome {
         ReadOutcome::Notes(outcome) => apply_notes(state, outcome),
         ReadOutcome::Inbox(outcome) => {
