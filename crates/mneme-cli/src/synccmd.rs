@@ -1308,30 +1308,17 @@ fn run_pull(mut args: PullArgs) -> Result<std::process::ExitCode, crate::CliErro
     let cap_token = load_pull_capability(args.cap.as_deref())?;
     let (discovery, relay) = transport_modes(args.discovery, args.no_relay);
     let rt = runtime()?;
-    // A first restore needs the destination path to be absent. Keep the
-    // original sync state and the new receipt in durable sibling custody.
-    let staged_dir = match &staging {
-        Some(staging) => staging.prepare()?,
-        None => None,
-    };
-    let is_restore_required = staged_dir.is_some();
-    let state_dir = staged_dir.unwrap_or(paths.state_dir);
-    let request = pull_request(&args.destination, target.peer, target.scope, state_dir);
-    let node = pull_node(security, discovery, relay);
-    let result = rt.block_on(pull_from_peer(
-        node,
-        target.peer,
-        target.peer_addrs,
-        cap_token,
-        request,
-    ));
-    let outcome = if let Some(staging) = &staging
-        && is_restore_required
-    {
-        staging.restore_after(result)?
-    } else {
-        result?
-    };
+    let outcome = staging::with_custody(staging.as_ref(), paths.state_dir, |state_dir| {
+        let request = pull_request(&args.destination, target.peer, target.scope, state_dir);
+        let node = pull_node(security, discovery, relay);
+        rt.block_on(pull_from_peer(
+            node,
+            target.peer,
+            target.peer_addrs,
+            cap_token,
+            request,
+        ))
+    })?;
     crate::print_json(&pull_outcome_json(&outcome))?;
     Ok(std::process::ExitCode::SUCCESS)
 }

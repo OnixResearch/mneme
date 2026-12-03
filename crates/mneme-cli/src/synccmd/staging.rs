@@ -35,7 +35,7 @@ impl PullCustody {
         Ok(Some(staging))
     }
 
-    pub(super) fn prepare(&self) -> Result<Option<std::path::PathBuf>, crate::CliError> {
+    fn prepare(&self) -> Result<Option<std::path::PathBuf>, crate::CliError> {
         self.prepare_inner().map_err(|error| self.problem(&error))
     }
 
@@ -73,10 +73,7 @@ impl PullCustody {
         Ok(())
     }
 
-    pub(super) fn restore_after<T>(
-        &self,
-        result: Result<T, crate::CliError>,
-    ) -> Result<T, crate::CliError> {
+    fn restore_after<T>(&self, result: Result<T, crate::CliError>) -> Result<T, crate::CliError> {
         match (result, self.restore()) {
             (Ok(value), Ok(())) => Ok(value),
             (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
@@ -134,6 +131,20 @@ impl PullCustody {
             self.stage.display()
         ))
     }
+}
+
+/// Publish within custody when a first pull needs the destination path absent.
+pub(super) fn with_custody<T>(
+    custody: Option<&PullCustody>,
+    state_dir: std::path::PathBuf,
+    pull: impl FnOnce(std::path::PathBuf) -> Result<T, crate::CliError>,
+) -> Result<T, crate::CliError> {
+    if let Some(custody) = custody
+        && let Some(saved_sync) = custody.prepare()?
+    {
+        return custody.restore_after(pull(saved_sync));
+    }
+    pull(state_dir)
 }
 
 impl Drop for PullCustody {
@@ -320,15 +331,17 @@ mod tests {
         std::fs::create_dir_all(sync)?;
         std::fs::write(&identity, b"synthetic identity")?;
         let staging = open_stage(&destination)?;
-        let saved = prepare_stage(&staging)?;
-        let failure = crate::CliError::Message("synthetic pull failure".to_owned());
-        let result = staging.restore_after::<()>(Err(failure));
+        let result = super::with_custody::<()>(Some(&staging), destination.join("sync"), |path| {
+            assert_eq!(path, staging.stage.join(super::SAVED_SYNC));
+            assert!(!destination.exists());
+            Err(crate::CliError::Message(
+                "synthetic pull failure".to_owned(),
+            ))
+        });
         let error = result.err().ok_or("expected the pull error")?;
         assert_eq!(error.to_string(), "synthetic pull failure");
         assert_eq!(std::fs::read(identity)?, b"synthetic identity");
-        assert!(!std::fs::exists(
-            saved.parent().ok_or("missing recovery directory")?
-        )?);
+        assert!(!std::fs::exists(&staging.stage)?);
         Ok(())
     }
 
