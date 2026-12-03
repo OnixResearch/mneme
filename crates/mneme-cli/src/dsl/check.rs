@@ -106,7 +106,7 @@ pub fn check_text(
     };
     let mut reported_ids = std::collections::BTreeSet::new();
     scan_functional_violations(&scan, &mut reported_ids, &mut diagnostics)?;
-    scan_grounding_conflicts(&scan, &mut reported_ids, &mut diagnostics)?;
+    scan_grounding_conflicts(&scan, &reported_ids, &mut diagnostics)?;
 
     let rule_bundle = compiled.rule_bundle.take();
     let rule_count = rule_bundle
