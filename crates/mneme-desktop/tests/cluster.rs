@@ -1069,36 +1069,41 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
         file: u32,
     }
 
-    fn set_tree_mode(path: &std::path::Path, modes: TreeModes) {
-        let directory = modes.directory;
-        let file = modes.file;
-        if path.is_dir() {
-            if directory & 0o200 != 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(directory));
+    fn set_tree_mode(path: &std::path::Path, modes: TreeModes) -> std::io::Result<()> {
+        let mut pending = vec![path.to_path_buf()];
+        // Both directory modes retain traverse and read permission for the owner.
+        while let Some(path) = pending.pop() {
+            let metadata = path.symlink_metadata()?;
+            if metadata.is_symlink() {
+                continue;
             }
-            if let Ok(entries) = std::fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    set_tree_mode(&entry.path(), modes);
+            let mode = if metadata.is_dir() {
+                modes.directory
+            } else {
+                modes.file
+            };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+            if metadata.is_dir() {
+                for entry in std::fs::read_dir(&path)? {
+                    pending.push(entry?.path());
                 }
             }
-            if directory & 0o200 == 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(directory));
-            }
-        } else {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(file));
         }
+        Ok(())
     }
 
     struct RestorePerms<'a>(&'a std::path::Path);
     impl Drop for RestorePerms<'_> {
         fn drop(&mut self) {
-            set_tree_mode(
+            if let Err(error) = set_tree_mode(
                 self.0,
                 TreeModes {
                     directory: 0o755,
                     file: 0o644,
                 },
-            );
+            ) {
+                eprintln!("restore scratch vault permissions: {error}");
+            }
         }
     }
 
@@ -1190,7 +1195,8 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
             directory: 0o555,
             file: 0o444,
         },
-    );
+    )
+    .expect("set fixture vault read-only");
 
     let vault = mneme_desktop::notes::Vault::open(root, "reviewer", scope());
     let graph = vault
