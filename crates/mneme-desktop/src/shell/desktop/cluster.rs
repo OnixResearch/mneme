@@ -239,6 +239,9 @@ fn apply_loaded_graph(
     state: &mut State,
     graph: mneme_desktop::model::cluster::ExplorerGraph,
 ) -> iced::Task<Message> {
+    // The loaded graph honors the declared caps its coverage line advertises.
+    debug_assert!(u32::try_from(graph.nodes.len()).is_ok_and(|count| count <= graph.max_nodes));
+    debug_assert!(u32::try_from(graph.edges.len()).is_ok_and(|count| count <= graph.max_edges));
     let present = |target: &mneme_desktop::notes::cluster::CanvasTarget| match *target {
         mneme_desktop::notes::cluster::CanvasTarget::Node(id) => {
             graph.nodes.iter().any(|node| node.canonical == id)
@@ -528,6 +531,9 @@ fn commit_edge_decision(
             return iced::Task::none();
         }
     };
+    // Dispatch requires an idle commit slot and carries the requested decision.
+    debug_assert!(!state.cluster.commit_in_flight);
+    debug_assert_eq!(request.decision, decision);
     let serial = next_commit_serial(&mut state.cluster);
     state.cluster.commit_in_flight = true;
     dispatch_decision(state, serial, request)
@@ -807,7 +813,7 @@ fn mode_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
     query: &mneme_desktop::model::cluster::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
-    for (label, mode) in [
+    let modes = [
         (
             "Clusters",
             mneme_desktop::model::cluster::ExplorerMode::Clusters,
@@ -820,7 +826,14 @@ fn mode_buttons<'a>(
             "Proposals",
             mneme_desktop::model::cluster::ExplorerMode::Proposals,
         ),
-    ] {
+    ];
+    // Every mode has exactly one chip and the active mode is always lit.
+    debug_assert_eq!(
+        modes.iter().filter(|(_, mode)| query.mode == *mode).count(),
+        1
+    );
+    debug_assert!(modes.iter().all(|(label, _)| !label.is_empty()));
+    for (label, mode) in modes {
         row = row.push(choice(
             label.to_owned(),
             query.mode == mode,
@@ -834,7 +847,7 @@ fn grouping_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
     query: &mneme_desktop::model::cluster::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
-    for (label, grouping) in [
+    let groupings = [
         (
             "Group: cluster",
             mneme_desktop::model::cluster::ExplorerGrouping::Component,
@@ -847,7 +860,15 @@ fn grouping_buttons<'a>(
             "Group: relation",
             mneme_desktop::model::cluster::ExplorerGrouping::RelationKind,
         ),
-    ] {
+    ];
+    // Every rendered chip names one distinct grouping.
+    debug_assert!(groupings.iter().all(|(label, _)| !label.is_empty()));
+    debug_assert!(groupings.iter().enumerate().all(|(index, (_, grouping))| {
+        !groupings[..index]
+            .iter()
+            .any(|(_, prior)| prior == grouping)
+    }));
+    for (label, grouping) in groupings {
         row = row.push(choice(
             label.to_owned(),
             query.grouping == grouping,
@@ -861,7 +882,7 @@ fn epistemic_buttons<'a>(
     mut row: iced::widget::Row<'a, Message>,
     query: &mneme_desktop::model::cluster::ExplorerQuery,
 ) -> iced::widget::Row<'a, Message> {
-    for (label, filter) in [
+    let filters = [
         (
             "All active",
             mneme_desktop::model::cluster::EpistemicFilter::AllActive,
@@ -878,7 +899,17 @@ fn epistemic_buttons<'a>(
             "+ Rejected",
             mneme_desktop::model::cluster::EpistemicFilter::IncludeRejected,
         ),
-    ] {
+    ];
+    // Every filter has exactly one chip and the active filter is always lit.
+    debug_assert_eq!(
+        filters
+            .iter()
+            .filter(|(_, filter)| query.epistemic == *filter)
+            .count(),
+        1
+    );
+    debug_assert!(filters.iter().all(|(label, _)| !label.is_empty()));
+    for (label, filter) in filters {
         row = row.push(choice(
             label.to_owned(),
             query.epistemic == filter,
@@ -991,6 +1022,9 @@ fn legend_button<'a>(
     entry: &(String, iced::Color, u32, u32, u32),
 ) -> iced::Element<'a, Message> {
     let (name, color, nodes, proposed, _) = entry;
+    // A legend entry always shows a visible swatch over at least one node.
+    debug_assert!(color.a > 0.0);
+    debug_assert!(*nodes > 0);
     let is_active = state.cluster.query.cluster_filter.as_deref() == Some(name.as_str());
     let label = if *proposed > 0 {
         format!("{name} ({nodes}, {proposed}p)")
@@ -1026,6 +1060,15 @@ fn canvas_stack<'a>(
     state: &'a State,
     graph: &'a mneme_desktop::model::cluster::ExplorerGraph,
 ) -> iced::Element<'a, Message> {
+    // The canvas stacks the live panel graph, and callers only reach it with
+    // a populated, laid-out graph.
+    debug_assert!(!graph.nodes.is_empty());
+    debug_assert!(
+        graph
+            .nodes
+            .iter()
+            .all(|node| node.x.is_finite() && node.y.is_finite())
+    );
     let canvas = iced::widget::canvas(
         mneme_desktop::notes::cluster::Canvas::new(
             graph,
@@ -1546,12 +1589,13 @@ fn edge_quote_section<'a>(
         col = col.push(small_text(format!("cosine: {cosine}")));
     }
     if !insp.shared_terms.is_empty() {
-        col = col.push(small_text(format!(
-            "shared terms: {}",
-            insp.shared_terms.join(", ")
-        )));
+        col = col.push(shared_terms_line(&insp.shared_terms));
     }
     Some(col.into())
+}
+
+fn shared_terms_line(terms: &[String]) -> iced::Element<'_, Message> {
+    small_text(format!("shared terms: {}", terms.join(", ")))
 }
 
 fn quote_block(quote: &str) -> iced::Element<'_, Message> {

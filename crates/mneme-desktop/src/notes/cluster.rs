@@ -259,16 +259,20 @@ fn label_text(text: &str, is_marked: bool, anchor: LabelAnchor) -> iced::widget:
     } else {
         text.chars().take(LABEL_CHARS).chain(['…']).collect()
     };
+    // A marked label keeps the full text; an unmarked one stays within the
+    // character cap plus the single ellipsis glyph.
+    debug_assert!(is_marked || content.chars().count() <= LABEL_CHARS.saturating_add(1));
     let below = at.y + size + 3.0;
     let y = if below + 16.0 < area.height {
         below
     } else {
         at.y - size - 17.0
     };
-    let x = at.x.clamp(
-        LABEL_HALF_WIDTH.min(area.width / 2.0),
-        (area.width - LABEL_HALF_WIDTH).max(area.width / 2.0),
-    );
+    let min_x = LABEL_HALF_WIDTH.min(area.width / 2.0);
+    let max_x = (area.width - LABEL_HALF_WIDTH).max(area.width / 2.0);
+    // The clamp interval stays ordered for every non-negative canvas width.
+    debug_assert!(min_x <= max_x);
+    let x = at.x.clamp(min_x, max_x);
     iced::widget::canvas::Text {
         content,
         position: iced::Point::new(x, y),
@@ -374,6 +378,9 @@ impl<Message> GraphPainter<'_, '_, Message> {
         );
         let (color, width, dash) = self.edge_style(edge, (is_edge_marked, is_incident_marked));
 
+        // A stroked edge needs a positive width and positive dash lengths.
+        debug_assert!(width > 0.0);
+        debug_assert!(dash.iter().all(|segment| *segment > 0.0));
         self.frame.stroke(
             &iced::widget::canvas::Path::line(start, end),
             iced::widget::canvas::Stroke {
@@ -414,7 +421,7 @@ impl<Message> GraphPainter<'_, '_, Message> {
     ) -> (iced::Color, f32, &'static [f32]) {
         let (is_edge_marked, is_incident_marked) = emphasis;
         let accent = self.theme.palette().primary;
-        match edge.status {
+        let style: (iced::Color, f32, &'static [f32]) = match edge.status {
             crate::model::cluster::EdgeEpistemicStatus::Accepted => (
                 if is_edge_marked {
                     accent
@@ -448,7 +455,11 @@ impl<Message> GraphPainter<'_, '_, Message> {
                 if is_edge_marked { 2.0 } else { 1.0 },
                 &[2.0, 4.0],
             ),
-        }
+        };
+        // Every edge style renders with a visible stroke and positive dashes.
+        debug_assert!(style.1 > 0.0);
+        debug_assert!(style.2.iter().all(|segment| *segment > 0.0));
+        style
     }
 
     fn draw_nodes(&mut self) {
@@ -459,6 +470,10 @@ impl<Message> GraphPainter<'_, '_, Message> {
     }
 
     fn draw_node(&mut self, position: usize, node: &crate::model::cluster::ExplorerNode) {
+        // The painter walks every node exactly once, and a proposed ring can
+        // never exceed the node's full degree tally.
+        debug_assert!(position < self.canvas.graph.nodes.len());
+        debug_assert!(node.degree >= node.proposed_degree);
         let accent = self.theme.palette().primary;
         let at = self.place(node);
         let size = radius(node.degree);
@@ -535,6 +550,9 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         bounds: iced::Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Option<iced::widget::Action<Message>> {
+        // Zoom stays inside the wheel clamp; the wheel handler divides by it.
+        debug_assert!(camera.zoom >= 0.3);
+        debug_assert!(camera.zoom <= 8.0);
         let Some(point) = cursor.position_in(bounds) else {
             return self.hover(camera, None);
         };
@@ -658,6 +676,8 @@ mod tests {
         endpoints: (mneme_core::RecordId, mneme_core::RecordId),
     ) -> Vec<crate::model::cluster::ExplorerNode> {
         let (node_a, node_b) = endpoints;
+        // The fixture edge connects two distinct nodes.
+        assert_ne!(node_a, node_b);
         let node = |projection: &str,
                     canonical: mneme_core::RecordId,
                     revision: [u8; 16],
@@ -678,10 +698,12 @@ mod tests {
             degree: 1,
             proposed_degree: 1,
         };
-        vec![
+        let nodes = vec![
             node("n0", node_a, [0x12; 16], "Alpha", 0, 0.25, 0.5),
             node("n1", node_b, [0x23; 16], "Beta", 1, 0.75, 0.5),
-        ]
+        ];
+        assert_eq!(nodes.len(), 2);
+        nodes
     }
 
     fn sample_edge(
