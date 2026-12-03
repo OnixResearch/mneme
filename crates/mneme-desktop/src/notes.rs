@@ -793,7 +793,11 @@ impl Vault {
         let initial = format.initial_source(&title);
         let slug = mneme_notes::linking::slug(&title);
         let path = format!("{slug}.{}", format.extension());
-        self.create_source(&title, &path, &initial)
+        self.create_source(SourceAtPath {
+            title: &title,
+            path: &path,
+            text: &initial,
+        })
     }
 
     /// Create a new note whose first committed bytes are `source`, refusing a
@@ -810,7 +814,11 @@ impl Vault {
             mneme_notes::linking::slug(&title),
             format.extension()
         );
-        self.create_source(&title, &path, source)
+        self.create_source(SourceAtPath {
+            title: &title,
+            path: &path,
+            text: source,
+        })
     }
 
     /// Create a new note at one validated relative path with authored source.
@@ -830,7 +838,11 @@ impl Vault {
                 format.extension()
             )));
         }
-        self.create_source(&title, &path, source)
+        self.create_source(SourceAtPath {
+            title: &title,
+            path: &path,
+            text: source,
+        })
     }
 
     /// Open the daily note at `path`, creating it once with `source` when it
@@ -851,13 +863,11 @@ impl Vault {
     /// Commit and publish exact initial bytes as one new note at `path`.
     fn create_source(
         &self,
-        title: &str,
-        path: &str,
-        source: &str,
+        SourceAtPath { title, path, text }: SourceAtPath<'_>,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let base = workspace.current_revision()?;
-        let bytes = source.as_bytes();
+        let bytes = text.as_bytes();
         let digest = mneme_core::ContentDigest::of_source_bytes(bytes);
         let path_digest = mneme_core::ContentDigest::of_source_bytes(path.as_bytes());
         let request = || mneme_doc::ImportRequest {
@@ -2467,6 +2477,16 @@ impl HistorySourceReader {
             )),
         }
     }
+}
+
+/// Borrowed note inputs for committing already-authored text at a logical path.
+pub struct SourceAtPath<'a> {
+    /// Human-readable note title.
+    pub title: &'a str,
+    /// Vault-relative logical path.
+    pub path: &'a str,
+    /// Exact source text to commit.
+    pub text: &'a str,
 }
 
 fn created_document(

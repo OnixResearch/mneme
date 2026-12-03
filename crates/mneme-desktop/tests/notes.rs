@@ -248,7 +248,11 @@ fn converted_note_creation_refuses_collisions_and_preserves_exact_bytes() {
     let base = workspace.current_revision().expect("base");
 
     for source in ["# Team plan\n\nConverted text.\n", original] {
-        let collision = vault.commit_source("Team plan", path, source);
+        let collision = vault.commit_source(mneme_desktop::notes::SourceAtPath {
+            title: "Team plan",
+            path,
+            text: source,
+        });
         assert!(matches!(
             collision,
             Err(mneme_desktop::model::UiError::Conflict(_))
@@ -262,7 +266,11 @@ fn converted_note_creation_refuses_collisions_and_preserves_exact_bytes() {
 
     let new_path = "team/plan-copy.md";
     let document = vault
-        .commit_source("Team plan", new_path, original)
+        .commit_source(mneme_desktop::notes::SourceAtPath {
+            title: "Team plan",
+            path: new_path,
+            text: original,
+        })
         .expect("create at unoccupied path");
     assert_eq!(
         mneme_doc::Documents::new(&mut workspace)
