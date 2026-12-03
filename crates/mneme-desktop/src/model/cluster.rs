@@ -108,21 +108,30 @@ pub enum EdgeEpistemicStatus {
 impl EdgeEpistemicStatus {
     /// Canonical lowercase label for UI badges and filters.
     pub const fn label(self) -> &'static str {
-        match self {
-            EdgeEpistemicStatus::Accepted => "accepted",
-            EdgeEpistemicStatus::Proposed => "proposed",
-            EdgeEpistemicStatus::Rejected => "rejected",
-        }
+        self.presentation().label
     }
 
     /// Relative spring stiffness for the deterministic force layout.
     pub const fn layout_weight(self) -> f32 {
-        match self {
-            EdgeEpistemicStatus::Accepted => ACCEPTED_EDGE_WEIGHT,
-            EdgeEpistemicStatus::Proposed => PROPOSED_EDGE_WEIGHT,
-            EdgeEpistemicStatus::Rejected => REJECTED_EDGE_WEIGHT,
+        self.presentation().layout_weight
+    }
+
+    const fn presentation(self) -> EdgePresentation {
+        let (label, layout_weight) = match self {
+            Self::Accepted => ("accepted", ACCEPTED_EDGE_WEIGHT),
+            Self::Proposed => ("proposed", PROPOSED_EDGE_WEIGHT),
+            Self::Rejected => ("rejected", REJECTED_EDGE_WEIGHT),
+        };
+        EdgePresentation {
+            label,
+            layout_weight,
         }
     }
+}
+
+struct EdgePresentation {
+    label: &'static str,
+    layout_weight: f32,
 }
 
 /// User decision committed on a `proposed` relation edge.

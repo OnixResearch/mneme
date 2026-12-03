@@ -52,21 +52,27 @@ pub enum CpmResolution {
 impl CpmResolution {
     /// Numeric CPM resolution `gamma`.
     pub const fn gamma(self) -> f64 {
-        match self {
-            Self::Coarse => CPM_GAMMA_COARSE,
-            Self::Balanced => CPM_GAMMA_BALANCED,
-            Self::Fine => CPM_GAMMA_FINE,
-        }
+        self.preset().gamma
     }
 
     /// Canonical lowercase label for UI controls and diagnostics.
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Coarse => "coarse (0.10)",
-            Self::Balanced => "balanced (0.25)",
-            Self::Fine => "fine (0.50)",
-        }
+        self.preset().label
     }
+
+    const fn preset(self) -> ResolutionPreset {
+        let (label, gamma) = match self {
+            Self::Coarse => ("coarse (0.10)", CPM_GAMMA_COARSE),
+            Self::Balanced => ("balanced (0.25)", CPM_GAMMA_BALANCED),
+            Self::Fine => ("fine (0.50)", CPM_GAMMA_FINE),
+        };
+        ResolutionPreset { label, gamma }
+    }
+}
+
+struct ResolutionPreset {
+    label: &'static str,
+    gamma: f64,
 }
 
 /// One undirected weighted edge supplied to Leiden community detection.
