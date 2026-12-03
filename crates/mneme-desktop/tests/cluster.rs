@@ -437,7 +437,7 @@ fn setup_demo_vault() -> DemoFixture {
 #[test]
 fn cluster_graph_is_deterministic_and_distinguishes_epistemic_status() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ClusterQuery::default();
+    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
     let g1 = fx.vault.cluster_graph(&query).expect("cluster graph 1");
     let g2 = fx.vault.cluster_graph(&query).expect("cluster graph 2");
 
@@ -486,7 +486,7 @@ fn cluster_graph_is_deterministic_and_distinguishes_epistemic_status() {
 #[test]
 fn inspecting_proposed_edge_extracts_provenance_without_promoting() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ClusterQuery::default();
+    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
     let graph = fx.vault.cluster_graph(&query).expect("graph");
 
     let insp = fx
@@ -538,7 +538,7 @@ fn inspecting_proposed_edge_extracts_provenance_without_promoting() {
 #[test]
 fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
     let fx = setup_demo_vault();
-    let query = mneme_desktop::model::cluster::ClusterQuery::default();
+    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
     let graph = fx.vault.cluster_graph(&query).expect("graph");
     let lex_insp = fx
         .vault
@@ -618,7 +618,7 @@ fn explicit_accept_and_reject_with_blocker_id_and_stale_conflict() {
     );
     let with_rejected = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::IncludeRejected,
             ..query
         })
@@ -640,8 +640,8 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
     let fx = setup_demo_vault();
     let hop1 = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            mode: mneme_desktop::model::cluster::ClusterMode::Neighborhood,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::ExplorerMode::Neighborhood,
             center: Some(fx.author_1),
             depth: 1,
             ..Default::default()
@@ -661,7 +661,7 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
 
     let filtered = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
             filter_text: "rel:lexically_similar status:proposed".to_owned(),
             ..Default::default()
         })
@@ -672,7 +672,7 @@ fn neighborhood_bounds_filtering_and_node_documents_work() {
 
     let capped = fx
         .vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
             max_nodes: 2,
             max_edges: 1,
             ..Default::default()
@@ -769,8 +769,8 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
 
     let t0 = std::time::Instant::now();
     let ego = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            mode: mneme_desktop::model::cluster::ClusterMode::Neighborhood,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::ExplorerMode::Neighborhood,
             center: Some(seed),
             depth: 2,
             max_nodes: 40,
@@ -782,8 +782,8 @@ fn large_5200_record_vault_bounded_neighborhood_stays_fast() {
 
     let t1 = std::time::Instant::now();
     let clusters = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            mode: mneme_desktop::model::cluster::ClusterMode::Clusters,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            mode: mneme_desktop::model::cluster::ExplorerMode::Clusters,
             max_nodes: 40,
             max_edges: 80,
             ..Default::default()
@@ -968,7 +968,7 @@ fn accepting_and_rejecting_ast_clone_of_revises_companion_proposal_atomically() 
     drop(ws);
 
     let vault = open_vault(root);
-    let query = mneme_desktop::model::cluster::ClusterQuery::default();
+    let query = mneme_desktop::model::cluster::ExplorerQuery::default();
 
     // Accept the first ast_clone_of edge -> both relation and companion Proposal become `accepted`.
     let graph = vault.cluster_graph(&query).expect("graph");
@@ -1194,7 +1194,7 @@ fn cluster_reader_works_on_read_only_vault_and_reads_framed_span_excerpts() {
 
     let vault = mneme_desktop::notes::Vault::open(root, "reviewer", scope());
     let graph = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery::default())
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery::default())
         .expect("cluster graph on read-only vault");
     let insp = vault
         .inspect_cluster_edge(&graph, rel_id)
@@ -1225,9 +1225,9 @@ impl SplitMix64 {
 #[test]
 fn leiden_500_random_graphs_guarantee_connected_communities() {
     let resolutions = [
-        mneme_desktop::model::leiden::LeidenResolution::Coarse,
-        mneme_desktop::model::leiden::LeidenResolution::Balanced,
-        mneme_desktop::model::leiden::LeidenResolution::Fine,
+        mneme_desktop::model::leiden::CpmResolution::Coarse,
+        mneme_desktop::model::leiden::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::CpmResolution::Fine,
     ];
     let mut rng = SplitMix64(0x5eed_cafe_1234_5678);
 
@@ -1247,7 +1247,7 @@ fn leiden_500_random_graphs_guarantee_connected_communities() {
                 2 => 1.0,
                 _ => 2.0,
             };
-            edges.push(mneme_desktop::model::leiden::LeidenEdge {
+            edges.push(mneme_desktop::model::leiden::WeightedEdge {
                 from: nodes[u],
                 to: nodes[v],
                 weight,
@@ -1280,7 +1280,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     // Clique A: 0..10
     for i in 0..clique_count {
         for j in (i + 1)..clique_count {
-            edges.push(mneme_desktop::model::leiden::LeidenEdge {
+            edges.push(mneme_desktop::model::leiden::WeightedEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1290,7 +1290,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
     // Clique B: 10..20
     for i in clique_count..total_nodes {
         for j in (i + 1)..total_nodes {
-            edges.push(mneme_desktop::model::leiden::LeidenEdge {
+            edges.push(mneme_desktop::model::leiden::WeightedEdge {
                 from: nodes[usize::try_from(i).expect("i")],
                 to: nodes[usize::try_from(j).expect("j")],
                 weight: 1.0,
@@ -1298,16 +1298,16 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         }
     }
     // Single accepted bridge between node 0 and node 10.
-    edges.push(mneme_desktop::model::leiden::LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::WeightedEdge {
         from: nodes[0],
         to: nodes[usize::try_from(clique_count).expect("clique_count")],
         weight: 1.0,
     });
 
     for resolution in [
-        mneme_desktop::model::leiden::LeidenResolution::Coarse,
-        mneme_desktop::model::leiden::LeidenResolution::Balanced,
-        mneme_desktop::model::leiden::LeidenResolution::Fine,
+        mneme_desktop::model::leiden::CpmResolution::Coarse,
+        mneme_desktop::model::leiden::CpmResolution::Balanced,
+        mneme_desktop::model::leiden::CpmResolution::Fine,
     ] {
         let result = mneme_desktop::model::leiden::detect_communities(&nodes, &edges, resolution);
         assert_eq!(result.communities.len(), 2, "resolution {resolution:?}");
@@ -1322,7 +1322,7 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
         }
     }
 
-    // End-to-end through Vault::cluster_graph with ClusterGrouping::Community.
+    // End-to-end through Vault::cluster_graph with ExplorerGrouping::Community.
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let mut ws = create_ws(root);
@@ -1367,8 +1367,8 @@ fn leiden_two_ten_node_cliques_with_bridge_yield_two_communities_and_high_modula
 
     let vault = open_vault(root);
     let graph = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
             max_nodes: 200,
             max_edges: 400,
             ..Default::default()
@@ -1434,8 +1434,8 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     drop(ws);
 
     let vault = open_vault(root);
-    let community_query = mneme_desktop::model::cluster::ClusterQuery {
-        grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
+    let community_query = mneme_desktop::model::cluster::ExplorerQuery {
+        grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
         epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
         max_nodes: 200,
         max_edges: 400,
@@ -1489,8 +1489,8 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
     // Community grouping keeps the Accepted partition bit-identical and
     // surfaces all 10 proposed cross-cluster bridges.
     let collapsed = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            grouping: mneme_desktop::model::cluster::ClusterGrouping::Component,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            grouping: mneme_desktop::model::cluster::ExplorerGrouping::Component,
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
             max_nodes: 200,
             max_edges: 400,
@@ -1512,8 +1512,8 @@ fn leiden_proposed_cross_edges_never_promote_or_alter_accepted_partition() {
 
     // Under ProposedOnly, proposed edges receive weight 0.35 and do form clusters.
     let proposed_only = vault
-        .cluster_graph(&mneme_desktop::model::cluster::ClusterQuery {
-            grouping: mneme_desktop::model::cluster::ClusterGrouping::Community,
+        .cluster_graph(&mneme_desktop::model::cluster::ExplorerQuery {
+            grouping: mneme_desktop::model::cluster::ExplorerGrouping::Community,
             epistemic: mneme_desktop::model::cluster::EpistemicFilter::ProposedOnly,
             max_nodes: 200,
             max_edges: 400,
@@ -1533,7 +1533,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         for i in 0..10_usize {
             for j in (i + 1)..10_usize {
                 if rng.next_usize(3) != 0 {
-                    edges.push(mneme_desktop::model::leiden::LeidenEdge {
+                    edges.push(mneme_desktop::model::leiden::WeightedEdge {
                         from: nodes[base + i],
                         to: nodes[base + j],
                         weight: 1.0,
@@ -1543,12 +1543,12 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         }
     }
     // Cross-links between clusters.
-    edges.push(mneme_desktop::model::leiden::LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::WeightedEdge {
         from: nodes[0],
         to: nodes[10],
         weight: 0.5,
     });
-    edges.push(mneme_desktop::model::leiden::LeidenEdge {
+    edges.push(mneme_desktop::model::leiden::WeightedEdge {
         from: nodes[15],
         to: nodes[20],
         weight: 0.5,
@@ -1557,7 +1557,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
     let reference = mneme_desktop::model::leiden::detect_communities(
         &nodes,
         &edges,
-        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        mneme_desktop::model::leiden::CpmResolution::Balanced,
     );
 
     for trial in 0..16_u64 {
@@ -1580,7 +1580,7 @@ fn leiden_partition_is_invariant_under_node_and_edge_permutations() {
         let actual = mneme_desktop::model::leiden::detect_communities(
             &perm_nodes,
             &perm_edges,
-            mneme_desktop::model::leiden::LeidenResolution::Balanced,
+            mneme_desktop::model::leiden::CpmResolution::Balanced,
         );
         assert_eq!(actual, reference, "permutation trial {trial} diverged");
     }
@@ -1604,7 +1604,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
         if u == v {
             v = base + ((v + 1) % 20);
         }
-        edges.push(mneme_desktop::model::leiden::LeidenEdge {
+        edges.push(mneme_desktop::model::leiden::WeightedEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1613,7 +1613,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     for _ in 0..40 {
         let u = rng.next_usize(node_count);
         let v = rng.next_usize(node_count);
-        edges.push(mneme_desktop::model::leiden::LeidenEdge {
+        edges.push(mneme_desktop::model::leiden::WeightedEdge {
             from: nodes[u],
             to: nodes[v],
             weight: 1.0,
@@ -1624,7 +1624,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
     let warm = mneme_desktop::model::leiden::detect_communities(
         &nodes,
         &edges,
-        mneme_desktop::model::leiden::LeidenResolution::Balanced,
+        mneme_desktop::model::leiden::CpmResolution::Balanced,
     );
     assert!(!warm.communities.is_empty());
 
@@ -1634,7 +1634,7 @@ fn leiden_latency_at_200_node_400_edge_cap_stays_fast() {
         let res = mneme_desktop::model::leiden::detect_communities(
             &nodes,
             &edges,
-            mneme_desktop::model::leiden::LeidenResolution::Balanced,
+            mneme_desktop::model::leiden::CpmResolution::Balanced,
         );
         let elapsed = start.elapsed();
         assert_eq!(res.communities.len(), warm.communities.len());

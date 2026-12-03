@@ -39,7 +39,7 @@ const PAIR_DIVISOR: f64 = 2.0;
 
 /// Tunable Constant-Potts-Model resolution parameter `gamma in {0.1, 0.25, 0.5}`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LeidenResolution {
+pub enum CpmResolution {
     /// Coarse communities (`gamma = 0.10`).
     Coarse,
     /// Balanced default communities (`gamma = 0.25`).
@@ -49,7 +49,7 @@ pub enum LeidenResolution {
     Fine,
 }
 
-impl LeidenResolution {
+impl CpmResolution {
     /// Numeric CPM resolution `gamma`.
     pub const fn gamma(self) -> f64 {
         match self {
@@ -71,7 +71,7 @@ impl LeidenResolution {
 
 /// One undirected weighted edge supplied to Leiden community detection.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LeidenEdge {
+pub struct WeightedEdge {
     pub from: mneme_core::RecordId,
     pub to: mneme_core::RecordId,
     pub weight: f64,
@@ -79,7 +79,7 @@ pub struct LeidenEdge {
 
 /// Deterministic community partition produced by CPM Leiden.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LeidenResult {
+pub struct Partition {
     /// Communities ordered by size descending, then smallest member `RecordId`
     /// ascending; each community's members are sorted by `RecordId` ascending.
     pub communities: Vec<Vec<mneme_core::RecordId>>,
@@ -120,12 +120,12 @@ pub const fn epistemic_edge_weight(
 /// accumulated in canonical pair order before running the algorithm.
 pub fn detect_communities(
     nodes: &[mneme_core::RecordId],
-    edges: &[LeidenEdge],
-    resolution: LeidenResolution,
-) -> LeidenResult {
+    edges: &[WeightedEdge],
+    resolution: CpmResolution,
+) -> Partition {
     let sorted_ids = canonical_nodes(nodes);
     if sorted_ids.is_empty() {
-        return LeidenResult {
+        return Partition {
             communities: Vec::new(),
             membership: std::collections::BTreeMap::new(),
             cpm_quality: 0.0,
@@ -162,6 +162,10 @@ pub fn detect_communities(
             orig_comm[orig_idx] = comm;
         }
     }
+    // The outer loop never exceeds its iteration budget and every canonical
+    // node receives a lifted community.
+    debug_assert!(iterations <= MAX_LEIDEN_ITERS);
+    debug_assert_eq!(orig_comm.len(), sorted_ids.len());
 
     finalize_result(&sorted_ids, &base_graph, &orig_comm, gamma, iterations)
 }
@@ -172,7 +176,7 @@ fn finalize_result(
     orig_comm: &[usize],
     gamma: f64,
     iterations: u32,
-) -> LeidenResult {
+) -> Partition {
     let connected_groups = split_disconnected_communities(base_graph, orig_comm);
     let mut communities: Vec<Vec<mneme_core::RecordId>> = connected_groups
         .into_iter()
@@ -208,8 +212,16 @@ fn finalize_result(
         }
     }
     let cpm_quality = compute_cpm(base_graph, &comm_by_index, communities.len(), gamma);
+    // The partition covers every canonical node exactly once, and the objective
+    // is a finite sum over finite weights.
+    debug_assert_eq!(membership.len(), sorted_ids.len());
+    debug_assert_eq!(
+        communities.iter().map(Vec::len).sum::<usize>(),
+        sorted_ids.len()
+    );
+    debug_assert!(cpm_quality.is_finite());
 
-    LeidenResult {
+    Partition {
         communities,
         membership,
         cpm_quality,
@@ -220,7 +232,7 @@ fn finalize_result(
 /// Newman–Girvan modularity `Q` of a community partition on positive-weight edges.
 pub fn modularity_q(
     nodes: &[mneme_core::RecordId],
-    edges: &[LeidenEdge],
+    edges: &[WeightedEdge],
     membership: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
 ) -> f64 {
     let sorted_ids = canonical_nodes(nodes);
@@ -247,21 +259,24 @@ pub fn modularity_q(
         }
     }
     let total_m = total_two_m / PAIR_DIVISOR;
-    comm_degree
+    let q = comm_degree
         .iter()
         .map(|(comm, deg)| {
             let e_c = comm_internal.get(comm).copied().unwrap_or(0.0);
             let expected = *deg / total_two_m;
             (e_c / total_m) - (expected * expected)
         })
-        .sum()
+        .sum::<f64>();
+    debug_assert!(total_m > 0.0);
+    debug_assert!(q.is_finite());
+    q
 }
 
 /// Check whether `members` induces a single connected component over the
 /// positive-weight edges in `edges`.
 pub fn is_community_connected(
     nodes: &[mneme_core::RecordId],
-    edges: &[LeidenEdge],
+    edges: &[WeightedEdge],
     members: &[mneme_core::RecordId],
 ) -> bool {
     if members.len() <= 1 {
@@ -295,7 +310,11 @@ pub fn is_community_connected(
             }
         }
     }
-    visited.len() == member_indices.len()
+    let connected = visited.len() == member_indices.len();
+    // The walk stays inside the member set and never sees more nodes than it.
+    debug_assert!(visited.len() <= member_indices.len());
+    debug_assert!(visited.iter().all(|idx| member_indices.contains(idx)));
+    connected
 }
 
 #[derive(Clone)]
@@ -317,7 +336,7 @@ fn canonical_nodes(nodes: &[mneme_core::RecordId]) -> Vec<mneme_core::RecordId> 
 
 fn build_canonical_graph(
     sorted_ids: &[mneme_core::RecordId],
-    edges: &[LeidenEdge],
+    edges: &[WeightedEdge],
 ) -> WeightedGraph {
     let index_of: std::collections::BTreeMap<mneme_core::RecordId, usize> = sorted_ids
         .iter()
@@ -355,10 +374,19 @@ fn build_canonical_graph(
     for neighbors in &mut adj {
         neighbors.sort_by_key(|(neighbor, _)| *neighbor);
     }
-    WeightedGraph {
+    let graph = WeightedGraph {
         sizes: vec![1_u64; sorted_ids.len()],
         adj,
-    }
+    };
+    // One adjacency list per canonical node, each in unique neighbour order.
+    debug_assert_eq!(graph.adj.len(), sorted_ids.len());
+    debug_assert!(
+        graph
+            .adj
+            .iter()
+            .all(|neighbors| neighbors.windows(2).all(|pair| pair[0].0 < pair[1].0))
+    );
+    graph
 }
 
 /// Phase 1: Deterministic fast local move under Constant Potts Model.
@@ -415,6 +443,9 @@ fn move_nodes_fast(graph: &WeightedGraph, partition: &mut [usize], gamma: f64) {
             }
         }
     }
+    // Local moves stay inside the partition and inside the move budget.
+    debug_assert!(partition.iter().all(|&comm| comm < n));
+    debug_assert!(moves_done <= MAX_LOCAL_MOVES);
 }
 
 #[derive(Clone, Copy)]
@@ -459,6 +490,8 @@ struct MoveContext<'a> {
 impl MoveContext<'_> {
     fn best_target(&self, indices: (usize, usize)) -> Option<MoveTarget> {
         let (node, cur_comm) = indices;
+        debug_assert!(node < self.graph.len());
+        debug_assert!(cur_comm < self.comm_size.len());
         let node_weight = self.graph.sizes[node];
         let weight_without = self.comm_size[cur_comm].saturating_sub(node_weight);
 
@@ -509,6 +542,9 @@ impl MoveContext<'_> {
                 best_score = candidate;
             }
         }
+        if let Some(MoveTarget::Existing(comm)) = best_target {
+            debug_assert_ne!(comm, cur_comm);
+        }
         best_target
     }
 }
@@ -533,6 +569,9 @@ fn refine_partition(graph: &WeightedGraph, partition: &[usize], gamma: f64) -> V
         }
         refinement.refine_community(&members);
     }
+    // Refinement keeps every node inside a valid sub-community index.
+    debug_assert_eq!(refinement.refined.len(), n);
+    debug_assert!(refinement.refined.iter().all(|&sub| sub < n));
     refinement.refined
 }
 
@@ -549,6 +588,9 @@ struct Refinement<'a> {
 impl Refinement<'_> {
     fn refine_community(&mut self, members: &[usize]) {
         let comm_id = self.partition[members[0]];
+        // Callers only refine non-empty communities with one partition label.
+        debug_assert!(!members.is_empty());
+        debug_assert!(members.iter().all(|&node| self.partition[node] == comm_id));
         let total_weight: u64 = members.iter().map(|&u| self.graph.sizes[u]).sum();
 
         // Track edge weight from each sub-community T to (C \ T).
@@ -653,6 +695,12 @@ impl Refinement<'_> {
                 best_score = candidate;
             }
         }
+        // A chosen merge target carries positive edge weight into this node's
+        // current community.
+        if let Some((target, weight)) = best_target {
+            debug_assert!(weight > 0.0);
+            debug_assert!(weight_to_sub.contains_key(&target));
+        }
         best_target
     }
 }
@@ -716,6 +764,18 @@ fn aggregate_graph(
         neighbors.sort_by_key(|(neighbor, _)| *neighbor);
     }
 
+    // Aggregation maps every original node into one super-node, preserves total
+    // weight, and keeps unique sorted neighbour order.
+    debug_assert!(node_to_super.iter().all(|&super_idx| super_idx < m));
+    debug_assert_eq!(
+        next_sizes.iter().sum::<u64>(),
+        graph.sizes.iter().sum::<u64>()
+    );
+    debug_assert!(
+        next_adj
+            .iter()
+            .all(|neighbors| neighbors.windows(2).all(|pair| pair[0].0 < pair[1].0))
+    );
     (
         WeightedGraph {
             sizes: next_sizes,
@@ -759,7 +819,10 @@ fn split_disconnected_communities(graph: &WeightedGraph, comm: &[usize]) -> Vec<
             }
             visited[seed] = true;
             queue.push_back(seed);
-            let mut component = Vec::with_capacity(members.len());
+            // A component never exceeds its community's size: reserve that
+            // explicit bound before filling the buffer.
+            let mut component = Vec::new();
+            component.reserve(members.len());
             while let Some(curr) = queue.pop_front() {
                 component.push(curr);
                 for &(neighbor, weight) in &graph.adj[curr] {
@@ -773,6 +836,9 @@ fn split_disconnected_communities(graph: &WeightedGraph, comm: &[usize]) -> Vec<
             result.push(component);
         }
     }
+    // Every node belongs to exactly one returned component.
+    debug_assert_eq!(result.iter().map(Vec::len).sum::<usize>(), graph.len());
+    debug_assert!(result.iter().all(|component| !component.is_empty()));
     result
 }
 
@@ -782,6 +848,7 @@ fn compute_cpm(
     num_comms: usize,
     gamma: f64,
 ) -> f64 {
+    debug_assert!(comm_by_index.iter().all(|&comm| comm < num_comms));
     let mut sizes = vec![0_u64; num_comms];
     let mut internal = vec![0.0_f64; num_comms];
     for (u, &cu) in comm_by_index.iter().enumerate() {
@@ -792,12 +859,14 @@ fn compute_cpm(
             }
         }
     }
-    sizes
+    let total = sizes
         .iter()
         .zip(internal.iter())
         .map(|(&n_c, &e_c)| {
             let pairs = (n_c.saturating_mul(n_c.saturating_sub(1)) as f64) / PAIR_DIVISOR;
             e_c - gamma * pairs
         })
-        .sum()
+        .sum::<f64>();
+    debug_assert!(total.is_finite());
+    total
 }

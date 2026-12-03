@@ -894,7 +894,7 @@ fn cluster_explorer_proposals_mode_keyboard_edge_stepping_and_legend() {
     let _ = update(
         &mut state,
         Message::Cluster(cluster::Action::SetMode(
-            mneme_desktop::model::cluster::ClusterMode::Proposals,
+            mneme_desktop::model::cluster::ExplorerMode::Proposals,
         )),
     );
 
