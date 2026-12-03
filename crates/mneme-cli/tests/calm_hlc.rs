@@ -1,6 +1,6 @@
 //! End-to-end CLI tests for CALM stratification, read-only Datalog commands,
 //! and multi-vault `--attach` HLC causal cuts.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used)] // test fixtures fail at the assertion point, not a production path
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
@@ -17,13 +17,17 @@ fn value_dict(entries: Vec<(&str, mneme_core::Value)>) -> mneme_core::Value {
     )
 }
 
+struct EntitySeed<'a> {
+    key: &'a str,
+    entity_type: &'a str,
+    label: &'a str,
+}
+
 fn seed_entity(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
-    key: &str,
+    seed: EntitySeed<'_>,
     id_byte: u8,
-    entity_type: &str,
-    label: &str,
 ) -> mneme_core::WorkspaceRevisionId {
     let config = || {
         mneme_store::WorkspaceConfig::new(
@@ -41,7 +45,7 @@ fn seed_entity(
         base,
         actor: "calm-hlc-cli-test".to_owned(),
         scope: scope.clone(),
-        idempotency_key: key.to_owned(),
+        idempotency_key: seed.key.to_owned(),
         records: vec![mneme_store::RecordDraft {
             schema_version: 2,
             kind: mneme_core::RecordKind::Entity,
@@ -52,11 +56,11 @@ fn seed_entity(
             payload: mneme_core::Payload::new([
                 (
                     mneme_core::Symbol::from("entity-type"),
-                    mneme_core::Value::symbol(entity_type),
+                    mneme_core::Value::symbol(seed.entity_type),
                 ),
                 (
                     mneme_core::Symbol::from("label"),
-                    mneme_core::Value::string(label),
+                    mneme_core::Value::string(seed.label),
                 ),
                 (
                     mneme_core::Symbol::from("properties"),
@@ -73,31 +77,35 @@ fn seed_entity(
     ws.current_revision().expect("current rev")
 }
 
+fn value_variable(name: &str) -> mneme_core::Value {
+    value_dict(vec![
+        ("kind", mneme_core::Value::symbol("variable")),
+        ("name", mneme_core::Value::string(name)),
+    ])
+}
+
+fn value_constant(val: mneme_core::Value) -> mneme_core::Value {
+    value_dict(vec![
+        ("kind", mneme_core::Value::symbol("constant")),
+        ("value", val),
+    ])
+}
+
+fn value_atom(pred: &str, terms: Vec<mneme_core::Value>) -> mneme_core::Value {
+    value_dict(vec![
+        ("predicate", mneme_core::Value::string(pred)),
+        ("terms", mneme_core::Value::sequence(terms)),
+    ])
+}
+
+fn value_literal(kind: &str, atom_val: mneme_core::Value) -> mneme_core::Value {
+    value_dict(vec![
+        ("kind", mneme_core::Value::symbol(kind)),
+        ("atom", atom_val),
+    ])
+}
+
 fn negated_rule_bundle() -> mneme_core::Value {
-    let var = |name: &str| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol("variable")),
-            ("name", mneme_core::Value::string(name)),
-        ])
-    };
-    let constant = |val: mneme_core::Value| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol("constant")),
-            ("value", val),
-        ])
-    };
-    let atom = |pred: &str, terms: Vec<mneme_core::Value>| {
-        value_dict(vec![
-            ("predicate", mneme_core::Value::string(pred)),
-            ("terms", mneme_core::Value::sequence(terms)),
-        ])
-    };
-    let literal = |kind: &str, atom_val: mneme_core::Value| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol(kind)),
-            ("atom", atom_val),
-        ])
-    };
     value_dict(vec![
         ("id", mneme_core::Value::string("cli-calm-negation")),
         ("version", mneme_core::Value::string("1")),
@@ -114,31 +122,34 @@ fn negated_rule_bundle() -> mneme_core::Value {
             "rules",
             mneme_core::Value::sequence(vec![value_dict(vec![
                 ("id", mneme_core::Value::string("unmatched-paper")),
-                ("head", atom("unmatched_paper", vec![var("Label")])),
+                (
+                    "head",
+                    value_atom("unmatched_paper", vec![value_variable("Label")]),
+                ),
                 (
                     "body",
                     mneme_core::Value::sequence(vec![
-                        literal(
+                        value_literal(
                             "positive",
-                            atom(
+                            value_atom(
                                 "vault_entity",
                                 vec![
-                                    constant(mneme_core::Value::string("primary")),
-                                    var("E"),
-                                    constant(mneme_core::Value::symbol("paper")),
-                                    var("Label"),
+                                    value_constant(mneme_core::Value::string("primary")),
+                                    value_variable("E"),
+                                    value_constant(mneme_core::Value::symbol("paper")),
+                                    value_variable("Label"),
                                 ],
                             ),
                         ),
-                        literal(
+                        value_literal(
                             "negative",
-                            atom(
+                            value_atom(
                                 "vault_entity",
                                 vec![
-                                    constant(mneme_core::Value::string("primary")),
-                                    var("E"),
-                                    constant(mneme_core::Value::symbol("paper")),
-                                    var("Label"),
+                                    value_constant(mneme_core::Value::string("primary")),
+                                    value_variable("E"),
+                                    value_constant(mneme_core::Value::symbol("paper")),
+                                    value_variable("Label"),
                                 ],
                             ),
                         ),
@@ -156,8 +167,26 @@ fn unsealed_federated_negation_refuses_absence_and_single_vault_allows_it() {
     let attached = temp.path().join("attached");
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
 
-    let primary_rev = seed_entity(&primary, &scope, "p1", 0x11, "paper", "calm-paper");
-    let attached_rev = seed_entity(&attached, &scope, "a1", 0x21, "paper", "attached-paper");
+    let primary_rev = seed_entity(
+        &primary,
+        &scope,
+        EntitySeed {
+            key: "p1",
+            entity_type: "paper",
+            label: "calm-paper",
+        },
+        0x11,
+    );
+    let attached_rev = seed_entity(
+        &attached,
+        &scope,
+        EntitySeed {
+            key: "a1",
+            entity_type: "paper",
+            label: "attached-paper",
+        },
+        0x21,
+    );
 
     let rules_path = temp.path().join("negated-rules.json");
     std::fs::write(
@@ -234,7 +263,16 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
     let temp = tempfile::tempdir().expect("tempdir");
     let vault = temp.path().join("readonly-vault");
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
-    let _rev = seed_entity(&vault, &scope, "ro-1", 0x31, "paper", "immutable-paper");
+    let _rev = seed_entity(
+        &vault,
+        &scope,
+        EntitySeed {
+            key: "ro-1",
+            entity_type: "paper",
+            label: "immutable-paper",
+        },
+        0x31,
+    );
 
     let rules_path = temp.path().join("ro-rules.json");
     std::fs::write(
@@ -245,22 +283,28 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
     .expect("write rules");
 
     // Lock down vault directory and files to strictly read-only (0555 dirs / 0444 files).
-    fn set_readonly_tree(path: &std::path::Path, dir_mode: u32, file_mode: u32) {
-        for entry in std::fs::read_dir(path).expect("read dir") {
-            let entry = entry.expect("entry");
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                set_readonly_tree(&entry_path, dir_mode, file_mode);
-            } else {
-                std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(file_mode))
+    fn set_readonly_tree(path: &std::path::Path, (dir_mode, file_mode): (u32, u32)) {
+        let mut pending = vec![path.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read dir") {
+                let entry = entry.expect("entry");
+                let entry_path = entry.path();
+                if entry_path.is_dir() {
+                    pending.push(entry_path);
+                } else {
+                    std::fs::set_permissions(
+                        &entry_path,
+                        std::fs::Permissions::from_mode(file_mode),
+                    )
                     .expect("chmod file");
+                }
             }
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))
+                .expect("chmod dir");
         }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(dir_mode))
-            .expect("chmod dir");
     }
 
-    set_readonly_tree(&vault, 0o555, 0o444);
+    set_readonly_tree(&vault, (0o555, 0o444));
 
     let query_out = run_mneme(&[
         "memory",
@@ -286,7 +330,7 @@ fn memory_query_and_explain_missing_work_on_strict_read_only_vault() {
     ]);
 
     // Restore writable permissions so tempdir cleanup succeeds even if assertions fail.
-    set_readonly_tree(&vault, 0o755, 0o644);
+    set_readonly_tree(&vault, (0o755, 0o644));
 
     assert!(
         query_out.status.success(),
@@ -310,35 +354,38 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
     let remote = temp.path().join("remote");
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
 
-    let primary_rev = seed_entity(&primary, &scope, "p1", 0x41, "paper", "hlc-primary");
-    let remote_rev1 = seed_entity(&remote, &scope, "r1", 0x42, "paper", "hlc-remote-v1");
-    let remote_rev2 = seed_entity(&remote, &scope, "r2", 0x43, "paper", "hlc-remote-v2");
+    let primary_rev = seed_entity(
+        &primary,
+        &scope,
+        EntitySeed {
+            key: "p1",
+            entity_type: "paper",
+            label: "hlc-primary",
+        },
+        0x41,
+    );
+    let remote_rev1 = seed_entity(
+        &remote,
+        &scope,
+        EntitySeed {
+            key: "r1",
+            entity_type: "paper",
+            label: "hlc-remote-v1",
+        },
+        0x42,
+    );
+    let remote_rev2 = seed_entity(
+        &remote,
+        &scope,
+        EntitySeed {
+            key: "r2",
+            entity_type: "paper",
+            label: "hlc-remote-v2",
+        },
+        0x43,
+    );
 
     let rules_path = temp.path().join("pos-rules.json");
-    let var = |name: &str| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol("variable")),
-            ("name", mneme_core::Value::string(name)),
-        ])
-    };
-    let constant = |val: mneme_core::Value| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol("constant")),
-            ("value", val),
-        ])
-    };
-    let atom = |pred: &str, terms: Vec<mneme_core::Value>| {
-        value_dict(vec![
-            ("predicate", mneme_core::Value::string(pred)),
-            ("terms", mneme_core::Value::sequence(terms)),
-        ])
-    };
-    let literal = |kind: &str, atom_val: mneme_core::Value| {
-        value_dict(vec![
-            ("kind", mneme_core::Value::symbol(kind)),
-            ("atom", atom_val),
-        ])
-    };
     let pos_bundle = value_dict(vec![
         ("id", mneme_core::Value::string("cli-hlc-positive")),
         ("version", mneme_core::Value::string("1")),
@@ -355,18 +402,21 @@ fn attach_without_pin_resolves_hlc_cut_and_respects_explicit_revision_pin() {
             "rules",
             mneme_core::Value::sequence(vec![value_dict(vec![
                 ("id", mneme_core::Value::string("remote-paper")),
-                ("head", atom("remote_paper", vec![var("Label")])),
+                (
+                    "head",
+                    value_atom("remote_paper", vec![value_variable("Label")]),
+                ),
                 (
                     "body",
-                    mneme_core::Value::sequence(vec![literal(
+                    mneme_core::Value::sequence(vec![value_literal(
                         "positive",
-                        atom(
+                        value_atom(
                             "vault_entity",
                             vec![
-                                constant(mneme_core::Value::string("notes")),
-                                var("E"),
-                                constant(mneme_core::Value::symbol("paper")),
-                                var("Label"),
+                                value_constant(mneme_core::Value::string("notes")),
+                                value_variable("E"),
+                                value_constant(mneme_core::Value::symbol("paper")),
+                                value_variable("Label"),
                             ],
                         ),
                     )]),

@@ -1,30 +1,29 @@
 //! End-to-end CLI tests for inline `[mneme-query]` Datalog blocks in `mneme document preview`.
-#![allow(clippy::expect_used)]
-
-use std::process::Command;
+#![allow(clippy::expect_used)] // fixtures fail at the assertion point, not a production path
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
         .expect("run mneme binary")
 }
 
-fn entity_record_json(
-    id_hex: &str,
-    rev_hex: &str,
-    etype: &str,
-    label: &str,
-    ts: i64,
-) -> serde_json::Value {
+struct EntityRecord<'a> {
+    id_hex: &'a str,
+    rev_hex: &'a str,
+    etype: &'a str,
+    label: &'a str,
+}
+
+fn entity_record_json(record: EntityRecord<'_>, ts: i64) -> serde_json::Value {
     serde_json::json!({
         "t": "record",
         "label": { "t": "symbol", "v": "mneme-record" },
         "fields": [
             { "t": "int", "v": "1" },
             { "t": "symbol", "v": "entity" },
-            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": id_hex }] },
-            { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": rev_hex }] },
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": record.id_hex }] },
+            { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": record.rev_hex }] },
             { "t": "symbol", "v": "none" },
             { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "user" }, { "t": "string", "v": "default" }] },
             { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
@@ -32,22 +31,23 @@ fn entity_record_json(
                 { "t": "int", "v": ts.to_string() }
             ] },
             { "t": "dictionary", "entries": [
-                { "t": "entry", "key": { "t": "symbol", "v": "entity-type" }, "value": { "t": "symbol", "v": etype } },
-                { "t": "entry", "key": { "t": "symbol", "v": "label" }, "value": { "t": "string", "v": label } },
+                { "t": "entry", "key": { "t": "symbol", "v": "entity-type" }, "value": { "t": "symbol", "v": record.etype } },
+                { "t": "entry", "key": { "t": "symbol", "v": "label" }, "value": { "t": "string", "v": record.label } },
                 { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": [] } }
             ] }
         ]
     })
 }
 
-fn relation_record_json(
-    id_hex: &str,
-    rev_hex: &str,
-    rel_type: &str,
-    from_hex: &str,
-    to_hex: &str,
-    ts: i64,
-) -> serde_json::Value {
+struct RelationRecord<'a> {
+    id_hex: &'a str,
+    rev_hex: &'a str,
+    rel_type: &'a str,
+    from_hex: &'a str,
+    to_hex: &'a str,
+}
+
+fn relation_record_json(record: RelationRecord<'_>, ts: i64) -> serde_json::Value {
     let ref_val = |target: &str| {
         serde_json::json!({
             "t": "record",
@@ -64,8 +64,8 @@ fn relation_record_json(
         "fields": [
             { "t": "int", "v": "1" },
             { "t": "symbol", "v": "relation" },
-            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": id_hex }] },
-            { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": rev_hex }] },
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": record.id_hex }] },
+            { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": record.rev_hex }] },
             { "t": "symbol", "v": "none" },
             { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "user" }, { "t": "string", "v": "default" }] },
             { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
@@ -73,9 +73,9 @@ fn relation_record_json(
                 { "t": "int", "v": ts.to_string() }
             ] },
             { "t": "dictionary", "entries": [
-                { "t": "entry", "key": { "t": "symbol", "v": "relation-type" }, "value": { "t": "symbol", "v": rel_type } },
-                { "t": "entry", "key": { "t": "symbol", "v": "from" }, "value": ref_val(from_hex) },
-                { "t": "entry", "key": { "t": "symbol", "v": "to" }, "value": ref_val(to_hex) },
+                { "t": "entry", "key": { "t": "symbol", "v": "relation-type" }, "value": { "t": "symbol", "v": record.rel_type } },
+                { "t": "entry", "key": { "t": "symbol", "v": "from" }, "value": ref_val(record.from_hex) },
+                { "t": "entry", "key": { "t": "symbol", "v": "to" }, "value": ref_val(record.to_hex) },
                 { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": [] } }
             ] }
         ]
@@ -114,10 +114,43 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
             "scope": { "class": "user", "local": "default" },
             "idempotencyKey": "seed-1",
             "records": [
-                entity_record_json(id_a, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "note", "Alpha Note", 100),
-                entity_record_json(id_b, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "note", "Beta Note", 101),
-                entity_record_json(id_repo, "cccccccccccccccccccccccccccccccc", "repo", "mneme-core", 102),
-                relation_record_json(id_rel_a, "dddddddddddddddddddddddddddddddd", "links_repo", id_a, id_repo, 103),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_a,
+                        rev_hex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        etype: "note",
+                        label: "Alpha Note",
+                    },
+                    100,
+                ),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_b,
+                        rev_hex: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        etype: "note",
+                        label: "Beta Note",
+                    },
+                    101,
+                ),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_repo,
+                        rev_hex: "cccccccccccccccccccccccccccccccc",
+                        etype: "repo",
+                        label: "mneme-core",
+                    },
+                    102,
+                ),
+                relation_record_json(
+                    RelationRecord {
+                        id_hex: id_rel_a,
+                        rev_hex: "dddddddddddddddddddddddddddddddd",
+                        rel_type: "links_repo",
+                        from_hex: id_a,
+                        to_hex: id_repo,
+                    },
+                    103,
+                ),
             ]
         }))
         .expect("serialize"),
@@ -181,7 +214,16 @@ fn document_preview_evaluates_inline_datalog_with_revision_pinning_and_bounds() 
             "scope": { "class": "user", "local": "default" },
             "idempotencyKey": "seed-2",
             "records": [
-                relation_record_json(id_rel_b, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "links_repo", id_b, id_repo, 104),
+                relation_record_json(
+                    RelationRecord {
+                        id_hex: id_rel_b,
+                        rev_hex: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        rel_type: "links_repo",
+                        from_hex: id_b,
+                        to_hex: id_repo,
+                    },
+                    104,
+                ),
             ]
         }))
         .expect("serialize"),
@@ -263,12 +305,63 @@ fn document_preview_renders_code_analysis_standing_bundle() {
             "scope": { "class": "user", "local": "default" },
             "idempotencyKey": "code-bundle-seed",
             "records": [
-                entity_record_json(id_api, "a1111111111111111111111111111111", "fn", "public_handler", 100),
-                entity_record_json(id_mod_a, "a2222222222222222222222222222222", "module", "crate::alpha", 101),
-                entity_record_json(id_mod_b, "a3333333333333333333333333333333", "module", "crate::beta", 102),
-                relation_record_json(id_export, "a6666666666666666666666666666666", "exports", id_mod_a, id_api, 102),
-                relation_record_json(id_dep_ab, "a4444444444444444444444444444444", "imports", id_mod_a, id_mod_b, 103),
-                relation_record_json(id_dep_ba, "a5555555555555555555555555555555", "imports", id_mod_b, id_mod_a, 104),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_api,
+                        rev_hex: "a1111111111111111111111111111111",
+                        etype: "fn",
+                        label: "public_handler",
+                    },
+                    100,
+                ),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_mod_a,
+                        rev_hex: "a2222222222222222222222222222222",
+                        etype: "module",
+                        label: "crate::alpha",
+                    },
+                    101,
+                ),
+                entity_record_json(
+                    EntityRecord {
+                        id_hex: id_mod_b,
+                        rev_hex: "a3333333333333333333333333333333",
+                        etype: "module",
+                        label: "crate::beta",
+                    },
+                    102,
+                ),
+                relation_record_json(
+                    RelationRecord {
+                        id_hex: id_export,
+                        rev_hex: "a6666666666666666666666666666666",
+                        rel_type: "exports",
+                        from_hex: id_mod_a,
+                        to_hex: id_api,
+                    },
+                    102,
+                ),
+                relation_record_json(
+                    RelationRecord {
+                        id_hex: id_dep_ab,
+                        rev_hex: "a4444444444444444444444444444444",
+                        rel_type: "imports",
+                        from_hex: id_mod_a,
+                        to_hex: id_mod_b,
+                    },
+                    103,
+                ),
+                relation_record_json(
+                    RelationRecord {
+                        id_hex: id_dep_ba,
+                        rev_hex: "a5555555555555555555555555555555",
+                        rel_type: "imports",
+                        from_hex: id_mod_b,
+                        to_hex: id_mod_a,
+                    },
+                    104,
+                ),
             ]
         }))
         .expect("serialize"),

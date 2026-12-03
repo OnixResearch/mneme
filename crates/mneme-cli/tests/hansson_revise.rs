@@ -39,8 +39,8 @@ fn open_workspace(root: &std::path::Path) -> mneme_store::Workspace {
     .expect("open workspace")
 }
 
-fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevisionId {
-    let mut workspace = mneme_store::Workspace::create(
+fn create_seed_workspace(root: &std::path::Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::create(
         root,
         mneme_store::WorkspaceConfig {
             clock: Box::new(mneme_store::FixedClock::new(
@@ -49,9 +49,11 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
             faults: Box::new(mneme_store::NoFaults),
         },
     )
-    .expect("create workspace");
-    let project_scope = scope();
-    let entity = mneme_store::RecordDraft {
+    .expect("create workspace")
+}
+
+fn entity_record(project_scope: &mneme_core::ScopeId) -> mneme_store::RecordDraft {
+    mneme_store::RecordDraft {
         schema_version: 2,
         kind: mneme_core::RecordKind::Entity,
         record_id: mneme_core::fixtures::entity_id(),
@@ -72,63 +74,46 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
                 mneme_core::Value::dictionary([]),
             ),
         ]),
-    };
-    let (s1, b1) = mneme_memory::build_source(
-        rid(0x10),
-        rev(0x11),
-        &project_scope,
-        mneme_memory::SourceOptions {
-            bytes: SOURCE_A,
-            media_type: "text/asciidoc",
-            entity: Some(mneme_core::fixtures::entity_id()),
-            path_hint: None,
-        },
-    )
-    .expect("s1");
-    let (s2, b2) = mneme_memory::build_source(
-        rid(0x12),
-        rev(0x13),
-        &project_scope,
-        mneme_memory::SourceOptions {
-            bytes: SOURCE_B,
-            media_type: "text/asciidoc",
-            entity: Some(mneme_core::fixtures::entity_id()),
-            path_hint: None,
-        },
-    )
-    .expect("s2");
-    let (s3, b3) = mneme_memory::build_source(
-        rid(0x14),
-        rev(0x15),
-        &project_scope,
-        mneme_memory::SourceOptions {
-            bytes: SOURCE_C,
-            media_type: "text/asciidoc",
-            entity: Some(mneme_core::fixtures::entity_id()),
-            path_hint: None,
-        },
-    )
-    .expect("s3");
-    let base = workspace.current_revision().expect("base");
-    workspace
-        .commit(mneme_store::CommitCommand {
-            base,
-            actor: "seed".to_owned(),
-            scope: project_scope.clone(),
-            idempotency_key: "seed-sources".to_owned(),
-            records: vec![entity, s1, s2, s3],
-            source_blobs: vec![b1, b2, b3],
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
-        .expect("commit sources");
+    }
+}
 
+fn built_source(
+    project_scope: &mneme_core::ScopeId,
+    (id_byte, rev_byte): (u8, u8),
+    bytes: &[u8],
+) -> (mneme_store::RecordDraft, mneme_store::SourceBlobDraft) {
+    mneme_memory::build_source(
+        rid(id_byte),
+        rev(rev_byte),
+        project_scope,
+        mneme_memory::SourceOptions {
+            bytes,
+            media_type: "text/asciidoc",
+            entity: Some(mneme_core::fixtures::entity_id()),
+            path_hint: None,
+        },
+    )
+    .expect("build source")
+}
+
+fn source_records(
+    project_scope: &mneme_core::ScopeId,
+) -> (
+    Vec<mneme_store::RecordDraft>,
+    Vec<mneme_store::SourceBlobDraft>,
+) {
+    let (s1, b1) = built_source(project_scope, (0x10, 0x11), SOURCE_A);
+    let (s2, b2) = built_source(project_scope, (0x12, 0x13), SOURCE_B);
+    let (s3, b3) = built_source(project_scope, (0x14, 0x15), SOURCE_C);
+    (vec![s1, s2, s3], vec![b1, b2, b3])
+}
+
+fn evidence_records(project_scope: &mneme_core::ScopeId) -> Vec<mneme_store::RecordDraft> {
     let span = Some(mneme_core::SourceSpan::new(0, 10).expect("span"));
     let ev1 = mneme_memory::build_evidence(
         rid(0x20),
         rev(0x21),
-        &project_scope,
+        project_scope,
         mneme_memory::EvidenceOptions {
             assertion: rid(0x30),
             source: rid(0x10),
@@ -143,7 +128,7 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
     let ev2 = mneme_memory::build_evidence(
         rid(0x22),
         rev(0x23),
-        &project_scope,
+        project_scope,
         mneme_memory::EvidenceOptions {
             assertion: rid(0x30),
             source: rid(0x12),
@@ -158,7 +143,7 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
     let ev3 = mneme_memory::build_evidence(
         rid(0x24),
         rev(0x25),
-        &project_scope,
+        project_scope,
         mneme_memory::EvidenceOptions {
             assertion: rid(0x32),
             source: rid(0x14),
@@ -170,142 +155,234 @@ fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevis
             ancestry: &[],
         },
     );
-    let p_authored = mneme_memory::build_proposed_assertion(
-        rid(0x30),
-        rev(0x31),
-        &project_scope,
+    vec![ev1, ev2, ev3]
+}
+
+struct AssertionSeed<'a> {
+    id_byte: u8,
+    rev_byte: u8,
+    predicate: &'a str,
+    value: &'a str,
+    origin: mneme_core::Origin,
+    asserted_by: &'a str,
+    evidence: &'a [mneme_core::Reference],
+}
+
+fn assertion_record(
+    project_scope: &mneme_core::ScopeId,
+    seed: AssertionSeed<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_proposed_assertion(
+        rid(seed.id_byte),
+        rev(seed.rev_byte),
+        project_scope,
         mneme_memory::ProposedAssertionOptions {
             subject: mneme_core::fixtures::entity_id(),
-            predicate: "base-authored",
-            value: mneme_core::Value::string("verified"),
+            predicate: seed.predicate,
+            value: mneme_core::Value::string(seed.value),
             stance: mneme_memory::Stance::Affirm,
-            origin: mneme_core::Origin::AuthoredStatement,
-            asserted_by: "human",
+            origin: seed.origin,
+            asserted_by: seed.asserted_by,
             valid_time: mneme_core::ValidTime::always(),
-            evidence: &[
-                mneme_core::Reference::local(rid(0x20), mneme_core::RecordKind::Evidence),
-                mneme_core::Reference::local(rid(0x22), mneme_core::RecordKind::Evidence),
-            ],
+            evidence: seed.evidence,
             extraction: None,
             superseded_by: None,
         },
-    );
-    let p_model = mneme_memory::build_proposed_assertion(
-        rid(0x32),
-        rev(0x33),
-        &project_scope,
-        mneme_memory::ProposedAssertionOptions {
-            subject: mneme_core::fixtures::entity_id(),
-            predicate: "base-model",
-            value: mneme_core::Value::string("extracted"),
-            stance: mneme_memory::Stance::Affirm,
-            origin: mneme_core::Origin::ModelExtraction,
-            asserted_by: "llm",
-            valid_time: mneme_core::ValidTime::always(),
-            evidence: &[mneme_core::Reference::local(
-                rid(0x24),
-                mneme_core::RecordKind::Evidence,
-            )],
-            extraction: None,
-            superseded_by: None,
+    )
+}
+
+fn assertion_records(project_scope: &mneme_core::ScopeId) -> Vec<mneme_store::RecordDraft> {
+    vec![
+        assertion_record(
+            project_scope,
+            AssertionSeed {
+                id_byte: 0x30,
+                rev_byte: 0x31,
+                predicate: "base-authored",
+                value: "verified",
+                origin: mneme_core::Origin::AuthoredStatement,
+                asserted_by: "human",
+                evidence: &[
+                    mneme_core::Reference::local(rid(0x20), mneme_core::RecordKind::Evidence),
+                    mneme_core::Reference::local(rid(0x22), mneme_core::RecordKind::Evidence),
+                ],
+            },
+        ),
+        assertion_record(
+            project_scope,
+            AssertionSeed {
+                id_byte: 0x32,
+                rev_byte: 0x33,
+                predicate: "base-model",
+                value: "extracted",
+                origin: mneme_core::Origin::ModelExtraction,
+                asserted_by: "llm",
+                evidence: &[mneme_core::Reference::local(
+                    rid(0x24),
+                    mneme_core::RecordKind::Evidence,
+                )],
+            },
+        ),
+        assertion_record(
+            project_scope,
+            AssertionSeed {
+                id_byte: 0x34,
+                rev_byte: 0x35,
+                predicate: "launch-date",
+                value: "May 5",
+                origin: mneme_core::Origin::Inference,
+                asserted_by: "engine",
+                evidence: &[],
+            },
+        ),
+        assertion_record(
+            project_scope,
+            AssertionSeed {
+                id_byte: 0x36,
+                rev_byte: 0x37,
+                predicate: "independent-fact",
+                value: "stays",
+                origin: mneme_core::Origin::Inference,
+                asserted_by: "engine",
+                evidence: &[],
+            },
+        ),
+    ]
+}
+
+struct DerivationSeed<'a> {
+    id_byte: u8,
+    rev_byte: u8,
+    conclusion_byte: u8,
+    premises: &'a [mneme_core::Reference],
+    rule_id: &'a str,
+    evaluation_revision: mneme_core::WorkspaceRevisionId,
+}
+
+fn derivation_record(
+    project_scope: &mneme_core::ScopeId,
+    seed: DerivationSeed<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_derivation(
+        rid(seed.id_byte),
+        rev(seed.rev_byte),
+        project_scope,
+        mneme_memory::DerivationOptions {
+            conclusion: rid(seed.conclusion_byte),
+            premises: seed.premises,
+            rule_id: seed.rule_id,
+            rule_version: 1,
+            evaluation_revision: seed.evaluation_revision,
+            completeness: "complete",
         },
-    );
-    let conclusion = mneme_memory::build_proposed_assertion(
-        rid(0x34),
-        rev(0x35),
-        &project_scope,
-        mneme_memory::ProposedAssertionOptions {
-            subject: mneme_core::fixtures::entity_id(),
-            predicate: "launch-date",
-            value: mneme_core::Value::string("May 5"),
-            stance: mneme_memory::Stance::Affirm,
-            origin: mneme_core::Origin::Inference,
-            asserted_by: "engine",
-            valid_time: mneme_core::ValidTime::always(),
-            evidence: &[],
-            extraction: None,
-            superseded_by: None,
-        },
-    );
-    let independent = mneme_memory::build_proposed_assertion(
-        rid(0x36),
-        rev(0x37),
-        &project_scope,
-        mneme_memory::ProposedAssertionOptions {
-            subject: mneme_core::fixtures::entity_id(),
-            predicate: "independent-fact",
-            value: mneme_core::Value::string("stays"),
-            stance: mneme_memory::Stance::Affirm,
-            origin: mneme_core::Origin::Inference,
-            asserted_by: "engine",
-            valid_time: mneme_core::ValidTime::always(),
-            evidence: &[],
-            extraction: None,
-            superseded_by: None,
-        },
-    );
-    let base = workspace.current_revision().expect("base");
+    )
+}
+
+fn derivation_records(
+    project_scope: &mneme_core::ScopeId,
+    evaluation_revision: mneme_core::WorkspaceRevisionId,
+) -> Vec<mneme_store::RecordDraft> {
+    vec![
+        derivation_record(
+            project_scope,
+            DerivationSeed {
+                id_byte: 0x40,
+                rev_byte: 0x41,
+                conclusion_byte: 0x34,
+                premises: &[
+                    mneme_core::Reference::local(rid(0x30), mneme_core::RecordKind::Assertion),
+                    mneme_core::Reference::local(rid(0x32), mneme_core::RecordKind::Assertion),
+                ],
+                rule_id: "rule-launch",
+                evaluation_revision,
+            },
+        ),
+        derivation_record(
+            project_scope,
+            DerivationSeed {
+                id_byte: 0x42,
+                rev_byte: 0x43,
+                conclusion_byte: 0x36,
+                premises: &[mneme_core::Reference::local(
+                    rid(0x30),
+                    mneme_core::RecordKind::Assertion,
+                )],
+                rule_id: "rule-independent",
+                evaluation_revision,
+            },
+        ),
+    ]
+}
+
+struct SeedCommit<'a> {
+    key: &'a str,
+    records: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+}
+
+fn commit_seed(
+    workspace: &mut mneme_store::Workspace,
+    project_scope: &mneme_core::ScopeId,
+    base: mneme_core::WorkspaceRevisionId,
+    commit: SeedCommit<'_>,
+) -> mneme_core::WorkspaceRevisionId {
     workspace
         .commit(mneme_store::CommitCommand {
             base,
             actor: "seed".to_owned(),
             scope: project_scope.clone(),
-            idempotency_key: "seed-assertions".to_owned(),
-            records: vec![ev1, ev2, ev3, p_authored, p_model, conclusion, independent],
-            source_blobs: Vec::new(),
+            idempotency_key: commit.key.to_owned(),
+            records: commit.records,
+            source_blobs: commit.source_blobs,
             publications: Vec::new(),
             import_candidates: Vec::new(),
             retention: None,
         })
-        .expect("commit assertions");
+        .expect("seed commit");
+    workspace.current_revision().expect("seed revision")
+}
 
-    let eval_rev = workspace.current_revision().expect("eval rev");
-    let d_conclusion = mneme_memory::build_derivation(
-        rid(0x40),
-        rev(0x41),
+fn seed_revision_workspace(root: &std::path::Path) -> mneme_core::WorkspaceRevisionId {
+    let mut workspace = create_seed_workspace(root);
+    let project_scope = scope();
+    let base = workspace.current_revision().expect("base");
+    let (sources, source_blobs) = source_records(&project_scope);
+    let mut records = vec![entity_record(&project_scope)];
+    records.extend(sources);
+    let base = commit_seed(
+        &mut workspace,
         &project_scope,
-        mneme_memory::DerivationOptions {
-            conclusion: rid(0x34),
-            premises: &[
-                mneme_core::Reference::local(rid(0x30), mneme_core::RecordKind::Assertion),
-                mneme_core::Reference::local(rid(0x32), mneme_core::RecordKind::Assertion),
-            ],
-            rule_id: "rule-launch",
-            rule_version: 1,
-            evaluation_revision: eval_rev,
-            completeness: "complete",
+        base,
+        SeedCommit {
+            key: "seed-sources",
+            records,
+            source_blobs,
         },
     );
-    let d_independent = mneme_memory::build_derivation(
-        rid(0x42),
-        rev(0x43),
+
+    let mut records = evidence_records(&project_scope);
+    records.extend(assertion_records(&project_scope));
+    let eval_rev = commit_seed(
+        &mut workspace,
         &project_scope,
-        mneme_memory::DerivationOptions {
-            conclusion: rid(0x36),
-            premises: &[mneme_core::Reference::local(
-                rid(0x30),
-                mneme_core::RecordKind::Assertion,
-            )],
-            rule_id: "rule-independent",
-            rule_version: 1,
-            evaluation_revision: eval_rev,
-            completeness: "complete",
-        },
-    );
-    workspace
-        .commit(mneme_store::CommitCommand {
-            base: eval_rev,
-            actor: "seed".to_owned(),
-            scope: project_scope,
-            idempotency_key: "seed-derivations".to_owned(),
-            records: vec![d_conclusion, d_independent],
+        base,
+        SeedCommit {
+            key: "seed-assertions",
+            records,
             source_blobs: Vec::new(),
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
-        .expect("commit derivations");
-    workspace.current_revision().expect("final rev")
+        },
+    );
+    let records = derivation_records(&project_scope, eval_rev);
+    commit_seed(
+        &mut workspace,
+        &project_scope,
+        eval_rev,
+        SeedCommit {
+            key: "seed-derivations",
+            records,
+            source_blobs: Vec::new(),
+        },
+    )
 }
 
 #[test]

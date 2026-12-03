@@ -1,71 +1,69 @@
 //! End-to-end offline CLI integration tests for `mneme lab ingest` and
 //! `mneme lab frontier` (`mneme.lab-run.v1` + `mneme.labs-knowledge-loop`).
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used)] // Test fixtures fail by panic at the fixture boundary, never in production code.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+fn run(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
-        .output()
-        .expect("run mneme binary")
+        .output()?)
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("utf8 stdout")
+fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("utf8 stderr")
+fn stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn init_workspace(dir: &Path) -> (PathBuf, String) {
+fn init_workspace(
+    dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, String), Box<dyn std::error::Error>> {
     let root = dir.join("vault");
-    let root_text = root.to_str().expect("utf8 root");
-    let init = run(&["workspace", "init", root_text]);
+    let root_text = root.to_str().ok_or("utf8 root")?;
+    let init = run(&["workspace", "init", root_text])?;
     assert!(init.status.success(), "{}", stderr(&init));
-    let json: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init json");
-    let revision = json["revision"].as_str().expect("revision").to_owned();
-    (root, revision)
+    let json: serde_json::Value = serde_json::from_str(&stdout(&init))?;
+    let revision = json["revision"].as_str().ok_or("revision")?.to_owned();
+    Ok((root, revision))
 }
 
-fn open_readonly_snapshot(root: &Path) -> mneme_store::Snapshot {
+fn open_readonly_snapshot(
+    root: &std::path::Path,
+) -> Result<mneme_store::Snapshot, Box<dyn std::error::Error>> {
     let ws = mneme_store::Workspace::open_read_only(
         root,
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
             Box::new(mneme_store::NoFaults),
         ),
-    )
-    .expect("open workspace read-only");
-    ws.snapshot().expect("read snapshot")
+    )?;
+    Ok(ws.snapshot()?)
 }
 
 fn write_standard_run(
-    dir: &Path,
+    dir: &std::path::Path,
     inputs: &serde_json::Value,
     results: &serde_json::Value,
     summary: Option<&str>,
     include_complete: CompleteMarker,
-) {
-    std::fs::create_dir_all(dir).expect("create run dir");
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
     std::fs::write(
         dir.join("inputs.json"),
-        serde_json::to_string_pretty(inputs).expect("inputs json"),
-    )
-    .expect("write inputs.json");
+        serde_json::to_string_pretty(inputs)?,
+    )?;
     std::fs::write(
         dir.join("results.json"),
-        serde_json::to_string_pretty(results).expect("results json"),
-    )
-    .expect("write results.json");
+        serde_json::to_string_pretty(results)?,
+    )?;
     if let Some(md) = summary {
-        std::fs::write(dir.join("summary.md"), md).expect("write summary.md");
+        std::fs::write(dir.join("summary.md"), md)?;
     }
     if include_complete == CompleteMarker::Present {
-        std::fs::write(dir.join("COMPLETE"), "").expect("write COMPLETE");
+        std::fs::write(dir.join("COMPLETE"), "")?;
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,9 +73,10 @@ enum CompleteMarker {
 }
 
 #[test]
-fn missing_complete_marker_fails_closed_with_zero_records() {
+fn missing_complete_marker_fails_closed_with_zero_records() -> Result<(), Box<dyn std::error::Error>>
+{
     let temp = tempfile::tempdir().expect("tempdir");
-    let (vault, genesis_rev) = init_workspace(temp.path());
+    let (vault, genesis_rev) = init_workspace(temp.path())?;
     let run_dir = temp.path().join("incomplete-run");
 
     write_standard_run(
@@ -96,7 +95,7 @@ fn missing_complete_marker_fails_closed_with_zero_records() {
         }),
         Some("# Incomplete Run\n"),
         CompleteMarker::Absent,
-    );
+    )?;
 
     let out = run(&[
         "lab",
@@ -105,7 +104,7 @@ fn missing_complete_marker_fails_closed_with_zero_records() {
         run_dir.to_str().expect("run_dir"),
         "--lab",
         "memory-lab",
-    ]);
+    ])?;
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(
@@ -114,7 +113,7 @@ fn missing_complete_marker_fails_closed_with_zero_records() {
     );
 
     // Confirm strictly zero records committed and workspace head unchanged.
-    let snap = open_readonly_snapshot(&vault);
+    let snap = open_readonly_snapshot(&vault)?;
     assert_eq!(snap.revision.to_hex(), genesis_rev);
     assert_eq!(snap.records.len(), 0);
 
@@ -127,14 +126,16 @@ fn missing_complete_marker_fails_closed_with_zero_records() {
         "--lab",
         "memory-lab",
         "--allow-incomplete-marker",
-    ]);
+    ])?;
     assert!(!bypass.status.success());
+    Ok(())
 }
 
 #[test]
-fn malformed_json_and_symlink_escape_fail_closed_with_zero_records() {
+fn malformed_json_and_symlink_escape_fail_closed_with_zero_records()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (vault, genesis_rev) = init_workspace(temp.path());
+    let (vault, genesis_rev) = init_workspace(temp.path())?;
 
     // Case 1: Malformed JSON with COMPLETE present.
     let bad_json_dir = temp.path().join("malformed-run");
@@ -150,7 +151,7 @@ fn malformed_json_and_symlink_escape_fail_closed_with_zero_records() {
         bad_json_dir.to_str().expect("bad_json_dir"),
         "--lab",
         "security-lab",
-    ]);
+    ])?;
     assert!(!bad_out.status.success());
     assert!(
         stderr(&bad_out).contains("malformed JSON"),
@@ -180,7 +181,7 @@ fn malformed_json_and_symlink_escape_fail_closed_with_zero_records() {
         escape_dir.to_str().expect("escape_dir"),
         "--lab",
         "security-lab",
-    ]);
+    ])?;
     assert!(!escape_out.status.success());
     assert!(
         stderr(&escape_out).contains("symlink escape"),
@@ -188,15 +189,17 @@ fn malformed_json_and_symlink_escape_fail_closed_with_zero_records() {
         stderr(&escape_out)
     );
 
-    let snap = open_readonly_snapshot(&vault);
+    let snap = open_readonly_snapshot(&vault)?;
     assert_eq!(snap.revision.to_hex(), genesis_rev);
     assert_eq!(snap.records.len(), 0);
+    Ok(())
 }
 
 #[test]
-fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_blockers_proposed() {
+fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_blockers_proposed()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (vault, _genesis) = init_workspace(temp.path());
+    let (vault, _genesis) = init_workspace(temp.path())?;
 
     // Synthetic flake.lock for toolchain_digest BLAKE3 check.
     let flake_lock = temp.path().join("flake.lock");
@@ -224,7 +227,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         }),
         Some("# memory-lab correction-retraction-v1\nAll assertions passed.\n"),
         CompleteMarker::Present,
-    );
+    )?;
 
     let first_mem = run(&[
         "lab",
@@ -235,7 +238,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         "memory-lab",
         "--flake-lock",
         flake_lock.to_str().expect("flake_lock"),
-    ]);
+    ])?;
     assert!(first_mem.status.success(), "{}", stderr(&first_mem));
     let mem_json: serde_json::Value =
         serde_json::from_str(&stdout(&first_mem)).expect("mem ingest json");
@@ -274,7 +277,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         "memory-lab",
         "--flake-lock",
         flake_lock.to_str().expect("flake_lock"),
-    ]);
+    ])?;
     assert!(replay_mem.status.success(), "{}", stderr(&replay_mem));
     let replay_json: serde_json::Value =
         serde_json::from_str(&stdout(&replay_mem)).expect("replay json");
@@ -313,7 +316,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         }),
         Some("# security-lab bound-action-observation-v1\n"),
         CompleteMarker::Present,
-    );
+    )?;
 
     let first_sec = run(&[
         "lab",
@@ -322,7 +325,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         sec_dir.to_str().expect("sec_dir"),
         "--lab",
         "security-lab",
-    ]);
+    ])?;
     assert!(first_sec.status.success(), "{}", stderr(&first_sec));
     let sec_json: serde_json::Value =
         serde_json::from_str(&stdout(&first_sec)).expect("sec ingest json");
@@ -338,7 +341,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
     }
 
     // Verify non-promotion invariant directly in committed workspace snapshot.
-    let snap = open_readonly_snapshot(&vault);
+    let snap = open_readonly_snapshot(&vault)?;
     let mut denied_count = 0_u64;
     let mut proposal_count = 0_u64;
     for rec in &snap.records {
@@ -384,7 +387,7 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
         sec_dir.to_str().expect("sec_dir"),
         "--lab",
         "security-lab",
-    ]);
+    ])?;
     assert!(replay_sec.status.success(), "{}", stderr(&replay_sec));
     let replay_sec_json: serde_json::Value =
         serde_json::from_str(&stdout(&replay_sec)).expect("replay sec json");
@@ -392,12 +395,14 @@ fn memory_lab_and_security_lab_ingest_atomically_replay_idempotently_and_keep_bl
     assert_eq!(replay_sec_json["replayed"], true);
     assert_eq!(replay_sec_json["recordsWritten"], 0);
     assert_eq!(replay_sec_json["revision"], sec_json["revision"]);
+    Ok(())
 }
 
 #[test]
-fn qualification_and_trace_lab_layouts_ingest_and_replay_cleanly() {
+fn qualification_and_trace_lab_layouts_ingest_and_replay_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (vault, _genesis) = init_workspace(temp.path());
+    let (vault, _genesis) = init_workspace(temp.path())?;
 
     // Qualification layout (environment-lab epistemic-foraging).
     let qual_dir = temp.path().join("epistemic-foraging");
@@ -437,7 +442,7 @@ fn qualification_and_trace_lab_layouts_ingest_and_replay_cleanly() {
         qual_dir.to_str().expect("qual_dir"),
         "--lab",
         "environment-lab",
-    ]);
+    ])?;
     assert!(qual_out.status.success(), "{}", stderr(&qual_out));
     let qual_json: serde_json::Value = serde_json::from_str(&stdout(&qual_out)).expect("qual json");
     assert_eq!(qual_json["layout"], "qualification");
@@ -478,7 +483,7 @@ fn qualification_and_trace_lab_layouts_ingest_and_replay_cleanly() {
         trace_dir.to_str().expect("trace_dir"),
         "--lab",
         "trace-lab",
-    ]);
+    ])?;
     assert!(trace_out.status.success(), "{}", stderr(&trace_out));
     let trace_json: serde_json::Value =
         serde_json::from_str(&stdout(&trace_out)).expect("trace json");
@@ -487,12 +492,14 @@ fn qualification_and_trace_lab_layouts_ingest_and_replay_cleanly() {
     assert_eq!(trace_json["outcome"], "inconclusive");
     assert_eq!(trace_json["verdictRelation"], "inconclusive_for");
     assert_eq!(trace_json["sources"].as_array().expect("sources").len(), 2);
+    Ok(())
 }
 
 #[test]
-fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
+fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker()
+-> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir().expect("tempdir");
-    let (vault, _genesis) = init_workspace(temp.path());
+    let (vault, _genesis) = init_workspace(temp.path())?;
     let vault_text = vault.to_str().expect("vault");
 
     // 1. Ingest memory-lab run 1 at rev-aaa111.
@@ -511,7 +518,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         }),
         Some("# run 1\n"),
         CompleteMarker::Present,
-    );
+    )?;
     let out1 = run(&[
         "lab",
         "ingest",
@@ -519,7 +526,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         mem_v1.to_str().expect("mem_v1"),
         "--lab",
         "memory-lab",
-    ]);
+    ])?;
     assert!(out1.status.success(), "{}", stderr(&out1));
     let r1: serde_json::Value = serde_json::from_str(&stdout(&out1)).expect("r1 json");
     let v1_id = r1["entities"]["verdictId"].as_str().expect("v1").to_owned();
@@ -548,7 +555,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         }),
         Some("# run 2\n"),
         CompleteMarker::Present,
-    );
+    )?;
     let out2 = run(&[
         "lab",
         "ingest",
@@ -556,7 +563,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         mem_v2.to_str().expect("mem_v2"),
         "--lab",
         "memory-lab",
-    ]);
+    ])?;
     assert!(out2.status.success(), "{}", stderr(&out2));
     let r2: serde_json::Value = serde_json::from_str(&stdout(&out2)).expect("r2 json");
     let rev_b_id = r2["entities"]["targetRevisionId"]
@@ -582,7 +589,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         }),
         Some("# security no-go\n"),
         CompleteMarker::Present,
-    );
+    )?;
     let out3 = run(&[
         "lab",
         "ingest",
@@ -590,7 +597,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         sec_run.to_str().expect("sec_run"),
         "--lab",
         "security-lab",
-    ]);
+    ])?;
     assert!(out3.status.success(), "{}", stderr(&out3));
     let r3: serde_json::Value = serde_json::from_str(&stdout(&out3)).expect("r3 json");
     let sec_target_id = r3["entities"]["targetId"]
@@ -688,7 +695,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
     }
 
     // 5. Run read-only `mneme lab frontier` and verify exact derived rows + honesty metadata.
-    let frontier_out = run(&["lab", "frontier", vault_text]);
+    let frontier_out = run(&["lab", "frontier", vault_text])?;
     assert!(frontier_out.status.success(), "{}", stderr(&frontier_out));
     let frontier: serde_json::Value =
         serde_json::from_str(&stdout(&frontier_out)).expect("frontier json");
@@ -794,7 +801,7 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         .expect("commit retested_with");
     }
 
-    let after_retest_out = run(&["lab", "frontier", vault_text]);
+    let after_retest_out = run(&["lab", "frontier", vault_text])?;
     assert!(
         after_retest_out.status.success(),
         "{}",
@@ -824,4 +831,5 @@ fn lab_frontier_derives_stale_verdict_unblocked_retest_and_no_go_blocker() {
         after_retest["relations"]["lab_no_go_blocker"]["absenceEstablished"],
         true
     );
+    Ok(())
 }

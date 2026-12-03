@@ -1,9 +1,7 @@
 //! End-to-end offline CLI integration tests for `mneme ingest`.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used)] // fixtures fail at the assertion point, not a production path
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::process::Command;
 
 const ARXIV_ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -33,7 +31,7 @@ const CROSSREF_JSON: &str = r#"{
 }"#;
 
 fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let addr = listener.local_addr().expect("local addr");
     let base_url = format!("http://{addr}");
 
@@ -51,7 +49,12 @@ fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
             let path = first_line.split_whitespace().nth(1).unwrap_or("/");
 
             if path == "/shutdown" {
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                if stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .is_err()
+                {
+                    // The client may have closed before reading the shutdown reply.
+                }
                 break;
             }
 
@@ -76,8 +79,12 @@ fn spawn_mock_server() -> (String, std::thread::JoinHandle<()>) {
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body);
+            if stream.write_all(header.as_bytes()).is_err() {
+                // The client may have dropped mid-response; keep serving.
+            }
+            if stream.write_all(body).is_err() {
+                // A dead connection must not take the mock server down.
+            }
         }
     });
 
@@ -88,13 +95,20 @@ fn shutdown_mock_server(base_url: &str, handle: std::thread::JoinHandle<()>) {
     if let Some(host_port) = base_url.strip_prefix("http://")
         && let Ok(mut stream) = std::net::TcpStream::connect(host_port)
     {
-        let _ = stream.write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        if stream
+            .write_all(b"GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .is_err()
+        {
+            // The server may already have exited; cleanup is best-effort.
+        }
     }
-    let _ = handle.join();
+    if handle.join().is_err() {
+        // A panicking mock server thread is reported by the test body's assertions.
+    }
 }
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
         .expect("run mneme binary")

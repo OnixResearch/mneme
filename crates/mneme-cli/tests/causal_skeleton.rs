@@ -1,10 +1,7 @@
 //! Adversarial end-to-end CLI tests for `mneme.causal-skeleton` v2
 //! (Structural Causal Models, Halpern-Pearl actual causality, and
 //! Pearl-Bareinboim selection-diagram transportability).
-#![allow(clippy::expect_used)]
-
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+#![allow(clippy::expect_used)] // Test fixtures fail by panic at the fixture boundary, never in production code.
 
 const HYPOTHESIS_H1: u128 = 0x01;
 const HYPOTHESIS_H3: u128 = 0x03;
@@ -43,27 +40,26 @@ const TARGET_ROPE_OK: u128 = 0x1076;
 
 const DEFAULT_MAX_WORK: u64 = 100_000;
 
-fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+fn repository() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    Ok(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("crates dir")
+        .ok_or("crates dir")?
         .parent()
-        .expect("repository root")
-        .to_path_buf()
+        .ok_or("repository root")?
+        .to_path_buf())
 }
 
-fn run_mneme(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+fn run_mneme(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
-        .output()
-        .expect("run mneme binary")
+        .output()?)
 }
 
-fn stdout(output: &Output) -> String {
+fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn stderr(output: &Output) -> String {
+fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
@@ -71,98 +67,105 @@ fn id_hex(number: u128) -> String {
     format!("{number:032x}")
 }
 
-fn seed_workspace(fixture_rel: &str) -> (tempfile::TempDir, PathBuf) {
-    let temp = tempfile::tempdir().expect("tempdir");
+fn seed_workspace(
+    fixture_rel: &str,
+) -> Result<(tempfile::TempDir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
     let root = temp.path().join("workspace");
-    let root_text = root.to_str().expect("utf8 root");
+    let root_text = root.to_str().ok_or("utf8 root")?;
 
-    let init = run_mneme(&["workspace", "init", root_text]);
+    let init = run_mneme(&["workspace", "init", root_text])?;
     assert!(init.status.success(), "{}", stderr(&init));
-    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init))?;
 
-    let mut command: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(repository().join(fixture_rel)).expect("fixture file"),
-    )
-    .expect("fixture JSON");
+    let mut command: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repository()?.join(fixture_rel))?)?;
     command["baseRevision"] = initialized["revision"].clone();
 
     let command_path = temp.path().join("command.json");
-    std::fs::write(&command_path, command.to_string()).expect("command file");
+    std::fs::write(&command_path, command.to_string())?;
     let committed = run_mneme(&[
         "workspace",
         "commit",
         root_text,
-        command_path.to_str().expect("utf8 command path"),
-    ]);
+        command_path.to_str().ok_or("utf8 command path")?,
+    ])?;
     assert!(committed.status.success(), "{}", stderr(&committed));
-    (temp, root)
+    Ok((temp, root))
 }
 
-fn query_v2(root: &Path, scope: &str, relation: &str) -> serde_json::Value {
-    let rules = repository().join("examples/causal-skeleton-rules.json");
+struct Relation<'a>(&'a str);
+
+fn query_v2(
+    root: &std::path::Path,
+    scope: &str,
+    relation: Relation<'_>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let rules = repository()?.join("examples/causal-skeleton-rules.json");
     let output = run_mneme(&[
         "memory",
         "query",
-        root.to_str().expect("utf8 root"),
+        root.to_str().ok_or("utf8 root")?,
         "--scope",
         scope,
         "--rules",
-        rules.to_str().expect("utf8 rules"),
+        rules.to_str().ok_or("utf8 rules")?,
         "--relation",
-        relation,
-    ]);
+        relation.0,
+    ])?;
     assert!(output.status.success(), "{}", stderr(&output));
-    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output))?;
     assert_eq!(result["status"], "complete", "{result}");
     assert_eq!(result["exhaustive"], true, "{result}");
     assert_eq!(result["truncated"], false, "{result}");
     assert_eq!(result["ruleBundle"]["id"], "mneme.causal-skeleton");
     assert_eq!(result["ruleBundle"]["version"], "2");
-    let work = result["work"].as_u64().expect("work count");
+    let work = result["work"].as_u64().ok_or("work count")?;
     assert!(
         work <= DEFAULT_MAX_WORK,
         "work {work} exceeded default budget"
     );
-    result
+    Ok(result)
 }
 
-fn sorted_rows(result: &serde_json::Value) -> Vec<Vec<String>> {
-    let mut rows: Vec<Vec<String>> = result["rows"]
-        .as_array()
-        .expect("rows")
+fn sorted_rows(result: &serde_json::Value) -> Result<Vec<Vec<String>>, Box<dyn std::error::Error>> {
+    let row_values = result["rows"].as_array().ok_or("rows")?;
+    let mut rows: Vec<Vec<String>> = row_values
         .iter()
-        .map(|row| {
-            row["values"]
+        .map(|row| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            Ok(row["values"]
                 .as_array()
-                .expect("values")
+                .ok_or("values")?
                 .iter()
-                .map(|value| {
-                    value["v"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| value["fields"][0]["v"].as_str().expect("id").to_owned())
+                .map(|value| -> Result<String, Box<dyn std::error::Error>> {
+                    if let Some(text) = value["v"].as_str() {
+                        Ok(text.to_owned())
+                    } else {
+                        Ok(value["fields"][0]["v"].as_str().ok_or("id")?.to_owned())
+                    }
                 })
-                .collect()
+                .collect::<Result<Vec<String>, Box<dyn std::error::Error>>>()?)
         })
-        .collect();
+        .collect::<Result<Vec<Vec<String>>, Box<dyn std::error::Error>>>()?;
     rows.sort();
-    rows
+    Ok(rows)
 }
 
 #[test]
-fn causal_skeleton_v2_preserves_v1_oracle_verdict_relations() {
-    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/workspace-command.json");
+fn causal_skeleton_v2_preserves_v1_oracle_verdict_relations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/workspace-command.json")?;
     let scope = "project:oracle-lab";
 
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "falsified_under")),
+        sorted_rows(&query_v2(&root, scope, Relation("falsified_under"))?)?,
         vec![
             vec![id_hex(HYPOTHESIS_H1), id_hex(CONDITION_C1)],
             vec![id_hex(HYPOTHESIS_H5), id_hex(CONDITION_C2)],
         ]
     );
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "open_hypothesis")),
+        sorted_rows(&query_v2(&root, scope, Relation("open_hypothesis"))?)?,
         vec![
             vec![
                 id_hex(HYPOTHESIS_H3),
@@ -175,7 +178,11 @@ fn causal_skeleton_v2_preserves_v1_oracle_verdict_relations() {
         ]
     );
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "unblocked_retest_candidate")),
+        sorted_rows(&query_v2(
+            &root,
+            scope,
+            Relation("unblocked_retest_candidate")
+        )?)?,
         vec![
             vec![
                 id_hex(HYPOTHESIS_H1),
@@ -189,23 +196,25 @@ fn causal_skeleton_v2_preserves_v1_oracle_verdict_relations() {
             ],
         ]
     );
+    Ok(())
 }
 
 #[test]
-fn causal_skeleton_v2_enforces_conjunctive_blockers_and_conflict_free_interventions() {
-    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json");
+fn causal_skeleton_v2_enforces_conjunctive_blockers_and_conflict_free_interventions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json")?;
     let scope = "project:causal-lab";
 
     // Only Patch D (INTERVENTION_READY) mitigates both B10 and B11 with zero
     // precondition conflicts and no prior retested_with edge.
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "ready_retest_candidate")),
+        sorted_rows(&query_v2(&root, scope, Relation("ready_retest_candidate"))?)?,
         vec![vec![id_hex(HYPOTHESIS_H10), id_hex(INTERVENTION_READY)]]
     );
 
     // Patch A mitigates B10 only -> exact remaining_blocker(H10, PatchA, B11).
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "remaining_blocker")),
+        sorted_rows(&query_v2(&root, scope, Relation("remaining_blocker"))?)?,
         vec![vec![
             id_hex(HYPOTHESIS_H10),
             id_hex(INTERVENTION_PARTIAL),
@@ -215,7 +224,7 @@ fn causal_skeleton_v2_enforces_conjunctive_blockers_and_conflict_free_interventi
 
     // Patch B mitigates both blockers but invalidates C10 -> intervention_conflict.
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "intervention_conflict")),
+        sorted_rows(&query_v2(&root, scope, Relation("intervention_conflict"))?)?,
         vec![vec![
             id_hex(HYPOTHESIS_H10),
             id_hex(INTERVENTION_CONFLICT),
@@ -228,8 +237,8 @@ fn causal_skeleton_v2_enforces_conjunctive_blockers_and_conflict_free_interventi
         sorted_rows(&query_v2(
             &root,
             scope,
-            "precondition_restoring_intervention"
-        )),
+            Relation("precondition_restoring_intervention")
+        )?)?,
         vec![vec![
             id_hex(VERDICT_VIOLATED),
             id_hex(HYPOTHESIS_H10),
@@ -237,18 +246,20 @@ fn causal_skeleton_v2_enforces_conjunctive_blockers_and_conflict_free_interventi
             id_hex(CONDITION_C10),
         ]]
     );
+    Ok(())
 }
 
 #[test]
-fn causal_skeleton_v2_separates_valid_refutation_from_untested_preconditions() {
-    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json");
+fn causal_skeleton_v2_separates_valid_refutation_from_untested_preconditions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json")?;
     let scope = "project:causal-lab";
 
     // V_violated (C10 violated), V_unknown (C11 unknown), and V_omitted (C11 missing)
     // are all classified under untested_precondition, while only V_valid (both C10 & C11
     // explicitly satisfied) is a valid_refutation.
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "untested_precondition")),
+        sorted_rows(&query_v2(&root, scope, Relation("untested_precondition"))?)?,
         vec![
             vec![
                 id_hex(VERDICT_VIOLATED),
@@ -268,14 +279,16 @@ fn causal_skeleton_v2_separates_valid_refutation_from_untested_preconditions() {
         ]
     );
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "valid_refutation")),
+        sorted_rows(&query_v2(&root, scope, Relation("valid_refutation"))?)?,
         vec![vec![id_hex(VERDICT_VALID), id_hex(HYPOTHESIS_H10)]]
     );
+    Ok(())
 }
 
 #[test]
-fn causal_skeleton_v2_checks_selection_diagram_transportability() {
-    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json");
+fn causal_skeleton_v2_checks_selection_diagram_transportability()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json")?;
     let scope = "project:causal-lab";
 
     // V_valid on M10 transports ONLY to T_ok (only irrelevant C_noise shifts).
@@ -285,7 +298,7 @@ fn causal_skeleton_v2_checks_selection_diagram_transportability() {
     // precondition (T_omitted) are all blocked.
     // V_verified on M11 transports ONLY to T_rope_ok (not T_rope_shift).
     assert_eq!(
-        sorted_rows(&query_v2(&root, scope, "verdict_transports")),
+        sorted_rows(&query_v2(&root, scope, Relation("verdict_transports"))?)?,
         vec![
             vec![
                 id_hex(VERDICT_VALID),
@@ -300,7 +313,7 @@ fn causal_skeleton_v2_checks_selection_diagram_transportability() {
         ]
     );
 
-    let s_nodes = sorted_rows(&query_v2(&root, scope, "active_s_node"));
+    let s_nodes = sorted_rows(&query_v2(&root, scope, Relation("active_s_node"))?)?;
     assert!(
         s_nodes.contains(&vec![
             id_hex(VERDICT_VALID),
@@ -341,12 +354,14 @@ fn causal_skeleton_v2_checks_selection_diagram_transportability() {
         ]),
         "expected unknown-state S-node C10 for T_unknown: {s_nodes:?}"
     );
+    Ok(())
 }
 
 #[test]
-fn causal_skeleton_v2_why_not_explains_blocked_retest_and_transport() {
-    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json");
-    let rules = repository().join("examples/causal-skeleton-rules.json");
+fn causal_skeleton_v2_why_not_explains_blocked_retest_and_transport()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, root) = seed_workspace("fixtures/oracle-verdicts/causal-skeleton-scenarios.json")?;
+    let rules = repository()?.join("examples/causal-skeleton-rules.json");
 
     let retest_explain = run_mneme(&[
         "memory",
@@ -362,7 +377,7 @@ fn causal_skeleton_v2_why_not_explains_blocked_retest_and_transport() {
         &format!("record:{}", id_hex(HYPOTHESIS_H10)),
         "--term",
         &format!("record:{}", id_hex(INTERVENTION_CONFLICT)),
-    ]);
+    ])?;
     assert!(
         retest_explain.status.success(),
         "{}",
@@ -391,7 +406,7 @@ fn causal_skeleton_v2_why_not_explains_blocked_retest_and_transport() {
         &format!("record:{}", id_hex(MECHANISM_M10)),
         "--term",
         &format!("record:{}", id_hex(TARGET_TRANSITIVE_SHIFT)),
-    ]);
+    ])?;
     assert!(
         transport_explain.status.success(),
         "{}",
@@ -406,4 +421,5 @@ fn causal_skeleton_v2_why_not_explains_blocked_retest_and_transport() {
     );
     let transport_reasons = transport_json["reasons"].as_array().expect("reasons");
     assert!(!transport_reasons.is_empty(), "{transport_json}");
+    Ok(())
 }

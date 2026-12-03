@@ -1,60 +1,63 @@
 //! Deterministic offline end-to-end tests for `mneme code index`,
 //! `mneme code import-clones`, `mneme code ingest-oracle`, and
 //! `examples/code-analysis-rules.json`.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used)] // Test fixtures fail by panic at the fixture boundary, never in production code.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::process::Command;
-
-fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+fn run_mneme(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
-        .output()
-        .expect("run mneme binary")
+        .output()?)
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+fn run_git(repo: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let out = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(args)
-        .output()
-        .expect("run git");
+        .output()?;
     assert!(
         out.status.success(),
         "git {} failed: {}",
         args.join(" "),
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-fn init_git_repo(repo: &Path) {
-    run_git(repo, &["init"]);
-    run_git(repo, &["config", "user.name", "Mneme Test"]);
-    run_git(repo, &["config", "user.email", "test@mneme.local"]);
+fn init_git_repo(repo: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    run_git(repo, &["init"])?;
+    run_git(repo, &["config", "user.name", "Mneme Test"])?;
+    run_git(repo, &["config", "user.email", "test@mneme.local"])?;
+    Ok(())
 }
 
-fn write_file(path: &Path, content: &str) {
+fn write_file(path: &std::path::Path, content: &str) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).expect("create parent dirs");
+        std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, content).expect("write fixture file");
+    std::fs::write(path, content)?;
+    Ok(())
 }
 
-fn open_ws(root: &Path) -> mneme_store::Workspace {
-    mneme_store::Workspace::open(
+fn open_ws(root: &std::path::Path) -> Result<mneme_store::Workspace, Box<dyn std::error::Error>> {
+    Ok(mneme_store::Workspace::open(
         root,
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
             Box::new(mneme_store::NoFaults),
         ),
-    )
-    .expect("open workspace")
+    )?)
 }
 
-fn query_bundle(vault_str: &str, scope: &str, rules: &Path, relation: &str) -> serde_json::Value {
+struct Relation<'a>(&'a str);
+
+fn query_bundle(
+    vault_str: &str,
+    scope: impl AsRef<str>,
+    rules: &std::path::Path,
+    relation: Relation<'_>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let scope = scope.as_ref();
     let out = run_mneme(&[
         "memory",
         "query",
@@ -62,18 +65,24 @@ fn query_bundle(vault_str: &str, scope: &str, rules: &Path, relation: &str) -> s
         "--scope",
         scope,
         "--rules",
-        rules.to_str().expect("utf8 rules path"),
+        rules.to_str().ok_or("utf8 rules path")?,
         "--relation",
-        relation,
+        relation.0,
         "--limit",
         "500",
-    ]);
+    ])?;
     assert!(
         out.status.success(),
-        "memory query {relation} failed: {}",
+        "memory query {} failed: {}",
+        relation.0,
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).expect("query json")
+    let result = serde_json::from_slice(&out.stdout)?;
+    assert!(
+        result.is_object(),
+        "memory query output must be a JSON object"
+    );
+    Ok(result)
 }
 
 fn prop_str<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a str> {
@@ -93,26 +102,29 @@ fn prop_sym<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) -> Option<&'a st
         .map(mneme_core::Symbol::as_str)
 }
 
-fn record_id_hex_from_tagged_val(val: &serde_json::Value) -> String {
-    val["fields"][0]["v"]
+fn record_id_hex_from_tagged_val(
+    val: &serde_json::Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(val["fields"][0]["v"]
         .as_str()
-        .expect("record-id hex")
-        .to_owned()
+        .ok_or("record-id hex")?
+        .to_owned())
 }
 
 #[test]
-fn full_and_incremental_git_diff_indexing_tombstones_and_datalog_bundle() {
+fn full_and_incremental_git_diff_indexing_tombstones_and_datalog_bundle()
+-> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir().expect("tempdir");
     let vault = tmp.path().join("vault");
     let repo = tmp.path().join("sample-repo");
     std::fs::create_dir_all(&repo).expect("create repo dir");
-    init_git_repo(&repo);
+    init_git_repo(&repo)?;
 
     let vault_str = vault.to_str().expect("utf8 vault");
     let repo_str = repo.to_str().expect("utf8 repo");
 
     // 1. Initialize Mneme workspace
-    let init = run_mneme(&["workspace", "init", vault_str]);
+    let init = run_mneme(&["workspace", "init", vault_str])?;
     assert!(
         init.status.success(),
         "workspace init failed: {}",
@@ -120,11 +132,11 @@ fn full_and_incremental_git_diff_indexing_tombstones_and_datalog_bundle() {
     );
 
     // 2. Populate multi-language fixture repository + .gitignore + untracked ignored file
-    write_file(&repo.join(".gitignore"), "ignored.rs\n");
+    write_file(&repo.join(".gitignore"), "ignored.rs\n")?;
     write_file(
         &repo.join("ignored.rs"),
         "pub fn must_not_be_indexed() {}\n",
-    );
+    )?;
     write_file(
         &repo.join("src/lib.rs"),
         r#"mod a;
@@ -160,7 +172,7 @@ fn test_entry() {
     entry_api();
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("src/a.rs"),
         r#"use crate::b;
@@ -169,14 +181,14 @@ pub fn caller_a() {
     b::shared_fn();
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("src/b.rs"),
         r#"use crate::a;
 
 pub fn shared_fn() {}
 "#,
-    );
+    )?;
     write_file(
         &repo.join("src/c.rs"),
         r#"use crate::a;
@@ -185,12 +197,12 @@ pub fn transitive_caller() {
     a::caller_a();
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("src/dead.rs"),
         r#"pub fn removed_fn() {}
 "#,
-    );
+    )?;
     write_file(
         &repo.join("web/app.ts"),
         r#"import { fmt } from './util';
@@ -211,14 +223,14 @@ export function run_app() {
     return fmt();
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("web/util.js"),
         r#"export function fmt() {
     return "ok";
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("py/mod_a.py"),
         r#"def public_py_fn():
@@ -230,7 +242,7 @@ def _private_py_helper():
 def test_public_py():
     return public_py_fn()
 "#,
-    );
+    )?;
     write_file(
         &repo.join("nix/default.nix"),
         r#"{ pkgs ? import <nixpkgs> {} }:
@@ -238,18 +250,18 @@ def test_public_py():
   mkTool = name: pkgs.writeText name "ok";
 }
 "#,
-    );
+    )?;
 
-    run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "rev1"]);
-    let rev1 = run_git(&repo, &["rev-parse", "HEAD"]);
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "rev1"])?;
+    let rev1 = run_git(&repo, &["rev-parse", "HEAD"])?;
 
     // Import a document mentioning `shared_fn` (live) and `removed_fn` (will be deleted in rev2).
     std::fs::create_dir_all(vault.join("working")).expect("working dir");
     write_file(
         &vault.join("working/arch.adoc"),
         "= Architecture\n\nCalls `shared_fn` and legacy `removed_fn`.\n",
-    );
+    )?;
     let doc_imp = run_mneme(&[
         "document",
         "import",
@@ -261,7 +273,7 @@ def test_public_py():
         "doc-author",
         "--idempotency-key",
         "import-arch",
-    ]);
+    ])?;
     assert!(
         doc_imp.status.success(),
         "document import failed: {}",
@@ -278,7 +290,7 @@ def test_public_py():
         "project:code",
         "--repo",
         "sample-repo",
-    ]);
+    ])?;
     assert!(
         idx1.status.success(),
         "code index rev1 failed: {}",
@@ -290,14 +302,18 @@ def test_public_py():
     assert_eq!(idx1_json["gitRev"], rev1);
 
     // Verify exact byte spans and languages in workspace snapshot
-    let ws1 = open_ws(&vault);
+    let ws1 = open_ws(&vault)?;
     let snap1 = ws1.snapshot().expect("snap1");
-    let mut symbol_ids_by_label: BTreeMap<String, String> = BTreeMap::new();
-    let mut file_ids_by_path: BTreeMap<String, String> = BTreeMap::new();
-    let mut entity_kinds: BTreeSet<String> = BTreeSet::new();
-    let mut relation_types: BTreeSet<String> = BTreeSet::new();
-    let mut sources_by_rev: BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), Vec<u8>> =
-        BTreeMap::new();
+    let mut symbol_ids_by_label: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut file_ids_by_path: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut entity_kinds: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut relation_types: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut sources_by_rev: std::collections::BTreeMap<
+        (mneme_core::RecordId, mneme_core::RevisionId),
+        Vec<u8>,
+    > = std::collections::BTreeMap::new();
 
     for rec in &snap1.records {
         if rec.kind == mneme_core::RecordKind::SourceRevision {
@@ -428,7 +444,7 @@ def test_public_py():
         "project:code",
         "--repo",
         "sample-repo",
-    ]);
+    ])?;
     assert!(replay_inc.status.success());
     let replay_inc_json: serde_json::Value =
         serde_json::from_slice(&replay_inc.stdout).expect("replay json");
@@ -445,7 +461,7 @@ def test_public_py():
         "--repo",
         "sample-repo",
         "--full",
-    ]);
+    ])?;
     assert!(replay_full.status.success());
     let replay_full_json: serde_json::Value =
         serde_json::from_slice(&replay_full.stdout).expect("replay full json");
@@ -488,7 +504,7 @@ fn test_entry() {
     entry_api();
 }
 "#,
-    );
+    )?;
     write_file(
         &repo.join("src/c.rs"),
         r#"use crate::a;
@@ -499,10 +515,10 @@ pub fn transitive_caller() {
 
 pub fn newly_added_fn() {}
 "#,
-    );
-    run_git(&repo, &["add", "-A"]);
-    run_git(&repo, &["commit", "-m", "rev2"]);
-    let rev2 = run_git(&repo, &["rev-parse", "HEAD"]);
+    )?;
+    run_git(&repo, &["add", "-A"])?;
+    run_git(&repo, &["commit", "-m", "rev2"])?;
+    let rev2 = run_git(&repo, &["rev-parse", "HEAD"])?;
 
     let idx2 = run_mneme(&[
         "code",
@@ -513,7 +529,7 @@ pub fn newly_added_fn() {}
         "project:code",
         "--repo",
         "sample-repo",
-    ]);
+    ])?;
     assert!(
         idx2.status.success(),
         "incremental index rev2 failed: {}",
@@ -528,9 +544,9 @@ pub fn newly_added_fn() {}
     assert!(idx2_json["tombstonedRecords"].as_u64().unwrap_or(0) >= 3);
 
     // Verify src/dead.rs and removed_fn are tombstoned from current snapshot
-    let ws2 = open_ws(&vault);
+    let ws2 = open_ws(&vault)?;
     let snap2 = ws2.snapshot().expect("snap2");
-    let live_labels: BTreeSet<String> = snap2
+    let live_labels: std::collections::BTreeSet<String> = snap2
         .records
         .iter()
         .filter(|r| {
@@ -553,24 +569,30 @@ pub fn newly_added_fn() {}
     assert!(live_labels.contains("newly_added_fn"));
 
     // 6. Run standing Datalog bundle `examples/code-analysis-rules.json` via CLI
-    let rules_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/code-analysis-rules.json");
+    let rules_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/code-analysis-rules.json");
 
     // 6a. blast_radius(Symbol, Caller)
-    let blast = query_bundle(vault_str, "project:code", &rules_path, "blast_radius");
+    let blast = query_bundle(
+        vault_str,
+        "project:code",
+        &rules_path,
+        Relation("blast_radius"),
+    )?;
     assert_eq!(blast["status"], "complete");
     assert_eq!(blast["exhaustive"], true);
-    let blast_pairs: BTreeSet<(String, String)> = blast["rows"]
+    let blast_pairs: std::collections::BTreeSet<(String, String)> = blast["rows"]
         .as_array()
         .expect("blast rows")
         .iter()
-        .map(|row| {
-            (
-                record_id_hex_from_tagged_val(&row["values"][0]),
-                record_id_hex_from_tagged_val(&row["values"][1]),
-            )
+        .map(|row| -> Result<(String, String), Box<dyn std::error::Error>> {
+            Ok((
+                record_id_hex_from_tagged_val(&row["values"][0])?,
+                record_id_hex_from_tagged_val(&row["values"][1])?,
+            ))
         })
-        .collect();
+        .collect::<Result<std::collections::BTreeSet<(String, String)>, Box<dyn std::error::Error>>>(
+        )?;
     let shared_fn_id = symbol_ids_by_label
         .get("shared_fn")
         .expect("shared_fn id")
@@ -601,16 +623,16 @@ pub fn newly_added_fn() {}
         vault_str,
         "project:code",
         &rules_path,
-        "untested_public_api",
-    );
+        Relation("untested_public_api"),
+    )?;
     assert_eq!(untested["status"], "complete");
     assert_eq!(untested["exhaustive"], true);
-    let untested_ids: BTreeSet<String> = untested["rows"]
+    let untested_ids: std::collections::BTreeSet<String> = untested["rows"]
         .as_array()
         .expect("untested rows")
         .iter()
         .map(|row| record_id_hex_from_tagged_val(&row["values"][0]))
-        .collect();
+        .collect::<Result<std::collections::BTreeSet<String>, Box<dyn std::error::Error>>>()?;
     let untested_api_id = symbol_ids_by_label
         .get("untested_api")
         .expect("untested_api id")
@@ -626,20 +648,26 @@ pub fn newly_added_fn() {}
     );
 
     // 6c. dependency_cycle(ModA, ModB)
-    let cycles = query_bundle(vault_str, "project:code", &rules_path, "dependency_cycle");
+    let cycles = query_bundle(
+        vault_str,
+        "project:code",
+        &rules_path,
+        Relation("dependency_cycle"),
+    )?;
     assert_eq!(cycles["status"], "complete");
     assert_eq!(cycles["exhaustive"], true);
-    let cycle_pairs: BTreeSet<(String, String)> = cycles["rows"]
+    let cycle_pairs: std::collections::BTreeSet<(String, String)> = cycles["rows"]
         .as_array()
         .expect("cycle rows")
         .iter()
-        .map(|row| {
-            (
-                record_id_hex_from_tagged_val(&row["values"][0]),
-                record_id_hex_from_tagged_val(&row["values"][1]),
-            )
+        .map(|row| -> Result<(String, String), Box<dyn std::error::Error>> {
+            Ok((
+                record_id_hex_from_tagged_val(&row["values"][0])?,
+                record_id_hex_from_tagged_val(&row["values"][1])?,
+            ))
         })
-        .collect();
+        .collect::<Result<std::collections::BTreeSet<(String, String)>, Box<dyn std::error::Error>>>(
+        )?;
     let file_a_id = file_ids_by_path.get("src/a.rs").expect("a.rs id").clone();
     let file_b_id = file_ids_by_path.get("src/b.rs").expect("b.rs id").clone();
     let file_c_id = file_ids_by_path.get("src/c.rs").expect("c.rs id").clone();
@@ -652,12 +680,17 @@ pub fn newly_added_fn() {}
     );
 
     // 6d. stale_doc_ref(Doc, Ref)
-    let stale = query_bundle(vault_str, "project:code", &rules_path, "stale_doc_ref");
+    let stale = query_bundle(
+        vault_str,
+        "project:code",
+        &rules_path,
+        Relation("stale_doc_ref"),
+    )?;
     assert_eq!(stale["status"], "complete");
     assert_eq!(stale["exhaustive"], true);
     let stale_rows = stale["rows"].as_array().expect("stale rows");
     assert_eq!(stale_rows.len(), 1, "only removed_fn ref must be stale");
-    let stale_ref_hex = record_id_hex_from_tagged_val(&stale_rows[0]["values"][1]);
+    let stale_ref_hex = record_id_hex_from_tagged_val(&stale_rows[0]["values"][1])?;
     let stale_ref_rec = snap2
         .records
         .iter()
@@ -670,24 +703,26 @@ pub fn newly_added_fn() {}
             .and_then(mneme_core::Value::as_string),
         Some("removed_fn")
     );
+    Ok(())
 }
 
 #[test]
-fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
+fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest()
+-> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir().expect("tempdir");
     let vault = tmp.path().join("vault");
     let repo = tmp.path().join("repo-a");
     std::fs::create_dir_all(&repo).expect("repo dir");
-    init_git_repo(&repo);
-    write_file(&repo.join("src/lib.rs"), "pub fn parse_hdr() {}\n");
-    run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "init"]);
-    let rev = run_git(&repo, &["rev-parse", "HEAD"]);
+    init_git_repo(&repo)?;
+    write_file(&repo.join("src/lib.rs"), "pub fn parse_hdr() {}\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "init"])?;
+    let rev = run_git(&repo, &["rev-parse", "HEAD"])?;
 
     let vault_str = vault.to_str().expect("utf8 vault");
     let repo_str = repo.to_str().expect("utf8 repo");
     assert!(
-        run_mneme(&["workspace", "init", vault_str])
+        run_mneme(&["workspace", "init", vault_str])?
             .status
             .success()
     );
@@ -701,7 +736,7 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
             "project:code",
             "--repo",
             "repo-a",
-        ])
+        ])?
         .status
         .success()
     );
@@ -783,7 +818,7 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
         vein_path.to_str().expect("vein path"),
         "--scope",
         "project:code",
-    ]);
+    ])?;
     assert!(
         imp.status.success(),
         "import-clones failed: {}",
@@ -795,7 +830,7 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
 
     // Non-promotion check: every ast_clone_of relation and Proposal must remain `proposed`,
     // and zero accepted assertions exist.
-    let ws = open_ws(&vault);
+    let ws = open_ws(&vault)?;
     let snap = ws.snapshot().expect("snap");
     let mut clone_rel_count = 0_usize;
     let mut proposal_count = 0_usize;
@@ -830,9 +865,14 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
     assert_eq!(proposal_count, 2);
 
     // Verify `cross_repo_clone` derives ONLY the cross-repo pair (repo-a <-> repo-b)
-    let rules_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/code-analysis-rules.json");
-    let clones = query_bundle(vault_str, "project:code", &rules_path, "cross_repo_clone");
+    let rules_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/code-analysis-rules.json");
+    let clones = query_bundle(
+        vault_str,
+        "project:code",
+        &rules_path,
+        Relation("cross_repo_clone"),
+    )?;
     assert_eq!(clones["status"], "complete");
     assert_eq!(clones["exhaustive"], true);
     assert_eq!(clones["rows"].as_array().expect("rows").len(), 1);
@@ -855,7 +895,7 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
         "repo-a",
         "--git-rev",
         &rev,
-    ]);
+    ])?;
     assert!(
         ing_cargo.status.success(),
         "ingest cargo failed: {}",
@@ -895,7 +935,7 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
         "repo-a",
         "--git-rev",
         &rev,
-    ]);
+    ])?;
     assert!(ing_octet.status.success());
 
     let proofs_json_path = tmp.path().join("proofs.json");
@@ -919,10 +959,10 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
         "project:code",
         "--git-rev",
         &rev,
-    ]);
+    ])?;
     assert!(ing_proofs.status.success());
 
-    let ws_after = open_ws(&vault);
+    let ws_after = open_ws(&vault)?;
     let snap_after = ws_after.snapshot().expect("snap after oracles");
     let verdict_episodes = snap_after
         .records
@@ -950,23 +990,24 @@ fn vein_clones_stay_proposed_derive_cross_repo_clone_and_oracles_ingest() {
         })
         .count();
     assert_eq!(verdict_links, 2);
+    Ok(())
 }
 
 #[test]
-fn scip_json_import_adds_implements_and_calls_edges() {
+fn scip_json_import_adds_implements_and_calls_edges() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir().expect("tempdir");
     let vault = tmp.path().join("vault");
     let repo = tmp.path().join("scip-repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
-    init_git_repo(&repo);
+    init_git_repo(&repo)?;
 
-    write_file(&repo.join("src/iface.rs"), "pub trait Runner {}\n");
+    write_file(&repo.join("src/iface.rs"), "pub trait Runner {}\n")?;
     write_file(
         &repo.join("src/impls.rs"),
         "pub struct Job;\npub fn run_job() {}\n",
-    );
-    run_git(&repo, &["add", "."]);
-    run_git(&repo, &["commit", "-m", "scip"]);
+    )?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "scip"])?;
 
     let scip_path = tmp.path().join("scip.json");
     let scip_json = serde_json::json!({
@@ -1005,7 +1046,7 @@ fn scip_json_import_adds_implements_and_calls_edges() {
     let vault_str = vault.to_str().expect("utf8 vault");
     let repo_str = repo.to_str().expect("utf8 repo");
     assert!(
-        run_mneme(&["workspace", "init", vault_str])
+        run_mneme(&["workspace", "init", vault_str])?
             .status
             .success()
     );
@@ -1018,14 +1059,14 @@ fn scip_json_import_adds_implements_and_calls_edges() {
         "project:code",
         "--scip",
         scip_path.to_str().expect("scip path"),
-    ]);
+    ])?;
     assert!(
         out.status.success(),
         "scip index failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let ws = open_ws(&vault);
+    let ws = open_ws(&vault)?;
     let snap = ws.snapshot().expect("snap");
     let has_impl = snap.records.iter().any(|r| {
         r.kind == mneme_core::RecordKind::Relation
@@ -1036,4 +1077,5 @@ fn scip_json_import_adds_implements_and_calls_edges() {
                 == Some("implements")
     });
     assert!(has_impl, "SCIP relationship must emit implements relation");
+    Ok(())
 }

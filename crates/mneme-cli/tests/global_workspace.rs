@@ -1,88 +1,87 @@
 //! End-to-end CLI and library tests for Mneme's bounded Global-Workspace
 //! retrieval and provisional-consolidation interface (`OnixResearch/mneme#83`).
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used)] // Test fixtures fail by panic at the fixture boundary, never in production code.
 
-use std::process::Command;
-
-use mneme_cli::globalworkspace::{
-    DisputedPolicy, GLOBAL_WORKSPACE_BUNDLE_SCHEMA, ProposeConsolidationRequest,
-    ProvisionalConsolidationInput, ReviewAction, ReviewConsolidationRequest, WorkspaceQueryRequest,
-    propose_consolidation, review_consolidation, workspace_query,
-};
-
-fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+fn run_mneme(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
-        .output()
-        .expect("run mneme binary")
+        .output()?)
 }
 
-fn init_workspace(root: &std::path::Path) {
-    let init = run_mneme(&["workspace", "init", root.to_str().expect("utf8 root")]);
+fn init_workspace(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let init = run_mneme(&["workspace", "init", root.to_str().ok_or("utf8 root")?])?;
     assert!(
         init.status.success(),
         "workspace init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
+    Ok(())
 }
 
 fn write_proposal_file(
     dir: &std::path::Path,
     filename: &str,
     payload: &serde_json::Value,
-) -> std::path::PathBuf {
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let path = dir.join(filename);
-    std::fs::write(&path, serde_json::to_vec_pretty(payload).expect("json"))
-        .expect("write proposal file");
-    path
+    std::fs::write(&path, serde_json::to_vec_pretty(payload)?)?;
+    Ok(path)
 }
+
+struct Action(&'static str);
 
 fn propose_via_cli(
     root: &std::path::Path,
     proposal_path: &std::path::Path,
     at: &str,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let out = run_mneme(&[
         "memory",
         "propose-consolidation",
-        root.to_str().expect("utf8 root"),
+        root.to_str().ok_or("utf8 root")?,
         "--input",
-        proposal_path.to_str().expect("utf8 path"),
+        proposal_path.to_str().ok_or("utf8 path")?,
         "--at",
         at,
-    ]);
+    ])?;
     assert!(
         out.status.success(),
         "propose-consolidation failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).expect("propose receipt json")
+    assert!(
+        !out.stdout.is_empty(),
+        "propose-consolidation emits a receipt"
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
 }
 
 fn review_via_cli(
     root: &std::path::Path,
     proposal_id: &str,
-    action: &str,
-    at: &str,
-) -> std::process::Output {
-    run_mneme(&[
+    action: Action,
+    at: impl AsRef<str>,
+) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let at = at.as_ref();
+    Ok(run_mneme(&[
         "memory",
         "review-consolidation",
-        root.to_str().expect("utf8 root"),
+        root.to_str().ok_or("utf8 root")?,
         "--proposal",
         proposal_id,
         "--action",
-        action,
+        action.0,
         "--at",
         at,
-    ])
+    ])?)
 }
 
 #[test]
-fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
+fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
 
     let at = "2026-11-24T18:00:00Z";
     let proposal_file = write_proposal_file(
@@ -98,9 +97,9 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
             "subject": "service-alpha",
             "predicate": "tls-policy"
         }),
-    );
+    )?;
 
-    let receipt = propose_via_cli(&root, &proposal_file, at);
+    let receipt = propose_via_cli(&root, &proposal_file, at)?;
     assert_eq!(
         receipt["schema"],
         "mneme.provisional-consolidation-receipt.v1"
@@ -113,7 +112,7 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
     let source_id = receipt["source_id"].as_str().expect("source_id");
 
     // Re-submitting the exact same proposal replays idempotently.
-    let replayed = propose_via_cli(&root, &proposal_file, at);
+    let replayed = propose_via_cli(&root, &proposal_file, at)?;
     assert_eq!(replayed["proposal_id"], proposal_id);
     assert_eq!(replayed["replayed"], true);
     assert_eq!(replayed["promoted"], false);
@@ -133,19 +132,27 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
         "4",
         "--max-bytes",
         "4096",
-    ]);
+    ])?;
     assert!(
         before.status.success(),
         "workspace-query before promote failed: {}",
         String::from_utf8_lossy(&before.stderr)
     );
     let before_json: serde_json::Value = serde_json::from_slice(&before.stdout).expect("json");
-    assert_eq!(before_json["schema"], GLOBAL_WORKSPACE_BUNDLE_SCHEMA);
+    assert_eq!(
+        before_json["schema"],
+        mneme_cli::globalworkspace::GLOBAL_WORKSPACE_BUNDLE_SCHEMA
+    );
     assert_eq!(before_json["items"].as_array().expect("items").len(), 0);
     assert_eq!(before_json["epistemic_summary"]["provisional_excluded"], 1);
 
     // Validate is read-only and confirms promotability.
-    let validated = review_via_cli(&root, proposal_id, "validate", "2026-11-24T18:05:00Z");
+    let validated = review_via_cli(
+        &root,
+        proposal_id,
+        Action("validate"),
+        "2026-11-24T18:05:00Z",
+    )?;
     assert!(
         validated.status.success(),
         "validate failed: {}",
@@ -160,7 +167,12 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
     assert_eq!(val_json["has_conflicts"], false);
 
     // Explicit promote transitions proposal into an accepted belief.
-    let promoted = review_via_cli(&root, proposal_id, "promote", "2026-11-24T18:05:00Z");
+    let promoted = review_via_cli(
+        &root,
+        proposal_id,
+        Action("promote"),
+        "2026-11-24T18:05:00Z",
+    )?;
     assert!(
         promoted.status.success(),
         "promote failed: {}",
@@ -188,7 +200,7 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
         "4",
         "--max-bytes",
         "4096",
-    ]);
+    ])?;
     assert!(
         after.status.success(),
         "workspace-query after promote failed: {}",
@@ -215,13 +227,15 @@ fn provisional_proposal_never_auto_promotes_and_completes_explicit_lifecycle() {
             .len(),
         0
     );
+    Ok(())
 }
 
 #[test]
-fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
+fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
     let at = "2026-11-24T18:00:00Z";
 
     let file_a = write_proposal_file(
@@ -237,7 +251,7 @@ fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
             "subject": "cache-policy",
             "predicate": "token-rule"
         }),
-    );
+    )?;
     let file_b = write_proposal_file(
         dir.path(),
         "accept-b.json",
@@ -251,15 +265,15 @@ fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
             "subject": "cache-policy",
             "predicate": "token-rule"
         }),
-    );
+    )?;
 
-    let prop_a = propose_via_cli(&root, &file_a, at);
-    let prop_b = propose_via_cli(&root, &file_b, at);
+    let prop_a = propose_via_cli(&root, &file_a, at)?;
+    let prop_b = propose_via_cli(&root, &file_b, at)?;
     let id_a = prop_a["proposal_id"].as_str().expect("id_a");
     let id_b = prop_b["proposal_id"].as_str().expect("id_b");
 
     // Reject A.
-    let rejected = review_via_cli(&root, id_a, "reject", "2026-11-24T18:02:00Z");
+    let rejected = review_via_cli(&root, id_a, Action("reject"), "2026-11-24T18:02:00Z")?;
     assert!(
         rejected.status.success(),
         "reject failed: {}",
@@ -270,11 +284,11 @@ fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
     assert_eq!(rej_json["lifecycle"], "retracted");
 
     // Attempting to promote rejected proposal A MUST fail.
-    let promote_rejected = review_via_cli(&root, id_a, "promote", "2026-11-24T18:03:00Z");
+    let promote_rejected = review_via_cli(&root, id_a, Action("promote"), "2026-11-24T18:03:00Z")?;
     assert!(!promote_rejected.status.success());
 
     // Promote B.
-    let promoted_b = review_via_cli(&root, id_b, "promote", "2026-11-24T18:03:00Z");
+    let promoted_b = review_via_cli(&root, id_b, Action("promote"), "2026-11-24T18:03:00Z")?;
     assert!(promoted_b.status.success());
 
     // Query workspace: only B returned, zero text from A leaked, and B carries a
@@ -289,7 +303,7 @@ fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
         "project:sec",
         "--at",
         "2026-11-24T18:05:00Z",
-    ]);
+    ])?;
     assert!(queried.status.success());
     let stdout_text = String::from_utf8(queried.stdout).expect("utf8");
     assert!(!stdout_text.contains("secret-alpha-999"));
@@ -307,13 +321,15 @@ fn rejected_provisional_proposal_cannot_be_promoted_and_never_leaks() {
     assert_eq!(retractions.len(), 1);
     assert_eq!(retractions[0]["kind"], "related_claim_retracted");
     assert_eq!(retractions[0]["retracted_claim_id"], id_a);
+    Ok(())
 }
 
 #[test]
-fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelated_claims() {
+fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelated_claims()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
     let at = "2026-11-24T18:00:00Z";
 
     let c1_file = write_proposal_file(
@@ -329,7 +345,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
             "subject": "cluster-coordinator",
             "predicate": "listen-port"
         }),
-    );
+    )?;
     let c2_file = write_proposal_file(
         dir.path(),
         "c2.json",
@@ -343,7 +359,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
             "subject": "cluster-coordinator",
             "predicate": "listen-port"
         }),
-    );
+    )?;
     let unrelated_file = write_proposal_file(
         dir.path(),
         "unrelated.json",
@@ -357,11 +373,11 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
             "subject": "backup-vault",
             "predicate": "schedule"
         }),
-    );
+    )?;
 
-    let r1 = propose_via_cli(&root, &c1_file, at);
-    let r2 = propose_via_cli(&root, &c2_file, at);
-    let r3 = propose_via_cli(&root, &unrelated_file, at);
+    let r1 = propose_via_cli(&root, &c1_file, at)?;
+    let r2 = propose_via_cli(&root, &c2_file, at)?;
+    let r3 = propose_via_cli(&root, &unrelated_file, at)?;
 
     let id1 = r1["proposal_id"].as_str().expect("id1");
     let src1 = r1["source_id"].as_str().expect("src1");
@@ -369,25 +385,25 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
     let id3 = r3["proposal_id"].as_str().expect("id3");
 
     assert!(
-        review_via_cli(&root, id1, "promote", "2026-11-24T18:01:00Z")
+        review_via_cli(&root, id1, Action("promote"), "2026-11-24T18:01:00Z")?
             .status
             .success()
     );
 
     // Validating C2 before promoting MUST detect the conflict with active C1!
-    let val2 = review_via_cli(&root, id2, "validate", "2026-11-24T18:02:00Z");
+    let val2 = review_via_cli(&root, id2, Action("validate"), "2026-11-24T18:02:00Z")?;
     assert!(val2.status.success());
     let val2_json: serde_json::Value = serde_json::from_slice(&val2.stdout).expect("json");
     assert_eq!(val2_json["has_conflicts"], true);
     assert_eq!(val2_json["conflicting_claim_ids"][0], id1);
 
     assert!(
-        review_via_cli(&root, id2, "promote", "2026-11-24T18:02:00Z")
+        review_via_cli(&root, id2, Action("promote"), "2026-11-24T18:02:00Z")?
             .status
             .success()
     );
     assert!(
-        review_via_cli(&root, id3, "promote", "2026-11-24T18:02:00Z")
+        review_via_cli(&root, id3, Action("promote"), "2026-11-24T18:02:00Z")?
             .status
             .success()
     );
@@ -403,7 +419,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "project:ops",
         "--at",
         "2026-11-24T18:05:00Z",
-    ]);
+    ])?;
     assert!(conflicted.status.success());
     let conf_json: serde_json::Value = serde_json::from_slice(&conflicted.stdout).expect("json");
     let conf_items = conf_json["items"].as_array().expect("items");
@@ -429,7 +445,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "retract-src-1",
         "--source",
         src1,
-    ]);
+    ])?;
     assert!(
         retract_src1.status.success(),
         "retain retract --source failed: {}",
@@ -447,7 +463,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "project:ops",
         "--at",
         "2026-11-24T18:06:00Z",
-    ]);
+    ])?;
     assert!(after_retract.status.success());
     let after_text = String::from_utf8(after_retract.stdout).expect("utf8");
     assert!(!after_text.contains("7001"));
@@ -480,7 +496,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "project:ops",
         "--at",
         "2026-11-24T18:06:00Z",
-    ]);
+    ])?;
     assert!(unrelated_q.status.success());
     let unrel_json: serde_json::Value = serde_json::from_slice(&unrelated_q.stdout).expect("json");
     let unrel_items = unrel_json["items"].as_array().expect("items");
@@ -515,7 +531,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "retract-claim-2",
         "--assertion",
         id2,
-    ]);
+    ])?;
     assert!(
         retract_claim2.status.success(),
         "retain retract --assertion failed: {}",
@@ -532,7 +548,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "project:ops",
         "--at",
         "2026-11-24T18:07:00Z",
-    ]);
+    ])?;
     assert!(after_both.status.success());
     let after_both_text = String::from_utf8(after_both.stdout).expect("utf8");
     assert!(!after_both_text.contains("7001"));
@@ -554,7 +570,7 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         "project:ops",
         "--at",
         "2026-11-24T18:07:00Z",
-    ]);
+    ])?;
     assert!(unrelated_after.status.success());
     let unrel_after_json: serde_json::Value =
         serde_json::from_slice(&unrelated_after.stdout).expect("json");
@@ -563,13 +579,15 @@ fn conflict_flags_and_selective_post_promote_source_retraction_preserve_unrelate
         1
     );
     assert_eq!(unrel_after_json["items"][0]["claim_id"], id3);
+    Ok(())
 }
 
 #[test]
-fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
+fn hard_item_and_byte_budgets_and_determinism_are_enforced()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
     let at = "2026-11-24T18:00:00Z";
 
     for index in 0..5_u32 {
@@ -588,11 +606,11 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
                 "subject": format!("shard-{index}"),
                 "predicate": "telemetry"
             }),
-        );
-        let receipt = propose_via_cli(&root, &path, at);
+        )?;
+        let receipt = propose_via_cli(&root, &path, at)?;
         let pid = receipt["proposal_id"].as_str().expect("proposal_id");
         assert!(
-            review_via_cli(&root, pid, "promote", "2026-11-24T18:01:00Z")
+            review_via_cli(&root, pid, Action("promote"), "2026-11-24T18:01:00Z")?
                 .status
                 .success()
         );
@@ -613,7 +631,7 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "2",
         "--max-bytes",
         "8192",
-    ]);
+    ])?;
     assert!(item_capped.status.success());
     let capped_len = item_capped.stdout.len() as u64;
     let capped_json: serde_json::Value = serde_json::from_slice(&item_capped.stdout).expect("json");
@@ -638,7 +656,7 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "2",
         "--max-bytes",
         "8192",
-    ]);
+    ])?;
     assert!(repeat.status.success());
     assert_eq!(item_capped.stdout, repeat.stdout);
 
@@ -657,7 +675,7 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "5",
         "--max-bytes",
         "1200",
-    ]);
+    ])?;
     assert!(
         byte_capped.status.success(),
         "byte_capped failed: {}",
@@ -686,11 +704,11 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
             "subject": "shard-huge",
             "predicate": "telemetry"
         }),
-    );
-    let huge_receipt = propose_via_cli(&root, &huge_path, at);
+    )?;
+    let huge_receipt = propose_via_cli(&root, &huge_path, at)?;
     let huge_pid = huge_receipt["proposal_id"].as_str().expect("huge pid");
     assert!(
-        review_via_cli(&root, huge_pid, "promote", "2026-11-24T18:01:00Z")
+        review_via_cli(&root, huge_pid, Action("promote"), "2026-11-24T18:01:00Z")?
             .status
             .success()
     );
@@ -708,7 +726,7 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "1",
         "--max-bytes",
         "1500",
-    ]);
+    ])?;
     assert!(
         huge_capped.status.success(),
         "huge_capped failed: {}",
@@ -737,7 +755,7 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "1",
         "--max-bytes",
         "900",
-    ]);
+    ])?;
     assert!(
         tight_empty.status.success(),
         "tight_empty failed: {}",
@@ -763,12 +781,14 @@ fn hard_item_and_byte_budgets_and_determinism_are_enforced() {
         "2026-11-24T18:05:00Z",
         "--max-bytes",
         "64",
-    ]);
+    ])?;
     assert!(!too_small.status.success());
+    Ok(())
 }
 
 #[test]
-fn point_in_time_filtering_and_direct_library_api_contract() {
+fn point_in_time_filtering_and_direct_library_api_contract()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
     let mut workspace = mneme_store::Workspace::create(
@@ -781,10 +801,10 @@ fn point_in_time_filtering_and_direct_library_api_contract() {
     .expect("create workspace");
 
     let t1 = mneme_core::Timestamp::parse("2026-11-24T12:00:00Z").expect("t1");
-    let r_early = propose_consolidation(
+    let r_early = mneme_cli::globalworkspace::propose_consolidation(
         &mut workspace,
-        &ProposeConsolidationRequest {
-            input: ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
                 source_digest: "early-digest".to_owned(),
                 session_id: "sess-time".to_owned(),
                 surprise_score: 0.55,
@@ -803,10 +823,10 @@ fn point_in_time_filtering_and_direct_library_api_contract() {
     )
     .expect("propose early");
 
-    let r_late = propose_consolidation(
+    let r_late = mneme_cli::globalworkspace::propose_consolidation(
         &mut workspace,
-        &ProposeConsolidationRequest {
-            input: ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
                 source_digest: "late-digest".to_owned(),
                 session_id: "sess-time".to_owned(),
                 surprise_score: 0.60,
@@ -829,11 +849,11 @@ fn point_in_time_filtering_and_direct_library_api_contract() {
     let late_id = mneme_core::RecordId::from_hex(&r_late.proposal_id).expect("late id");
 
     for pid in [early_id, late_id] {
-        let promoted = review_consolidation(
+        let promoted = mneme_cli::globalworkspace::review_consolidation(
             &mut workspace,
-            &ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
                 proposal_id: pid,
-                action: ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "test-policy".to_owned(),
                 rationale: "verified".to_owned(),
@@ -847,15 +867,15 @@ fn point_in_time_filtering_and_direct_library_api_contract() {
 
     // Query across all non-hypothetical scopes (scope = None) at 12:30 -> only early claim.
     let mid_early = mneme_core::Timestamp::parse("2026-11-24T12:30:00Z").expect("mid_early");
-    let q_early = workspace_query(
+    let q_early = mneme_cli::globalworkspace::workspace_query(
         &mut workspace,
-        &WorkspaceQueryRequest {
+        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
             query: "release active".to_owned(),
             scope: None,
             at: mid_early,
             max_items: 4,
             max_bytes: 4096,
-            disputed_policy: DisputedPolicy::Exclude,
+            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
             actor: "agent-loop".to_owned(),
         },
     )
@@ -869,28 +889,30 @@ fn point_in_time_filtering_and_direct_library_api_contract() {
 
     // Query at 14:30 -> early claim expired, only late claim returned.
     let mid_late = mneme_core::Timestamp::parse("2026-11-24T14:30:00Z").expect("mid_late");
-    let q_late = workspace_query(
+    let q_late = mneme_cli::globalworkspace::workspace_query(
         &mut workspace,
-        &WorkspaceQueryRequest {
+        &mneme_cli::globalworkspace::WorkspaceQueryRequest {
             query: "release active".to_owned(),
             scope: None,
             at: mid_late,
             max_items: 4,
             max_bytes: 4096,
-            disputed_policy: DisputedPolicy::Exclude,
+            disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
             actor: "agent-loop".to_owned(),
         },
     )
     .expect("query late");
     assert_eq!(q_late.bundle.items.len(), 1);
     assert_eq!(q_late.bundle.items[0].claim_id, r_late.proposal_id);
+    Ok(())
 }
 
 #[test]
-fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
+fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
 
     let mut workspace = mneme_store::Workspace::open(
         &root,
@@ -935,10 +957,10 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
     let t = mneme_core::Timestamp::parse("2026-11-24T18:00:00Z").expect("ts");
 
     // Proposal derived from the upstream source (passing its RecordId in evidence_refs).
-    let derived = propose_consolidation(
+    let derived = mneme_cli::globalworkspace::propose_consolidation(
         &mut workspace,
-        &ProposeConsolidationRequest {
-            input: ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
                 source_digest: "derived-from-upstream".to_owned(),
                 session_id: "sess-ancestry".to_owned(),
                 surprise_score: 0.77,
@@ -958,10 +980,10 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
     .expect("propose derived");
 
     // Unrelated independent proposal in the same scope.
-    let independent = propose_consolidation(
+    let independent = mneme_cli::globalworkspace::propose_consolidation(
         &mut workspace,
-        &ProposeConsolidationRequest {
-            input: ProvisionalConsolidationInput {
+        &mneme_cli::globalworkspace::ProposeConsolidationRequest {
+            input: mneme_cli::globalworkspace::ProvisionalConsolidationInput {
                 source_digest: "independent-source".to_owned(),
                 session_id: "sess-independent".to_owned(),
                 surprise_score: 0.61,
@@ -982,11 +1004,11 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
 
     for pid_hex in [&derived.proposal_id, &independent.proposal_id] {
         let pid = mneme_core::RecordId::from_hex(pid_hex).expect("pid");
-        review_consolidation(
+        mneme_cli::globalworkspace::review_consolidation(
             &mut workspace,
-            &ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
                 proposal_id: pid,
-                action: ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "manual-review".to_owned(),
                 rationale: "approved".to_owned(),
@@ -1014,7 +1036,7 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
         "retract-upstream-source",
         "--source",
         &upstream_source_id.to_hex(),
-    ]);
+    ])?;
     assert!(
         retracted.status.success(),
         "upstream source retract failed: {}",
@@ -1032,7 +1054,7 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
         "project:ancestry",
         "--at",
         "2026-11-24T18:05:00Z",
-    ]);
+    ])?;
     assert!(q_derived.status.success());
     let derived_out = String::from_utf8(q_derived.stdout).expect("utf8");
     assert!(!derived_out.contains("4200 rpm"));
@@ -1049,19 +1071,21 @@ fn upstream_source_ancestry_retraction_invalidates_derived_belief_cleanly() {
         "project:ancestry",
         "--at",
         "2026-11-24T18:05:00Z",
-    ]);
+    ])?;
     assert!(q_indep.status.success());
     let indep_json: serde_json::Value = serde_json::from_slice(&q_indep.stdout).expect("json");
     let indep_items = indep_json["items"].as_array().expect("items");
     assert_eq!(indep_items.len(), 1);
     assert_eq!(indep_items[0]["claim_id"], independent.proposal_id);
+    Ok(())
 }
 
 #[test]
-fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and_queries() {
+fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and_queries()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
     let at = "2026-11-24T18:00:00Z";
 
     // 1) Reject P1, then attempt to propose P2 citing P1 -> MUST fail without mutating workspace.
@@ -1078,11 +1102,11 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-node-1",
             "predicate": "state"
         }),
-    );
-    let p1 = propose_via_cli(&root, &p1_file, at);
+    )?;
+    let p1 = propose_via_cli(&root, &p1_file, at)?;
     let p1_id = p1["proposal_id"].as_str().expect("p1_id");
     assert!(
-        review_via_cli(&root, p1_id, "reject", "2026-11-24T18:01:00Z")
+        review_via_cli(&root, p1_id, Action("reject"), "2026-11-24T18:01:00Z")?
             .status
             .success()
     );
@@ -1100,7 +1124,7 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "never-committed-subject",
             "predicate": "state"
         }),
-    );
+    )?;
     let before_refusal = mneme_store::Workspace::open(
         &root,
         mneme_store::WorkspaceConfig::new(
@@ -1120,7 +1144,7 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
         p2_file.to_str().expect("utf8 path"),
         "--at",
         at,
-    ]);
+    ])?;
     assert!(!p2_out.status.success());
 
     let after_refusal_ws = mneme_store::Workspace::open(
@@ -1164,8 +1188,8 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-node-3",
             "predicate": "state"
         }),
-    );
-    let p3 = propose_via_cli(&root, &p3_file, at);
+    )?;
+    let p3 = propose_via_cli(&root, &p3_file, at)?;
     let p3_id = p3["proposal_id"].as_str().expect("p3_id");
 
     let p4_file = write_proposal_file(
@@ -1181,17 +1205,17 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-node-4",
             "predicate": "state"
         }),
-    );
-    let p4 = propose_via_cli(&root, &p4_file, at);
+    )?;
+    let p4 = propose_via_cli(&root, &p4_file, at)?;
     let p4_id = p4["proposal_id"].as_str().expect("p4_id");
 
-    let p4_val = review_via_cli(&root, p4_id, "validate", "2026-11-24T18:02:00Z");
+    let p4_val = review_via_cli(&root, p4_id, Action("validate"), "2026-11-24T18:02:00Z")?;
     assert!(p4_val.status.success());
     let p4_val_json: serde_json::Value = serde_json::from_slice(&p4_val.stdout).expect("json");
     assert_eq!(p4_val_json["valid"], false);
     assert_eq!(p4_val_json["promotable"], false);
 
-    let p4_prom = review_via_cli(&root, p4_id, "promote", "2026-11-24T18:02:00Z");
+    let p4_prom = review_via_cli(&root, p4_id, Action("promote"), "2026-11-24T18:02:00Z")?;
     assert!(!p4_prom.status.success());
 
     // 3) Promote P5 -> promote P6 citing P5 -> promote sibling P6_sib on same (subject, predicate)
@@ -1210,11 +1234,11 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-node-5",
             "predicate": "state"
         }),
-    );
-    let p5 = propose_via_cli(&root, &p5_file, at);
+    )?;
+    let p5 = propose_via_cli(&root, &p5_file, at)?;
     let p5_id = p5["proposal_id"].as_str().expect("p5_id");
     assert!(
-        review_via_cli(&root, p5_id, "promote", "2026-11-24T18:02:00Z")
+        review_via_cli(&root, p5_id, Action("promote"), "2026-11-24T18:02:00Z")?
             .status
             .success()
     );
@@ -1232,11 +1256,11 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-derived-target",
             "predicate": "derived-state"
         }),
-    );
-    let p6 = propose_via_cli(&root, &p6_file, at);
+    )?;
+    let p6 = propose_via_cli(&root, &p6_file, at)?;
     let p6_id = p6["proposal_id"].as_str().expect("p6_id");
     assert!(
-        review_via_cli(&root, p6_id, "promote", "2026-11-24T18:02:00Z")
+        review_via_cli(&root, p6_id, Action("promote"), "2026-11-24T18:02:00Z")?
             .status
             .success()
     );
@@ -1254,11 +1278,11 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             "subject": "anc-derived-target",
             "predicate": "derived-state"
         }),
-    );
-    let p6_sib = propose_via_cli(&root, &p6_sib_file, at);
+    )?;
+    let p6_sib = propose_via_cli(&root, &p6_sib_file, at)?;
     let p6_sib_id = p6_sib["proposal_id"].as_str().expect("p6_sib_id");
     assert!(
-        review_via_cli(&root, p6_sib_id, "promote", "2026-11-24T18:02:00Z")
+        review_via_cli(&root, p6_sib_id, Action("promote"), "2026-11-24T18:02:00Z")?
             .status
             .success()
     );
@@ -1340,7 +1364,7 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
         "retract-p5",
         "--assertion",
         p5_id,
-    ]);
+    ])?;
     assert!(
         retract_p5.status.success(),
         "retract P5 failed: {}",
@@ -1360,7 +1384,7 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
         "--at",
         "2026-11-24T18:05:00Z",
         "--include-disputed",
-    ]);
+    ])?;
     assert!(q_disputed.status.success());
     let out_text = String::from_utf8(q_disputed.stdout).expect("utf8");
     assert!(!out_text.contains("canary-token-777"));
@@ -1383,13 +1407,15 @@ fn retracted_and_non_accepted_assertion_ancestry_is_blocked_across_lifecycle_and
             .iter()
             .any(|flag| flag["retracted_claim_id"] == p6_id)
     );
+    Ok(())
 }
 
 #[test]
-fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelated_claim() {
+fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelated_claim()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
 
     let mut ws = mneme_store::Workspace::open(
         &root,
@@ -1542,11 +1568,11 @@ fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelate
     }
 
     for aid in [a1, a2] {
-        review_consolidation(
+        mneme_cli::globalworkspace::review_consolidation(
             &mut ws,
-            &ReviewConsolidationRequest {
+            &mneme_cli::globalworkspace::ReviewConsolidationRequest {
                 proposal_id: aid,
-                action: ReviewAction::Promote,
+                action: mneme_cli::globalworkspace::ReviewAction::Promote,
                 actor: "reviewer".to_owned(),
                 policy: "manual".to_owned(),
                 rationale: "ok".to_owned(),
@@ -1572,7 +1598,7 @@ fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelate
         "retract-a1-only",
         "--assertion",
         &a1.to_hex(),
-    ]);
+    ])?;
     assert!(retracted.status.success());
 
     // Query A2: MUST have zero false-positive `recent_retraction_flags`.
@@ -1586,7 +1612,7 @@ fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelate
         "project:shared",
         "--at",
         "2026-11-24T18:05:00Z",
-    ]);
+    ])?;
     assert!(q_a2.status.success());
     let a2_json: serde_json::Value = serde_json::from_slice(&q_a2.stdout).expect("json");
     let items = a2_json["items"].as_array().expect("items");
@@ -1599,13 +1625,15 @@ fn individual_retraction_on_shared_healthy_source_does_not_falsely_flag_unrelate
             .len(),
         0
     );
+    Ok(())
 }
 
 #[test]
-fn distinct_validity_windows_produce_distinct_proposals_and_replay_cleanly() {
+fn distinct_validity_windows_produce_distinct_proposals_and_replay_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("ws");
-    init_workspace(&root);
+    init_workspace(&root)?;
     let at = "2026-11-24T18:00:00Z";
 
     let w1_file = write_proposal_file(
@@ -1623,7 +1651,7 @@ fn distinct_validity_windows_produce_distinct_proposals_and_replay_cleanly() {
             "valid_from": "2026-11-24T10:00:00Z",
             "valid_until": "2026-11-24T11:00:00Z"
         }),
-    );
+    )?;
     let w2_file = write_proposal_file(
         dir.path(),
         "window-2.json",
@@ -1639,15 +1667,16 @@ fn distinct_validity_windows_produce_distinct_proposals_and_replay_cleanly() {
             "valid_from": "2026-11-24T14:00:00Z",
             "valid_until": "2026-11-24T15:00:00Z"
         }),
-    );
+    )?;
 
-    let r1 = propose_via_cli(&root, &w1_file, at);
-    let r2 = propose_via_cli(&root, &w2_file, at);
+    let r1 = propose_via_cli(&root, &w1_file, at)?;
+    let r2 = propose_via_cli(&root, &w2_file, at)?;
     assert_eq!(r1["replayed"], false);
     assert_eq!(r2["replayed"], false);
     assert_ne!(r1["proposal_id"], r2["proposal_id"]);
 
-    let r1_replay = propose_via_cli(&root, &w1_file, at);
+    let r1_replay = propose_via_cli(&root, &w1_file, at)?;
     assert_eq!(r1_replay["replayed"], true);
     assert_eq!(r1_replay["proposal_id"], r1["proposal_id"]);
+    Ok(())
 }

@@ -28,6 +28,10 @@ fn blake3_hex(bytes: &[u8]) -> String {
     mneme_core::encode_hex_bytes(&hasher.finish())
 }
 
+fn six_bit_index(bits: u32) -> usize {
+    usize::try_from(bits & 0x3f).expect("a six-bit mask always fits usize")
+}
+
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3).saturating_mul(4));
@@ -44,15 +48,15 @@ fn encode_base64(input: &[u8]) -> String {
             0
         };
         let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(char::from(TABLE[((triple >> 18) & 0x3f) as usize]));
-        out.push(char::from(TABLE[((triple >> 12) & 0x3f) as usize]));
+        out.push(char::from(TABLE[six_bit_index(triple >> 18)]));
+        out.push(char::from(TABLE[six_bit_index(triple >> 12)]));
         if chunk.len() > 1 {
-            out.push(char::from(TABLE[((triple >> 6) & 0x3f) as usize]));
+            out.push(char::from(TABLE[six_bit_index(triple >> 6)]));
         } else {
             out.push('=');
         }
         if chunk.len() > 2 {
-            out.push(char::from(TABLE[(triple & 0x3f) as usize]));
+            out.push(char::from(TABLE[six_bit_index(triple)]));
         } else {
             out.push('=');
         }
@@ -87,17 +91,15 @@ fn create_synthetic_kernel_tree(
     Ok(mneme_core::encode_hex_bytes(&root_bytes))
 }
 
-fn build_signed_v2_receipt(
-    source_tree_blake3: &str,
-    signing_key: &iroh::SecretKey,
-) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let translation_sha256 = "11".repeat(32);
-    let lean_version = "Lean (version 4.35.0, x86_64-unknown-linux-gnu)";
-    let checker = "lean-kernel-replay";
-    let constants = 42_u64;
-    let theorems = 2_u64;
-    let kernel_functions = 1_u64;
+struct ProofArtifact {
+    artifact_digest: String,
+    compressed_b64: String,
+}
 
+fn build_proof_artifact(
+    (constants, theorems): (u64, u64),
+) -> Result<ProofArtifact, Box<dyn std::error::Error>> {
+    let translation_sha256 = "11".repeat(32);
     let export_text = format!(
         "MNEME-KERNEL-REPLAY-EXPORT/v1\n\
          TRANSLATION_SHA256 {translation_sha256}\n\
@@ -107,27 +109,40 @@ fn build_signed_v2_receipt(
          THEOREM mneme_kernel.history_tree.t2 thm 0 67890\n"
     );
     let artifact_digest = blake3_hex(export_text.as_bytes());
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
     std::io::Write::write_all(&mut encoder, export_text.as_bytes())?;
     let compressed = encoder.finish()?;
-    let compressed_b64 = encode_base64(&compressed);
+    Ok(ProofArtifact {
+        artifact_digest,
+        compressed_b64: encode_base64(&compressed),
+    })
+}
 
-    let axioms = vec![
-        "Classical.choice".to_owned(),
-        "Quot.sound".to_owned(),
-        "propext".to_owned(),
-    ];
-    let preserves_val = mneme_core::Value::record_named(
+struct ReceiptFacts<'a> {
+    source_tree_blake3: &'a str,
+    translation_sha256: &'a str,
+    lean_version: &'a str,
+    checker: &'a str,
+    constants: u64,
+    theorems: u64,
+    kernel_functions: u64,
+    artifact_digest: &'a str,
+    axioms: Vec<String>,
+}
+
+fn canonical_receipt_value(facts: &ReceiptFacts<'_>) -> mneme_core::Value {
+    mneme_core::Value::record_named(
         "mneme-kernel-proof-receipt-v2",
         vec![mneme_core::Value::symbol_dictionary([
             (
                 mneme_core::Symbol::from("artifact-digest-blake3"),
-                mneme_core::Value::string(artifact_digest.clone()),
+                mneme_core::Value::string(facts.artifact_digest),
             ),
             (
                 mneme_core::Symbol::from("axioms"),
                 mneme_core::Value::sequence(
-                    axioms
+                    facts
+                        .axioms
                         .iter()
                         .map(|a| mneme_core::Value::string(a.clone()))
                         .collect(),
@@ -135,7 +150,7 @@ fn build_signed_v2_receipt(
             ),
             (
                 mneme_core::Symbol::from("checker"),
-                mneme_core::Value::string(checker),
+                mneme_core::Value::string(facts.checker),
             ),
             (
                 mneme_core::Symbol::from("format"),
@@ -143,31 +158,31 @@ fn build_signed_v2_receipt(
             ),
             (
                 mneme_core::Symbol::from("kernel-functions"),
-                mneme_core::Value::integer(kernel_functions),
+                mneme_core::Value::integer(facts.kernel_functions),
             ),
             (
                 mneme_core::Symbol::from("lean"),
-                mneme_core::Value::string(lean_version),
+                mneme_core::Value::string(facts.lean_version),
             ),
             (
                 mneme_core::Symbol::from("replayed-constants"),
-                mneme_core::Value::integer(constants),
+                mneme_core::Value::integer(facts.constants),
             ),
             (
                 mneme_core::Symbol::from("replayed-theorems"),
-                mneme_core::Value::integer(theorems),
+                mneme_core::Value::integer(facts.theorems),
             ),
             (
                 mneme_core::Symbol::from("source-tree-blake3"),
-                mneme_core::Value::string(source_tree_blake3),
+                mneme_core::Value::string(facts.source_tree_blake3),
             ),
             (
                 mneme_core::Symbol::from("theorems"),
-                mneme_core::Value::integer(theorems),
+                mneme_core::Value::integer(facts.theorems),
             ),
             (
                 mneme_core::Symbol::from("translation-sha256"),
-                mneme_core::Value::string(translation_sha256.clone()),
+                mneme_core::Value::string(facts.translation_sha256),
             ),
             (
                 mneme_core::Symbol::from("verdict"),
@@ -178,7 +193,36 @@ fn build_signed_v2_receipt(
                 mneme_core::Value::integer(2_u64),
             ),
         ])],
-    );
+    )
+}
+
+fn build_signed_v2_receipt(
+    source_tree_blake3: &str,
+    signing_key: &iroh::SecretKey,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let translation_sha256 = "11".repeat(32);
+    let lean_version = "Lean (version 4.35.0, x86_64-unknown-linux-gnu)";
+    let checker = "lean-kernel-replay";
+    let constants = 42_u64;
+    let theorems = 2_u64;
+    let kernel_functions = 1_u64;
+    let artifact = build_proof_artifact((constants, theorems))?;
+    let facts = ReceiptFacts {
+        source_tree_blake3,
+        translation_sha256: &translation_sha256,
+        lean_version,
+        checker,
+        constants,
+        theorems,
+        kernel_functions,
+        artifact_digest: &artifact.artifact_digest,
+        axioms: vec![
+            "Classical.choice".to_owned(),
+            "Quot.sound".to_owned(),
+            "propext".to_owned(),
+        ],
+    };
+    let preserves_val = canonical_receipt_value(&facts);
     let canonical_payload = mneme_core::binary::encode(&preserves_val);
     let signature = signing_key.sign(&canonical_payload);
     let pubkey_hex = mneme_core::encode_hex_bytes(signing_key.public().as_bytes());
@@ -189,17 +233,17 @@ fn build_signed_v2_receipt(
         "version": 2,
         "verdict": "passed",
         "lean": lean_version,
-        "translationSha256": translation_sha256,
+        "translationSha256": &translation_sha256,
         "sourceTreeBlake3": source_tree_blake3,
         "theorems": theorems,
         "kernelFunctions": kernel_functions,
-        "axioms": axioms,
+        "axioms": &facts.axioms,
         "proofArtifact": {
             "checker": checker,
             "constants": constants,
             "replayedTheorems": theorems,
-            "artifactDigestBlake3": artifact_digest,
-            "compressedExportBase64": compressed_b64
+            "artifactDigestBlake3": &artifact.artifact_digest,
+            "compressedExportBase64": &artifact.compressed_b64
         },
         "canonicalPayloadBase64": encode_base64(&canonical_payload),
         "signature": {
@@ -213,8 +257,7 @@ fn build_signed_v2_receipt(
 
 fn run_ingest_oracle_stdin(
     vault: &std::path::Path,
-    scope: &str,
-    git_rev: &str,
+    (scope, git_rev): (&str, &str),
     stdin_bytes: &[u8],
     envs: &[(&str, &str)],
 ) -> Result<std::process::Output, Box<dyn std::error::Error>> {
@@ -262,8 +305,7 @@ fn pcc_signed_receipt_v2_verifies_ingests_and_projects_to_verdict_6()
     let kernel_tree_str = kernel_tree.to_str().ok_or("non-utf8 kernel tree path")?;
     let out = run_ingest_oracle_stdin(
         &vault,
-        "project:pcc",
-        "rev-verified-1",
+        ("project:pcc", "rev-verified-1"),
         &payload,
         &[
             ("MNEME_KERNEL_SOURCE_ROOT", kernel_tree_str),
@@ -369,8 +411,7 @@ fn pcc_tampered_receipt_v2_and_source_tree_drift_fail_closed_fast()
     let t0 = std::time::Instant::now();
     let out_art = run_ingest_oracle_stdin(
         &vault,
-        "project:pcc",
-        "rev-tamper-1",
+        ("project:pcc", "rev-tamper-1"),
         &serde_json::to_vec(&bad_artifact)?,
         &[("MNEME_KERNEL_SOURCE_ROOT", kernel_tree_str)],
     )?;
@@ -388,8 +429,7 @@ fn pcc_tampered_receipt_v2_and_source_tree_drift_fail_closed_fast()
     bad_sig["signature"]["signatureHex"] = serde_json::Value::String(String::from_utf8(sig_chars)?);
     let out_sig = run_ingest_oracle_stdin(
         &vault,
-        "project:pcc",
-        "rev-tamper-2",
+        ("project:pcc", "rev-tamper-2"),
         &serde_json::to_vec(&bad_sig)?,
         &[("MNEME_KERNEL_SOURCE_ROOT", kernel_tree_str)],
     )?;
@@ -398,8 +438,7 @@ fn pcc_tampered_receipt_v2_and_source_tree_drift_fail_closed_fast()
     // 3. Untrusted signer when MNEME_TRUSTED_PROOF_SIGNERS pins another key must fail closed.
     let out_untrusted = run_ingest_oracle_stdin(
         &vault,
-        "project:pcc",
-        "rev-tamper-3",
+        ("project:pcc", "rev-tamper-3"),
         &serde_json::to_vec(&valid_json)?,
         &[
             ("MNEME_KERNEL_SOURCE_ROOT", kernel_tree_str),
@@ -419,8 +458,7 @@ fn pcc_tampered_receipt_v2_and_source_tree_drift_fail_closed_fast()
     )?;
     let out_drift = run_ingest_oracle_stdin(
         &vault,
-        "project:pcc",
-        "rev-tamper-4",
+        ("project:pcc", "rev-tamper-4"),
         &serde_json::to_vec(&valid_json)?,
         &[("MNEME_KERNEL_SOURCE_ROOT", kernel_tree_str)],
     )?;
@@ -436,7 +474,7 @@ fn unsigned_forged_ok_true_json_downgrades_to_unverified_claim()
     let _ws = mneme_store::Workspace::create(&vault, fixed_config())?;
 
     let forged = br#"{"ok": true}"#;
-    let out = run_ingest_oracle_stdin(&vault, "project:pcc", "rev-forged", forged, &[])?;
+    let out = run_ingest_oracle_stdin(&vault, ("project:pcc", "rev-forged"), forged, &[])?;
     assert!(
         out.status.success(),
         "forged unsigned JSON should downgrade cleanly: {}",
@@ -502,8 +540,7 @@ fn signed_erasure_compliance_receipt_envelope_verifies_and_rejects_tamper()
 
 fn entity_draft(
     id_byte: u8,
-    kind: &str,
-    label: &str,
+    (kind, label): (&str, &str),
     scope: &mneme_core::ScopeId,
 ) -> mneme_store::RecordDraft {
     mneme_store::RecordDraft {
@@ -663,17 +700,17 @@ fn lakatosian_research_programme_bundle_derives_staleness_and_problemshifts()
     };
 
     let records = vec![
-        entity_draft(0x01, "research_programme", "mneme-kernel-programme", &sc),
-        entity_draft(0x02, "revision", "rev-1", &sc),
-        entity_draft(0x03, "revision", "rev-2", &sc),
-        entity_draft(0x04, "revision", "rev-3", &sc),
-        entity_draft(0x05, "revision", "rev-4", &sc),
-        entity_draft(0x06, "invariant", "append-only-history", &sc),
-        entity_draft(0x07, "case", "consistency-proof-base", &sc),
-        entity_draft(0x08, "case", "consistency-proof-100k", &sc),
-        entity_draft(0x09, "boundary", "no-std-zero-alloc", &sc),
-        entity_draft(0x0a, "waiver", "temporary-lint-waiver", &sc),
-        entity_draft(0x0b, "digest", &drifted_digest, &sc),
+        entity_draft(0x01, ("research_programme", "mneme-kernel-programme"), &sc),
+        entity_draft(0x02, ("revision", "rev-1"), &sc),
+        entity_draft(0x03, ("revision", "rev-2"), &sc),
+        entity_draft(0x04, ("revision", "rev-3"), &sc),
+        entity_draft(0x05, ("revision", "rev-4"), &sc),
+        entity_draft(0x06, ("invariant", "append-only-history"), &sc),
+        entity_draft(0x07, ("case", "consistency-proof-base"), &sc),
+        entity_draft(0x08, ("case", "consistency-proof-100k"), &sc),
+        entity_draft(0x09, ("boundary", "no-std-zero-alloc"), &sc),
+        entity_draft(0x0a, ("waiver", "temporary-lint-waiver"), &sc),
+        entity_draft(0x0b, ("digest", drifted_digest.as_str()), &sc),
         // Programme membership & step edges: rev1 -> rev2 -> rev3 -> rev4
         relation_draft(0x10, "in_programme", rev1, prog, &sc),
         relation_draft(0x11, "in_programme", rev2, prog, &sc),

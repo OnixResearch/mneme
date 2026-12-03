@@ -2,20 +2,17 @@
 //! `mneme explain --json` antichains, `certain` vs `shadow` 3-way diffs,
 //! MCP `mneme_check_dsl` / `mneme_bitemporal_diff`, and the `skills/mneme/SKILL.md`
 //! doc-oracle CI gate.
-#![allow(unknown_lints, no_unwrap, compound_assertion)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(unknown_lints, no_unwrap, compound_assertion)] // fixtures fail at the assertion point, not a production path
+#![allow(clippy::unwrap_used, clippy::expect_used)] // fixtures fail at the assertion point, not a production path
 
-use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 
-fn bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_mneme"))
+fn bin() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_mneme"))
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates dir")
         .parent()
@@ -23,8 +20,8 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn run_mneme(args: &[&str]) -> Output {
-    Command::new(bin())
+fn run_mneme(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(bin())
         .args(args)
         .output()
         .expect("execute mneme binary")
@@ -98,14 +95,17 @@ fn init_test_vault() -> (
     (temp, workspace, mneme_core::fixtures::entity_id())
 }
 
-fn propose_and_optionally_accept(
+struct ProposalInput<'a> {
+    key: &'a str,
+    predicate: &'a str,
+    value: &'a str,
+}
+
+fn propose_assertion(
     workspace: &mut mneme_store::Workspace,
-    key: &str,
+    input: &ProposalInput<'_>,
     ids: (u8, u8),
-    predicate: &str,
-    value: &str,
-    accept_ids: Option<(u8, u8)>,
-) -> mneme_core::RecordId {
+) {
     let ev = mneme_memory::build_evidence(
         rid(ids.0),
         rev(ids.0),
@@ -115,7 +115,7 @@ fn propose_and_optionally_accept(
             source: rid(0x02),
             source_revision: rev(0x52),
             span: None,
-            anchor: Some(key),
+            anchor: Some(input.key),
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
@@ -127,8 +127,8 @@ fn propose_and_optionally_accept(
         &scope(),
         mneme_memory::ProposedAssertionOptions {
             subject: mneme_core::fixtures::entity_id(),
-            predicate,
-            value: mneme_core::Value::string(value),
+            predicate: input.predicate,
+            value: mneme_core::Value::string(input.value),
             stance: mneme_memory::Stance::Affirm,
             origin: mneme_core::Origin::AuthoredStatement,
             asserted_by: "test-author",
@@ -147,55 +147,73 @@ fn propose_and_optionally_accept(
             .commit(mneme_memory::Batch {
                 actor: "test-author".to_owned(),
                 scope: scope(),
-                idempotency_key: format!("prop-{key}"),
+                idempotency_key: format!("prop-{}", input.key),
                 records: vec![ev, assertion],
                 source_blobs: Vec::new(),
                 publications: Vec::new(),
             })
             .expect("propose commit");
     }
-    if let Some((dec_byte, acc_rev_byte)) = accept_ids {
-        let base = workspace.current_revision().expect("base");
-        let latest = workspace
-            .record_revisions(rid(ids.1))
-            .expect("revisions")
-            .last()
-            .cloned()
-            .expect("latest");
-        let decision = mneme_memory::build_decision(
-            rid(dec_byte),
-            rev(dec_byte),
-            &scope(),
-            mneme_memory::DecisionOptions {
-                kind: mneme_memory::DecisionKind::Acceptance,
-                target: rid(ids.1),
-                actor: "test-author",
-                policy: "test-policy/v1",
-                input_revision: base,
-                outcome: "accepted",
-                rationale: "explicit test acceptance",
-                evidence: &[],
-                related: &[],
-            },
-        );
-        let revision = mneme_memory::build_assertion_revision(
-            &latest,
-            rev(acc_rev_byte),
-            mneme_core::Lifecycle::Accepted,
-            mneme_core::Reference::local(rid(dec_byte), mneme_core::RecordKind::Decision),
-            None,
-        );
-        let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
-        engine
-            .commit(mneme_memory::Batch {
-                actor: "test-author".to_owned(),
-                scope: scope(),
-                idempotency_key: format!("acc-{key}"),
-                records: vec![decision, revision],
-                source_blobs: Vec::new(),
-                publications: Vec::new(),
-            })
-            .expect("accept commit");
+}
+
+fn accept_assertion(
+    workspace: &mut mneme_store::Workspace,
+    key: &str,
+    target: mneme_core::RecordId,
+    (dec_byte, acc_rev_byte): (u8, u8),
+) {
+    let base = workspace.current_revision().expect("base");
+    let latest = workspace
+        .record_revisions(target)
+        .expect("revisions")
+        .last()
+        .cloned()
+        .expect("latest");
+    let decision = mneme_memory::build_decision(
+        rid(dec_byte),
+        rev(dec_byte),
+        &scope(),
+        mneme_memory::DecisionOptions {
+            kind: mneme_memory::DecisionKind::Acceptance,
+            target,
+            actor: "test-author",
+            policy: "test-policy/v1",
+            input_revision: base,
+            outcome: "accepted",
+            rationale: "explicit test acceptance",
+            evidence: &[],
+            related: &[],
+        },
+    );
+    let revision = mneme_memory::build_assertion_revision(
+        &latest,
+        rev(acc_rev_byte),
+        mneme_core::Lifecycle::Accepted,
+        mneme_core::Reference::local(rid(dec_byte), mneme_core::RecordKind::Decision),
+        None,
+    );
+    let mut engine = mneme_memory::Engine::new(workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: "test-author".to_owned(),
+            scope: scope(),
+            idempotency_key: format!("acc-{key}"),
+            records: vec![decision, revision],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("accept commit");
+}
+
+fn propose_and_optionally_accept(
+    workspace: &mut mneme_store::Workspace,
+    input: &ProposalInput<'_>,
+    ids: (u8, u8),
+    accept_ids: Option<(u8, u8)>,
+) -> mneme_core::RecordId {
+    propose_assertion(workspace, input, ids);
+    if let Some(accept) = accept_ids {
+        accept_assertion(workspace, input.key, rid(ids.1), accept);
     }
     rid(ids.1)
 }
@@ -400,26 +418,32 @@ fn mneme_check_with_vault_is_strictly_read_only_and_explain_and_diff_work_end_to
     // Seed accepted claims + derivations for minimalSupports antichain test.
     let p1 = propose_and_optionally_accept(
         &mut workspace,
-        "p1",
+        &ProposalInput {
+            key: "p1",
+            predicate: "premise_a",
+            value: "p1",
+        },
         (0x10, 0x11),
-        "premise_a",
-        "p1",
         Some((0x12, 0x13)),
     );
     let p2 = propose_and_optionally_accept(
         &mut workspace,
-        "p2",
+        &ProposalInput {
+            key: "p2",
+            predicate: "premise_b",
+            value: "p2",
+        },
         (0x14, 0x15),
-        "premise_b",
-        "p2",
         Some((0x16, 0x17)),
     );
     let goal = propose_and_optionally_accept(
         &mut workspace,
-        "goal",
+        &ProposalInput {
+            key: "goal",
+            predicate: "derived_goal",
+            value: "ok",
+        },
         (0x18, 0x19),
-        "derived_goal",
-        "ok",
         Some((0x1a, 0x1b)),
     );
     let base = workspace.current_revision().expect("base");
@@ -472,18 +496,22 @@ fn mneme_check_with_vault_is_strictly_read_only_and_explain_and_diff_work_end_to
     // Add a shadow-only proposed claim and a claim we will retract for diff tests.
     let _shadow_only = propose_and_optionally_accept(
         &mut workspace,
-        "shadow",
+        &ProposalInput {
+            key: "shadow",
+            predicate: "shadow_slot",
+            value: "draft-value",
+        },
         (0x30, 0x31),
-        "shadow_slot",
-        "draft-value",
         None,
     );
     let to_retract = propose_and_optionally_accept(
         &mut workspace,
-        "retract-me",
+        &ProposalInput {
+            key: "retract-me",
+            predicate: "retracted_slot",
+            value: "v1",
+        },
         (0x32, 0x33),
-        "retracted_slot",
-        "v1",
         Some((0x34, 0x35)),
     );
     let rev_before = workspace.current_revision().expect("rev before");
@@ -738,16 +766,16 @@ fn mneme_check_with_vault_is_strictly_read_only_and_explain_and_diff_work_end_to
             }
         }),
     );
-    let mut child = Command::new(bin())
+    let mut child = std::process::Command::new(bin())
         .args([
             "agent",
             "mcp",
             "--session",
             session_path.to_str().expect("s"),
         ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn mcp");
     child
@@ -789,6 +817,12 @@ fn mneme_check_with_vault_is_strictly_read_only_and_explain_and_diff_work_end_to
     assert_eq!(mcp_slots[2]["after"]["status"], serde_json::json!("absent"));
 }
 
+fn is_command_token(token: &str) -> bool {
+    let is_placeholder = token.starts_with('<') || token.starts_with('.');
+    let has_separator = token.contains('/') || token.contains(':') || token.contains('.');
+    !is_placeholder && !has_separator
+}
+
 /// Doc-oracle CI gate: validates every `mneme <cmd>` invocation, `--flag`, and
 /// `mneme_*` MCP tool name cited in `skills/mneme/SKILL.md` and
 /// `skills/mneme/references/first-session.md` against the real `mneme` binary
@@ -805,36 +839,29 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
     let combined = format!("{skill_md}\n{first_session_md}");
 
     // 1. Validate every `mneme <subcommand> ...` command line inside bash fences.
-    let mut in_bash = false;
+    let mut is_in_bash = false;
     let mut checked_commands = 0_u32;
     for line in combined.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("```bash") {
-            in_bash = true;
+            is_in_bash = true;
             continue;
         }
         if trimmed.starts_with("```") {
-            in_bash = false;
+            is_in_bash = false;
             continue;
         }
-        if !in_bash || !trimmed.starts_with("mneme ") {
+        if !is_in_bash || !trimmed.starts_with("mneme ") {
             continue;
         }
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
         // Extract command path (non-flag, non-placeholder tokens after `mneme`).
-        let mut cmd_path: Vec<&str> = Vec::new();
-        let mut flags: Vec<&str> = Vec::new();
+        let mut cmd_path: Vec<&str> = Vec::with_capacity(2);
+        let mut flags: Vec<&str> = Vec::with_capacity(tokens.len());
         for &tok in tokens.iter().skip(1) {
             if tok.starts_with("--") {
                 flags.push(tok);
-            } else if cmd_path.len() < 2
-                && !tok.starts_with('<')
-                && !tok.starts_with('.')
-                && !tok.contains('/')
-                && !tok.contains(':')
-                && !tok.contains('.')
-                && flags.is_empty()
-            {
+            } else if cmd_path.len() < 2 && is_command_token(tok) && flags.is_empty() {
                 cmd_path.push(tok);
             }
         }
@@ -892,16 +919,16 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
         "params": {}
     })
     .to_string();
-    let mut child = Command::new(bin())
+    let mut child = std::process::Command::new(bin())
         .args([
             "agent",
             "mcp",
             "--session",
             session_path.to_str().expect("s"),
         ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn mcp");
     child
@@ -914,14 +941,14 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
     assert!(out.status.success());
     let resp: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("parse tools/list response");
-    let registered_tools: BTreeSet<String> = resp["result"]["tools"]
+    let registered_tools: std::collections::BTreeSet<String> = resp["result"]["tools"]
         .as_array()
         .expect("tools array")
         .iter()
         .filter_map(|t| t["name"].as_str().map(ToOwned::to_owned))
         .collect();
 
-    let mut cited_tools: BTreeSet<String> = BTreeSet::new();
+    let mut cited_tools: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for segment in skill_md.split('`').skip(1).step_by(2) {
         if segment.starts_with("mneme_")
             && segment
@@ -1395,16 +1422,16 @@ ratify a_y by test-author because "ratify y"
         }),
     ];
 
-    let mut child = Command::new(bin())
+    let mut child = std::process::Command::new(bin())
         .args([
             "agent",
             "mcp",
             "--session",
             session_path.to_str().expect("s"),
         ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn mcp");
     {

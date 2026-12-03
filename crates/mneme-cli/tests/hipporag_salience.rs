@@ -1,30 +1,18 @@
 //! Integration tests for snapshot-pure ACT-R/FSRS salience (`RankingPolicy::SalienceActR`)
 //! and calibrated Conformal Risk Control `abstention_signal` on `WorkspaceBundle`.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
-
-use mneme_cli::globalworkspace::{
-    DisputedPolicy, RankingPolicy, WorkspaceQueryOptions, WorkspaceQueryRequest, workspace_query,
-    workspace_query_with_options,
-};
-use mneme_eval::benchmark::conformal::{
-    CalibrationSample, ProfileInputs, ScoredCandidate, calibrate_profile,
-};
+#![allow(clippy::expect_used, clippy::unwrap_used)] // Test fixtures fail by panic at the fixture boundary, never in production code.
 
 const ACTOR: &str = "salience-test";
 const DAY_NANOS: i64 = 86_400_000_000_000;
 const BASE_EPOCH_NANOS: i64 = 1_760_000_000_000_000_000;
 
 struct StepClock {
-    now_nanos: Arc<AtomicI64>,
+    now_nanos: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl mneme_store::Clock for StepClock {
     fn now(&self) -> mneme_core::Timestamp {
-        mneme_core::Timestamp::from_nanos(self.now_nanos.load(Ordering::SeqCst))
+        mneme_core::Timestamp::from_nanos(self.now_nanos.load(std::sync::atomic::Ordering::SeqCst))
     }
 }
 
@@ -50,20 +38,37 @@ fn rev(tag: u8, id: u16) -> mneme_core::RevisionId {
 
 fn new_step_workspace(
     initial_day: i64,
-) -> (tempfile::TempDir, mneme_store::Workspace, Arc<AtomicI64>) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let now_nanos = Arc::new(AtomicI64::new(day_ts(initial_day).nanos()));
+) -> Result<
+    (
+        tempfile::TempDir,
+        mneme_store::Workspace,
+        std::sync::Arc<std::sync::atomic::AtomicI64>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let temp = tempfile::tempdir()?;
+    let now_nanos = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(
+        day_ts(initial_day).nanos(),
+    ));
     let workspace = mneme_store::Workspace::create(
         temp.path(),
         mneme_store::WorkspaceConfig {
             clock: Box::new(StepClock {
-                now_nanos: Arc::clone(&now_nanos),
+                now_nanos: std::sync::Arc::clone(&now_nanos),
             }),
             faults: Box::new(mneme_store::NoFaults),
         },
-    )
-    .expect("create workspace");
-    (temp, workspace, now_nanos)
+    )?;
+    assert_eq!(
+        now_nanos.load(std::sync::atomic::Ordering::SeqCst),
+        day_ts(initial_day).nanos(),
+        "step clock starts at the requested day"
+    );
+    assert!(
+        workspace.snapshot()?.records.is_empty(),
+        "fresh fixture workspace starts with no records"
+    );
+    Ok((temp, workspace, now_nanos))
 }
 
 fn commit(
@@ -72,21 +77,22 @@ fn commit(
     key: &str,
     records: Vec<mneme_store::RecordDraft>,
     source_blobs: Vec<mneme_store::SourceBlobDraft>,
-) {
-    let base = workspace.current_revision().expect("current revision");
-    workspace
-        .commit(mneme_store::CommitCommand {
-            base,
-            actor: ACTOR.to_owned(),
-            scope: scope.clone(),
-            idempotency_key: key.to_owned(),
-            records,
-            source_blobs,
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })
-        .expect("commit");
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = workspace.current_revision()?;
+    let outcome = workspace.commit(mneme_store::CommitCommand {
+        base,
+        actor: ACTOR.to_owned(),
+        scope: scope.clone(),
+        idempotency_key: key.to_owned(),
+        records,
+        source_blobs,
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+    assert_eq!(workspace.current_revision()?, outcome.revision);
+    assert!(outcome.sequence > 0, "fixture commits advance the sequence");
+    Ok(())
 }
 
 fn commit_entity(
@@ -94,7 +100,7 @@ fn commit_entity(
     scope: &mneme_core::ScopeId,
     id: u16,
     label: &str,
-) -> mneme_core::RecordId {
+) -> Result<mneme_core::RecordId, Box<dyn std::error::Error>> {
     let entity_id = rec(1, id);
     let payload = mneme_core::Payload::new([
         (
@@ -124,10 +130,21 @@ fn commit_entity(
             payload,
         }],
         Vec::new(),
+    )?;
+    let committed = workspace.record_revisions(entity_id)?;
+    assert_eq!(committed.len(), 1, "entity fixture commits one revision");
+    assert_eq!(
+        committed[0]
+            .payload
+            .get("label")
+            .and_then(mneme_core::Value::as_string),
+        Some(label),
+        "committed entity keeps its fixture label"
     );
-    entity_id
+    Ok(entity_id)
 }
 
+#[derive(Clone, Copy)]
 struct ClaimSeed<'a> {
     id: u16,
     subject: mneme_core::RecordId,
@@ -136,21 +153,23 @@ struct ClaimSeed<'a> {
     valid_time: mneme_core::ValidTime,
 }
 
-fn commit_accepted_claim(
+fn commit_claim_basis(
     workspace: &mut mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     seed: ClaimSeed<'_>,
-) -> (
-    mneme_core::RecordId,
-    mneme_core::RecordId,
-    mneme_core::RevisionId,
-    mneme_core::RecordId,
-) {
+) -> Result<
+    (
+        mneme_core::RecordId,
+        mneme_core::RecordId,
+        mneme_core::RevisionId,
+        mneme_core::RecordId,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let src_id = rec(2, seed.id);
     let src_rev = rev(2, seed.id);
     let ev_id = rec(3, seed.id);
     let assn_id = rec(4, seed.id);
-    let dec_id = rec(5, seed.id);
 
     let (source, blob) = mneme_memory::build_source(
         src_id,
@@ -162,19 +181,35 @@ fn commit_accepted_claim(
             entity: Some(seed.subject),
             path_hint: None,
         },
-    )
-    .expect("build source");
+    )?;
     commit(
         workspace,
         scope,
         &format!("src-{}", seed.id),
         vec![source],
         vec![blob],
-    );
+    )?;
 
-    let end = u64::try_from(seed.text.len())
-        .expect("len")
-        .saturating_sub(1);
+    let (evidence, assertion) = build_claim_records(scope, seed, src_id, src_rev);
+    commit(
+        workspace,
+        scope,
+        &format!("claim-{}", seed.id),
+        vec![evidence, assertion],
+        Vec::new(),
+    )?;
+    Ok((assn_id, src_id, src_rev, ev_id))
+}
+
+fn build_claim_records(
+    scope: &mneme_core::ScopeId,
+    seed: ClaimSeed<'_>,
+    src_id: mneme_core::RecordId,
+    src_rev: mneme_core::RevisionId,
+) -> (mneme_store::RecordDraft, mneme_store::RecordDraft) {
+    let ev_id = rec(3, seed.id);
+    let assn_id = rec(4, seed.id);
+    let end = u64::try_from(seed.text.len())?.saturating_sub(1);
     let evidence = mneme_memory::build_evidence(
         ev_id,
         rev(3, seed.id),
@@ -183,7 +218,7 @@ fn commit_accepted_claim(
             assertion: assn_id,
             source: src_id,
             source_revision: src_rev,
-            span: Some(mneme_core::SourceSpan::new(0, end).expect("span")),
+            span: Some(mneme_core::SourceSpan::new(0, end)?),
             anchor: Some("body"),
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
@@ -210,21 +245,22 @@ fn commit_accepted_claim(
             superseded_by: None,
         },
     );
-    commit(
-        workspace,
-        scope,
-        &format!("claim-{}", seed.id),
-        vec![evidence, assertion],
-        Vec::new(),
-    );
+    (evidence, assertion)
+}
 
-    let input_revision = workspace.current_revision().expect("rev");
+fn accept_claim(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    id: u16,
+    assn_id: mneme_core::RecordId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dec_id = rec(5, id);
+    let input_revision = workspace.current_revision()?;
     let current = workspace
-        .record_revisions(assn_id)
-        .expect("revs")
+        .record_revisions(assn_id)?
         .into_iter()
         .last()
-        .expect("last rev");
+        .ok_or("latest assertion revision")?;
     let decision = mneme_memory::build_decision(
         dec_id,
         rev(5, seed.id),
@@ -243,7 +279,7 @@ fn commit_accepted_claim(
     );
     let accepted = mneme_memory::build_assertion_revision(
         &current,
-        rev(6, seed.id),
+        rev(6, id),
         mneme_core::Lifecycle::Accepted,
         mneme_core::Reference::local(dec_id, mneme_core::RecordKind::Decision),
         None,
@@ -251,11 +287,34 @@ fn commit_accepted_claim(
     commit(
         workspace,
         scope,
-        &format!("accept-{}", seed.id),
+        &format!("accept-{id}"),
         vec![decision, accepted],
         Vec::new(),
+    )?;
+    assert_eq!(
+        workspace.record_revisions(assn_id)?.len(),
+        2,
+        "acceptance adds exactly one revision to the assertion"
     );
-    (assn_id, src_id, src_rev, ev_id)
+    Ok(())
+}
+
+fn commit_accepted_claim(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    seed: ClaimSeed<'_>,
+) -> Result<
+    (
+        mneme_core::RecordId,
+        mneme_core::RecordId,
+        mneme_core::RevisionId,
+        mneme_core::RecordId,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let (assn_id, src_id, src_rev, ev_id) = commit_claim_basis(workspace, scope, seed)?;
+    accept_claim(workspace, scope, seed.id, assn_id)?;
+    Ok((assn_id, src_id, src_rev, ev_id))
 }
 
 fn commit_referencing_episode(
@@ -264,7 +323,7 @@ fn commit_referencing_episode(
     ep_num: u16,
     target_claim: mneme_core::RecordId,
     occurred_day: i64,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     let ep_id = rec(7, ep_num);
     let ts = day_ts(occurred_day);
     let episode = mneme_memory::build_episode(
@@ -292,7 +351,13 @@ fn commit_referencing_episode(
         &format!("episode-{ep_num}"),
         vec![episode],
         Vec::new(),
+    )?;
+    assert_eq!(
+        workspace.record_revisions(ep_id)?.len(),
+        1,
+        "episode commits exactly one revision"
     );
+    Ok(())
 }
 
 fn ndcg_at_k(ranked_grades: &[f64], ideal_grades: &[f64], k: usize) -> f64 {
@@ -303,7 +368,7 @@ fn ndcg_at_k(ranked_grades: &[f64], ideal_grades: &[f64], k: usize) -> f64 {
             .enumerate()
             .map(|(idx, &rel)| {
                 let gain = 2.0_f64.powf(rel) - 1.0;
-                let denom = ((idx + 2) as f64).log2();
+                let denom = ((idx.saturating_add(2)) as f64).log2();
                 gain / denom
             })
             .sum()
@@ -316,11 +381,11 @@ fn ndcg_at_k(ranked_grades: &[f64], ideal_grades: &[f64], k: usize) -> f64 {
 }
 
 #[test]
-fn salience_actr_bit_exact_time_travel_determinism() {
-    let (_temp, mut workspace, clock) = new_step_workspace(1);
+fn salience_actr_bit_exact_time_travel_determinism() -> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, mut workspace, clock) = new_step_workspace(1)?;
     let scope =
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "timetravel").expect("scope");
-    let subject = commit_entity(&mut workspace, &scope, 1, "architecture");
+    let subject = commit_entity(&mut workspace, &scope, 1, "architecture")?;
 
     let (claim_a, _, _, _) = commit_accepted_claim(
         &mut workspace,
@@ -332,10 +397,10 @@ fn salience_actr_bit_exact_time_travel_determinism() {
             text: "All state transitions are append-only and content-addressed.",
             valid_time: mneme_core::ValidTime::always(),
         },
-    );
-    clock.store(day_ts(3).nanos(), Ordering::SeqCst);
-    commit_referencing_episode(&mut workspace, &scope, 1, claim_a, 3);
-    clock.store(day_ts(5).nanos(), Ordering::SeqCst);
+    )?;
+    clock.store(day_ts(3).nanos(), std::sync::atomic::Ordering::SeqCst);
+    commit_referencing_episode(&mut workspace, &scope, 1, claim_a, 3)?;
+    clock.store(day_ts(5).nanos(), std::sync::atomic::Ordering::SeqCst);
     let (claim_b, _, _, _) = commit_accepted_claim(
         &mut workspace,
         &scope,
@@ -346,36 +411,37 @@ fn salience_actr_bit_exact_time_travel_determinism() {
             text: "Temporary scratch memo written on day 5.",
             valid_time: mneme_core::ValidTime::always(),
         },
-    );
+    )?;
 
-    let req_early = WorkspaceQueryRequest {
+    let req_early = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope.clone()),
         at: day_ts(6),
         max_items: 10,
         max_bytes: 32_768,
-        disputed_policy: DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let opts = WorkspaceQueryOptions {
-        ranking_policy: RankingPolicy::SalienceActR,
+    let opts = mneme_cli::globalworkspace::WorkspaceQueryOptions {
+        ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
         calibration: None,
     };
 
     let rev_before = workspace.current_revision().expect("rev before");
     let first =
-        workspace_query_with_options(&mut workspace, &req_early, &opts).expect("first query");
+        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req_early, &opts)
+            .expect("first query");
     let rev_after = workspace.current_revision().expect("rev after");
     assert_eq!(rev_before, rev_after);
 
     // Commit future corroborating episodes at days 8, 9, 10 (strictly > day 6)
     // plus a future-bounded claim starting on day 8.
-    clock.store(day_ts(8).nanos(), Ordering::SeqCst);
-    commit_referencing_episode(&mut workspace, &scope, 2, claim_b, 8);
-    clock.store(day_ts(9).nanos(), Ordering::SeqCst);
-    commit_referencing_episode(&mut workspace, &scope, 3, claim_b, 9);
-    clock.store(day_ts(10).nanos(), Ordering::SeqCst);
-    commit_referencing_episode(&mut workspace, &scope, 4, claim_b, 10);
+    clock.store(day_ts(8).nanos(), std::sync::atomic::Ordering::SeqCst);
+    commit_referencing_episode(&mut workspace, &scope, 2, claim_b, 8)?;
+    clock.store(day_ts(9).nanos(), std::sync::atomic::Ordering::SeqCst);
+    commit_referencing_episode(&mut workspace, &scope, 3, claim_b, 9)?;
+    clock.store(day_ts(10).nanos(), std::sync::atomic::Ordering::SeqCst);
+    commit_referencing_episode(&mut workspace, &scope, 4, claim_b, 10)?;
     commit_accepted_claim(
         &mut workspace,
         &scope,
@@ -389,11 +455,12 @@ fn salience_actr_bit_exact_time_travel_determinism() {
                 end: None,
             },
         },
-    );
+    )?;
 
     // Query AGAIN at `at = day 6`: future events > day 6 must have ZERO effect!
     let second =
-        workspace_query_with_options(&mut workspace, &req_early, &opts).expect("second query");
+        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req_early, &opts)
+            .expect("second query");
 
     let extract = |bundle: &mneme_cli::globalworkspace::WorkspaceBundle| {
         bundle
@@ -410,13 +477,15 @@ fn salience_actr_bit_exact_time_travel_determinism() {
             .collect::<Vec<_>>()
     };
     assert_eq!(extract(&first.bundle), extract(&second.bundle));
+    Ok(())
 }
 
 #[test]
-fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
-    let (_temp, mut workspace, clock) = new_step_workspace(1);
+fn salience_actr_zero_drift_from_50_same_root_derivative_copies()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, mut workspace, clock) = new_step_workspace(1)?;
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "echo").expect("scope");
-    let subject = commit_entity(&mut workspace, &scope, 1, "consensus");
+    let subject = commit_entity(&mut workspace, &scope, 1, "consensus")?;
 
     let (claim_id, root_src, root_rev, root_ev) = commit_accepted_claim(
         &mut workspace,
@@ -428,23 +497,25 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
             text: "Quorum requires a strict majority of voting replicas.",
             valid_time: mneme_core::ValidTime::always(),
         },
-    );
+    )?;
 
-    let req = WorkspaceQueryRequest {
+    let req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope.clone()),
         at: day_ts(15),
         max_items: 8,
         max_bytes: 32_768,
-        disputed_policy: DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let opts = WorkspaceQueryOptions {
-        ranking_policy: RankingPolicy::SalienceActR,
+    let opts = mneme_cli::globalworkspace::WorkspaceQueryOptions {
+        ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
         calibration: None,
     };
 
-    let baseline = workspace_query_with_options(&mut workspace, &req, &opts).expect("baseline");
+    let baseline =
+        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req, &opts)
+            .expect("baseline");
     assert_eq!(baseline.bundle.items.len(), 1);
     let base_item = &baseline.bundle.items[0];
     let base_activation = base_item.salience_activation.expect("base activation");
@@ -457,12 +528,12 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
         root_ev,
         mneme_core::RecordKind::Evidence,
     )];
-    let mut records = Vec::new();
-    let mut blobs = Vec::new();
+    let mut records = Vec::with_capacity(50);
+    let mut blobs = Vec::with_capacity(50);
     for copy_idx in 1_u16..=50_u16 {
         clock.store(
             day_ts(1 + i64::from(copy_idx % 12) + 1).nanos(),
-            Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
         );
         let d_src_id = rec(10, copy_idx);
         let d_src_rev = rev(10, copy_idx);
@@ -517,8 +588,8 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
             mneme_core::RecordKind::Evidence,
         ));
     }
-    clock.store(day_ts(14).nanos(), Ordering::SeqCst);
-    commit(&mut workspace, &scope, "50-derivatives", records, blobs);
+    clock.store(day_ts(14).nanos(), std::sync::atomic::Ordering::SeqCst);
+    commit(&mut workspace, &scope, "50-derivatives", records, blobs)?;
 
     // Attach all 50 derivative evidence records onto the assertion while preserving the original Acceptance decision.
     let current = workspace
@@ -550,9 +621,11 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
             payload: updated_payload,
         }],
         Vec::new(),
-    );
+    )?;
 
-    let after = workspace_query_with_options(&mut workspace, &req, &opts).expect("after");
+    let after =
+        mneme_cli::globalworkspace::workspace_query_with_options(&mut workspace, &req, &opts)
+            .expect("after");
     assert_eq!(after.bundle.items.len(), 1);
     let after_item = &after.bundle.items[0];
     let after_activation = after_item.salience_activation.expect("after activation");
@@ -560,24 +633,28 @@ fn salience_actr_zero_drift_from_50_same_root_derivative_copies() {
 
     assert_eq!(after_events, base_events);
     assert_eq!(after_activation.to_bits(), base_activation.to_bits());
+    Ok(())
 }
 
 #[test]
-fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
-    let (_temp, mut workspace, clock) = new_step_workspace(1);
+fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() -> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, mut workspace, clock) = new_step_workspace(1)?;
     let scope =
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "priming").expect("scope");
-    let subject = commit_entity(&mut workspace, &scope, 1, "workspace");
+    let subject = commit_entity(&mut workspace, &scope, 1, "workspace")?;
 
-    let mut grades: BTreeMap<String, f64> = BTreeMap::new();
-    let mut foundational_ids: Vec<mneme_core::RecordId> = Vec::new();
-    let mut moderate_ids: Vec<mneme_core::RecordId> = Vec::new();
+    let mut grades: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut foundational_ids: Vec<mneme_core::RecordId> = Vec::with_capacity(5);
+    let mut moderate_ids: Vec<mneme_core::RecordId> = Vec::with_capacity(10);
     let mut ep_counter: u16 = 1;
 
     // Commit strictly in chronological order (days 1..30) to obey HLC monotonicity.
     // 1. Days 1..5: 5 foundational beliefs (grade = 3.0).
     for idx in 1_u16..=5_u16 {
-        clock.store(day_ts(i64::from(idx)).nanos(), Ordering::SeqCst);
+        clock.store(
+            day_ts(i64::from(idx)).nanos(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         let (claim_id, _, _, _) = commit_accepted_claim(
             &mut workspace,
             &scope,
@@ -588,13 +665,13 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
                 text: &format!("Foundational architectural principle #{idx} verified repeatedly."),
                 valid_time: mneme_core::ValidTime::always(),
             },
-        );
+        )?;
         grades.insert(claim_id.to_hex(), 3.0);
         foundational_ids.push(claim_id);
     }
 
     // 2. Day 6: 10 moderate beliefs (grade = 1.0).
-    clock.store(day_ts(6).nanos(), Ordering::SeqCst);
+    clock.store(day_ts(6).nanos(), std::sync::atomic::Ordering::SeqCst);
     for idx in 6_u16..=15_u16 {
         let (claim_id, _, _, _) = commit_accepted_claim(
             &mut workspace,
@@ -606,7 +683,7 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
                 text: &format!("Moderately corroborated design decision #{idx}."),
                 valid_time: mneme_core::ValidTime::always(),
             },
-        );
+        )?;
         grades.insert(claim_id.to_hex(), 1.0);
         moderate_ids.push(claim_id);
     }
@@ -615,9 +692,12 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
     //    interleaved with 70 single-session trivial notes (days 25..29).
     for session in 0_i64..10_i64 {
         let session_day = 7 + session * 2;
-        clock.store(day_ts(session_day).nanos(), Ordering::SeqCst);
+        clock.store(
+            day_ts(session_day).nanos(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         for &claim_id in &foundational_ids {
-            commit_referencing_episode(&mut workspace, &scope, ep_counter, claim_id, session_day);
+            commit_referencing_episode(&mut workspace, &scope, ep_counter, claim_id, session_day)?;
             ep_counter = ep_counter.saturating_add(1);
         }
         if session < 2 {
@@ -628,7 +708,7 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
                     ep_counter,
                     claim_id,
                     session_day,
-                );
+                )?;
                 ep_counter = ep_counter.saturating_add(1);
             }
         }
@@ -644,7 +724,7 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
         } else {
             28
         };
-        clock.store(day_ts(day).nanos(), Ordering::SeqCst);
+        clock.store(day_ts(day).nanos(), std::sync::atomic::Ordering::SeqCst);
         let (claim_id, _, _, _) = commit_accepted_claim(
             &mut workspace,
             &scope,
@@ -655,26 +735,27 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
                 text: &format!("One-off ephemeral scratch note #{idx}."),
                 valid_time: mneme_core::ValidTime::always(),
             },
-        );
+        )?;
         grades.insert(claim_id.to_hex(), 0.0);
     }
 
-    let req = WorkspaceQueryRequest {
+    let req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: String::new(),
         scope: Some(scope),
         at: day_ts(30),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
 
-    let lifo = workspace_query(&mut workspace, &req).expect("lifo query");
-    let actr = workspace_query_with_options(
+    let lifo =
+        mneme_cli::globalworkspace::workspace_query(&mut workspace, &req).expect("lifo query");
+    let actr = mneme_cli::globalworkspace::workspace_query_with_options(
         &mut workspace,
         &req,
-        &WorkspaceQueryOptions {
-            ranking_policy: RankingPolicy::SalienceActR,
+        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::SalienceActR,
             calibration: None,
         },
     )
@@ -714,14 +795,16 @@ fn salience_actr_beats_lifo_on_100_claim_priming_ndcg5() {
         assert!(item.salience_activation.is_some());
         assert!(item.independent_event_count.unwrap_or(0) >= 10);
     }
+    Ok(())
 }
 
 #[test]
-fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absence() {
-    let (_temp, mut workspace, _clock) = new_step_workspace(1);
+fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, mut workspace, _clock) = new_step_workspace(1)?;
     let scope =
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "abstain").expect("scope");
-    let subject = commit_entity(&mut workspace, &scope, 1, "storage");
+    let subject = commit_entity(&mut workspace, &scope, 1, "storage")?;
 
     commit_accepted_claim(
         &mut workspace,
@@ -733,7 +816,7 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
             text: "The storage engine persists content blocks using BLAKE3 digests and Zstd frames.",
             valid_time: mneme_core::ValidTime::always(),
         },
-    );
+    )?;
     commit_accepted_claim(
         &mut workspace,
         &scope,
@@ -744,24 +827,24 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
             text: "The backup schedule runs nightly over encrypted snapshots.",
             valid_time: mneme_core::ValidTime::always(),
         },
-    );
+    )?;
 
     // Calibrate an offline CRC profile with both answerable and `_abs` samples.
-    let mut cal_samples = Vec::new();
+    let mut cal_samples = Vec::with_capacity(35);
     for idx in 0_u32..20_u32 {
-        let mut gold = BTreeSet::new();
+        let mut gold = std::collections::BTreeSet::new();
         gold.insert(format!("gold-{idx}"));
-        cal_samples.push(CalibrationSample {
+        cal_samples.push(mneme_eval::benchmark::conformal::CalibrationSample {
             query_id: format!("ans-{idx}"),
             is_abstention: false,
             gold_ids: gold,
             candidates: vec![
-                ScoredCandidate {
+                mneme_eval::benchmark::conformal::ScoredCandidate {
                     id: format!("gold-{idx}"),
                     pre_rrf_score: 0.72,
                     bytes: 200,
                 },
-                ScoredCandidate {
+                mneme_eval::benchmark::conformal::ScoredCandidate {
                     id: format!("noise-{idx}"),
                     pre_rrf_score: 0.12,
                     bytes: 200,
@@ -770,20 +853,20 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
         });
     }
     for idx in 0_u32..15_u32 {
-        cal_samples.push(CalibrationSample {
+        cal_samples.push(mneme_eval::benchmark::conformal::CalibrationSample {
             query_id: format!("lme_{idx}_abs"),
             is_abstention: true,
-            gold_ids: BTreeSet::new(),
-            candidates: vec![ScoredCandidate {
+            gold_ids: std::collections::BTreeSet::new(),
+            candidates: vec![mneme_eval::benchmark::conformal::ScoredCandidate {
                 id: format!("stopword-{idx}"),
                 pre_rrf_score: 0.18 + f64::from(idx % 5) * 0.03,
                 bytes: 200,
             }],
         });
     }
-    let profile = calibrate_profile(
+    let profile = mneme_eval::benchmark::conformal::calibrate_profile(
         &cal_samples,
-        &ProfileInputs {
+        &mneme_eval::benchmark::conformal::ProfileInputs {
             score_mode: "lexical".to_owned(),
             index_version: mneme_recall::LEXICAL_INDEX_VERSION.to_owned(),
             dataset_digest: "sha256:test-lme".to_owned(),
@@ -799,20 +882,20 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
         .expect("abstention config");
 
     // 1. Answerable query returns evidence with abstained == false.
-    let answerable_req = WorkspaceQueryRequest {
+    let answerable_req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: "storage engine BLAKE3 digests Zstd frames".to_owned(),
         scope: Some(scope.clone()),
         at: day_ts(2),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let ans_bundle = workspace_query_with_options(
+    let ans_bundle = mneme_cli::globalworkspace::workspace_query_with_options(
         &mut workspace,
         &answerable_req,
-        &WorkspaceQueryOptions {
-            ranking_policy: RankingPolicy::Default,
+        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::Default,
             calibration: Some(abs_config.clone()),
         },
     )
@@ -829,20 +912,20 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
 
     // 2. Unanswerable `_abs`-style query matching only a weak stopword/partial term abstains
     //    cleanly while strictly keeping absence_established == false.
-    let unanswerable_req = WorkspaceQueryRequest {
+    let unanswerable_req = mneme_cli::globalworkspace::WorkspaceQueryRequest {
         query: "the quantum unicorn telemetry zephyr mars schedule".to_owned(),
         scope: Some(scope),
         at: day_ts(2),
         max_items: 5,
         max_bytes: 32_768,
-        disputed_policy: DisputedPolicy::Exclude,
+        disputed_policy: mneme_cli::globalworkspace::DisputedPolicy::Exclude,
         actor: ACTOR.to_owned(),
     };
-    let abs_bundle = workspace_query_with_options(
+    let abs_bundle = mneme_cli::globalworkspace::workspace_query_with_options(
         &mut workspace,
         &unanswerable_req,
-        &WorkspaceQueryOptions {
-            ranking_policy: RankingPolicy::Default,
+        &mneme_cli::globalworkspace::WorkspaceQueryOptions {
+            ranking_policy: mneme_cli::globalworkspace::RankingPolicy::Default,
             calibration: Some(abs_config),
         },
     )
@@ -857,4 +940,5 @@ fn workspace_bundle_surfaces_conformal_abstention_signal_without_claiming_absenc
     assert!(abs_signal.omitted_below_threshold >= 1);
     assert!(!abs_signal.absence_established);
     assert_eq!(abs_signal.profile_digest, profile.profile_digest);
+    Ok(())
 }

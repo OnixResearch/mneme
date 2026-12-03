@@ -22,7 +22,16 @@ fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn workspace_command(base: &str, key: &str) -> serde_json::Value {
+fn stop_server(child: &mut std::process::Child) {
+    if child.kill().is_err() {
+        // The fake server may have exited before cleanup; the test body asserts the outcome.
+    }
+    if child.wait().is_err() {
+        // A concurrent wait already reaped the child; cleanup is best-effort.
+    }
+}
+
+fn workspace_command((base, key): (&str, &str)) -> serde_json::Value {
     let records: Vec<serde_json::Value> = mneme_core::fixtures::fixture_batch()
         .iter()
         .map(|record| mneme_core::encode_value(&record.to_value()))
@@ -52,7 +61,7 @@ fn init_populated_workspace(root: &std::path::Path) {
     let cmd_file = root.parent().unwrap().join("commit.json");
     std::fs::write(
         &cmd_file,
-        serde_json::to_string(&workspace_command(&base, "sync-cli-1")).unwrap(),
+        serde_json::to_string(&workspace_command((&base, "sync-cli-1"))).unwrap(),
     )
     .unwrap();
     let commit = run(&["workspace", "commit", root_str, cmd_file.to_str().unwrap()]);
@@ -254,8 +263,7 @@ fn cli_sync_peer_management_serve_pull_repull_and_verify() {
     assert_eq!(revoke_json["action"], "revoked");
     assert_eq!(revoke_json["allowlistCount"], 0);
 
-    let _ = serve.kill();
-    let _ = serve.wait();
+    stop_server(&mut serve);
 
     // 9. Commit an incremental record on source and pull delta via RBSR.
     let status_a = run(&["workspace", "status", source_str]);
@@ -407,8 +415,7 @@ fn cli_sync_peer_management_serve_pull_repull_and_verify() {
         serde_json::from_str(&stdout(&verify_final)).unwrap();
     assert_eq!(verify_final_json["healthy"], true);
 
-    let _ = serve_2.kill();
-    let _ = serve_2.wait();
+    stop_server(&mut serve_2);
 }
 
 #[test]
@@ -659,8 +666,7 @@ fn cli_sync_cap_grant_delegate_pull_and_offline_revocation() {
     assert_eq!(pull_c_json["disposition"], "restored");
     assert_eq!(pull_c_json["verifyHealthy"], true);
 
-    let _ = serve.kill();
-    let _ = serve.wait();
+    stop_server(&mut serve);
 
     // 7. Source revokes root token offline and exports revocations; list shows revoked=true.
     let revoke = run(&[
@@ -757,8 +763,7 @@ fn cli_sync_cap_grant_delegate_pull_and_offline_revocation() {
     ]);
     assert!(!blocked_pull.status.success());
 
-    let _ = serve_2.kill();
-    let _ = serve_2.wait();
+    stop_server(&mut serve_2);
 }
 
 #[test]

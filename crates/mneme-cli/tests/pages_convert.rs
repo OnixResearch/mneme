@@ -5,7 +5,7 @@
     no_expect,
     clippy::unwrap_used,
     clippy::expect_used
-)]
+)] // fixtures fail at the assertion point, not a production path
 
 fn scope() -> mneme_core::ScopeId {
     mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
@@ -65,8 +65,8 @@ fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
         offsets.push(pdf.len());
         pdf.extend_from_slice(obj.as_bytes());
     }
-    let xref_offset = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    let xref_offset_bytes = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len().saturating_add(1)).as_bytes());
     pdf.extend_from_slice(b"0000000000 65535 f \n");
     for offset in offsets {
         pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
@@ -74,8 +74,8 @@ fn build_fixture_pdf(title: Option<&str>, lines: &[&str]) -> Vec<u8> {
     let info_ref = if title.is_some() { " /Info 6 0 R" } else { "" };
     pdf.extend_from_slice(
         format!(
-            "trailer\n<< /Size {}{info_ref} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
-            objects.len() + 1
+            "trailer\n<< /Size {}{info_ref} /Root 1 0 R >>\nstartxref\n{xref_offset_bytes}\n%%EOF\n",
+            objects.len().saturating_add(1)
         )
         .as_bytes(),
     );

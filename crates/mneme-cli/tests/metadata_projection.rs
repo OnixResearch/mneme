@@ -1,12 +1,10 @@
 //! End-to-end CLI tests for `mneme document list`, `mneme entity find`, and
 //! `mneme record show` backed by the SQLite metadata projection.
-#![allow(unknown_lints, no_unwrap)]
-#![allow(clippy::expect_used)]
-
-use std::process::Command;
+#![allow(unknown_lints, no_unwrap)] // fixtures fail at the assertion point, not a production path
+#![allow(clippy::expect_used)] // fixtures fail at the assertion point, not a production path
 
 fn run_mneme(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_mneme"))
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(args)
         .output()
         .expect("run mneme binary")
