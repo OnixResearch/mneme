@@ -422,6 +422,8 @@
                 cd source
                 node scripts/check-docs.mjs
                 node --test scripts/test-check-docs.mjs
+                node scripts/check-repo-policy.mjs
+                node --test scripts/test-repo-policy.mjs
                 touch "$out"
               '';
           loop-control =

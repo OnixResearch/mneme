@@ -67,7 +67,7 @@ jobs:
       - name: Verify mneme-core pin consistency
         run: node scripts/verify-core-dependency.mjs verify
       - name: Run candidate gate and loop-control tests
-        run: node --test scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs
+        run: node --test scripts/test-repo-policy.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs
       - name: Install Nix
         uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
       - name: Fetch public OnixResearch sources over HTTPS

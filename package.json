@@ -11,8 +11,9 @@
     "spec:status": "node scripts/openspec.mjs status --all",
     "spec:validate": "node scripts/openspec.mjs validate --all --strict --no-interactive",
     "check:docs": "node scripts/check-docs.mjs",
-    "check": "npm run spec:validate && npm run check:docs && npm run check:tooling",
-    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs"
+    "check:policy": "node scripts/check-repo-policy.mjs",
+    "check": "npm run spec:validate && npm run check:docs && npm run check:policy && npm run check:tooling",
+    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-repo-policy.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "1.17.0"
