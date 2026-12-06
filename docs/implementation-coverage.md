@@ -952,7 +952,7 @@ Archived 2026-11-13 as
 | --- | --- | --- | --- |
 | Independently owned engine; a headless consumer builds it | Private `OnixResearch/mneme-core` owns eleven libraries and proofs at `3a6096609c598c7031e7035878fef4daa41b7ee9`; 75 relevant source commits and 128 crate/proof file identities preserved | Campaign: 686 Rust tests, warnings-denied Clippy, strict Octet clean, full-catalog Octet with 1,474 accepted identities and 0 new/0 stale, and `just proofs`; no frontend dependencies | reported for the selected engine revision; final source-bound controller result is in the progress log |
 | One immutable engine revision; application builds without a sibling | Cargo Git revisions, `flake.lock` NAR hash and Nix vendoring select the same source; old backend copies removed | `scripts/test-core-dependency.mjs` rejects divergent or local source pins; application Nix package builds in the sandbox; default consumer proof smoke used a writable locked-source copy, not a sibling | passed |
-| Verification coverage survives extraction; consumer verifies the selected engine | Completion controller retains exact engine checks/proofs plus all application gates and twenty-six product capabilities | 128 theorems over 47 functions; 340 application Rust tests; 243 acceptance cases, every required capability satisfied; baseline split preserves all 2,327 identities | campaign results reported; final source-bound controller result is in the progress log |
+| Verification coverage survives extraction; consumer verifies the selected engine | Completion controller retains exact engine checks/proofs plus all application gates and the product capabilities then planned | 128 theorems over 47 functions; 340 application Rust tests; 243 acceptance cases, every required capability satisfied; baseline split preserves all 2,327 identities | campaign results reported; final source-bound controller result is in the progress log |
 
 ## Memory evaluation (`add-memory-evaluation`)
 
@@ -1519,8 +1519,7 @@ The active changes have separate evidence requirements:
 
 ## Open items and limits
 
-The eighty-two archived changes cover sixty-eight product capabilities and
-fourteen tooling changes. Their product capabilities in
+Archived product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 have a registered required suite set. The five active capture changes are
 listed above. Source-bound gate results are in the

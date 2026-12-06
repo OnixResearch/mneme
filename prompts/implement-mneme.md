@@ -5,11 +5,9 @@ and durable external memory for agents. This file is the recurring OMP loop
 prompt. Execute the work; do not merely propose another plan. Each invocation
 must advance a coherent, testable slice or record a concrete blocker. Continue
 across iterations until the whole OpenSpec plan is implemented and verified.
-The plan contains thirty-seven changes: twenty-six product capabilities and
-eleven tooling capabilities. All thirty-seven are implemented and archived.
-On a complete plan, confirm that state and stop instead of inventing
-more scope. A first vertical slice is a
-milestone, not the finish line.
+`docs/plan.json` lists the changes and their status. When every change is
+implemented and archived, confirm that state and stop instead of inventing more
+scope. A first vertical slice is a milestone, not the finish line.
 
 ## Authority, language, and scope
 
@@ -39,8 +37,7 @@ pass `nix flake check`. Use the same pinned Rust toolchain for the development
 shell, application derivations, and checks. Never substitute an unrelated host
 toolchain silently or leave fake dependency hashes in committed Nix expressions.
 
-Preserve all twenty-six product capabilities, the eleven tooling
-capabilities, and their requirements. Do not make completion easier by deleting
+Preserve every planned capability and its requirements. Do not make completion easier by deleting
 tasks, weakening scenarios, excluding difficult tests, returning hard-coded
 fixtures, or relabeling required work as deferred.
 Necessary design corrections must be recorded with rationale and retained
@@ -100,12 +97,12 @@ task list alone is not completion. Leave the next step ready for the next loop.
 
 The repository supplies specifications, planning checks, a development shell,
 loop infrastructure, the application Rust workspace, the evaluation harness,
-and a Nix application package with Rust checks. The eleven backend libraries
-and kernel proofs belong to the exact selected private mneme-core revision;
+and a Nix application package with Rust checks. The backend libraries
+and kernel proofs belong to the exact selected mneme-core revision;
 do not recreate local copies or drop upstream verification. Items 1–5 below are the setup steps
 that established this infrastructure; treat them as established to verify and
-extend, not as work to recreate. The current plan is complete; a further change
-starts from docs/plan.json and docs/implementation-progress.md.
+extend, not as work to recreate. A further change starts from docs/plan.json and
+docs/implementation-progress.md.
 
 1. Enter `nix develop`, run `just setup` and `just check`, and record the baseline.
    Set docs/plan.json state to `active` before completing product tasks. Set the

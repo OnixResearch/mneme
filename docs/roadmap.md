@@ -1,8 +1,7 @@
 # Roadmap and dependency plan
 
-Eighty-two changes (sixty-eight product capabilities and fourteen tooling
-capabilities) are implemented and archived. Phase 20 remains active.
-The eleven issue-driven changes were archived on 2026-11-14. The measured
+[plan.json](plan.json) records which changes are implemented, archived or still
+active. The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
 remains opt-in; all 28 bounded model-extractor calls were malformed, so
 deterministic consolidation remains the default. The #17 manifest-reuse

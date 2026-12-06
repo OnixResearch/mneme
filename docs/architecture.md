@@ -1,6 +1,6 @@
 # Architecture
 
-Status: admitted plan complete, 2026-11-14. Normative behavior lives in the
+[`plan.json`](plan.json) records which changes are implemented. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. The archived baseline includes
 the typed-record contract, SQLite/blob workspace coordinator,
@@ -13,10 +13,10 @@ Markdown notes, folder vaults, note navigation, the notes-first surface,
 structured views, vault sync, desktop reach, rendered editing, paste and
 drop, recognized media text review, voice notes, media exchange, the decision
 workspace, project direction, visual system and launcher).
-All fourteen tooling capabilities, including versioned work projection,
+The tooling capabilities, including versioned work projection,
 candidate-slice verification, admitted-work assurance, reader-candidate
 qualification, the OBLIQ benchmark, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the sixty-eight product capabilities. The
+measurement, are archived alongside the product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17
@@ -64,7 +64,7 @@ fixtures. This language decision supersedes earlier JavaScript adapter proposals
 | Repository | Owned code | Dependency boundary |
 | --- | --- | --- |
 | `OnixResearch/mneme` | `mneme-notes` (pure notes core), `mneme-desktop`, `mneme-tablet` (stylus input on Wayland), `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
-| [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core) | Eleven backend libraries, their tests, `proofs/kernel` and the proof verifier | No desktop, CLI, Rats or Iced dependencies; independent Rust, lint and proof verification |
+| [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core) | The backend libraries, their tests, `proofs/kernel` and the proof verifier | No desktop, CLI, Rats or Iced dependencies; independent Rust, lint and proof verification |
 
 The engine is headless, not wholly pure: its store, retention, document and
 process adapters perform effects. Only `mneme-kernel` is the dependency-free

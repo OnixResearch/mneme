@@ -6,7 +6,7 @@ Status: concluded, **NO-GO** (2026-11-16). [Mneme #5](https://github.com/OnixRes
 
 [plan.json](plan.json) is the required implementation inventory. [experiments.json](experiments.json) separately registers `add-optional-inet-compute` and `add-inet-result-admission` with `completionScope: optional`; they add no required obligation and no required change depends on them.
 
-The adapter, `mneme_eval::inet`, and the command `mneme eval inet` live in the application. Noble runs as a separate pinned process; the private [mneme-core engine](https://github.com/OnixResearch/mneme-core) and its pin are unchanged. The consumer check for Lattice results, `mneme_eval::inet::consumer`, is described [below](#consumer-admission-of-lattice-results).
+The adapter, `mneme_eval::inet`, and the command `mneme eval inet` live in the application. Noble runs as a separate pinned process; the [mneme-core engine](https://github.com/OnixResearch/mneme-core) and its pin are unchanged. The consumer check for Lattice results, `mneme_eval::inet::consumer`, is described [below](#consumer-admission-of-lattice-results).
 
 ## What was measured
 

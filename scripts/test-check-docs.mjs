@@ -7,6 +7,7 @@ import test from 'node:test';
 
 const checker = await readFile(new URL('./check-docs.mjs', import.meta.url), 'utf8');
 const experimentsHelper = await readFile(new URL('./experiments.mjs', import.meta.url), 'utf8');
+const coreDependency = await readFile(new URL('./verify-core-dependency.mjs', import.meta.url), 'utf8');
 const id = 'add-example';
 const capability = 'example';
 const suite = 'example/basic';
@@ -40,6 +41,7 @@ async function fixture(t) {
   );
   await write('scripts/check-docs.mjs', checker);
   await write('scripts/experiments.mjs', experimentsHelper);
+  await write('scripts/verify-core-dependency.mjs', coreDependency);
   await write('docs/experiments.json', JSON.stringify({
     formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [],
   }));
@@ -190,6 +192,24 @@ test('complete plans reject pending changes', async (t) => {
   f.plan.state = 'complete';
   await f.savePlan();
   fails(f.run(), /complete plan requires implemented status/);
+});
+
+test('stated totals must equal their source', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/architecture.md', '# Architecture\n\nThe plan has twenty-six product capabilities.\n');
+  fails(f.run(), /docs\/architecture\.md:3: states "twenty-six product capabilities" but there are 1 product capabilities in docs\/plan\.json/);
+  await f.write('docs/architecture.md', '# Architecture\n\nThe engine owns eleven headless backend libraries.\n');
+  fails(f.run(), /states "eleven headless backend libraries" but there are 12 pinned engine crates/);
+  await f.write('docs/architecture.md', '# Architecture\n\nOne product capability; twelve backend libraries; the product capabilities are in plan.json.\n\n```text\n3 tooling capabilities\n```\n');
+  succeeds(f.run());
+});
+
+test('only a complete plan may be described as complete', async (t) => {
+  const f = await fixture(t);
+  await f.write('prompts/implement-mneme.md', '# Prompt\n\nThe current plan is complete.\n');
+  fails(f.run(), /prompts\/implement-mneme\.md:3: "current plan is complete" contradicts docs\/plan\.json \(state proposal-only\)/);
+  await f.archive();
+  succeeds(f.run());
 });
 
 test('proposal-only plans reject lifecycle progress and checked tasks', async (t) => {

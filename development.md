@@ -1,14 +1,13 @@
 # Development with Nix
 
-Mneme's product implementation is Rust. This repository owns the three-crate
-application workspace (`mneme-desktop`, `mneme-eval`, `mneme-cli`) and pins
-eleven headless backend libraries from private
+Mneme's product implementation is Rust. This repository owns the application
+workspace in `crates/` and pins the headless backend libraries from
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core). The engine
 owns storage, memory, recall, documents, the transport-neutral agent API and
 the verified kernel; this repository owns UI, CLI/MCP transport and application
-acceptance. All thirty-seven changes in the admitted plan (twenty-six product
-and eleven tooling capabilities) are implemented and archived; the
-[implementation prompt](prompts/implement-mneme.md) records the project rules.
+acceptance. [`docs/plan.json`](docs/plan.json) records which changes are
+implemented; the [implementation prompt](prompts/implement-mneme.md) records the
+project rules.
 
 ## Enter the shell
 

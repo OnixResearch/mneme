@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditOptionalChange, directoryEntries, loadOptionalPlanning } from './experiments.mjs';
 import { expectedCapabilities } from './required-capabilities.mjs';
+import { CORE_CRATES } from './verify-core-dependency.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const errors = [];
@@ -336,6 +337,57 @@ for (const file of statusFiles) {
     } else if (stated !== null && stated !== productCapabilities.size) {
       const productCount = productCapabilities.size === 1 ? '1 product capability' : `${productCapabilities.size} product capabilities`;
       fail(`${file}: status prose claims ${claim[1]} planned capabilities but docs/plan.json has ${productCount}`);
+    }
+  }
+}
+
+// Prose totals restate docs/plan.json, docs/experiments.json and the engine
+// pin. A stated total must be the current one, and only a complete plan may be
+// called complete; prose that links the source instead never goes stale.
+const toolingChanges = plan.changes.filter((change) => change.kind === 'tooling').length;
+// An untrusted optional inventory already failed above; its total is unknown.
+const experimentChanges = optionalPlanning.trusted ? optionalPlanning.optional.size : null;
+const tensWords = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+function statedNumber(word) {
+  const lower = word.toLowerCase();
+  if (/^\d+$/.test(lower)) return Number(lower);
+  if (numberWords.has(lower)) return numberWords.get(lower);
+  const [tens, unit] = lower.split('-');
+  const tensIndex = tensWords.indexOf(tens);
+  if (tensIndex < 0) return null;
+  const unitValue = unit === undefined ? 0 : numberWords.get(unit);
+  return unitValue !== undefined && unitValue < 10 ? 20 + 10 * tensIndex + unitValue : null;
+}
+const numeral = String.raw`(\d+|[a-z]+(?:-[a-z]+)?)`;
+const totalClaims = [
+  [String.raw`${numeral} changes \(\s*${numeral} product capabilit`, plan.changes.length, 'changes in docs/plan.json'],
+  [String.raw`${numeral} product capabilit(?:y|ies)\b`, productCapabilities.size, 'product capabilities in docs/plan.json'],
+  [String.raw`${numeral} tooling capabilit(?:y|ies)\b`, toolingChanges, 'tooling capabilities in docs/plan.json'],
+  [String.raw`${numeral} optional experiments?\b`, experimentChanges, 'changes in docs/experiments.json'],
+  [String.raw`${numeral} (?:headless )?(?:backend|engine) (?:libraries|crates)\b`, CORE_CRATES.length, 'pinned engine crates'],
+].map(([source, expected, owner]) => ({ pattern: new RegExp(String.raw`\b${source}`, 'gi'), expected, owner }));
+const planCompleteClaim = /\b(?:current|admitted)\s+plan\s+(?:is\s+)?complete\b|\bcomplete\s+for\s+the\s+admitted\s+plan\b/gi;
+const totalFiles = [
+  'README.md', 'AGENTS.md', 'development.md', 'prompts/implement-mneme.md', 'skills/mneme/SKILL.md',
+  'docs/architecture.md', 'docs/reuse.md', 'docs/roadmap.md', 'docs/implementation-loop.md',
+  'docs/implementation-coverage.md', 'openspec/specs/README.md',
+];
+for (const file of totalFiles) {
+  if (!await exists(path.join(root, file))) continue;
+  const prose = withoutFences(await read(file));
+  const lineOf = (index) => prose.slice(0, index).split('\n').length;
+  for (const { pattern, expected, owner } of totalClaims) {
+    if (expected === null) continue;
+    for (const match of prose.matchAll(pattern)) {
+      const stated = statedNumber(match[1]);
+      if (stated !== null && stated !== expected) {
+        fail(`${file}:${lineOf(match.index)}: states "${match[0]}" but there are ${expected} ${owner}; link the source instead of restating its total`);
+      }
+    }
+  }
+  if (plan.state !== 'complete') {
+    for (const match of prose.matchAll(planCompleteClaim)) {
+      fail(`${file}:${lineOf(match.index)}: "${match[0]}" contradicts docs/plan.json (state ${plan.state})`);
     }
   }
 }

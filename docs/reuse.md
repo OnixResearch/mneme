@@ -9,7 +9,7 @@ and integration repository; its own headless backend is extracted into private
 
 The engine is extracted from Mneme at
 `b77325d65aa2904f45234d1d9029081988a9b981`, not copied from any third-party
-application. It owns the eleven backend crates, their tests and kernel proofs;
+application. It owns the backend crates, their tests and kernel proofs;
 Mneme retains desktop, CLI and application evaluation. The extraction preserves
 75 relevant commits and initially matched all 128 crate/proof files byte for
 byte. Cargo and Nix consume an exact engine revision, and the application
