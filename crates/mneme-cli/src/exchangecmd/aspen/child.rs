@@ -127,7 +127,7 @@ fn wait_until(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
 ) -> Result<std::process::ExitStatus, Diagnostic> {
-    let Some(deadline) = std::time::Instant::now().checked_add(timeout) else {
+    let Some(deadline) = crate::clock::monotonic_now().checked_add(timeout) else {
         stop(child);
         return Err(Diagnostic::DeadlineExceeded);
     };
@@ -141,7 +141,7 @@ fn wait_until(
                 return Err(Diagnostic::Failed);
             }
         }
-        if std::time::Instant::now() >= deadline {
+        if crate::clock::monotonic_now() >= deadline {
             stop(child);
             eprintln!(
                 "aspen relay: child exceeded its {} ms deadline and was killed",
@@ -171,7 +171,9 @@ struct Captured {
 /// Keep at most `cap` bytes and drain the rest, so the child never blocks on
 /// a full pipe while the relay waits for it.
 fn read_capped(reader: impl std::io::Read, cap: usize) -> std::io::Result<Captured> {
-    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+    let limit = u64::try_from(cap)
+        .map_err(std::io::Error::other)?
+        .saturating_add(1);
     let mut limited = reader.take(limit);
     let mut bytes = Vec::new();
     limited.read_to_end(&mut bytes)?;

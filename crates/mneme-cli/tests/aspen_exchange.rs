@@ -98,7 +98,12 @@ struct Relay {
 }
 
 impl Relay {
+    /// Start a relay, first initializing `store` when it does not exist yet
+    /// (serving never initializes a store itself).
     fn start(socket: &std::path::Path, store: &std::path::Path, extra: &[&str]) -> Self {
+        if !store.exists() {
+            report(&["exchange", "aspen-init-store", "--store", path_text(store)]);
+        }
         let child = mneme()
             .args(serve_args(socket, store, extra))
             .spawn()
@@ -441,7 +446,8 @@ fn aspen_relay_answers_granted_recall_and_datalog_and_refuses_everything_else() 
     assert_eq!(result["eligibilityGeneration"], 1);
     assert_eq!(result["outOfScopeDropped"], 0);
     let hits = result["hits"].as_array().expect("hits");
-    assert!(!hits.is_empty() && hits.len() <= 4, "{result}");
+    assert!(!hits.is_empty(), "{result}");
+    assert!(hits.len() <= 4, "{result}");
     assert_eq!(hits[0]["entity"], fixture_id(1).as_str(), "{result}");
     assert!(
         hits.iter()
@@ -956,31 +962,304 @@ fn aspen_barriers_only_advance_and_fence_stale_bundles() {
         &relay.raw(&put("put-bundle", "node-q", &bundle_rel, &bundle_bytes)),
         "needs a signed manifest",
     );
-    // Behind a barrier, a manifest no trusted key verifies is refused, however
+    // A manifest no trusted key verifies is refused to a scoped peer, however
     // current it claims to be.
     let unverifiable = body("node-q", "user:shared", 99);
     assert_refused(
         &relay.raw(&signed_put("node-q", &unverifiable, "0".repeat(128))),
-        "unverifiable bundle",
+        "not verified by a currently trusted device key",
     );
 
-    // Once the peer's own generation reaches the barrier it is admitted again.
+    // Reaching the barrier's generation number proves nothing: generation 3
+    // with this workspace's digest is a conflicting head behind barrier
+    // generation 3 with digest `a`, and is refused.
     report(&["workspace", "barrier", path_text(&root_a)]);
     report(&["workspace", "barrier", path_text(&root_a)]);
-    let current = run_mneme_with_config(&cfg_a, &push_args).expect("current push");
+    let conflicting = run_mneme_with_config(&cfg_a, &push_args).expect("conflicting push");
+    assert!(!conflicting.status.success());
     assert!(
-        current.status.success(),
+        String::from_utf8_lossy(&conflicting.stderr).contains("verifiable descendant"),
         "{}",
-        String::from_utf8_lossy(&current.stderr)
+        String::from_utf8_lossy(&conflicting.stderr)
     );
-    let current: serde_json::Value = serde_json::from_slice(&current.stdout).expect("push json");
-    assert_eq!(current["scopeHeads"][0]["eligibilityGeneration"], 3);
+    // And a higher generation cannot advance a lineage-free barrier.
+    let unproven = refusal(&with(
+        &target,
+        &["--generation", "4", "--head-digest", &digest_b],
+    ));
+    assert!(
+        unproven.contains("not a verifiable descendant"),
+        "{unproven}"
+    );
     let relisted = relay.raw(&list);
     assert_eq!(
-        relisted["entries"].as_array().map(Vec::len),
-        Some(1),
+        relisted["entries"].as_array().map_or(0, Vec::len),
+        0,
         "{relisted}"
     );
+}
+
+#[test]
+fn aspen_barriers_admit_only_the_barrier_head_or_a_proven_descendant() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_a = dir.path().join("ws-a");
+    let root_c = dir.path().join("ws-c");
+    let cfg_a = dir.path().join("cfg-a");
+    std::fs::create_dir_all(&cfg_a).expect("cfg a");
+    for (root, record, label) in [
+        (&root_a, "66666666666666666666666666666661", "Lineage A"),
+        (&root_c, "66666666666666666666666666666662", "Lineage C"),
+    ] {
+        let genesis = init_workspace(root);
+        commit(
+            root,
+            &entity_command(
+                &genesis,
+                ("user", "shared"),
+                (record, "77777777777777777777777777777771"),
+                label,
+            ),
+            &dir.path().join("seed.json"),
+        );
+    }
+    let trusted = export_identity(&cfg_a, &root_a, &dir.path().join("first-export"));
+    let authority = "ucan:sync";
+    let sync_grant = grant(authority, "push,pull,barrier", "user:shared");
+    let relay = Relay::start(
+        &dir.path().join("lineage.sock"),
+        &dir.path().join("lineage-store"),
+        &["--grant", &sync_grant, "--trusted-peer", &trusted],
+    );
+    let push = |root: &std::path::Path| {
+        run_mneme_with_config(
+            &cfg_a,
+            &[
+                "exchange",
+                "aspen-push",
+                path_text(root),
+                "--socket",
+                relay.socket(),
+                "--device",
+                "node-a",
+                "--scope",
+                "user:shared",
+                "--authority-ref",
+                authority,
+            ],
+        )
+        .expect("push")
+    };
+    let publish = |root: &std::path::Path| {
+        run_mneme(&[
+            "exchange",
+            "aspen-barrier",
+            "--socket",
+            relay.socket(),
+            "--scope",
+            "user:shared",
+            "--authority-ref",
+            authority,
+            "--workspace",
+            path_text(root),
+        ])
+    };
+    let succeeded = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("JSON report")
+    };
+    let refused_with = |output: std::process::Output, detail: &str| {
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(detail), "expected {detail:?} in {stderr}");
+    };
+
+    // The barrier is this workspace's own head, with its lineage; that exact
+    // head is admitted.
+    succeeded(publish(&root_a));
+    succeeded(push(&root_a));
+
+    // A later head of the same history proves it descends from the barrier,
+    // and the barrier may advance to it.
+    commit(
+        &root_a,
+        &entity_command(
+            &head_revision(&root_a),
+            ("user", "shared"),
+            (
+                "66666666666666666666666666666663",
+                "77777777777777777777777777777773",
+            ),
+            "Lineage A, later",
+        ),
+        &dir.path().join("advance.json"),
+    );
+    report(&["workspace", "barrier", path_text(&root_a)]);
+    let descendant = succeeded(push(&root_a));
+    assert_eq!(descendant["ancestryProofs"], 1, "{descendant}");
+    let advanced = succeeded(publish(&root_a));
+    assert_eq!(advanced["result"]["advanced"], true, "{advanced}");
+
+    // Another history, signed by the same trusted device key and carrying a
+    // higher generation, neither descends from the barrier nor moves it.
+    for _ in 0..4 {
+        report(&["workspace", "barrier", path_text(&root_c)]);
+    }
+    refused_with(push(&root_c), "verifiable descendant");
+    refused_with(publish(&root_c), "not a verifiable descendant");
+
+    // The first bundle is now behind the advanced barrier; only the
+    // descendant, which is the barrier head, stays eligible.
+    let listed = relay.raw(&serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "list-bundles",
+        "device": "node-z",
+        "authorityRefs": [authority],
+    }));
+    assert_eq!(
+        listed["entries"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
+    assert_eq!(listed["withheld"], 1, "{listed}");
+}
+
+/// Export once so the device key exists; returns `node-a=<public key>`.
+fn export_identity(
+    config: &std::path::Path,
+    root: &std::path::Path,
+    folder: &std::path::Path,
+) -> String {
+    let identity = run_mneme_with_config(
+        config,
+        &[
+            "exchange",
+            "export",
+            path_text(root),
+            path_text(folder),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+        ],
+    )
+    .expect("export");
+    assert!(
+        identity.status.success(),
+        "{}",
+        String::from_utf8_lossy(&identity.stderr)
+    );
+    let identity: serde_json::Value =
+        serde_json::from_slice(&identity.stdout).expect("export json");
+    format!(
+        "node-a={}",
+        identity["publicKey"].as_str().expect("publicKey")
+    )
+}
+
+#[test]
+fn aspen_relay_withdraws_bundles_whose_verifying_key_is_no_longer_trusted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_a = dir.path().join("ws-a");
+    let cfg_a = dir.path().join("cfg-a");
+    std::fs::create_dir_all(&cfg_a).expect("cfg a");
+    let genesis = init_workspace(&root_a);
+    commit(
+        &root_a,
+        &entity_command(
+            &genesis,
+            ("user", "shared"),
+            (
+                "66666666666666666666666666666664",
+                "77777777777777777777777777777774",
+            ),
+            "Rotated key",
+        ),
+        &dir.path().join("seed.json"),
+    );
+    let trusted = export_identity(&cfg_a, &root_a, &dir.path().join("first-export"));
+    let authority = "ucan:sync";
+    let sync_grant = grant(authority, "push,pull", "user:shared");
+    let socket = dir.path().join("trust.sock");
+    let store = dir.path().join("trust-store");
+    let list = serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "list-bundles",
+        "device": "node-z",
+        "authorityRefs": [authority],
+    });
+    {
+        let relay = Relay::start(
+            &socket,
+            &store,
+            &["--grant", &sync_grant, "--trusted-peer", &trusted],
+        );
+        let pushed = run_mneme_with_config(
+            &cfg_a,
+            &[
+                "exchange",
+                "aspen-push",
+                path_text(&root_a),
+                "--socket",
+                relay.socket(),
+                "--device",
+                "node-a",
+                "--scope",
+                "user:shared",
+                "--authority-ref",
+                authority,
+            ],
+        )
+        .expect("push");
+        assert!(
+            pushed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        assert_eq!(
+            relay.raw(&list)["entries"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+    // Restarted with the device key rotated, then removed: the bundle the old
+    // key verified is withheld, never served on a stale verification.
+    let rotated_key = ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let rotated = format!("node-a={rotated_key}");
+    for extra in [
+        vec!["--grant", sync_grant.as_str(), "--trusted-peer", &rotated],
+        vec!["--grant", sync_grant.as_str()],
+    ] {
+        let relay = Relay::start(&socket, &store, &extra);
+        let listed = relay.raw(&list);
+        assert_eq!(
+            listed["entries"].as_array().map_or(0, Vec::len),
+            0,
+            "{listed}"
+        );
+        assert_eq!(listed["withheld"], 1, "{listed}");
+    }
+}
+
+#[test]
+fn aspen_relay_never_reinitializes_a_lost_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    let socket = dir.path().join("relay.sock");
+    drop(Relay::start(&socket, &store, &[]));
+    std::fs::remove_dir_all(store.join(".aspen-relay")).expect("lose relay directory");
+    let lost = serve_refusal(&socket, &store, &[]);
+    assert!(lost.contains("not initialized"), "{lost}");
+    assert!(!store.join(".aspen-relay").exists());
+    let never = serve_refusal(&socket, &dir.path().join("never-initialized"), &[]);
+    assert!(never.contains("aspen-init-store"), "{never}");
 }
 
 /// Ingest a lab run whose summary is large enough to travel as chunks.

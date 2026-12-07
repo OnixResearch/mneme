@@ -3,28 +3,41 @@
 //!
 //! An artifact is served only through its committed record here, and every
 //! decision about it (admitting a put, listing it, serving a get) goes through
-//! the same eligibility check on that record: a bundle is eligible when its
-//! declared scope heads clear every recorded barrier, it is verified once any
-//! barrier exists, and the peer is granted all of its scopes; a chunk is
-//! eligible only while an eligible bundle of its device names it, digest and
-//! all. [`super::store`] persists this document durably and atomically.
+//! the same eligibility check on that record, against the relay's *current*
+//! trusted keys:
+//!
+//! - the peer must be granted every scope the bundle declares;
+//! - a bundle counts as verified only while the key that verified its signed
+//!   manifest is still the device's trusted key, so removing or rotating a key
+//!   withdraws everything it admitted;
+//! - scoped (granted) access serves only verified bundles; unverified bundles
+//!   exist only for explicit legacy exchange, and only before any barrier;
+//! - for each declared scope with a barrier, the bundle's head must be the
+//!   barrier head itself, or its signed [`Lineage`] must be proven by a stored
+//!   [`Ancestry`] to descend from the barrier's lineage. A higher generation
+//!   number alone proves nothing: without the proof the bundle is withheld.
+//!
+//! A chunk is eligible only while an eligible bundle of its device names it,
+//! digest and all. A barrier only ever moves to a verifiable descendant of
+//! itself. [`super::store`] persists this document durably and atomically.
+//!
+//! [`Lineage`]: super::lineage::Lineage
+//! [`Ancestry`]: super::lineage::Ancestry
 
-pub(super) const STATE_SCHEMA: &str = "mneme.aspen-relay-state.v2";
+pub(super) const STATE_SCHEMA: &str = "mneme.aspen-relay-state.v3";
 /// The serialized state may never exceed this; an update that would is refused.
 pub(super) const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
-/// Most scope heads one bundle may declare.
+/// Most scope heads one bundle may declare, and most ancestry proofs it keeps.
 pub(super) const MAX_SCOPE_HEADS: usize = 64;
 /// Most distinct scopes the relay records barriers or cursors for.
 const MAX_TRACKED_SCOPES: usize = 4_096;
 /// Most bundles the relay keeps committed manifests for.
-const MAX_TRACKED_BUNDLES: usize = 16_384;
+pub(super) const MAX_TRACKED_BUNDLES: usize = 16_384;
 /// Most chunks the relay keeps committed records for.
-const MAX_TRACKED_CHUNKS: usize = 65_536;
+pub(super) const MAX_TRACKED_CHUNKS: usize = 65_536;
 
-/// One `(scope, eligibility_generation, head_digest)` coordination point.
-///
-/// As a barrier it is the floor a scope's bundles must meet; as a bundle
-/// declaration it is the state the pushing workspace exported from.
+/// One `(scope, eligibility_generation, head_digest)` coordination point: the
+/// state a pushing workspace exported from.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ScopeHead {
@@ -72,6 +85,28 @@ pub(super) fn canonical_heads(heads: &[ScopeHead]) -> Result<Vec<ScopeHead>, Str
     Ok(canonical)
 }
 
+/// A scope's recorded barrier: the head every served bundle must be, or
+/// verifiably descend from.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Barrier {
+    pub(crate) scope: String,
+    pub(crate) eligibility_generation: u64,
+    pub(crate) head_digest: String,
+    /// The barrier head's place in its workspace history. Without it only the
+    /// exact barrier head is eligible, and the barrier cannot advance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lineage: Option<super::lineage::Lineage>,
+}
+
+/// A barrier write: the new head, its lineage, and the proof that it descends
+/// from the recorded barrier.
+pub(super) struct BarrierWrite {
+    pub(super) head: ScopeHead,
+    pub(super) lineage: Option<super::lineage::Lineage>,
+    pub(super) ancestry: Option<super::lineage::Ancestry>,
+}
+
 /// Whether a barrier write moved the floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BarrierChange {
@@ -89,9 +124,18 @@ pub(super) struct StoredBundle {
     pub(super) bytes: u64,
     pub(super) scope_heads: Vec<ScopeHead>,
     pub(super) chunks: Vec<super::manifest::ChunkEntry>,
-    /// The manifest's signature verified against a trusted device key and the
-    /// bundle authenticated against exactly its declared scopes.
-    pub(super) verified: bool,
+    /// The signed lineage of the declared heads (checked against them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lineage: Option<super::lineage::Lineage>,
+    /// Ancestry proofs from barrier lineages to [`Self::lineage`], one per
+    /// distinct barrier tree size, as presented with the push.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ancestry: Vec<super::lineage::Ancestry>,
+    /// The device key (64 hex digits) that verified the signed manifest and
+    /// authenticated the bundle against exactly its declared scopes; `None`
+    /// when no trusted key did. It counts only while it is still trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) verified_key: Option<String>,
 }
 
 /// The committed record of one stored chunk.
@@ -126,11 +170,18 @@ impl Stored<'_> {
     }
 }
 
+/// Who is asking, and which device keys the relay trusts right now.
+pub(super) struct Viewer<'a> {
+    pub(super) access: &'a super::access::Access,
+    /// Device → trusted exchange public key (64 hex digits).
+    pub(super) trusted: &'a std::collections::BTreeMap<String, String>,
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RelayState {
     schema: String,
-    barriers: std::collections::BTreeMap<String, ScopeHead>,
+    barriers: std::collections::BTreeMap<String, Barrier>,
     bundles: std::collections::BTreeMap<String, StoredBundle>,
     chunks: std::collections::BTreeMap<String, StoredChunk>,
     curated: std::collections::BTreeMap<String, String>,
@@ -155,15 +206,16 @@ pub(super) fn artifact_key(device: &str, rel_path: &str) -> String {
 
 impl RelayState {
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let state = serde_json::from_slice::<Self>(bytes)
-            .map_err(|error| format!("relay state is malformed: {error}"))?;
-        if state.schema != STATE_SCHEMA {
+        let schema = serde_json::from_slice::<SchemaProbe>(bytes)
+            .map_err(|error| format!("relay state is malformed: {error}"))?
+            .schema;
+        if schema != STATE_SCHEMA {
             return Err(format!(
-                "relay state has schema {:?}, expected {STATE_SCHEMA}",
-                state.schema
+                "relay state has schema {schema:?}, expected {STATE_SCHEMA}; initialize a new store and re-push from every device"
             ));
         }
-        Ok(state)
+        serde_json::from_slice::<Self>(bytes)
+            .map_err(|error| format!("relay state is malformed: {error}"))
     }
 
     /// Encode, refusing a document the relay could not read back.
@@ -179,16 +231,35 @@ impl RelayState {
         Ok(encoded)
     }
 
-    pub(super) fn barrier(&self, scope: &str) -> Option<&ScopeHead> {
+    pub(super) fn barrier(&self, scope: &str) -> Option<&Barrier> {
         self.barriers.get(scope)
     }
 
-    /// Record `head` as its scope's barrier, only ever moving the floor up.
+    /// Every object digest a committed record names.
+    pub(super) fn referenced_objects(&self) -> std::collections::BTreeSet<&str> {
+        self.bundles
+            .values()
+            .map(|bundle| bundle.sha256.as_str())
+            .chain(self.chunks.values().map(|chunk| chunk.sha256.as_str()))
+            .collect()
+    }
+
+    /// Record a barrier, only ever moving it to a verifiable descendant.
     ///
-    /// A lower generation is a regression and a different head digest at the
-    /// recorded generation is a conflicting barrier; both are refused. The same
-    /// barrier again is accepted without change.
-    pub(super) fn advance_barrier(&mut self, head: ScopeHead) -> Result<BarrierChange, String> {
+    /// A lower generation is a regression. Any other head is accepted only
+    /// when both barriers carry lineages and the write proves the recorded
+    /// one is a prefix of the new one (commits without retention keep the
+    /// generation, so a descendant may share it); anything else is refused
+    /// as a conflicting head. The same barrier again is accepted unchanged.
+    pub(super) fn advance_barrier(&mut self, write: BarrierWrite) -> Result<BarrierChange, String> {
+        let BarrierWrite {
+            head,
+            lineage,
+            ancestry,
+        } = write;
+        if let Some(lineage) = &lineage {
+            lineage.binds(head.eligibility_generation, &head.head_digest)?;
+        }
         if let Some(current) = self.barriers.get(&head.scope) {
             if head.eligibility_generation < current.eligibility_generation {
                 return Err(format!(
@@ -196,52 +267,77 @@ impl RelayState {
                     head.scope, head.eligibility_generation, current.eligibility_generation
                 ));
             }
-            if head.eligibility_generation == current.eligibility_generation {
-                if head.head_digest != current.head_digest {
-                    return Err(format!(
-                        "conflicting barrier for {} at generation {}: head digest differs from the recorded barrier",
-                        head.scope, head.eligibility_generation
-                    ));
-                }
+            let same_generation = head.eligibility_generation == current.eligibility_generation;
+            if same_generation && head.head_digest == current.head_digest {
                 return Ok(BarrierChange::Unchanged);
             }
+            descends(current, lineage.as_ref(), ancestry.as_ref()).map_err(|reason| {
+                if same_generation {
+                    format!(
+                        "conflicting barrier for {} at generation {}: head digest differs from the recorded barrier and is not a verifiable descendant of it ({reason})",
+                        head.scope, head.eligibility_generation
+                    )
+                } else {
+                    format!(
+                        "conflicting barrier for {}: generation {} is not a verifiable descendant of the recorded barrier at generation {} ({reason})",
+                        head.scope, head.eligibility_generation, current.eligibility_generation
+                    )
+                }
+            })?;
         } else if self.barriers.len() >= MAX_TRACKED_SCOPES {
             return Err(format!(
                 "relay already tracks {MAX_TRACKED_SCOPES} scope barriers"
             ));
         }
-        self.barriers.insert(head.scope.clone(), head);
+        self.barriers.insert(
+            head.scope.clone(),
+            Barrier {
+                scope: head.scope,
+                eligibility_generation: head.eligibility_generation,
+                head_digest: head.head_digest,
+                lineage,
+            },
+        );
         Ok(BarrierChange::Advanced)
     }
 
-    /// Whether a bundle declaring `heads` (verified or not) clears every barrier.
-    ///
-    /// With no barrier recorded every declared bundle is admitted. Once any
-    /// barrier exists, a bundle must be verified (its heads signed by a trusted
-    /// device key and its content covered by them), and each declared head
-    /// must reach its scope's barrier generation.
-    pub(super) fn admits(&self, heads: &[ScopeHead], verified: bool) -> Result<(), String> {
-        if heads.is_empty() {
+    /// Whether `bundle` counts as verified under the currently trusted keys.
+    fn verified(
+        bundle: &StoredBundle,
+        trusted: &std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        bundle
+            .verified_key
+            .as_ref()
+            .is_some_and(|key| trusted.get(&bundle.device) == Some(key))
+    }
+
+    /// Whether `bundle` may be served to or admitted from `viewer`, apart from
+    /// its scopes being granted (see [`Self::bundle_eligible`]).
+    fn admits(&self, bundle: &StoredBundle, viewer: &Viewer<'_>) -> Result<(), String> {
+        if bundle.scope_heads.is_empty() {
             return Err("bundle declares no scope heads".to_owned());
         }
-        if self.barriers.is_empty() {
-            return Ok(());
+        if !Self::verified(bundle, viewer.trusted) {
+            match viewer.access {
+                super::access::Access::Scoped(_) => {
+                    return Err(format!(
+                        "bundle from {} is not verified by a currently trusted device key; scoped exchange serves only verified bundles",
+                        bundle.device
+                    ));
+                }
+                super::access::Access::Legacy if !self.barriers.is_empty() => {
+                    return Err(
+                        "unverifiable bundle refused behind recorded scope barriers: no trusted key verified its manifest"
+                            .to_owned(),
+                    );
+                }
+                super::access::Access::Legacy => {}
+            }
         }
-        if !verified {
-            return Err(
-                "unverifiable bundle refused behind recorded scope barriers: no trusted key verified its manifest"
-                    .to_owned(),
-            );
-        }
-        for head in heads {
-            let Some(barrier) = self.barriers.get(&head.scope) else {
-                continue;
-            };
-            if head.eligibility_generation < barrier.eligibility_generation {
-                return Err(format!(
-                    "stale bundle for {}: eligibility generation {} is below the scope barrier {}",
-                    head.scope, head.eligibility_generation, barrier.eligibility_generation
-                ));
+        for head in &bundle.scope_heads {
+            if let Some(barrier) = self.barriers.get(&head.scope) {
+                clears(barrier, head, bundle)?;
             }
         }
         Ok(())
@@ -251,12 +347,15 @@ impl RelayState {
     pub(super) fn bundle_eligible(
         &self,
         bundle: &StoredBundle,
-        access: &super::access::Access,
+        viewer: &Viewer<'_>,
     ) -> Result<(), String> {
-        if !access.permits_all(bundle.scope_heads.iter().map(|head| head.scope.as_str())) {
+        if !viewer
+            .access
+            .permits_all(bundle.scope_heads.iter().map(|head| head.scope.as_str()))
+        {
             return Err("bundle scopes are not all granted to this peer".to_owned());
         }
-        self.admits(&bundle.scope_heads, bundle.verified)
+        self.admits(bundle, viewer)
     }
 
     /// The one eligibility decision behind put, list and get of a chunk: an
@@ -264,11 +363,11 @@ impl RelayState {
     pub(super) fn chunk_eligible(
         &self,
         chunk: &StoredChunk,
-        access: &super::access::Access,
+        viewer: &Viewer<'_>,
     ) -> Result<(), String> {
         let named = self
             .device_bundles(&chunk.device)
-            .filter(|bundle| self.bundle_eligible(bundle, access).is_ok())
+            .filter(|bundle| self.bundle_eligible(bundle, viewer).is_ok())
             .any(|bundle| {
                 bundle.chunks.iter().any(|entry| {
                     entry.rel_path == chunk.rel_path
@@ -305,11 +404,11 @@ impl RelayState {
     pub(super) fn eligible(
         &self,
         artifact: &Stored<'_>,
-        access: &super::access::Access,
+        viewer: &Viewer<'_>,
     ) -> Result<(), String> {
         match artifact {
-            Stored::Bundle(bundle) => self.bundle_eligible(bundle, access),
-            Stored::Chunk(chunk) => self.chunk_eligible(chunk, access),
+            Stored::Bundle(bundle) => self.bundle_eligible(bundle, viewer),
+            Stored::Chunk(chunk) => self.chunk_eligible(chunk, viewer),
         }
     }
 
@@ -319,18 +418,18 @@ impl RelayState {
     /// scopes were withheld; artifacts of other scopes are neither listed nor
     /// counted. This applies exactly [`Self::bundle_eligible`] and
     /// [`Self::chunk_eligible`], in one pass over the bundles.
-    pub(super) fn eligible_artifacts(
-        &self,
-        access: &super::access::Access,
-    ) -> (Vec<(&str, Stored<'_>)>, usize) {
+    pub(super) fn eligible_artifacts(&self, viewer: &Viewer<'_>) -> (Vec<(&str, Stored<'_>)>, u64) {
         let mut eligible = Vec::new();
-        let mut withheld = 0_usize;
+        let mut withheld = 0_u64;
         let mut named = std::collections::BTreeMap::new();
         for (key, bundle) in &self.bundles {
-            if !access.permits_all(bundle.scope_heads.iter().map(|head| head.scope.as_str())) {
+            if !viewer
+                .access
+                .permits_all(bundle.scope_heads.iter().map(|head| head.scope.as_str()))
+            {
                 continue;
             }
-            let is_eligible = self.admits(&bundle.scope_heads, bundle.verified).is_ok();
+            let is_eligible = self.admits(bundle, viewer).is_ok();
             for entry in &bundle.chunks {
                 let name = (
                     artifact_key(&bundle.device, &entry.rel_path),
@@ -357,7 +456,8 @@ impl RelayState {
         (eligible, withheld)
     }
 
-    /// Commit a bundle's manifest; the same bytes again are idempotent.
+    /// Commit a bundle's manifest. The same bytes again replace its lineage,
+    /// ancestry proofs and verification with the newer push's.
     pub(super) fn record_bundle(&mut self, bundle: StoredBundle) -> Result<(), String> {
         let key = artifact_key(&bundle.device, &bundle.rel_path);
         if let Some(existing) = self.bundles.get(&key) {
@@ -402,9 +502,67 @@ impl RelayState {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct SchemaProbe {
+    schema: String,
+}
+
+/// Whether a new barrier with `lineage` provably descends from `current`.
+fn descends(
+    current: &Barrier,
+    lineage: Option<&super::lineage::Lineage>,
+    ancestry: Option<&super::lineage::Ancestry>,
+) -> Result<(), String> {
+    let older = current
+        .lineage
+        .as_ref()
+        .ok_or("the recorded barrier has no lineage to prove ancestry against")?;
+    let newer = lineage.ok_or("the new barrier carries no lineage")?;
+    let proof = ancestry.ok_or("no ancestry proof was presented")?;
+    proof.proves(older, newer)
+}
+
+/// Whether `head` of `bundle` is `barrier`'s head or a verified descendant.
+fn clears(barrier: &Barrier, head: &ScopeHead, bundle: &StoredBundle) -> Result<(), String> {
+    if head.eligibility_generation < barrier.eligibility_generation {
+        return Err(format!(
+            "stale bundle for {}: eligibility generation {} is below the scope barrier {}",
+            head.scope, head.eligibility_generation, barrier.eligibility_generation
+        ));
+    }
+    if head.eligibility_generation == barrier.eligibility_generation
+        && head.head_digest == barrier.head_digest
+    {
+        return Ok(());
+    }
+    let unproven = |reason: &str| {
+        format!(
+            "bundle head for {} is neither the scope barrier head nor a verifiable descendant of it: {reason}",
+            head.scope
+        )
+    };
+    let older = barrier.lineage.as_ref().ok_or_else(|| {
+        unproven("the barrier has no lineage, so only its exact head is eligible")
+    })?;
+    let newer = bundle
+        .lineage
+        .as_ref()
+        .ok_or_else(|| unproven("the bundle carries no lineage"))?;
+    let proof = bundle
+        .ancestry
+        .iter()
+        .find(|proof| proof.old_size == older.tree_size)
+        .ok_or_else(|| unproven("ancestry proof unavailable; push again to prove ancestry"))?;
+    proof
+        .proves(older, newer)
+        .map_err(|detail| unproven(&detail))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 
     fn head(generation: u64, digest: char) -> ScopeHead {
         ScopeHead {
@@ -414,93 +572,175 @@ mod tests {
         }
     }
 
-    fn bundle(verified: bool, generation: u64) -> StoredBundle {
+    fn write(head: ScopeHead) -> BarrierWrite {
+        BarrierWrite {
+            head,
+            lineage: None,
+            ancestry: None,
+        }
+    }
+
+    fn bundle(verified: bool, scope_head: ScopeHead) -> StoredBundle {
         StoredBundle {
             device: "node-a".to_owned(),
             rel_path: format!("{}.json", "1".repeat(64)),
             sha256: "2".repeat(64),
             bytes: 10,
-            scope_heads: vec![head(generation, 'a')],
+            scope_heads: vec![scope_head],
             chunks: vec![super::super::manifest::ChunkEntry {
                 rel_path: format!("assets/{}/0.chunk", "3".repeat(64)),
                 sha256: "4".repeat(64),
                 bytes: 5,
             }],
-            verified,
+            lineage: None,
+            ancestry: Vec::new(),
+            verified_key: verified.then(|| KEY.to_owned()),
         }
     }
 
+    fn trusted() -> std::collections::BTreeMap<String, String> {
+        std::iter::once(("node-a".to_owned(), KEY.to_owned())).collect()
+    }
+
+    fn shared() -> super::super::access::Access {
+        super::super::access::Access::Scoped(std::iter::once("user:shared".to_owned()).collect())
+    }
+
     #[test]
-    fn barriers_only_advance_and_refuse_conflicts() {
+    fn barriers_only_advance_to_verifiable_descendants() {
         let mut state = RelayState::default();
         assert_eq!(
-            state.advance_barrier(head(3, 'a')),
+            state.advance_barrier(write(head(3, 'a'))),
             Ok(BarrierChange::Advanced)
         );
         assert_eq!(
-            state.advance_barrier(head(3, 'a')),
+            state.advance_barrier(write(head(3, 'a'))),
             Ok(BarrierChange::Unchanged)
         );
-        assert!(state.advance_barrier(head(2, 'a')).is_err());
-        assert!(state.advance_barrier(head(3, 'b')).is_err());
-        assert_eq!(
-            state.advance_barrier(head(4, 'b')),
-            Ok(BarrierChange::Advanced)
+        assert!(state.advance_barrier(write(head(2, 'a'))).is_err());
+        assert!(state.advance_barrier(write(head(3, 'b'))).is_err());
+        // A higher generation with no proof that it descends from the
+        // recorded barrier is a conflicting head, not an advance.
+        assert!(
+            state
+                .advance_barrier(write(head(4, 'b')))
+                .is_err_and(|detail| detail.contains("not a verifiable descendant"))
         );
         assert_eq!(
             state
                 .barrier("user:shared")
                 .map(|barrier| barrier.eligibility_generation),
-            Some(4)
+            Some(3)
         );
     }
 
     #[test]
-    fn a_recorded_barrier_refuses_stale_undeclared_and_unverified_bundles() {
+    fn a_conflicting_head_at_or_above_the_barrier_generation_is_never_eligible() {
         let mut state = RelayState::default();
-        assert!(state.admits(&[], true).is_err());
-        assert_eq!(state.admits(&[head(1, 'c')], false), Ok(()));
+        let trusted = trusted();
+        let access = shared();
+        let viewer = Viewer {
+            access: &access,
+            trusted: &trusted,
+        };
+        assert_eq!(state.admits(&bundle(true, head(1, 'c')), &viewer), Ok(()));
         assert_eq!(
-            state.advance_barrier(head(3, 'a')),
+            state.advance_barrier(write(head(3, 'a'))),
             Ok(BarrierChange::Advanced)
         );
-        assert!(state.admits(&[head(2, 'c')], true).is_err());
-        assert!(state.admits(&[head(3, 'c')], false).is_err());
-        assert_eq!(state.admits(&[head(3, 'c')], true), Ok(()));
+        assert!(
+            state
+                .admits(&bundle(true, head(2, 'a')), &viewer)
+                .is_err_and(|detail| detail.contains("stale bundle"))
+        );
+        // Generation 3 with digest c is behind barrier generation 3 digest a.
+        assert!(
+            state
+                .admits(&bundle(true, head(3, 'c')), &viewer)
+                .is_err_and(|detail| detail.contains("nor a verifiable descendant"))
+        );
+        // So is any higher generation that cannot prove its ancestry.
+        assert!(state.admits(&bundle(true, head(9, 'c')), &viewer).is_err());
+        assert_eq!(state.admits(&bundle(true, head(3, 'a')), &viewer), Ok(()));
+        assert!(state.admits(&bundle(false, head(3, 'a')), &viewer).is_err());
         let mut other = head(1, 'c');
         other.scope = "user:other".to_owned();
-        assert_eq!(state.admits(&[other], true), Ok(()));
+        assert_eq!(state.admits(&bundle(true, other), &viewer), Ok(()));
+    }
+
+    #[test]
+    fn scoped_access_needs_a_still_trusted_verifying_key() {
+        let state = RelayState::default();
+        let access = shared();
+        let mut trusted = trusted();
+        let viewer = Viewer {
+            access: &access,
+            trusted: &trusted,
+        };
+        // Before any barrier, an unverified bundle is still not served to a
+        // scoped peer.
+        assert!(state.admits(&bundle(false, head(1, 'c')), &viewer).is_err());
+        assert_eq!(state.admits(&bundle(true, head(1, 'c')), &viewer), Ok(()));
+        let legacy = super::super::access::Access::Legacy;
+        let legacy_viewer = Viewer {
+            access: &legacy,
+            trusted: &trusted,
+        };
+        assert_eq!(
+            state.admits(&bundle(false, head(1, 'c')), &legacy_viewer),
+            Ok(())
+        );
+        // Rotating the device key withdraws what the old key verified.
+        trusted.insert("node-a".to_owned(), "5".repeat(64));
+        let rotated = Viewer {
+            access: &access,
+            trusted: &trusted,
+        };
+        assert!(state.admits(&bundle(true, head(1, 'c')), &rotated).is_err());
+        trusted.clear();
+        let removed = Viewer {
+            access: &access,
+            trusted: &trusted,
+        };
+        assert!(state.admits(&bundle(true, head(1, 'c')), &removed).is_err());
     }
 
     #[test]
     fn chunks_follow_their_bundles_eligibility_and_scope() -> Result<(), String> {
         let mut state = RelayState::default();
-        let stored = bundle(true, 1);
+        let stored = bundle(true, head(1, 'a'));
         let chunk = StoredChunk {
             device: "node-a".to_owned(),
             rel_path: stored
                 .chunks
                 .first()
                 .map(|entry| entry.rel_path.clone())
-                .unwrap_or_default(),
+                .ok_or("fixture has a chunk")?,
             sha256: "4".repeat(64),
             bytes: 5,
         };
-        let shared = super::super::access::Access::Scoped(
-            std::iter::once("user:shared".to_owned()).collect(),
-        );
+        let trusted = trusted();
+        let shared = shared();
         let other = super::super::access::Access::Scoped(
             std::iter::once("user:other".to_owned()).collect(),
         );
-        assert!(state.chunk_eligible(&chunk, &shared).is_err());
+        let viewer = Viewer {
+            access: &shared,
+            trusted: &trusted,
+        };
+        let other_viewer = Viewer {
+            access: &other,
+            trusted: &trusted,
+        };
+        assert!(state.chunk_eligible(&chunk, &viewer).is_err());
         state.record_bundle(stored)?;
-        state.chunk_eligible(&chunk, &shared)?;
-        assert!(state.chunk_eligible(&chunk, &other).is_err());
+        state.chunk_eligible(&chunk, &viewer)?;
+        assert!(state.chunk_eligible(&chunk, &other_viewer).is_err());
         let mut forged = chunk.clone();
         forged.sha256 = "5".repeat(64);
-        assert!(state.chunk_eligible(&forged, &shared).is_err());
-        state.advance_barrier(head(2, 'a'))?;
-        assert!(state.chunk_eligible(&chunk, &shared).is_err());
+        assert!(state.chunk_eligible(&forged, &viewer).is_err());
+        state.advance_barrier(write(head(2, 'a')))?;
+        assert!(state.chunk_eligible(&chunk, &viewer).is_err());
         Ok(())
     }
 
@@ -516,6 +756,8 @@ mod tests {
             Some(32)
         );
         assert!(state.encode(encoded.len().saturating_sub(1)).is_err());
+        let old = br#"{"schema":"mneme.aspen-relay-state.v2","barriers":{},"bundles":{},"chunks":{},"curated":{}}"#;
+        assert!(RelayState::decode(old).is_err_and(|detail| detail.contains("re-push")));
         Ok(())
     }
 

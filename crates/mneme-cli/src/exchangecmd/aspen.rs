@@ -11,16 +11,20 @@
 //! grant bound to the connecting peer's user id, covering the operation and
 //! its scopes. Artifacts are named canonically and kind-disjointly
 //! ([`manifest`]), a pushed bundle carries a manifest signed with its device's
-//! exchange key that binds its bytes to the exported snapshot's scope heads,
-//! and put, list and get of any artifact are decided by the same eligibility
-//! check on its committed record ([`state`]), persisted durably by [`store`].
-//! Once a scope barrier is recorded, a bundle below it, or one whose manifest
-//! no trusted key verifies, is refused on push and withheld on pull, as are
-//! the chunks it names, so a stale peer cannot resurrect forgotten records.
+//! exchange key that binds its bytes to the exported snapshot's scope heads
+//! and their place in the workspace history ([`lineage`]), and put, list and
+//! get of any artifact are decided by the same eligibility check on its
+//! committed record against the currently trusted keys ([`state`]), persisted
+//! durably by [`store`]. Once a scope barrier is recorded, a bundle whose head
+//! is neither the barrier head nor proven to descend from it, or whose
+//! manifest no currently trusted key verifies, is refused on push and
+//! withheld on pull, as are the chunks it names, so a stale or divergent peer
+//! cannot resurrect forgotten records.
 
 mod access;
 mod child;
 mod frame;
+mod lineage;
 mod manifest;
 pub(crate) mod rpc;
 mod state;
@@ -42,13 +46,24 @@ const EXPORT_ATTEMPTS: usize = 3;
 /// Absolute bound on reading one request frame, and on writing its receipt.
 const SERVER_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Absolute client bound for one request: it covers the longest relay-side
-/// operation deadline plus both frame transfers.
+/// operation deadline plus connecting and both frame transfers.
 const CLIENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(150);
+/// Bound on probing whether a relay already listens on a socket at startup.
+const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a connect waits before retrying a full listener backlog.
+const CONNECT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 const EXCHANGE_OPERATIONS: [(&str, &[&str]); 6] = [
     ("health", &[]),
     (
         "put-bundle",
-        &["device", "relPath", "sha256", "bytesBase64", "manifest"],
+        &[
+            "device",
+            "relPath",
+            "sha256",
+            "bytesBase64",
+            "manifest",
+            "ancestry",
+        ],
     ),
     ("put-chunk", &["device", "relPath", "sha256", "bytesBase64"]),
     ("list-bundles", &["device", "after"]),
@@ -75,6 +90,10 @@ pub(crate) struct ExchangeRequest {
     /// A pushed bundle's signed manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) manifest: Option<manifest::SignedManifest>,
+    /// For a pushed bundle: proofs that its lineage descends from barrier
+    /// lineages (self-verifying, so unsigned).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ancestry: Vec<lineage::Ancestry>,
     /// List only artifacts whose `device/relPath` key sorts after this cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) after: Option<String>,
@@ -103,7 +122,7 @@ pub(crate) struct ExchangeResponse {
     pub(crate) next_after: Option<String>,
     /// For a listing: how many committed artifacts are withheld from this peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) withheld: Option<usize>,
+    pub(crate) withheld: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +156,7 @@ pub(crate) struct PushOptions<'a> {
 struct FencedExport {
     staging: tempfile::TempDir,
     report: serde_json::Value,
+    head: WorkspaceHead,
     heads: Vec<state::ScopeHead>,
 }
 
@@ -154,13 +174,16 @@ pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate:
     let export = fenced_export(&options)?;
     let secret = read_device_secret(options.config, options.device)?;
     let staged = collect_staged(&export.staging.path().join(options.device))?;
-    let signed = manifest_for(&options, &export.heads, &staged)?
+    let ancestry = barrier_ancestry(&options, &export.head)?;
+    let signed = manifest_for(&options, &export, &staged)?
         .sign(&secret)
         .map_err(message)?;
     let (bundle_rel, bundle_bytes) = &staged.bundle;
     let bundle_sha = sha256_hex(bundle_bytes);
     let mut request = put_request(&options, manifest::Kind::Bundle, bundle_rel, bundle_bytes);
     request.manifest = Some(signed);
+    request.ancestry = ancestry;
+    let ancestry_proofs = request.ancestry.len();
     send_put(options.socket, &request, &bundle_sha)?;
     let mut bytes_pushed = bundle_bytes.len();
     for (rel, bytes) in &staged.chunks {
@@ -176,13 +199,82 @@ pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate:
         "chunksPushed": staged.chunks.len(),
         "bytesPushed": bytes_pushed,
         "scopeHeads": export.heads,
+        "lineageTreeSize": export.head.lineage.tree_size,
+        "ancestryProofs": ancestry_proofs,
         "export": export.report,
     }))
 }
 
+/// Proofs that this export's history descends from each barrier the relay
+/// holds for the pushed scopes, where the workspace's history does.
+///
+/// Barriers the pusher may not read, or that carry no lineage, yield no
+/// proof; the relay then decides (and refuses unless the head is the barrier
+/// head itself).
+fn barrier_ancestry(
+    options: &PushOptions<'_>,
+    head: &WorkspaceHead,
+) -> Result<Vec<lineage::Ancestry>, crate::CliError> {
+    if options.authority_refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workspace = open_workspace(options.root)?;
+    let mut proofs = std::collections::BTreeMap::new();
+    for scope in options.scopes {
+        let Some(barrier) =
+            read_barrier(options.socket, &scope.to_string(), options.authority_refs)
+        else {
+            continue;
+        };
+        let Some(older) = barrier.lineage else {
+            continue;
+        };
+        if let Some(ancestry) = lineage::Ancestry::between(&workspace, &older, &head.lineage) {
+            proofs.insert(ancestry.old_size, ancestry);
+        }
+    }
+    Ok(proofs.into_values().collect())
+}
+
+/// The relay's barrier for `scope`, when this peer may read it.
+fn read_barrier(
+    socket: &std::path::Path,
+    scope: &str,
+    authority_refs: &[String],
+) -> Option<state::Barrier> {
+    let request = rpc::QueryRequest::new("get-barrier", scope, authority_refs);
+    let report = rpc::call(socket, &request).ok()?;
+    serde_json::from_value::<Option<state::Barrier>>(report.get("result")?.get("barrier")?.clone())
+        .ok()
+        .flatten()
+}
+
+/// Publish `root`'s current head as `scope`'s barrier, with its lineage and,
+/// when the relay already records a barrier with a lineage this workspace's
+/// history contains, the proof that the new head descends from it.
+pub(crate) fn publish_barrier(
+    socket: &std::path::Path,
+    scope: &str,
+    authority_refs: &[String],
+    root: &std::path::Path,
+) -> Result<serde_json::Value, crate::CliError> {
+    let head = workspace_head(root)?;
+    let mut request = rpc::QueryRequest::new("put-barrier", scope, authority_refs);
+    request.eligibility_generation = Some(head.generation);
+    request.head_digest = Some(head.digest.clone());
+    if let Some(older) =
+        read_barrier(socket, scope, authority_refs).and_then(|barrier| barrier.lineage)
+    {
+        request.ancestry =
+            lineage::Ancestry::between(&open_workspace(root)?, &older, &head.lineage);
+    }
+    request.lineage = Some(head.lineage);
+    rpc::call(socket, &request)
+}
+
 /// Export with the workspace head sampled before and after: when both agree,
 /// nothing committed or forgot in between, so the export's snapshot is the
-/// sampled one and its heads describe exactly the exported bytes.
+/// sampled one and its heads and lineage describe exactly the exported bytes.
 fn fenced_export(options: &PushOptions<'_>) -> Result<FencedExport, crate::CliError> {
     for _ in 0..EXPORT_ATTEMPTS {
         let before = workspace_head(options.root)?;
@@ -197,20 +289,20 @@ fn fenced_export(options: &PushOptions<'_>) -> Result<FencedExport, crate::CliEr
         .map_err(exchange_failure)?;
         let after = workspace_head(options.root)?;
         if before == after {
-            let (generation, digest) = after;
             let heads = options
                 .scopes
                 .iter()
                 .map(|scope| state::ScopeHead {
                     scope: scope.to_string(),
-                    eligibility_generation: generation,
-                    head_digest: digest.clone(),
+                    eligibility_generation: after.generation,
+                    head_digest: after.digest.clone(),
                 })
                 .collect::<Vec<_>>();
             let heads = state::canonical_heads(&heads).map_err(message)?;
             return Ok(FencedExport {
                 staging,
                 report,
+                head: after,
                 heads,
             });
         }
@@ -220,17 +312,29 @@ fn fenced_export(options: &PushOptions<'_>) -> Result<FencedExport, crate::CliEr
     )))
 }
 
-/// The workspace's eligibility generation and head manifest digest.
-pub(crate) fn workspace_head(root: &std::path::Path) -> Result<(u64, String), crate::CliError> {
-    let workspace = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
-        .map_err(|error| message(format!("open workspace: {error}")))?;
-    let generation = workspace
-        .eligibility_generation()
-        .map_err(|error| message(format!("eligibility generation: {error}")))?;
-    let digest = workspace
-        .head_revision_digest()
-        .map_err(|error| message(format!("head revision digest: {error}")))?;
-    Ok((generation, digest.to_hex()))
+/// A workspace's eligibility generation, head manifest digest, and the
+/// history lineage binding them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceHead {
+    pub(crate) generation: u64,
+    pub(crate) digest: String,
+    pub(crate) lineage: lineage::Lineage,
+}
+
+fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| message(format!("open workspace: {error}")))
+}
+
+/// The workspace's current head and its lineage.
+pub(crate) fn workspace_head(root: &std::path::Path) -> Result<WorkspaceHead, crate::CliError> {
+    let (generation, digest, lineage) =
+        lineage::Lineage::of_workspace(&open_workspace(root)?).map_err(message)?;
+    Ok(WorkspaceHead {
+        generation,
+        digest,
+        lineage,
+    })
 }
 
 /// The device's 32-byte exchange secret, which the export just used.
@@ -293,27 +397,30 @@ fn collect_staged(device_dir: &std::path::Path) -> Result<Staged, crate::CliErro
 
 fn manifest_for(
     options: &PushOptions<'_>,
-    heads: &[state::ScopeHead],
+    export: &FencedExport,
     staged: &Staged,
 ) -> Result<manifest::ManifestBody, crate::CliError> {
     let (rel, bytes) = &staged.bundle;
-    let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let body = manifest::ManifestBody {
         schema: manifest::MANIFEST_SCHEMA.to_owned(),
         device: options.device.to_owned(),
         rel_path: rel.clone(),
         sha256: sha256_hex(bytes),
-        bytes: length(bytes),
-        scope_heads: heads.to_vec(),
+        bytes: byte_length(bytes).map_err(message)?,
+        scope_heads: export.heads.clone(),
+        lineage: Some(export.head.lineage.clone()),
         chunks: staged
             .chunks
             .iter()
-            .map(|(rel, bytes)| manifest::ChunkEntry {
-                rel_path: rel.clone(),
-                sha256: sha256_hex(bytes),
-                bytes: length(bytes),
+            .map(|(rel, bytes)| {
+                Ok(manifest::ChunkEntry {
+                    rel_path: rel.clone(),
+                    sha256: sha256_hex(bytes),
+                    bytes: byte_length(bytes)?,
+                })
             })
-            .collect(),
+            .collect::<Result<_, String>>()
+            .map_err(message)?,
     };
     body.validate(MAX_FILES_PER_SYNC).map_err(message)?;
     Ok(body)
@@ -443,7 +550,7 @@ fn list_peer_entries(
     socket: &std::path::Path,
     device: &str,
     authority_refs: &[String],
-) -> Result<(Vec<BundleEntry>, usize), crate::CliError> {
+) -> Result<(Vec<BundleEntry>, u64), crate::CliError> {
     let mut entries = Vec::new();
     let mut after: Option<String> = None;
     loop {
@@ -560,13 +667,24 @@ struct Relay {
     workspace: Option<std::path::PathBuf>,
     policy: access::Policy,
     trusted: std::collections::BTreeMap<String, iroh::PublicKey>,
+    /// The same keys as 64 hex digits, as eligibility compares them.
+    trusted_hex: std::collections::BTreeMap<String, String>,
 }
 
 impl Relay {
     fn new(options: &ServeOptions<'_>) -> Result<Self, crate::CliError> {
         let policy =
             access::Policy::new(options.grants, options.legacy_exchange).map_err(message)?;
+        if policy.has_grants() && !access::PEER_CREDENTIALS_SUPPORTED {
+            return Err(message(
+                "relay grants bind peers by SO_PEERCRED, which this platform does not provide; refusing to start with grants",
+            ));
+        }
         let trusted = parse_trusted_peers(options.trusted_peers)?;
+        let trusted_hex = trusted
+            .iter()
+            .map(|(device, key)| (device.clone(), manifest::hex(key.as_bytes())))
+            .collect();
         let workspace = options
             .workspace
             .map(|root| canonical_directory(root, "workspace"))
@@ -577,7 +695,15 @@ impl Relay {
             workspace,
             policy,
             trusted,
+            trusted_hex,
         })
+    }
+
+    fn viewer<'a>(&'a self, access: &'a access::Access) -> state::Viewer<'a> {
+        state::Viewer {
+            access,
+            trusted: &self.trusted_hex,
+        }
     }
 
     fn workspace(&self) -> Result<&std::path::Path, String> {
@@ -628,14 +754,17 @@ fn canonical_directory(
 /// indefinitely until terminated when `None`. Requests are served one at a
 /// time, so a query or curator run holds the socket until its deadline.
 pub(crate) fn serve(options: ServeOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
+    // The socket name is claimed first, so two relays racing for one socket
+    // serialize here whatever stores they name.
+    let (listener, _socket_lock) = bind_listener(options.socket)?;
     let relay = Relay::new(&options)?;
-    let listener = bind_listener(options.socket)?;
     let handled = accept_requests(&listener, &relay, options.max_requests)?;
     Ok(serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
         "querySchema": rpc::QUERY_SCHEMA,
         "socket": options.socket.display().to_string(),
         "store": relay.store.path().display().to_string(),
+        "orphansRemoved": relay.store.swept().orphans,
         "workspace": relay.workspace.as_ref().map(|root| root.display().to_string()),
         "access": relay.policy.json(),
         "trustedPeers": relay.trusted.keys().collect::<Vec<_>>(),
@@ -643,10 +772,25 @@ pub(crate) fn serve(options: ServeOptions<'_>) -> Result<serde_json::Value, crat
     }))
 }
 
+/// Initialize a new relay store (absent or empty) at `path`.
+pub(crate) fn init_store(path: &std::path::Path) -> Result<serde_json::Value, crate::CliError> {
+    store::Store::initialize(path).map_err(message)?;
+    Ok(serde_json::json!({
+        "schema": ENVELOPE_SCHEMA,
+        "store": path.display().to_string(),
+        "initialized": true,
+    }))
+}
+
 /// Bind in a private directory, replacing only a stale socket this user owns.
+///
+/// Startup is serialized per socket name by an exclusive lock on
+/// `<socket>.lock` in the same private directory, held for the relay's
+/// lifetime, so probing, removing a stale socket, and binding cannot
+/// interleave with another starter's.
 fn bind_listener(
     socket: &std::path::Path,
-) -> Result<std::os::unix::net::UnixListener, crate::CliError> {
+) -> Result<(std::os::unix::net::UnixListener, std::fs::File), crate::CliError> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
     let failure = |detail: String| message(format!("socket {}: {detail}", socket.display()));
     let parent = socket
@@ -666,6 +810,7 @@ fn bind_listener(
             "its directory must be a real directory owned by the relay user and not group- or world-writable".to_owned(),
         ));
     }
+    let lock = lock_socket_name(socket).map_err(failure)?;
     match std::fs::symlink_metadata(socket) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(failure(format!("inspect: {error}"))),
@@ -678,18 +823,143 @@ fn bind_listener(
             if existing.uid() != me {
                 return Err(failure("is a socket owned by another user".to_owned()));
             }
-            match std::os::unix::net::UnixStream::connect(socket) {
+            match connect_within(socket, PROBE_DEADLINE) {
                 Ok(_) => return Err(failure("a live relay is already listening".to_owned())),
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                Err(ConnectFailure::Refused) => {
                     std::fs::remove_file(socket)
                         .map_err(|error| failure(format!("remove stale socket: {error}")))?;
                 }
-                Err(error) => return Err(failure(format!("probe existing socket: {error}"))),
+                Err(ConnectFailure::TimedOut) => {
+                    return Err(failure(
+                        "a live relay is already listening (its backlog is full)".to_owned(),
+                    ));
+                }
+                Err(ConnectFailure::Other(detail)) => {
+                    return Err(failure(format!("probe existing socket: {detail}")));
+                }
             }
         }
     }
-    std::os::unix::net::UnixListener::bind(socket)
-        .map_err(|error| failure(format!("bind: {error}")))
+    let listener = std::os::unix::net::UnixListener::bind(socket)
+        .map_err(|error| failure(format!("bind: {error}")))?;
+    Ok((listener, lock))
+}
+
+/// Take the exclusive startup lock for `socket`'s name.
+fn lock_socket_name(socket: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let fd = rustix::fs::open(
+        std::path::Path::new(&name),
+        rustix::fs::OFlags::RDWR
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .map_err(|error| format!("open startup lock: {error}"))?;
+    let file = std::fs::File::from(fd);
+    let is_file = file
+        .metadata()
+        .map_err(|error| format!("inspect startup lock: {error}"))?
+        .file_type()
+        .is_file();
+    if !is_file {
+        return Err("its startup lock is not a regular file".to_owned());
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err("a live relay already holds this socket name".to_owned())
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(format!("lock startup lock: {error}")),
+    }
+}
+
+/// Why a bounded connect produced no stream.
+enum ConnectFailure {
+    /// Nobody listens on the socket.
+    Refused,
+    /// The deadline passed while the listener's backlog stayed full.
+    TimedOut,
+    Other(String),
+}
+
+impl std::fmt::Display for ConnectFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused => formatter.write_str("connection refused"),
+            Self::TimedOut => formatter.write_str("connect deadline expired"),
+            Self::Other(detail) => formatter.write_str(detail),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn socket_flags() -> rustix::net::SocketFlags {
+    rustix::net::SocketFlags::CLOEXEC
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn socket_flags() -> rustix::net::SocketFlags {
+    rustix::net::SocketFlags::empty()
+}
+
+/// Connect to `socket` before `deadline`, never blocking past it: the socket
+/// is non-blocking while connecting, and a full listener backlog is retried
+/// until the deadline rather than waited on indefinitely.
+fn connect_before(
+    socket: &std::path::Path,
+    deadline: std::time::Instant,
+) -> Result<std::os::unix::net::UnixStream, ConnectFailure> {
+    let other = |error: &dyn std::fmt::Display| ConnectFailure::Other(error.to_string());
+    let address = rustix::net::SocketAddrUnix::new(socket).map_err(|error| other(&error))?;
+    let fd = rustix::net::socket_with(
+        rustix::net::AddressFamily::UNIX,
+        rustix::net::SocketType::STREAM,
+        socket_flags(),
+        None,
+    )
+    .map_err(|error| other(&error))?;
+    let stream = std::os::unix::net::UnixStream::from(fd);
+    stream
+        .set_nonblocking(true)
+        .map_err(|error| other(&error))?;
+    loop {
+        match rustix::net::connect(&stream, &address) {
+            Ok(()) | Err(rustix::io::Errno::ISCONN) => break,
+            Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => {
+                return Err(ConnectFailure::Refused);
+            }
+            Err(
+                rustix::io::Errno::AGAIN
+                | rustix::io::Errno::INPROGRESS
+                | rustix::io::Errno::ALREADY
+                | rustix::io::Errno::INTR,
+            ) => {
+                let left = deadline.saturating_duration_since(crate::clock::monotonic_now());
+                if left.is_zero() {
+                    return Err(ConnectFailure::TimedOut);
+                }
+                std::thread::sleep(left.min(CONNECT_RETRY));
+            }
+            Err(error) => return Err(other(&error)),
+        }
+    }
+    stream
+        .set_nonblocking(false)
+        .map_err(|error| other(&error))?;
+    Ok(stream)
+}
+
+fn connect_within(
+    socket: &std::path::Path,
+    span: std::time::Duration,
+) -> Result<std::os::unix::net::UnixStream, ConnectFailure> {
+    let deadline = deadline_after(span)
+        .ok_or_else(|| ConnectFailure::Other("deadline overflows".to_owned()))?;
+    connect_before(socket, deadline)
 }
 
 fn accept_requests(
@@ -727,7 +997,7 @@ impl RelayResponse {
 }
 
 fn deadline_after(span: std::time::Duration) -> Option<std::time::Instant> {
-    std::time::Instant::now().checked_add(span)
+    crate::clock::monotonic_now().checked_add(span)
 }
 
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, relay: &Relay) {
@@ -858,14 +1128,15 @@ fn payload(req: &ExchangeRequest) -> Result<(Vec<u8>, String), String> {
     Ok((bytes, actual))
 }
 
-fn byte_length(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+fn byte_length(bytes: &[u8]) -> Result<u64, String> {
+    u64::try_from(bytes.len()).map_err(|error| format!("artifact length: {error}"))
 }
 
 /// Admit a bundle: its manifest must describe exactly these bytes, its scopes
-/// must be granted, and once any barrier exists it must be verified and clear
-/// every barrier. The bytes are staged before the manifest that names them is
-/// committed.
+/// must be granted, it must be verified for scoped access, and its head must
+/// be each barrier's head or a proven descendant. The prospective state is
+/// validated and encoded first, so a refused put writes nothing; only then
+/// are the bytes staged, before the manifest that names them is committed.
 fn put_bundle(
     req: &ExchangeRequest,
     relay: &Relay,
@@ -887,18 +1158,19 @@ fn put_bundle(
     if body.device != device
         || body.rel_path != rel_path
         || body.sha256 != actual
-        || body.bytes != byte_length(&bytes)
+        || body.bytes != byte_length(&bytes)?
     {
         return Err("manifest does not describe this bundle".to_owned());
     }
-    let verified = match relay.trusted.get(device) {
+    let verified_key = match relay.trusted.get(device) {
         Some(key) => {
             signed.verify(key)?;
             verify_coverage(device, key, body, &bytes)?;
-            true
+            Some(manifest::hex(key.as_bytes()))
         }
-        None => false,
+        None => None,
     };
+    let ancestry = canonical_ancestry(&req.ancestry)?;
     let stored = state::StoredBundle {
         device: device.to_owned(),
         rel_path: rel_path.to_owned(),
@@ -906,14 +1178,40 @@ fn put_bundle(
         bytes: body.bytes,
         scope_heads: body.scope_heads.clone(),
         chunks: body.chunks.clone(),
-        verified,
+        lineage: body.lineage.clone(),
+        ancestry,
+        verified_key,
     };
     let mut relay_state = relay.store.load_state()?;
-    relay_state.bundle_eligible(&stored, access)?;
-    relay.store.put_object(&actual, &bytes)?;
+    relay_state.bundle_eligible(&stored, &relay.viewer(access))?;
     relay_state.record_bundle(stored)?;
-    relay.store.save_state(&relay_state)?;
+    let encoded = relay_state.encode(state::MAX_STATE_BYTES)?;
+    relay.store.put_object(&actual, &bytes)?;
+    relay.store.save_encoded(&encoded)?;
     Ok(admitted(Some(actual), None))
+}
+
+/// Shape-check and deduplicate a push's ancestry proofs (one per old tree
+/// size, at most [`state::MAX_SCOPE_HEADS`]); each is verified when used.
+fn canonical_ancestry(proofs: &[lineage::Ancestry]) -> Result<Vec<lineage::Ancestry>, String> {
+    if proofs.len() > state::MAX_SCOPE_HEADS {
+        return Err(format!(
+            "push carries {} ancestry proofs, exceeding limit {}",
+            proofs.len(),
+            state::MAX_SCOPE_HEADS
+        ));
+    }
+    let mut unique = std::collections::BTreeMap::new();
+    for proof in proofs {
+        proof.validate()?;
+        if unique.insert(proof.old_size, proof.clone()).is_some() {
+            return Err(format!(
+                "push carries two ancestry proofs from tree size {}",
+                proof.old_size
+            ));
+        }
+    }
+    Ok(unique.into_values().collect())
 }
 
 /// Authenticate the bundle with the device key against exactly the declared
@@ -959,7 +1257,8 @@ fn verify_coverage(
     Ok(())
 }
 
-/// Admit a chunk only while an eligible bundle of its device names it.
+/// Admit a chunk only while an eligible bundle of its device names it; as
+/// for bundles, nothing is written unless the commit can succeed.
 fn put_chunk(
     req: &ExchangeRequest,
     relay: &Relay,
@@ -971,13 +1270,14 @@ fn put_chunk(
         device: device.to_owned(),
         rel_path: rel_path.to_owned(),
         sha256: actual.clone(),
-        bytes: byte_length(&bytes),
+        bytes: byte_length(&bytes)?,
     };
     let mut relay_state = relay.store.load_state()?;
-    relay_state.chunk_eligible(&chunk, access)?;
-    relay.store.put_object(&actual, &bytes)?;
+    relay_state.chunk_eligible(&chunk, &relay.viewer(access))?;
     relay_state.record_chunk(chunk)?;
-    relay.store.save_state(&relay_state)?;
+    let encoded = relay_state.encode(state::MAX_STATE_BYTES)?;
+    relay.store.put_object(&actual, &bytes)?;
+    relay.store.save_encoded(&encoded)?;
     Ok(admitted(Some(actual), None))
 }
 
@@ -995,7 +1295,7 @@ fn list(
         return Err(format!("cursor exceeds {MAX_CURSOR_BYTES} bytes"));
     }
     let relay_state = relay.store.load_state()?;
-    let (eligible, withheld) = relay_state.eligible_artifacts(access);
+    let (eligible, withheld) = relay_state.eligible_artifacts(&relay.viewer(access));
     let mut entries = Vec::new();
     let mut next_after = None;
     for (key, artifact) in eligible
@@ -1024,7 +1324,7 @@ fn list(
     response.withheld = Some(withheld);
     if withheld > 0 {
         response.detail = Some(format!(
-            "withheld {withheld} artifact(s): below a recorded scope barrier, unverified behind one, or named only by such a bundle"
+            "withheld {withheld} artifact(s): not the barrier head nor a proven descendant of it, not verified by a currently trusted key, or named only by such a bundle"
         ));
     }
     Ok(response)
@@ -1049,7 +1349,7 @@ fn get(
     if stored_kind != name.kind() {
         return Err(format!("{} cannot address the {key} artifact", req.op));
     }
-    relay_state.eligible(&artifact, access)?;
+    relay_state.eligible(&artifact, &relay.viewer(access))?;
     if let Some(expected) = req.sha256.as_deref()
         && expected != artifact.sha256()
     {
@@ -1089,7 +1389,7 @@ fn exchange_line<Request: serde::Serialize, Response: serde::de::DeserializeOwne
 ) -> Result<Response, crate::CliError> {
     let deadline =
         deadline_after(CLIENT_DEADLINE).ok_or_else(|| message("client deadline overflows"))?;
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| {
+    let mut stream = connect_before(socket, deadline).map_err(|error| {
         message(format!(
             "connect aspen socket {}: {error}",
             socket.display()

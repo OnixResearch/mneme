@@ -34,7 +34,7 @@ impl std::fmt::Display for FrameError {
 }
 
 fn remaining(deadline: std::time::Instant) -> Result<std::time::Duration, FrameError> {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = deadline.saturating_duration_since(crate::clock::monotonic_now());
     if left.is_zero() {
         return Err(FrameError::Refused("frame deadline expired".to_owned()));
     }

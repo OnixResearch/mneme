@@ -1579,13 +1579,28 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
     }
 }
 
-#[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
 fn now_rfc3339() -> Option<String> {
-    let duration = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    let nanos = i64::try_from(duration.as_nanos()).ok()?;
-    Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
+    clock::wall_rfc3339()
+}
+
+/// The CLI's one ambient-clock boundary: report timestamps read the wall
+/// clock here, and relay frame, connect and child deadlines read the
+/// monotonic clock here. Nothing else in the CLI reads either clock directly.
+#[allow(unknown_lints, ambient_clock)] // the CLI's single clock boundary
+pub(crate) mod clock {
+    /// The wall-clock instant as RFC 3339, or `None` before the Unix epoch.
+    pub(crate) fn wall_rfc3339() -> Option<String> {
+        let duration = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let nanos = i64::try_from(duration.as_nanos()).ok()?;
+        Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
+    }
+
+    /// The monotonic instant deadlines are measured against.
+    pub(crate) fn monotonic_now() -> std::time::Instant {
+        std::time::Instant::now()
+    }
 }
 
 #[derive(Debug)]

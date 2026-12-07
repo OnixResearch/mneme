@@ -135,6 +135,17 @@ fn local_ref(target: &str, kind: &str) -> serde_json::Value {
     )
 }
 
+fn pinned_ref(target: &str, revision: &str, kind: &str) -> serde_json::Value {
+    named(
+        "pinned-ref",
+        vec![
+            named("record-id", vec![string(target)]),
+            named("revision-id", vec![string(revision)]),
+            symbol(kind),
+        ],
+    )
+}
+
 /// One record in `(class, local)` with a fresh record and revision identity.
 fn record(
     kind: &str,
@@ -305,11 +316,25 @@ fn withheld<'a>(
         .ok_or_else(|| invalid("withheld bridge").into())
 }
 
-fn now_rfc3339() -> Result<String, Box<dyn std::error::Error>> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    Ok(mneme_core::Timestamp::from_nanos(i64::try_from(nanos)?).to_rfc3339())
+/// The latest record time in the workspace's current snapshot.
+///
+/// `--as-of` is derived from the workspace's own recorded times, so the test
+/// takes no reading from the ambient clock.
+fn latest_recorded_at(root: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+    let snapshot = report(&["workspace", "snapshot", text(root)?])?;
+    let records = snapshot["records"]
+        .as_array()
+        .ok_or_else(|| invalid("snapshot records"))?;
+    let mut latest: Option<mneme_core::Timestamp> = None;
+    for record in records {
+        let at = record["recordedAt"]
+            .as_str()
+            .ok_or_else(|| invalid("recordedAt"))?;
+        let at = mneme_core::Timestamp::parse(at)?;
+        latest = Some(latest.map_or(at, |current| current.max(at)));
+    }
+    let latest = latest.ok_or_else(|| invalid("no recorded times"))?;
+    Ok(latest.to_rfc3339())
 }
 
 #[test]
@@ -725,9 +750,7 @@ fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> T
     )?;
     // The observer exists in every historical view; the citation below does not.
     let pre_citation = head(&root)?;
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let as_of = now_rfc3339()?;
-    std::thread::sleep(std::time::Duration::from_millis(30));
+    let as_of = latest_recorded_at(&root)?;
     commit(
         &root,
         temp.path(),
@@ -1089,5 +1112,270 @@ fn oracle_verdict_export_redacts_out_of_scope_bridge_endpoints() -> TestResult {
         .map(serde_json::from_str)
         .collect::<Result<Vec<serde_json::Value>, _>>()?;
     assert_eq!(keys(&tuples)?, fixture_keys());
+    Ok(())
+}
+
+/// B3: a revision-pinned `artifact_source` is a real citation, not an absent
+/// one: it exports while the cited revision is retained, and withholds the
+/// verdict when the source is forgotten or the pinned revision is unknown.
+#[test]
+fn oracle_verdict_export_checks_revision_pinned_citations() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    std::fs::create_dir_all(root.join("working/docs"))?;
+    std::fs::write(
+        root.join("working/docs/pinned.adoc"),
+        "= Pinned oracle artifact\n\nCounterexample transcript for verdict 5.\n",
+    )?;
+    let imported = report(&[
+        "document",
+        "import",
+        text(&root)?,
+        "docs/pinned.adoc",
+        "--scope",
+        SCOPE,
+        "--actor",
+        "oracle-lab-author",
+        "--idempotency-key",
+        "pinned-artifact-import",
+    ])?;
+    let source = imported["source"]
+        .as_str()
+        .ok_or_else(|| invalid("source record"))?
+        .to_owned();
+    let source_revision = imported["sourceRevision"]
+        .as_str()
+        .ok_or_else(|| invalid("source revision"))?
+        .to_owned();
+    let lab = ("project", "oracle-lab");
+    commit(
+        &root,
+        temp.path(),
+        "pinned-artifact-link",
+        &command(
+            &head(&root)?,
+            lab,
+            "pinned-artifact-link",
+            vec![relation(
+                0x210,
+                lab,
+                "artifact_source",
+                local_ref(&id(0x2d), "entity"),
+                pinned_ref(&source, &source_revision, "source-revision"),
+            )],
+        ),
+    )?;
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(
+        keys(&tuples)?,
+        fixture_keys(),
+        "a pinned citation was dropped"
+    );
+    assert_eq!(summary["withheld"], serde_json::json!([]));
+    let h5 = tuples.last().ok_or_else(|| invalid("H5 tuple"))?;
+    assert_eq!(
+        h5["provenance"]["artifact_sources"],
+        serde_json::json!([source]),
+        "a retained pinned citation is not reported"
+    );
+    assert!(
+        h5["provenance"]["record_ids"]
+            .as_array()
+            .ok_or_else(|| invalid("record ids"))?
+            .contains(&id(0x210).into())
+    );
+
+    // A second verdict cites the same source at its retained revision.
+    commit(
+        &root,
+        temp.path(),
+        "second-pinned-artifact-link",
+        &command(
+            &head(&root)?,
+            lab,
+            "second-pinned-artifact-link",
+            vec![relation(
+                0x211,
+                lab,
+                "artifact_source",
+                local_ref(&id(0x2a), "entity"),
+                pinned_ref(&source, &source_revision, "source-revision"),
+            )],
+        ),
+    )?;
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(keys(&tuples)?, fixture_keys());
+    assert_eq!(summary["withheld"], serde_json::json!([]));
+    let h5 = tuples
+        .iter()
+        .find(|tuple| tuple["bridge"]["id"] == id(0x105))
+        .ok_or_else(|| invalid("H5 tuple"))?;
+    assert_eq!(
+        h5["provenance"]["artifact_sources"],
+        serde_json::json!([source])
+    );
+    let h3 = tuples
+        .iter()
+        .find(|tuple| tuple["bridge"]["id"] == id(0x104))
+        .ok_or_else(|| invalid("H3 tuple"))?;
+    assert_eq!(
+        h3["provenance"]["artifact_sources"],
+        serde_json::json!([source])
+    );
+
+    let forgotten = report(&[
+        "memory",
+        "retain",
+        text(&root)?,
+        "forget",
+        "--scope",
+        SCOPE,
+        "--actor",
+        "oracle-lab-author",
+        "--idempotency-key",
+        "forget-pinned-artifact",
+        "--source",
+        &source,
+    ])?;
+    assert_eq!(forgotten["operationKind"], "forget");
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    let mut expected = fixture_keys();
+    expected.retain(|(_, _, bridge, _)| bridge != &id(0x104) && bridge != &id(0x105));
+    assert_eq!(
+        keys(&tuples)?,
+        expected,
+        "a forgotten pinned source's label survived"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x105))?["reason"],
+        "verdict artifact source is no longer present (forgotten or erased)"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x104))?["reason"],
+        "verdict artifact source is no longer present (forgotten or erased)"
+    );
+    assert_eq!(summary["withheldCount"], 2);
+    Ok(())
+}
+
+/// M11 + m5: an inconclusive tuple names the admitted bridge that closed its
+/// hypothesis, including a closing bridge outside `--limit`.
+#[test]
+fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let lab = ("project", "oracle-lab");
+    let inconclusive_digest = digest("sha256", "c");
+    let falsified_digest = digest("blake3", "b");
+    commit(
+        &root,
+        temp.path(),
+        "closure",
+        &command(
+            &head(&root)?,
+            lab,
+            "closure",
+            vec![
+                entity(0x60, lab, "hypothesis", "Closure hypothesis", &[]),
+                entity(
+                    0x470,
+                    lab,
+                    "oracle_verdict",
+                    "Inconclusive observation",
+                    &[
+                        ("oracle_kind", "model-check"),
+                        ("artifact_digest", inconclusive_digest.as_str()),
+                        ("outcome", "inconclusive"),
+                    ],
+                ),
+                entity(
+                    0x471,
+                    lab,
+                    "oracle_verdict",
+                    "Falsifying run",
+                    &[
+                        ("oracle_kind", "counterexample-search"),
+                        ("artifact_digest", falsified_digest.as_str()),
+                        ("outcome", "falsified"),
+                    ],
+                ),
+                relation(
+                    0x480,
+                    lab,
+                    "inconclusive_for",
+                    local_ref(&id(0x470), "entity"),
+                    local_ref(&id(0x60), "entity"),
+                ),
+                relation(
+                    0x481,
+                    lab,
+                    "falsifies",
+                    local_ref(&id(0x471), "entity"),
+                    local_ref(&id(0x60), "entity"),
+                ),
+            ],
+        ),
+    )?;
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(summary["tuples"], 6);
+    let observer = tuples
+        .iter()
+        .find(|tuple| tuple["bridge"]["id"] == id(0x480))
+        .ok_or_else(|| invalid("observer tuple"))?;
+    assert_eq!(observer["derived"]["open_hypothesis"], false);
+    assert_eq!(
+        observer["derived"]["closed_by"],
+        serde_json::json!([{
+            "bridge": id(0x481),
+            "bridge_revision": id(0x481 | 0xe000_0000),
+            "verdict": id(0x471),
+            "verdict_revision": id(0x471 | 0xe000_0000),
+        }])
+    );
+    assert!(
+        observer["provenance"]["record_ids"]
+            .as_array()
+            .ok_or_else(|| invalid("record ids"))?
+            .contains(&id(0x481).into()),
+        "the closing bridge is not cited"
+    );
+
+    // The closing bridge sorts after the inconclusive one: with `--limit 5`
+    // the falsifies tuple is not rendered, but its closure evidence remains.
+    let limited = succeed(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        SCOPE,
+        "--limit",
+        "5",
+    ])?;
+    let summary: serde_json::Value = serde_json::from_slice(&limited.stderr)?;
+    assert_eq!(summary["truncated"], true);
+    let tuples = String::from_utf8(limited.stdout)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<serde_json::Value>, _>>()?;
+    assert_eq!(tuples.len(), 5);
+    assert!(
+        tuples
+            .iter()
+            .all(|tuple| tuple["bridge"]["id"] != id(0x481)),
+        "the truncated bridge was rendered"
+    );
+    let observer = tuples
+        .iter()
+        .find(|tuple| tuple["bridge"]["id"] == id(0x480))
+        .ok_or_else(|| invalid("limited observer tuple"))?;
+    assert_eq!(observer["derived"]["open_hypothesis"], false);
+    assert_eq!(
+        observer["derived"]["closed_by"][0]["bridge"],
+        id(0x481),
+        "closure evidence for a truncated bridge was retained"
+    );
     Ok(())
 }

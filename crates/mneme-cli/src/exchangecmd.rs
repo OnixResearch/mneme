@@ -19,6 +19,9 @@ pub(crate) enum Command {
     AspenPush(AspenPushArgs),
     /// Pull peer signed bundles and asset chunks from an Aspen node Unix socket and import them.
     AspenPull(AspenPullArgs),
+    /// Initialize a new relay store (an absent or empty directory) once,
+    /// before the first `aspen-serve`; serving never initializes a store.
+    AspenInitStore(AspenInitStoreArgs),
     /// Run a bounded local Aspen Unix-socket relay backed by a directory store,
     /// optionally answering query RPC against one workspace.
     AspenServe(AspenServeArgs),
@@ -28,7 +31,8 @@ pub(crate) enum Command {
     AspenQuery(AspenQueryArgs),
     /// Dispatch revision-pinned, idempotent relation curation on a relay's workspace.
     AspenCurate(AspenCurateArgs),
-    /// Publish (with a generation or `--workspace`) or inspect one scope's barrier.
+    /// Publish (with `--workspace`, or an exact-head `--generation`) or
+    /// inspect one scope's barrier.
     AspenBarrier(AspenBarrierArgs),
 }
 
@@ -102,9 +106,17 @@ pub(crate) struct AspenPullArgs {
 }
 
 #[derive(clap::Args)]
+pub(crate) struct AspenInitStoreArgs {
+    #[arg(long)]
+    store: std::path::PathBuf,
+}
+
+#[derive(clap::Args)]
 pub(crate) struct AspenServeArgs {
     #[arg(long)]
     socket: std::path::PathBuf,
+    /// A store created by `aspen-init-store`; a missing or lost store is
+    /// refused, never re-initialized.
     #[arg(long)]
     store: std::path::PathBuf,
     /// Stop after serving this many requests (omitted = run until interrupted).
@@ -121,8 +133,8 @@ pub(crate) struct AspenServeArgs {
     #[arg(long = "grant")]
     grants: Vec<String>,
     /// `device=<64 hex>`: an exchange public key whose bundle manifests this
-    /// relay verifies; repeat for several. Once a barrier is recorded only
-    /// verified bundles are admitted or served.
+    /// relay verifies; repeat for several. Granted (scoped) exchange admits
+    /// and serves only bundles a currently configured key verified.
     #[arg(long = "trusted-peer")]
     trusted_peers: Vec<String>,
     /// Admit exchange operations (never query RPC) that present no authority
@@ -150,9 +162,9 @@ pub(crate) struct AspenRecallArgs {
     #[arg(long)]
     query: String,
     #[arg(long)]
-    limit: Option<usize>,
+    limit: Option<u32>,
     #[arg(long)]
-    max_bytes: Option<usize>,
+    max_bytes: Option<u32>,
     /// Workspace revision to pin; defaults to the relay workspace head.
     #[arg(long)]
     revision: Option<String>,
@@ -168,11 +180,11 @@ pub(crate) struct AspenQueryArgs {
     #[arg(long)]
     relation: String,
     #[arg(long)]
-    limit: Option<usize>,
+    limit: Option<u32>,
     #[arg(long)]
     max_work: Option<u64>,
     #[arg(long)]
-    max_rows: Option<usize>,
+    max_rows: Option<u32>,
     #[arg(long)]
     timeout_ms: Option<u64>,
     /// Workspace revision to pin; defaults to the relay workspace head.
@@ -192,10 +204,14 @@ pub(crate) struct AspenCurateArgs {
 pub(crate) struct AspenBarrierArgs {
     #[command(flatten)]
     target: AspenTarget,
-    /// Publish this workspace's eligibility generation and head digest.
+    /// Publish this workspace's eligibility generation, head digest and
+    /// history lineage, with the proof that it descends from the recorded
+    /// barrier.
     #[arg(long, conflicts_with = "generation")]
     workspace: Option<std::path::PathBuf>,
     /// Publish an explicit eligibility generation (requires `--head-digest`).
+    /// Such a barrier carries no lineage: only its exact head is eligible,
+    /// and it cannot later advance.
     #[arg(long, requires = "head_digest")]
     generation: Option<u64>,
     #[arg(long, requires = "generation")]
@@ -211,6 +227,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Trust(args) => trust_report(&configuration()?, &args)?,
         Command::AspenPush(args) => aspen_push_report(&configuration()?, &args)?,
         Command::AspenPull(args) => aspen_pull_report(&configuration()?, &args)?,
+        Command::AspenInitStore(args) => aspen::init_store(&args.store)?,
         Command::AspenServe(args) => aspen_serve_report(&args)?,
         Command::AspenRecall(args) => aspen_recall_report(args)?,
         Command::AspenQuery(args) => aspen_query_report(args)?,
@@ -345,7 +362,9 @@ fn read_rules(path: &std::path::Path) -> Result<serde_json::Value, crate::CliErr
     file.take(MAX_RULES_FILE_BYTES.saturating_add(1))
         .read_to_string(&mut text)
         .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
-    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_RULES_FILE_BYTES {
+    let length = u64::try_from(text.len())
+        .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
+    if length > MAX_RULES_FILE_BYTES {
         return Err(crate::CliError::Message(format!(
             "rules {} exceed {MAX_RULES_FILE_BYTES} bytes",
             path.display()
@@ -362,19 +381,22 @@ fn aspen_curate_report(args: AspenCurateArgs) -> Result<serde_json::Value, crate
 }
 
 fn aspen_barrier_report(args: AspenBarrierArgs) -> Result<serde_json::Value, crate::CliError> {
-    let published = match (&args.workspace, args.generation, &args.head_digest) {
-        (Some(root), _, _) => Some(aspen::workspace_head(root)?),
-        (None, Some(generation), Some(digest)) => Some((generation, digest.clone())),
-        _ => None,
-    };
-    let Some((generation, digest)) = published else {
-        return aspen::rpc::call(
+    match (&args.workspace, args.generation, &args.head_digest) {
+        (Some(root), _, _) => aspen::publish_barrier(
+            &args.target.socket,
+            &args.target.scope,
+            &args.target.authority_refs,
+            root,
+        ),
+        (None, Some(generation), Some(digest)) => {
+            let mut request = query_request("put-barrier", &args.target);
+            request.eligibility_generation = Some(generation);
+            request.head_digest = Some(digest.clone());
+            aspen::rpc::call(&args.target.socket, &request)
+        }
+        _ => aspen::rpc::call(
             &args.target.socket,
             &query_request("get-barrier", &args.target),
-        );
-    };
-    let mut request = query_request("put-barrier", &args.target);
-    request.eligibility_generation = Some(generation);
-    request.head_digest = Some(digest);
-    aspen::rpc::call(&args.target.socket, &request)
+        ),
+    }
 }

@@ -20,6 +20,8 @@
 #       { authorityRef = "ucan:lab-curator"; operations = [ "curate" ]; scopes = [ "project:lab" ]; }
 #       { authorityRef = "ucan:lab-reader"; uid = 991; operations = [ "query" "pull" ]; scopes = [ "project:lab" ]; }
 #     ];
+#     # uid 991 must be able to reach the socket: make it a member of this group.
+#     socketGroup = "mneme-aspen-clients";
 #     curatorAuthority = "ucan:lab-curator";
 #     curatedScopes = [ "project:lab" ];
 #   };
@@ -29,6 +31,21 @@
 # own dynamic user, which the curator unit shares), and to explicit operations
 # and scopes. Bind them to Basalt/UCAN grants in the Aspen node that fronts this
 # socket; this module never exposes the socket beyond the host.
+#
+# Socket reachability: the units run with `UMask=0077` in a private runtime
+# directory, so by default only the relay's own (dynamic) user can connect.
+# A grant naming a numeric `uid` is reachable only when `socketGroup` is set:
+# the relay then hands the runtime directory (search only, `0710`) and the
+# socket (`0660`) to that group, whose members are the users allowed to
+# connect. Connecting is not authority: every request is still checked
+# against the peer's `SO_PEERCRED` uid and its grant.
+#
+# The relay store is initialized exactly once, by `mneme exchange
+# aspen-init-store`, and only when the store directory does not exist yet.
+# If the directory exists but its relay state is gone, the relay refuses to
+# start rather than re-initializing and forgetting its barriers; recover by
+# restoring the store from backup, or deliberately move it aside so it is
+# re-initialized empty and re-push from every device.
 {
   config,
   lib,
@@ -136,6 +153,26 @@ let
     && curatorGrant.uid == "relay"
     && (lib.elem "curate" curatorGrant.operations || lib.elem "dispatch-curator" curatorGrant.operations)
     && lib.all (scope: lib.elem scope curatorGrant.scopes) cfg.curatedScopes;
+  foreignUidGrants = lib.any (grant: grant.uid != "relay") cfg.grants;
+
+  coreutils = "${pkgs.coreutils}/bin";
+  # Hand the socket to `socketGroup` once the relay has bound it.
+  shareSocket = pkgs.writeShellScript "mneme-aspen-share-socket" ''
+    set -eu
+    socket=${lib.escapeShellArg cfg.socket}
+    tries=0
+    while [ ! -S "$socket" ]; do
+      tries=$((tries + 1))
+      if [ "$tries" -gt 300 ]; then
+        echo "mneme-aspen: socket $socket did not appear" >&2
+        exit 1
+      fi
+      ${coreutils}/sleep 0.1
+    done
+    ${coreutils}/chgrp ${lib.escapeShellArg (toString cfg.socketGroup)} ${lib.escapeShellArg runtimeRoot} "$socket"
+    ${coreutils}/chmod 0710 ${lib.escapeShellArg runtimeRoot}
+    ${coreutils}/chmod 0660 "$socket"
+  '';
 
   hardening = {
     DynamicUser = true;
@@ -272,6 +309,19 @@ in
       '';
     };
 
+    socketGroup = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "mneme-aspen-clients";
+      description = ''
+        Group whose members may connect to the relay socket. Unset (the
+        default), only the relay's own user can connect, so every grant must
+        use `uid = "relay"`. Set, the relay joins this group and gives it
+        search access to the runtime directory and read/write access to the
+        socket; grants still bind each request to the peer's uid.
+      '';
+    };
+
     curatorAuthority = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -350,27 +400,45 @@ in
             assertion = !curating || (cfg.curatorAuthority != null && curatorGrantCovers);
             message = "services.mneme.aspenCurator.curatorAuthority must name a uid = \"relay\" grant with the curate operation over every curated scope";
           }
+          {
+            assertion = !foreignUidGrants || cfg.socketGroup != null;
+            message = "services.mneme.aspenCurator: a grant with a numeric uid is unreachable under the private socket defaults; set socketGroup and add that user to the group";
+          }
+          {
+            assertion = cfg.socketGroup == null || isGrantText cfg.socketGroup;
+            message = "services.mneme.aspenCurator.socketGroup must be a plain group name";
+          }
         ];
 
         systemd.services.mneme-aspen-relay = {
           description = "Mneme Aspen relay (exchange envelope and query RPC)";
           wantedBy = [ "multi-user.target" ];
-          serviceConfig = hardening // {
-            Type = "simple";
-            RuntimeDirectory = "mneme-aspen";
-            RuntimeDirectoryMode = "0750";
-            # A shell script, so its arguments are shell-escaped; the unit line
-            # names only the script's store path.
-            ExecStartPre = pkgs.writeShellScript "mneme-aspen-init" ''
-              set -eu
-              if [ ! -e ${lib.escapeShellArg cfg.workspace} ]; then
-                ${lib.escapeShellArg mneme} workspace init ${lib.escapeShellArg cfg.workspace} > /dev/null
-              fi
-            '';
-            ExecStart = relayCommand;
-            Restart = "on-failure";
-            RestartSec = "5s";
-          };
+          serviceConfig =
+            hardening
+            // {
+              Type = "simple";
+              RuntimeDirectory = "mneme-aspen";
+              RuntimeDirectoryMode = "0700";
+              # A shell script, so its arguments are shell-escaped; the unit
+              # line names only the script's store path. The relay store is
+              # initialized only when its directory does not exist at all.
+              ExecStartPre = pkgs.writeShellScript "mneme-aspen-init" ''
+                set -eu
+                if [ ! -e ${lib.escapeShellArg cfg.workspace} ]; then
+                  ${lib.escapeShellArg mneme} workspace init ${lib.escapeShellArg cfg.workspace} > /dev/null
+                fi
+                if [ ! -e ${lib.escapeShellArg cfg.store} ]; then
+                  ${lib.escapeShellArg mneme} exchange aspen-init-store --store ${lib.escapeShellArg cfg.store} > /dev/null
+                fi
+              '';
+              ExecStart = relayCommand;
+              Restart = "on-failure";
+              RestartSec = "5s";
+            }
+            // lib.optionalAttrs (cfg.socketGroup != null) {
+              SupplementaryGroups = [ cfg.socketGroup ];
+              ExecStartPost = shareSocket;
+            };
         };
       }
       (lib.mkIf curating {

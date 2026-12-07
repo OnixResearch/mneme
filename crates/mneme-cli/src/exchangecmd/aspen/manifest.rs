@@ -8,11 +8,14 @@
 //!
 //! A pushed bundle carries a [`SignedManifest`]: the device, the bundle's name,
 //! digest and length, the complete `(scope, eligibility_generation,
-//! head_digest)` set of the exported snapshot, and every chunk travelling
-//! with it, signed with the device's exchange key under a domain separator.
+//! head_digest)` set of the exported snapshot, the [`Lineage`] binding that
+//! head into the workspace's history tree, and every chunk travelling with
+//! it, signed with the device's exchange key under a domain separator.
 //! A relay that trusts that key verifies the signature and authenticates the
 //! bundle itself against exactly the declared scopes, so the declared heads
 //! are bound to the bytes and cover every record, barrier and asset in them.
+//!
+//! [`Lineage`]: super::lineage::Lineage
 
 pub(crate) const MANIFEST_SCHEMA: &str = "mneme.aspen-bundle-manifest.v1";
 const SIGNATURE_DOMAIN: &[u8] = b"mneme.aspen-bundle-manifest.v1\0";
@@ -158,6 +161,10 @@ pub(crate) struct ManifestBody {
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
     pub(crate) scope_heads: Vec<super::state::ScopeHead>,
+    /// The exported head's place in the workspace history, which lets the
+    /// relay verify that it descends from a recorded barrier head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lineage: Option<super::lineage::Lineage>,
     pub(crate) chunks: Vec<ChunkEntry>,
 }
 
@@ -193,6 +200,13 @@ impl ManifestBody {
         }
         if super::state::canonical_heads(&self.scope_heads)? != self.scope_heads {
             return Err("manifest scope heads are not in canonical order".to_owned());
+        }
+        if let Some(lineage) = &self.lineage {
+            for head in &self.scope_heads {
+                lineage
+                    .binds(head.eligibility_generation, &head.head_digest)
+                    .map_err(|detail| format!("manifest lineage for {}: {detail}", head.scope))?;
+            }
         }
         if self.chunks.len() > max_chunks {
             return Err(format!(
@@ -258,7 +272,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != N.checked_mul(2)? {
         return None;
     }
@@ -333,6 +347,7 @@ mod tests {
                 eligibility_generation: 1,
                 head_digest: digest('d'),
             }],
+            lineage: None,
             chunks: Vec::new(),
         };
         body.validate(8)?;

@@ -9,24 +9,27 @@
 //! curator dispatch commits only proposed records through
 //! `memory discover-relations`, pinned to the base revision the relay sampled,
 //! and runs only when the workspace revision moved past the last curated one.
+//! A barrier advances only to a head whose lineage provably descends from the
+//! recorded barrier's (see [`super::state`]). Wire integers are fixed-width
+//! (`u32`/`u64`) and converted with checks where they bound collections.
 
 pub(crate) const QUERY_SCHEMA: &str = "mneme.aspen-query-rpc.v1";
 
 const MAX_QUERY_BYTES: usize = 4_096;
-const DEFAULT_RECALL_ITEMS: usize = 8;
-const MAX_RECALL_ITEMS: usize = 64;
-const DEFAULT_RECALL_BYTES: usize = 16 * 1024;
-const MAX_RECALL_BYTES: usize = 256 * 1024;
+const DEFAULT_RECALL_ITEMS: u32 = 8;
+const MAX_RECALL_ITEMS: u32 = 64;
+const DEFAULT_RECALL_BYTES: u32 = 16 * 1024;
+const MAX_RECALL_BYTES: u32 = 256 * 1024;
 const MAX_QUOTE_BYTES: usize = 4_096;
 const RECALL_TIME_MS: u128 = 2_000;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
 const MAX_RELATION_BYTES: usize = 128;
-const DEFAULT_QUERY_ROWS: usize = 100;
-const MAX_QUERY_ROWS: usize = 1_000;
+const DEFAULT_QUERY_ROWS: u32 = 100;
+const MAX_QUERY_ROWS: u32 = 1_000;
 const DEFAULT_MAX_WORK: u64 = 100_000;
 const MAX_MAX_WORK: u64 = 1_000_000;
-const DEFAULT_RESULT_ROWS: usize = 1_000;
-const MAX_RESULT_ROWS: usize = 10_000;
+const DEFAULT_RESULT_ROWS: u32 = 1_000;
+const MAX_RESULT_ROWS: u32 = 10_000;
 const DEFAULT_QUERY_TIMEOUT_MS: u64 = 5_000;
 const MAX_QUERY_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_CURATOR_TIMEOUT_MS: u64 = 30_000;
@@ -57,7 +60,10 @@ const OPERATION_FIELDS: [(&str, &[&str]); 5] = [
         ],
     ),
     ("dispatch-curator", &["timeoutMs"]),
-    ("put-barrier", &["eligibilityGeneration", "headDigest"]),
+    (
+        "put-barrier",
+        &["eligibilityGeneration", "headDigest", "lineage", "ancestry"],
+    ),
     ("get-barrier", &[]),
 ];
 
@@ -74,9 +80,9 @@ pub(crate) struct QueryRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) limit: Option<usize>,
+    pub(crate) limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) max_bytes: Option<usize>,
+    pub(crate) max_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,13 +92,19 @@ pub(crate) struct QueryRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) max_work: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) max_rows: Option<usize>,
+    pub(crate) max_rows: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) eligibility_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_digest: Option<String>,
+    /// A published barrier head's history lineage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lineage: Option<super::lineage::Lineage>,
+    /// The proof that a published barrier descends from the recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ancestry: Option<super::lineage::Ancestry>,
 }
 
 impl QueryRequest {
@@ -224,6 +236,11 @@ fn parse_revision(text: &str) -> Result<mneme_core::WorkspaceRevisionId, String>
         .map_err(|_| format!("revision {text:?} is not a 32-digit workspace revision"))
 }
 
+/// A wire count as a collection bound.
+fn count_bound(value: u32, name: &str) -> Result<usize, String> {
+    usize::try_from(value).map_err(|error| format!("{name} {value}: {error}"))
+}
+
 fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
     mneme_store::Workspace::open_read_only(root, crate::workspace_config())
         .map_err(|error| format!("open workspace: {error}"))
@@ -253,6 +270,8 @@ fn recall(
         MAX_RECALL_BYTES,
         "maxBytes",
     )?;
+    let limit = count_bound(limit, "limit")?;
+    let max_bytes = count_bound(max_bytes, "maxBytes")?;
     let mut workspace = open_workspace(root)?;
     let revision = match request.revision.as_deref() {
         Some(text) => parse_revision(text)?,
@@ -422,7 +441,7 @@ fn query_datalog(
     if result.get("relation").and_then(serde_json::Value::as_str) != Some(relation) {
         return Err("datalog child answered a different relation".to_owned());
     }
-    sort_rows(&mut result, limit)?;
+    sort_rows(&mut result, count_bound(limit, "limit")?)?;
     Ok(serde_json::json!({ "scope": scope.to_string(), "query": result }))
 }
 
@@ -575,8 +594,15 @@ fn put_barrier(
             .ok_or_else(|| "missing headDigest".to_owned())?,
     }
     .canonical()?;
+    if let Some(ancestry) = &request.ancestry {
+        ancestry.validate()?;
+    }
     let mut state = relay.store.load_state()?;
-    let change = state.advance_barrier(head.clone())?;
+    let change = state.advance_barrier(super::state::BarrierWrite {
+        head: head.clone(),
+        lineage: request.lineage.clone(),
+        ancestry: request.ancestry.clone(),
+    })?;
     let advanced = change == super::state::BarrierChange::Advanced;
     if advanced {
         relay.store.save_state(&state)?;
@@ -585,6 +611,7 @@ fn put_barrier(
         "scope": head.scope,
         "eligibilityGeneration": head.eligibility_generation,
         "headDigest": head.head_digest,
+        "lineageTreeSize": request.lineage.as_ref().map(|lineage| lineage.tree_size),
         "advanced": advanced,
     }))
 }

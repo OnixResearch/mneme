@@ -3,11 +3,16 @@
 //! An authority reference is a public name, not a credential, so the relay
 //! binds every grant to the Unix peer's kernel-reported user id
 //! (`SO_PEERCRED`) as well: a request is admitted only when each reference it
-//! presents names a grant for the connecting user, and then only for that
-//! grant's operations and scopes. Exchange reads are scoped like every other
-//! operation. Unauthenticated exchange (no references) exists only when the
-//! relay is started with `--legacy-unauthenticated-exchange`; query RPC never
-//! admits it.
+//! presents names a grant for the connecting user, and then only for the
+//! scopes of those presented grants that themselves permit the requested
+//! operation: grants never combine into an operation–scope pair no single
+//! grant issued. Exchange reads are scoped like every other operation.
+//! Unauthenticated exchange (no references) exists only when the relay is
+//! started with `--legacy-unauthenticated-exchange`; query RPC never admits it.
+//!
+//! Peer credentials come from `SO_PEERCRED`, which only Linux provides; on
+//! other platforms [`peer_uid`] reports none, so every granted request is
+//! refused and the relay refuses to start with grants.
 //!
 //! A grant is written `ref=<authority>;uid=<n|relay>;ops=<op,…>;scopes=<scope,…>`,
 //! where `uid=relay` means the user the relay itself runs as and an operation
@@ -38,7 +43,8 @@ const EXCHANGE_OPERATIONS: [&str; 5] = [
 
 /// Named operation groups a grant may use instead of single operations.
 pub(super) const GROUPS: [(&str, &[&str]); 5] = [
-    ("push", &["put-bundle", "put-chunk"]),
+    // A pusher reads the barriers it must prove ancestry against.
+    ("push", &["put-bundle", "put-chunk", "get-barrier"]),
     ("pull", &["list-bundles", "get-bundle", "get-chunk"]),
     ("query", &["recall-lexical", "query-datalog"]),
     ("curate", &["dispatch-curator"]),
@@ -229,6 +235,10 @@ impl Policy {
         })
     }
 
+    pub(super) fn has_grants(&self) -> bool {
+        !self.grants.is_empty()
+    }
+
     fn user_matches(&self, user: GrantUser, peer_uid: u32) -> bool {
         match user {
             GrantUser::Relay => peer_uid == self.relay_uid,
@@ -237,6 +247,11 @@ impl Policy {
     }
 
     /// Admit `operation` for a peer presenting `refs`.
+    ///
+    /// Every presented reference must be granted to the peer's user; the
+    /// admitted scopes are those of the presented grants that permit
+    /// `operation`, so a read-only grant in one scope never lends its scope to
+    /// another grant's write.
     pub(super) fn authorize(
         &self,
         peer_uid: Option<u32>,
@@ -262,8 +277,8 @@ impl Policy {
         }
         let peer_uid =
             peer_uid.ok_or_else(|| "peer credentials are unavailable on this socket".to_owned())?;
-        let mut operations = std::collections::BTreeSet::new();
         let mut scopes = std::collections::BTreeSet::new();
+        let mut permitted = false;
         for reference in refs {
             let grant = self
                 .grants
@@ -272,17 +287,20 @@ impl Policy {
                 .ok_or_else(|| {
                     format!("authority ref {reference:?} is not granted to this peer")
                 })?;
-            operations.extend(grant.operations.iter().copied());
-            scopes.extend(grant.scopes.iter().cloned());
+            if grant.operations.contains(operation) {
+                permitted = true;
+                scopes.extend(grant.scopes.iter().cloned());
+            }
         }
-        if !operations.contains(operation) {
+        if !permitted {
             return Err(format!("operation {operation} is not granted to this peer"));
         }
         Ok(Access::Scoped(scopes))
     }
 }
 
-/// The connecting peer's user id, from the kernel.
+/// The connecting peer's user id, from the kernel (`SO_PEERCRED`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     match rustix::net::sockopt::socket_peercred(stream) {
         Ok(credentials) => Some(credentials.uid.as_raw()),
@@ -292,6 +310,16 @@ pub(super) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
         }
     }
 }
+
+/// No kernel peer credentials on this platform: grants can never match.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(super) fn peer_uid(_stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    None
+}
+
+/// Whether this platform reports peer credentials at all.
+pub(super) const PEER_CREDENTIALS_SUPPORTED: bool =
+    cfg!(any(target_os = "linux", target_os = "android"));
 
 #[cfg(test)]
 mod tests {
@@ -332,6 +360,34 @@ mod tests {
         assert!(access.permits("project:lab"));
         assert!(!access.permits("project:other"));
         assert!(!access.permits_all(std::iter::empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn presented_grants_never_combine_into_an_unissued_operation_scope_pair() -> Result<(), String>
+    {
+        let policy = Policy::new(
+            &[
+                "ref=ucan:read-lab;uid=relay;ops=pull;scopes=project:lab".to_owned(),
+                "ref=ucan:write-notes;uid=relay;ops=push,barrier;scopes=project:notes".to_owned(),
+            ],
+            false,
+        )?;
+        let me = rustix::process::getuid().as_raw();
+        let both = vec!["ucan:read-lab".to_owned(), "ucan:write-notes".to_owned()];
+        let write = policy.authorize(Some(me), &both, "put-bundle")?;
+        assert!(write.permits("project:notes"));
+        assert!(!write.permits("project:lab"), "{write:?}");
+        let barrier = policy.authorize(Some(me), &both, "put-barrier")?;
+        assert!(!barrier.permits("project:lab"), "{barrier:?}");
+        let read = policy.authorize(Some(me), &both, "get-bundle")?;
+        assert!(read.permits("project:lab"));
+        assert!(!read.permits("project:notes"), "{read:?}");
+        assert!(
+            policy
+                .authorize(Some(me), &["ucan:read-lab".to_owned()], "put-bundle")
+                .is_err()
+        );
         Ok(())
     }
 
