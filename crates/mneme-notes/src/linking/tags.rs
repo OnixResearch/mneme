@@ -77,15 +77,6 @@ fn of_items(items: &str, tags: &mut Tags) -> bool {
         .any(|item| tags.add(item.trim().trim_matches(['"', '\''])))
 }
 
-/// The tags of a comma-separated YAML value, each item read as
-/// [`scalar`] reads it; whether the list of tags is now full.
-fn of_yaml_items(items: &str, tags: &mut Tags) -> bool {
-    items.split(',').any(|item| match scalar(item) {
-        Some(text) => tags.add(&text),
-        None => tags.is_full(),
-    })
-}
-
 /// The text of one YAML scalar written on one line: a double-quoted one
 /// with its escapes decoded, a single-quoted one with `''` standing for `'`,
 /// or a plain one without stray quotes around it. `None` for a double-quoted
@@ -340,6 +331,12 @@ fn is_block_scalar(value: &str) -> bool {
     })
 }
 
+/// Whether a YAML value written after its key or `- ` indicator is a plain
+/// scalar, which lines indented deeper than that key or item go on with.
+fn is_plain(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with(['"', '\'', '[', '{', '|', '>'])
+}
+
 /// The columns of the spaces and tabs a line starts with.
 fn indent(line: &str) -> usize {
     line.bytes()
@@ -357,9 +354,10 @@ enum Place {
     Block,
     /// In the flow list under `tags:`, whose closing `]` is still to come.
     Flow,
-    /// In a block scalar: blank lines and lines indented deeper than
-    /// `parent` columns are its text. It is an item of the `tags` block list
-    /// or any other value.
+    /// In a block scalar, or a plain scalar that may go on: blank lines and
+    /// lines indented deeper than `parent` columns are its text, whatever
+    /// they hold, so no quote or flow collection opens there. It is an item
+    /// of the `tags` block list or any other value.
     Scalar { parent: usize, is_item: bool },
     /// In a scalar quoted with `quote` that an earlier line left open: every
     /// line up to its closing quote is its text, whatever it holds. It is an
@@ -402,11 +400,77 @@ impl Place {
             Place::Outside
         }
     }
+
+    /// Where the next line is after one whose value, written after a key or
+    /// item indented `parent` columns, is `value`: inside it when it is a
+    /// block scalar, or a plain scalar that later lines may go on with.
+    fn after(value: &str, parent: usize, is_item: bool) -> Place {
+        if is_plain(value) || is_block_scalar(value) {
+            Place::Scalar { parent, is_item }
+        } else {
+            Place::after_value(is_item)
+        }
+    }
+
+    /// Where the next line is when `content` is text of a value an earlier
+    /// line left open: a quoted scalar, a flow collection, or a block or
+    /// plain scalar. `None` when the line is read on its own.
+    fn holding(self, content: &str) -> Option<Place> {
+        let (quote, mut flow, is_item) = match self {
+            Place::Quoted {
+                quote,
+                is_item,
+                flow,
+            } => (Some(quote), flow, is_item),
+            Place::Nested { flow, is_item } => (None, flow, is_item),
+            Place::Scalar { parent, .. } => {
+                let is_text = content.trim().is_empty() || indent(content) > parent;
+                return is_text.then_some(self);
+            }
+            _ => return None,
+        };
+        let quote = open_quote(content, quote, &mut flow);
+        Some(Place::in_value(quote, flow, is_item).unwrap_or(Place::after_value(is_item)))
+    }
+
+    /// Where a line that no value holds is read: after the scalar an earlier
+    /// line left open, or where it is.
+    fn resumed(self) -> Place {
+        if let Place::Scalar { is_item, .. } = self {
+            Place::after_value(is_item)
+        } else {
+            self
+        }
+    }
+}
+
+/// Where the next line is after `content`, a line of the `tags` block list
+/// leaving open the quote and `flow` flow collections [`open_quote`] found,
+/// and the item's scalar when it names one. `None` when the line is no item
+/// and so ends the list; a blank line, a comment line or an empty `-` item
+/// keeps it going.
+fn block_item(
+    content: &str,
+    quote: Option<char>,
+    flow: usize,
+) -> Option<(Place, Option<std::borrow::Cow<'_, str>>)> {
+    let trimmed = without_comment(content).trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return Some((Place::Block, None));
+    }
+    let item = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("-\t"))?;
+    let item = without_properties(item.trim());
+    Some(match Place::in_value(quote, flow, true) {
+        Some(place) => (place, None),
+        None => (Place::after(item, indent(content), true), scalar(item)),
+    })
 }
 
 /// The state of a front matter header as its lines stream past: where the
-/// line is, the flow list item being read, and the indentation of the root
-/// mapping's keys.
+/// line is, the flow list item being read, the indentation of the root
+/// mapping's keys, and the `tags` block list item an earlier line named.
 #[derive(Default)]
 struct Header {
     place: Place,
@@ -414,6 +478,10 @@ struct Header {
     /// The columns the first key is indented, which every key of the root
     /// mapping shares.
     root: Option<usize>,
+    /// The scalar of the `tags` block list item on an earlier line, a tag
+    /// once the item ends. A plain item that goes on over a deeper line
+    /// holds a blank there, so it names no tag.
+    pending: Option<String>,
 }
 
 impl Header {
@@ -421,69 +489,37 @@ impl Header {
     ///
     /// Only a `tags:` or `tag:` key of the root mapping, indented as its
     /// first key is, names the tags; a key indented under another, inside a
-    /// block scalar, inside a quoted scalar or inside a flow collection that
-    /// spans lines is that value's text. A block list keeps going across
-    /// blank lines, comment lines and empty `-` items, and a flow list across
-    /// lines until its `]`.
+    /// block or plain scalar, inside a quoted scalar or inside a flow
+    /// collection that spans lines is that value's text. A block list keeps
+    /// going across blank lines, comment lines and empty `-` items, and a
+    /// flow list across lines until its `]`.
     fn line(&mut self, line: &str, tags: &mut Tags) {
         let content = crate::lines::without_ending(line);
-        match self.place {
-            Place::Flow => {
-                if self.flow.text(content, tags) {
-                    self.place = Place::Outside;
-                }
-                return;
+        if self.place == Place::Flow {
+            if self.flow.text(content, tags) {
+                self.place = Place::Outside;
             }
-            Place::Quoted {
-                quote,
-                is_item,
-                mut flow,
-            } => {
-                let quote = open_quote(content, Some(quote), &mut flow);
-                self.place =
-                    Place::in_value(quote, flow, is_item).unwrap_or(Place::after_value(is_item));
-                return;
-            }
-            Place::Nested { mut flow, is_item } => {
-                let quote = open_quote(content, None, &mut flow);
-                self.place =
-                    Place::in_value(quote, flow, is_item).unwrap_or(Place::after_value(is_item));
-                return;
-            }
-            Place::Scalar { parent, is_item } => {
-                if content.trim().is_empty() || indent(content) > parent {
-                    return;
-                }
-                self.place = Place::after_value(is_item);
-            }
-            Place::Outside | Place::Block => {}
+            return;
         }
+        if let Some(place) = self.place.holding(content) {
+            if !without_comment(content).trim().is_empty() {
+                self.pending = None;
+            }
+            self.place = place;
+            return;
+        }
+        if let Some(item) = self.pending.take() {
+            tags.add(&item);
+        }
+        self.place = self.place.resumed();
         let text = without_comment(content);
         let trimmed = text.trim();
         let mut flow = 0_usize;
         let quote = open_quote(content, None, &mut flow);
         if self.place == Place::Block {
-            if trimmed.is_empty() || trimmed == "-" {
-                return;
-            }
-            if let Some(item) = trimmed
-                .strip_prefix("- ")
-                .or_else(|| trimmed.strip_prefix("-\t"))
-            {
-                let item = without_properties(item.trim());
-                self.place = match Place::in_value(quote, flow, true) {
-                    Some(place) => place,
-                    None if is_block_scalar(item) => Place::Scalar {
-                        parent: indent(content),
-                        is_item: true,
-                    },
-                    None => {
-                        if let Some(item) = scalar(item) {
-                            tags.add(&item);
-                        }
-                        Place::Block
-                    }
-                };
+            if let Some((place, item)) = block_item(content, quote, flow) {
+                self.place = place;
+                self.pending = item.map(std::borrow::Cow::into_owned);
                 return;
             }
             self.place = Place::Outside;
@@ -492,20 +528,10 @@ impl Header {
             return;
         }
         let depth = indent(content);
-        let key = if is_item(trimmed) {
-            None
-        } else {
-            text.split_once(':')
-        };
+        let key = (!is_item(trimmed)).then(|| text.split_once(':')).flatten();
         // The first key sets the root mapping's indentation.
         let root = key.map(|_| *self.root.get_or_insert(depth));
-        let tags_value = key
-            .filter(|(name, _)| {
-                root == Some(depth)
-                    && (name.trim().eq_ignore_ascii_case("tags")
-                        || name.trim().eq_ignore_ascii_case("tag"))
-            })
-            .map(|(_, value)| without_properties(value.trim()));
+        let tags_value = tag_key_value(key, root == Some(depth));
         // The flow list reads its own comments and quotes, so it starts from
         // the raw line after the value's anchor and tag.
         let raw = content.split_once(':').map_or("", |(_, raw)| {
@@ -522,21 +548,39 @@ impl Header {
             self.place = place;
             return;
         }
-        if is_block_scalar(value_of(trimmed)) {
-            self.place = Place::Scalar {
-                parent: depth,
-                is_item: false,
-            };
+        if tags_value == Some("") {
+            self.place = Place::Block;
             return;
         }
-        match tags_value {
-            Some("") => self.place = Place::Block,
-            Some(value) => {
-                of_yaml_items(value, tags);
+        if let Some(items) = tags_value {
+            // Each comma-separated item is read as `scalar` reads it.
+            for item in items.split(',').filter_map(scalar) {
+                if tags.add(&item) {
+                    break;
+                }
             }
-            None => {}
         }
+        // A block or plain scalar goes on over the lines indented under it.
+        self.place = Place::after(value_of(trimmed), depth, false);
     }
+
+    /// `tags` with the tag of the block list item the last line named, which
+    /// the end of the front matter ends.
+    fn finish(self, mut tags: Tags) -> Tags {
+        if let Some(item) = self.pending {
+            tags.add(&item);
+        }
+        tags
+    }
+}
+
+/// The value of `key`, a line's name and value around its `:`, when it is
+/// the `tags:` or `tag:` key and `is_root`, without its anchor and tag.
+fn tag_key_value<'a>(key: Option<(&str, &'a str)>, is_root: bool) -> Option<&'a str> {
+    let (name, value) = key.filter(|_| is_root)?;
+    let name = name.trim();
+    (name.eq_ignore_ascii_case("tags") || name.eq_ignore_ascii_case("tag"))
+        .then(|| without_properties(value.trim()))
 }
 
 /// One item of a flow list as it streams past, across lines.
@@ -579,6 +623,10 @@ struct Flow {
     is_nested_after_json: bool,
     /// Whether a `:` made the item a mapping whose value may start next.
     is_value_next: bool,
+    /// Whether any character of the item has been read outside quotes, so
+    /// a quote no longer opens it even when it kept no text, as after the
+    /// `.` of `.'foo`.
+    has_text: bool,
     /// Whether the item's closing quote has passed.
     is_closed: bool,
     /// Whether a blank follows the item's text, so more text spoils it.
@@ -633,50 +681,10 @@ impl Flow {
                         break;
                     }
                 }
+                None if character == '#' && is_after_blank => break,
                 None => {
-                    let may_start = (self.item.is_empty() && !self.is_closed) || self.is_value_next;
-                    let is_blank_next = characters
-                        .peek()
-                        .is_none_or(|next| matches!(next, ' ' | '\t'));
-                    match character {
-                        '[' if !self.is_open => self.is_open = true,
-                        '#' if is_after_blank => break,
-                        '"' | '\'' if may_start => {
-                            self.quote = Some(character);
-                            self.is_value_next = false;
-                        }
-                        '&' | '!' if may_start => {
-                            skip_property(character, &mut characters, true);
-                        }
-                        ':' if is_blank_next || self.is_closed => {
-                            // The item is a mapping, never a tag.
-                            self.is_spoiled = true;
-                            self.is_value_next = true;
-                        }
-                        '[' | '{' => {
-                            self.nesting = self.nesting.saturating_add(1);
-                            self.nested_may_start = true;
-                            self.is_nested_after_json = false;
-                            self.is_spoiled = true;
-                            self.is_value_next = false;
-                        }
-                        ']' => {
-                            self.finish(tags);
-                            return true;
-                        }
-                        ',' => {
-                            if self.finish(tags) {
-                                return true;
-                            }
-                        }
-                        ' ' | '\t' => self.blank(),
-                        _ => {
-                            if self.is_closed {
-                                self.is_spoiled = true;
-                            }
-                            self.is_value_next = false;
-                            self.push(character);
-                        }
+                    if self.unquoted(character, &mut characters, tags) {
+                        return true;
                     }
                 }
             }
@@ -696,12 +704,63 @@ impl Flow {
         false
     }
 
+    /// Read `character` outside quotes and nested collections, where it is
+    /// not a comment's `#`; whether the list's closing `]` ended the list,
+    /// or a `,` ended an item that filled the list of tags.
+    fn unquoted(
+        &mut self,
+        character: char,
+        characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        tags: &mut Tags,
+    ) -> bool {
+        debug_assert!(self.quote.is_none(), "a quoted item reads its own text");
+        debug_assert_eq!(self.nesting, 0, "a nested collection reads its own");
+        let is_start = (!self.has_text && !self.is_closed) || self.is_value_next;
+        let is_blank_next = characters
+            .peek()
+            .is_none_or(|next| matches!(next, ' ' | '\t'));
+        match character {
+            '[' if !self.is_open => self.is_open = true,
+            '"' | '\'' if is_start => {
+                self.quote = Some(character);
+                self.is_value_next = false;
+            }
+            '&' | '!' if is_start => skip_property(character, characters, true),
+            ':' if is_blank_next || self.is_closed => {
+                // The item is a mapping, never a tag.
+                self.is_spoiled = true;
+                self.is_value_next = true;
+            }
+            '[' | '{' => {
+                self.nesting = self.nesting.saturating_add(1);
+                self.nested_may_start = true;
+                self.is_nested_after_json = false;
+                self.is_spoiled = true;
+                self.is_value_next = false;
+                self.has_text = true;
+            }
+            ']' => {
+                self.finish(tags);
+                return true;
+            }
+            ',' => return self.finish(tags),
+            ' ' | '\t' => self.blank(),
+            _ => {
+                self.is_spoiled |= self.is_closed;
+                self.is_value_next = false;
+                self.push(character);
+            }
+        }
+        false
+    }
+
     /// Add one character of the item's text.
     fn push(&mut self, character: char) {
         if matches!(character, ' ' | '\t') {
             self.blank();
             return;
         }
+        self.has_text = true;
         if self.is_blank_after || !(is_tag_character(character) || character == '#') {
             self.is_spoiled = true;
         }
@@ -763,7 +822,7 @@ impl Flow {
 
     /// A blank after the item's text, which more text would follow.
     fn blank(&mut self) {
-        if !self.item.is_empty() || self.is_closed {
+        if self.has_text || self.is_closed {
             self.is_blank_after = true;
         }
     }
@@ -781,6 +840,7 @@ impl Flow {
         self.is_blank_after = false;
         self.is_spoiled = false;
         self.is_value_next = false;
+        self.has_text = false;
         tags.is_full()
     }
 }
@@ -802,7 +862,7 @@ fn of_front_matter(source: &str) -> Option<(Tags, usize)> {
     for line in lines {
         offset = offset.saturating_add(line.len());
         if crate::frontmatter::is_closer(line) {
-            return Some((tags, offset));
+            return Some((header.finish(tags), offset));
         }
         if !tags.is_full() {
             header.line(line, &mut tags);
@@ -1146,6 +1206,9 @@ mod tests {
             "---\ntags: [{'k' :'x]]', [a]:'y]'}, keep]\n---\n",
             "---\ntags: [\"k\":\"x]]\", keep]\n---\n",
             "---\ntags: [k: \"x]]\", keep]\n---\n",
+            // The `.` starts a plain item, so the quote after it opens none.
+            "---\ntags: [.'foo, keep]\n---\n",
+            "---\ntags: [.\"foo, keep]\n---\n",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),
@@ -1156,6 +1219,30 @@ mod tests {
         // A quote inside a nested plain scalar opens nothing.
         let plain = "---\ntags: [[it's], keep]\n---\n";
         assert_eq!(of_source(plain, crate::Format::Markdown), vec!["keep"]);
+    }
+
+    #[test]
+    fn a_plain_scalar_goes_on_over_the_deeper_lines_after_it() {
+        for source in [
+            "---\nnotes: first\n  [unfinished\ntags: [real]\n---\n",
+            "---\nnotes: first\n  'open\ntags: [real]\n---\n",
+            "---\nnotes: &a first\n\n  {open\ntags: [real]\n---\n",
+            "---\naliases:\n  - first\n    [open\ntags: [real]\n---\n",
+            "---\nmeta:\n  notes: first\n    \"open\n  x: 1\ntags: [real]\n---\n",
+        ] {
+            assert_eq!(
+                of_source(source, crate::Format::Markdown),
+                vec!["real"],
+                "{source:?}"
+            );
+        }
+        // An item that goes on over a deeper line holds a blank, so it is no
+        // tag; a comment under it ends nothing.
+        let items = "---\ntags:\n  - one\n    [x\n  - two\n    # note\n  - three\n---\n";
+        assert_eq!(
+            of_source(items, crate::Format::Markdown),
+            vec!["two", "three"]
+        );
     }
 
     #[test]

@@ -421,6 +421,37 @@ fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
 }
 
 #[test]
+fn an_empty_item_after_another_list_ends_before_its_fence() {
+    assert_eq!(
+        markdown_embeds("- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+        None,
+        "`+` starts its own empty item, so the fence is top-level"
+    );
+    assert_eq!(
+        markdown_embeds("- a\n+\n\n  ~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "- a\n+\n\n  ~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_link_reference_definition_over_lines_does_not_join_the_next_paragraph() {
+    assert_eq!(
+        markdown_embeds("[ref]:\n /a`b\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the definition ends at its destination, so the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[ref]:\n /a\n2. list\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "[ref]:\n /a\n2. list\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the list opens after the definition, and the line ends its fence"
+    );
+}
+
+#[test]
 fn a_link_reference_definition_does_not_join_the_next_paragraph() {
     assert_eq!(
         markdown_embeds("[ref]: /a`b\n`![ink](OLD)`\n"),

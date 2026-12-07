@@ -386,6 +386,20 @@ fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
 }
 
 #[test]
+fn an_empty_item_after_another_list_ends_at_the_blank_line() {
+    // `+` cannot continue `- a` lazily: it starts an empty item of a list of
+    // its own, which the blank line ends, so the fence is top-level.
+    let source = "- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n#hidden\n~~~\n[[Old]] #shown\n";
+    assert_eq!(
+        rename(source, Format::Markdown),
+        Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1))
+    );
+    assert_eq!(tags::of_source(source, Format::Markdown), vec!["shown"]);
+    let exact = "- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n";
+    assert_eq!(rename(exact, Format::Markdown), None);
+}
+
+#[test]
 fn a_link_reference_definition_is_no_paragraph() {
     // The backtick in the destination pairs with nothing: the next line's
     // span holds the link.
@@ -406,6 +420,28 @@ fn a_link_reference_definition_is_no_paragraph() {
     assert_eq!(rename(continued, Format::Markdown), None);
     assert_eq!(
         tags::of_source(continued, Format::Markdown),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_link_reference_definition_may_spread_over_lines() {
+    // The destination on the line after the `:` ends the definition, so its
+    // backtick pairs with nothing and the last line is one code span.
+    let exact = "[ref]:\n /a`b\n`[[Old]] ![ink](OLD)`\n";
+    assert_eq!(rename(exact, Format::Markdown), None);
+    let tagged = "[ref]:\n /a`b\n`[[Old]] ![ink](OLD) #hidden` #shown\n";
+    assert_eq!(rename(tagged, Format::Markdown), None);
+    assert_eq!(tags::of_source(tagged, Format::Markdown), vec!["shown"]);
+    // A title on the next line, or over lines, is the definition's too.
+    let titled = "[ref]: /url\n\"a`b\nc\"\n`[[Old]]` #shown\n";
+    assert_eq!(rename(titled, Format::Markdown), None);
+    assert_eq!(tags::of_source(titled, Format::Markdown), vec!["shown"]);
+    // A definition that never completes is a paragraph its lines share.
+    let failed = "[ref]:\n/a `b\n[[Old]] #hidden`\n";
+    assert_eq!(rename(failed, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(failed, Format::Markdown),
         Vec::<String>::new()
     );
 }

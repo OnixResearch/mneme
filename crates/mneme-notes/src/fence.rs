@@ -25,11 +25,19 @@
 //! A list item whose marker line holds nothing else may begin with at most
 //! one blank line: a blank line right after that marker ends the item, so
 //! what follows is read in the item's parent.
+//! A line that does not continue every open container is read where it
+//! stands before it may continue a paragraph lazily, so there any list item,
+//! empty or numbered past 1, starts a block: `- a` then `+` holds two lists.
 //! A link reference definition (`[label]: destination "title"`) is no
 //! paragraph, so the line after it neither continues one nor is kept from
-//! interrupting one. It cannot interrupt a paragraph itself, and it is
-//! recognized when it is written on one line, its title on that line or
-//! alone on the next; one spread over more lines reads as a paragraph.
+//! interrupting one. It cannot interrupt a paragraph itself. Its label may
+//! run over lines, its destination may sit on the line after the `:` and
+//! its title on the line after the destination, and a title may run over
+//! lines, as long as no blank line or block that interrupts a paragraph
+//! comes between, and those lines may be lazy. Until the definition is
+//! whole its lines read as a paragraph, which they are when it never is; a
+//! title that fails after a whole destination leaves the definition there,
+//! and its lines are a paragraph of their own.
 //! Indentation is ASCII spaces and tabs counted in columns, with a tab
 //! advancing to the next multiple of four; a tab only partly inside removed
 //! indentation leaves the rest of its columns as spaces, and any other
@@ -93,9 +101,9 @@ pub struct Scanner {
     /// Whether the innermost container is a list item whose marker line, the
     /// previous line, held nothing else, so a blank line ends it.
     is_item_empty: bool,
-    /// Whether the previous line was a link reference definition without a
-    /// title, which the next line may hold.
-    is_title_next: bool,
+    /// The link reference definition the lines so far began and the next
+    /// line may go on with.
+    definition: Option<Definition>,
 }
 
 /// Every open container, outermost first, and where the block quotes among
@@ -187,12 +195,19 @@ impl Scanner {
     fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, bool, usize) {
         let mut cursor = Cursor::new(crate::lines::without_ending(line));
         let is_item_empty = std::mem::take(&mut self.is_item_empty);
-        let is_title_next = std::mem::take(&mut self.is_title_next);
+        let definition = self.definition.take();
         let mut matched = self.matched(&mut cursor);
         let depth = self.containers.open.len();
         if is_item_empty && matched == depth && cursor.is_blank() {
             // A list item begins with at most one blank line.
             matched = depth.saturating_sub(1);
+        }
+        if let Some(definition) = definition
+            && let Some((read, is_continued, work)) =
+                self.define(definition, &cursor, matched == depth)
+        {
+            (self.is_paragraph, self.definition) = read.state();
+            return (Line::Text, is_continued, work);
         }
         let mut continues = false;
         let kind = match self.fence {
@@ -210,14 +225,10 @@ impl Scanner {
             None if matched < depth
                 && self.is_paragraph
                 && !cursor.is_blank()
-                && !cursor.clone().starts_block() =>
+                && !cursor.clone().starts_block(false) =>
             {
                 // A lazy continuation line keeps every container open.
                 continues = true;
-                Line::Text
-            }
-            None if is_title_next && matched == depth && cursor.clone().holds_title() => {
-                // The title of the definition on the line above.
                 Line::Text
             }
             Some(_) | None => {
@@ -232,6 +243,31 @@ impl Scanner {
             }
         };
         (kind, continues, cursor.work)
+    }
+
+    /// Read the line at `cursor` as the next line of `definition`, when it
+    /// continues the paragraph the definition is read in, inside every open
+    /// container when `is_own` or else lazily: what the line does to the
+    /// definition, whether it continues the text of the line before, and the
+    /// bytes examined. `None` when the line is blank, starts a block that
+    /// ends that paragraph, or is no part of the whole definition above it;
+    /// the line is then read afresh.
+    fn define(
+        &self,
+        definition: Definition,
+        cursor: &Cursor<'_>,
+        is_own: bool,
+    ) -> Option<(Read, bool, usize)> {
+        let mut rest = cursor.clone();
+        if self.fence.is_some() || rest.is_blank() || rest.clone().starts_block(is_own) {
+            return None;
+        }
+        rest.skip_blanks();
+        let text = rest.rest();
+        let read = definition.next_line(text)?;
+        // A title after a whole definition starts text of its own.
+        let is_joined = definition != Definition::Title;
+        Some((read, is_joined, rest.work.saturating_add(text.len())))
     }
 
     /// How many of the open containers the line at `cursor` continues,
@@ -300,12 +336,11 @@ impl Scanner {
                 cursor.consume(length);
                 let after_marker = cursor.column;
                 let is_empty = cursor.is_blank();
-                let spaces = cursor.indentation();
-                let gap = if is_empty || spaces > MAX_INDENT.saturating_add(1) {
-                    1
-                } else {
-                    spaces
-                };
+                // An empty item, or one whose content is indented code, has
+                // its content one column past the marker.
+                let gap = Some(cursor.indentation())
+                    .filter(|spaces| !is_empty && *spaces <= MAX_INDENT.saturating_add(1))
+                    .unwrap_or(1);
                 let width = after_marker.saturating_add(gap).saturating_sub(base);
                 self.push(Container::Item(width));
                 *is_continuing = false;
@@ -329,11 +364,10 @@ impl Scanner {
                     info: cursor.rest(),
                 };
             }
-            if !*is_continuing && let Some(has_title) = definition(cursor.rest(), &mut cursor.work)
-            {
+            if !*is_continuing && let Some(read) = Definition::begin(cursor.rest()) {
                 // A definition is no paragraph, and never interrupts one.
-                self.is_paragraph = false;
-                self.is_title_next = !has_title;
+                cursor.work = cursor.work.saturating_add(cursor.rest().len());
+                (self.is_paragraph, self.definition) = read.state();
                 return Line::Text;
             }
             self.is_paragraph = !is_heading(cursor.rest());
@@ -564,30 +598,24 @@ impl<'a> Cursor<'a> {
     }
 
     /// Whether the rest of the line, read after containers it ends, would
-    /// start a block rather than continue a paragraph lazily.
-    fn starts_block(mut self) -> bool {
+    /// start a block rather than continue a paragraph. Inside the
+    /// paragraph's own containers, when `is_in_paragraph`, a list item starts
+    /// one only when it may interrupt the paragraph; read lazily, after the
+    /// containers the line does not continue, any list item does.
+    fn starts_block(mut self, is_in_paragraph: bool) -> bool {
         if self.indentation() > MAX_INDENT {
             return false;
         }
         self.skip_blanks();
         let rest = self.rest();
         let is_item = list_marker(rest, &mut self.work).is_some_and(|length| {
-            rest.get(length..)
-                .is_some_and(|after| !after.trim_matches([' ', '\t']).is_empty())
+            !is_in_paragraph || interrupts_paragraph(rest, length, &mut self.work)
         });
         rest.starts_with('>')
             || self.is_rule()
             || is_item
             || opening(rest, &mut self.work).is_some()
             || is_heading(rest)
-    }
-
-    /// Whether the rest of the line is a link title and blanks after it.
-    fn holds_title(mut self) -> bool {
-        self.skip_blanks();
-        let rest = self.rest();
-        self.work = self.work.saturating_add(rest.len());
-        title(rest).is_some_and(is_blank)
     }
 }
 
@@ -753,57 +781,175 @@ fn skip_escape(characters: &mut std::iter::Peekable<std::str::CharIndices<'_>>) 
     characters.next_if(|(_, next)| next.is_ascii_punctuation());
 }
 
-/// Whether `text`, from its first non-blank on, is a whole link reference
-/// definition: a label, `:`, a destination, then optionally a title after a
-/// blank, and nothing but blanks after them. `Some` with whether its title
-/// is on the line.
-fn definition(text: &str, work: &mut usize) -> Option<bool> {
-    *work = work.saturating_add(text.len());
-    let rest = label(text)?.strip_prefix(':')?;
-    let rest = destination(rest.trim_start_matches([' ', '\t']))?;
-    if is_blank(rest) {
-        return Some(false);
-    }
-    let spaced = rest.trim_start_matches([' ', '\t']);
-    if spaced.len() == rest.len() {
-        // A title is set off from the destination by a blank.
-        return None;
-    }
-    title(spaced).is_some_and(is_blank).then_some(true)
+/// What the next line of a link reference definition begun on the lines
+/// above must hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Definition {
+    /// More of the label: `characters` so far, a line break counted as one,
+    /// holding a non-blank when `has_content`.
+    Label {
+        characters: usize,
+        has_content: bool,
+    },
+    /// The destination, after the label's `:`.
+    Destination,
+    /// Nothing: the definition is whole, though a title may start here.
+    Title,
+    /// The rest of a title that `close` ends. The definition needs it
+    /// unless `is_optional`, when it is whole without the title.
+    InTitle { close: char, is_optional: bool },
 }
 
-/// The rest of `text` after the link label it starts with: `[`, at most
-/// [`LABEL_LENGTH`] characters holding a non-blank and no bracket a
-/// backslash does not escape, then `]`.
-fn label(text: &str) -> Option<&str> {
-    let inner = text.strip_prefix('[')?;
-    let mut characters = inner.char_indices().peekable();
-    let mut has_content = false;
-    let mut length = 0_usize;
-    while let Some((index, character)) = characters.next() {
-        match character {
-            ']' => {
-                return has_content
-                    .then(|| inner.get(index.saturating_add(1)..))
-                    .flatten();
-            }
-            '[' => return None,
-            '\\' if characters
-                .next_if(|(_, next)| next.is_ascii_punctuation())
-                .is_some() =>
-            {
-                // The escaped character counts too.
-                length = length.saturating_add(1);
-            }
-            _ => {}
+/// What one line does to the link reference definition it is part of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// The definition goes on to the next line.
+    Open(Definition),
+    /// The line ends the whole definition.
+    Whole,
+    /// The line is paragraph text: the definition failed, and its lines are
+    /// a paragraph, or from its title on when it was whole without one.
+    Paragraph,
+}
+
+impl Read {
+    /// Whether a paragraph is open after the line, and the definition the
+    /// next line may go on with. Until it is whole a definition reads as a
+    /// paragraph.
+    fn state(self) -> (bool, Option<Definition>) {
+        if let Read::Open(next) = self {
+            return (next != Definition::Title, Some(next));
         }
-        length = length.saturating_add(1);
-        if length > LABEL_LENGTH {
-            return None;
-        }
-        has_content |= !character.is_whitespace();
+        (self == Read::Paragraph, None)
     }
-    None
+}
+
+impl Definition {
+    /// What a line that `text`, from its first non-blank on, starts does
+    /// as a link reference definition: `None` unless it opens a label.
+    fn begin(text: &str) -> Option<Read> {
+        let inner = text.strip_prefix('[')?;
+        Some(Definition::label(inner, 0, false))
+    }
+
+    /// What the next line, `text` from its first non-blank on, does to this
+    /// definition; `None` when it is no part of the whole definition above.
+    fn next_line(self, text: &str) -> Option<Read> {
+        Some(match self {
+            Definition::Label {
+                characters,
+                has_content,
+            } => Definition::label(text, characters.saturating_add(1), has_content),
+            Definition::Destination => Definition::destination(text),
+            Definition::InTitle { close, is_optional } => {
+                Definition::title_rest(text, close, is_optional)
+            }
+            // A whole definition: only a title goes on with it.
+            _ => {
+                if !text.starts_with(['"', '\'', '(']) {
+                    return None;
+                }
+                Definition::title(text, true)
+            }
+        })
+    }
+
+    /// Read `text` inside a label, after `characters` of its characters: at
+    /// most [`LABEL_LENGTH`] characters holding a non-blank and no bracket a
+    /// backslash does not escape, then `]` and `:`.
+    fn label(text: &str, characters: usize, has_content: bool) -> Read {
+        let mut count = characters;
+        let mut has_content = has_content;
+        let mut walk = text.char_indices().peekable();
+        while let Some((index, character)) = walk.next() {
+            match character {
+                ']' if has_content => {
+                    let rest = text.get(index.saturating_add(1)..).unwrap_or_default();
+                    return rest
+                        .strip_prefix(':')
+                        .map_or(Read::Paragraph, Definition::after_colon);
+                }
+                '[' | ']' => return Read::Paragraph,
+                '\\' if walk
+                    .next_if(|(_, next)| next.is_ascii_punctuation())
+                    .is_some() =>
+                {
+                    // The escaped character counts too.
+                    count = count.saturating_add(1);
+                }
+                _ => {}
+            }
+            count = count.saturating_add(1);
+            if count > LABEL_LENGTH {
+                return Read::Paragraph;
+            }
+            has_content |= !character.is_whitespace();
+        }
+        Read::Open(Definition::Label {
+            characters: count,
+            has_content,
+        })
+    }
+
+    /// Read `text`, the rest of the line after a label's `:`.
+    fn after_colon(text: &str) -> Read {
+        let text = text.trim_start_matches([' ', '\t']);
+        if text.is_empty() {
+            return Read::Open(Definition::Destination);
+        }
+        Definition::destination(text)
+    }
+
+    /// Read `text`, which starts at a destination: the destination, then
+    /// nothing, or a blank and a title that the definition then needs.
+    fn destination(text: &str) -> Read {
+        let Some(rest) = destination(text) else {
+            return Read::Paragraph;
+        };
+        if is_blank(rest) {
+            return Read::Open(Definition::Title);
+        }
+        let spaced = rest.trim_start_matches([' ', '\t']);
+        if spaced.len() == rest.len() {
+            // A title is set off from the destination by a blank.
+            return Read::Paragraph;
+        }
+        Definition::title(spaced, false)
+    }
+
+    /// Read `text`, which starts at a title: text in `"`, in `'`, or in
+    /// parentheses, then only blanks.
+    fn title(text: &str, is_optional: bool) -> Read {
+        let close = match text.as_bytes().first() {
+            Some(b'"') => '"',
+            Some(b'\'') => '\'',
+            Some(b'(') => ')',
+            Some(_) | None => return Read::Paragraph,
+        };
+        Definition::title_rest(text.get(1..).unwrap_or_default(), close, is_optional)
+    }
+
+    /// Read `text` inside a title that `close` ends, where a backslash
+    /// escapes the closing character and a parenthesized title holds no
+    /// unescaped `(`; only blanks may follow the closing character.
+    fn title_rest(text: &str, close: char, is_optional: bool) -> Read {
+        let mut characters = text.char_indices().peekable();
+        while let Some((index, character)) = characters.next() {
+            if character == '\\' {
+                skip_escape(&mut characters);
+            } else if character == close {
+                let rest = text.get(index.saturating_add(1)..).unwrap_or_default();
+                return if is_blank(rest) {
+                    Read::Whole
+                } else {
+                    Read::Paragraph
+                };
+            } else if close == ')' && character == '(' {
+                return Read::Paragraph;
+            }
+        }
+        Read::Open(Definition::InTitle { close, is_optional })
+    }
 }
 
 /// The rest of `text` after the link destination it starts with: `<`, text
@@ -844,32 +990,9 @@ fn destination(text: &str) -> Option<&str> {
     (end > 0 && depth == 0).then(|| text.get(end..)).flatten()
 }
 
-/// The rest of `text` after the link title it starts with: text in `"`, in
-/// `'`, or in parentheses without an unescaped `(`, where a backslash
-/// escapes the closing character.
-fn title(text: &str) -> Option<&str> {
-    let mut characters = text.char_indices().peekable();
-    let close = match characters.next()?.1 {
-        '"' => '"',
-        '\'' => '\'',
-        '(' => ')',
-        _ => return None,
-    };
-    while let Some((index, character)) = characters.next() {
-        if character == '\\' {
-            skip_escape(&mut characters);
-        } else if character == close {
-            return text.get(index.saturating_add(1)..);
-        } else if close == ')' && character == '(' {
-            return None;
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Line, Scanner, definition};
+    use super::{Line, Scanner};
 
     /// What each line of `source` is.
     fn kinds(source: &str) -> Vec<&'static str> {
@@ -1125,6 +1248,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_ends_a_paragraphs_containers_may_start_an_empty_item() {
+        assert_eq!(
+            kinds("- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+            vec!["text", "text", "text", "open", "code", "code", "close"],
+            "`+` starts an empty item of its own list, which the blank ends"
+        );
+        assert_eq!(
+            kinds("- a\n2.\n\n   ~~~\nx\n"),
+            vec!["text", "text", "text", "open", "code"],
+            "so does an empty item numbered past 1"
+        );
+        assert_eq!(
+            kinds("> a\n-\n\n  ~~~\nx\n"),
+            vec!["text", "text", "text", "open", "code"],
+            "an empty item ends the quote rather than continuing it lazily"
+        );
+        assert_eq!(
+            kinds("- a\n  +\n\n  ~~~\nx\n"),
+            vec!["text", "text", "text", "open", "text"],
+            "inside the item an empty item cannot interrupt its paragraph"
+        );
+    }
+
+    #[test]
     fn a_link_reference_definition_is_no_paragraph() {
         assert_eq!(
             kinds("[ref]: /url\n2. list\n   ~~~\n[[Old]]\n"),
@@ -1164,34 +1311,105 @@ mod tests {
     }
 
     #[test]
-    fn definitions_follow_the_label_destination_and_title_rules() {
-        let mut work = 0;
-        for (line, expected) in [
-            ("[a]: /u", Some(false)),
-            ("[a]:/u", Some(false)),
-            ("[a]: <>", Some(false)),
-            ("[a]: <b c> 't'", Some(true)),
-            ("[a\\]]: /u (t)  ", Some(true)),
-            ("[a]: /u(b(c)) \"t \\\" x\"", Some(true)),
-            ("[a]: /\u{1}u", None),
-            ("[a]: /u\"t\"", Some(false)),
-            ("[a]: <b>\"t\"", None),
-            ("[a]: /u 't", None),
-            ("[a]: /u (t(x))", None),
-            ("[a]: /u(", None),
-            ("[a]: <b<c>", None),
-            ("[a]:", None),
-            ("[ ]: /u", None),
-            ("[]: /u", None),
-            ("[a[b]: /u", None),
-            ("[a] : /u", None),
+    fn a_definition_may_spread_over_lines() {
+        let mut scanner = Scanner::default();
+        assert_eq!(scanner.line_in_paragraph("[ref]:\n"), (Line::Text, false));
+        assert_eq!(scanner.line_in_paragraph(" /a`b\n"), (Line::Text, true));
+        assert_eq!(
+            scanner.line_in_paragraph("`[[Old]] ![ink](OLD)`\n"),
+            (Line::Text, false),
+            "the destination's line ends the definition, so a paragraph starts"
+        );
+        assert!(scanner.is_in_paragraph());
+        for (source, expected) in [
+            ("[ref]:\n/url\n2. list\n   ~~~\nx\n", 3),
+            ("[a\nb]: /x\n2. list\n   ~~~\nx\n", 3),
+            ("[a]: /x\n\"t\nu\"\n2. list\n   ~~~\nx\n", 4),
+            ("[a]:\n/x\n(t)\n2. list\n   ~~~\nx\n", 4),
+            ("> [a]:\n/x\n2. list\n   ~~~\nx\n", 3),
         ] {
-            assert_eq!(definition(line, &mut work), expected, "{line:?}");
+            let mut kinds = kinds(source);
+            assert_eq!(
+                kinds.split_off(expected),
+                vec!["open", "text"],
+                "{source:?}"
+            );
+        }
+        for (source, expected) in [
+            ("[ref]:\n2. x\n   ~~~\nx\n", 2),
+            ("[a]:\n/x \"t\n2. x\n   ~~~\nx\n", 3),
+            ("[a]: /x\n\"t\" z\n2. x\n   ~~~\nx\n", 3),
+        ] {
+            let mut kinds = kinds(source);
+            assert_eq!(
+                kinds.split_off(expected),
+                vec!["open", "code"],
+                "a definition that fails is a paragraph `2.` continues: {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn definitions_follow_the_label_destination_and_title_rules() {
+        let title = super::Read::Open(super::Definition::Title);
+        let paragraph = super::Read::Paragraph;
+        let whole = super::Read::Whole;
+        for (line, expected) in [
+            ("[a]: /u", title),
+            ("[a]:/u", title),
+            ("[a]: <>", title),
+            ("[a]: <b c> 't'", whole),
+            ("[a\\]]: /u (t)  ", whole),
+            ("[a]: /u(b(c)) \"t \\\" x\"", whole),
+            ("[a]: /\u{1}u", paragraph),
+            ("[a]: /u\"t\"", title),
+            ("[a]: <b>\"t\"", paragraph),
+            (
+                "[a]: /u 't",
+                super::Read::Open(super::Definition::InTitle {
+                    close: '\'',
+                    is_optional: false,
+                }),
+            ),
+            ("[a]: /u (t(x))", paragraph),
+            ("[a]: /u(", paragraph),
+            ("[a]: <b<c>", paragraph),
+            ("[a]:", super::Read::Open(super::Definition::Destination)),
+            (
+                "[a",
+                super::Read::Open(super::Definition::Label {
+                    characters: 1,
+                    has_content: true,
+                }),
+            ),
+            ("[ ]: /u", paragraph),
+            ("[]: /u", paragraph),
+            ("[a[b]: /u", paragraph),
+            ("[a] : /u", paragraph),
+        ] {
+            assert_eq!(super::Definition::begin(line), Some(expected), "{line:?}");
         }
         let long = format!("[{}]: /u", "x".repeat(999));
-        assert_eq!(definition(&long, &mut work), Some(false));
+        assert_eq!(super::Definition::begin(&long), Some(title));
         let longer = format!("[{}]: /u", "x".repeat(1_000));
-        assert_eq!(definition(&longer, &mut work), None);
+        assert_eq!(super::Definition::begin(&longer), Some(paragraph));
+        let mut scanner = Scanner::default();
+        scanner.line(&format!("[{}\n", "x".repeat(499)));
+        scanner.line(&format!("{}]: /u\n", "x".repeat(499)));
+        assert!(
+            !scanner.is_in_paragraph(),
+            "999 characters with the line break"
+        );
+        let open = super::Definition::Label {
+            characters: 998,
+            has_content: true,
+        };
+        assert_eq!(open.next_line("]: /u"), Some(title));
+        assert_eq!(
+            open.next_line("x]: /u"),
+            Some(paragraph),
+            "1,000 characters"
+        );
     }
 
     #[test]
