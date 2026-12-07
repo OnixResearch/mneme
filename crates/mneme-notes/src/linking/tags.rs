@@ -482,6 +482,11 @@ struct Header {
     /// once the item ends. A plain item that goes on over a deeper line
     /// holds a blank there, so it names no tag.
     pending: Option<String>,
+    /// The columns of the key on the last line read, other than blank and
+    /// comment lines, when its value is empty there: a plain scalar starting
+    /// on the next line belongs to that key, and goes on over the lines
+    /// indented deeper than the key, not deeper than its own first line.
+    owner: Option<usize>,
 }
 
 impl Header {
@@ -508,8 +513,11 @@ impl Header {
             self.place = place;
             return;
         }
-        if let Some(item) = self.pending.take() {
-            tags.add(&item);
+        if let Some(item) = self.pending.take()
+            && tags.add(&item)
+        {
+            // The item filled the list: nothing after it is parsed or copied.
+            return;
         }
         self.place = self.place.resumed();
         let text = without_comment(content);
@@ -529,14 +537,15 @@ impl Header {
         }
         let depth = indent(content);
         let key = (!is_item(trimmed)).then(|| text.split_once(':')).flatten();
+        let value = value_of(trimmed);
+        let owner = std::mem::replace(
+            &mut self.owner,
+            key.filter(|_| value.is_empty()).map(|_| depth),
+        );
         // The first key sets the root mapping's indentation.
         let root = key.map(|_| *self.root.get_or_insert(depth));
         let tags_value = tag_key_value(key, root == Some(depth));
-        // The flow list reads its own comments and quotes, so it starts from
-        // the raw line after the value's anchor and tag.
-        let raw = content.split_once(':').map_or("", |(_, raw)| {
-            without_properties(raw.trim_start_matches([' ', '\t']))
-        });
+        let raw = raw_value(content);
         if tags_value.is_some() && raw.starts_with('[') {
             self.flow = Flow::default();
             if !self.flow.text(raw, tags) {
@@ -560,8 +569,8 @@ impl Header {
                 }
             }
         }
-        // A block or plain scalar goes on over the lines indented under it.
-        self.place = Place::after(value_of(trimmed), depth, false);
+        let parent = scalar_parent(owner, depth, key.is_none() && !is_item(trimmed));
+        self.place = Place::after(value, parent, false);
     }
 
     /// `tags` with the tag of the block list item the last line named, which
@@ -581,6 +590,24 @@ fn tag_key_value<'a>(key: Option<(&str, &'a str)>, is_root: bool) -> Option<&'a 
     let name = name.trim();
     (name.eq_ignore_ascii_case("tags") || name.eq_ignore_ascii_case("tag"))
         .then(|| without_properties(value.trim()))
+}
+
+/// The raw value of the front matter line `content` after its first `:`
+/// and the value's anchor and tag, where a flow list starts: the flow list
+/// reads its own comments and quotes.
+fn raw_value(content: &str) -> &str {
+    content.split_once(':').map_or("", |(_, raw)| {
+        without_properties(raw.trim_start_matches([' ', '\t']))
+    })
+}
+
+/// The columns a block or plain scalar on a line indented `depth` columns
+/// goes on under: its key's, which for a scalar that starts on its own line
+/// below the key, `is_bare`, is the indentation of `owner`, that key.
+fn scalar_parent(owner: Option<usize>, depth: usize, is_bare: bool) -> usize {
+    owner
+        .filter(|owner| is_bare && *owner < depth)
+        .unwrap_or(depth)
 }
 
 /// One item of a flow list as it streams past, across lines.
@@ -1229,6 +1256,11 @@ mod tests {
             "---\nnotes: &a first\n\n  {open\ntags: [real]\n---\n",
             "---\naliases:\n  - first\n    [open\ntags: [real]\n---\n",
             "---\nmeta:\n  notes: first\n    \"open\n  x: 1\ntags: [real]\n---\n",
+            // A scalar starting on the line below its key goes on over the
+            // lines indented as deep as its first.
+            "---\nnotes:\n  first\n  [unfinished\ntags: [real]\n---\n",
+            "---\nnotes: &a\n\n  first\n  'open\ntags: [real]\n---\n",
+            "---\nmeta:\n  notes:\n    first\n    {open\n  x: 1\ntags: [real]\n---\n",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),

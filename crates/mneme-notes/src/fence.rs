@@ -34,10 +34,14 @@
 //! run over lines, its destination may sit on the line after the `:` and
 //! its title on the line after the destination, and a title may run over
 //! lines, as long as no blank line or block that interrupts a paragraph
-//! comes between, and those lines may be lazy. Until the definition is
+//! comes between, and those lines may be lazy; a setext heading underline in
+//! the definition's own containers makes the lines above it a heading, so
+//! the line after the underline is read afresh. Until the definition is
 //! whole its lines read as a paragraph, which they are when it never is; a
 //! title that fails after a whole destination leaves the definition there,
 //! and its lines are a paragraph of their own.
+//! An HTML block, as [`html`] starts and ends one, is no paragraph and
+//! holds no fenced code: a fence delimiter inside one opens nothing.
 //! Indentation is ASCII spaces and tabs counted in columns, with a tab
 //! advancing to the next multiple of four; a tab only partly inside removed
 //! indentation leaves the rest of its columns as spaces, and any other
@@ -48,6 +52,8 @@
 //! depth: every open container is tracked, so a fence nine quotes deep is
 //! never mistaken for one eight deep.
 
+#![allow(unknown_lints, mutating_input_in_pure)] // a scanner streams one line at a time through state it owns; each `&mut` call is that line's transition
+
 /// Columns one tab advances to the next multiple of.
 const TAB_STOP: usize = 4;
 /// The most columns a fence, quote marker or list marker may be indented
@@ -57,6 +63,12 @@ const MAX_INDENT: usize = 3;
 const MARKER_DIGITS: usize = 9;
 /// The most characters between the brackets of a link label.
 const LABEL_LENGTH: usize = 999;
+/// The most unescaped parentheses a link destination nests.
+const PAREN_DEPTH: usize = 32;
+/// The fewest backticks or tildes that open fenced code.
+const MIN_RUN_BYTES: usize = 3;
+
+pub(crate) mod html;
 
 /// What one Markdown line is to fenced code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +106,9 @@ pub struct Scanner {
     /// The open containers, outermost first.
     containers: std::sync::Arc<Containers>,
     /// The fenced code block open in the innermost container.
-    fence: Option<Fence>,
+    fence: Option<CodeBlock>,
+    /// The HTML block open in the innermost container, and what ends it.
+    html: Option<html::Block>,
     /// Whether the previous line left a paragraph open, which a line that
     /// ends no container by starting a block may continue lazily.
     is_paragraph: bool,
@@ -161,9 +175,9 @@ enum Container {
 /// An open fenced code block: its fence character, the length of its opening
 /// run and the columns that run is indented past its container's content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Fence {
+struct CodeBlock {
     character: u8,
-    length: usize,
+    run_bytes: usize,
     indent: usize,
 }
 
@@ -193,6 +207,14 @@ impl Scanner {
     /// What `line` is, whether it continues an open paragraph, and the bytes
     /// the scanner examined to decide.
     fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, bool, usize) {
+        debug_assert!(
+            self.fence.is_none() || self.html.is_none(),
+            "a line starts in at most one block"
+        );
+        debug_assert!(
+            self.definition.is_none() || self.fence.is_none(),
+            "no definition goes on inside fenced code"
+        );
         let mut cursor = Cursor::new(crate::lines::without_ending(line));
         let is_item_empty = std::mem::take(&mut self.is_item_empty);
         let definition = self.definition.take();
@@ -209,12 +231,12 @@ impl Scanner {
             (self.is_paragraph, self.definition) = read.state();
             return (Line::Text, is_continued, work);
         }
-        let mut continues = false;
+        let mut is_continuation = false;
         let kind = match self.fence {
             Some(fence) if matched == depth => {
-                let (closes, work) = fence.closes(cursor.clone());
+                let (is_closed, work) = fence.closes(cursor.clone());
                 cursor.work = work;
-                if closes {
+                if is_closed {
                     self.fence = None;
                     self.is_paragraph = false;
                     Line::Close
@@ -222,13 +244,20 @@ impl Scanner {
                     fence.code(&mut cursor)
                 }
             }
+            None if matched == depth && self.html.is_some() => {
+                self.is_paragraph = false;
+                if self.ends_html(&mut cursor) {
+                    self.html = None;
+                }
+                Line::Text
+            }
             None if matched < depth
                 && self.is_paragraph
                 && !cursor.is_blank()
                 && !cursor.clone().starts_block(false) =>
             {
                 // A lazy continuation line keeps every container open.
-                continues = true;
+                is_continuation = true;
                 Line::Text
             }
             Some(_) | None => {
@@ -236,13 +265,24 @@ impl Scanner {
                 // line may continue rather than interrupt.
                 let mut is_continuing = self.is_paragraph && matched == depth;
                 self.fence = None;
+                self.html = None;
                 self.close_from(matched);
                 let kind = self.open(&mut cursor, &mut is_continuing);
-                continues = is_continuing && self.is_paragraph;
+                is_continuation = is_continuing && self.is_paragraph;
                 kind
             }
         };
-        (kind, continues, cursor.work)
+        (kind, is_continuation, cursor.work)
+    }
+
+    /// Whether the line at `cursor`, inside the open HTML block's
+    /// container, ends that block.
+    fn ends_html(&self, cursor: &mut Cursor<'_>) -> bool {
+        match self.html {
+            Some(html::Block::Until(end)) => end.is_in(cursor.rest(), &mut cursor.work),
+            Some(html::Block::Blank) => cursor.is_blank(),
+            None => true,
+        }
     }
 
     /// Read the line at `cursor` as the next line of `definition`, when it
@@ -250,8 +290,9 @@ impl Scanner {
     /// container when `is_own` or else lazily: what the line does to the
     /// definition, whether it continues the text of the line before, and the
     /// bytes examined. `None` when the line is blank, starts a block that
-    /// ends that paragraph, or is no part of the whole definition above it;
-    /// the line is then read afresh.
+    /// ends that paragraph, is a setext heading underline in the paragraph's
+    /// own containers, which makes the lines above a heading, or is no part
+    /// of the whole definition above it; the line is then read afresh.
     fn define(
         &self,
         definition: Definition,
@@ -262,8 +303,12 @@ impl Scanner {
         if self.fence.is_some() || rest.is_blank() || rest.clone().starts_block(is_own) {
             return None;
         }
+        let is_indented = rest.indentation() > MAX_INDENT;
         rest.skip_blanks();
         let text = rest.rest();
+        if is_own && !is_indented && is_underline(text, &mut rest.work) {
+            return None;
+        }
         let read = definition.next_line(text)?;
         // A title after a whole definition starts text of its own.
         let is_joined = definition != Definition::Title;
@@ -276,19 +321,28 @@ impl Scanner {
     /// there on is found without visiting the items before it.
     fn matched(&self, cursor: &mut Cursor<'_>) -> usize {
         let containers = &*self.containers;
+        debug_assert!(
+            containers.quotes.len() <= containers.open.len(),
+            "every quote is an open container"
+        );
+        debug_assert!(
+            cursor.byte <= cursor.text.len(),
+            "the cursor is in its line"
+        );
         for (index, container) in containers.open.iter().enumerate() {
             if cursor.is_blank() {
                 return containers.quote_from(index);
             }
-            let continues = match *container {
-                Container::Quote => cursor.quote_marker(),
-                Container::Item(width) if cursor.indentation() >= width => {
+            let is_continued = if let Container::Item(width) = *container {
+                let is_indented = cursor.indentation() >= width;
+                if is_indented {
                     cursor.skip_columns(width);
-                    true
                 }
-                Container::Item(_) => false,
+                is_indented
+            } else {
+                cursor.quote_marker()
             };
-            if !continues {
+            if !is_continued {
                 return index;
             }
         }
@@ -328,35 +382,22 @@ impl Scanner {
                 self.is_paragraph = false;
                 return Line::Text;
             }
-            if let Some(length) = list_marker(cursor.rest(), &mut cursor.work) {
-                if *is_continuing && !interrupts_paragraph(cursor.rest(), length, &mut cursor.work)
-                {
-                    return Line::Text;
+            if let Some(goes_on) = self.open_item(cursor, base, is_continuing) {
+                if goes_on {
+                    continue;
                 }
-                cursor.consume(length);
-                let after_marker = cursor.column;
-                let is_empty = cursor.is_blank();
-                // An empty item, or one whose content is indented code, has
-                // its content one column past the marker.
-                let gap = Some(cursor.indentation())
-                    .filter(|spaces| !is_empty && *spaces <= MAX_INDENT.saturating_add(1))
-                    .unwrap_or(1);
-                let width = after_marker.saturating_add(gap).saturating_sub(base);
-                self.push(Container::Item(width));
-                *is_continuing = false;
-                if is_empty {
-                    self.is_paragraph = false;
-                    self.is_item_empty = true;
-                    return Line::Text;
-                }
-                cursor.skip_columns(gap);
-                continue;
+                return Line::Text;
             }
-            if let Some((character, length)) = opening(cursor.rest(), &mut cursor.work) {
-                cursor.consume(length);
-                self.fence = Some(Fence {
+            if let Some(block) = html::Block::start(cursor.rest(), *is_continuing, &mut cursor.work)
+            {
+                self.open_html(block, cursor);
+                return Line::Text;
+            }
+            if let Some((character, run_bytes)) = opening(cursor.rest(), &mut cursor.work) {
+                cursor.consume(run_bytes);
+                self.fence = Some(CodeBlock {
                     character,
-                    length,
+                    run_bytes,
                     indent,
                 });
                 self.is_paragraph = false;
@@ -373,6 +414,58 @@ impl Scanner {
             self.is_paragraph = !is_heading(cursor.rest());
             return Line::Text;
         }
+    }
+
+    /// Open the list item whose marker the rest of the line at `cursor`
+    /// starts with, `base` being the column before the marker's
+    /// indentation: `None` when no marker starts there, or else whether the
+    /// line goes on with the item's content, the cursor then past the
+    /// marker and the blanks before that content. While `is_continuing`, a
+    /// marker that may not interrupt the paragraph opens nothing; an item
+    /// opened clears it.
+    fn open_item(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        base: usize,
+        is_continuing: &mut bool,
+    ) -> Option<bool> {
+        let marker_bytes = list_marker(cursor.rest(), &mut cursor.work)?;
+        debug_assert!(base <= cursor.column, "the marker is past its indentation");
+        if *is_continuing && !interrupts_paragraph(cursor.rest(), marker_bytes, &mut cursor.work) {
+            return Some(false);
+        }
+        cursor.consume(marker_bytes);
+        let after_marker = cursor.column;
+        let is_empty = cursor.is_blank();
+        // An empty item, or one whose content is indented code, has its
+        // content one column past the marker.
+        let gap = Some(cursor.indentation())
+            .filter(|spaces| !is_empty && *spaces <= MAX_INDENT.saturating_add(1))
+            .unwrap_or(1);
+        let width = after_marker.saturating_add(gap).saturating_sub(base);
+        debug_assert!(width > marker_bytes, "an item's content is past its marker");
+        self.push(Container::Item(width));
+        *is_continuing = false;
+        if is_empty {
+            self.is_paragraph = false;
+            self.is_item_empty = true;
+            return Some(false);
+        }
+        cursor.skip_columns(gap);
+        Some(true)
+    }
+
+    /// Open `block`, the HTML block the rest of the line at `cursor` starts,
+    /// unless that line ends it too. An HTML block is no paragraph, and no
+    /// fence opens in it.
+    fn open_html(&mut self, block: html::Block, cursor: &mut Cursor<'_>) {
+        self.is_paragraph = false;
+        let is_whole = if let html::Block::Until(end) = block {
+            end.is_in(cursor.rest(), &mut cursor.work)
+        } else {
+            false
+        };
+        self.html = (!is_whole).then_some(block);
     }
 
     /// Open a container inside the innermost one.
@@ -394,7 +487,7 @@ impl Scanner {
     }
 }
 
-impl Fence {
+impl CodeBlock {
     /// Whether the line at `cursor` closes this fence: a run of its character
     /// at least as long as the opening run, indented at most three columns,
     /// then nothing but ASCII spaces and tabs; and the work spent on the
@@ -406,12 +499,12 @@ impl Fence {
         }
         cursor.skip_blanks();
         let rest = cursor.rest();
-        let length = run(rest, self.character, &mut cursor.work);
-        let suffix = rest.get(length..).unwrap_or_default();
+        let run_bytes = run(rest, self.character, &mut cursor.work);
+        let suffix = rest.get(run_bytes..).unwrap_or_default();
         cursor.work = cursor.work.saturating_add(suffix.len());
-        let closes =
-            length >= self.length && suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
-        (closes, cursor.work)
+        let is_closing =
+            run_bytes >= self.run_bytes && suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
+        (is_closing, cursor.work)
     }
 
     /// The code of the line at `cursor`, after at most the opening run's
@@ -471,6 +564,11 @@ impl<'a> Cursor<'a> {
         }
         let mut byte = self.byte;
         let mut column = self.byte_column;
+        debug_assert!(byte <= self.text.len(), "the cursor is in its line");
+        debug_assert!(
+            self.column >= self.byte_column,
+            "a partly consumed tab is behind the column reached"
+        );
         while let Some(blank) = self
             .text
             .as_bytes()
@@ -508,6 +606,11 @@ impl<'a> Cursor<'a> {
     /// past them is consumed only in part.
     fn skip_columns(&mut self, columns: usize) {
         let target = self.column.saturating_add(columns);
+        debug_assert!(self.byte <= self.text.len(), "the cursor is in its line");
+        debug_assert!(
+            self.column >= self.byte_column,
+            "a partly consumed tab is behind the column reached"
+        );
         while self.column < target {
             let Some(blank) = self
                 .text
@@ -530,10 +633,10 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Consume `length` bytes of non-blank ASCII, a column each.
-    fn consume(&mut self, length: usize) {
-        self.byte = self.byte.saturating_add(length);
-        self.byte_column = self.byte_column.saturating_add(length);
+    /// Consume `consumed_bytes` bytes of non-blank ASCII, a column each.
+    fn consume(&mut self, consumed_bytes: usize) {
+        self.byte = self.byte.saturating_add(consumed_bytes);
+        self.byte_column = self.byte_column.saturating_add(consumed_bytes);
         self.column = self.byte_column;
     }
 
@@ -554,30 +657,33 @@ impl<'a> Cursor<'a> {
     /// The rest of the line as code: the spaces left of a tab partly
     /// consumed, then the bytes after it.
     fn code(&mut self) -> Line<'a> {
+        debug_assert!(self.byte <= self.text.len(), "the cursor is in its line");
+        debug_assert!(
+            self.column >= self.byte_column,
+            "a partly consumed tab is behind the column reached"
+        );
         let partial = self
             .text
             .as_bytes()
             .get(self.byte)
             .copied()
             .filter(|_| self.column > self.byte_column);
-        match partial {
-            Some(tab) => {
-                // Fewer than a tab stop of columns are left, so this counts
-                // at most three.
-                let padding = (self.column..advance(self.byte_column, tab))
-                    .fold(0_u8, |padding, _| padding.saturating_add(1));
-                Line::Code {
-                    padding,
-                    text: self
-                        .text
-                        .get(self.byte.saturating_add(1)..)
-                        .unwrap_or_default(),
-                }
-            }
-            None => Line::Code {
+        let Some(tab) = partial else {
+            return Line::Code {
                 padding: 0,
                 text: self.rest(),
-            },
+            };
+        };
+        // Fewer than a tab stop of columns are left, so this counts at most
+        // three.
+        let padding = (self.column..advance(self.byte_column, tab))
+            .fold(0_u8, |padding, _| padding.saturating_add(1));
+        Line::Code {
+            padding,
+            text: self
+                .text
+                .get(self.byte.saturating_add(1)..)
+                .unwrap_or_default(),
         }
     }
 
@@ -608,14 +714,15 @@ impl<'a> Cursor<'a> {
         }
         self.skip_blanks();
         let rest = self.rest();
-        let is_item = list_marker(rest, &mut self.work).is_some_and(|length| {
-            !is_in_paragraph || interrupts_paragraph(rest, length, &mut self.work)
+        let is_item = list_marker(rest, &mut self.work).is_some_and(|marker_bytes| {
+            !is_in_paragraph || interrupts_paragraph(rest, marker_bytes, &mut self.work)
         });
         rest.starts_with('>')
             || self.is_rule()
             || is_item
             || opening(rest, &mut self.work).is_some()
             || is_heading(rest)
+            || html::Block::start(rest, true, &mut self.work).is_some()
     }
 }
 
@@ -656,6 +763,11 @@ impl Rule {
             }
             start = index;
         }
+        debug_assert!(start <= bytes.len(), "the suffix starts in the line");
+        debug_assert!(
+            last_start.is_none_or(|last| start <= last),
+            "the third mark from the end is in the suffix"
+        );
         Some(Rule {
             start,
             mark: mark?,
@@ -676,18 +788,18 @@ fn opening(text: &str, work: &mut usize) -> Option<(u8, usize)> {
         .as_bytes()
         .first()
         .filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = run(text, character, work);
-    if length < 3 {
+    let run_bytes = run(text, character, work);
+    if run_bytes < MIN_RUN_BYTES {
         return None;
     }
-    let info = text.get(length..)?;
+    let info = text.get(run_bytes..)?;
     if character == b'`' {
         *work = work.saturating_add(info.len());
         if info.contains('`') {
             return None;
         }
     }
-    Some((character, length))
+    Some((character, run_bytes))
 }
 
 /// Whether `text` is an ATX heading: one to six `#`, then a space, a tab or
@@ -723,7 +835,7 @@ fn list_marker(text: &str, work: &mut usize) -> Option<usize> {
         .take_while(|byte| byte.is_ascii_digit())
         .count();
     *work = work.saturating_add(digits.saturating_add(2));
-    let length = match bytes.first()? {
+    let marker_bytes = match bytes.first()? {
         b'-' | b'+' | b'*' => 1,
         _ if (1..=MARKER_DIGITS).contains(&digits)
             && matches!(bytes.get(digits), Some(b'.' | b')')) =>
@@ -732,14 +844,14 @@ fn list_marker(text: &str, work: &mut usize) -> Option<usize> {
         }
         _ => return None,
     };
-    matches!(bytes.get(length), None | Some(b' ' | b'\t')).then_some(length)
+    matches!(bytes.get(marker_bytes), None | Some(b' ' | b'\t')).then_some(marker_bytes)
 }
 
 /// The length of the run of `character` that `text` starts with.
 fn run(text: &str, character: u8, work: &mut usize) -> usize {
-    let length = text.bytes().take_while(|byte| *byte == character).count();
-    *work = work.saturating_add(length.saturating_add(1));
-    length
+    let run_bytes = text.bytes().take_while(|byte| *byte == character).count();
+    *work = work.saturating_add(run_bytes.saturating_add(1));
+    run_bytes
 }
 
 /// Whether `text`, from its first non-blank on, is a setext heading
@@ -752,20 +864,22 @@ fn is_underline(text: &str, work: &mut usize) -> bool {
     else {
         return false;
     };
-    let length = run(text, mark, work);
-    let suffix = text.get(length..).unwrap_or_default();
+    let run_bytes = run(text, mark, work);
+    let suffix = text.get(run_bytes..).unwrap_or_default();
     *work = work.saturating_add(suffix.len());
     suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-/// Whether the list item marker of `length` bytes that `text` starts with
+/// Whether the list item marker of `marker_bytes` bytes that `text` starts with
 /// may interrupt a paragraph: the item has content, and it is a bullet or an
 /// ordered item numbered 1.
-fn interrupts_paragraph(text: &str, length: usize, work: &mut usize) -> bool {
-    let after = text.get(length..).unwrap_or_default();
+fn interrupts_paragraph(text: &str, marker_bytes: usize, work: &mut usize) -> bool {
+    let after = text.get(marker_bytes..).unwrap_or_default();
     *work = work.saturating_add(after.len());
     let has_content = after.bytes().any(|byte| !matches!(byte, b' ' | b'\t'));
-    let digits = text.get(..length.saturating_sub(1)).unwrap_or_default();
+    let digits = text
+        .get(..marker_bytes.saturating_sub(1))
+        .unwrap_or_default();
     let is_first = digits.is_empty() || digits.trim_start_matches('0') == "1";
     has_content && is_first
 }
@@ -858,6 +972,10 @@ impl Definition {
     /// most [`LABEL_LENGTH`] characters holding a non-blank and no bracket a
     /// backslash does not escape, then `]` and `:`.
     fn label(text: &str, characters: usize, has_content: bool) -> Read {
+        debug_assert!(
+            characters <= LABEL_LENGTH.saturating_add(1),
+            "an open label holds at most its limit and one line break"
+        );
         let mut count = characters;
         let mut has_content = has_content;
         let mut walk = text.char_indices().peekable();
@@ -885,6 +1003,7 @@ impl Definition {
             }
             has_content |= !character.is_whitespace();
         }
+        debug_assert!(count <= LABEL_LENGTH, "a label past its limit is no label");
         Read::Open(Definition::Label {
             characters: count,
             has_content,
@@ -953,15 +1072,18 @@ impl Definition {
 }
 
 /// The rest of `text` after the link destination it starts with: `<`, text
-/// without an unescaped `<` or `>`, then `>`; or a run without spaces or
-/// ASCII control characters whose unescaped parentheses are balanced.
-fn destination(text: &str) -> Option<&str> {
+/// without a line ending or an unescaped `<` or `>`, then `>`; or a run
+/// without spaces or ASCII control characters whose unescaped parentheses
+/// are balanced and nest at most [`PAREN_DEPTH`] deep, as the reference
+/// parsers allow, so reading one stops within that many parentheses of
+/// where it fails.
+pub(crate) fn destination(text: &str) -> Option<&str> {
     if let Some(inner) = text.strip_prefix('<') {
         let mut characters = inner.char_indices().peekable();
         while let Some((index, character)) = characters.next() {
             match character {
                 '>' => return inner.get(index.saturating_add(1)..),
-                '<' => return None,
+                '<' | '\n' | '\r' => return None,
                 '\\' => skip_escape(&mut characters),
                 _ => {}
             }
@@ -974,7 +1096,8 @@ fn destination(text: &str) -> Option<&str> {
     while let Some((index, character)) = characters.next() {
         match character {
             '\\' => skip_escape(&mut characters),
-            '(' => depth = depth.saturating_add(1),
+            '(' if depth < PAREN_DEPTH => depth = depth.saturating_add(1),
+            '(' => return None,
             ')' if depth > 0 => depth = depth.saturating_sub(1),
             ')' | ' ' => {
                 end = index;
@@ -987,46 +1110,56 @@ fn destination(text: &str) -> Option<&str> {
             _ => {}
         }
     }
+    debug_assert!(depth <= PAREN_DEPTH, "parentheses nest within the limit");
+    debug_assert!(end <= text.len(), "the destination ends in its text");
     (end > 0 && depth == 0).then(|| text.get(end..)).flatten()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, Scanner};
+    /// The name of what a line is.
+    fn name(kind: super::Line<'_>) -> &'static str {
+        if let super::Line::Open { .. } = kind {
+            "open"
+        } else if let super::Line::Code { .. } = kind {
+            "code"
+        } else if kind == super::Line::Close {
+            "close"
+        } else {
+            "text"
+        }
+    }
 
     /// What each line of `source` is.
     fn kinds(source: &str) -> Vec<&'static str> {
-        let mut scanner = Scanner::default();
+        let mut scanner = super::Scanner::default();
         crate::lines::of(source)
-            .map(|line| match scanner.line(line) {
-                Line::Text => "text",
-                Line::Open { .. } => "open",
-                Line::Code { .. } => "code",
-                Line::Close => "close",
-            })
+            .map(|line| name(scanner.line(line)))
             .collect()
     }
 
     /// The code of each line of `source`, padding written out, or `-` for a
     /// line that is not code.
     fn code(source: &str) -> Vec<String> {
-        let mut scanner = Scanner::default();
+        let mut scanner = super::Scanner::default();
         crate::lines::of(source)
-            .map(|line| match scanner.line(line) {
-                Line::Code { padding, text } => {
+            .map(|line| {
+                if let super::Line::Code { padding, text } = scanner.line(line) {
                     format!("{}{text}", " ".repeat(usize::from(padding)))
+                } else {
+                    "-".to_owned()
                 }
-                Line::Text | Line::Open { .. } | Line::Close => "-".to_owned(),
             })
             .collect()
     }
 
     #[test]
-    fn a_fence_opens_on_three_or_more_of_one_character() {
+    fn a_block_opens_on_three_or_more_of_one_character() {
         fn info(line: &str) -> Option<&str> {
-            match Scanner::default().line(line) {
-                Line::Open { info } => Some(info),
-                Line::Text | Line::Code { .. } | Line::Close => None,
+            if let super::Line::Open { info } = super::Scanner::default().line(line) {
+                Some(info)
+            } else {
+                None
             }
         }
         assert_eq!(info("```rust\n"), Some("rust"));
@@ -1075,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fence_in_a_list_item_or_quote_opens_past_its_container() {
+    fn code_in_a_list_item_or_quote_opens_past_its_container() {
         assert_eq!(
             kinds("- ```\n  code\n  ```\n"),
             vec!["open", "code", "close"]
@@ -1121,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_that_ends_a_container_ends_its_fence_and_is_read_afresh() {
+    fn a_line_that_ends_a_container_ends_its_code_and_is_read_afresh() {
         assert_eq!(
             kinds("> ~~~\n> code\n[[Real]]\n"),
             vec!["open", "code", "text"]
@@ -1144,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn indentation_past_a_container_is_not_a_fence() {
+    fn indentation_past_a_container_opens_no_code() {
         assert_eq!(kinds("- a\n\n      ```\n"), vec!["text", "text", "text"]);
         assert_eq!(kinds("text\n\n    ```\n"), vec!["text", "text", "text"]);
         assert_eq!(kinds("- a\n\nafter\n    ```\n"), vec!["text"; 4]);
@@ -1301,23 +1434,29 @@ mod tests {
             vec!["text", "text", "open", "code"],
             "text after the destination makes the line a paragraph"
         );
-        let mut scanner = Scanner::default();
+        let mut scanner = super::Scanner::default();
         scanner.line("[ref]: /a`b\n");
         assert!(!scanner.is_in_paragraph());
         assert_eq!(
             scanner.line_in_paragraph("`[[Old]]`\n"),
-            (Line::Text, false)
+            (super::Line::Text, false)
         );
     }
 
     #[test]
     fn a_definition_may_spread_over_lines() {
-        let mut scanner = Scanner::default();
-        assert_eq!(scanner.line_in_paragraph("[ref]:\n"), (Line::Text, false));
-        assert_eq!(scanner.line_in_paragraph(" /a`b\n"), (Line::Text, true));
+        let mut scanner = super::Scanner::default();
+        assert_eq!(
+            scanner.line_in_paragraph("[ref]:\n"),
+            (super::Line::Text, false)
+        );
+        assert_eq!(
+            scanner.line_in_paragraph(" /a`b\n"),
+            (super::Line::Text, true)
+        );
         assert_eq!(
             scanner.line_in_paragraph("`[[Old]] ![ink](OLD)`\n"),
-            (Line::Text, false),
+            (super::Line::Text, false),
             "the destination's line ends the definition, so a paragraph starts"
         );
         assert!(scanner.is_in_paragraph());
@@ -1393,7 +1532,7 @@ mod tests {
         assert_eq!(super::Definition::begin(&long), Some(title));
         let longer = format!("[{}]: /u", "x".repeat(1_000));
         assert_eq!(super::Definition::begin(&longer), Some(paragraph));
-        let mut scanner = Scanner::default();
+        let mut scanner = super::Scanner::default();
         scanner.line(&format!("[{}\n", "x".repeat(499)));
         scanner.line(&format!("{}]: /u\n", "x".repeat(499)));
         assert!(
@@ -1416,8 +1555,8 @@ mod tests {
     fn nested_markers_on_one_line_cost_linear_work() {
         for count in [1_000_usize, 4_000] {
             let line = format!("{}text", "- ".repeat(count));
-            let (kind, _, work) = Scanner::default().classify(&line);
-            assert_eq!(kind, Line::Text);
+            let (kind, _, work) = super::Scanner::default().classify(&line);
+            assert_eq!(kind, super::Line::Text);
             assert!(
                 work <= line.len().saturating_mul(16),
                 "{work} bytes examined for a {}-byte line",
@@ -1452,7 +1591,7 @@ mod tests {
     #[test]
     fn deep_containers_cost_linear_work_on_every_later_line() {
         let count = 4_000_usize;
-        let mut scanner = Scanner::default();
+        let mut scanner = super::Scanner::default();
         let opener = format!("{}text", "1. ".repeat(count));
         let indented = format!("{}more", "   ".repeat(count));
         let quoted = format!("{}> deep", "   ".repeat(count));
@@ -1465,7 +1604,7 @@ mod tests {
             "",
         ] {
             let (kind, _, work) = scanner.classify(line);
-            assert_eq!(kind, Line::Text, "{:?}", line.get(..8));
+            assert_eq!(kind, super::Line::Text, "{:?}", line.get(..8));
             assert!(
                 work <= line.len().saturating_add(1).saturating_mul(16),
                 "{work} bytes examined for a {}-byte line",

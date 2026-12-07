@@ -447,6 +447,122 @@ fn a_link_reference_definition_may_spread_over_lines() {
 }
 
 #[test]
+fn a_setext_underline_ends_a_label_and_the_next_line_may_define() {
+    // `===` makes `[a` a heading, so `[r]:` is a definition whose backtick
+    // pairs with nothing and the last line is one code span.
+    let exact = "[a\n===\n[r]: /x`y\n`[[Old]] ![ink](OLD)`\n";
+    assert_eq!(rename(exact, Format::Markdown), None);
+    let tagged = "[a\n--\n[r]: /x`y\n`[[Old]] #hidden` #shown\n";
+    assert_eq!(rename(tagged, Format::Markdown), None);
+    assert_eq!(tags::of_source(tagged, Format::Markdown), vec!["shown"]);
+    // Indented four columns the line is more of the label, which then fails
+    // at `[r`, so its lines are one paragraph with the code span.
+    let indented = "[a\n    ===\n[r]: /x`y\n[[Old]] #hidden`\n";
+    assert_eq!(rename(indented, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(indented, Format::Markdown),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_fence_marker_inside_an_html_block_opens_nothing() {
+    // The `~~~` is the comment's; the real fence opens after the blank line.
+    let exact = "<!--\n~~~\n-->\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n";
+    assert_eq!(rename(exact, Format::Markdown), None);
+    let after = format!("{exact}[[Old]] #shown\n");
+    assert_eq!(
+        rename(&after, Format::Markdown),
+        Some(after.replacen("[[Old]] #shown", "[[New]] #shown", 1))
+    );
+    assert_eq!(tags::of_source(&after, Format::Markdown), vec!["shown"]);
+    for block in [
+        "<div>\n```\n</div>\n\n",
+        "<script>\n~~~\n</script>\n",
+        "<?php\n```\n?>\n",
+        "<!DOCTYPE\n~~~\n>\n",
+        "<![CDATA[\n~~~\n]]>\n",
+        "<custom-tag a=\"1\">\n```\n\n",
+        "- <!--\n  ~~~\n  -->\n",
+    ] {
+        let source = format!("{block}~~~\n[[Old]] #hidden\n~~~\n[[Old]] #shown\n");
+        assert_eq!(
+            rename(&source, Format::Markdown),
+            Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1)),
+            "{block:?}"
+        );
+        assert_eq!(
+            tags::of_source(&source, Format::Markdown),
+            vec!["shown"],
+            "{block:?}"
+        );
+    }
+    // A lone tag cannot interrupt a paragraph, so the fence after it opens.
+    let lone = "text\n<custom-tag>\n~~~\n[[Old]] #hidden\n~~~\n[[Old]] #shown\n";
+    assert_eq!(
+        rename(lone, Format::Markdown),
+        Some(lone.replacen("[[Old]] #shown", "[[New]] #shown", 1))
+    );
+    // A blank line ends a `<div>` block, and the fence after it opens.
+    let div = "<div>\n\n~~~\n[[Old]] #hidden\n~~~\n";
+    assert_eq!(rename(div, Format::Markdown), None);
+    assert_eq!(tags::of_source(div, Format::Markdown), Vec::<String>::new());
+}
+
+#[test]
+fn a_backtick_in_a_link_destination_opens_no_code_span() {
+    // The link forms at `](` before the reader reaches its backtick, so the
+    // next line is one code span.
+    let exact = "[x](/a`b)\n`[[Old]] ![ink](OLD)`\n";
+    assert_eq!(rename(exact, Format::Markdown), None);
+    for prefix in [
+        "[x](/a`b)",
+        "![x](/a`b)",
+        "[x](</a`b>)",
+        "[x](/a \"t`\")",
+        "[x](/a\n'`')",
+        "[x](\n/a`b\n)",
+        "<http://a`b>",
+        "<a`b@example.com>",
+        "<span title=\"`\">",
+        "a <!-- ` -->",
+        "a <? ` ?>",
+    ] {
+        let source = format!("{prefix} `[[Old]] #hidden` [[Old]] #shown\n");
+        assert_eq!(
+            rename(&source, Format::Markdown),
+            Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1)),
+            "{prefix:?}"
+        );
+        assert_eq!(
+            tags::of_source(&source, Format::Markdown),
+            vec!["shown"],
+            "{prefix:?}"
+        );
+    }
+    // A backtick before the `]` opens a span that holds the bracket, and a
+    // `]` that closes no inline link leaves the backtick after it an opener.
+    for source in [
+        "[a `b](c` [[Old]] #shown\n",
+        "[x] (/a`b) [[Old]] #hidden`\n[[Old]] #shown\n",
+        "[x](/a b`c) [[Old]] #hidden`\n[[Old]] #shown\n",
+        "<b `>[[Old]] #hidden`\n[[Old]] #shown\n",
+    ] {
+        let renamed = source.rsplitn(2, "[[Old]]").collect::<Vec<_>>();
+        assert_eq!(
+            rename(source, Format::Markdown),
+            Some(format!("{}[[New]]{}", renamed[1], renamed[0])),
+            "{source:?}"
+        );
+        assert_eq!(
+            tags::of_source(source, Format::Markdown),
+            vec!["shown"],
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
 fn front_matter_never_reaches_the_body_fence_scanner() {
     let source = "---\nnotes: |\n  ~~~\n---\n~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]] #real\n";
     assert_eq!(

@@ -42,11 +42,11 @@ pub fn split(source: &str) -> (Option<&str>, &str) {
 pub(crate) fn end(source: &str) -> Option<usize> {
     let mut lines = crate::lines::of(source);
     let first = lines.next().filter(|line| is_opener(line))?;
-    let mut offset = first.len();
+    let mut body_start = first.len();
     for line in lines {
-        offset = offset.saturating_add(line.len());
+        body_start = body_start.saturating_add(line.len());
         if is_closer(line) {
-            return Some(offset);
+            return Some(body_start);
         }
     }
     None
@@ -67,30 +67,31 @@ pub(crate) fn line_count(lines: &[&str]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_count, split};
-
     #[test]
     fn only_column_zero_delimiters_with_ascii_blank_suffixes_count() {
         let source = "---\nnotes: |\n  ---\n  ...\nkey: v\n--- \t\r\nbody\n";
         assert_eq!(
-            split(source),
+            super::split(source),
             (
                 Some("---\nnotes: |\n  ---\n  ...\nkey: v\n--- \t\r\n"),
                 "body\n"
             )
         );
-        assert_eq!(split("---\na: b\n...\nx"), (Some("---\na: b\n...\n"), "x"));
         assert_eq!(
-            split("---\na: b\n---\u{a0}\nx\n"),
+            super::split("---\na: b\n...\nx"),
+            (Some("---\na: b\n...\n"), "x")
+        );
+        assert_eq!(
+            super::split("---\na: b\n---\u{a0}\nx\n"),
             (None, "---\na: b\n---\u{a0}\nx\n")
         );
-        assert_eq!(split(" ---\na\n---\n"), (None, " ---\na\n---\n"));
+        assert_eq!(super::split(" ---\na\n---\n"), (None, " ---\na\n---\n"));
         assert_eq!(
-            split("---\ra: b\r---\rbody"),
+            super::split("---\ra: b\r---\rbody"),
             (Some("---\ra: b\r---\r"), "body")
         );
         let lines = ["---", "a: b", "  ---", "...", "body"];
-        assert_eq!(line_count(&lines), Some(4));
-        assert_eq!(line_count(&["---", "a: b"]), None);
+        assert_eq!(super::line_count(&lines), Some(4));
+        assert_eq!(super::line_count(&["---", "a: b"]), None);
     }
 }

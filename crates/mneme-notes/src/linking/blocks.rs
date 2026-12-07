@@ -640,7 +640,7 @@ fn uuid_references(source: &str) -> Vec<Reference> {
         if stretch.role != super::prose::Role::Text || !stretch.text.contains("((") {
             continue;
         }
-        let mut code = super::prose::CodeSpans::new(stretch.text);
+        let mut code = super::prose::CodeSpans::new(stretch.text, stretch.format);
         let mut start = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let content = crate::lines::without_ending(line);

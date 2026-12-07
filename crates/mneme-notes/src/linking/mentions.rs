@@ -64,7 +64,7 @@ pub(crate) fn scan_source(input: ScanInput<'_>) -> Vec<Occurrence> {
     };
     let mut line_number = 1_usize;
     for stretch in super::prose::stretches(source, format) {
-        let mut code = super::prose::CodeSpans::new(stretch.text);
+        let mut code = super::prose::CodeSpans::new(stretch.text, stretch.format);
         let mut offset = 0_usize;
         for line in crate::lines::of(stretch.text) {
             if stretch.role != super::prose::Role::Code {

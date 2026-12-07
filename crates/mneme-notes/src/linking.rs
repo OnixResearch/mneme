@@ -253,7 +253,7 @@ pub fn map_prose(
             output.push_str(stretch.text);
             continue;
         }
-        let mut code = prose::CodeSpans::new(stretch.text);
+        let mut code = prose::CodeSpans::new(stretch.text, stretch.format);
         let mut start = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let end = start.saturating_add(line.len());
@@ -335,7 +335,7 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
         if stretch.role == prose::Role::Code {
             continue;
         }
-        let mut code = prose::CodeSpans::new(stretch.text);
+        let mut code = prose::CodeSpans::new(stretch.text, stretch.format);
         let mut offset = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let content = crate::lines::without_ending(line);

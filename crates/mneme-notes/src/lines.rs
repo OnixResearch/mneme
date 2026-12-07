@@ -8,8 +8,8 @@
 
 /// The lines of `source`, each ending with its own line ending; the last line
 /// has none when `source` does not end with one.
-pub fn of(source: &str) -> Lines<'_> {
-    Lines { rest: source }
+pub fn of(source: &str) -> Split<'_> {
+    Split { rest: source }
 }
 
 /// `line` without exactly its line ending: `\n`, `\r\n` or `\r`.
@@ -25,11 +25,12 @@ pub fn ending(line: &str) -> &str {
 
 /// The lines of a source; see [`of`].
 #[derive(Clone, Debug)]
-pub struct Lines<'a> {
+pub struct Split<'a> {
     rest: &'a str,
 }
 
-impl<'a> Iterator for Lines<'a> {
+#[allow(unknown_lints, mutating_input_in_pure)] // `Iterator::next` steps by `&mut self`; the only state is the rest of the source
+impl<'a> Iterator for Split<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<&'a str> {
@@ -56,17 +57,18 @@ impl<'a> Iterator for Lines<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{of, without_ending};
-
     #[test]
-    fn every_ending_ends_a_line_and_the_lines_rebuild_the_source() {
+    fn every_ending_ends_a_line_and_the_pieces_rebuild_the_source() {
         let source = "a\nb\r\nc\rd\r\r\ne";
-        let lines: Vec<&str> = of(source).collect();
+        let lines: Vec<&str> = super::of(source).collect();
         assert_eq!(lines, vec!["a\n", "b\r\n", "c\r", "d\r", "\r\n", "e"]);
         assert_eq!(lines.concat(), source);
-        let bare: Vec<&str> = lines.iter().map(|line| without_ending(line)).collect();
+        let bare: Vec<&str> = lines
+            .iter()
+            .map(|line| super::without_ending(line))
+            .collect();
         assert_eq!(bare, vec!["a", "b", "c", "d", "", "e"]);
-        assert_eq!(of("").count(), 0);
-        assert_eq!(of("\n").collect::<Vec<_>>(), vec!["\n"]);
+        assert_eq!(super::of("").count(), 0);
+        assert_eq!(super::of("\n").collect::<Vec<_>>(), vec!["\n"]);
     }
 }

@@ -468,6 +468,49 @@ fn a_link_reference_definition_does_not_join_the_next_paragraph() {
 }
 
 #[test]
+fn a_setext_underline_ends_a_label_before_the_next_definition() {
+    assert_eq!(
+        markdown_embeds("[a\n===\n[r]: /x`y\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "`[a` is a heading, so `[r]:` defines and the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[a\n===\n[r]: /x`y\n`![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets(
+            "[a\n===\n[r]: /x`y\n`![code](OLD)` ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_fence_marker_inside_an_html_comment_opens_nothing() {
+    assert_eq!(
+        markdown_embeds("<!--\n~~~\n-->\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n"),
+        None,
+        "the real fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("<!--\n~~~\n-->\n\n~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "<!--\n~~~\n-->\n\n~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_backtick_in_a_link_destination_opens_no_code_span() {
+    assert_eq!(
+        markdown_embeds("[x](/a`b)\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the link forms first, so the next line's span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("<http://a`b> `![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets("<http://a`b> `![code](OLD)` ![prose](NEW)\n"))
+    );
+}
+
+#[test]
 fn markdown_fenced_code_follows_the_shared_fence_rule() {
     assert_eq!(
         markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),
