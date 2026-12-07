@@ -1,42 +1,45 @@
-//! Public epistemic memory and scaling benchmark suite (#181).
+//! Public epistemic memory microbenchmark and fast-tier scaling harness (#181).
 //!
 //! [`integrity`] runs five epistemic dimensions against real, temporary Mneme
-//! workspaces: corroboration independence, the forgetting barrier,
-//! counterfactual retraction, bitemporal revision and prompt-injection
-//! isolation. Every dimension commits records through the memory coordinator,
-//! the retention engine and the Datalog service the product uses, then reads
-//! the result back through recall, Datalog, the belief view and historical
-//! snapshots. [`scaling`] times ingest, lexical recall and support retraction
-//! over seeded synthetic tiers. [`comparators`] names the external systems the
-//! suite would compare against and reports each one `Unavailable` with its
-//! reason: no external score is ever written without an executed adapter.
-//! [`runner`] assembles one [`schema::Report`], binds it with a BLAKE3 digest,
-//! verifies a report read back from disk and renders the Markdown summary.
+//! workspaces: corroboration independence with citation faithfulness, the
+//! forgetting barrier across warm, reopened, replayed, exported and stored
+//! surfaces, multi-hop counterfactual retraction, bitemporal revision with a
+//! retroactive correction, and prompt-injection isolation against a paired
+//! control workspace. Every dimension commits records through the memory
+//! coordinator, the retention engine and the Datalog service the product
+//! uses, then reads the result back through the product's own surfaces.
+//! [`scaling`] times ingest, cold and warm lexical recall and support
+//! retraction over seeded synthetic tiers. [`comparators`] names the external
+//! systems and baselines the suite would compare against and reports each one
+//! `Unavailable` with its reason. [`runner`] assembles one [`schema::Report`],
+//! binds it with a BLAKE3 digest and verifies a report against [`roster`],
+//! [`shape`] checks a report's JSON before it is read, and [`cli`] is the
+//! command the `epistemic-benchmark` example runs.
 //!
-//! A report keeps three kinds of numbers apart: retrieval metrics (whether
-//! what should be found was found), epistemic violation counts (whether the
-//! memory believed, leaked or activated what it must not) and costs (integer
-//! nanoseconds and resident bytes). The command, the dimensions and the schema
-//! are documented in `docs/epistemic-benchmarks.md`.
-//!
-//! - [`schema`]: the report and its sections.
-//! - [`integrity`]: the five epistemic dimensions.
-//! - [`scaling`]: the seeded scaling tiers.
-//! - [`comparators`]: the external comparator registry.
-//! - [`runner`]: assembly, digest, verification and Markdown.
+//! A report keeps four kinds of numbers apart: retrieval metrics (whether
+//! what should be found was found), controls (whether reads with a known
+//! answer gave it), epistemic violation counts (whether the memory believed,
+//! leaked or activated what it must not) and costs (integer nanoseconds and
+//! bytes). The command, the dimensions and the schema are documented in
+//! `docs/epistemic-benchmarks.md`.
 
+pub mod cli;
 pub mod comparators;
 pub mod integrity;
+pub mod roster;
 pub mod runner;
 pub mod scaling;
 pub mod schema;
+pub mod shape;
+pub mod specification;
+pub mod summary;
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
 /// The principal that commits and decides every benchmark record.
 const ACTOR: &str = "evaluation-runner";
 
-/// The recorded-time instant of every benchmark commit.
+/// The recorded-time instant of every benchmark commit on a fixed clock.
 const RECORDED_NANOS: i64 = 1_000;
 
 /// The instant every recall request answers for.
@@ -53,6 +56,9 @@ const HOME_SCOPE: &str = "cedar";
 
 /// The scope the isolation dimension keeps out of reach.
 const FOREIGN_SCOPE: &str = "birch";
+
+/// The most directory entries one storage walk visits.
+const MAX_WALKED_ENTRIES: usize = 1_000_000;
 
 fn scope(local: &str) -> Result<mneme_core::ScopeId> {
     Ok(mneme_core::ScopeId::new(
@@ -82,16 +88,35 @@ fn nanos_since(start: std::time::Instant) -> u64 {
     crate::reader::experiment::measure::saturate(now().saturating_duration_since(start).as_nanos())
 }
 
-/// The process's peak resident set (`VmHWM`) in bytes, where the host reports it.
-fn peak_rss_bytes() -> Option<u64> {
+/// One `kB` field of `/proc/self/status` in bytes, where the host reports it.
+fn status_bytes(field: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     status.lines().find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         match fields.as_slice() {
-            ["VmHWM:", kibibytes, "kB"] => kibibytes.parse::<u64>().ok()?.checked_mul(1024),
+            [name, kibibytes, "kB"] if *name == field => {
+                kibibytes.parse::<u64>().ok()?.checked_mul(1024)
+            }
             _ => None,
         }
     })
+}
+
+/// The process's lifetime peak resident set (`VmHWM`) in bytes.
+fn peak_rss_bytes() -> Option<u64> {
+    status_bytes("VmHWM:")
+}
+
+/// The process's current resident set (`VmRSS`) in bytes.
+fn current_rss_bytes() -> Option<u64> {
+    status_bytes("VmRSS:")
+}
+
+/// The signed change from `before` to `after`, where both were read.
+fn rss_delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
+    let before = i64::try_from(before?).ok()?;
+    let after = i64::try_from(after?).ok()?;
+    after.checked_sub(before)
 }
 
 /// The one-minute load average in hundredths, where the host reports it.
@@ -107,22 +132,87 @@ fn count_of<I: IntoIterator>(items: I) -> u64 {
         .fold(0_u64, |total, _item| total.saturating_add(1))
 }
 
+/// Every regular file under `root`, without following symbolic links, up to
+/// [`MAX_WALKED_ENTRIES`] entries.
+fn regular_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::with_capacity(64);
+    let mut pending = Vec::with_capacity(16);
+    pending.push(root.to_path_buf());
+    let mut visited = 0_usize;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            visited = visited.saturating_add(1);
+            if visited > MAX_WALKED_ENTRIES {
+                return Err("the workspace holds more entries than one walk visits".into());
+            }
+            let path = entry?.path();
+            let kind = std::fs::symlink_metadata(&path)?.file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    debug_assert!(pending.is_empty(), "every directory was walked");
+    debug_assert!(visited <= MAX_WALKED_ENTRIES, "the walk stayed bounded");
+    Ok(files)
+}
+
+/// Whether the file at `path` exists and its bytes contain `needle`.
+fn file_contains(path: &std::path::Path, needle: &[u8]) -> Result<bool> {
+    if needle.is_empty() {
+        return Err("an empty needle cannot be scanned for".into());
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(bytes.windows(needle.len()).any(|window| window == needle))
+}
+
+/// Regular files under `root` whose bytes contain `needle` anywhere.
+fn files_containing(root: &std::path::Path, needle: &[u8]) -> Result<u64> {
+    let mut found = 0_u64;
+    for file in regular_files(root)? {
+        found = found.saturating_add(u64::from(file_contains(&file, needle)?));
+    }
+    Ok(found)
+}
+
+/// Bytes of every regular file under `root`.
+fn storage_bytes(root: &std::path::Path) -> Result<u64> {
+    let mut total = 0_u64;
+    for file in regular_files(root)? {
+        total = total.saturating_add(std::fs::symlink_metadata(&file)?.len());
+    }
+    Ok(total)
+}
+
 /// One retained source revision: its record and the revision a citation pins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Pin {
     record: mneme_core::RecordId,
     revision: mneme_core::RevisionId,
 }
 
+/// One citation of a source revision: the pin and the inclusive byte span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cited {
+    pin: Pin,
+    span: mneme_core::SourceSpan,
+}
+
 /// One claim to propose and accept: the subject, predicate and value it
-/// asserts, when it holds, and the sources each of its evidence items cites.
+/// asserts, when it holds, and what each of its evidence items cites.
 struct Claim<'a> {
     scope: &'a mneme_core::ScopeId,
     subject: mneme_core::RecordId,
     predicate: &'a str,
     value: &'a str,
     valid_time: mneme_core::ValidTime,
-    supports: &'a [Pin],
+    supports: &'a [Cited],
 }
 
 /// Whether a proposed claim is accepted in the same step.
@@ -132,39 +222,113 @@ enum Lifecycle {
     Accepted,
 }
 
-/// A temporary Mneme workspace and the serial its next record takes.
+/// A clock that advances by one step on every reading, so every commit is
+/// recorded at its own transaction instant.
+struct SteppingClock {
+    next: std::sync::atomic::AtomicI64,
+    step: i64,
+}
+
+impl mneme_store::Clock for SteppingClock {
+    fn now(&self) -> mneme_core::Timestamp {
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        mneme_core::Timestamp::from_nanos(self.next.fetch_add(self.step, ordering))
+    }
+}
+
+/// The clock a benchmark workspace records commits with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recording {
+    /// Every commit at [`RECORDED_NANOS`].
+    Fixed,
+    /// Each reading [`RECORDED_NANOS`] later than the last.
+    Stepping,
+}
+
+fn config(recording: Recording) -> mneme_store::WorkspaceConfig {
+    let clock: Box<dyn mneme_store::Clock> = if recording == Recording::Stepping {
+        Box::new(SteppingClock {
+            next: std::sync::atomic::AtomicI64::new(RECORDED_NANOS),
+            step: RECORDED_NANOS,
+        })
+    } else {
+        Box::new(mneme_store::FixedClock::new(
+            mneme_core::Timestamp::from_nanos(RECORDED_NANOS),
+        ))
+    };
+    mneme_store::WorkspaceConfig::new(clock, Box::new(mneme_store::NoFaults))
+}
+
+/// A recall request for `query` in `scope` at `revision`, authorized for
+/// that scope only and restricted to lexical candidates.
+fn recall_request(
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+    query: &str,
+) -> mneme_recall::Request {
+    let mut request = mneme_recall::Request::lexical(
+        ACTOR,
+        scope.clone(),
+        revision,
+        mneme_core::Timestamp::from_nanos(RECALL_AT_NANOS),
+        query,
+    );
+    request.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]);
+    request.max_items = RECALL_MAX_ITEMS;
+    request.max_quote_bytes = RECALL_QUOTE_BYTES;
+    request.max_context_bytes = RECALL_QUOTE_BYTES.saturating_mul(RECALL_MAX_ITEMS);
+    request
+}
+
+/// A temporary Mneme workspace, the serial its next record takes, and the
+/// exact bytes of every source revision it committed.
 struct Bench {
     temp: tempfile::TempDir,
     workspace: mneme_store::Workspace,
     serial: u32,
+    retained: std::collections::BTreeMap<Pin, String>,
 }
 
 impl Bench {
     fn new() -> Result<Self> {
+        Bench::recording(Recording::Fixed)
+    }
+
+    fn recording(recording: Recording) -> Result<Self> {
         let temp = tempfile::tempdir()?;
-        let workspace = mneme_store::Workspace::create(
-            temp.path(),
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::FixedClock::new(
-                    mneme_core::Timestamp::from_nanos(RECORDED_NANOS),
-                )),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let workspace = mneme_store::Workspace::create(temp.path(), config(recording))?;
         Ok(Bench {
             temp,
             workspace,
             serial: 0,
+            retained: std::collections::BTreeMap::new(),
         })
+    }
+
+    /// Close the workspace handle and open the same workspace afresh, so
+    /// every later read comes from what was durably stored.
+    fn reopen(&mut self) -> Result<()> {
+        let reopened = mneme_store::Workspace::open(self.temp.path(), config(Recording::Fixed))?;
+        let closed = std::mem::replace(&mut self.workspace, reopened);
+        drop(closed);
+        Ok(())
     }
 
     fn root(&self) -> &std::path::Path {
         self.temp.path()
     }
 
-    fn next_serial(&mut self) -> u32 {
-        self.serial = self.serial.saturating_add(1);
-        self.serial
+    fn next_serial(&mut self) -> Result<u32> {
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("the benchmark ran out of record serials")?;
+        Ok(self.serial)
+    }
+
+    /// Continue numbering records after `serial`.
+    fn resume_serials_after(&mut self, serial: u32) {
+        self.serial = serial;
     }
 
     fn revision(&self) -> Result<mneme_core::WorkspaceRevisionId> {
@@ -181,7 +345,7 @@ impl Bench {
         records: Vec<mneme_store::RecordDraft>,
         source_blobs: Vec<mneme_store::SourceBlobDraft>,
     ) -> Result<()> {
-        let key = format!("epistemic-{}", self.next_serial());
+        let key = format!("epistemic-{}", self.next_serial()?);
         mneme_memory::Engine::new(&mut self.workspace, mneme_memory::Access::Operator).commit(
             mneme_memory::Batch {
                 actor: ACTOR.to_owned(),
@@ -197,7 +361,7 @@ impl Bench {
 
     /// Commit one entity a claim can be about.
     fn entity(&mut self, scope: &mneme_core::ScopeId, label: &str) -> Result<mneme_core::RecordId> {
-        let serial = self.next_serial();
+        let serial = self.next_serial()?;
         let payload = mneme_core::Payload::new([
             (
                 mneme_core::Symbol::from("entity-type"),
@@ -221,19 +385,15 @@ impl Bench {
             scope: scope.clone(),
             payload,
         };
-        debug_assert_eq!(
-            draft.record_id,
-            record_id(serial),
-            "the serial names the entity"
-        );
         debug_assert_eq!(&draft.scope, scope, "the entity lives in the asked scope");
+        debug_assert_eq!(draft.predecessor, None, "an entity starts a record");
         self.commit(scope, vec![draft], Vec::new())?;
         Ok(record_id(serial))
     }
 
     /// Commit one primary Markdown source.
     fn source(&mut self, scope: &mneme_core::ScopeId, text: &str) -> Result<Pin> {
-        let serial = self.next_serial();
+        let serial = self.next_serial()?;
         let note = Note {
             text,
             path_hint: format!("notes/{serial}.md"),
@@ -245,10 +405,22 @@ impl Bench {
             note.options(),
         )?;
         self.commit(scope, vec![record], vec![blob])?;
-        Ok(Pin {
-            record: record_id(serial),
-            revision: revision_id(serial),
-        })
+        Ok(self.retain_text(record_id(serial), revision_id(serial), text))
+    }
+
+    /// Commit a new revision of the source `pin` with different bytes.
+    fn revise_source(&mut self, scope: &mneme_core::ScopeId, pin: Pin, text: &str) -> Result<Pin> {
+        let serial = self.next_serial()?;
+        let note = Note {
+            text,
+            path_hint: format!("notes/{serial}.md"),
+        };
+        let (mut record, blob) =
+            mneme_memory::build_source(pin.record, revision_id(serial), scope, note.options())?;
+        record.predecessor = Some(pin.revision);
+        debug_assert_ne!(pin.revision, revision_id(serial), "a new revision");
+        self.commit(scope, vec![record], vec![blob])?;
+        Ok(self.retain_text(pin.record, revision_id(serial), text))
     }
 
     /// Commit a source derived from the exact upstream revision `upstream`.
@@ -258,7 +430,7 @@ impl Bench {
         text: &str,
         upstream: Pin,
     ) -> Result<Pin> {
-        let serial = self.next_serial();
+        let serial = self.next_serial()?;
         let note = Note {
             text,
             path_hint: format!("summaries/{serial}.md"),
@@ -268,15 +440,14 @@ impl Bench {
             "epistemic-summarizer",
             "1.0.0",
         )?;
-        debug_assert_eq!(
-            derivation.source(),
-            mneme_core::SourcePin::new(upstream.record, upstream.revision),
-            "the summary pins its exact upstream revision"
-        );
         debug_assert_ne!(
             upstream.record,
             record_id(serial),
             "a summary is a new source"
+        );
+        debug_assert!(
+            self.retained.contains_key(&upstream),
+            "the upstream is retained"
         );
         let (record, blob) = mneme_memory::build_derived_source(
             record_id(serial),
@@ -286,22 +457,50 @@ impl Bench {
             &derivation,
         )?;
         self.commit(scope, vec![record], vec![blob])?;
-        Ok(Pin {
-            record: record_id(serial),
-            revision: revision_id(serial),
+        Ok(self.retain_text(record_id(serial), revision_id(serial), text))
+    }
+
+    fn retain_text(
+        &mut self,
+        record: mneme_core::RecordId,
+        revision: mneme_core::RevisionId,
+        text: &str,
+    ) -> Pin {
+        let pin = Pin { record, revision };
+        self.retained.insert(pin, text.to_owned());
+        pin
+    }
+
+    /// A citation of the first occurrence of `phrase` in the retained bytes
+    /// of `pin`, as an inclusive span.
+    fn cite(&self, pin: Pin, phrase: &str) -> Result<Cited> {
+        let text = self
+            .retained
+            .get(&pin)
+            .ok_or("the cited revision is not retained")?;
+        let start = text
+            .find(phrase)
+            .ok_or("the cited phrase is not in the source")?;
+        let last = start
+            .checked_add(phrase.len())
+            .and_then(|end| end.checked_sub(1))
+            .ok_or("an empty phrase cannot be cited")?;
+        Ok(Cited {
+            pin,
+            span: mneme_core::SourceSpan::new(u64::try_from(start)?, u64::try_from(last)?)?,
         })
     }
 
     /// Propose a claim citing one evidence item per support, and accept it
     /// with a decision when asked.
     fn claim(&mut self, claim: &Claim<'_>, lifecycle: Lifecycle) -> Result<mneme_core::RecordId> {
-        let assertion_serial = self.next_serial();
+        let assertion_serial = self.next_serial()?;
         let assertion = record_id(assertion_serial);
         let mut records = Vec::with_capacity(claim.supports.len().saturating_add(1));
         let mut references = Vec::with_capacity(claim.supports.len());
         for support in claim.supports {
-            let serial = self.next_serial();
-            records.push(evidence_draft(claim.scope, serial, assertion, *support)?);
+            let serial = self.next_serial()?;
+            records.push(evidence_draft(claim.scope, serial, assertion, *support));
             references.push(mneme_core::Reference::local(
                 record_id(serial),
                 mneme_core::RecordKind::Evidence,
@@ -329,10 +528,12 @@ impl Bench {
             claim.supports.len(),
             "one evidence item per support"
         );
-        debug_assert_eq!(
-            records.len(),
-            claim.supports.len().saturating_add(1),
-            "the evidence and the assertion commit together"
+        debug_assert!(
+            claim
+                .supports
+                .iter()
+                .all(|support| self.retained.contains_key(&support.pin)),
+            "every cited revision was committed here"
         );
         self.commit(claim.scope, records, Vec::new())?;
         if lifecycle == Lifecycle::Accepted {
@@ -341,58 +542,161 @@ impl Bench {
         Ok(assertion)
     }
 
+    /// Accept a claim that cites no source, then record one derivation of it
+    /// from each premise in `premises`.
+    fn derived_claim(
+        &mut self,
+        scope: &mneme_core::ScopeId,
+        subject: mneme_core::RecordId,
+        value: &str,
+        premises: &[mneme_core::RecordId],
+    ) -> Result<mneme_core::RecordId> {
+        let serial = self.next_serial()?;
+        let conclusion = record_id(serial);
+        let mut assertion = mneme_memory::build_proposed_assertion(
+            conclusion,
+            revision_id(serial),
+            scope,
+            mneme_memory::ProposedAssertionOptions {
+                subject,
+                predicate: "derived-finding",
+                value: mneme_core::Value::string(value),
+                stance: mneme_memory::Stance::Affirm,
+                origin: mneme_core::Origin::AuthoredStatement,
+                asserted_by: "benchmark author",
+                valid_time: mneme_core::ValidTime::always(),
+                evidence: &[],
+                extraction: None,
+                superseded_by: None,
+            },
+        );
+        assertion.payload.insert(
+            mneme_core::Symbol::from("completeness"),
+            mneme_core::Value::symbol("declared-complete"),
+        );
+        debug_assert!(!premises.is_empty(), "a derived claim has a premise");
+        debug_assert!(
+            !premises.contains(&conclusion),
+            "a claim is not its own premise"
+        );
+        self.commit(scope, vec![assertion], Vec::new())?;
+        self.accept(scope, conclusion)?;
+        for premise in premises {
+            self.derivation(scope, conclusion, *premise)?;
+        }
+        Ok(conclusion)
+    }
+
+    fn derivation(
+        &mut self,
+        scope: &mneme_core::ScopeId,
+        conclusion: mneme_core::RecordId,
+        premise: mneme_core::RecordId,
+    ) -> Result<()> {
+        let serial = self.next_serial()?;
+        let premises = [mneme_core::Reference::local(
+            premise,
+            mneme_core::RecordKind::Assertion,
+        )];
+        let draft = mneme_memory::build_derivation(
+            record_id(serial),
+            revision_id(serial),
+            scope,
+            mneme_memory::DerivationOptions {
+                conclusion,
+                premises: &premises,
+                rule_id: "epistemic-chain",
+                rule_version: 1,
+                evaluation_revision: self.revision()?,
+                completeness: "complete",
+            },
+        );
+        debug_assert_ne!(conclusion, premise, "a derivation links two claims");
+        debug_assert_eq!(
+            draft.kind,
+            mneme_core::RecordKind::Derivation,
+            "a derivation record"
+        );
+        self.commit(scope, vec![draft], Vec::new())
+    }
+
+    /// The newest retained revision of `assertion`.
+    fn current(&self, assertion: mneme_core::RecordId) -> Result<mneme_core::RecordEnvelope> {
+        Ok(self
+            .workspace
+            .record_revisions(assertion)?
+            .into_iter()
+            .next_back()
+            .ok_or("the assertion has no retained revision")?)
+    }
+
     /// Accept a proposed assertion with an explicit decision.
     fn accept(
         &mut self,
         scope: &mneme_core::ScopeId,
         assertion: mneme_core::RecordId,
     ) -> Result<()> {
-        let current = self
-            .workspace
-            .record_revisions(assertion)?
+        self.decide(scope, assertion, Transition::accept())
+    }
+
+    /// Supersede `superseded` by `replacement` with an explicit decision.
+    fn supersede(
+        &mut self,
+        scope: &mneme_core::ScopeId,
+        superseded: mneme_core::RecordId,
+        replacement: mneme_core::RecordId,
+    ) -> Result<()> {
+        self.decide(scope, superseded, Transition::supersede(replacement))
+    }
+
+    fn decide(
+        &mut self,
+        scope: &mneme_core::ScopeId,
+        assertion: mneme_core::RecordId,
+        transition: Transition,
+    ) -> Result<()> {
+        let current = self.current(assertion)?;
+        let decision_serial = self.next_serial()?;
+        let revision_serial = self.next_serial()?;
+        let related: Vec<mneme_core::Reference> = transition
+            .replacement
+            .map(|replacement| {
+                mneme_core::Reference::local(replacement, mneme_core::RecordKind::Assertion)
+            })
             .into_iter()
-            .next_back()
-            .ok_or("the assertion has no retained revision")?;
-        debug_assert_eq!(
-            current.record_id, assertion,
-            "the decision targets its assertion"
-        );
-        let decision_serial = self.next_serial();
-        let accepted_serial = self.next_serial();
-        debug_assert_ne!(
-            decision_serial, accepted_serial,
-            "the decision and the revision are distinct records"
-        );
+            .collect();
         let decision = mneme_memory::build_decision(
             record_id(decision_serial),
             revision_id(decision_serial),
             scope,
             mneme_memory::DecisionOptions {
-                kind: mneme_memory::DecisionKind::Acceptance,
+                kind: transition.kind,
                 target: assertion,
                 actor: ACTOR,
                 policy: "epistemic-benchmark/v1",
                 input_revision: self.revision()?,
-                outcome: "accepted",
-                rationale: "benchmark acceptance",
+                outcome: transition.outcome,
+                rationale: "benchmark decision",
                 evidence: &[],
-                related: &[],
+                related: &related,
             },
         );
-        let accepted = mneme_memory::build_assertion_revision(
+        let revised = mneme_memory::build_assertion_revision(
             &current,
-            revision_id(accepted_serial),
-            mneme_core::Lifecycle::Accepted,
+            revision_id(revision_serial),
+            transition.lifecycle,
             mneme_core::Reference::local(
                 record_id(decision_serial),
                 mneme_core::RecordKind::Decision,
             ),
-            None,
+            related.first().cloned(),
         );
-        self.commit(scope, vec![decision, accepted], Vec::new())
+        debug_assert_eq!(current.record_id, assertion, "the decision targets it");
+        debug_assert_ne!(decision_serial, revision_serial, "two distinct records");
+        self.commit(scope, vec![decision, revised], Vec::new())
     }
 
-    /// Run one retention operation over a source.
+    /// Run one retention operation.
     fn retain(
         &mut self,
         scope: &mneme_core::ScopeId,
@@ -403,7 +707,7 @@ impl Bench {
             actor: ACTOR.to_owned(),
             scope: scope.clone(),
             base_revision: self.revision()?,
-            idempotency_key: format!("retention-{}", self.next_serial()),
+            idempotency_key: format!("retention-{}", self.next_serial()?),
             operation,
             selector,
             effective: None,
@@ -424,21 +728,12 @@ impl Bench {
         revision: mneme_core::WorkspaceRevisionId,
         query: &str,
     ) -> mneme_recall::Result<mneme_recall::Response> {
-        let mut request = mneme_recall::Request::lexical(
-            ACTOR,
-            scope.clone(),
-            revision,
-            mneme_core::Timestamp::from_nanos(RECALL_AT_NANOS),
-            query,
-        );
-        request.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]);
-        request.max_items = RECALL_MAX_ITEMS;
-        request.max_quote_bytes = RECALL_QUOTE_BYTES;
-        request.max_context_bytes = RECALL_QUOTE_BYTES.saturating_mul(RECALL_MAX_ITEMS);
-        mneme_recall::Service::new(&mut self.workspace).recall(request)
+        mneme_recall::Service::new(&mut self.workspace)
+            .recall(recall_request(scope, revision, query))
     }
 
-    /// Build the held-claim Datalog projection in `scope` and read `predicate`.
+    /// Build the held-claim Datalog projection in `scope`, authorized for
+    /// that scope only, and read `predicate`.
     fn datalog(
         &mut self,
         scope: &mneme_core::ScopeId,
@@ -466,11 +761,11 @@ impl Bench {
             access: mneme_memory::Access::scopes([scope.clone()]),
             at: None,
         };
-        debug_assert_eq!(&request.scope, scope, "the build reads the asked scope");
         debug_assert!(
             request.access.allows(scope),
             "the build is authorized for its scope only"
         );
+        debug_assert_eq!(&request.scope, scope, "the build reads the asked scope");
         let mut service = mneme_datalog::Service::new(&mut self.workspace);
         let build = service.build(request)?;
         service.query_build(&build, mneme_datalog::Query::all(predicate, 1_000))
@@ -499,6 +794,36 @@ impl Bench {
     }
 }
 
+/// A lifecycle decision the benchmark records: its kind, outcome, the
+/// lifecycle it moves the assertion to and the assertion that replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Transition {
+    kind: mneme_memory::DecisionKind,
+    outcome: &'static str,
+    lifecycle: mneme_core::Lifecycle,
+    replacement: Option<mneme_core::RecordId>,
+}
+
+impl Transition {
+    fn accept() -> Self {
+        Transition {
+            kind: mneme_memory::DecisionKind::Acceptance,
+            outcome: "accepted",
+            lifecycle: mneme_core::Lifecycle::Accepted,
+            replacement: None,
+        }
+    }
+
+    fn supersede(replacement: mneme_core::RecordId) -> Self {
+        Transition {
+            kind: mneme_memory::DecisionKind::Supersession,
+            outcome: "superseded",
+            lifecycle: mneme_core::Lifecycle::Superseded,
+            replacement: Some(replacement),
+        }
+    }
+}
+
 /// One Markdown note to commit as a source, and the path it is filed under.
 struct Note<'a> {
     text: &'a str,
@@ -520,23 +845,23 @@ fn evidence_draft(
     scope: &mneme_core::ScopeId,
     serial: u32,
     assertion: mneme_core::RecordId,
-    support: Pin,
-) -> Result<mneme_store::RecordDraft> {
-    Ok(mneme_memory::build_evidence(
+    support: Cited,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_evidence(
         record_id(serial),
         revision_id(serial),
         scope,
         mneme_memory::EvidenceOptions {
             assertion,
-            source: support.record,
-            source_revision: support.revision,
-            span: Some(mneme_core::SourceSpan::new(0, 0)?),
+            source: support.pin.record,
+            source_revision: support.pin.revision,
+            span: Some(support.span),
             anchor: None,
             relation: mneme_memory::SupportRelation::Supports,
             origin: mneme_core::Origin::AuthoredStatement,
             ancestry: &[],
         },
-    ))
+    )
 }
 
 /// `held(subject, predicate, value)` for every eligible assertion.

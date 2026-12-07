@@ -9,6 +9,11 @@ The [first runs](#first-runs-unweighted-lexical-ranking), with the unweighted
 measurements on public benchmarks. They are not question-answering accuracy and
 are not comparable with LongMemEval or LoCoMo QA leaderboards.
 
+Epistemic integrity (whether memory believes, forgets, retracts, revises and
+isolates what it should) and fast-tier ingest, recall and retraction costs are
+measured by the separate
+[epistemic memory microbenchmark](epistemic-benchmarks.md).
+
 The first LongMemEval and LMEB tables retain the equal-weight `rrf-k60-v1`
 fusion measurements. Current weighted-fusion results and the independent
 SciFact transfer check are in [Weighted auxiliary fusion](#weighted-auxiliary-fusion).

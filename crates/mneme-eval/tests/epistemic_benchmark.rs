@@ -1,10 +1,15 @@
 //! The epistemic benchmark (#181): the five integrity dimensions against real
-//! workspaces, small scaling tiers, the digest binding and its tamper checks,
-//! honest comparator availability, and the separation of retrieval metrics,
-//! epistemic violations and costs in the JSON report and the Markdown summary.
+//! workspaces, small scaling tiers, the roster the verifier enforces, the
+//! JSON shape checked before typing, the digest's integrity-versus-
+//! authenticity contract, honest comparator availability, tier admission,
+//! safe output publication, and the separation of retrieval metrics,
+//! controls, epistemic violations and costs.
 
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 type Report = mneme_eval::entry::epistemicbench::schema::Report;
+type Command = mneme_eval::entry::epistemicbench::cli::Command;
+type Outcome = mneme_eval::entry::epistemicbench::cli::Outcome;
+type Status = mneme_eval::entry::epistemicbench::comparators::ComparatorStatus;
 
 /// The small tiers the tests measure.
 const TEST_TIERS: [u64; 2] = [25, 50];
@@ -28,79 +33,141 @@ fn reseal(report: &mut Report) -> Result {
     Ok(())
 }
 
+/// Verify `report` after resealing it: it must still be refused.
+fn refused_after_reseal(mut report: Report) -> Result<Vec<String>> {
+    reseal(&mut report)?;
+    Ok(verify(&report))
+}
+
+fn command(arguments: &[&str]) -> std::result::Result<Command, clap::Error> {
+    clap::Parser::try_parse_from(
+        std::iter::once("epistemic-benchmark").chain(arguments.iter().copied()),
+    )
+}
+
+/// Run the `verify` command on report bytes written to a temporary file.
+fn verify_bytes(bytes: &[u8], extra: &[&str]) -> Result<Outcome> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("report.json");
+    std::fs::write(&path, bytes)?;
+    let path = path.to_str().ok_or("a temporary path is UTF-8")?;
+    let mut arguments = vec!["verify", "--report", path];
+    arguments.extend_from_slice(extra);
+    let execution = mneme_eval::entry::epistemicbench::cli::execute(command(&arguments)?)?;
+    Ok(execution.outcome)
+}
+
 #[test]
-fn every_dimension_runs_with_zero_epistemic_violations() -> Result {
+fn every_dimension_meets_its_roster_with_zero_violations() -> Result {
     let report = report()?;
-    let names: Vec<&str> = report
-        .mneme
-        .integrity
-        .iter()
-        .map(|dimension| dimension.dimension.as_str())
-        .collect();
-    assert_eq!(
-        names,
-        mneme_eval::entry::epistemicbench::integrity::DIMENSIONS,
-        "the five dimensions run in order"
-    );
-    for dimension in &report.mneme.integrity {
-        assert!(
-            !dimension.violations.is_empty(),
-            "{} lists the violation kinds it checked",
-            dimension.dimension
-        );
+    let rosters = mneme_eval::entry::epistemicbench::roster::DIMENSIONS;
+    assert_eq!(report.mneme.integrity.len(), rosters.len());
+    for (dimension, roster) in report.mneme.integrity.iter().zip(rosters) {
+        assert_eq!(dimension.dimension, roster.name);
         assert_eq!(
             dimension.violation_total, 0,
             "{}: {:?}",
             dimension.dimension, dimension.violations
         );
-        assert!(dimension.passed, "{} passed", dimension.dimension);
-        assert!(
-            dimension.retrieval.queries > 0,
-            "{} probes retrieval",
-            dimension.dimension
-        );
+        assert_eq!(dimension.retrieval.queries, roster.queries);
         assert_eq!(
-            dimension.retrieval.hits, dimension.retrieval.queries,
+            dimension.retrieval.hits, roster.queries,
             "{} finds what it should",
-            dimension.dimension
+            roster.name
+        );
+        assert_eq!(dimension.controls.checked, roster.controls);
+        assert_eq!(
+            dimension.controls.passed, roster.controls,
+            "{} controls pass",
+            roster.name
         );
     }
-    assert_eq!(report.violation_total, 0, "no violation anywhere");
     assert!(report.passed, "the report passed");
+    assert_eq!(verify(&report), Vec::<String>::new());
     Ok(())
 }
 
 #[test]
-fn scaling_tiers_time_every_operation_on_real_workspaces() -> Result {
+fn the_roster_requires_a_probe_and_a_control_in_every_dimension() {
+    for roster in mneme_eval::entry::epistemicbench::roster::DIMENSIONS {
+        assert!(roster.queries > 0, "{} probes retrieval", roster.name);
+        assert!(roster.controls > 0, "{} has a control", roster.name);
+    }
+}
+
+#[test]
+fn scaling_tiers_time_cold_and_warm_recall_separately() -> Result {
     let report = report()?;
     let notes: Vec<u64> = report.mneme.scaling.iter().map(|tier| tier.notes).collect();
     assert_eq!(notes, TEST_TIERS, "each requested tier ran once, in order");
     for tier in &report.mneme.scaling {
-        let operations: Vec<&str> = tier
+        let operations: Vec<(&str, &str)> = tier
             .operations
             .iter()
-            .map(|operation| operation.operation.as_str())
+            .map(|operation| (operation.operation.as_str(), operation.cache.as_str()))
             .collect();
-        assert_eq!(operations, ["ingest", "lexical_recall", "retraction"]);
-        let ingest = tier.operations.first().ok_or("no ingest")?;
-        assert_eq!(ingest.samples, tier.notes, "one timed commit per note");
+        assert_eq!(
+            operations,
+            [
+                ("ingest", "none"),
+                ("recall_cold", "cold"),
+                ("recall_warm", "warm"),
+                ("retraction", "none")
+            ]
+        );
+        let samples: Vec<u64> = tier
+            .operations
+            .iter()
+            .map(|operation| operation.samples)
+            .collect();
+        assert_eq!(samples, [tier.notes, 1, 20, 10]);
         for operation in &tier.operations {
-            assert!(operation.samples > 0, "{} was timed", operation.operation);
-            assert!(operation.p50_ns > 0, "{} took time", operation.operation);
             assert!(
-                operation.p50_ns <= operation.p95_ns,
-                "{} percentiles are ordered",
+                operation.p99_ns.is_some(),
+                "{} has a p99",
+                operation.operation
+            );
+            assert!(
+                operation.ops_per_sec.is_some(),
+                "{} has a rate",
                 operation.operation
             );
         }
         assert_eq!(
             tier.retrieval.hits, tier.retrieval.queries,
-            "tier {}: every marker probe finds its note",
+            "tier {}",
             tier.notes
         );
-        assert_eq!(tier.violation_total, 0, "tier {}", tier.notes);
-        assert!(tier.cost.elapsed_ns > 0, "the tier took time");
+        assert!(
+            tier.storage_bytes > 0,
+            "tier {} measured its storage",
+            tier.notes
+        );
+        assert_eq!(
+            tier.violation_total, 0,
+            "tier {}: {:?}",
+            tier.notes, tier.violations
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn a_tier_smaller_than_the_requested_samples_times_every_note() -> Result {
+    let tier = mneme_eval::entry::epistemicbench::scaling::run_tier(
+        &mneme_eval::entry::epistemicbench::scaling::TierOptions {
+            notes: 2,
+            seed: 181,
+            recall_queries: 20,
+            retractions: 10,
+        },
+    )?;
+    let samples: Vec<u64> = tier
+        .operations
+        .iter()
+        .map(|operation| operation.samples)
+        .collect();
+    assert_eq!(samples, [2, 1, 2, 2], "min(notes, requested) samples");
     Ok(())
 }
 
@@ -113,36 +180,189 @@ fn the_corpus_is_deterministic_and_markers_are_unique() {
     assert_ne!(corpus.note(7), other.note(7), "another seed, another note");
     let markers: std::collections::BTreeSet<String> = (0..2_000).map(marker).collect();
     assert_eq!(markers.len(), 2_000, "every note has its own marker");
-    assert!(
-        corpus.note(7).contains(&marker(7)),
-        "the note carries its marker"
+    assert_ne!(
+        corpus.manifest_digest(&[25]),
+        other.manifest_digest(&[25]),
+        "the corpus digest binds the seed"
     );
 }
 
 #[test]
-fn the_digest_verifies_and_survives_a_json_round_trip() -> Result {
-    let report = report()?;
-    assert_eq!(verify(&report), Vec::<String>::new());
-    let json = serde_json::to_string_pretty(&report)?;
-    let read: Report = serde_json::from_str(&json)?;
-    assert_eq!(verify(&read), Vec::<String>::new());
-    assert_eq!(read.report_digest, report.report_digest);
-    let again = mneme_eval::entry::epistemicbench::runner::spec(
-        &mneme_eval::entry::epistemicbench::runner::RunOptions {
-            tiers: TEST_TIERS.to_vec(),
-            seed: mneme_eval::entry::epistemicbench::scaling::DEFAULT_SEED,
-        },
+fn the_specification_binds_the_harness_and_the_corpus() -> Result {
+    let options = mneme_eval::entry::epistemicbench::runner::RunOptions {
+        tiers: TEST_TIERS.to_vec(),
+        seed: 181,
+    };
+    let spec = mneme_eval::entry::epistemicbench::runner::spec(&options);
+    let is_digest = mneme_eval::entry::epistemicbench::comparators::is_digest;
+    assert!(
+        is_digest(&spec.harness.source_digest),
+        "{}",
+        spec.harness.source_digest
     );
-    assert_eq!(
-        mneme_eval::entry::epistemicbench::runner::digest_of(&again)?,
-        report.spec_digest,
-        "the specification digest is deterministic"
+    assert!(
+        is_digest(&spec.harness.lock_digest),
+        "{}",
+        spec.harness.lock_digest
+    );
+    let digest = mneme_eval::entry::epistemicbench::runner::digest_of;
+    let mut moved = spec.clone();
+    moved.harness.source_digest = format!("blake3:{}", "0".repeat(64));
+    assert_ne!(
+        digest(&spec)?,
+        digest(&moved)?,
+        "another harness, another specification"
+    );
+    assert!(
+        spec.unexecuted_axes
+            .iter()
+            .any(|axis| axis.contains("1000000")),
+        "the 1M tier is listed as unexecuted"
     );
     Ok(())
 }
 
 #[test]
-fn a_single_tampered_metric_or_violation_count_fails_verification() -> Result {
+fn removing_a_dimensions_checks_fails_verification_even_resealed() -> Result {
+    let report = report()?;
+    let mut emptied = report.clone();
+    let dimension = emptied
+        .mneme
+        .integrity
+        .get_mut(1)
+        .ok_or("no forgetting dimension")?;
+    dimension.violations.clear();
+    dimension.operations.clear();
+    dimension.violation_total = 0;
+    assert!(
+        !refused_after_reseal(emptied)?.is_empty(),
+        "removed checks are refused"
+    );
+    let mut dropped = report.clone();
+    let dimension = dropped
+        .mneme
+        .integrity
+        .get_mut(2)
+        .ok_or("no retraction dimension")?;
+    dimension.violations.pop();
+    assert!(
+        !refused_after_reseal(dropped)?.is_empty(),
+        "one removed kind is refused"
+    );
+    let mut doubled = report.clone();
+    let dimension = doubled
+        .mneme
+        .integrity
+        .get_mut(3)
+        .ok_or("no bitemporal dimension")?;
+    let repeated = dimension.violations.first().cloned().ok_or("no kind")?;
+    dimension.violations.push(repeated);
+    assert!(
+        !refused_after_reseal(doubled)?.is_empty(),
+        "a repeated kind is refused"
+    );
+    let mut missing = report;
+    missing.mneme.integrity.pop();
+    assert!(
+        !refused_after_reseal(missing)?.is_empty(),
+        "a removed dimension is refused"
+    );
+    Ok(())
+}
+
+#[test]
+fn zeroed_probes_or_controls_fail_verification_even_resealed() -> Result {
+    let report = report()?;
+    let mut unprobed = report.clone();
+    let dimension = unprobed.mneme.integrity.get_mut(0).ok_or("no dimension")?;
+    dimension.retrieval.queries = 0;
+    dimension.retrieval.hits = 0;
+    assert!(
+        !refused_after_reseal(unprobed)?.is_empty(),
+        "0/0 probes are refused"
+    );
+    let mut uncontrolled = report;
+    let dimension = uncontrolled
+        .mneme
+        .integrity
+        .get_mut(1)
+        .ok_or("no dimension")?;
+    dimension.controls.checked = 0;
+    dimension.controls.passed = 0;
+    assert!(
+        !refused_after_reseal(uncontrolled)?.is_empty(),
+        "0/0 controls are refused"
+    );
+    Ok(())
+}
+
+#[test]
+fn removing_a_tiers_operations_or_samples_fails_verification_even_resealed() -> Result {
+    let report = report()?;
+    let mut untimed = report.clone();
+    untimed
+        .mneme
+        .scaling
+        .first_mut()
+        .ok_or("no tier")?
+        .operations
+        .clear();
+    assert!(
+        !refused_after_reseal(untimed)?.is_empty(),
+        "a tier without operations is refused"
+    );
+    let mut undersampled = report.clone();
+    let tier = undersampled.mneme.scaling.first_mut().ok_or("no tier")?;
+    let warm = tier.operations.get_mut(2).ok_or("no warm recall")?;
+    warm.samples = 1;
+    assert!(
+        !refused_after_reseal(undersampled)?.is_empty(),
+        "too few samples are refused"
+    );
+    let mut unmeasured = report;
+    let tier = unmeasured.mneme.scaling.first_mut().ok_or("no tier")?;
+    tier.operations.get_mut(0).ok_or("no ingest")?.p99_ns = None;
+    assert!(
+        !refused_after_reseal(unmeasured)?.is_empty(),
+        "a missing p99 is refused"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_cli_refuses_a_resealed_report_missing_checks() -> Result {
+    let report = report()?;
+    assert_eq!(
+        verify_bytes(&serde_json::to_vec(&report)?, &[])?,
+        Outcome::Passed
+    );
+    let mut forged = report;
+    let dimension = forged
+        .mneme
+        .integrity
+        .get_mut(4)
+        .ok_or("no isolation dimension")?;
+    dimension.violations.clear();
+    dimension.retrieval.queries = 0;
+    dimension.retrieval.hits = 0;
+    dimension.violation_total = 0;
+    forged
+        .mneme
+        .scaling
+        .last_mut()
+        .ok_or("no tier")?
+        .operations
+        .clear();
+    reseal(&mut forged)?;
+    assert_eq!(
+        verify_bytes(&serde_json::to_vec(&forged)?, &[])?,
+        Outcome::Failed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tampered_count_or_latency_fails_verification() -> Result {
     let report = report()?;
     let mut violation = report.clone();
     let dimension = violation
@@ -150,16 +370,14 @@ fn a_single_tampered_metric_or_violation_count_fails_verification() -> Result {
         .integrity
         .get_mut(1)
         .ok_or("no forgetting dimension")?;
-    let count = dimension
+    dimension
         .violations
         .first_mut()
-        .ok_or("no violation kind")?;
-    count.count = 1;
-    assert!(!verify(&violation).is_empty(), "a raised count is refused");
-    reseal(&mut violation)?;
+        .ok_or("no violation kind")?
+        .count = 1;
     assert!(
-        !verify(&violation).is_empty(),
-        "a raised count is refused even with a recomputed digest"
+        !refused_after_reseal(violation)?.is_empty(),
+        "a raised count is refused"
     );
     let mut retrieval = report.clone();
     let dimension = retrieval
@@ -172,22 +390,99 @@ fn a_single_tampered_metric_or_violation_count_fails_verification() -> Result {
         !verify(&retrieval).is_empty(),
         "a lowered hit count is refused"
     );
-    let mut latency = report.clone();
+    let mut latency = report;
     let tier = latency.mneme.scaling.first_mut().ok_or("no tier")?;
     let operation = tier.operations.first_mut().ok_or("no operation")?;
-    operation.p50_ns = operation.p50_ns.saturating_add(1);
+    operation.p95_ns = operation.p95_ns.map(|nanos| nanos.saturating_add(1));
     assert!(!verify(&latency).is_empty(), "an edited latency is refused");
-    let mut digest = report;
-    digest.report_digest = digest.spec_digest.clone();
-    assert!(
-        !verify(&digest).is_empty(),
-        "a substituted digest is refused"
+    Ok(())
+}
+
+#[test]
+fn only_a_trusted_digest_authenticates_a_report() -> Result {
+    let report = report()?;
+    let trusted = report.report_digest.clone();
+    let bytes = serde_json::to_vec(&report)?;
+    assert_eq!(
+        verify_bytes(&bytes, &["--expected-digest", &trusted])?,
+        Outcome::Passed
+    );
+    let mut resealed = report;
+    let tier = resealed.mneme.scaling.first_mut().ok_or("no tier")?;
+    let operation = tier.operations.first_mut().ok_or("no operation")?;
+    operation.p95_ns = operation.p95_ns.map(|nanos| nanos.saturating_add(1));
+    operation.p99_ns = operation.p99_ns.max(operation.p95_ns);
+    reseal(&mut resealed)?;
+    let forged = serde_json::to_vec(&resealed)?;
+    assert_eq!(
+        verify_bytes(&forged, &[])?,
+        Outcome::Passed,
+        "a reseal is self-consistent"
+    );
+    assert_eq!(
+        verify_bytes(&forged, &["--expected-digest", &trusted])?,
+        Outcome::Failed,
+        "a reseal does not match the published digest"
     );
     Ok(())
 }
 
 #[test]
-fn external_comparators_are_reported_unavailable_never_executed() -> Result {
+fn json_shape_is_checked_before_typing() -> Result {
+    let report = report()?;
+    let value = serde_json::to_value(&report)?;
+    let mut positional = value.clone();
+    let cost = positional
+        .pointer_mut("/mneme/scaling/0/cost")
+        .ok_or("no tier cost")?;
+    let values: Vec<serde_json::Value> = cost
+        .as_object()
+        .ok_or("cost is an object")?
+        .values()
+        .cloned()
+        .collect();
+    *cost = serde_json::Value::Array(values);
+    assert_eq!(
+        verify_bytes(&serde_json::to_vec(&positional)?, &[])?,
+        Outcome::Failed
+    );
+    let mut absent = value.clone();
+    let tier = absent
+        .pointer_mut("/mneme/scaling/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("no tier")?;
+    tier.insert("load1_centis".to_owned(), serde_json::Value::Null);
+    let explicit_null = serde_json::to_vec(&absent)?;
+    let read = mneme_eval::entry::epistemicbench::shape::read_report(&explicit_null);
+    assert!(read.is_ok(), "an explicit null is a present nullable field");
+    let tier = absent
+        .pointer_mut("/mneme/scaling/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("no tier")?;
+    tier.remove("load1_centis");
+    let read = mneme_eval::entry::epistemicbench::shape::read_report(&serde_json::to_vec(&absent)?);
+    assert!(read.is_err(), "an absent nullable field is refused");
+    Ok(())
+}
+
+#[test]
+fn key_order_and_whitespace_do_not_change_verification() -> Result {
+    let report = report()?;
+    let pretty = serde_json::to_vec_pretty(&report)?;
+    assert_eq!(verify_bytes(&pretty, &[])?, Outcome::Passed);
+    let mut value = serde_json::to_value(&report)?;
+    let object = value.as_object_mut().ok_or("a report is an object")?;
+    let digest = object.remove("report_digest").ok_or("no digest")?;
+    let mut reordered = serde_json::Map::new();
+    reordered.insert("report_digest".to_owned(), digest);
+    reordered.extend(std::mem::take(object));
+    let bytes = serde_json::to_vec(&serde_json::Value::Object(reordered))?;
+    assert_eq!(verify_bytes(&bytes, &[])?, Outcome::Passed);
+    Ok(())
+}
+
+#[test]
+fn comparators_are_unavailable_and_an_unpinned_execution_is_refused() -> Result {
     let report = report()?;
     let names: Vec<&str> = report
         .comparators
@@ -196,66 +491,178 @@ fn external_comparators_are_reported_unavailable_never_executed() -> Result {
         .collect();
     assert_eq!(
         names,
-        ["Mem0", "Zep/Graphiti", "Letta", "HippoRAG", "PageIndex"]
+        [
+            "Mem0",
+            "Zep/Graphiti",
+            "Letta",
+            "HippoRAG",
+            "PageIndex",
+            "BM25+vector baseline"
+        ]
     );
     for comparator in &report.comparators {
-        match &comparator.status {
-            mneme_eval::entry::epistemicbench::comparators::ComparatorStatus::Unavailable {
-                reason,
-            } => assert!(!reason.is_empty(), "{} says why", comparator.name),
-            mneme_eval::entry::epistemicbench::comparators::ComparatorStatus::Executed {
-                ..
-            } => return Err(format!("{} was reported executed", comparator.name).into()),
-        }
+        let is_unavailable =
+            matches!(&comparator.status, Status::Unavailable { reason } if !reason.is_empty());
+        assert!(
+            is_unavailable,
+            "{} is unavailable with a reason",
+            comparator.name
+        );
     }
-    let mut fabricated = report;
-    let entry = fabricated.comparators.first_mut().ok_or("no comparator")?;
-    entry.status = mneme_eval::entry::epistemicbench::comparators::ComparatorStatus::Executed {
-        adapter_version: String::new(),
-        dataset_digest: String::new(),
-        metrics: Vec::new(),
+    let pinned = Status::Executed {
+        adapter_version: "mem0-adapter@1.2.3".to_owned(),
+        runtime_version: "mem0@0.1.29".to_owned(),
+        dataset_digest: format!("sha256:{}", "a".repeat(64)),
+        metrics: vec![
+            mneme_eval::entry::epistemicbench::comparators::ComparatorMetric {
+                name: "recall_at_10".to_owned(),
+                unit: "per_mille".to_owned(),
+                value: 700,
+            },
+        ],
+        receipt_digest: format!("blake3:{}", "b".repeat(64)),
     };
-    reseal(&mut fabricated)?;
+    let descriptor = mneme_eval::entry::epistemicbench::comparators::DESCRIPTORS[0];
+    let mut entry = report.comparators.first().cloned().ok_or("no comparator")?;
+    entry.status = pinned.clone();
+    assert_eq!(
+        mneme_eval::entry::epistemicbench::comparators::defect(&entry, &descriptor),
+        None
+    );
+    let mut placeholder = report;
+    let first = placeholder.comparators.first_mut().ok_or("no comparator")?;
+    first.status = Status::Executed {
+        adapter_version: "?".to_owned(),
+        runtime_version: "?".to_owned(),
+        dataset_digest: "?".to_owned(),
+        metrics: vec![
+            mneme_eval::entry::epistemicbench::comparators::ComparatorMetric {
+                name: String::new(),
+                unit: String::new(),
+                value: 1,
+            },
+        ],
+        receipt_digest: "?".to_owned(),
+    };
     assert!(
-        !verify(&fabricated).is_empty(),
-        "an executed comparator without an adapter, dataset and metrics is refused"
+        !refused_after_reseal(placeholder)?.is_empty(),
+        "placeholders are refused"
     );
     Ok(())
 }
 
 #[test]
-fn retrieval_violations_and_costs_are_separate_in_json_and_markdown() -> Result {
+fn tier_admission_refuses_zero_overflow_empty_and_duplicates() -> Result {
+    assert!(
+        command(&["run", "--tiers", "0"]).is_err(),
+        "tier 0 is refused"
+    );
+    assert!(
+        command(&["run", "--tiers", "18446744073709551616"]).is_err(),
+        "an overflowing tier is refused"
+    );
+    assert!(
+        command(&["run", "--tiers", "100001"]).is_err(),
+        "a tier above the ceiling is refused"
+    );
+    let duplicated = command(&["run", "--tiers", "5,5"])?;
+    assert!(
+        mneme_eval::entry::epistemicbench::cli::execute(duplicated).is_err(),
+        "duplicates are refused"
+    );
+    for tiers in [vec![], vec![0], vec![u64::MAX]] {
+        let options = mneme_eval::entry::epistemicbench::runner::RunOptions { tiers, seed: 181 };
+        assert!(mneme_eval::entry::epistemicbench::runner::run(&options).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn colliding_outputs_are_refused_before_running() -> Result {
+    let directory = tempfile::tempdir()?;
+    let same = directory.path().join("out.json");
+    let same = same.to_str().ok_or("UTF-8 path")?;
+    let aliased = format!("{}/./out.json", directory.path().display());
+    let parsed = command(&[
+        "run",
+        "--tiers",
+        "1",
+        "--json",
+        same,
+        "--markdown",
+        &aliased,
+    ])?;
+    assert!(mneme_eval::entry::epistemicbench::cli::execute(parsed).is_err());
+    assert!(!std::path::Path::new(same).exists(), "nothing was written");
+    Ok(())
+}
+
+#[test]
+fn a_symlinked_output_is_refused_and_overwrite_replaces_the_link_only() -> Result {
+    let directory = tempfile::tempdir()?;
+    let target = directory.path().join("target.txt");
+    std::fs::write(&target, "keep")?;
+    let link = directory.path().join("report.json");
+    std::os::unix::fs::symlink(&target, &link)?;
+    let link_text = link.to_str().ok_or("UTF-8 path")?;
+    let markdown = directory.path().join("report.md");
+    let markdown = markdown.to_str().ok_or("UTF-8 path")?;
+    let refused = command(&[
+        "run",
+        "--tiers",
+        "1",
+        "--json",
+        link_text,
+        "--markdown",
+        markdown,
+    ])?;
+    assert!(mneme_eval::entry::epistemicbench::cli::execute(refused).is_err());
+    let replaced = command(&[
+        "run",
+        "--tiers",
+        "1",
+        "--json",
+        link_text,
+        "--markdown",
+        markdown,
+        "--overwrite",
+    ])?;
+    let execution = mneme_eval::entry::epistemicbench::cli::execute(replaced)?;
+    assert_eq!(execution.outcome, Outcome::Passed);
+    assert_eq!(
+        std::fs::read_to_string(&target)?,
+        "keep",
+        "the link target is untouched"
+    );
+    assert!(
+        !std::fs::symlink_metadata(&link)?.file_type().is_symlink(),
+        "the link was replaced"
+    );
+    let read = mneme_eval::entry::epistemicbench::shape::read_report(&std::fs::read(&link)?);
+    assert!(read.is_ok(), "the JSON report is at its destination");
+    Ok(())
+}
+
+#[test]
+fn retrieval_controls_violations_and_costs_are_separate() -> Result {
     let report = report()?;
     let json = serde_json::to_value(&report)?;
     let dimension = json
         .pointer("/mneme/integrity/0")
         .and_then(serde_json::Value::as_object)
         .ok_or("no dimension object")?;
-    for section in ["retrieval", "violations", "cost"] {
+    for section in ["retrieval", "controls", "violations", "cost"] {
         assert!(dimension.contains_key(section), "dimension has {section}");
     }
-    let retrieval = dimension
-        .get("retrieval")
-        .and_then(serde_json::Value::as_object)
-        .ok_or("no retrieval object")?;
-    let keys: Vec<&str> = retrieval.keys().map(String::as_str).collect();
-    assert_eq!(
-        keys,
-        ["hits", "queries"],
-        "retrieval holds no violation or cost"
-    );
-    assert!(
-        json.pointer("/mneme/scaling/0/operations/0/p95_ns")
-            .is_some()
-    );
-    let markdown = mneme_eval::entry::epistemicbench::runner::markdown(&report);
+    let markdown = mneme_eval::entry::epistemicbench::summary::markdown(&report);
     let headings = [
+        "## Not executed by this run",
         "## Executed Mneme runs",
         "### Epistemic violations",
-        "### Retrieval metrics",
+        "### Retrieval metrics and controls",
         "### Cost",
         "### Scaling latency",
-        "## External comparators",
+        "## External comparators and baselines",
     ];
     let mut cursor = 0_usize;
     for heading in headings {
@@ -267,7 +674,7 @@ fn retrieval_violations_and_costs_are_separate_in_json_and_markdown() -> Result 
     }
     assert!(
         markdown.contains("| Mem0 | unavailable |"),
-        "the summary marks the comparator unavailable"
+        "the summary marks Mem0 unavailable"
     );
     assert!(
         markdown.contains(&report.report_digest),

@@ -1,15 +1,33 @@
-//! Report assembly, its BLAKE3 binding, verification and the Markdown summary.
+//! Report assembly, its BLAKE3 binding and its verification.
 //!
-//! [`run`] executes the five integrity dimensions and the requested scaling
-//! tiers and seals the report: `spec_digest` is the BLAKE3 digest of the
-//! canonical JSON of the suite specification, and `report_digest` the BLAKE3
-//! digest of the canonical JSON of the whole report with `report_digest`
-//! empty. [`verify`] recomputes both and re-derives every total and verdict
-//! from its parts, so a report whose score, violation count, verdict or digest
-//! was edited after the run is refused.
+//! [`run`] checks the requested tiers, executes the five integrity
+//! dimensions and the tiers, and seals the report: `spec_digest` is the
+//! BLAKE3 digest of the canonical JSON of the suite specification, and
+//! `report_digest` the BLAKE3 digest of the canonical JSON of the whole
+//! report with `report_digest` empty.
+//!
+//! [`verify`] checks a report against the versioned [`super::roster`]:
+//! every dimension, check, operation, control and sample the specification
+//! requires must be present exactly once with its required count, and every
+//! total and verdict must follow from its parts. It also recomputes both
+//! digests. The embedded `report_digest` detects accidental change relative
+//! to itself; it cannot authenticate a report, because whoever edits a
+//! report can recompute it. [`verify_against`] adds the authenticity check:
+//! the report digest must equal a trusted digest obtained independently of
+//! the report file, for example the one published with the run.
 
-/// The digest prefix naming the hash.
-const DIGEST_PREFIX: &str = "blake3:";
+/// What this suite is, and what it does not claim.
+pub const SUITE: &str = "self-contained epistemic microbenchmark and fast-tier scaling harness; \
+     not the full #181 external comparison";
+
+/// Axes of the #181 benchmark this suite never executes.
+const UNEXECUTED_AXES: [&str; 5] = [
+    "Datalog incremental view maintenance (IVM) cost curve",
+    "external question-answering and reader datasets (LoCoMo, LongMemEval)",
+    "reader token-budget controls",
+    "unknown-fact abstention evaluation",
+    "external comparator runs (see comparators)",
+];
 
 /// What one run measures.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,25 +38,59 @@ pub struct RunOptions {
     pub seed: u64,
 }
 
+/// The standard tiers the run did not request, then the axes it never runs.
+fn unexecuted_axes(tiers: &[u64]) -> Vec<String> {
+    super::scaling::PRESET_TIERS
+        .iter()
+        .chain(&super::scaling::LARGER_TIERS)
+        .filter(|notes| !tiers.contains(notes))
+        .map(|notes| format!("scaling tier of {notes} notes"))
+        .chain(UNEXECUTED_AXES.iter().map(|axis| (*axis).to_owned()))
+        .collect()
+}
+
+/// This build's harness identity.
+fn harness() -> super::specification::HarnessIdentity {
+    super::specification::HarnessIdentity {
+        crate_version: env!("CARGO_PKG_VERSION").to_owned(),
+        source_digest: concat!("blake3:", env!("MNEME_BUILD_EPISTEMICBENCH_BLAKE3")).to_owned(),
+        lock_digest: concat!("blake3:", env!("MNEME_BUILD_LOCK_BLAKE3")).to_owned(),
+    }
+}
+
 /// The deterministic specification of a run.
-pub fn spec(options: &RunOptions) -> super::schema::SuiteSpec {
-    super::schema::SuiteSpec {
-        dimensions: super::integrity::DIMENSIONS
+pub fn spec(options: &RunOptions) -> super::specification::SuiteSpec {
+    super::specification::SuiteSpec {
+        suite: SUITE.to_owned(),
+        roster_version: super::roster::ROSTER_VERSION.to_owned(),
+        dimensions: super::roster::DIMENSIONS
             .iter()
-            .map(|dimension| (*dimension).to_owned())
+            .map(|dimension| dimension.name.to_owned())
             .collect(),
         tiers: options.tiers.clone(),
         seed: options.seed,
         recall_queries: super::scaling::RECALL_QUERIES,
         retractions: super::scaling::RETRACTIONS,
         engine: env!("MNEME_BUILD_ENGINE_REV").to_owned(),
+        harness: harness(),
+        corpus: corpus_identity(options),
+        unexecuted_axes: unexecuted_axes(&options.tiers),
+    }
+}
+
+/// The corpus the run's seed and tiers generate.
+fn corpus_identity(options: &RunOptions) -> super::specification::CorpusIdentity {
+    let corpus = super::scaling::Corpus { seed: options.seed };
+    super::specification::CorpusIdentity {
+        generator: super::scaling::CORPUS_GENERATOR.to_owned(),
+        manifest_digest: corpus.manifest_digest(&options.tiers),
     }
 }
 
 /// The BLAKE3 digest of a value's canonical JSON.
 pub fn digest_of(value: &impl serde::Serialize) -> super::Result<String> {
     let bytes = serde_json::to_vec(value)?;
-    Ok(format!("{DIGEST_PREFIX}{}", blake3::hash(&bytes).to_hex()))
+    Ok(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
 }
 
 /// The digest a report must carry: its canonical JSON with `report_digest`
@@ -58,8 +110,14 @@ fn overall_violations(runs: &super::schema::ExecutedRuns) -> u64 {
         .fold(0_u64, u64::saturating_add)
 }
 
-/// Run every dimension and tier and seal the report.
+/// Check the tiers, run every dimension and tier, and seal the report.
+/// A tier list [`super::roster::tier_defects`] refuses is refused before
+/// anything runs.
 pub fn run(options: &RunOptions) -> super::Result<super::schema::Report> {
+    let defects = super::roster::tier_defects(&options.tiers);
+    if !defects.is_empty() {
+        return Err(defects.join("; ").into());
+    }
     let spec = spec(options);
     let mneme = super::schema::ExecutedRuns {
         integrity: super::integrity::run()?,
@@ -77,21 +135,41 @@ pub fn run(options: &RunOptions) -> super::Result<super::schema::Report> {
         report_digest: String::new(),
     };
     report.report_digest = report_digest(&report)?;
+    debug_assert_eq!(report.mneme.scaling.len(), options.tiers.len());
     debug_assert_eq!(
         report.mneme.integrity.len(),
-        super::integrity::DIMENSIONS.len()
+        super::roster::DIMENSIONS.len()
     );
-    debug_assert_eq!(report.mneme.scaling.len(), options.tiers.len());
     Ok(report)
 }
 
-/// Every reason the report cannot stand; empty when it verifies.
+/// Every reason the report cannot stand against the roster; empty when it
+/// verifies. This checks self-consistency, not authenticity: see
+/// [`verify_against`].
 pub fn verify(report: &super::schema::Report) -> Vec<String> {
     let mut defects = digest_defects(report);
+    defects.extend(spec_defects(&report.spec));
     defects.extend(dimension_defects(report));
     defects.extend(tier_defects(report));
     defects.extend(comparator_defects(report));
     defects.extend(total_defects(report));
+    defects
+}
+
+/// [`verify`], and the report digest must equal `trusted`, a digest obtained
+/// independently of the report file.
+pub fn verify_against(report: &super::schema::Report, trusted: &str) -> Vec<String> {
+    let mut defects = verify(report);
+    if !super::comparators::is_digest(trusted) {
+        defects.push(format!(
+            "the trusted digest {trusted:?} is not a blake3: digest"
+        ));
+    } else if report.report_digest != trusted {
+        defects.push(format!(
+            "report_digest {} is not the trusted digest {trusted}",
+            report.report_digest
+        ));
+    }
     defects
 }
 
@@ -100,9 +178,6 @@ fn digest_defects(report: &super::schema::Report) -> Vec<String> {
     if report.format != super::schema::REPORT_FORMAT {
         defects.push(format!("unknown report format {:?}", report.format));
     }
-    if report.spec.dimensions != super::integrity::DIMENSIONS {
-        defects.push("the specification does not name the five dimensions in order".to_owned());
-    }
     if digest_of(&report.spec).ok().as_ref() != Some(&report.spec_digest) {
         defects.push("spec_digest does not match the specification".to_owned());
     }
@@ -110,6 +185,77 @@ fn digest_defects(report: &super::schema::Report) -> Vec<String> {
         defects.push("report_digest does not match the report".to_owned());
     }
     defects
+}
+
+/// What a specification must name, each with whether it does.
+fn spec_checks(spec: &super::specification::SuiteSpec) -> [(bool, &'static str); 11] {
+    let names: Vec<&str> = super::roster::DIMENSIONS
+        .iter()
+        .map(|dimension| dimension.name)
+        .collect();
+    let corpus = super::scaling::Corpus { seed: spec.seed };
+    let is_digest = super::comparators::is_digest;
+    debug_assert_eq!(
+        names.len(),
+        super::roster::DIMENSIONS.len(),
+        "one name per dimension"
+    );
+    debug_assert!(
+        super::roster::tier_defects(&spec.tiers).is_empty(),
+        "the tier list was checked before its corpus is regenerated"
+    );
+    [
+        (spec.suite == SUITE, "the suite label"),
+        (
+            spec.roster_version == super::roster::ROSTER_VERSION,
+            "the roster version",
+        ),
+        (spec.dimensions == names, "the five dimensions in order"),
+        (
+            spec.recall_queries == super::scaling::RECALL_QUERIES,
+            "the recall probe count",
+        ),
+        (
+            spec.retractions == super::scaling::RETRACTIONS,
+            "the retraction count",
+        ),
+        (
+            spec.corpus.generator == super::scaling::CORPUS_GENERATOR,
+            "the corpus generator",
+        ),
+        (
+            spec.corpus.manifest_digest == corpus.manifest_digest(&spec.tiers),
+            "the corpus manifest digest",
+        ),
+        (
+            spec.unexecuted_axes == unexecuted_axes(&spec.tiers),
+            "the unexecuted axes",
+        ),
+        (
+            is_digest(&spec.harness.source_digest),
+            "a harness source digest",
+        ),
+        (is_digest(&spec.harness.lock_digest), "a lockfile digest"),
+        (!spec.engine.trim().is_empty(), "the engine revision"),
+    ]
+}
+
+/// The specification must name this roster, suite and corpus, and a tier
+/// list the roster supports. The tier list is checked first, so an
+/// unsupported list is refused before its corpus digest is recomputed.
+fn spec_defects(spec: &super::specification::SuiteSpec) -> Vec<String> {
+    let tiers = super::roster::tier_defects(&spec.tiers);
+    if !tiers.is_empty() {
+        return tiers
+            .into_iter()
+            .map(|defect| format!("spec: {defect}"))
+            .collect();
+    }
+    spec_checks(spec)
+        .iter()
+        .filter(|(is_valid, _what)| !is_valid)
+        .map(|(_is_valid, what)| format!("spec: does not name {what}"))
+        .collect()
 }
 
 /// What is wrong with one result's totals: its violation total must be the
@@ -133,94 +279,220 @@ fn result_defects(
     defects
 }
 
+fn count_of_kind(violations: &[super::schema::ViolationCount], kind: &str) -> Option<u64> {
+    violations
+        .iter()
+        .find(|violation| violation.kind == kind)
+        .map(|violation| violation.count)
+}
+
+fn kinds(violations: &[super::schema::ViolationCount]) -> Vec<&str> {
+    violations
+        .iter()
+        .map(|violation| violation.kind.as_str())
+        .collect()
+}
+
+/// Everything one dimension result must match in its roster entry.
+fn one_dimension_defects(
+    dimension: &super::schema::DimensionResult,
+    roster: &super::roster::Dimension,
+) -> Vec<String> {
+    let label = &dimension.dimension;
+    let operations: Vec<&str> = dimension.operations.iter().map(String::as_str).collect();
+    let controls = &dimension.controls;
+    let failed = controls.checked.saturating_sub(controls.passed);
+    let is_overcounted = controls.passed > controls.checked;
+    let checks = [
+        (label == roster.name, "is not the roster's dimension"),
+        (
+            operations == roster.operations,
+            "does not name exactly the roster's operations",
+        ),
+        (
+            kinds(&dimension.violations) == roster.violations,
+            "does not count exactly the roster's violation kinds",
+        ),
+        (
+            dimension.retrieval.queries == roster.queries,
+            "did not issue the roster's retrieval probes",
+        ),
+        (
+            controls.checked == roster.controls,
+            "did not check the roster's controls",
+        ),
+        (!is_overcounted, "passed more controls than it checked"),
+        (
+            count_of_kind(&dimension.violations, super::roster::CONTROL_FAILED) == Some(failed),
+            "does not count its failed controls",
+        ),
+        (
+            dimension.passed == (dimension.violation_total == 0),
+            "has a verdict that contradicts its violations",
+        ),
+    ];
+    let mut defects: Vec<String> = checks
+        .iter()
+        .filter(|(is_valid, _what)| !is_valid)
+        .map(|(_is_valid, what)| format!("{label}: {what}"))
+        .collect();
+    defects.extend(result_defects(
+        label,
+        &dimension.violations,
+        dimension.violation_total,
+        &dimension.retrieval,
+    ));
+    debug_assert!(roster.queries > 0, "the roster requires a probe");
+    debug_assert!(roster.controls > 0, "the roster requires a control");
+    defects
+}
+
 fn dimension_defects(report: &super::schema::Report) -> Vec<String> {
     let integrity = &report.mneme.integrity;
-    let names: Vec<&str> = integrity
+    let rosters = &super::roster::DIMENSIONS;
+    let mut defects: Vec<String> = integrity
         .iter()
-        .map(|dimension| dimension.dimension.as_str())
+        .zip(rosters)
+        .flat_map(|(dimension, roster)| one_dimension_defects(dimension, roster))
         .collect();
-    debug_assert_eq!(names.len(), integrity.len(), "one name per dimension");
-    let mut defects = Vec::with_capacity(integrity.len());
-    if names != super::integrity::DIMENSIONS {
-        defects.push("the integrity results do not cover the five dimensions in order".to_owned());
+    if integrity.len() != rosters.len() {
+        defects.push("the integrity results do not cover the five dimensions".to_owned());
     }
-    for dimension in integrity {
-        let label = &dimension.dimension;
-        defects.extend(result_defects(
-            label,
-            &dimension.violations,
-            dimension.violation_total,
-            &dimension.retrieval,
-        ));
-        if dimension.passed != (dimension.violation_total == 0) {
-            defects.push(format!("{label}: the verdict contradicts its violations"));
-        }
-    }
-    debug_assert!(
-        defects.len() >= usize::from(names != super::integrity::DIMENSIONS),
-        "a wrong dimension list is reported"
+    defects
+}
+
+/// One timed operation must carry its roster name, cache state and sample
+/// count, and a measured operation every percentile and its rate.
+fn operation_defects(
+    label: &str,
+    operation: &super::schema::OperationCost,
+    required: ((&str, &str), u64),
+) -> Vec<String> {
+    let ((name, cache), samples) = required;
+    let figures = [
+        operation.p50_ns,
+        operation.p95_ns,
+        operation.p99_ns,
+        operation.ops_per_sec,
+    ];
+    let is_ordered = operation.p50_ns <= operation.p95_ns && operation.p95_ns <= operation.p99_ns;
+    let checks = [
+        (operation.operation == name, "is not the roster's operation"),
+        (
+            operation.cache == cache,
+            "does not run on the roster's cache state",
+        ),
+        (
+            operation.samples == samples,
+            "does not have the roster's sample count",
+        ),
+        (samples > 0, "has no sample"),
+        (
+            figures.iter().all(Option::is_some),
+            "lacks a percentile or rate",
+        ),
+        (is_ordered, "has percentiles out of order"),
+    ];
+    let defects: Vec<String> = checks
+        .iter()
+        .filter(|(is_valid, _what)| !is_valid)
+        .map(|(_is_valid, what)| format!("{label} {name}: {what}"))
+        .collect();
+    debug_assert!(defects.len() <= checks.len(), "one defect per failed check");
+    debug_assert!(!name.is_empty(), "the roster names every operation");
+    defects
+}
+
+/// Everything one tier result must match.
+fn one_tier_defects(
+    tier: &super::schema::TierResult,
+    spec: &super::specification::SuiteSpec,
+) -> Vec<String> {
+    let label = format!("tier {}", tier.notes);
+    let samples = super::roster::tier_samples(tier.notes, spec);
+    let required = super::roster::TIER_OPERATIONS.into_iter().zip(samples);
+    let mut defects: Vec<String> = tier
+        .operations
+        .iter()
+        .zip(required)
+        .flat_map(|(operation, required)| operation_defects(&label, operation, required))
+        .collect();
+    let warm = samples.get(2).copied().unwrap_or(0);
+    let checks = [
+        (
+            kinds(&tier.violations) == super::roster::TIER_VIOLATIONS,
+            "does not count exactly the roster's violation kinds",
+        ),
+        (
+            tier.operations.len() == super::roster::TIER_OPERATIONS.len(),
+            "does not time exactly the roster's operations",
+        ),
+        (
+            tier.retrieval.queries == warm,
+            "did not issue the roster's recall probes",
+        ),
+        (tier.storage_bytes > 0, "measured no storage"),
+    ];
+    defects.extend(
+        checks
+            .iter()
+            .filter(|(is_valid, _what)| !is_valid)
+            .map(|(_is_valid, what)| format!("{label}: {what}")),
     );
+    defects.extend(result_defects(
+        &label,
+        &tier.violations,
+        tier.violation_total,
+        &tier.retrieval,
+    ));
+    debug_assert_eq!(samples.len(), super::roster::TIER_OPERATIONS.len());
+    debug_assert!(warm <= spec.recall_queries, "warm probes are bounded");
     defects
 }
 
 fn tier_defects(report: &super::schema::Report) -> Vec<String> {
+    let spec = &report.spec;
     let scaling = &report.mneme.scaling;
     let notes: Vec<u64> = scaling.iter().map(|tier| tier.notes).collect();
-    debug_assert_eq!(notes.len(), scaling.len(), "one size per tier");
-    let mut defects = Vec::with_capacity(scaling.len());
-    if notes != report.spec.tiers {
+    let mut defects: Vec<String> = scaling
+        .iter()
+        .flat_map(|tier| one_tier_defects(tier, spec))
+        .collect();
+    if notes != spec.tiers {
         defects.push("the scaling results do not cover the specified tiers in order".to_owned());
     }
-    for tier in scaling {
-        let label = format!("tier {}", tier.notes);
-        defects.extend(result_defects(
-            &label,
-            &tier.violations,
-            tier.violation_total,
-            &tier.retrieval,
-        ));
-        defects.extend(
-            tier.operations
-                .iter()
-                .filter(|operation| operation.p50_ns > operation.p95_ns)
-                .map(|operation| format!("{label} {}: p50 exceeds p95", operation.operation)),
-        );
-    }
-    debug_assert!(
-        defects.len() >= usize::from(notes != report.spec.tiers),
-        "a wrong tier list is reported"
-    );
     defects
 }
 
 fn comparator_defects(report: &super::schema::Report) -> Vec<String> {
-    let names: Vec<&str> = report
-        .comparators
-        .iter()
-        .map(|comparator| comparator.name.as_str())
-        .collect();
-    let registered: Vec<&str> = super::comparators::DESCRIPTORS
-        .iter()
-        .map(|descriptor| descriptor.name)
-        .collect();
+    let descriptors = &super::comparators::DESCRIPTORS;
     let mut defects: Vec<String> = report
         .comparators
         .iter()
-        .filter_map(super::comparators::defect)
+        .zip(descriptors)
+        .flat_map(|(comparator, descriptor)| one_comparator_defects(comparator, descriptor))
         .collect();
-    if names != registered {
-        defects.push("the comparators do not match the registry in order".to_owned());
+    if report.comparators.len() != descriptors.len() {
+        defects.push("the comparators do not match the registry".to_owned());
     }
-    debug_assert_eq!(
-        registered.len(),
-        super::comparators::DESCRIPTORS.len(),
-        "every descriptor is registered"
-    );
-    debug_assert!(
-        defects.len() <= names.len().saturating_add(1),
-        "at most one defect per comparator and one for the order"
-    );
     defects
+}
+
+/// One comparator must carry its registered name and a status that stands.
+fn one_comparator_defects(
+    comparator: &super::comparators::Comparator,
+    descriptor: &super::comparators::Descriptor,
+) -> Vec<String> {
+    let misnamed = (comparator.name != descriptor.name).then(|| {
+        format!(
+            "{}: expected comparator {}",
+            comparator.name, descriptor.name
+        )
+    });
+    misnamed
+        .into_iter()
+        .chain(super::comparators::defect(comparator, descriptor))
+        .collect()
 }
 
 fn total_defects(report: &super::schema::Report) -> Vec<String> {
@@ -236,184 +508,4 @@ fn total_defects(report: &super::schema::Report) -> Vec<String> {
         defects.push("the overall verdict contradicts the violations".to_owned());
     }
     defects
-}
-
-/// A duration in nanoseconds as milliseconds with three decimals.
-fn milliseconds(nanos: u64) -> String {
-    let micros = nanos / 1_000;
-    format!("{}.{:03}", micros / 1_000, micros % 1_000)
-}
-
-fn optional(value: Option<u64>) -> String {
-    value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
-}
-
-/// One Markdown table: its heading, its column header and its alignment row.
-struct Table {
-    heading: &'static str,
-    columns: &'static str,
-    alignment: &'static str,
-}
-
-impl Table {
-    fn render(&self, rows: impl Iterator<Item = String>) -> Vec<String> {
-        [
-            String::new(),
-            self.heading.to_owned(),
-            String::new(),
-            self.columns.to_owned(),
-            self.alignment.to_owned(),
-        ]
-        .into_iter()
-        .chain(rows)
-        .collect()
-    }
-}
-
-const VIOLATIONS: Table = Table {
-    heading: "### Epistemic violations",
-    columns: "| Run | Violation | Count |",
-    alignment: "| --- | --- | ---: |",
-};
-
-const RETRIEVAL: Table = Table {
-    heading: "### Retrieval metrics",
-    columns: "| Run | Queries | Hits |",
-    alignment: "| --- | ---: | ---: |",
-};
-
-const COST: Table = Table {
-    heading: "### Cost",
-    columns: "| Run | Elapsed (ms) | Peak RSS (bytes) |",
-    alignment: "| --- | ---: | ---: |",
-};
-
-const SCALING: Table = Table {
-    heading: "### Scaling latency",
-    columns: "| Notes | Load (1 min, centis) | Operation | Samples | p50 (ms) | p95 (ms) |",
-    alignment: "| ---: | ---: | --- | ---: | ---: | ---: |",
-};
-
-const COMPARATORS: Table = Table {
-    heading: "## External comparators",
-    columns: "| System | Status | Detail |",
-    alignment: "| --- | --- | --- |",
-};
-
-/// The label, retrieval metrics, violations and cost of every executed run.
-fn runs(
-    report: &super::schema::Report,
-) -> impl Iterator<
-    Item = (
-        String,
-        &super::schema::RetrievalMetrics,
-        &[super::schema::ViolationCount],
-        &super::schema::CostMetrics,
-    ),
-> {
-    let dimensions = report.mneme.integrity.iter().map(|dimension| {
-        (
-            dimension.dimension.clone(),
-            &dimension.retrieval,
-            dimension.violations.as_slice(),
-            &dimension.cost,
-        )
-    });
-    let tiers = report.mneme.scaling.iter().map(|tier| {
-        (
-            format!("scaling tier {}", tier.notes),
-            &tier.retrieval,
-            tier.violations.as_slice(),
-            &tier.cost,
-        )
-    });
-    dimensions.chain(tiers)
-}
-
-/// The Markdown summary: executed Mneme runs, with retrieval, violations and
-/// cost in separate tables, then the external comparators.
-pub fn markdown(report: &super::schema::Report) -> String {
-    let verdict = if report.passed { "passed" } else { "failed" };
-    let mut lines = vec![
-        "# Mneme epistemic benchmark".to_owned(),
-        String::new(),
-        format!("- Format: `{}`", report.format),
-        format!("- Engine: `{}`", report.spec.engine),
-        format!("- Specification digest: `{}`", report.spec_digest),
-        format!("- Report digest: `{}`", report.report_digest),
-        format!(
-            "- Verdict: {verdict} ({} epistemic violations)",
-            report.violation_total
-        ),
-        String::new(),
-        "## Executed Mneme runs".to_owned(),
-    ];
-    lines.extend(
-        VIOLATIONS.render(runs(report).flat_map(|(label, _, violations, _)| {
-            violations.iter().map(move |violation| {
-                format!("| {label} | {} | {} |", violation.kind, violation.count)
-            })
-        })),
-    );
-    lines.extend(
-        RETRIEVAL.render(runs(report).map(|(label, retrieval, _, _)| {
-            format!("| {label} | {} | {} |", retrieval.queries, retrieval.hits)
-        })),
-    );
-    lines.extend(COST.render(runs(report).map(|(label, _, _, cost)| {
-        let elapsed = milliseconds(cost.elapsed_ns);
-        format!(
-            "| {label} | {elapsed} | {} |",
-            optional(cost.peak_rss_bytes)
-        )
-    })));
-    lines.extend(SCALING.render(scaling_rows(report)));
-    lines.extend(COMPARATORS.render(report.comparators.iter().map(comparator_row)));
-    let mut text = lines.join("\n");
-    text.push('\n');
-    debug_assert!(
-        text.contains("## Executed Mneme runs"),
-        "executed runs come first"
-    );
-    debug_assert!(
-        text.contains(COMPARATORS.heading),
-        "comparators have their own section"
-    );
-    text
-}
-
-fn scaling_rows(report: &super::schema::Report) -> impl Iterator<Item = String> + '_ {
-    report.mneme.scaling.iter().flat_map(|tier| {
-        tier.operations.iter().map(move |operation| {
-            format!(
-                "| {} | {} | {} | {} | {} | {} |",
-                tier.notes,
-                optional(tier.load1_centis),
-                operation.operation,
-                operation.samples,
-                milliseconds(operation.p50_ns),
-                milliseconds(operation.p95_ns)
-            )
-        })
-    })
-}
-
-fn comparator_row(comparator: &super::comparators::Comparator) -> String {
-    let status = &comparator.status;
-    let (label, detail) = if let super::comparators::ComparatorStatus::Executed {
-        adapter_version,
-        dataset_digest,
-        ..
-    } = status
-    {
-        (
-            "executed",
-            format!("adapter {adapter_version}, dataset {dataset_digest}"),
-        )
-    } else if let super::comparators::ComparatorStatus::Unavailable { reason } = status {
-        ("unavailable", reason.clone())
-    } else {
-        ("unknown", String::new())
-    };
-    format!("| {} | {label} | {detail} |", comparator.name)
 }

@@ -1,29 +1,42 @@
-//! Seeded scaling tiers: ingest, lexical recall and support retraction.
+//! Seeded fast scaling tiers: ingest, cold and warm lexical recall and
+//! support retraction.
 //!
 //! A tier writes `notes` deterministic synthetic Markdown notes into a fresh
 //! workspace, one commit per note, timing each commit. Each note carries one
 //! marker word no other note carries, so a recall probe for that word has
-//! exactly one right answer. After one untimed warm-up recall builds the
-//! index, the tier times `recall_queries` probes for evenly spaced notes. It
-//! then accepts one claim supported by each of `retractions` evenly spaced
-//! notes and times withdrawing each note's support, checking that the claim
-//! it alone supported is no longer eligible. Every duration is an integer
-//! count of nanoseconds and the percentiles are nearest-rank.
+//! exactly one right answer. One recall service is then kept for the whole
+//! recall series: its first call builds the in-memory lexical index and is
+//! timed alone as `recall_cold`; the following `min(notes, recall_queries)`
+//! calls, for evenly spaced notes starting with the same one, reuse that
+//! index and are timed as `recall_warm`. The warm call for the cold call's
+//! own query must cost less recall work than the cold one, or the tier
+//! counts `warm_recall_rebuilt_index`. The tier then accepts one claim citing
+//! the marker of each of `min(notes, retractions)` evenly spaced notes and
+//! times withdrawing each note's support, counting
+//! `retracted_conclusion_survived` when a claim stays eligible. Every
+//! duration is an integer count of nanoseconds and the percentiles are
+//! nearest-rank; a percentile of an unmeasured operation is absent.
 
 /// The tiers a fast run measures.
 pub const FAST_TIERS: [u64; 2] = [100, 500];
 
-/// The tiers a full run measures.
-pub const FULL_TIERS: [u64; 2] = [1_000, 5_000];
+/// The larger runnable preset (`--tiers 1000,5000`); not run by default.
+pub const PRESET_TIERS: [u64; 2] = [1_000, 5_000];
+
+/// Larger tiers this suite reports as unexecuted unless a run requested them.
+pub const LARGER_TIERS: [u64; 3] = [10_000, 100_000, 1_000_000];
 
 /// The default corpus seed.
 pub const DEFAULT_SEED: u64 = 181;
 
-/// Recall probes timed per tier.
+/// Warm recall probes requested per tier.
 pub const RECALL_QUERIES: u64 = 20;
 
-/// Support retractions timed per tier.
+/// Support retractions requested per tier.
 pub const RETRACTIONS: u64 = 10;
+
+/// The corpus generator and its version.
+pub const CORPUS_GENERATOR: &str = "mneme.epistemic-corpus.splitmix64-vocabulary32-body24.v1";
 
 /// What one tier measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +48,7 @@ pub struct TierOptions {
 }
 
 impl TierOptions {
-    /// `picks` note indices spread evenly over the tier.
+    /// `min(picks, notes)` note indices spread evenly over the tier.
     fn targets(&self, picks: u64) -> Vec<u64> {
         let picks = picks.min(self.notes);
         (0..picks)
@@ -66,6 +79,9 @@ const BODY_WORDS: u64 = 24;
 
 /// Golden-ratio increment of the SplitMix64 generator.
 const SPLITMIX_INCREMENT: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Nanoseconds per second, for throughput.
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// The deterministic SplitMix64 generator the corpus is drawn from.
 struct SplitMix(u64);
@@ -124,55 +140,116 @@ impl Corpus {
             .collect();
         format!("# Note {index}\n\n{} {}.\n", marker(index), body.join(" "))
     }
-}
 
-fn operation_cost(operation: &str, samples: &[u64]) -> super::schema::OperationCost {
-    let rank = crate::entry::scalingstages::profiler::nearest_rank;
-    super::schema::OperationCost {
-        operation: operation.to_owned(),
-        samples: super::count_of(samples.iter()),
-        p50_ns: rank(samples, 500).unwrap_or(0),
-        p95_ns: rank(samples, 950).unwrap_or(0),
+    /// The `blake3:` digest of the generator, the seed, the tiers and every
+    /// note the largest tier writes, each length-prefixed.
+    pub fn manifest_digest(&self, tiers: &[u64]) -> String {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(CORPUS_GENERATOR.as_bytes());
+        hasher.update(&self.seed.to_be_bytes());
+        for notes in tiers {
+            hasher.update(&notes.to_be_bytes());
+        }
+        let largest = tiers.iter().copied().max().unwrap_or(0);
+        for index in 0..largest {
+            let note = self.note(index);
+            hasher.update(&super::count_of(note.bytes()).to_be_bytes());
+            hasher.update(note.as_bytes());
+        }
+        format!("blake3:{}", hasher.finalize().to_hex())
     }
 }
 
-/// Run one tier.
+/// The cost of one timed `(operation, cache)`; absent figures were not measured.
+fn operation_cost(named: (&str, &str), samples: &[u64]) -> super::schema::OperationCost {
+    let (operation, cache) = named;
+    let rank = crate::entry::scalingstages::profiler::nearest_rank;
+    let count = super::count_of(samples.iter());
+    let total = samples
+        .iter()
+        .map(|sample| u128::from(*sample))
+        .fold(0_u128, u128::saturating_add);
+    let ops_per_sec = u128::from(count)
+        .saturating_mul(NANOS_PER_SECOND)
+        .checked_div(total)
+        .and_then(|rate| u64::try_from(rate).ok());
+    debug_assert!(!operation.is_empty(), "every operation is named");
+    debug_assert_eq!(
+        ops_per_sec.is_some(),
+        total > 0,
+        "a rate needs measured time"
+    );
+    super::schema::OperationCost {
+        operation: operation.to_owned(),
+        cache: cache.to_owned(),
+        samples: count,
+        p50_ns: rank(samples, 500),
+        p95_ns: rank(samples, 950),
+        p99_ns: rank(samples, 990),
+        ops_per_sec,
+    }
+}
+
+/// What the recall series measured.
+struct RecallSeries {
+    cold: Vec<u64>,
+    warm: Vec<u64>,
+    retrieval: super::schema::RetrievalMetrics,
+    rebuilt: u64,
+}
+
+/// Run one tier. The tier size must be within the roster's supported range.
 pub fn run_tier(options: &TierOptions) -> super::Result<super::schema::TierResult> {
+    let defects = super::roster::tier_defects(&[options.notes]);
+    if !defects.is_empty() {
+        return Err(defects.join("; ").into());
+    }
     let load1_centis = super::load1_centis();
+    let rss_before = super::current_rss_bytes();
     let start = super::now();
     let mut bench = super::Bench::new()?;
     let home = super::scope(super::HOME_SCOPE)?;
     let (pins, ingest) = ingest(&mut bench, &home, options)?;
-    debug_assert_eq!(
-        super::count_of(pins.iter()),
-        options.notes,
-        "every note committed"
-    );
-    let mut retrieval = super::schema::RetrievalMetrics {
-        queries: 0,
-        hits: 0,
-    };
-    let recall = recall(&mut bench, &home, options, &pins, &mut retrieval)?;
+    let series = recall(&mut bench, &home, options, &pins)?;
     let (retract, survived) = retract(&mut bench, &home, options, &pins)?;
-    debug_assert!(retrieval.hits <= retrieval.queries, "a hit is a probe");
-    let violations = vec![super::schema::ViolationCount {
-        kind: "retracted_conclusion_survived".to_owned(),
-        count: survived,
-    }];
+    let violations = vec![
+        super::schema::ViolationCount {
+            kind: super::roster::TIER_VIOLATIONS[0].to_owned(),
+            count: survived,
+        },
+        super::schema::ViolationCount {
+            kind: super::roster::TIER_VIOLATIONS[1].to_owned(),
+            count: series.rebuilt,
+        },
+    ];
+    let samples = [ingest, series.cold, series.warm, retract];
+    let operations: Vec<super::schema::OperationCost> = super::roster::TIER_OPERATIONS
+        .into_iter()
+        .zip(&samples)
+        .map(|(named, samples)| operation_cost(named, samples))
+        .collect();
+    let storage_bytes = super::storage_bytes(bench.root())?;
+    debug_assert_eq!(
+        operations.len(),
+        samples.len(),
+        "one cost per timed operation"
+    );
+    debug_assert!(
+        series.retrieval.hits <= series.retrieval.queries,
+        "a hit is a probe"
+    );
     Ok(super::schema::TierResult {
         notes: options.notes,
         load1_centis,
-        retrieval,
+        storage_bytes,
+        retrieval: series.retrieval,
         violation_total: super::schema::violation_total(&violations),
         violations,
-        operations: vec![
-            operation_cost("ingest", &ingest),
-            operation_cost("lexical_recall", &recall),
-            operation_cost("retraction", &retract),
-        ],
+        operations,
         cost: super::schema::CostMetrics {
             elapsed_ns: super::nanos_since(start),
-            peak_rss_bytes: super::peak_rss_bytes(),
+            process_peak_rss_bytes: super::peak_rss_bytes(),
+            rss_delta_bytes: super::rss_delta(rss_before, super::current_rss_bytes()),
         },
     })
 }
@@ -193,43 +270,57 @@ fn ingest(
         samples.push(super::nanos_since(start));
         pins.push(pin);
     }
+    debug_assert_eq!(pins.len(), samples.len(), "one sample per note");
     Ok((pins, samples))
 }
 
-/// Time one recall probe per evenly spaced note, after an untimed warm-up.
+/// Time the cold index build and the warm probes on one retained service.
 fn recall(
     bench: &mut super::Bench,
     home: &mneme_core::ScopeId,
     options: &TierOptions,
     pins: &[super::Pin],
-    retrieval: &mut super::schema::RetrievalMetrics,
-) -> super::Result<Vec<u64>> {
+) -> super::Result<RecallSeries> {
     let revision = bench.revision()?;
     let targets = options.targets(options.recall_queries);
-    if let Some(first) = targets.first() {
-        bench.recall(home, revision, &marker(*first))?;
-    }
-    let mut samples = Vec::with_capacity(targets.len());
+    let first = *targets.first().ok_or("a tier has at least one note")?;
+    let mut service = mneme_recall::Service::new(&mut bench.workspace);
+    let start = super::now();
+    let cold = service.recall(super::recall_request(home, revision, &marker(first)))?;
+    let cold_ns = super::nanos_since(start);
+    let mut series = RecallSeries {
+        cold: vec![cold_ns],
+        warm: Vec::with_capacity(targets.len()),
+        retrieval: super::schema::RetrievalMetrics {
+            queries: 0,
+            hits: 0,
+        },
+        rebuilt: 0,
+    };
     for index in targets {
         let target = pins
             .get(usize::try_from(index)?)
             .ok_or("a recall target is outside the tier")?;
         let start = super::now();
-        let response = bench.recall(home, revision, &marker(index))?;
-        samples.push(super::nanos_since(start));
-        retrieval.queries = retrieval.queries.saturating_add(1);
+        let response = service.recall(super::recall_request(home, revision, &marker(index)))?;
+        series.warm.push(super::nanos_since(start));
+        if index == first {
+            let is_rebuilt = response.budget.work_used >= cold.budget.work_used;
+            series.rebuilt = series.rebuilt.saturating_add(u64::from(is_rebuilt));
+        }
         let is_found = response
             .candidates
             .iter()
             .any(|candidate| candidate.source == Some(target.record));
-        retrieval.hits = retrieval.hits.saturating_add(u64::from(is_found));
+        series.retrieval.queries = series.retrieval.queries.saturating_add(1);
+        series.retrieval.hits = series.retrieval.hits.saturating_add(u64::from(is_found));
     }
-    debug_assert!(retrieval.hits <= retrieval.queries, "a hit is a probe");
     debug_assert!(
-        super::count_of(samples.iter()) <= options.recall_queries,
-        "no more probes than asked"
+        series.retrieval.hits <= series.retrieval.queries,
+        "a hit is a probe"
     );
-    Ok(samples)
+    debug_assert_eq!(series.cold.len(), 1, "one cold index build");
+    Ok(series)
 }
 
 /// Accept one claim per evenly spaced note, then time withdrawing each note's
@@ -248,7 +339,7 @@ fn retract(
             .get(usize::try_from(index)?)
             .ok_or("a retraction target is outside the tier")?;
         let value = marker(index);
-        let supports = [pin];
+        let supports = [bench.cite(pin, &value)?];
         let claim = super::Claim {
             scope: home,
             subject,
@@ -259,10 +350,6 @@ fn retract(
         };
         claims.push((pin, bench.claim(&claim, super::Lifecycle::Accepted)?));
     }
-    debug_assert!(
-        super::count_of(claims.iter()) <= options.retractions,
-        "no more claims than retractions asked"
-    );
     let mut samples = Vec::with_capacity(claims.len());
     for (pin, _claim) in &claims {
         let start = super::now();
@@ -282,11 +369,20 @@ fn retract(
     let survived = claims
         .iter()
         .filter(|(_pin, claim)| view.assertion_eligible(*claim));
+    debug_assert!(
+        super::count_of(claims.iter()) <= options.retractions,
+        "no more claims than retractions requested"
+    );
     Ok((samples, super::count_of(survived)))
 }
 
-/// Run every tier in order.
+/// Run every tier in order. The tier list must pass
+/// [`super::roster::tier_defects`]; it is checked before any tier runs.
 pub fn run(tiers: &[u64], seed: u64) -> super::Result<Vec<super::schema::TierResult>> {
+    let defects = super::roster::tier_defects(tiers);
+    if !defects.is_empty() {
+        return Err(defects.join("; ").into());
+    }
     tiers
         .iter()
         .map(|notes| {

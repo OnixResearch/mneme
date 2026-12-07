@@ -1,30 +1,14 @@
 //! The epistemic benchmark report.
 //!
-//! Each dimension and tier keeps its retrieval metrics, its epistemic
-//! violation counts and its costs in separate fields, so no consumer can read
-//! a retrieval score as an integrity result or a latency as either. External
-//! comparators live in their own section and carry their execution status.
+//! Each dimension and tier keeps its retrieval metrics, its positive controls,
+//! its epistemic violation counts and its costs in separate fields, so no
+//! consumer can read a retrieval score as an integrity result or a latency as
+//! either. External comparators live in their own section and carry their
+//! execution status. [`super::shape`] checks a report's JSON object shape
+//! before it is read into these types.
 
 /// The report format name and version.
-pub const REPORT_FORMAT: &str = "mneme.epistemic-benchmark-report.v1";
-
-/// The deterministic specification the report was produced under.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SuiteSpec {
-    /// The five epistemic dimensions, in run order.
-    pub dimensions: Vec<String>,
-    /// The scaling tiers, in notes per tier.
-    pub tiers: Vec<u64>,
-    /// The seed of the synthetic scaling corpus.
-    pub seed: u64,
-    /// Lexical recall queries timed per tier.
-    pub recall_queries: u64,
-    /// Support retractions timed per tier.
-    pub retractions: u64,
-    /// The engine revision the build pins.
-    pub engine: String,
-}
+pub const REPORT_FORMAT: &str = "mneme.epistemic-benchmark-report.v2";
 
 /// Retrieval quality: whether what should be found was found.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -36,11 +20,22 @@ pub struct RetrievalMetrics {
     pub hits: u64,
 }
 
+/// Controls with a known right answer: a read that must succeed or a
+/// checker that must accept a true citation and refuse a forged one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlMetrics {
+    /// Controls evaluated.
+    pub checked: u64,
+    /// Controls whose observed outcome was the known right answer.
+    pub passed: u64,
+}
+
 /// One kind of epistemic violation and how many times it occurred.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViolationCount {
-    /// The violation kind, for example `post_barrier_citation`.
+    /// The violation kind, for example `post_barrier_citations`.
     pub kind: String,
     /// Occurrences observed; zero is the only passing value.
     pub count: u64,
@@ -52,9 +47,12 @@ pub struct ViolationCount {
 pub struct CostMetrics {
     /// Wall time of the whole run, in nanoseconds.
     pub elapsed_ns: u64,
-    /// The process's peak resident set after the run, in bytes, where the
-    /// host reports it.
-    pub peak_rss_bytes: Option<u64>,
+    /// The process's lifetime peak resident set (`VmHWM`) after the run, in
+    /// bytes, where the host reports it. It includes every earlier run.
+    pub process_peak_rss_bytes: Option<u64>,
+    /// The change in the process's current resident set (`VmRSS`) across
+    /// this run alone, in bytes, where the host reports it.
+    pub rss_delta_bytes: Option<i64>,
 }
 
 /// One epistemic dimension's result.
@@ -68,24 +66,33 @@ pub struct DimensionResult {
     /// The engine operations the dimension exercised, by name.
     pub operations: Vec<String>,
     pub retrieval: RetrievalMetrics,
+    pub controls: ControlMetrics,
     pub violations: Vec<ViolationCount>,
     /// The sum of every violation count.
     pub violation_total: u64,
     pub cost: CostMetrics,
 }
 
-/// The latency distribution of one timed operation.
+/// The latency distribution of one timed operation. A percentile or rate is
+/// absent when the operation was not measured.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationCost {
-    /// `ingest`, `lexical_recall` or `retraction`.
+    /// `ingest`, `recall_cold`, `recall_warm` or `retraction`.
     pub operation: String,
+    /// `cold` (first use of a fresh index), `warm` (a retained index) or
+    /// `none` (no recall index involved).
+    pub cache: String,
     /// Timed calls.
     pub samples: u64,
     /// Nearest-rank median, in nanoseconds.
-    pub p50_ns: u64,
+    pub p50_ns: Option<u64>,
     /// Nearest-rank 95th percentile, in nanoseconds.
-    pub p95_ns: u64,
+    pub p95_ns: Option<u64>,
+    /// Nearest-rank 99th percentile, in nanoseconds.
+    pub p99_ns: Option<u64>,
+    /// Calls per second over the summed sample time.
+    pub ops_per_sec: Option<u64>,
 }
 
 /// One scaling tier's result.
@@ -96,6 +103,8 @@ pub struct TierResult {
     pub notes: u64,
     /// The one-minute load average at the start of the tier, in hundredths.
     pub load1_centis: Option<u64>,
+    /// Bytes of every regular file in the tier's workspace after the run.
+    pub storage_bytes: u64,
     pub retrieval: RetrievalMetrics,
     pub violations: Vec<ViolationCount>,
     pub violation_total: u64,
@@ -117,8 +126,8 @@ pub struct ExecutedRuns {
 pub struct Report {
     /// [`REPORT_FORMAT`].
     pub format: String,
-    pub spec: SuiteSpec,
-    /// BLAKE3 of the canonical [`SuiteSpec`] JSON.
+    pub spec: super::specification::SuiteSpec,
+    /// BLAKE3 of the canonical specification JSON.
     pub spec_digest: String,
     /// The executed Mneme runs.
     pub mneme: ExecutedRuns,
@@ -127,7 +136,9 @@ pub struct Report {
     pub violation_total: u64,
     /// Whether every dimension and tier passed.
     pub passed: bool,
-    /// BLAKE3 of the canonical report JSON with this field empty.
+    /// BLAKE3 of the canonical report JSON with this field empty. It detects
+    /// accidental change relative to itself; it does not authenticate a report
+    /// whose editor recomputed it.
     pub report_digest: String,
 }
 
