@@ -1272,6 +1272,9 @@ fn decision_records<'a>(
             "Assumption {}: {} · claim {}/{}",
             a.id, a.statement, a.claim.record, a.claim.revision
         )));
+        body = body.push(super::views::epistemics::inspect_button(
+            super::views::epistemics::Target::Record(a.claim.record.clone()),
+        ));
     }
     for a in &p.data.attempts {
         body = body.push(iced::widget::text(format!("Attempt {} on {} · {:?}\nSetup: {}\nObserved: {}\nExact sources: {:?}\nArtifacts: {:?}\nUnavailable: {:?}", a.id, a.alternative, a.outcome, a.setup, a.observation, a.sources, a.artifacts, a.unavailable)));

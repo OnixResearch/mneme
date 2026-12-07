@@ -4610,8 +4610,11 @@ fn local_today_from_system_clock() -> Option<String> {
 /// The read never opens the workspace on the UI thread; its result decides
 /// whether a refresh command is dispatched (DesktopAudit-1, DesktopAudit-10).
 fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
+    // The time-travel view is vault-scoped: its custody is rechecked on
+    // every tick, whether or not a note is open.
+    let custody = views::epistemics::poll(state);
     if state.ink.is_open() {
-        return editing::ink::revalidate(state);
+        return iced::Task::batch([custody, editing::ink::revalidate(state)]);
     }
     state.local_date_ticks = state.local_date_ticks.saturating_add(1);
     if state.local_date_ticks >= LOCAL_DATE_CHECK_TICKS {
@@ -4623,21 +4626,22 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
         }
     }
     if let Some(sync) = begin_folder_sync(state) {
-        return sync;
+        return iced::Task::batch([custody, sync]);
     }
     // Direction is vault-scoped: its fence is checked whether or not a note
     // is open, so another process's direction revision clears a stale
     // listing either way.
     let direction = direction::poll(state);
     if state.controller.is_none() {
-        return direction;
+        return iced::Task::batch([custody, direction]);
     }
     if state.work.command.instruction.is_some() {
         // The command's own result refreshes the shell; the automatic poll is
         // skipped while one is in flight.
-        return direction;
+        return iced::Task::batch([custody, direction]);
     }
     iced::Task::batch([
+        custody,
         direction,
         reads::begin_read(state, reads::ReadKind::Metadata, None),
     ])

@@ -1,7 +1,9 @@
 use super::*;
 
+const OPEN: &str = "Open Time-Travel & Blast-Radius Explorer";
+
 const BRIEF_LABELS: [&str; 5] = [
-    "Open Time-Travel & Blast-Radius Explorer",
+    OPEN,
     "Scrub Earlier",
     "Scrub Later",
     "Return to Live Head",
@@ -25,16 +27,22 @@ fn is_historical(state: &State) -> bool {
         .epistemics
         .exploration
         .as_ref()
-        .is_some_and(Exploration::is_historical)
+        .is_some_and(mneme_desktop::model::views::epistemics::Exploration::is_historical)
+}
+
+fn view(state: &State) -> &mneme_desktop::model::views::epistemics::Exploration {
+    state
+        .epistemics
+        .exploration
+        .as_ref()
+        .expect("a view is installed")
 }
 
 /// The demo vault with one more note, so the timeline has three stops.
 fn three_note_state() -> (tempfile::TempDir, State) {
     let (temp, state) = crate::shell::desktop::tests::demo_state();
-    state
-        .vault
-        .as_ref()
-        .expect("vault")
+    let vault = state.vault.as_ref().expect("vault");
+    vault
         .create_note("Gamma", mneme_notes::Format::AsciiDoc)
         .expect("gamma");
     (temp, state)
@@ -47,42 +55,57 @@ fn config() -> mneme_store::WorkspaceConfig {
     )
 }
 
-/// Forget the retained source of the note titled `title`.
-fn forget(root: &std::path::Path, title: &str) {
-    let mut workspace = mneme_store::Workspace::open(root, config()).expect("workspace");
+/// The document of the note titled `title`.
+fn document_of(root: &std::path::Path, title: &str) -> mneme_core::RecordId {
     let scope = parse_scope("project:cedar").expect("scope");
-    let vault = mneme_desktop::notes::Vault::open(root, "ui-test", scope.clone());
-    let document = vault
-        .notes()
-        .expect("notes")
-        .notes
-        .into_iter()
-        .find(|note| note.title == title)
-        .expect("note")
-        .document;
-    let source = mneme_doc::Documents::new(&mut workspace)
+    let vault = mneme_desktop::notes::Vault::open(root, "ui-test", scope);
+    let notes = vault.notes().expect("notes").notes;
+    let note = notes.into_iter().find(|note| note.title == title);
+    note.expect("note").document
+}
+
+fn retention_policy() -> mneme_retention::Policy {
+    mneme_retention::Policy {
+        version: mneme_retention::POLICY_VERSION.to_owned(),
+        retain_assertion_after_prune: true,
+        block_content_replay: true,
+        retain_withdrawn_evidence_metadata: true,
+    }
+}
+
+/// The retained source of the note titled `title`.
+fn source_of(root: &std::path::Path, title: &str) -> mneme_core::RecordId {
+    let mut workspace = mneme_store::Workspace::open(root, config()).expect("workspace");
+    let document = document_of(root, title);
+    let documents = mneme_doc::Documents::new(&mut workspace);
+    documents
         .document(document)
         .expect("document")
         .source
-        .source;
+        .source
+}
+
+/// Forget the retained source of the note titled `title`.
+fn forget(root: &std::path::Path, title: &str) {
+    let source = source_of(root, title);
+    let mut workspace = mneme_store::Workspace::open(root, config()).expect("workspace");
     let base = workspace.current_revision().expect("base");
-    mneme_retention::Engine::new(&mut workspace)
-        .execute(mneme_retention::Request {
-            actor: "ui-test".to_owned(),
-            scope,
-            base_revision: base,
-            idempotency_key: format!("forget-{title}"),
-            operation: mneme_retention::OperationKind::Forget,
-            selector: mneme_retention::Selector::Source(source),
-            effective: None,
-            policy: mneme_retention::Policy {
-                version: mneme_retention::POLICY_VERSION.to_owned(),
-                retain_assertion_after_prune: true,
-                block_content_replay: true,
-                retain_withdrawn_evidence_metadata: true,
-            },
-        })
-        .expect("forget");
+    let request = mneme_retention::Request {
+        actor: "ui-test".to_owned(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        base_revision: base,
+        idempotency_key: format!("forget-{title}"),
+        operation: mneme_retention::OperationKind::Forget,
+        selector: mneme_retention::Selector::Source(source),
+        effective: None,
+        policy: retention_policy(),
+    };
+    let engine = mneme_retention::Engine::new(&mut workspace).execute(request);
+    engine.expect("forget");
+}
+
+fn mark_restore_pending(root: &std::path::Path) {
+    mneme_store::Workspace::open_restored(root, config()).expect("mark restore pending");
 }
 
 fn render(element: iced::Element<'_, Message>) -> Vec<u8> {
@@ -94,33 +117,48 @@ fn render(element: iced::Element<'_, Message>) -> Vec<u8> {
         .to_vec()
 }
 
+/// Deliver the answer `serial` would read for `request` now.
+fn deliver(
+    state: &mut State,
+    serial: u64,
+    request: &mneme_desktop::model::views::epistemics::Request,
+) {
+    let reader = state.vault.as_ref().expect("vault").view_reader();
+    let answer = mneme_desktop::model::views::epistemics::explore(&reader, request)
+        .map_err(reads::NotesFailure::from);
+    let _task = update(state, Action::Loaded(serial, Delivery::new(answer)));
+}
+
+fn active(state: &State) -> Active {
+    state.epistemics.active.clone().expect("a read in flight")
+}
+
 #[test]
-fn every_palette_action_dispatches_through_the_shell_and_scrubs_the_view() {
+fn every_palette_action_dispatches_and_scrubs_the_view() {
     let (_temp, mut state) = three_note_state();
-    assert!(palette_message(&state, BRIEF_LABELS[0]).is_some());
+    assert!(palette_message(&state, OPEN).is_some());
     assert!(palette_message(&state, "Scrub Earlier").is_none());
-    run(&mut state, BRIEF_LABELS[0]);
+    run(&mut state, OPEN);
     assert!(state.epistemics.is_open());
     for label in BRIEF_LABELS {
         assert!(palette_message(&state, label).is_some(), "{label}");
     }
-    let live = state.epistemics.exploration.as_ref().expect("live view");
-    assert!(live.stops.len() >= 3);
+    assert!(view(&state).stops.len() >= 3);
     assert!(!is_historical(&state));
+    let newest = state.epistemics.timeline.stop_count() - 1;
     run(&mut state, "Scrub Earlier");
-    run(&mut state, "Scrub Earlier");
+    assert_eq!(state.epistemics.timeline.recorded_index(), Some(newest));
     assert!(is_historical(&state));
-    assert_eq!(
-        state.epistemics.timeline.recorded_index(),
-        Some(state.epistemics.timeline.stop_count() - 3)
-    );
+    run(&mut state, "Scrub Earlier");
+    assert_eq!(state.epistemics.timeline.recorded_index(), Some(newest - 1));
     run(&mut state, "Scrub Later");
     assert!(is_historical(&state));
-    run(&mut state, "Return to Live Head");
+    run(&mut state, "Scrub Later");
     assert!(!is_historical(&state));
-    assert!(state.epistemics.timeline.is_live());
     run(&mut state, "Jump to Oldest Revision");
     assert_eq!(state.epistemics.timeline.recorded_index(), Some(0));
+    run(&mut state, "Return to Live Head");
+    assert!(state.epistemics.timeline.is_live());
     run(&mut state, "Select Next Explorer Node");
     assert!(state.epistemics.selected.is_some());
     run(&mut state, "Toggle Retraction Preview");
@@ -133,32 +171,73 @@ fn every_palette_action_dispatches_through_the_shell_and_scrubs_the_view() {
 }
 
 #[test]
+fn the_newest_stop_reads_its_own_revision_not_live() {
+    let (_temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    let newest = state.epistemics.timeline.stop_count() - 1;
+    let stop = state.epistemics.timeline.newest().cloned();
+    let _task = update(&mut state, Action::Jump(newest));
+    let viewed = view(&state)
+        .viewed
+        .as_ref()
+        .map(|stop| stop.revision.clone());
+    assert_eq!(viewed, stop.map(|stop| stop.revision));
+    assert!(is_historical(&state));
+    let _task = update(&mut state, Action::Live);
+    assert_eq!(view(&state).viewed, None);
+}
+
+#[test]
 fn the_palette_applies_a_valid_time_and_jumps_straight_to_a_revision() {
     let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
+    run(&mut state, OPEN);
     let first = state.epistemics.timeline.stops()[0].clone();
     let _task = update(
         &mut state,
         Action::RevisionInput(format!("#{}", first.sequence)),
     );
     run(&mut state, "Apply Revision Jump");
-    let viewed = state.epistemics.exploration.as_ref().expect("view");
-    assert_eq!(viewed.viewed.to_hex(), first.revision);
-    assert_eq!(viewed.viewed_sequence, first.sequence);
-    assert!(applied(viewed).contains(&format!("sequence {}", first.sequence)));
+    let viewed = view(&state).viewed.clone();
+    assert_eq!(
+        viewed.map(|stop| stop.revision),
+        Some(first.revision.clone())
+    );
+    assert!(applied(view(&state)).contains(&format!("#{}", first.sequence)));
     let _task = update(
         &mut state,
         Action::ValidInput("2026-01-01T00:00:00Z".to_owned()),
     );
     run(&mut state, "Apply Valid-Time Filter");
-    let viewed = state.epistemics.exploration.as_ref().expect("view");
-    assert!(viewed.request.valid_at.is_some());
-    assert_eq!(viewed.viewed_sequence, first.sequence);
+    assert!(view(&state).request.valid_at.is_some());
+    assert_eq!(view(&state).request.recorded, Some(first.revision));
     let serial = state.epistemics.serial;
     let _task = update(&mut state, Action::RevisionInput("#999999".to_owned()));
     run(&mut state, "Apply Revision Jump");
     assert_eq!(state.epistemics.serial, serial);
     assert!(state.epistemics.message.starts_with("no revision"));
+}
+
+fn stop_named(sequence: u64, revision: &str) -> mneme_notes::direction::epistemics::timeline::Stop {
+    mneme_notes::direction::epistemics::timeline::Stop {
+        revision: revision.to_owned(),
+        sequence,
+        recorded_at: 0,
+        counts: None,
+    }
+}
+
+#[test]
+fn a_numeric_revision_prefix_and_a_hash_sequence_name_different_stops() {
+    let timeline = mneme_notes::direction::epistemics::timeline::Cursor::new(vec![
+        stop_named(3, "1234abcd"),
+        stop_named(1234, "ffee0011"),
+        stop_named(7, "55aa0000"),
+    ]);
+    assert_eq!(named_stop(&timeline, "1234"), Some("1234abcd".to_owned()));
+    assert_eq!(named_stop(&timeline, "#1234"), Some("ffee0011".to_owned()));
+    assert_eq!(named_stop(&timeline, "7"), Some("55aa0000".to_owned()));
+    assert_eq!(named_stop(&timeline, "#3"), Some("1234abcd".to_owned()));
+    assert_eq!(named_stop(&timeline, "9999"), None);
 }
 
 #[test]
@@ -170,7 +249,7 @@ fn opening_the_explorer_takes_the_main_pane_from_research_and_the_graph() {
         &state,
         mneme_desktop::design::ShellLayout::Wide,
     ));
-    run(&mut state, BRIEF_LABELS[0]);
+    run(&mut state, OPEN);
     assert!(!state.research.is_open);
     assert!(state.navigation.link_graph.is_none());
     let shown = render(super::super::main_pane(
@@ -182,9 +261,70 @@ fn opening_the_explorer_takes_the_main_pane_from_research_and_the_graph() {
 }
 
 #[test]
+fn an_open_canvas_keeps_the_pane_and_opening_waits_visibly() {
+    let (_temp, mut state) = three_note_state();
+    state.canvas.mode = CanvasMode::Drawing;
+    run(&mut state, OPEN);
+    assert!(!state.epistemics.is_open());
+    assert!(state.epistemics.active.is_none());
+    assert_eq!(state.canvas.mode, CanvasMode::Drawing);
+    assert!(state.message.contains("close the ink or canvas editor"));
+    state.canvas.mode = CanvasMode::Closed;
+    run(&mut state, OPEN);
+    assert!(state.epistemics.is_open());
+    let shown = render(super::super::main_pane(
+        &state,
+        mneme_desktop::design::ShellLayout::Wide,
+    ));
+    assert_eq!(shown, render(pane(&state)));
+}
+
+/// The demo vault with the note titled Alpha open.
+fn note_state() -> (tempfile::TempDir, State) {
+    let (temp, _) = three_note_state();
+    let document = document_of(temp.path(), "Alpha");
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(document),
+        is_folder: false,
+        settings: None,
+    });
+    (temp, state)
+}
+
+#[test]
+fn the_open_note_jumps_into_the_explorer_with_its_source_selected() {
+    let (_temp, mut state) = note_state();
+    let path = state
+        .controller
+        .as_ref()
+        .expect("a note is open")
+        .state()
+        .path
+        .clone();
+    run(&mut state, "Inspect Support / Blast Radius of Open Note");
+    assert!(state.epistemics.is_open());
+    let selected = state
+        .epistemics
+        .selected
+        .clone()
+        .expect("the note's source is selected");
+    let node = view(&state)
+        .graph
+        .node(&selected)
+        .expect("the node is in the view");
+    assert_eq!(node.label, path);
+    assert_eq!(
+        node.kind,
+        mneme_notes::direction::epistemics::support::NodeKind::Source
+    );
+}
+
+#[test]
 fn withholding_purges_the_workspace_stops_but_keeps_the_requested_position() {
     let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
+    run(&mut state, OPEN);
     run(&mut state, "Scrub Earlier");
     run(&mut state, "Select Next Explorer Node");
     let intent = state.epistemics.intent.clone();
@@ -209,15 +349,35 @@ fn an_outstanding_answer_is_refused_when_a_barrier_advances_before_it_arrives() 
     assert!(state.index.is_some());
     state.work.dispatch = LoadDispatch::Background;
     let _task = update(&mut state, Action::Open);
-    let (serial, request) = state.epistemics.active.clone().expect("a read in flight");
-    // The background read finishes while its custody still holds.
+    let worker = active(&state);
     let reader = state.vault.as_ref().expect("vault").view_reader();
-    let answer = mneme_desktop::model::views::epistemics::explore(&reader, &request)
+    let answer = mneme_desktop::model::views::epistemics::explore(&reader, &worker.request)
         .map_err(reads::NotesFailure::from);
     assert!(answer.is_ok());
-    // A forget commits its barrier before the answer is delivered.
     forget(temp.path(), "Alpha");
-    let _task = update(&mut state, Action::Loaded(serial, Delivery::new(answer)));
+    let _task = update(
+        &mut state,
+        Action::Loaded(worker.serial, Delivery::new(answer)),
+    );
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+    assert!(
+        state.epistemics.message.contains("withheld"),
+        "{}",
+        state.epistemics.message
+    );
+    assert!(state.index.is_none(), "the shell-wide withholding ran");
+}
+
+#[test]
+fn a_writer_landing_right_after_the_install_withdraws_the_view() {
+    let (temp, mut state) = three_note_state();
+    assert!(state.index.is_some());
+    let root = temp.path().to_path_buf();
+    BEFORE_RECHECKING.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || mark_restore_pending(&root)));
+    });
+    run(&mut state, OPEN);
     assert!(state.epistemics.exploration.is_none());
     assert_eq!(state.epistemics.timeline.stop_count(), 0);
     assert!(
@@ -230,15 +390,12 @@ fn an_outstanding_answer_is_refused_when_a_barrier_advances_before_it_arrives() 
 
 #[test]
 fn a_note_load_under_a_newer_generation_clears_the_explorer() {
-    let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
-    let generation = state
-        .epistemics
-        .exploration
-        .as_ref()
-        .expect("view")
-        .metadata
-        .generation;
+    let (temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    let generation = mneme_store::Workspace::open_read_only(temp.path(), config())
+        .expect("handle")
+        .eligibility_generation()
+        .expect("generation");
     crate::shell::desktop::clear_erased_caches(&mut state, generation);
     assert!(state.epistemics.exploration.is_some());
     crate::shell::desktop::clear_erased_caches(&mut state, generation + 1);
@@ -247,12 +404,11 @@ fn a_note_load_under_a_newer_generation_clears_the_explorer() {
 }
 
 #[test]
-fn a_pending_restore_withholds_the_explorer_through_the_shell() {
+fn a_pending_restore_withholds_the_explorer_on_the_next_scrub() {
     let (temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
-    assert!(state.epistemics.exploration.is_some());
+    run(&mut state, OPEN);
     assert!(state.index.is_some());
-    mneme_store::Workspace::open_restored(temp.path(), config()).expect("mark restore pending");
+    mark_restore_pending(temp.path());
     run(&mut state, "Scrub Earlier");
     assert!(state.epistemics.exploration.is_none());
     assert_eq!(state.epistemics.timeline.stop_count(), 0);
@@ -264,51 +420,155 @@ fn a_pending_restore_withholds_the_explorer_through_the_shell() {
     assert!(state.index.is_none(), "the shell-wide withholding ran");
 }
 
+/// An installed view with no note open, as after opening the explorer from
+/// an empty vault window.
+fn noteless_view() -> (tempfile::TempDir, State) {
+    let (temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    state.controller = None;
+    assert!(state.epistemics.exploration.is_some());
+    (temp, state)
+}
+
+fn tick(state: &mut State) {
+    let _task = crate::shell::desktop::update(state, Message::Revalidate);
+}
+
 #[test]
-fn scrubs_during_a_read_coalesce_and_the_banner_keeps_the_applied_snapshot() {
-    let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
-    let live = state.epistemics.exploration.clone().expect("live view");
+fn the_revalidation_tick_purges_a_noteless_view_after_a_forget() {
+    let (temp, mut state) = noteless_view();
+    tick(&mut state);
+    assert!(
+        state.epistemics.exploration.is_some(),
+        "an unchanged custody keeps the view"
+    );
+    forget(temp.path(), "Alpha");
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+    assert!(state.index.is_none(), "the shell-wide withholding ran");
+}
+
+#[test]
+fn the_revalidation_tick_purges_a_noteless_view_once_a_restore_is_pending() {
+    let (temp, mut state) = noteless_view();
+    mark_restore_pending(temp.path());
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+    assert!(
+        state.epistemics.message.contains("withheld"),
+        "{}",
+        state.epistemics.message
+    );
+}
+
+#[test]
+fn a_withheld_answer_revokes_before_a_queued_scrub_reads() {
+    let (temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    assert!(state.index.is_some());
     state.work.dispatch = LoadDispatch::Background;
     run(&mut state, "Scrub Earlier");
-    let (first, request) = state.epistemics.active.clone().expect("a read in flight");
-    run(&mut state, "Scrub Earlier");
+    let worker = active(&state);
     run(&mut state, "Scrub Earlier");
     assert!(state.epistemics.is_queued);
-    assert_eq!(
-        state.epistemics.serial, first,
-        "no second read was dispatched"
+    mark_restore_pending(temp.path());
+    deliver(&mut state, worker.serial, &worker.request);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+    assert!(
+        state.index.is_none(),
+        "the shell-wide withholding ran first"
     );
-    // The screen still names the snapshot it shows, and the pending read.
-    let shown = state.epistemics.exploration.as_ref().expect("still shown");
-    assert_eq!(applied(shown), applied(&live));
-    assert!(pending(&state.epistemics).is_some_and(|line| line.starts_with("reading #")));
-    let reader = state.vault.as_ref().expect("vault").view_reader();
-    let answer = mneme_desktop::model::views::epistemics::explore(&reader, &request)
-        .map_err(reads::NotesFailure::from);
+    let next = active(&state);
+    assert!(
+        next.serial > worker.serial,
+        "the queued read starts afterwards"
+    );
+    assert_eq!(next.request, state.epistemics.intent);
+}
+
+#[test]
+fn an_invalidation_keeps_the_worker_slot_so_one_read_follows_it() {
+    let (_temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    state.work.dispatch = LoadDispatch::Background;
+    run(&mut state, "Scrub Earlier");
+    let worker = active(&state);
+    crate::shell::desktop::invalidate_content_caches(&mut state, "erasure generation changed");
+    assert_eq!(
+        active(&state).serial,
+        worker.serial,
+        "the slot is still held"
+    );
+    run(&mut state, "Scrub Later");
+    assert!(
+        state.epistemics.is_queued,
+        "no second read runs beside the first"
+    );
+    deliver(&mut state, worker.serial, &worker.request);
+    assert!(
+        state.epistemics.exploration.is_none(),
+        "the stale answer is discarded"
+    );
+    let next = active(&state);
+    assert!(next.serial > worker.serial);
+    assert!(!state.epistemics.is_queued);
+}
+
+#[test]
+fn scrubs_during_a_read_coalesce_and_the_banner_keeps_each_position_apart() {
+    let (_temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    let live = applied(view(&state));
+    state.work.dispatch = LoadDispatch::Background;
+    run(&mut state, "Scrub Earlier");
+    let worker = active(&state);
+    run(&mut state, "Scrub Earlier");
     let _task = update(
         &mut state,
-        Action::Loaded(first, Delivery::new(answer.clone())),
+        Action::ValidInput("2026-01-01T00:00:00Z".to_owned()),
     );
+    let _task = update(&mut state, Action::ApplyValid);
+    assert!(state.epistemics.is_queued);
     assert_eq!(
-        state.epistemics.exploration.as_ref().map(|e| e.viewed),
-        Some(live.viewed)
+        state.epistemics.serial, worker.serial,
+        "no second read was dispatched"
     );
-    let (second, newest) = state.epistemics.active.clone().expect("the queued read");
-    assert!(second > first);
-    assert!(!state.epistemics.is_queued);
-    assert_eq!(newest, state.epistemics.intent);
-    let _task = update(&mut state, Action::Loaded(first, Delivery::new(answer)));
+    assert_eq!(applied(view(&state)), live);
+    let lines = pending(&state.epistemics);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("reading #"), "{lines:?}");
+    assert!(lines[1].contains("valid at 2026-01-01"), "{lines:?}");
+    deliver(&mut state, worker.serial, &worker.request);
     assert_eq!(
-        state.epistemics.active.as_ref().map(|(serial, _)| *serial),
-        Some(second)
+        applied(view(&state)),
+        live,
+        "the superseded answer is dropped"
     );
+    let next = active(&state);
+    assert_eq!(next.request, state.epistemics.intent);
+}
+
+#[test]
+fn the_banner_and_status_ignore_another_scope_s_commits() {
+    let (temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    let before = (applied(view(&state)), status(view(&state)));
+    let oak = parse_scope("project:oak").expect("scope");
+    let elsewhere = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", oak);
+    elsewhere
+        .create_note("Elsewhere", mneme_notes::Format::AsciiDoc)
+        .expect("elsewhere");
+    run(&mut state, "Return to Live Head");
+    assert_eq!((applied(view(&state)), status(view(&state))), before);
 }
 
 #[test]
 fn an_unparsable_valid_time_is_refused_without_a_read() {
     let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
+    run(&mut state, OPEN);
     let serial = state.epistemics.serial;
     let _task = update(&mut state, Action::ValidInput("yesterday".to_owned()));
     let _task = update(&mut state, Action::ApplyValid);
@@ -327,22 +587,4 @@ fn an_unparsable_valid_time_is_refused_without_a_read() {
     let _task = update(&mut state, Action::ApplyValid);
     assert!(state.epistemics.timeline.valid_time().is_some());
     assert!(state.epistemics.exploration.is_some());
-}
-
-#[test]
-fn records_that_could_not_be_read_are_reported_never_as_a_complete_read() {
-    let (_temp, mut state) = three_note_state();
-    run(&mut state, BRIEF_LABELS[0]);
-    let mut exploration = state.epistemics.exploration.clone().expect("view");
-    assert_eq!(status(&exploration), "read complete");
-    exploration.unreadable = 2;
-    assert!(!exploration.is_complete());
-    let reported = status(&exploration);
-    assert!(
-        reported.starts_with("incomplete: 2 record(s)"),
-        "{reported}"
-    );
-    exploration.unreadable = 0;
-    exploration.truncated = true;
-    assert!(status(&exploration).contains("incomplete"));
 }

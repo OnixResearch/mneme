@@ -1,10 +1,13 @@
 //! Bitemporal scrub cursor over committed workspace revisions.
 //!
-//! The recorded-time cursor names one stop of an ordered timeline. The last
-//! stop is the live head, so a cursor on it is represented as live rather than
-//! as a pinned index: a new commit then moves the live view forward instead of
-//! leaving it on a revision that silently became historical. The valid-time
-//! cursor is an independent instant that filters which claims apply.
+//! The recorded-time cursor is either live or one exact stop of an ordered
+//! window. Live is not a stop: a reader sees only the revisions that changed
+//! its scope, so the newest stop it sees need not be the workspace head, and
+//! live reads whatever the head is when it is read. Every stop, the newest
+//! included, is an exact position: selecting it reads that revision, never
+//! the head. A new commit therefore moves a live view forward and leaves an
+//! exact one where it is. The valid-time cursor is an independent instant
+//! that filters which claims apply.
 
 /// Most stops one timeline window holds.
 pub const MAX_STOPS: u32 = 64;
@@ -33,19 +36,19 @@ pub struct Stop {
 
 /// Ordered stops plus the recorded-time and valid-time scrub cursors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Timeline {
+pub struct Cursor {
     stops: Vec<Stop>,
-    /// Index of the scrubbed stop; `None` is the live head.
+    /// Index of the exact stop scrubbed to; `None` is live.
     recorded: Option<u32>,
     /// Valid-time instant claims must hold at, in Unix nanoseconds.
     valid: Option<i64>,
 }
 
-impl Timeline {
-    /// A live timeline over `stops`, ordered by sequence with duplicate
+impl Cursor {
+    /// A live cursor over `stops`, ordered by sequence with duplicate
     /// sequences removed and at most [`MAX_STOPS`] of the newest kept.
     pub fn new(stops: Vec<Stop>) -> Self {
-        Timeline {
+        Cursor {
             stops: ordered(stops),
             recorded: None,
             valid: None,
@@ -54,11 +57,11 @@ impl Timeline {
 
     /// Replace the stops and keep the cursors anchored to the same revision.
     ///
-    /// A scrubbed revision that left the window, or became the newest stop,
-    /// returns the cursor to the live head; it never lands on a neighbour.
+    /// A scrubbed revision that left the window returns the cursor to live;
+    /// it never lands on a neighbour.
     pub fn reload(self, stops: Vec<Stop>) -> Self {
         let anchor = self.recorded_revision().map(str::to_owned);
-        let next = Timeline {
+        let next = Cursor {
             stops: ordered(stops),
             recorded: None,
             valid: self.valid,
@@ -80,16 +83,14 @@ impl Timeline {
             .fold(0_u32, |count, _| count.saturating_add(1))
     }
 
-    /// The scrubbed index, or `None` on the live head.
+    /// The exact stop's index, or `None` on live.
     pub fn recorded_index(&self) -> Option<u32> {
         self.recorded
     }
 
-    /// The scrubbed revision, or `None` on the live head.
+    /// The exact stop's revision, or `None` on live.
     pub fn recorded_revision(&self) -> Option<&str> {
-        self.recorded
-            .and_then(|index| self.stop(index))
-            .map(|stop| stop.revision.as_str())
+        self.selected().map(|stop| stop.revision.as_str())
     }
 
     /// The valid-time filter instant, if one is set.
@@ -101,77 +102,79 @@ impl Timeline {
         self.recorded.is_none()
     }
 
-    /// Whether the view differs from the live head on either time axis.
+    /// Whether the view differs from live on either time axis.
     pub fn is_scrubbed(&self) -> bool {
         self.recorded.is_some() || self.valid.is_some()
     }
 
-    /// The stop the view reads: the scrubbed stop, or the newest on live.
+    /// The exact stop the view reads; `None` on live, which is not a stop.
     pub fn selected(&self) -> Option<&Stop> {
-        match self.recorded {
-            Some(index) => self.stop(index),
-            None => self.stops.last(),
-        }
+        self.stop(self.recorded?)
     }
 
-    /// Index of the stop the view reads, live included.
-    pub fn selected_index(&self) -> Option<u32> {
-        self.recorded.or_else(|| self.stop_count().checked_sub(1))
+    /// The newest stop of the window.
+    pub fn newest(&self) -> Option<&Stop> {
+        self.stops.last()
     }
 
-    /// Move one committed revision back, stopping at the oldest stop.
+    /// Move one committed revision back: from live to the newest stop, then
+    /// one stop at a time, stopping at the oldest.
     pub fn step_earlier(self) -> Self {
-        let target = self.selected_index().map(|index| index.saturating_sub(1));
-        match target {
-            Some(index) => self.jump_to_index(index),
-            None => self,
+        let target = match self.recorded {
+            Some(index) => Some(index.saturating_sub(1)),
+            None => self.last_index(),
+        };
+        Cursor {
+            recorded: target,
+            ..self
         }
     }
 
-    /// Move one committed revision forward; the newest stop is live.
+    /// Move one committed revision forward; past the newest stop is live.
     pub fn step_later(self) -> Self {
-        match self.recorded {
-            Some(index) => self.jump_to_index(index.saturating_add(1)),
-            None => self,
-        }
+        let next = self.recorded.map(|index| index.saturating_add(1));
+        let recorded = next.filter(|next| self.last_index().is_some_and(|last| *next <= last));
+        Cursor { recorded, ..self }
     }
 
-    /// Scrub to `index`, clamped to the timeline. The newest stop is live.
+    /// Scrub to the exact stop at `index`, clamped to the newest stop; an
+    /// empty timeline stays live.
     pub fn jump_to_index(self, index: u32) -> Self {
-        let head = self.stop_count().checked_sub(1);
-        let recorded = head.and_then(|head| (index < head).then_some(index));
-        Timeline { recorded, ..self }
+        let recorded = self.last_index().map(|last| index.min(last));
+        Cursor { recorded, ..self }
     }
 
     pub fn jump_to_live(self) -> Self {
-        Timeline {
+        Cursor {
             recorded: None,
             ..self
         }
     }
 
-    /// Scrub to the stop with this revision. A revision outside the window,
-    /// or the newest stop, is the live head: the cursor never lands on a
-    /// neighbour of a revision it cannot find.
+    /// Scrub to the stop with this revision. A revision outside the window
+    /// is live: the cursor never lands on a neighbour of a revision it
+    /// cannot find.
     pub fn jump_to_revision(self, revision: &str) -> Self {
-        match self.position(revision) {
-            Some(index) => self.jump_to_index(index),
-            None => self.jump_to_live(),
-        }
+        let recorded = self.position(revision);
+        Cursor { recorded, ..self }
     }
 
     /// Filter claims to those valid at `at`; `None` removes the filter.
     pub fn set_valid_time_filter(self, at: Option<i64>) -> Self {
-        Timeline { valid: at, ..self }
+        Cursor { valid: at, ..self }
     }
 
-    /// Return both cursors to the live head with no valid-time filter.
+    /// Return both cursors to live with no valid-time filter.
     pub fn clear_scrub(self) -> Self {
-        Timeline {
+        Cursor {
             recorded: None,
             valid: None,
             ..self
         }
+    }
+
+    fn last_index(&self) -> Option<u32> {
+        self.stop_count().checked_sub(1)
     }
 
     fn stop(&self, index: u32) -> Option<&Stop> {
@@ -187,10 +190,16 @@ impl Timeline {
     }
 }
 
+/// Stops ordered by sequence, deduplicated, the newest [`MAX_STOPS`] kept.
 fn ordered(mut stops: Vec<Stop>) -> Vec<Stop> {
     stops.sort_by_key(|stop| stop.sequence);
     stops.dedup_by_key(|stop| stop.sequence);
-    // Widening: every supported target's usize holds a u32.
-    let excess = stops.len().saturating_sub(MAX_STOPS as usize);
-    stops.split_off(excess)
+    let mut newest: Vec<Stop> = stops
+        .into_iter()
+        .rev()
+        .zip(0..MAX_STOPS)
+        .map(|(stop, _)| stop)
+        .collect();
+    newest.reverse();
+    newest
 }

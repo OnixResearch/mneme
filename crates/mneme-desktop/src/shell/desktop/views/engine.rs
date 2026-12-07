@@ -442,6 +442,12 @@ pub(in crate::shell::desktop) fn inspector_section(state: &State) -> iced::Eleme
         return push_inspector_messages(state, section).into();
     };
     section = section.push(inspector_return_row());
+    if let Some(claim) = inspector.claim() {
+        let record = mneme_desktop::model::views::epistemics::node_id(claim);
+        section = section.push(super::epistemics::inspect_button(
+            super::epistemics::Target::Record(record),
+        ));
+    }
     section = section.push(inspector_detail(state, inspector));
     push_inspector_messages(state, section).into()
 }
