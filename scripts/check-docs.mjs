@@ -35,7 +35,7 @@ async function walk(dir) {
 
 // Markdown documents are parsed once, by a CommonMark 0.31 block and inline
 // parser that follows the reference implementation (commonmark.js) and adds
-// GFM strikethrough and footnote-label exclusion. The checker reads three
+// GFM tables, strikethrough and footnote definitions. The checker reads three
 // things from a parsed document: the destinations of inline links, images and
 // link reference definitions; the heading IDs GitHub assigns; and the source
 // with code block lines blanked, for prose checks.
@@ -460,6 +460,9 @@ function removeDelimiter(state, delimiter) {
 // strikethrough extension, which pairs only runs of equal length. A matched
 // delimiter loses the characters it used; whatever remains renders as text.
 function processEmphasis(state, stackBottom) {
+  // Nothing above the bottom: return before walking down to it, so closing a
+  // link that adds no delimiter costs O(1) however many are outstanding.
+  if (state.delimiters === stackBottom) return;
   const openersBottom = new Map();
   let closer = state.delimiters;
   while (closer !== null && closer.prev !== stackBottom) closer = closer.prev;
@@ -598,13 +601,14 @@ function handleDelimiters(state, char) {
   state.delimiters = node.delimiter;
 }
 
-// The plain text GitHub renders for a block's inline content and the
-// destinations of its inline links and images. Code spans keep their
-// contents, links and images their label, autolinks their address; raw HTML
-// and the delimiters of emphasis, strong emphasis and strikethrough render no
-// text.
-function parseInline(subject, references) {
-  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations: [] };
+// The plain text GitHub renders for a block's inline content; the
+// destinations of its inline links and images are appended to `destinations`
+// (never spread into a call, whose argument count is bounded). Code spans keep
+// their contents, links and images their label, autolinks their address; raw
+// HTML and the delimiters of emphasis, strong emphasis and strikethrough render
+// no text.
+function parseInline(subject, references, destinations) {
+  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations };
   const ticks = backtickRuns(subject);
   while (state.pos < subject.length) {
     const char = subject[state.pos];
@@ -667,13 +671,12 @@ function parseInline(subject, references) {
     }
   }
   processEmphasis(state, null);
-  const text = state.nodes.map((node) => (node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text)).join('');
-  return { text, destinations: state.destinations };
+  return state.nodes.map((node) => (node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text)).join('');
 }
 
 const CODE_INDENT = 4;
 const isSpaceOrTab = (char) => char === ' ' || char === '\t';
-const reMaybeSpecial = /[#`~*+_=<>0-9|:-]/;
+const reMaybeSpecial = /[#`~*+_=<>0-9|:[-]/;
 const reNonSpace = /[^ \t\f\v\r\n]/;
 const reATXHeadingMarker = /^#{1,6}(?:[ \t]+|$)/;
 const reCodeFence = /^`{3,}(?!.*`)|^~{3,}/;
@@ -685,7 +688,7 @@ const reThematicBreak = /^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$|^(?:-[ \t]*){3,}$/
 const reBulletListMarker = /^[*+-]/;
 const reOrderedListMarker = /^(\d{1,9})([.)])/;
 const canContain = (parent, child) => (parent === 'list' ? child === 'item'
-  : (parent === 'document' || parent === 'blockquote' || parent === 'item') && child !== 'item');
+  : (parent === 'document' || parent === 'blockquote' || parent === 'item' || parent === 'footnote') && child !== 'item');
 const acceptsLines = (type) => type === 'paragraph' || type === 'code' || type === 'html';
 const listsMatch = (list, item) => list.listType === item.listType && list.delimiter === item.delimiter
   && list.bulletChar === item.bulletChar;
@@ -693,6 +696,8 @@ const listsMatch = (list, item) => list.listType === item.listType && list.delim
 // `---` or `...` line. It renders as a metadata table, never as Markdown.
 const reFrontMatterOpen = /^---[ \t]*$/;
 const reFrontMatterClose = /^(?:---|\.\.\.)[ \t]*$/;
+// A GFM footnote definition opener, as cmark-gfm's scan_footnote_definition.
+const reFootnoteDefinition = /^\[\^[^\] \t\r\n\0]+\]:[ \t]*/;
 // A GFM table delimiter row: cells of `-` with optional `:` at either end.
 const reTableDelimiterRow = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 
@@ -769,6 +774,18 @@ const blockStarts = [
     p.advanceOffset(p.line.length - p.offset, false);
     return 2;
   },
+  // A GFM footnote definition is a container, like a block quote: its lines
+  // after the first continue it when indented four columns, so a later
+  // paragraph indented four spaces is footnote text, not indented code.
+  (p) => {
+    const match = !p.indented && p.line.slice(p.nextNonspace).match(reFootnoteDefinition);
+    if (!match) return 0;
+    p.advanceNextNonspace();
+    p.advanceOffset(match[0].length, false);
+    p.closeUnmatchedBlocks();
+    p.addChild('footnote');
+    return 1;
+  },
   (p, container) => {
     if (p.indented && container.type !== 'list') return 0;
     const data = p.parseListMarker(container);
@@ -824,7 +841,8 @@ class BlockParser {
   lineNumber = -1;
 
   parse(text) {
-    const lines = text.split(/\r\n|\n|\r/);
+    // A leading byte-order mark is not content.
+    const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
     if (lines.at(-1) === '') lines.pop();
     const frontMatterEnd = reFrontMatterOpen.test(lines[0] ?? '')
       ? lines.findIndex((line, index) => index > 0 && reFrontMatterClose.test(line)) : -1;
@@ -913,6 +931,11 @@ class BlockParser {
       case 'heading':
       case 'thematic':
         return 1;
+      case 'footnote':
+        if (this.indent >= CODE_INDENT) this.advanceOffset(CODE_INDENT, true);
+        else if (this.blank) this.advanceNextNonspace();
+        else return 1;
+        return 0;
       case 'code':
         if (container.fenced) {
           const match = this.indent <= 3 && line[this.nextNonspace] === container.fenceChar
@@ -1173,15 +1196,14 @@ function markdownDocument(text) {
     if (node.type === 'table') {
       // Each cell is parsed alone; cells past the header's count are not rendered.
       for (const row of node.content.split('\n').slice(0, -1)) {
-        for (const cell of tableCells(row).slice(0, node.columns)) links.push(...parseInline(cell, blocks.references).destinations);
+        for (const cell of tableCells(row).slice(0, node.columns)) parseInline(cell, blocks.references, links);
       }
       continue;
     }
     if (node.type !== 'heading' && node.type !== 'paragraph') continue;
-    const inline = parseInline(node.content.trim(), blocks.references);
-    links.push(...inline.destinations);
+    const text = parseInline(node.content.trim(), blocks.references, links);
     if (node.type !== 'heading') continue;
-    const base = slug(inline.text);
+    const base = slug(text);
     let id = base;
     while (occurrences.has(id)) {
       occurrences.set(base, occurrences.get(base) + 1);

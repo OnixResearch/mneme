@@ -444,6 +444,53 @@ test('a link deactivates each earlier link opener once, so nested labels parse i
   succeeds({ status: result.status, output: `${result.stdout}${result.stderr}` });
 });
 
+test('closing a link that adds no emphasis delimiter skips the outstanding ones, so it parses in linear time', async (t) => {
+  const f = await fixture(t);
+  // Each plain link closes above every unmatched `*` opener. Linear parsing
+  // takes well under a second; walking the openers once per link
+  // (2.25 × 10^10 steps) takes tens of seconds.
+  const count = 150_000;
+  await f.write('docs/emphasis.md', `${'*a '.repeat(count)}${'[x](https://example.com) '.repeat(count)}\n`);
+  const result = spawnSync(process.execPath, [path.join(f.root, 'scripts/check-docs.mjs')], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.signal, null, 'the checker walked every outstanding delimiter on each link');
+  succeeds({ status: result.status, output: `${result.stdout}${result.stderr}` });
+});
+
+test('a footnote paragraph indented four spaces is footnote text whose links are checked, not indented code', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  const notes = (link) => [
+    'Text with a note.[^1]',
+    '',
+    '[^1]: First paragraph.',
+    '',
+    `    Second paragraph with [read](${link}).`,
+    '',
+    'Plain paragraph.',
+    '',
+    '    [code](gone.md)',
+    '',
+  ].join('\n');
+  await f.write('docs/notes.md', notes('a.md'));
+  succeeds(f.run());
+
+  await f.write('docs/notes.md', notes('missing-footnote.md'));
+  const result = f.run();
+  fails(result, /docs\/notes\.md: missing local link missing-footnote\.md$/m);
+  // Indented code outside a footnote still renders no link.
+  assert.doesNotMatch(result.output, /gone\.md/);
+});
+
+test('a leading byte-order mark never hides the first heading', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');
+  await f.write('README.md', anchorLinks('docs/bom.md', ['getting-started', 'getting-started-1']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/bom.md', ['getting-started-2']));
+  missingAnchors(f.run(), 'docs/bom.md', ['getting-started-2']);
+});
+
 test('link labels match under Unicode case folding, which keeps dotless ı apart from i', async (t) => {
   const f = await fixture(t);
   await f.write('docs/a.md', '# A\n');
