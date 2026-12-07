@@ -197,10 +197,12 @@ fn single_escape(code: char) -> Option<char> {
 ///
 /// A quote opens a scalar only where one may start: at the start of the
 /// line, after a `- ` or `? ` indicator, after a `:` followed by a blank, or
-/// in a flow collection after its `[`, `{` or a `,`. Elsewhere a quote is a
-/// character of a plain scalar, as in `it's`. Inside double quotes a
-/// backslash escapes the next character, and inside single quotes `''` is a
-/// quote; a `#` after a blank outside quotes starts a comment.
+/// in a flow collection after its `[`, `{` or a `,`, and after a node's
+/// anchor (`&name`) or tag (`!tag`, `!!str`, `!<tag:…>`) in any of those
+/// places. Elsewhere a quote is a character of a plain scalar, as in
+/// `it's`. Inside double quotes a backslash escapes the next character, and
+/// inside single quotes `''` is a quote; a `#` after a blank outside quotes
+/// starts a comment.
 fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
     let mut quote = quote;
     let mut may_start = quote.is_none();
@@ -233,6 +235,8 @@ fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
             }
             '#' if is_after_blank => return None,
             '"' | '\'' if may_start => quote = Some(character),
+            // A node's properties leave the scalar after them to start.
+            '&' | '!' if may_start => skip_property(character, &mut characters, flow > 0),
             '-' | '?' if may_start && is_blank_next => {}
             ':' if is_blank_next => may_start = true,
             '[' | '{' if may_start => flow = flow.saturating_add(1),
@@ -248,14 +252,49 @@ fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
     quote
 }
 
+/// Skip the rest of a node's anchor or tag, whose first character
+/// `indicator`, a `&` or `!`, was just read: a verbatim `!<…>` through its
+/// `>`, then up to the next blank, or in a flow collection the next `,`,
+/// `[`, `]`, `{` or `}`, which no anchor or tag holds.
+fn skip_property(
+    indicator: char,
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    is_in_flow: bool,
+) {
+    if indicator == '!' && characters.next_if_eq(&'<').is_some() {
+        while characters.next().is_some_and(|character| character != '>') {}
+    }
+    while characters
+        .next_if(|next| {
+            !matches!(next, ' ' | '\t')
+                && !(is_in_flow && matches!(next, ',' | '[' | ']' | '{' | '}'))
+        })
+        .is_some()
+    {}
+}
+
+/// `value` without the anchor and tag properties it may start with, each
+/// followed by blanks, as `&name !!seq [a, b]` is the list `[a, b]`.
+fn without_properties(value: &str) -> &str {
+    let mut rest = value;
+    while rest.starts_with(['&', '!']) {
+        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+        rest = rest
+            .get(end..)
+            .unwrap_or_default()
+            .trim_start_matches([' ', '\t']);
+    }
+    rest
+}
+
 /// The value a front matter line gives, after any `- ` item indicators and
-/// up to one `key:`.
+/// up to one `key:`, without its anchor and tag.
 fn value_of(trimmed: &str) -> &str {
     let mut rest = trimmed;
     while let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("-\t")) {
         rest = item.trim_start();
     }
-    rest.split_once(':').map_or(rest, |(_, value)| value).trim()
+    without_properties(rest.split_once(':').map_or(rest, |(_, value)| value).trim())
 }
 
 /// Whether a trimmed front matter line is an item of a block list.
@@ -382,7 +421,7 @@ impl Header {
                 .strip_prefix("- ")
                 .or_else(|| trimmed.strip_prefix("-\t"))
             {
-                let item = item.trim();
+                let item = without_properties(item.trim());
                 self.place = match quote {
                     Some(quote) => Place::Quoted {
                         quote,
@@ -420,12 +459,12 @@ impl Header {
                     && (name.trim().eq_ignore_ascii_case("tags")
                         || name.trim().eq_ignore_ascii_case("tag"))
             })
-            .map(|(_, value)| value.trim());
+            .map(|(_, value)| without_properties(value.trim()));
         // The flow list reads its own comments and quotes, so it starts from
-        // the raw line.
-        let raw = content
-            .split_once(':')
-            .map_or("", |(_, raw)| raw.trim_start_matches([' ', '\t']));
+        // the raw line after the value's anchor and tag.
+        let raw = content.split_once(':').map_or("", |(_, raw)| {
+            without_properties(raw.trim_start_matches([' ', '\t']))
+        });
         if tags_value.is_some() && raw.starts_with('[') {
             self.flow = Flow::default();
             if !self.flow.text(raw, tags) {
@@ -460,8 +499,11 @@ impl Header {
 /// One item of a flow list as it streams past, across lines.
 ///
 /// An item ends at a `,` or the list's `]` outside quotes and nested
-/// collections. A quoted item is read without its quotes, with `''` in single
-/// quotes standing for `'` and a YAML escape in double quotes decoded, so
+/// collections; inside a nested collection, which is never a tag, quoted
+/// scalars are still followed, so a `]` or `,` quoted there ends nothing. A
+/// node's anchor or tag before an item is not its text. A quoted item is read
+/// without its quotes, with `''` in single quotes standing for `'` and a
+/// YAML escape in double quotes decoded, so
 /// `"a\u0062"` is `ab`; an escape YAML does not define, text after its
 /// closing quote, a nested `[…]` or `{…}`, or a break inside the item, which
 /// YAML folds to a space, leaves no tag. Only characters a tag may hold are
@@ -481,6 +523,12 @@ struct Flow {
     skips_blanks: bool,
     /// Brackets and braces open inside the list.
     nesting: usize,
+    /// Inside a nested collection: the quote of an open quoted scalar,
+    /// whether a backslash in double quotes escapes the next character, and
+    /// whether a quoted scalar may start at the next character.
+    nested_quote: Option<char>,
+    is_nested_escaped: bool,
+    nested_may_start: bool,
     /// Whether the item's closing quote has passed.
     is_closed: bool,
     /// Whether a blank follows the item's text, so more text spoils it.
@@ -530,18 +578,24 @@ impl Flow {
                     self.is_closed = true;
                 }
                 Some(_) => self.push(character),
+                None if self.nesting > 0 => {
+                    if self.nested(character, &mut characters, is_after_blank) {
+                        break;
+                    }
+                }
                 None => match character {
                     '[' if !self.is_open => self.is_open = true,
                     '#' if is_after_blank => break,
-                    '"' | '\'' if self.nesting == 0 && self.item.is_empty() && !self.is_closed => {
+                    '"' | '\'' if self.item.is_empty() && !self.is_closed => {
                         self.quote = Some(character);
+                    }
+                    '&' | '!' if self.item.is_empty() && !self.is_closed => {
+                        skip_property(character, &mut characters, true);
                     }
                     '[' | '{' => {
                         self.nesting = self.nesting.saturating_add(1);
+                        self.nested_may_start = true;
                         self.is_spoiled = true;
-                    }
-                    ']' | '}' if self.nesting > 0 => {
-                        self.nesting = self.nesting.saturating_sub(1);
                     }
                     ']' => {
                         self.finish(tags);
@@ -563,6 +617,9 @@ impl Flow {
             }
             is_after_blank = matches!(character, ' ' | '\t');
         }
+        // An escaped line break inside a nested quoted scalar escapes
+        // nothing on the next line.
+        self.is_nested_escaped = false;
         match self.escape.take() {
             // An escaped line break joins the lines without a space.
             Some(Escape::Backslash) => self.skips_blanks = true,
@@ -586,6 +643,53 @@ impl Flow {
         if !self.is_spoiled {
             self.item.push(character);
         }
+    }
+
+    /// Read `character` inside a nested collection, whose quoted scalars are
+    /// followed so that only its own closing bracket or brace ends it;
+    /// whether a comment starts there.
+    fn nested(
+        &mut self,
+        character: char,
+        characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        is_after_blank: bool,
+    ) -> bool {
+        if let Some(quote) = self.nested_quote {
+            if self.is_nested_escaped {
+                self.is_nested_escaped = false;
+            } else if quote == '"' && character == '\\' {
+                self.is_nested_escaped = true;
+            } else if character == quote {
+                // In single quotes `''` stands for a quote and closes nothing.
+                let is_doubled = quote == '\'' && characters.next_if_eq(&'\'').is_some();
+                if !is_doubled {
+                    self.nested_quote = None;
+                    self.nested_may_start = false;
+                }
+            }
+            return false;
+        }
+        let is_blank_next = characters
+            .peek()
+            .is_none_or(|next| matches!(next, ' ' | '\t'));
+        match character {
+            '#' if is_after_blank => return true,
+            '"' | '\'' if self.nested_may_start => self.nested_quote = Some(character),
+            '&' | '!' if self.nested_may_start => skip_property(character, characters, true),
+            '[' | '{' => {
+                self.nesting = self.nesting.saturating_add(1);
+                self.nested_may_start = true;
+            }
+            ']' | '}' => {
+                self.nesting = self.nesting.saturating_sub(1);
+                self.nested_may_start = false;
+            }
+            ',' => self.nested_may_start = true,
+            ':' | '?' if is_blank_next => self.nested_may_start = true,
+            ' ' | '\t' => {}
+            _ => self.nested_may_start = false,
+        }
+        false
     }
 
     /// A blank after the item's text, which more text would follow.
@@ -925,6 +1029,49 @@ mod tests {
         assert_eq!(of_source(plain, crate::Format::Markdown), vec!["real"]);
         let nested = "---\nmeta:\n  notes: |\n    say \"hi\n  x: 1\ntags: [real]\n---\n";
         assert_eq!(of_source(nested, crate::Format::Markdown), vec!["real"]);
+    }
+
+    #[test]
+    fn a_quoted_scalar_after_an_anchor_or_tag_still_hides_its_lines() {
+        for properties in [
+            "&memo",
+            "!!str",
+            "!note",
+            "!<tag:yaml.org,2002:str>",
+            "&a !!str",
+        ] {
+            let source = format!(
+                "---\nnotes: {properties} \"line one\ntags: phantom\nline three\"\ntags: [real]\n---\n"
+            );
+            assert_eq!(
+                of_source(&source, crate::Format::Markdown),
+                vec!["real"],
+                "{properties}"
+            );
+        }
+        let item = "---\naliases:\n  - &a 'one\ntags: [phantom]'\ntags: &t [real]\n---\n";
+        assert_eq!(of_source(item, crate::Format::Markdown), vec!["real"]);
+        let flow = "---\naliases: [&a \"x\ntags: phantom\"]\ntags: !!seq\n  - &b \"kept\"\n---\n";
+        assert_eq!(of_source(flow, crate::Format::Markdown), vec!["kept"]);
+    }
+
+    #[test]
+    fn quotes_inside_a_nested_flow_collection_end_nothing() {
+        for source in [
+            "---\ntags: [[\"x]\", \"phantom\"], keep]\n---\n",
+            "---\ntags: [['x]', 'it''s]'], keep]\n---\n",
+            "---\ntags: [{a: \"},\\\"]\"}, keep]\n---\n",
+            "---\ntags: [[\"multi\nline]\"], keep]\n---\n",
+        ] {
+            assert_eq!(
+                of_source(source, crate::Format::Markdown),
+                vec!["keep"],
+                "{source:?}"
+            );
+        }
+        // A quote inside a nested plain scalar opens nothing.
+        let plain = "---\ntags: [[it's], keep]\n---\n";
+        assert_eq!(of_source(plain, crate::Format::Markdown), vec!["keep"]);
     }
 
     #[test]

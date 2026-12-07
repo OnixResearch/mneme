@@ -14,7 +14,7 @@ fn counted_motion_line_delete_and_insert_escape_update_the_source() {
     let mut state = State::initial();
     state.editing.writing = editing::Writing::Source;
     state.editing.vim = mneme_notes::editing::VimState::disabled().enable();
-    state.editor = iced::widget::text_editor::Content::with_text("one\ntwo\nthree");
+    state.editor = editing::EditorText::with_text("one\ntwo\nthree");
     for character in ['3', 'j'] {
         let _ = update(
             &mut state,
@@ -60,9 +60,8 @@ fn misspelling_palette_correction_edits_only_the_captured_word() {
     let mut state = State::initial();
     state.dictionary = Some(std::sync::Arc::new(synthetic()));
     state.spelling.is_enabled = true;
-    state.editor = iced::widget::text_editor::Content::with_text(
-        "hello wurld [[wurld]] https://wurld.example `wurld`",
-    );
+    state.editor =
+        editing::EditorText::with_text("hello wurld [[wurld]] https://wurld.example `wurld`");
     state.editor.move_to(iced::widget::text_editor::Cursor {
         position: iced::widget::text_editor::Position { line: 0, column: 8 },
         selection: None,
@@ -116,7 +115,7 @@ fn spelling_and_window_choices_reload_from_separate_settings_sections() {
         &mut state,
         Message::Editor(editing::EditorMessage::ToggleSpellcheck),
     );
-    state.editor = iced::widget::text_editor::Content::with_text("MnemeWord");
+    state.editor = editing::EditorText::with_text("MnemeWord");
     state.editor.move_to(iced::widget::text_editor::Cursor {
         position: iced::widget::text_editor::Position { line: 0, column: 4 },
         selection: None,
@@ -265,7 +264,7 @@ fn palette_bookmarks_open_the_note_heading_and_both_search_modes() {
         .expect("Alpha controller")
         .set_draft(source)
         .expect("draft with duplicate headings");
-    state.editor = iced::widget::text_editor::Content::with_text(source);
+    state.editor = editing::EditorText::with_text(source);
     state.refresh_preview();
     state.editor.move_to(iced::widget::text_editor::Cursor {
         position: iced::widget::text_editor::Position { line: 8, column: 0 },

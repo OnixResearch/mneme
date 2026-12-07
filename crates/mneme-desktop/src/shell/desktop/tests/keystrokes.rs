@@ -305,7 +305,7 @@ fn the_source_highlighter_opens_front_matter_only_when_it_closes() {
     use mneme_notes::editing::highlight::Category;
     let (_temp, state) = demo_state();
     let first_categories = |text: &str| {
-        let content = iced::widget::text_editor::Content::with_text(text);
+        let content = editing::EditorText::with_text(text);
         let mut highlighter = editing::SourceHighlighter::new(&editing::source_settings(
             &state,
             mneme_notes::Format::Markdown,
@@ -334,6 +334,33 @@ fn the_source_highlighter_opens_front_matter_only_when_it_closes() {
             None
         ]
     );
+}
+
+#[test]
+fn the_kept_front_matter_answer_follows_every_edit() {
+    use iced::widget::text_editor::{Action, Cursor, Edit, Position};
+    let markdown = mneme_notes::Format::Markdown;
+    let open = mneme_notes::editing::highlight::LineState::start(markdown);
+    let unclosed = mneme_notes::editing::highlight::LineState::without_front_matter(markdown);
+    let mut text = editing::EditorText::with_text("---\n# Heading\nbody");
+    assert_eq!(text.first_line_state(markdown), unclosed);
+    // A caret move keeps the text, and the answer stays right.
+    text.move_to(Cursor {
+        position: Position { line: 2, column: 4 },
+        selection: None,
+    });
+    text.perform(Action::Move(iced::widget::text_editor::Motion::End));
+    assert_eq!(text.first_line_state(markdown), unclosed);
+    text.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(
+        "\n---".to_owned(),
+    ))));
+    assert_eq!(
+        text.first_line_state(markdown),
+        open,
+        "typing the closer opens the front matter"
+    );
+    text.perform(Action::Edit(Edit::Backspace));
+    assert_eq!(text.first_line_state(markdown), unclosed);
 }
 
 #[test]

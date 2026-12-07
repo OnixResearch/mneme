@@ -17,6 +17,11 @@
 //! blank line. A line that does not continue a container ends it, and the
 //! fenced code inside it, and is then read afresh in the parent; only a line
 //! continuing an open paragraph may leave its containers open lazily.
+//! A line that continues every open container while a paragraph is open in
+//! the innermost one continues that paragraph unless it starts a block that
+//! may interrupt one: a list item interrupts a paragraph only when it has
+//! content and is a bullet or an ordered item numbered 1, so `2. text` after
+//! a paragraph line is more of that paragraph and opens no container.
 //! Indentation is ASCII spaces and tabs counted in columns, with a tab
 //! advancing to the next multiple of four; a tab only partly inside removed
 //! indentation leaves the rest of its columns as spaces, and any other
@@ -149,11 +154,25 @@ impl Scanner {
         self.classify(line).0
     }
 
-    /// What `line` is, and the bytes the scanner examined to decide.
-    fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, usize) {
+    /// What `line` is, and whether it continues the paragraph open before
+    /// it, in its own containers or lazily; the state after it.
+    pub(crate) fn line_in_paragraph<'a>(&mut self, line: &'a str) -> (Line<'a>, bool) {
+        let (kind, continues, _) = self.classify(line);
+        (kind, continues)
+    }
+
+    /// Whether the last line read left a paragraph open.
+    pub(crate) fn is_in_paragraph(&self) -> bool {
+        self.is_paragraph
+    }
+
+    /// What `line` is, whether it continues an open paragraph, and the bytes
+    /// the scanner examined to decide.
+    fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, bool, usize) {
         let mut cursor = Cursor::new(crate::lines::without_ending(line));
         let matched = self.matched(&mut cursor);
         let depth = self.containers.open.len();
+        let mut continues = false;
         let kind = match self.fence {
             Some(fence) if matched == depth => {
                 let (closes, work) = fence.closes(cursor.clone());
@@ -172,15 +191,21 @@ impl Scanner {
                 && !cursor.clone().starts_block() =>
             {
                 // A lazy continuation line keeps every container open.
+                continues = true;
                 Line::Text
             }
             Some(_) | None => {
+                // A paragraph open in the innermost container is one this
+                // line may continue rather than interrupt.
+                let mut is_continuing = self.is_paragraph && matched == depth;
                 self.fence = None;
                 self.close_from(matched);
-                self.open(&mut cursor)
+                let kind = self.open(&mut cursor, &mut is_continuing);
+                continues = is_continuing && self.is_paragraph;
+                kind
             }
         };
-        (kind, cursor.work)
+        (kind, continues, cursor.work)
     }
 
     /// How many of the open containers the line at `cursor` continues,
@@ -209,8 +234,11 @@ impl Scanner {
     }
 
     /// Open the containers and fence the rest of the line at `cursor` starts,
-    /// in the order they are written.
-    fn open<'a>(&mut self, cursor: &mut Cursor<'a>) -> Line<'a> {
+    /// in the order they are written. While `is_continuing`, the line is read
+    /// where an open paragraph may continue: a list item that may not
+    /// interrupt it, or a setext underline that ends it, opens nothing; a
+    /// container opened on the line clears it.
+    fn open<'a>(&mut self, cursor: &mut Cursor<'a>, is_continuing: &mut bool) -> Line<'a> {
         loop {
             if cursor.is_blank() {
                 self.is_paragraph = false;
@@ -219,11 +247,13 @@ impl Scanner {
             let base = cursor.column;
             let indent = cursor.indentation();
             if indent > MAX_INDENT {
-                // Indented code, or the continuation of an open paragraph.
+                // The continuation of an open paragraph, or indented code.
+                self.is_paragraph = *is_continuing;
                 return Line::Text;
             }
             if cursor.quote_marker() {
                 self.push(Container::Quote);
+                *is_continuing = false;
                 continue;
             }
             cursor.skip_blanks();
@@ -231,7 +261,16 @@ impl Scanner {
                 self.is_paragraph = false;
                 return Line::Text;
             }
+            if *is_continuing && is_underline(cursor.rest(), &mut cursor.work) {
+                // A setext heading underline ends the paragraph it is under.
+                self.is_paragraph = false;
+                return Line::Text;
+            }
             if let Some(length) = list_marker(cursor.rest(), &mut cursor.work) {
+                if *is_continuing && !interrupts_paragraph(cursor.rest(), length, &mut cursor.work)
+                {
+                    return Line::Text;
+                }
                 cursor.consume(length);
                 let after_marker = cursor.column;
                 let is_empty = cursor.is_blank();
@@ -243,6 +282,7 @@ impl Scanner {
                 };
                 let width = after_marker.saturating_add(gap).saturating_sub(base);
                 self.push(Container::Item(width));
+                *is_continuing = false;
                 if is_empty {
                     self.is_paragraph = false;
                     return Line::Text;
@@ -632,6 +672,34 @@ fn run(text: &str, character: u8, work: &mut usize) -> usize {
     length
 }
 
+/// Whether `text`, from its first non-blank on, is a setext heading
+/// underline: a run of `=` or of `-`, then only spaces and tabs.
+fn is_underline(text: &str, work: &mut usize) -> bool {
+    let Some(mark) = text
+        .bytes()
+        .next()
+        .filter(|byte| matches!(byte, b'=' | b'-'))
+    else {
+        return false;
+    };
+    let length = run(text, mark, work);
+    let suffix = text.get(length..).unwrap_or_default();
+    *work = work.saturating_add(suffix.len());
+    suffix.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+/// Whether the list item marker of `length` bytes that `text` starts with
+/// may interrupt a paragraph: the item has content, and it is a bullet or an
+/// ordered item numbered 1.
+fn interrupts_paragraph(text: &str, length: usize, work: &mut usize) -> bool {
+    let after = text.get(length..).unwrap_or_default();
+    *work = work.saturating_add(after.len());
+    let has_content = after.bytes().any(|byte| !matches!(byte, b' ' | b'\t'));
+    let digits = text.get(..length.saturating_sub(1)).unwrap_or_default();
+    let is_first = digits.is_empty() || digits.trim_start_matches('0') == "1";
+    has_content && is_first
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Line, Scanner};
@@ -795,6 +863,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_list_item_that_may_interrupt_a_paragraph_opens_one_after_it() {
+        assert_eq!(
+            kinds("paragraph\n2. ordinary\n   ~~~\n[[Old]]\n"),
+            vec!["text", "text", "open", "code"],
+            "`2.` continues the paragraph, so the fence is top-level"
+        );
+        for marker in ["10.", "0)", "-", "1.", "*"] {
+            assert_eq!(
+                kinds(&format!("paragraph\n{marker}\n   ~~~\nx\n")),
+                vec!["text", "text", "open", "code"],
+                "an empty {marker:?} item does not interrupt"
+            );
+        }
+        for marker in ["1.", "1)", "-", "+", "*"] {
+            assert_eq!(
+                kinds(&format!("paragraph\n{marker} item\n   ~~~\n[[Old]]\n")),
+                vec!["text", "text", "open", "text"],
+                "{marker:?} interrupts, so the fence is the item's and ends with it"
+            );
+        }
+        assert_eq!(
+            kinds("paragraph\n01. item\n    ~~~\nx\n"),
+            vec!["text", "text", "open", "text"],
+            "a leading zero still numbers the item 1"
+        );
+        assert_eq!(
+            kinds("> paragraph\n> 2. ordinary\n>    ~~~\n> code\n"),
+            vec!["text", "text", "open", "code"],
+            "the paragraph is open in the innermost container"
+        );
+        assert_eq!(
+            kinds("- a\n2. b\n   ~~~\n   code\n"),
+            vec!["text", "text", "open", "code"],
+            "a line that ends the paragraph's item starts a list of its own"
+        );
+        assert_eq!(
+            kinds("heading\n==\n2. item\n   ~~~\n   code\n"),
+            vec!["text", "text", "text", "open", "code"],
+            "a setext underline ends the paragraph"
+        );
+        assert_eq!(
+            kinds("paragraph\n\n2. item\n   ~~~\n   code\n"),
+            vec!["text", "text", "text", "open", "code"]
+        );
+    }
+
+    #[test]
     fn code_lines_drop_the_container_and_up_to_the_opening_indent() {
         let source = "> - ```\n>       deep\n>   flush\n>   \tx\n>  short\n";
         assert_eq!(
@@ -814,7 +929,7 @@ mod tests {
     fn nested_markers_on_one_line_cost_linear_work() {
         for count in [1_000_usize, 4_000] {
             let line = format!("{}text", "- ".repeat(count));
-            let (kind, work) = Scanner::default().classify(&line);
+            let (kind, _, work) = Scanner::default().classify(&line);
             assert_eq!(kind, Line::Text);
             assert!(
                 work <= line.len().saturating_mul(16),
@@ -862,7 +977,7 @@ mod tests {
             quoted.as_str(),
             "",
         ] {
-            let (kind, work) = scanner.classify(line);
+            let (kind, _, work) = scanner.classify(line);
             assert_eq!(kind, Line::Text, "{:?}", line.get(..8));
             assert!(
                 work <= line.len().saturating_add(1).saturating_mul(16),

@@ -53,8 +53,26 @@ impl Blocks {
     /// Whether the next `line` of the source is text rather than code, a
     /// comment or one of their delimiters.
     pub(crate) fn is_text(&mut self, line: &str) -> bool {
+        self.read(line).is_some()
+    }
+
+    /// The shape of the next `line` of the source among the paragraphs
+    /// around it when it is text, or `None` when it is code, a comment or one
+    /// of their delimiters.
+    fn read(&mut self, line: &str) -> Option<Shape> {
         match self {
-            Blocks::Markdown(scanner) => !scanner.line(line).is_code(),
+            Blocks::Markdown(scanner) => {
+                let (kind, continues) = scanner.line_in_paragraph(line);
+                (!kind.is_code()).then(|| {
+                    if continues {
+                        Shape::Continues
+                    } else if scanner.is_in_paragraph() {
+                        Shape::Starts
+                    } else {
+                        Shape::Alone
+                    }
+                })
+            }
             Blocks::AsciiDoc(open) => {
                 let delimiter = asciidoc_delimiter(line.trim_end());
                 match *open {
@@ -62,11 +80,12 @@ impl Blocks {
                         if delimiter == Some(opening) {
                             *open = None;
                         }
-                        false
+                        None
                     }
                     None => {
                         *open = delimiter;
-                        delimiter.is_none() && !line.starts_with("//")
+                        (delimiter.is_none() && !line.starts_with("//"))
+                            .then(|| asciidoc_shape(crate::lines::without_ending(line)))
                     }
                 }
             }
@@ -86,12 +105,13 @@ fn asciidoc_delimiter(line: &str) -> Option<(u8, usize)> {
 }
 
 /// One line of a source: the byte it starts at, the line with its ending,
-/// and its role.
+/// its role, and, when it is text, its shape among the paragraphs around it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Classified<'a> {
     pub(crate) start: usize,
     pub(crate) line: &'a str,
     pub(crate) role: Role,
+    shape: Shape,
 }
 
 /// The lines of a whole source in `format` and their roles, Markdown front
@@ -138,14 +158,19 @@ impl<'a> Iterator for Classify<'a> {
         let line = self.lines.next()?;
         let start = self.offset;
         self.offset = self.offset.saturating_add(line.len());
-        let role = if start < self.header_end {
-            Role::Header
-        } else if self.blocks.is_text(line) {
-            Role::Text
+        let (role, shape) = if start < self.header_end {
+            (Role::Header, Shape::Alone)
         } else {
-            Role::Code
+            self.blocks
+                .read(line)
+                .map_or((Role::Code, Shape::Alone), |shape| (Role::Text, shape))
         };
-        Some(Classified { start, line, role })
+        Some(Classified {
+            start,
+            line,
+            role,
+            shape,
+        })
     }
 }
 
@@ -163,67 +188,46 @@ pub(crate) struct Stretch<'a> {
 
 /// The stretches of a whole source in `format`.
 pub(crate) fn stretches(source: &str, format: crate::Format) -> Stretches<'_> {
-    Stretches::new(source, format, classify(source, format))
+    Stretches::new(source, classify(source, format))
 }
 
 /// The stretches of a body in `format` that front matter was cut from.
 pub(crate) fn body_stretches(body: &str, format: crate::Format) -> Stretches<'_> {
-    Stretches::new(body, format, classify_body(body, format))
+    Stretches::new(body, classify_body(body, format))
 }
 
 /// The stretches of a source; see [`stretches`].
 pub(crate) struct Stretches<'a> {
     source: &'a str,
-    format: crate::Format,
     lines: std::iter::Peekable<Classify<'a>>,
-    /// The block quote markers of the previous text line.
-    quotes: usize,
     /// Whether a later text line may still join the open stretch.
     joins: bool,
 }
 
 impl<'a> Stretches<'a> {
-    fn new(source: &'a str, format: crate::Format, lines: Classify<'a>) -> Stretches<'a> {
+    fn new(source: &'a str, lines: Classify<'a>) -> Stretches<'a> {
         Stretches {
             source,
-            format,
             lines: lines.peekable(),
-            quotes: 0,
             joins: false,
         }
-    }
-
-    /// The shape of a text line, and the quote depth it leaves.
-    fn shape(&mut self, line: &str) -> Shape {
-        let (shape, quotes) = shape(crate::lines::without_ending(line), self.format, self.quotes);
-        self.quotes = quotes;
-        shape
     }
 
     /// The first line of the next stretch, which later lines may join only
     /// when it is text that starts or continues a paragraph.
     pub(crate) fn open(&mut self) -> Option<Classified<'a>> {
         let first = self.lines.next()?;
-        self.joins = first.role == Role::Text
-            && matches!(self.shape(first.line), Shape::Starts | Shape::Continues);
-        if first.role != Role::Text {
-            self.quotes = 0;
-        }
+        self.joins =
+            first.role == Role::Text && matches!(first.shape, Shape::Starts | Shape::Continues);
         Some(first)
     }
 
     /// The next line of the open stretch, when it continues its paragraph;
     /// a line that does not is left to open the next stretch.
     fn extend(&mut self) -> Option<Classified<'a>> {
-        let next = self
-            .lines
-            .peek()
-            .copied()
-            .filter(|next| self.joins && next.role == Role::Text)?;
-        let quotes = self.quotes;
-        if self.shape(next.line) != Shape::Continues {
-            // The line is read again as the first of the next stretch.
-            self.quotes = quotes;
+        let next = self.lines.peek().copied().filter(|_| self.joins)?;
+        if next.role != Role::Text || next.shape != Shape::Continues {
+            // The line is the first of the next stretch.
             self.joins = false;
             return None;
         }
@@ -249,84 +253,40 @@ impl<'a> Iterator for Stretches<'a> {
 }
 
 /// How a text line sits among the paragraphs around it.
+///
+/// A Markdown line's shape is what [`crate::fence::Scanner`] makes of it in
+/// its containers, as CommonMark reads it: a line continues the paragraph
+/// above unless it starts a block that may interrupt one, so a `2.` item, a
+/// heading or rule indented four or more columns past its container, or a
+/// lazy line after a quote all continue it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
-    /// Only blanks, after any block quote markers.
+    /// An AsciiDoc line of only blanks.
     Blank,
-    /// A block of its own: a heading, a thematic break or setext underline,
-    /// an AsciiDoc block delimiter, attribute line or block title.
+    /// No paragraph: a blank Markdown line, a heading, a thematic break or
+    /// setext underline, an AsciiDoc block delimiter, attribute line or block
+    /// title.
     Alone,
-    /// The first line of a paragraph: a list item, or a deeper quote.
+    /// The first line of a paragraph, such as one in a new list item or quote.
     Starts,
     /// A line a paragraph above may continue into.
     Continues,
 }
 
-/// The shape of text `line` in `format`, after a line with `quotes` block
-/// quote markers, and its own quote markers.
-fn shape(line: &str, format: crate::Format, quotes: usize) -> (Shape, usize) {
-    match format {
-        crate::Format::Markdown => {
-            let (depth, content) = without_quotes(line);
-            let shape = if content.is_empty() {
-                Shape::Blank
-            } else if crate::editing::outline::is_markdown_heading(content) || is_break(content) {
-                Shape::Alone
-            } else if depth > quotes || crate::editing::outline::is_markdown_list_item(content) {
-                Shape::Starts
-            } else {
-                Shape::Continues
-            };
-            (shape, depth)
-        }
-        crate::Format::AsciiDoc => {
-            let shape = if crate::editing::outline::is_blank(line) {
-                Shape::Blank
-            } else if crate::editing::outline::is_asciidoc_title(line)
-                || crate::editing::outline::is_asciidoc_lead(line)
-                || crate::editing::outline::is_asciidoc_delimiter(line)
-            {
-                Shape::Alone
-            } else if crate::editing::outline::is_asciidoc_list_item(line) {
-                Shape::Starts
-            } else {
-                Shape::Continues
-            };
-            (shape, 0)
-        }
+/// The shape of text `line` of an AsciiDoc source, without its line ending.
+fn asciidoc_shape(line: &str) -> Shape {
+    if crate::editing::outline::is_blank(line) {
+        Shape::Blank
+    } else if crate::editing::outline::is_asciidoc_title(line)
+        || crate::editing::outline::is_asciidoc_lead(line)
+        || crate::editing::outline::is_asciidoc_delimiter(line)
+    {
+        Shape::Alone
+    } else if crate::editing::outline::is_asciidoc_list_item(line) {
+        Shape::Starts
+    } else {
+        Shape::Continues
     }
-}
-
-/// The block quote markers `line` starts with, and its content after them
-/// and the blanks around them.
-fn without_quotes(line: &str) -> (usize, &str) {
-    let mut depth = 0_usize;
-    let mut rest = line.trim_start_matches([' ', '\t']);
-    while let Some(after) = rest.strip_prefix('>') {
-        depth = depth.saturating_add(1);
-        rest = after.trim_start_matches([' ', '\t']);
-    }
-    (depth, rest.trim_end_matches([' ', '\t']))
-}
-
-/// Whether `content`, without the blanks around it, is a thematic break or a
-/// setext heading underline. A thematic break is three or more of one of
-/// `-`, `*` and `_`, with only spaces and tabs between them; an underline is
-/// a run of `=` or of `-`, with nothing between. A lone `_` or `*` is
-/// neither, so it continues the paragraph it is in.
-fn is_break(content: &str) -> bool {
-    let bytes = content.as_bytes();
-    let Some(mark) = bytes.first().copied() else {
-        return false;
-    };
-    let is_underline = matches!(mark, b'=' | b'-') && bytes.iter().all(|byte| *byte == mark);
-    let marks = bytes.iter().filter(|byte| **byte == mark).count();
-    let is_rule = matches!(mark, b'-' | b'*' | b'_')
-        && marks >= 3
-        && bytes
-            .iter()
-            .all(|byte| *byte == mark || matches!(byte, b' ' | b'\t'));
-    is_underline || is_rule
 }
 
 /// The inline code spans of one paragraph, found as a reader walks it.
@@ -666,9 +626,37 @@ mod tests {
             ("===", true),
             ("= =", false),
             ("_ _ x", false),
+            ("   ___", true),
+            ("    ___", false),
+            ("\t___", false),
+            ("    # x", false),
+            ("2. item", false),
+            ("1. item", true),
         ] {
-            assert_eq!(super::is_break(line), is_break, "{line:?}");
+            let source = format!("a\n{line}\nb\n");
+            let count = stretches(&source, crate::Format::Markdown).count();
+            assert_eq!(count > 1, is_break, "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_line_indented_four_columns_continues_the_paragraph_above() {
+        let source = "start ``open\n    ___\n[[Old]]\nend``\n";
+        let found: Vec<&str> = stretches(source, crate::Format::Markdown)
+            .map(|stretch| stretch.text)
+            .collect();
+        assert_eq!(found, vec![source]);
+        let quoted = "> start ``open\n>     ___\n> [[Old]]\n> end``\n";
+        assert_eq!(stretches(quoted, crate::Format::Markdown).count(), 1);
+        let listed = "- start\n\n     ___\n  after\n";
+        let found: Vec<&str> = stretches(listed, crate::Format::Markdown)
+            .map(|stretch| stretch.text)
+            .collect();
+        assert_eq!(
+            found,
+            vec!["- start\n", "\n", "     ___\n", "  after\n"],
+            "three columns past the item's content is still a break"
+        );
     }
 
     #[test]

@@ -108,7 +108,7 @@ pub(super) struct EditorState {
     pub(super) autosave_status: String,
     pub(super) writing: Writing,
     /// The source of the part open in the rendered view.
-    pub(super) part_editor: iced::widget::text_editor::Content,
+    pub(super) part_editor: EditorText,
     /// The source lines of that part; `None` while every part is rendered.
     pub(super) active_part: Option<std::ops::Range<usize>>,
     /// Set when the open part is the empty last line right under a part, so
@@ -738,7 +738,9 @@ pub(super) fn spelling_target_at_caret(state: &State) -> Option<SpellTarget> {
     }
     let dictionary = state.dictionary.as_ref()?;
     let cursor = state.editor.cursor().position;
-    let mut scanner = first_line_state(super::open_note_format(state), &state.editor);
+    let mut scanner = state
+        .editor
+        .first_line_state(super::open_note_format(state));
     for index in 0..cursor.line {
         if let Some(line) = state.editor.line(index) {
             let (_, next) = mneme_notes::editing::highlight::scan(scanner, &line.text);
@@ -896,7 +898,7 @@ fn reset(state: &mut State) {
 
 /// Show a newly loaded note's source with a fresh history.
 pub(super) fn load_source(state: &mut State, source: &str) {
-    state.editor = iced::widget::text_editor::Content::with_text(source);
+    state.editor = EditorText::with_text(source);
     reset(state);
 }
 
@@ -1077,7 +1079,7 @@ fn has_editable_note(state: &mut State) -> bool {
 
 /// Show a source in the editor with its caret, clamped to the text.
 fn load_snapshot(state: &mut State, restored: &mneme_notes::editing::undo::Snapshot) {
-    state.editor = iced::widget::text_editor::Content::with_text(&restored.source);
+    state.editor = EditorText::with_text(&restored.source);
     let line = restored
         .caret
         .line
@@ -1272,7 +1274,7 @@ pub(super) fn follow_caret(state: &mut State) {
         state.editing.is_appending = false;
     }
     if !is_same_part || state.editing.part_editor.text() != text {
-        state.editing.part_editor = iced::widget::text_editor::Content::with_text(&text);
+        state.editing.part_editor = EditorText::with_text(&text);
     }
     state
         .editing
@@ -2013,38 +2015,94 @@ impl PartialEq for SourceSettings {
 pub(super) fn source_settings(
     state: &State,
     format: mneme_notes::Format,
-    content: &iced::widget::text_editor::Content,
+    content: &EditorText,
 ) -> SourceSettings {
     SourceSettings {
         format,
-        first: first_line_state(format, content),
+        first: content.first_line_state(format),
         dictionary: state.dictionary.clone(),
         words: state.spelling_words.clone(),
         is_spellcheck_enabled: state.spelling.is_enabled,
     }
 }
 
-/// The highlight state the first line of `content`, a note in `format`,
-/// starts in: a `---` first line opens front matter only when a later line
-/// closes it with the delimiters [`mneme_notes::frontmatter`] accepts. Only
-/// text whose first line is `---` is read further, up to its closer.
-fn first_line_state(
-    format: mneme_notes::Format,
-    content: &iced::widget::text_editor::Content,
-) -> mneme_notes::editing::highlight::LineState {
-    let closes = format == mneme_notes::Format::Markdown
-        && content
+/// The text of the source or part editor, and whether its first line opens
+/// front matter that a later line closes, kept from the first time it is
+/// asked until the text changes.
+///
+/// Every change to the text goes through [`EditorText::perform`] or a new
+/// value, which forget the kept answer, so drawing the editor again for an
+/// unrelated reason reads no line past the first to choose its highlighting,
+/// however long a note with an unclosed `---` is.
+#[derive(Default)]
+pub(super) struct EditorText {
+    content: iced::widget::text_editor::Content,
+    has_header: std::cell::Cell<Option<bool>>,
+}
+
+impl EditorText {
+    pub(super) fn with_text(text: &str) -> EditorText {
+        EditorText {
+            content: iced::widget::text_editor::Content::with_text(text),
+            has_header: std::cell::Cell::new(None),
+        }
+    }
+
+    /// Perform one editor action; an edit forgets whether the text has a
+    /// header.
+    pub(super) fn perform(&mut self, action: iced::widget::text_editor::Action) {
+        if matches!(action, iced::widget::text_editor::Action::Edit(_)) {
+            self.has_header.set(None);
+        }
+        self.content.perform(action);
+    }
+
+    /// Move the caret and selection, which leaves the text as it is.
+    pub(super) fn move_to(&mut self, cursor: iced::widget::text_editor::Cursor) {
+        self.content.move_to(cursor);
+    }
+
+    /// The highlight state the first line of the text, a note in `format`,
+    /// starts in: a `---` first line opens front matter only when a later
+    /// line closes it with the delimiters [`mneme_notes::frontmatter`]
+    /// accepts.
+    pub(super) fn first_line_state(
+        &self,
+        format: mneme_notes::Format,
+    ) -> mneme_notes::editing::highlight::LineState {
+        if format == mneme_notes::Format::Markdown && self.has_header() {
+            mneme_notes::editing::highlight::LineState::start(format)
+        } else {
+            mneme_notes::editing::highlight::LineState::without_front_matter(format)
+        }
+    }
+
+    /// Whether the first line opens front matter that a later line closes.
+    /// Only text whose first line is `---` is read further, up to its
+    /// closer, and only once for each text.
+    fn has_header(&self) -> bool {
+        if let Some(has_header) = self.has_header.get() {
+            return has_header;
+        }
+        let content = &self.content;
+        let has_header = content
             .line(0)
             .is_some_and(|first| mneme_notes::frontmatter::is_opener(&first.text))
-        && (1..content.line_count()).any(|index| {
-            content
-                .line(index)
-                .is_some_and(|line| mneme_notes::frontmatter::is_closer(&line.text))
-        });
-    if closes {
-        mneme_notes::editing::highlight::LineState::start(format)
-    } else {
-        mneme_notes::editing::highlight::LineState::without_front_matter(format)
+            && (1..content.line_count()).any(|index| {
+                content
+                    .line(index)
+                    .is_some_and(|line| mneme_notes::frontmatter::is_closer(&line.text))
+            });
+        self.has_header.set(Some(has_header));
+        has_header
+    }
+}
+
+impl std::ops::Deref for EditorText {
+    type Target = iced::widget::text_editor::Content;
+
+    fn deref(&self) -> &Self::Target {
+        &self.content
     }
 }
 

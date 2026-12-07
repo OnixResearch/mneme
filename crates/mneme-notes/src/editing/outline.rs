@@ -133,7 +133,9 @@ pub(crate) fn is_blank(line: &str) -> bool {
 /// `source` with `text` added as a part of its own right after the part that
 /// holds line `line` (after `line` itself when it is blank or past the last
 /// part), with blank lines around it where needed; and the zero-based line
-/// `text` starts on. Every other byte of `source` is kept.
+/// `text` starts on. Lines are those [`crate::lines`] splits, and the line
+/// breaks added are the source's own, the first line's ending or `\n`. Every
+/// other byte of `source` is kept.
 #[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
 pub fn insert_part(
     source: &str,
@@ -145,32 +147,36 @@ pub fn insert_part(
         .into_iter()
         .find(|part| part.contains(&line))
         .map_or(line.saturating_add(1), |part| part.end);
+    let ending = crate::lines::of(source)
+        .next()
+        .map(crate::lines::ending)
+        .filter(|ending| !ending.is_empty())
+        .unwrap_or("\n");
     // The byte offset where line `after` starts, or the end of the source.
-    let at = source
-        .match_indices('\n')
-        .nth(after.saturating_sub(1))
-        .map_or(source.len(), |(index, _)| index + 1)
+    let at = crate::lines::of(source)
+        .take(after)
+        .map(str::len)
+        .fold(0_usize, usize::saturating_add)
         .min(source.len());
     let (before, rest) = source.split_at(at);
-    let is_after_content = before
-        .trim_end_matches('\n')
-        .rsplit('\n')
+    let last = crate::lines::of(before).last();
+    let is_after_content = last.is_some_and(|last| !is_blank(last));
+    let is_before_content = crate::lines::of(rest)
         .next()
-        .is_some_and(|last| !is_blank(last));
-    let is_before_content = rest.split('\n').next().is_some_and(|next| !is_blank(next));
+        .is_some_and(|next| !is_blank(next));
     let mut inserted = String::with_capacity(source.len() + text.len() + 4);
     inserted.push_str(before);
-    if !before.is_empty() && !before.ends_with('\n') {
-        inserted.push('\n');
+    if last.is_some_and(|last| crate::lines::ending(last).is_empty()) {
+        inserted.push_str(ending);
     }
-    if is_after_content && !before.ends_with("\n\n") {
-        inserted.push('\n');
+    if is_after_content {
+        inserted.push_str(ending);
     }
-    let start = inserted.matches('\n').count();
+    let start = crate::lines::of(&inserted).count();
     inserted.push_str(text);
-    inserted.push('\n');
+    inserted.push_str(ending);
     if is_before_content {
-        inserted.push('\n');
+        inserted.push_str(ending);
     }
     inserted.push_str(rest);
     (inserted, start)
@@ -204,19 +210,19 @@ pub(crate) fn is_markdown_heading(line: &str) -> bool {
     (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' '))
 }
 
+/// Whether `line` starts with a list item marker: `-`, `*` or `+`, or digits
+/// and `.` or `)`, then a space or a tab.
 pub(crate) fn is_markdown_list_item(line: &str) -> bool {
     let trimmed = line.trim_start();
-    if ["- ", "* ", "+ "]
-        .iter()
-        .any(|marker| trimmed.starts_with(marker))
-    {
-        return true;
-    }
     let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0
-        && [". ", ") "]
-            .iter()
-            .any(|marker| trimmed[digits..].starts_with(marker))
+    let marker = match trimmed.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => 1,
+        _ if digits > 0 && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')')) => {
+            digits + 1
+        }
+        _ => return false,
+    };
+    matches!(trimmed.as_bytes().get(marker), Some(b' ' | b'\t'))
 }
 
 fn is_indented(line: &str) -> bool {
@@ -552,6 +558,21 @@ mod tests {
             parts(source, crate::Format::Markdown),
             vec![0..3, 3..4, 4..5]
         );
+        let insert =
+            |source: &str, line: usize| insert_part(source, crate::Format::Markdown, line, "NEW");
+        assert_eq!(
+            insert(source, 1),
+            ("---\ra: b\r---\r\rNEW\r\r# Real\rtext\r".to_owned(), 4),
+            "right after the front matter, not at the end"
+        );
+        assert_eq!(
+            insert("---\ra: b\r---\r# Real", 3),
+            ("---\ra: b\r---\r# Real\r\rNEW\r".to_owned(), 5)
+        );
+        assert_eq!(
+            insert("A\r\n\r\nB\r\n", 0),
+            ("A\r\n\r\nNEW\r\n\r\nB\r\n".to_owned(), 2)
+        );
     }
 
     #[test]
@@ -563,6 +584,11 @@ mod tests {
         assert_eq!(
             split("- ~~~\n  code\n```\nfenced\n```\n", crate::Format::Markdown),
             vec!["- ~~~|  code", "```|fenced|```"]
+        );
+        assert_eq!(
+            split("-\t~~~\n\tcode\n# Real\nafter\n", crate::Format::Markdown),
+            vec!["-\t~~~|\tcode", "# Real", "after"],
+            "a tab after the marker makes a list item too"
         );
     }
 }

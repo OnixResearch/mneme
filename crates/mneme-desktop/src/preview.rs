@@ -348,7 +348,11 @@ pub fn parse_parts(format: mneme_notes::Format, source: &str) -> Rendered {
             }],
         };
     }
-    let lines: Vec<&str> = source.lines().collect();
+    // The parts count lines as the notes core splits them, so a bare `\r`
+    // ends a line here too.
+    let lines: Vec<&str> = mneme_notes::lines::of(source)
+        .map(mneme_notes::lines::without_ending)
+        .collect();
     let ranges = mneme_notes::editing::outline::parts(source, format);
     let mut rendered = Rendered {
         blocks: Vec::with_capacity(ranges.len()),
@@ -2046,6 +2050,25 @@ ____
             rendered.blocks.last(),
             Some(Block::Footnotes { entries }) if entries.len() == 1 && entries[0].text == "A retained note."
         ));
+    }
+
+    #[test]
+    fn bare_carriage_returns_end_the_lines_of_rendered_parts() {
+        let rendered = parse_parts(mneme_notes::Format::Markdown, "---\ra: b\r---\r# Real");
+        let lines: Vec<std::ops::Range<usize>> = rendered
+            .parts
+            .iter()
+            .map(|part| part.lines.clone())
+            .collect();
+        assert_eq!(lines, vec![0..3, 3..4]);
+        let heading = rendered.parts.get(1).map(|part| part.blocks.clone());
+        assert_eq!(
+            heading.and_then(|blocks| rendered.blocks.get(blocks).map(<[Block]>::to_vec)),
+            Some(vec![Block::Heading {
+                level: 1,
+                text: "Real".to_owned()
+            }])
+        );
     }
 
     #[test]

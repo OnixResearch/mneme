@@ -318,6 +318,51 @@ fn uuid_references_skip_multi_backtick_spans_and_fence_info() {
 }
 
 #[test]
+fn an_ordered_item_not_numbered_one_does_not_interrupt_a_paragraph() {
+    // `2.` continues the paragraph, so `~~~` opens a top-level fence that
+    // holds the link.
+    let source = "paragraph\n2. ordinary\n   ~~~\n[[Old]] #hidden ((abc123))\n";
+    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(source, Format::Markdown),
+        Vec::<String>::new()
+    );
+    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    // Numbered 1, the item interrupts: the fence is the item's, and the
+    // unindented line ends both.
+    let first = "paragraph\n1. ordinary\n   ~~~\n[[Old]]\n";
+    assert_eq!(
+        rename(first, Format::Markdown),
+        Some(first.replacen("[[Old]]", "[[New]]", 1))
+    );
+    // The same paragraph rule holds for inline code across the lines.
+    let spanned = "start ``open\n2. ordinary\n[[Old]] #hidden\nend``\n";
+    assert_eq!(rename(spanned, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(spanned, Format::Markdown),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_indented_rule_does_not_end_an_inline_code_span() {
+    let source = "start ``open\n    ___\n[[Old]] #hidden\nend``\n";
+    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(source, Format::Markdown),
+        Vec::<String>::new()
+    );
+    let heading = "start ``open\n    # not a heading\n[[Old]]\nend``\n";
+    assert_eq!(rename(heading, Format::Markdown), None);
+    let ruled = "start ``open\n   ___\n[[Old]]\nend``\n";
+    assert_eq!(
+        rename(ruled, Format::Markdown),
+        Some(ruled.replacen("[[Old]]", "[[New]]", 1)),
+        "three columns of indentation still make a thematic break"
+    );
+}
+
+#[test]
 fn front_matter_never_reaches_the_body_fence_scanner() {
     let source = "---\nnotes: |\n  ~~~\n---\n~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]] #real\n";
     assert_eq!(

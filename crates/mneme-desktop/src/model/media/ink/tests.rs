@@ -378,6 +378,34 @@ fn a_markdown_thematic_break_is_not_code() {
 }
 
 #[test]
+fn an_ordered_item_not_numbered_one_leaves_a_following_fence_top_level() {
+    assert_eq!(
+        markdown_embeds("paragraph\n2. ordinary\n   ~~~\n![code](OLD)\n"),
+        None,
+        "`2.` continues the paragraph, so the fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("paragraph\n1. ordinary\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "paragraph\n1. ordinary\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the item numbered 1 holds the fence, and the line ends both"
+    );
+}
+
+#[test]
+fn an_indented_rule_does_not_end_an_inline_code_span() {
+    assert_eq!(
+        markdown_embeds("start ``open\n    ___\n![code](OLD)\nend``\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("start ``open\n   ___\n![prose](OLD)\nend``\n"),
+        Some(with_targets("start ``open\n   ___\n![prose](NEW)\nend``\n"))
+    );
+}
+
+#[test]
 fn markdown_fenced_code_follows_the_shared_fence_rule() {
     assert_eq!(
         markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),

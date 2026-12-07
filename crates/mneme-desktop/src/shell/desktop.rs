@@ -603,7 +603,7 @@ struct State {
     /// One-based result line to place under the editor caret after a note load.
     pending_search_line: Option<(mneme_core::RecordId, usize)>,
     controller: Option<mneme_desktop::model::WorkspaceController>,
-    editor: iced::widget::text_editor::Content,
+    editor: editing::EditorText,
     preview: Vec<mneme_desktop::preview::Block>,
     /// The parts of the rendered view and the blocks each one renders.
     preview_parts: Vec<mneme_desktop::preview::Part>,
@@ -1877,9 +1877,9 @@ fn read_all_panels(
 /// Rebuilding the `Content` moves the cursor to the start of the document, so
 /// a background refresh that finds the same text must leave the buffer alone
 /// (DesktopAudit-11).
-fn replace_editor_text(editor: &mut iced::widget::text_editor::Content, text: &str) {
+fn replace_editor_text(editor: &mut editing::EditorText, text: &str) {
     if editor.text() != text {
-        *editor = iced::widget::text_editor::Content::with_text(text);
+        *editor = editing::EditorText::with_text(text);
     }
 }
 
