@@ -5,10 +5,9 @@
 //! running executable, and passes both into `mneme_eval::scalingstages`.
 #![forbid(unsafe_code)]
 
-use mneme_eval::scalingstages;
-
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-type Flags = std::collections::BTreeMap<String, std::ffi::OsString>;
+type Flags = std::collections::BTreeMap<&'static str, std::ffi::OsString>;
+type Report = mneme_eval::scalingstages::MeasureReport;
 
 const USAGE: &str = "usage:
   first-journey-stages seed --vault DIR --notes N [--seed U64] [--json PATH]
@@ -19,6 +18,7 @@ const DEFAULT_SEED: u64 = 169;
 const DEFAULT_WARMUP: u64 = 2;
 const DEFAULT_SAMPLES: u64 = 10;
 
+#[allow(unknown_lints, ambient_env)] // the process boundary reads its own command line
 fn main() -> std::process::ExitCode {
     let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match execute(&arguments) {
@@ -35,16 +35,17 @@ fn main() -> std::process::ExitCode {
 }
 
 /// `--flag value` pairs after the subcommand, each flag at most once.
-fn flags(arguments: &[std::ffi::OsString], allowed: &[&str]) -> Result<Flags> {
+fn flags(arguments: &[std::ffi::OsString], allowed: &[&'static str]) -> Result<Flags> {
     let mut parsed = Flags::new();
     let mut rest = arguments.iter();
     while let Some(flag) = rest.next() {
         let flag = flag.to_str().ok_or(USAGE)?;
-        if !allowed.contains(&flag) {
-            return Err(format!("unknown argument {flag}\n{USAGE}").into());
-        }
+        let known = allowed
+            .iter()
+            .find(|allowed| **allowed == flag)
+            .ok_or_else(|| format!("unknown argument {flag}\n{USAGE}"))?;
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
-        if parsed.insert(flag.to_owned(), value.clone()).is_some() {
+        if parsed.insert(*known, value.clone()).is_some() {
             return Err(format!("{flag} given twice").into());
         }
     }
@@ -80,19 +81,19 @@ fn execute(arguments: &[std::ffi::OsString]) -> Result<bool> {
         Some("seed") => seed(rest),
         Some("measure") => measure(rest),
         Some("gate") => gate(rest),
-        _ => Err(USAGE.into()),
+        Some(_) | None => Err(USAGE.into()),
     }
 }
 
 fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--notes", "--seed", "--json"])?;
-    let options = scalingstages::SeedOptions {
+    let options = mneme_eval::scalingstages::SeedOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         notes: number(&flags, "--notes", None)?,
         seed: number(&flags, "--seed", Some(DEFAULT_SEED))?,
         executable: std::env::current_exe()?,
     };
-    let receipt = scalingstages::seed_vault(&options)?;
+    let receipt = mneme_eval::scalingstages::seed_vault(&options)?;
     write_json(path(&flags, "--json").as_deref(), &receipt)?;
     Ok(true)
 }
@@ -102,13 +103,13 @@ fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
 /// `gate` decides the rule.
 fn measure(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--warmup", "--samples", "--json"])?;
-    let options = scalingstages::MeasureOptions {
+    let options = mneme_eval::scalingstages::MeasureOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         warmup: number(&flags, "--warmup", Some(DEFAULT_WARMUP))?,
         samples: number(&flags, "--samples", Some(DEFAULT_SAMPLES))?,
         executable: std::env::current_exe()?,
     };
-    let report = scalingstages::measure_vault(&options)?;
+    let report = mneme_eval::scalingstages::measure_vault(&options)?;
     let output = path(&flags, "--json");
     match output.as_deref() {
         Some(output) => {
@@ -122,7 +123,7 @@ fn measure(arguments: &[std::ffi::OsString]) -> Result<bool> {
 
 /// Read one tier's report; a missing flag or an unreadable file is part of
 /// the verdict, not an early exit.
-fn tier_report(flags: &Flags, flag: &str) -> Option<Result<scalingstages::MeasureReport, String>> {
+fn tier_report(flags: &Flags, flag: &str) -> Option<Result<Report, String>> {
     let path = path(flags, flag)?;
     Some(
         std::fs::read(&path)
@@ -134,13 +135,11 @@ fn tier_report(flags: &Flags, flag: &str) -> Option<Result<scalingstages::Measur
     )
 }
 
-fn input(
-    report: Option<&Result<scalingstages::MeasureReport, String>>,
-) -> scalingstages::TierInput<'_> {
+fn input(report: Option<&Result<Report, String>>) -> mneme_eval::scalingstages::TierInput<'_> {
     match report {
-        None => scalingstages::TierInput::Missing,
-        Some(Err(error)) => scalingstages::TierInput::Unreadable(error),
-        Some(Ok(report)) => scalingstages::TierInput::Report(report),
+        None => mneme_eval::scalingstages::TierInput::Missing,
+        Some(Err(error)) => mneme_eval::scalingstages::TierInput::Unreadable(error),
+        Some(Ok(report)) => mneme_eval::scalingstages::TierInput::Report(report),
     }
 }
 
@@ -156,11 +155,20 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
         tier_report(&flags, "--tier-100k"),
     ];
     let [baseline, middle, scaled] = &reports;
-    let verdict = scalingstages::FROZEN_RULE.evaluate([
+    let rule = mneme_eval::scalingstages::FROZEN_RULE;
+    let verdict = rule.evaluate([
         input(baseline.as_ref()),
         input(middle.as_ref()),
         input(scaled.as_ref()),
     ]);
+    debug_assert_eq!(
+        verdict.tiers, rule.tiers,
+        "the verdict covers the frozen tiers"
+    );
+    debug_assert!(
+        !verdict.passed || reports.iter().all(Option::is_some),
+        "a pass needs every tier's report"
+    );
     if let Some(output) = path(&flags, "--json") {
         write_json(Some(&output), &verdict)?;
     }
@@ -171,7 +179,7 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
     Ok(verdict.passed)
 }
 
-fn print_outcome(label: &str, outcome: &scalingstages::RuleOutcome) {
+fn print_outcome(label: &str, outcome: &mneme_eval::scalingstages::RuleOutcome) {
     let value = |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
     println!(
         "{label} {:<12} {:<17} notes {:>6} observed {:>12} limit {:>12} {:?}: {}",
@@ -185,64 +193,94 @@ fn print_outcome(label: &str, outcome: &scalingstages::RuleOutcome) {
     );
 }
 
-fn print_summary(report: &scalingstages::MeasureReport) {
-    let load = |centis: Option<u64>| {
-        centis.map_or("-".to_owned(), |centis| {
-            format!("{}.{:02}", centis / 100, centis % 100)
-        })
-    };
-    let build = &report.host.build;
+/// `+dirty` or `+unknown` after a revision whose tree was not clean.
+fn dirty_suffix(dirty: Option<bool>) -> &'static str {
+    match dirty {
+        Some(false) => "",
+        Some(true) => "+dirty",
+        None => "+unknown",
+    }
+}
+
+/// A load in hundredths as a decimal, or `-` when unread.
+fn display_load(centis: Option<u64>) -> String {
+    centis.map_or("-".to_owned(), |centis| {
+        format!("{}.{:02}", centis / 100, centis % 100)
+    })
+}
+
+/// The tier, its loads and admission, and the storage holding it.
+fn print_header(report: &Report) {
+    let host = &report.host;
     println!(
-        "notes {} | load1 start {} end {} | admitted {} | build {}{} engine {} | exe sha256 {} | \
-         fs {}",
+        "notes {} | load1 start {} end {} | admitted {} | fs {} storage {}",
         report.notes,
-        load(report.host.load1_centis),
-        load(report.load1_end_centis),
+        display_load(host.load1_centis),
+        display_load(report.load1_end_centis),
         report.admitted,
+        host.filesystem.as_deref().unwrap_or("unknown"),
+        host.storage_id.as_deref().unwrap_or("unknown"),
+    );
+}
+
+/// What built the executable that measured the tier.
+fn print_build(build: &mneme_eval::scalingstages::BuildIdentity) {
+    println!(
+        "build {}{} ({:?}) | rats {}{} pin {} | engine {} | exe sha256 {}",
         build.build_source_rev,
-        match build.build_source_dirty {
-            Some(false) => "",
-            Some(true) => "+dirty",
-            None => "+unknown",
-        },
+        dirty_suffix(build.build_source_dirty),
+        build.source_origin,
+        build.rats_rev,
+        dirty_suffix(build.rats_dirty),
+        build.rats_pinned_rev,
         build.compiled_engine_rev,
         build.executable_sha256,
-        report.host.filesystem.as_deref().unwrap_or("unknown"),
     );
+}
+
+/// One operation's percentiles.
+fn print_operation(operation: &mneme_eval::scalingstages::OperationReport) {
+    println!(
+        "{:<17} p50 {:>11} ms  p95 {:>11} ms  admitted {}/{}",
+        operation.operation,
+        mneme_eval::scalingstages::display_ms(operation.p50_ns),
+        mneme_eval::scalingstages::display_ms(operation.p95_ns),
+        operation.admitted_calls,
+        operation.calls.len(),
+    );
+}
+
+/// The stage diagnostic of one operation's median call.
+fn print_diagnostic(diagnostic: &mneme_eval::scalingstages::StageDiagnostic) {
+    let reads = diagnostic
+        .replayed_snapshot_reads
+        .map_or("uncounted".to_owned(), |reads| reads.to_string());
+    let parts: Vec<String> = diagnostic
+        .stages
+        .iter()
+        .map(|stage| {
+            let elapsed = mneme_eval::scalingstages::display_ms(stage.elapsed_ns);
+            format!("{}×{} {elapsed}", stage.stage, stage.calls)
+        })
+        .collect();
+    println!(
+        "    diagnostic ({:?}, sample {}): replayed snapshot reads {reads}; {}",
+        diagnostic.method,
+        diagnostic.sample,
+        parts.join(", ")
+    );
+}
+
+fn print_summary(report: &Report) {
+    print_header(report);
+    print_build(&report.host.build);
     for operation in &report.operations {
-        let admitted = operation.admitted_calls;
-        println!(
-            "{:<17} p50 {:>11} ms  p95 {:>11} ms  admitted {admitted}/{}",
-            operation.operation,
-            scalingstages::display_ms(operation.p50_ns),
-            scalingstages::display_ms(operation.p95_ns),
-            operation.calls.len(),
-        );
+        print_operation(operation);
         if let Some(diagnostic) = &operation.diagnostic {
-            let reads = diagnostic
-                .replayed_snapshot_reads
-                .map_or("uncounted".to_owned(), |reads| reads.to_string());
-            let parts: Vec<String> = diagnostic
-                .stages
-                .iter()
-                .map(|stage| {
-                    format!(
-                        "{}×{} {}",
-                        stage.stage,
-                        stage.calls,
-                        scalingstages::display_ms(stage.elapsed_ns)
-                    )
-                })
-                .collect();
-            println!(
-                "    diagnostic ({:?}, sample {}): replayed snapshot reads {reads}; {}",
-                diagnostic.method,
-                diagnostic.sample,
-                parts.join(", ")
-            );
+            print_diagnostic(diagnostic);
         }
     }
-    for outcome in scalingstages::FROZEN_RULE.tier_checks(report) {
+    for outcome in mneme_eval::scalingstages::FROZEN_RULE.tier_checks(report) {
         print_outcome("tier diagnostic", &outcome);
     }
     println!("the gate needs all three tiers: run `first-journey-stages gate`");
