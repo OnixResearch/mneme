@@ -1,23 +1,34 @@
 //! `mneme_blast_radius`: a counterfactual retraction over the pinned
 //! single-scope view. Nothing is written.
 //!
-//! The view's records form one finite support hypergraph, built as retention's
-//! well-founded withdrawal builds it (`mneme-retention`
-//! `contraction::compute_grounded_set`): a source without a foreign parent,
-//! an episode without dependencies and every record kind that needs no support
-//! are grounded leaves; a derived source depends on its parent; an episode on
-//! its source and related records; evidence on its source and ancestry; a
-//! complete derivation on all of its premises; an unretracted assertion on any
-//! one of its supporting evidence records or concluding derivations. A record
-//! already withdrawn is not a node, and a premise outside the scoped view never
-//! grounds. Groundedness is the least fixpoint from the leaves, so an
-//! unfounded support cycle never grounds.
+//! Two questions are kept apart, as retention keeps them apart:
 //!
-//! Retracting the target removes it from the graph. A current belief in the
-//! target's transitive dependency closure, with every intermediate record
-//! kept, is collapsing when it was grounded before and is not after,
-//! surviving when it is still grounded (its witness roots are reported), and
-//! unknown when a limit or an unreadable record left its standing undecided.
+//! - **Which beliefs are affected** is retention's dependency closure
+//!   (`mneme-retention` `dependencies_for_sources`): a derived source depends
+//!   on its parent, a recognition run on its input and output sources, a
+//!   recognition segment on its sources and run, an episode on its source and
+//!   related records, evidence on its source and ancestry whatever its
+//!   relation (a challenge too), an assertion on every evidence record it
+//!   names and on every derivation concluding it, a derivation on its
+//!   premises.
+//! - **How an affected belief stands** is retention's grounding graph
+//!   (`contraction::compute_grounded_set`): a source without a foreign parent,
+//!   an episode without dependencies and every record kind that needs no
+//!   support are grounded leaves; a derived source is grounded by its parent;
+//!   an episode by its source and related records; evidence by its source and
+//!   ancestry; a complete derivation by all of its premises; an unretracted
+//!   assertion by any one of its supporting evidence records or concluding
+//!   derivations. Groundedness is the least fixpoint from the leaves, so an
+//!   unfounded support cycle never grounds.
+//!
+//! A record already withdrawn is not a node, and a premise outside the scoped
+//! view never grounds. Retracting the target removes it from the grounding
+//! graph. A current belief in the target's dependency closure is collapsing
+//! when it was grounded before and is not after, surviving when it is still
+//! grounded (its witness roots are reported), and unknown otherwise. A belief
+//! outside a closure that was walked completely over a fully readable graph
+//! is known unaffected; when a limit or an unreadable record cut the closure
+//! short, a belief it did not reach is unknown, never silently unaffected.
 
 pub(super) const NAME: &str = "mneme_blast_radius";
 
@@ -54,7 +65,7 @@ impl Limits {
     fn parse(envelope: &super::Envelope) -> Result<Self, mneme_api::ApiError> {
         let limits = super::limits(
             envelope,
-            &["max_solutions"],
+            &["max_solutions", "max_input_work"],
             "blast radius accepts max_work, max_rows, max_depth, max_time_ms and max_output_bytes",
         )?;
         let bounded = super::super::pinned::bounded;
@@ -65,6 +76,11 @@ impl Limits {
             max_time_ms: bounded(&limits, "max_time_ms", TIME_MS)?,
             max_output_bytes: bounded(&limits, "max_output_bytes", super::OUTPUT_BYTES)?,
         })
+    }
+
+    /// The row ceiling as a collection length.
+    fn row_ceiling(self) -> Result<usize, mneme_api::ApiError> {
+        super::to_usize(self.max_rows)
     }
 
     fn to_json(self) -> serde_json::Value {
@@ -81,24 +97,36 @@ impl Limits {
 pub(super) fn run(
     server: &super::super::Server<'_>,
     raw: &str,
+    ceiling: &mut u32,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let envelope = super::super::pinned::envelope(server.session, raw, FIELDS)?;
     let limits = Limits::parse(&envelope)?;
+    *ceiling = limits.max_output_bytes;
     let target = target_id(&envelope)?;
     let at = super::super::pinned::timestamp(&envelope.arguments, "as_of")?;
-    // The deadline covers the pin and the belief enumeration too.
+    // One deadline and one work budget cover the pin, the belief enumeration
+    // and the analysis, each charged before the work it pays for.
     let deadline = super::Deadline::start(limits.max_time_ms);
-    let pinned = super::super::pinned::pin(&envelope.session, server.cache, &envelope.scope)?;
+    let mut budget = super::Budget::new(limits.max_work, deadline.flag());
+    let pinned = super::super::pinned::pin(
+        &envelope.session,
+        server.cache,
+        &envelope.scope,
+        &mut budget,
+    )?;
     let kind = resolve_target(&pinned.view, target)?;
-    let beliefs = scoped_beliefs(&pinned, &envelope.scope, at)?;
+    let (beliefs, excluded) = scoped_beliefs(&pinned, &envelope.scope, at, target, &mut budget)?;
+    let max_rows = limits.row_ceiling()?;
     let mut meter = Meter {
-        limit: u64::from(limits.max_work),
-        work: 0,
-        deadline: &deadline,
+        budget,
         truncation: Truncation::default(),
     };
-    meter.charge(beliefs.len());
-    let report = analyse(&pinned.view, target, &beliefs, limits, &mut meter);
+    let report = analyse(
+        &pinned.view,
+        (target, &beliefs),
+        (limits.max_depth, max_rows),
+        &mut meter,
+    );
     let is_complete = meter.truncation.is_clear() && report.is_decided();
     let document = serde_json::json!({
         "format": "mneme.blast-radius",
@@ -116,7 +144,8 @@ pub(super) fn run(
         "examined_conclusions": report.examined,
         "unexamined_conclusions": report.unexamined,
         "total_conclusions": beliefs.len(),
-        "work_used": meter.work,
+        "excluded_targets": excluded,
+        "work_used": meter.budget.used(),
         "limits": limits.to_json(),
         "truncation": meter.truncation.to_json(),
         "complete": is_complete,
@@ -155,23 +184,46 @@ fn resolve_target(
     if view.suppression_for(record).is_some() {
         return Err(mneme_api::ApiError::missing());
     }
+    debug_assert_eq!(record.record_id, target);
+    debug_assert!(!is_withdrawn(view, record));
     match record.kind {
         mneme_core::RecordKind::SourceRevision | mneme_core::RecordKind::Assertion => {
             Ok(record.kind)
         }
-        _ => Err(mneme_api::ApiError::invalid(
+        mneme_core::RecordKind::Entity
+        | mneme_core::RecordKind::Relation
+        | mneme_core::RecordKind::Document
+        | mneme_core::RecordKind::Episode
+        | mneme_core::RecordKind::Evidence
+        | mneme_core::RecordKind::Derivation
+        | mneme_core::RecordKind::Checkpoint
+        | mneme_core::RecordKind::Proposal
+        | mneme_core::RecordKind::Decision
+        | mneme_core::RecordKind::RetentionDirective
+        | mneme_core::RecordKind::DocumentBinding
+        | mneme_core::RecordKind::DocumentAnchor
+        | mneme_core::RecordKind::Comment
+        | mneme_core::RecordKind::RecognitionRun
+        | mneme_core::RecordKind::RecognitionSegment => Err(mneme_api::ApiError::invalid(
             "target_record_id must name a source, assertion or assumption record",
         )),
     }
 }
 
-/// Current beliefs of the scope whose subject is in the scoped view; a belief
-/// about a foreign or absent subject is skipped before it is counted.
+/// Current beliefs of the scope whose subject is in the scoped view, without
+/// the target itself, and how many targets were excluded. A belief about a
+/// foreign or absent subject is skipped before it is counted. The scoped
+/// records the enumeration visits are charged before it runs.
 fn scoped_beliefs(
     pinned: &super::super::pinned::Pinned,
     scope: &mneme_core::ScopeId,
     at: mneme_core::Timestamp,
-) -> Result<Vec<mneme_memory::AssertionView>, mneme_api::ApiError> {
+    target: RecordId,
+    budget: &mut super::Budget,
+) -> Result<(Vec<mneme_memory::AssertionView>, usize), mneme_api::ApiError> {
+    if !budget.charge_len(pinned.view.snapshot().records.len()) {
+        return Err(budget.exhausted());
+    }
     let mut beliefs = pinned
         .view
         .current_beliefs(&mneme_memory::BeliefView {
@@ -182,7 +234,18 @@ fn scoped_beliefs(
         })
         .map_err(mneme_api::ApiError::from_memory)?;
     beliefs.retain(|belief| pinned.has_record(belief.subject));
-    Ok(beliefs)
+    Ok(without_target(beliefs, |belief| {
+        belief.record.record_id == target
+    }))
+}
+
+/// `items` without the target, and how many target items were removed. The
+/// remaining items are the population `total_conclusions` counts.
+fn without_target<T>(mut items: Vec<T>, is_target: impl Fn(&T) -> bool) -> (Vec<T>, usize) {
+    let before = items.len();
+    items.retain(|item| !is_target(item));
+    let excluded = before.saturating_sub(items.len());
+    (items, excluded)
 }
 
 /// Which limit or defect left part of the analysis undecided.
@@ -224,25 +287,30 @@ impl Truncation {
     }
 }
 
-/// Work and wall-clock accounting: every unit is charged before it is spent.
-struct Meter<'d> {
-    limit: u64,
-    work: u64,
-    deadline: &'d super::Deadline,
+/// The call's common budget, recording which limit cut the analysis short.
+struct Meter {
+    budget: super::Budget,
     truncation: Truncation,
 }
 
-impl Meter<'_> {
-    /// Charge `units`; false once the work or time limit is spent.
-    fn charge(&mut self, units: usize) -> bool {
-        self.work = self.work.saturating_add(units as u64);
-        if self.work > self.limit {
-            self.truncation.work = true;
-        }
-        if self.deadline.is_expired() {
-            self.truncation.time = true;
-        }
-        !(self.truncation.work || self.truncation.time)
+impl Meter {
+    /// Charge `units` before they are spent; false once the work or time
+    /// limit is spent.
+    fn charge(&mut self, units: u64) -> bool {
+        let is_within = self.budget.charge(units);
+        self.record(is_within)
+    }
+
+    fn charge_len(&mut self, items: usize) -> bool {
+        let is_within = self.budget.charge_len(items);
+        self.record(is_within)
+    }
+
+    /// Record which limit a charge spent.
+    fn record(&mut self, is_within: bool) -> bool {
+        self.truncation.work |= self.budget.is_work_spent();
+        self.truncation.time |= self.budget.is_time_spent();
+        is_within
     }
 }
 
@@ -253,14 +321,16 @@ struct Edge {
     premises: Vec<Option<Node>>,
 }
 
-/// The support hypergraph of the scoped view.
+/// The support hypergraph and the dependency closure edges of the scoped view.
 struct Graph {
     ids: Vec<RecordId>,
     index: std::collections::BTreeMap<RecordId, Node>,
     leaves: Vec<bool>,
     edges: Vec<Edge>,
-    /// The edges naming each node as a premise.
-    uses: Vec<Vec<usize>>,
+    /// The records depending on each node, as retention's closure reads them.
+    dependents: Vec<Vec<Node>>,
+    /// Decision records by the record they target.
+    decisions: std::collections::BTreeMap<RecordId, Vec<RecordId>>,
 }
 
 /// The supports one record declares.
@@ -270,15 +340,16 @@ enum Supports {
 }
 
 impl Graph {
-    /// Build the hypergraph, or `None` when the meter ran out first.
-    fn build(view: &mneme_memory::View, meter: &mut Meter<'_>) -> Option<Self> {
+    /// Build both edge sets, or `None` when the meter ran out first. Every
+    /// record is charged before it is read.
+    fn build(view: &mneme_memory::View, meter: &mut Meter) -> Option<Self> {
         let records = view
             .snapshot()
             .records
             .iter()
             .filter(|record| !is_withdrawn(view, record))
             .collect::<Vec<_>>();
-        if !meter.charge(records.len()) {
+        if !meter.charge_len(records.len()) {
             return None;
         }
         let ids = records
@@ -293,40 +364,102 @@ impl Graph {
         let conclusions = derivations_by_conclusion(view, &records);
         let mut graph = Graph {
             leaves: vec![false; ids.len()],
-            uses: vec![Vec::new(); ids.len()],
+            dependents: vec![Vec::new(); ids.len()],
             ids,
             index,
             edges: Vec::new(),
+            decisions: std::collections::BTreeMap::new(),
         };
         for (node, record) in records.iter().enumerate() {
-            match supports(view, record, &conclusions) {
-                Ok(Supports::Leaf) => graph.leaves[node] = true,
-                Ok(Supports::Alternatives(alternatives)) => {
-                    let premises = alternatives.iter().map(Vec::len).sum::<usize>();
-                    if !meter.charge(premises.saturating_add(1)) {
-                        return None;
-                    }
-                    for alternative in alternatives {
-                        graph.push_edge(node, &alternative);
-                    }
-                }
-                Err(_) => meter.truncation.unreadable = true,
+            let read = Read {
+                view,
+                record,
+                conclusions: &conclusions,
+            };
+            if !(graph.add_supports(node, &read, meter)
+                && graph.add_dependencies(node, &read, meter))
+            {
+                return None;
             }
+            graph.add_decision(view, record);
         }
+        debug_assert_eq!(graph.ids.len(), records.len());
+        debug_assert!(graph.edges.iter().all(|edge| edge.target < graph.ids.len()));
         Some(graph)
     }
 
+    /// Add `record`'s grounding edges; false once the meter ran out.
+    fn add_supports(&mut self, node: Node, read: &Read<'_>, meter: &mut Meter) -> bool {
+        match supports(read) {
+            Ok(Supports::Leaf) => {
+                self.leaves[node] = true;
+                true
+            }
+            Ok(Supports::Alternatives(alternatives)) => {
+                let premises = alternatives.iter().map(Vec::len).sum::<usize>();
+                if !meter.charge_len(premises.saturating_add(1)) {
+                    return false;
+                }
+                for alternative in alternatives {
+                    self.push_edge(node, &alternative);
+                }
+                true
+            }
+            Err(_) => {
+                meter.truncation.unreadable = true;
+                true
+            }
+        }
+    }
+
+    /// Add `record` as a dependent of every record it depends on; false once
+    /// the meter ran out.
+    fn add_dependencies(&mut self, node: Node, read: &Read<'_>, meter: &mut Meter) -> bool {
+        match dependencies(read) {
+            Ok(needs) => {
+                if !meter.charge_len(needs.len()) {
+                    return false;
+                }
+                for need in needs {
+                    if let Some(premise) = self.index.get(&need).copied() {
+                        self.dependents[premise].push(node);
+                    }
+                }
+                true
+            }
+            Err(_) => {
+                meter.truncation.unreadable = true;
+                true
+            }
+        }
+    }
+
+    fn add_decision(&mut self, view: &mneme_memory::View, record: &mneme_core::RecordEnvelope) {
+        if record.kind != mneme_core::RecordKind::Decision {
+            return;
+        }
+        if let Ok(decision) = view.decision(record.record_id) {
+            self.decisions
+                .entry(decision.target)
+                .or_default()
+                .push(record.record_id);
+        }
+    }
+
     fn push_edge(&mut self, target: Node, premises: &[RecordId]) {
-        let edge = self.edges.len();
         let premises = premises
             .iter()
             .map(|premise| self.index.get(premise).copied())
             .collect::<Vec<_>>();
-        for premise in premises.iter().flatten() {
-            self.uses[*premise].push(edge);
-        }
         self.edges.push(Edge { target, premises });
     }
+}
+
+/// What reading one record's edges needs.
+struct Read<'a> {
+    view: &'a mneme_memory::View,
+    record: &'a mneme_core::RecordEnvelope,
+    conclusions: &'a std::collections::BTreeMap<RecordId, Vec<RecordId>>,
 }
 
 fn is_withdrawn(view: &mneme_memory::View, record: &mneme_core::RecordEnvelope) -> bool {
@@ -352,14 +485,11 @@ fn derivations_by_conclusion(
     conclusions
 }
 
-/// The supports `record` declares, as retention's hypergraph reads them.
-fn supports(
-    view: &mneme_memory::View,
-    record: &mneme_core::RecordEnvelope,
-    conclusions: &std::collections::BTreeMap<RecordId, Vec<RecordId>>,
-) -> mneme_memory::Result<Supports> {
-    let id = record.record_id;
-    Ok(match record.kind {
+/// The supports `record` declares, as retention's grounding graph reads them.
+/// Every record kind is named, so a new kind cannot silently become a leaf.
+fn supports(read: &Read<'_>) -> mneme_memory::Result<Supports> {
+    let (view, id) = (read.view, read.record.record_id);
+    let declared = match read.record.kind {
         mneme_core::RecordKind::SourceRevision => match foreign_parent(view, id)? {
             None => Supports::Leaf,
             Some(parent) => Supports::Alternatives(vec![vec![parent]]),
@@ -389,18 +519,40 @@ fn supports(
                 Vec::new()
             })
         }
-        mneme_core::RecordKind::Assertion => assertion_supports(view, id, conclusions)?,
-        _ => Supports::Leaf,
-    })
+        mneme_core::RecordKind::Assertion => assertion_supports(read)?,
+        mneme_core::RecordKind::Entity
+        | mneme_core::RecordKind::Relation
+        | mneme_core::RecordKind::Document
+        | mneme_core::RecordKind::Checkpoint
+        | mneme_core::RecordKind::Proposal
+        | mneme_core::RecordKind::Decision
+        | mneme_core::RecordKind::RetentionDirective
+        | mneme_core::RecordKind::DocumentBinding
+        | mneme_core::RecordKind::DocumentAnchor
+        | mneme_core::RecordKind::Comment
+        | mneme_core::RecordKind::RecognitionRun
+        | mneme_core::RecordKind::RecognitionSegment => Supports::Leaf,
+    };
+    if let Supports::Alternatives(alternatives) = &declared {
+        // Every conjunctive support names at least one premise.
+        debug_assert!(alternatives.iter().all(|premises| !premises.is_empty()));
+    }
+    debug_assert!(
+        matches!(declared, Supports::Alternatives(_))
+            || !matches!(
+                read.record.kind,
+                mneme_core::RecordKind::Evidence
+                    | mneme_core::RecordKind::Derivation
+                    | mneme_core::RecordKind::Assertion
+            )
+    );
+    Ok(declared)
 }
 
 /// An unretracted assertion is supported by any one of its supporting
 /// evidence records or concluding derivations.
-fn assertion_supports(
-    view: &mneme_memory::View,
-    id: RecordId,
-    conclusions: &std::collections::BTreeMap<RecordId, Vec<RecordId>>,
-) -> mneme_memory::Result<Supports> {
+fn assertion_supports(read: &Read<'_>) -> mneme_memory::Result<Supports> {
+    let (view, id) = (read.view, read.record.record_id);
     let assertion = view.assertion(id)?;
     if assertion.lifecycle == mneme_core::Lifecycle::Retracted {
         return Ok(Supports::Alternatives(Vec::new()));
@@ -416,10 +568,76 @@ fn assertion_supports(
         })
         .map(|evidence| vec![*evidence])
         .collect::<Vec<_>>();
-    if let Some(derivations) = conclusions.get(&id) {
+    if let Some(derivations) = read.conclusions.get(&id) {
         alternatives.extend(derivations.iter().map(|derivation| vec![*derivation]));
     }
+    debug_assert!(alternatives.iter().all(|premises| premises.len() == 1));
+    debug_assert!(
+        alternatives.len()
+            <= assertion
+                .evidence
+                .len()
+                .saturating_add(read.conclusions.get(&id).map_or(0, Vec::len))
+    );
     Ok(Supports::Alternatives(alternatives))
+}
+
+/// The records `record` depends on, as retention's dependency closure reads
+/// them: evidence of either relation, and every evidence record an assertion
+/// names, carry the dependency.
+fn dependencies(read: &Read<'_>) -> mneme_memory::Result<Vec<RecordId>> {
+    let (view, id) = (read.view, read.record.record_id);
+    let needs = match read.record.kind {
+        mneme_core::RecordKind::SourceRevision => foreign_parent(view, id)?.into_iter().collect(),
+        mneme_core::RecordKind::RecognitionRun => {
+            let run = view.recognition_run(id)?;
+            vec![run.input.source(), run.output.source()]
+        }
+        mneme_core::RecordKind::RecognitionSegment => {
+            let segment = view.recognition_segment(id)?;
+            let mut needs = vec![segment.text_source.source(), segment.media_source.source()];
+            needs.extend(segment.run);
+            needs
+        }
+        mneme_core::RecordKind::Episode => {
+            let episode = view.episode(id)?;
+            let mut needs = episode.source.into_iter().collect::<Vec<_>>();
+            needs.extend(episode.related.iter().copied());
+            needs
+        }
+        mneme_core::RecordKind::Evidence => {
+            let evidence = view.evidence(id)?;
+            let mut needs = vec![evidence.source];
+            needs.extend(evidence.ancestry.iter().copied());
+            needs
+        }
+        mneme_core::RecordKind::Assertion => {
+            let mut needs = view
+                .assertion(id)?
+                .evidence
+                .iter()
+                .copied()
+                .collect::<Vec<_>>();
+            needs.extend(read.conclusions.get(&id).into_iter().flatten().copied());
+            needs
+        }
+        mneme_core::RecordKind::Derivation => {
+            view.derivation(id)?.premises.iter().copied().collect()
+        }
+        mneme_core::RecordKind::Entity
+        | mneme_core::RecordKind::Relation
+        | mneme_core::RecordKind::Document
+        | mneme_core::RecordKind::Checkpoint
+        | mneme_core::RecordKind::Proposal
+        | mneme_core::RecordKind::Decision
+        | mneme_core::RecordKind::RetentionDirective
+        | mneme_core::RecordKind::DocumentBinding
+        | mneme_core::RecordKind::DocumentAnchor
+        | mneme_core::RecordKind::Comment => Vec::new(),
+    };
+    debug_assert!(read.record.kind != mneme_core::RecordKind::RecognitionRun || needs.len() == 2);
+    debug_assert!(read.record.kind != mneme_core::RecordKind::Evidence || !needs.is_empty());
+    Ok(needs)
 }
 
 /// The first parent of a source outside its own record: a correction derives
@@ -450,14 +668,15 @@ struct Grounding {
 }
 
 /// Ground the graph from its leaves, with `excluded` retracted.
-fn ground(graph: &Graph, excluded: Option<Node>, meter: &mut Meter<'_>) -> Grounding {
+fn ground(graph: &Graph, excluded: Option<Node>, meter: &mut Meter) -> Grounding {
     let mut grounded = graph.leaves.clone();
+    debug_assert_eq!(grounded.len(), graph.ids.len());
     if let Some(node) = excluded {
         grounded[node] = false;
     }
     let mut via = vec![None; grounded.len()];
     for _ in 0..=grounded.len() {
-        if !meter.charge(graph.edges.len().max(1)) {
+        if !meter.charge_len(graph.edges.len().max(1)) {
             return Grounding {
                 grounded,
                 via,
@@ -483,6 +702,7 @@ fn ground(graph: &Graph, excluded: Option<Node>, meter: &mut Meter<'_>) -> Groun
             break;
         }
     }
+    debug_assert!(excluded.is_none_or(|node| !grounded[node]));
     Grounding {
         grounded,
         via,
@@ -491,38 +711,40 @@ fn ground(graph: &Graph, excluded: Option<Node>, meter: &mut Meter<'_>) -> Groun
 }
 
 /// The target's transitive dependents with their layer, every intermediate
-/// record kept, walked to at most `max_depth` layers.
+/// record kept, walked to at most `max_depth` layers. `complete` holds only
+/// when the walk ran out of dependents within the limits.
 struct Closure {
     depth: std::collections::BTreeMap<Node, u32>,
     complete: bool,
 }
 
-fn closure(graph: &Graph, target: Node, max_depth: u32, meter: &mut Meter<'_>) -> Closure {
+fn closure(graph: &Graph, target: Node, max_depth: u32, meter: &mut Meter) -> Closure {
+    debug_assert!(target < graph.ids.len());
     let mut depth = std::collections::BTreeMap::from([(target, 0u32)]);
     let mut frontier = vec![target];
     let mut layer = 0u32;
     while !frontier.is_empty() {
         let mut next = Vec::new();
         for node in &frontier {
-            if !meter.charge(graph.uses[*node].len().max(1)) {
+            if !meter.charge_len(graph.dependents[*node].len().max(1)) {
                 return Closure {
                     depth,
                     complete: false,
                 };
             }
-            for edge in &graph.uses[*node] {
-                let dependent = graph.edges[*edge].target;
-                if depth.contains_key(&dependent) || next.contains(&dependent) {
+            for dependent in &graph.dependents[*node] {
+                if depth.contains_key(dependent) || next.contains(dependent) {
                     continue;
                 }
-                if layer >= max_depth {
+                // A layer never holds more records than the graph.
+                if layer >= max_depth || next.len() >= graph.ids.len() {
                     meter.truncation.depth = true;
                     return Closure {
                         depth,
                         complete: false,
                     };
                 }
-                next.push(dependent);
+                next.push(*dependent);
             }
         }
         layer = layer.saturating_add(1);
@@ -531,6 +753,7 @@ fn closure(graph: &Graph, target: Node, max_depth: u32, meter: &mut Meter<'_>) -
         }
         frontier = next;
     }
+    debug_assert!(depth.values().all(|layer| *layer <= max_depth));
     Closure {
         depth,
         complete: true,
@@ -543,8 +766,8 @@ struct Report {
     collapsing: Vec<serde_json::Value>,
     surviving: Vec<serde_json::Value>,
     unknown: Vec<serde_json::Value>,
-    examined: u64,
-    unexamined: u64,
+    examined: usize,
+    unexamined: usize,
 }
 
 impl Report {
@@ -569,26 +792,27 @@ struct Analysis<'a> {
     closure: Closure,
 }
 
+/// Classify every belief (the target excluded) so that `examined +
+/// unexamined` always equals the number of beliefs.
 fn analyse(
     view: &mneme_memory::View,
-    target: RecordId,
-    beliefs: &[mneme_memory::AssertionView],
-    limits: Limits,
-    meter: &mut Meter<'_>,
+    (target, beliefs): (RecordId, &[mneme_memory::AssertionView]),
+    (max_depth, max_rows): (u32, usize),
+    meter: &mut Meter,
 ) -> Report {
     let mut report = Report::default();
     let Some(graph) = Graph::build(view, meter) else {
-        report.unexamined = beliefs.len() as u64;
+        report.unexamined = beliefs.len();
         return report;
     };
     let Some(node) = graph.index.get(&target).copied() else {
-        report.unexamined = beliefs.len() as u64;
+        report.unexamined = beliefs.len();
         meter.truncation.unreadable = true;
         return report;
     };
     let before = ground(&graph, None, meter);
     let after = ground(&graph, Some(node), meter);
-    let closure = closure(&graph, node, limits.max_depth, meter);
+    let closure = closure(&graph, node, max_depth, meter);
     let analysis = Analysis {
         view,
         graph: &graph,
@@ -597,12 +821,9 @@ fn analyse(
         closure,
     };
     for (position, belief) in beliefs.iter().enumerate() {
-        if belief.record.record_id == target {
-            continue;
-        }
-        if report.rows() >= limits.max_rows as usize {
+        if report.rows() >= max_rows {
             meter.truncation.rows = true;
-            report.unexamined = beliefs.len().saturating_sub(position) as u64;
+            report.unexamined = beliefs.len().saturating_sub(position);
             break;
         }
         report.examined = report.examined.saturating_add(1);
@@ -614,48 +835,55 @@ fn analyse(
 impl Analysis<'_> {
     /// Whether collapse can be decided: both fixpoints ran to completion over
     /// a fully readable graph.
-    fn is_exact(&self, meter: &Meter<'_>) -> bool {
+    fn is_exact(&self, meter: &Meter) -> bool {
         self.before.complete && self.after.complete && !meter.truncation.unreadable
+    }
+
+    /// Whether a belief the closure did not reach is known to be unaffected:
+    /// the closure was walked to its end over a fully readable graph.
+    fn is_unreached_unaffected(&self, meter: &Meter) -> bool {
+        self.closure.complete && !meter.truncation.unreadable
     }
 
     fn classify(
         &self,
         belief: &mneme_memory::AssertionView,
         report: &mut Report,
-        meter: &mut Meter<'_>,
+        meter: &mut Meter,
     ) {
         let Some(node) = self.graph.index.get(&belief.record.record_id).copied() else {
+            report
+                .unknown
+                .push(unknown_json(belief, None, "unreadable"));
             return;
         };
-        let depth = self.closure.depth.get(&node).copied();
-        let is_exact = self.is_exact(meter);
-        let is_changed = self.before.grounded[node] != self.after.grounded[node];
-        match depth {
+        match self.closure.depth.get(&node).copied() {
             Some(depth) if self.after.grounded[node] => {
                 let (roots, is_whole) = self.witness_roots(&self.after, node, meter);
                 let mut row = conclusion_json(belief, Some(depth));
                 insert(&mut row, "surviving_roots", hex_roots(&roots));
                 insert(&mut row, "roots_complete", serde_json::json!(is_whole));
-                insert(&mut row, "decisions", self.decisions(node, meter));
+                self.insert_decisions(&mut row, node);
                 report.surviving.push(row);
             }
-            Some(depth) if is_exact && self.before.grounded[node] => {
+            Some(depth) if self.is_exact(meter) && self.before.grounded[node] => {
                 let (roots, is_whole) = self.witness_roots(&self.before, node, meter);
                 let mut row = conclusion_json(belief, Some(depth));
                 insert(&mut row, "lost_roots", hex_roots(&roots));
                 insert(&mut row, "roots_complete", serde_json::json!(is_whole));
-                insert(&mut row, "decisions", self.decisions(node, meter));
+                self.insert_decisions(&mut row, node);
                 report.collapsing.push(row);
             }
-            None if self.closure.complete || (is_exact && !is_changed) => {}
-            _ => {
-                let mut row = conclusion_json(belief, depth);
-                insert(
-                    &mut row,
-                    "reason",
-                    serde_json::json!(meter.truncation.reason()),
-                );
-                report.unknown.push(row);
+            Some(depth) if self.is_exact(meter) => {
+                // Affected, but grounded neither before nor after.
+                report
+                    .unknown
+                    .push(unknown_json(belief, Some(depth), "ungrounded"));
+            }
+            None if self.is_unreached_unaffected(meter) => {}
+            depth => {
+                let reason = meter.truncation.reason();
+                report.unknown.push(unknown_json(belief, depth, reason));
             }
         }
     }
@@ -666,7 +894,7 @@ impl Analysis<'_> {
         &self,
         grounding: &Grounding,
         node: Node,
-        meter: &mut Meter<'_>,
+        meter: &mut Meter,
     ) -> (RootSet, bool) {
         let mut roots = RootSet::new();
         let mut seen = std::collections::BTreeSet::from([node]);
@@ -701,18 +929,15 @@ impl Analysis<'_> {
         }
     }
 
-    fn decisions(&self, node: Node, meter: &mut Meter<'_>) -> serde_json::Value {
+    /// The decisions about `node`, from the index the graph build charged.
+    fn insert_decisions(&self, row: &mut serde_json::Value, node: Node) {
         let decisions = self
-            .view
-            .decisions_for(self.graph.ids[node])
+            .graph
+            .decisions
+            .get(&self.graph.ids[node])
+            .map(|decisions| decisions.iter().map(|id| id.to_hex()).collect::<Vec<_>>())
             .unwrap_or_default();
-        meter.charge(decisions.len());
-        serde_json::json!(
-            decisions
-                .iter()
-                .map(|decision| decision.record.record_id.to_hex())
-                .collect::<Vec<_>>()
-        )
+        insert(row, "decisions", serde_json::json!(decisions));
     }
 }
 
@@ -744,11 +969,21 @@ fn conclusion_json(belief: &mneme_memory::AssertionView, depth: Option<u32>) -> 
     })
 }
 
+fn unknown_json(
+    belief: &mneme_memory::AssertionView,
+    depth: Option<u32>,
+    reason: &str,
+) -> serde_json::Value {
+    let mut row = conclusion_json(belief, depth);
+    insert(&mut row, "reason", serde_json::json!(reason));
+    row
+}
+
 /// The `tools/list` contract for `mneme_blast_radius`.
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": NAME,
-        "description": "Contract version 1: read-only counterfactual retraction over the pinned authorized scope. Given one source, assertion or assumption, retract it from the scope's support hypergraph in memory, follow its full transitive dependency closure (every intermediate record kept) and recompute well-founded groundedness: current beliefs that lose every grounded support are collapsing_conclusions (with the lost proof roots), beliefs still grounded are surviving_conclusions (with witness roots), and beliefs a work/depth/time limit left undecided are unknown_conclusions. Nothing is written; forgotten, withdrawn and out-of-scope targets are refused, and the serialized result never exceeds max_output_bytes.",
+        "description": "Contract version 1: read-only counterfactual retraction over the pinned authorized scope. Given one source, assertion or assumption, retract it in memory: retention's dependency closure (evidence of either relation, challenges included, and every record naming it) selects the affected beliefs, and well-founded groundedness over the support hypergraph classifies them: affected beliefs that lose every grounded support are collapsing_conclusions (with the lost proof roots), affected beliefs still grounded are surviving_conclusions (with witness roots), and beliefs a work/depth/time limit or an unreadable record left undecided, including beliefs a cut-short closure never reached, are unknown_conclusions. The target itself is excluded and counted in excluded_targets, so examined_conclusions + unexamined_conclusions = total_conclusions. Nothing is written; forgotten, withdrawn and out-of-scope targets are refused, and the serialized MCP tool result, success or error, never exceeds max_output_bytes.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -770,4 +1005,18 @@ pub(super) fn tool() -> serde_json::Value {
             }))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// m1: the target is removed from the counted population and reported
+    /// once in `excluded_targets`, also when it is the only belief, so
+    /// `examined + unexamined == total_conclusions` can always hold.
+    #[test]
+    fn a_sole_target_belief_is_excluded_from_the_reconciled_total() {
+        let sole = super::without_target(vec![0x31_u8], |belief| *belief == 0x31);
+        assert_eq!(sole, (Vec::new(), 1));
+        let mixed = super::without_target(vec![0x31_u8, 0x32], |belief| *belief == 0x31);
+        assert_eq!(mixed, (vec![0x32], 1));
+    }
 }

@@ -55,6 +55,10 @@ enum RequestLine<'a> {
 /// next newline; the excess is discarded instead of being held in memory.
 pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 1_048_576;
 
+/// One-millisecond waits a fenced response frame may spend on a reader that
+/// does not drain stdout before the frame is abandoned and the fence released.
+const FENCED_WRITE_WAITS: usize = 2_000;
+
 /// Execute an agent CLI command.
 pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     let path = match &command {
@@ -369,7 +373,7 @@ fn discard_over_long_remainder<B: BufRead>(
     Ok(())
 }
 
-fn answer_line<W: Write>(
+fn answer_line<W: Write + std::os::fd::AsFd>(
     server: &Server<'_>,
     repl_registry: &mut repl::Registry,
     output: &mut W,
@@ -381,11 +385,13 @@ fn answer_line<W: Write>(
             let answer = respond(server, repl_registry, text);
             // A fenced result keeps the shared commit lock until its bytes are
             // written and flushed, so no erasure barrier can commit before a
-            // result computed under the old generation reaches the peer.
-            let _fence = server.fence.take();
-            match answer {
-                Some(frame) => write_frame(output, &frame),
-                None => Ok(()),
+            // result computed under the old custody reaches the peer; its write
+            // is deadline-bounded, so a stalled reader cannot hold the lock.
+            let fence = server.fence.take();
+            match (answer, fence) {
+                (Some(frame), Some(fence)) => write_fenced(output, &frame, fence),
+                (Some(frame), None) => write_frame(output, &frame),
+                (None, _) => Ok(()),
             }
         }
         RequestLine::TooLong => write_frame(
@@ -957,9 +963,7 @@ fn error_frame(id: serde_json::Value, code: i64, message: &str) -> serde_json::V
 
 /// Write one frame and flush it.
 fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<(), crate::CliError> {
-    let mut rendered =
-        serde_json::to_vec(frame).map_err(|error| crate::CliError::Message(error.to_string()))?;
-    rendered.push(b'\n');
+    let rendered = render_frame(frame)?;
     match output.write_all(&rendered).and_then(|()| output.flush()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
@@ -967,6 +971,106 @@ fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<()
         }
         Err(error) => Err(crate::CliError::Message(format!("MCP stdout: {error}"))),
     }
+}
+
+fn render_frame(frame: &serde_json::Value) -> Result<Vec<u8>, crate::CliError> {
+    let mut rendered =
+        serde_json::to_vec(frame).map_err(|error| crate::CliError::Message(error.to_string()))?;
+    rendered.push(b'\n');
+    Ok(rendered)
+}
+
+/// Write one fenced frame with bounded progress while `fence` is held.
+///
+/// Any buffered output is flushed first, then the frame goes straight to the
+/// descriptor in non-blocking mode. If the reader stops draining it for
+/// `FENCED_WRITE_WAITS` milliseconds, the unsent bytes are discarded and the
+/// stream is abandoned before the fence is released: the session ends, so no
+/// partial frame is ever resumed and the waiting forget can commit.
+fn write_fenced<W: Write + std::os::fd::AsFd>(
+    output: &mut W,
+    frame: &serde_json::Value,
+    fence: pinned::Fence,
+) -> Result<(), crate::CliError> {
+    let rendered = render_frame(frame)?;
+    let written = output
+        .flush()
+        .and_then(|()| write_bounded(output.as_fd(), &rendered, FENCED_WRITE_WAITS));
+    drop(rendered);
+    drop(fence);
+    match written {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            Err(crate::CliError::ClosedPipe)
+        }
+        Err(error) => Err(crate::CliError::Message(format!(
+            "MCP stdout: fenced response abandoned: {error}"
+        ))),
+    }
+}
+
+/// Write all of `bytes` to `fd` without blocking, sleeping a millisecond
+/// whenever the descriptor is full, and fail with `TimedOut` after `waits`
+/// such sleeps. The descriptor's file status flags are restored afterwards.
+fn write_bounded(
+    fd: std::os::fd::BorrowedFd<'_>,
+    bytes: &[u8],
+    waits: usize,
+) -> std::io::Result<()> {
+    let flags = rustix::fs::fcntl_getfl(fd)?;
+    rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
+    let written = write_nonblocking(fd, bytes, waits);
+    let restored = rustix::fs::fcntl_setfl(fd, flags).map_err(std::io::Error::from);
+    written.and(restored)
+}
+
+fn write_nonblocking(
+    fd: std::os::fd::BorrowedFd<'_>,
+    bytes: &[u8],
+    waits: usize,
+) -> std::io::Result<()> {
+    let mut sent = 0usize;
+    let mut waited = 0usize;
+    // Every pass either sends at least one byte or spends one wait.
+    for _ in 0..bytes.len().saturating_add(waits).saturating_add(1) {
+        let Some(rest) = bytes.get(sent..).filter(|rest| !rest.is_empty()) else {
+            return Ok(());
+        };
+        match rustix::io::write(fd, rest) {
+            Ok(count) => sent = sent.saturating_add(count),
+            Err(rustix::io::Errno::AGAIN) if waited < waits => {
+                waited = waited.saturating_add(1);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    debug_assert!(sent <= bytes.len());
+    debug_assert!(waited <= waits);
+    if sent == bytes.len() {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "the reader stopped draining the response",
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn fenced_write_gives_up_on_a_reader_that_never_drains() -> std::io::Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    // Far more than any pipe buffer holds, with nobody reading.
+    let frame = vec![b'x'; 4 * 1_048_576];
+    let stalled = write_bounded(std::os::fd::AsFd::as_fd(&writer), &frame, 20);
+    assert_eq!(
+        stalled.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::TimedOut)
+    );
+    drop(reader);
+    Ok(())
 }
 
 type JsonDictionary = std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>;
