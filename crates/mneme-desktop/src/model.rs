@@ -1528,6 +1528,24 @@ fn open_workspace_with(
     Ok(workspace)
 }
 
+/// Open one strictly read-only handle: no migration, no participant
+/// registration and no lock file, so a reader through it writes nothing.
+fn open_read_only_workspace_with(
+    root: &std::path::Path,
+    clock: &std::sync::Arc<dyn mneme_store::Clock>,
+    faults: &std::sync::Arc<dyn mneme_store::FaultInjector>,
+    cache: &mneme_store::SharedRecordCache,
+) -> Result<mneme_store::Workspace, UiError> {
+    Ok(mneme_store::Workspace::open_read_only_with_cache(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(SharedClock(clock.clone())),
+            Box::new(SharedFaults(faults.clone())),
+        ),
+        cache.clone(),
+    )?)
+}
+
 /// Register the document-keyed draft store with the workspace.
 fn register_draft_participant(workspace: &mut mneme_store::Workspace) -> Result<(), UiError> {
     workspace.register_retention_participant(mneme_store::RetentionParticipant {

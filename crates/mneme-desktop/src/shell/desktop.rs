@@ -2187,6 +2187,9 @@ fn apply_loaded_note(
 
 /// Drop caches that were read before the erasure generation changed.
 fn clear_erased_caches(state: &mut State, generation: u64) {
+    // The time-travel view is compared with its own generation: it may have
+    // been read while no note was open, so no controller vouches for it.
+    views::epistemics::observe_generation(state, generation);
     let is_generation_changed = state
         .controller
         .as_ref()

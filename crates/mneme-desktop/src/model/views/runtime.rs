@@ -177,6 +177,16 @@ impl ViewReader {
     pub(crate) fn workspace_handle(&self) -> Result<mneme_store::Workspace, super::super::UiError> {
         super::super::open_workspace_with(&self.root, &self.clock, &self.faults, &self.cache)
     }
+
+    /// Open one strictly read-only handle on this reader's workspace.
+    pub(crate) fn read_only_handle(&self) -> Result<mneme_store::Workspace, super::super::UiError> {
+        super::super::open_read_only_workspace_with(
+            &self.root,
+            &self.clock,
+            &self.faults,
+            &self.cache,
+        )
+    }
 }
 
 fn checkpoint_summary(record: &mneme_core::RecordEnvelope) -> super::audit::CheckpointSummary {

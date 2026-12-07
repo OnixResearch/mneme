@@ -64,10 +64,7 @@ impl Timeline {
             valid: self.valid,
         };
         match anchor {
-            Some(revision) => match next.position(&revision) {
-                Some(index) => next.jump_to_index(index),
-                None => next,
-            },
+            Some(revision) => next.jump_to_revision(&revision),
             None => next,
         }
     }
@@ -150,6 +147,16 @@ impl Timeline {
         Timeline {
             recorded: None,
             ..self
+        }
+    }
+
+    /// Scrub to the stop with this revision. A revision outside the window,
+    /// or the newest stop, is the live head: the cursor never lands on a
+    /// neighbour of a revision it cannot find.
+    pub fn jump_to_revision(self, revision: &str) -> Self {
+        match self.position(revision) {
+            Some(index) => self.jump_to_index(index),
+            None => self.jump_to_live(),
         }
     }
 

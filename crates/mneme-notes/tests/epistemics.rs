@@ -1,7 +1,7 @@
 //! Bitemporal timeline stepping and support-graph retraction semantics.
 
 use mneme_notes::direction::epistemics::support::{
-    Edge, EdgeKind, Graph, Limits, Node, NodeKind, Standing, Survivor,
+    EdgeKind, Graph, Grounding, Limits, Node, NodeKind, Retraction, Standing, Support, Survivor,
 };
 use mneme_notes::direction::epistemics::timeline::{Counts, MAX_STOPS, Stop, Timeline};
 
@@ -55,6 +55,15 @@ fn jumping_clamps_and_the_head_index_is_live() {
     assert!(five().jump_to_index(4).is_live());
     assert!(five().jump_to_index(u32::MAX).is_live());
     assert!(five().jump_to_index(1).jump_to_live().is_live());
+}
+
+#[test]
+fn jumping_to_a_revision_finds_its_stop_or_returns_live() {
+    let found = five().jump_to_revision("rev-001");
+    assert_eq!(found.recorded_index(), Some(1));
+    assert_eq!(found.recorded_revision(), Some("rev-001"));
+    assert!(found.clone().jump_to_revision("rev-004").is_live());
+    assert!(found.jump_to_revision("rev-999").is_live());
 }
 
 #[test]
@@ -156,20 +165,41 @@ fn random_scrubbing_keeps_the_cursor_inside_the_timeline() {
     }
 }
 
-fn node(id: &str, kind: NodeKind) -> Node {
+fn node(id: &str, kind: NodeKind, grounding: Grounding) -> Node {
     Node {
         id: id.to_owned(),
         kind,
         label: format!("{id} label"),
+        grounding,
+        eligible: true,
     }
 }
 
-fn edge(from: &str, to: &str, kind: EdgeKind) -> Edge {
-    Edge {
-        from: from.to_owned(),
-        to: to.to_owned(),
+fn root(id: &str) -> Node {
+    node(id, NodeKind::Source, Grounding::Root)
+}
+
+fn claim(id: &str) -> Node {
+    node(id, NodeKind::Claim, Grounding::Supported)
+}
+
+fn ineligible(node: Node) -> Node {
+    Node {
+        eligible: false,
+        ..node
+    }
+}
+
+fn support(premises: &[&str], conclusion: &str, kind: EdgeKind) -> Support {
+    Support {
+        premises: names(premises),
+        conclusion: conclusion.to_owned(),
         kind,
     }
+}
+
+fn derive(premises: &[&str], conclusion: &str) -> Support {
+    support(premises, conclusion, EdgeKind::DerivedFrom)
 }
 
 fn names(ids: &[&str]) -> Vec<String> {
@@ -183,148 +213,207 @@ fn survivor(id: &str, roots: &[&str]) -> Survivor {
     }
 }
 
+fn graph(nodes: Vec<Node>, supports: Vec<Support>) -> Graph {
+    Graph::new(nodes, supports, Limits::default())
+}
+
+/// The preview of `target`; an absent target previews as a sentinel no
+/// assertion below accepts.
+fn preview(graph: &Graph, target: &str) -> Retraction {
+    graph.retract_preview(target).unwrap_or_else(|| Retraction {
+        target: format!("absent {target}"),
+        collapsing: names(&["absent"]),
+        surviving: Vec::new(),
+        unknown: Vec::new(),
+        ungrounded: Vec::new(),
+    })
+}
+
 #[test]
-fn standing_separates_independent_roots_from_derived_summaries() {
-    let graph = Graph::new(
+fn standing_separates_roots_derivations_records_and_unknowns() {
+    let graph = graph(
         vec![
-            node("s1", NodeKind::Source),
-            node("s2", NodeKind::Source),
-            node("witness", NodeKind::Decision),
-            node("claim", NodeKind::Claim),
-            node("summary", NodeKind::Summary),
-            node("orphan", NodeKind::Claim),
-            node("decision", NodeKind::Decision),
+            root("s1"),
+            node("s2", NodeKind::Source, Grounding::Supported),
+            claim("claim"),
+            node("summary", NodeKind::Summary, Grounding::Supported),
+            claim("orphan"),
+            node("decision", NodeKind::Decision, Grounding::Detached),
+            ineligible(root("withdrawn")),
+            node("hidden", NodeKind::Claim, Grounding::Partial),
         ],
         vec![
-            edge("s1", "claim", EdgeKind::IndependentRoot),
-            edge("s1", "s2", EdgeKind::DerivedFrom),
-            edge("witness", "decision", EdgeKind::IndependentRoot),
-            edge("claim", "summary", EdgeKind::CorroboratedBy),
+            derive(&["s1"], "s2"),
+            support(&["s1"], "claim", EdgeKind::IndependentRoot),
+            support(&["claim"], "summary", EdgeKind::CorroboratedBy),
         ],
-        Limits::default(),
     );
     let standing = |id: &str| graph.standing(id);
     assert_eq!(standing("s1"), Some(Standing::IndependentRoot));
-    assert_eq!(standing("witness"), Some(Standing::IndependentRoot));
     assert_eq!(standing("s2"), Some(Standing::DerivedSummary));
     assert_eq!(standing("summary"), Some(Standing::DerivedSummary));
     assert_eq!(standing("claim"), Some(Standing::Corroborated));
-    assert_eq!(standing("decision"), Some(Standing::Corroborated));
     assert_eq!(standing("orphan"), Some(Standing::Unsupported));
+    assert_eq!(standing("decision"), Some(Standing::Recorded));
+    assert_eq!(standing("withdrawn"), Some(Standing::Ineligible));
+    assert_eq!(standing("hidden"), Some(Standing::Indeterminate));
     assert_eq!(standing("absent"), None);
+    assert!(Standing::Recorded.is_standing());
+    assert!(!Standing::Indeterminate.is_standing());
 }
 
 #[test]
-fn a_single_root_diamond_survives_losing_one_branch_but_not_its_root() {
-    let graph = Graph::new(
-        vec![
-            node("s", NodeKind::Source),
-            node("left", NodeKind::Claim),
-            node("right", NodeKind::Claim),
-            node("summary", NodeKind::Summary),
-        ],
-        vec![
-            edge("s", "left", EdgeKind::IndependentRoot),
-            edge("s", "right", EdgeKind::IndependentRoot),
-            edge("left", "summary", EdgeKind::DerivedFrom),
-            edge("right", "summary", EdgeKind::DerivedFrom),
-        ],
-        Limits::default(),
+fn a_derivation_needs_every_premise_and_only_a_complete_alternative_saves_it() {
+    let both = graph(
+        vec![root("a"), root("b"), claim("c")],
+        vec![derive(&["a", "b"], "c")],
     );
-    let branch = graph.retract_preview("left");
-    assert_eq!(branch.as_ref().map(|r| r.collapsing.clone()), Some(vec![]));
+    assert_eq!(preview(&both, "a").collapsing, names(&["c"]));
+    assert_eq!(preview(&both, "a").surviving, Vec::new());
+    assert_eq!(preview(&both, "b").collapsing, names(&["c"]));
+    let alternative = graph(
+        vec![root("a"), root("b"), root("e"), claim("c")],
+        vec![derive(&["a", "b"], "c"), derive(&["e"], "c")],
+    );
+    let retraction = preview(&alternative, "a");
+    assert_eq!(retraction.collapsing, Vec::<String>::new());
+    assert_eq!(retraction.surviving, vec![survivor("c", &["e"])]);
+    let sharing = graph(
+        vec![root("a"), root("b"), root("d"), claim("c")],
+        vec![derive(&["a", "b"], "c"), derive(&["b", "d"], "c")],
+    );
     assert_eq!(
-        branch.map(|r| r.surviving),
-        Some(vec![survivor("summary", &["s"])])
+        preview(&sharing, "a").surviving,
+        vec![survivor("c", &["b", "d"])]
     );
-    let root = graph.retract_preview("s");
-    assert_eq!(
-        root.as_ref().map(|r| r.collapsing.clone()),
-        Some(names(&["left", "right", "summary"]))
-    );
-    assert_eq!(root.map(|r| r.surviving), Some(vec![]));
+    assert_eq!(preview(&sharing, "b").collapsing, names(&["c"]));
 }
 
 #[test]
-fn a_two_root_diamond_keeps_the_summary_on_the_untouched_root() {
-    let graph = Graph::new(
+fn a_diamond_survives_losing_one_alternative_but_not_a_required_branch() {
+    let alternatives = graph(
         vec![
-            node("s1", NodeKind::Source),
-            node("s2", NodeKind::Source),
-            node("c1", NodeKind::Claim),
-            node("c2", NodeKind::Claim),
-            node("summary", NodeKind::Summary),
-            node("verdict", NodeKind::Decision),
+            root("s"),
+            claim("left"),
+            claim("right"),
+            node("summary", NodeKind::Summary, Grounding::Supported),
         ],
         vec![
-            edge("s1", "c1", EdgeKind::IndependentRoot),
-            edge("s2", "c2", EdgeKind::IndependentRoot),
-            edge("c1", "summary", EdgeKind::DerivedFrom),
-            edge("c2", "summary", EdgeKind::DerivedFrom),
-            edge("c1", "verdict", EdgeKind::DerivedFrom),
+            derive(&["s"], "left"),
+            derive(&["s"], "right"),
+            derive(&["left"], "summary"),
+            derive(&["right"], "summary"),
         ],
-        Limits::default(),
     );
-    let retraction = graph.retract_preview("s1");
+    let branch = preview(&alternatives, "left");
+    assert_eq!(branch.collapsing, Vec::<String>::new());
+    assert_eq!(branch.surviving, vec![survivor("summary", &["s"])]);
     assert_eq!(
-        retraction.as_ref().map(|r| r.collapsing.clone()),
-        Some(names(&["c1", "verdict"]))
+        preview(&alternatives, "s").collapsing,
+        names(&["left", "right", "summary"])
     );
-    assert_eq!(
-        retraction.map(|r| r.surviving),
-        Some(vec![survivor("summary", &["s2"])])
+    let required = graph(
+        vec![
+            root("s"),
+            claim("left"),
+            claim("right"),
+            node("summary", NodeKind::Summary, Grounding::Supported),
+        ],
+        vec![
+            derive(&["s"], "left"),
+            derive(&["s"], "right"),
+            derive(&["left", "right"], "summary"),
+        ],
     );
+    assert_eq!(preview(&required, "left").collapsing, names(&["summary"]));
 }
 
 #[test]
-fn circular_support_never_props_a_node_up() {
-    let graph = Graph::new(
+fn a_rootless_cycle_never_stands_and_so_never_collapses() {
+    let graph = graph(
+        vec![root("s"), claim("a"), claim("b"), claim("x"), claim("y")],
         vec![
-            node("s", NodeKind::Source),
-            node("a", NodeKind::Claim),
-            node("b", NodeKind::Claim),
-            node("x", NodeKind::Claim),
-            node("y", NodeKind::Claim),
+            derive(&["s"], "a"),
+            support(&["b"], "a", EdgeKind::CorroboratedBy),
+            support(&["a"], "b", EdgeKind::CorroboratedBy),
+            support(&["y"], "x", EdgeKind::CorroboratedBy),
+            support(&["x"], "y", EdgeKind::CorroboratedBy),
         ],
-        vec![
-            edge("s", "a", EdgeKind::IndependentRoot),
-            edge("a", "b", EdgeKind::CorroboratedBy),
-            edge("b", "a", EdgeKind::CorroboratedBy),
-            edge("x", "y", EdgeKind::CorroboratedBy),
-            edge("y", "x", EdgeKind::CorroboratedBy),
-        ],
-        Limits::default(),
     );
-    let retraction = graph.retract_preview("a");
-    assert_eq!(
-        retraction.as_ref().map(|r| r.collapsing.clone()),
-        Some(names(&["b"]))
-    );
-    assert_eq!(retraction.map(|r| r.surviving), Some(vec![]));
-    assert_eq!(
-        graph.retract_preview("x").map(|r| r.collapsing),
-        Some(names(&["y"]))
-    );
-    assert_eq!(graph.standing("x"), Some(Standing::Corroborated));
+    let grounded = preview(&graph, "a");
+    assert_eq!(grounded.collapsing, names(&["b"]));
+    assert_eq!(grounded.surviving, Vec::new());
+    let rootless = preview(&graph, "x");
+    assert_eq!(rootless.collapsing, Vec::<String>::new());
+    assert_eq!(rootless.ungrounded, names(&["y"]));
+    assert_eq!(graph.standing("x"), Some(Standing::Unsupported));
+    assert_eq!(graph.standing("b"), Some(Standing::Corroborated));
 }
 
 #[test]
-fn upstream_lists_the_ancestors_their_roots_and_only_their_edges() {
-    let graph = Graph::new(
+fn undisclosed_support_is_unknown_never_a_collapse_or_a_root() {
+    let graph = graph(
         vec![
-            node("s1", NodeKind::Source),
-            node("s2", NodeKind::Source),
-            node("c1", NodeKind::Claim),
-            node("summary", NodeKind::Summary),
-            node("after", NodeKind::Decision),
+            root("s"),
+            node("partial", NodeKind::Claim, Grounding::Partial),
+            node("derived", NodeKind::Source, Grounding::Supported),
+            claim("later"),
         ],
         vec![
-            edge("s1", "c1", EdgeKind::IndependentRoot),
-            edge("c1", "summary", EdgeKind::DerivedFrom),
-            edge("s2", "summary", EdgeKind::CorroboratedBy),
-            edge("summary", "after", EdgeKind::DerivedFrom),
+            derive(&["s"], "partial"),
+            derive(&["withheld parent"], "derived"),
+            derive(&["derived"], "later"),
         ],
-        Limits::default(),
+    );
+    let retraction = preview(&graph, "s");
+    assert_eq!(retraction.unknown, names(&["partial"]));
+    assert_eq!(retraction.collapsing, Vec::<String>::new());
+    assert_eq!(graph.standing("derived"), Some(Standing::Indeterminate));
+    assert_eq!(graph.standing("later"), Some(Standing::Indeterminate));
+    let upstream = graph.upstream("later").map(|up| up.roots);
+    assert_eq!(upstream, Some(Vec::new()));
+    assert!(!graph.is_truncated());
+}
+
+#[test]
+fn ineligible_nodes_neither_stand_nor_transmit_support() {
+    let graph = graph(
+        vec![
+            root("s"),
+            ineligible(claim("withdrawn")),
+            node("summary", NodeKind::Summary, Grounding::Supported),
+            ineligible(root("retired")),
+            claim("on retired"),
+        ],
+        vec![
+            derive(&["s"], "withdrawn"),
+            derive(&["withdrawn"], "summary"),
+            derive(&["retired"], "on retired"),
+        ],
+    );
+    assert_eq!(graph.standing("withdrawn"), Some(Standing::Ineligible));
+    assert_eq!(graph.standing("retired"), Some(Standing::Ineligible));
+    assert_eq!(graph.standing("summary"), Some(Standing::Unsupported));
+    let retraction = preview(&graph, "s");
+    assert_eq!(retraction.collapsing, Vec::<String>::new());
+    assert_eq!(retraction.ungrounded, names(&["summary", "withdrawn"]));
+}
+
+#[test]
+fn upstream_lists_the_ancestors_their_roots_and_only_their_supports() {
+    let graph = graph(
+        vec![
+            root("s1"),
+            root("s2"),
+            claim("c1"),
+            node("summary", NodeKind::Summary, Grounding::Supported),
+            node("after", NodeKind::Claim, Grounding::Supported),
+        ],
+        vec![
+            support(&["s1"], "c1", EdgeKind::IndependentRoot),
+            derive(&["c1", "s2"], "summary"),
+            derive(&["summary"], "after"),
+        ],
     );
     let upstream = graph.upstream("summary");
     assert_eq!(
@@ -340,91 +429,141 @@ fn upstream_lists_the_ancestors_their_roots_and_only_their_edges() {
             ("summary".to_owned(), Standing::DerivedSummary),
         ])
     );
-    let edge_count = upstream.map(|u| u.edges.len());
-    assert_eq!(edge_count, Some(3));
+    assert_eq!(upstream.map(|u| u.supports.len()), Some(2));
     assert_eq!(graph.upstream("absent"), None);
     assert_eq!(graph.retract_preview("absent"), None);
 }
 
 #[test]
-fn withheld_endpoints_and_self_loops_are_dropped_and_bounds_truncate() {
-    let graph = Graph::new(
-        vec![node("s", NodeKind::Source), node("c", NodeKind::Claim)],
-        vec![
-            edge("forgotten", "c", EdgeKind::IndependentRoot),
-            edge("c", "c", EdgeKind::CorroboratedBy),
-        ],
-        Limits::default(),
-    );
-    assert!(graph.edges().is_empty());
-    assert_eq!(graph.standing("c"), Some(Standing::Unsupported));
-    assert!(!graph.is_truncated());
+fn self_support_is_dropped_and_bounds_leave_conclusions_unknown() {
+    let looped = graph(vec![root("s"), claim("c")], vec![derive(&["c", "s"], "c")]);
+    assert!(looped.supports().is_empty());
+    assert_eq!(looped.standing("c"), Some(Standing::Unsupported));
     let nodes_cut = Graph::new(
         vec![
-            node("a", NodeKind::Source),
-            node("b", NodeKind::Source),
-            node("a", NodeKind::Claim),
-            node("c", NodeKind::Claim),
+            root("a"),
+            root("b"),
+            node("a", NodeKind::Claim, Grounding::Supported),
+            claim("c"),
         ],
         Vec::new(),
-        Limits { nodes: 2, edges: 8 },
+        Limits {
+            nodes: 2,
+            supports: 8,
+        },
     );
     assert_eq!(nodes_cut.node_count(), 2);
     assert_eq!(nodes_cut.node("a").map(|n| n.kind), Some(NodeKind::Source));
     assert!(nodes_cut.is_truncated());
-    let edges_cut = Graph::new(
-        vec![node("s", NodeKind::Source), node("c", NodeKind::Claim)],
-        vec![
-            edge("s", "c", EdgeKind::IndependentRoot),
-            edge("s", "c", EdgeKind::CorroboratedBy),
-        ],
-        Limits { nodes: 8, edges: 1 },
+    let supports_cut = Graph::new(
+        vec![root("s1"), root("s2"), claim("c")],
+        vec![derive(&["s1"], "c"), derive(&["s2"], "c")],
+        Limits {
+            nodes: 8,
+            supports: 1,
+        },
     );
-    assert_eq!(edges_cut.edges().len(), 1);
-    assert!(edges_cut.is_truncated());
+    assert_eq!(supports_cut.supports().len(), 1);
+    assert!(supports_cut.is_truncated());
+    let retraction = preview(&supports_cut, "s1");
+    assert_eq!(retraction.unknown, names(&["c"]));
+    assert_eq!(retraction.collapsing, Vec::<String>::new());
 }
 
-fn random_graph(random: &mut Lcg) -> Graph {
-    let size = 1 + random.below(9);
+fn random_node(random: &mut Lcg, index: u32) -> Node {
     let kinds = [
         NodeKind::Source,
+        NodeKind::Evidence,
         NodeKind::Claim,
         NodeKind::Decision,
         NodeKind::Summary,
     ];
+    let groundings = [
+        Grounding::Root,
+        Grounding::Supported,
+        Grounding::Supported,
+        Grounding::Partial,
+        Grounding::Detached,
+    ];
+    let mut node = node(
+        &format!("n{index}"),
+        kinds[random.index(kinds.len())],
+        groundings[random.index(groundings.len())],
+    );
+    node.eligible = random.below(8) != 0;
+    node
+}
+
+fn random_graph(random: &mut Lcg) -> Graph {
+    let size = 1 + random.below(9);
     let edge_kinds = [
         EdgeKind::IndependentRoot,
         EdgeKind::DerivedFrom,
         EdgeKind::CorroboratedBy,
     ];
-    let nodes = (0..size)
-        .map(|index| {
-            let kind = kinds[random.index(kinds.len())];
-            node(&format!("n{index}"), kind)
-        })
-        .collect();
-    let edges = (0..random.below(size * 2 + 1))
+    let nodes = (0..size).map(|index| random_node(random, index)).collect();
+    let supports = (0..random.below(size * 2 + 1))
         .map(|_| {
-            let kind = edge_kinds[random.index(edge_kinds.len())];
-            edge(
-                &format!("n{}", random.below(size)),
-                &format!("n{}", random.below(size)),
-                kind,
-            )
+            let premises = (0..1 + random.below(3))
+                .map(|_| format!("n{}", random.below(size + 1)))
+                .collect();
+            Support {
+                premises,
+                conclusion: format!("n{}", random.below(size)),
+                kind: edge_kinds[random.index(edge_kinds.len())],
+            }
         })
         .collect();
-    Graph::new(nodes, edges, Limits::default())
+    Graph::new(nodes, supports, Limits::default())
 }
 
-/// Reachability by repeated relaxation over the edge list, skipping `removed`.
-fn oracle_reach(graph: &Graph, from: &str, removed: &str) -> Vec<String> {
-    let edges = graph.edges();
+/// Least fixed point by repeated relaxation over the kept supports.
+fn oracle_stands(graph: &Graph, removed: &str, is_possible: bool) -> Vec<String> {
+    let alive = |id: &str| id != removed && graph.node(id).is_some_and(|node| node.eligible);
+    let mut stood: Vec<String> = graph
+        .nodes()
+        .filter(|node| alive(&node.id))
+        .filter(|node| match node.grounding {
+            Grounding::Root | Grounding::Detached => true,
+            Grounding::Partial => is_possible,
+            Grounding::Supported => false,
+        })
+        .map(|node| node.id.clone())
+        .collect();
+    loop {
+        let before = stood.len();
+        for support in graph.supports() {
+            let is_complete = support.premises.iter().all(|p| stood.contains(p));
+            if is_complete && alive(&support.conclusion) && !stood.contains(&support.conclusion) {
+                stood.push(support.conclusion.clone());
+            }
+        }
+        if stood.len() == before {
+            return stood;
+        }
+    }
+}
+
+/// Nodes reached from `from` through supports, following `through`.
+fn oracle_reach(graph: &Graph, from: &str, forward: bool, through: &[String]) -> Vec<String> {
     let mut reached = vec![from.to_owned()];
     loop {
         let before = reached.len();
-        for edge in &edges {
-            if edge.to != removed && reached.contains(&edge.from) && !reached.contains(&edge.to) {
-                reached.push(edge.to.clone());
+        for support in graph.supports() {
+            if forward {
+                if support.premises.iter().any(|p| reached.contains(p))
+                    && !reached.contains(&support.conclusion)
+                {
+                    reached.push(support.conclusion.clone());
+                }
+            } else if reached.contains(&support.conclusion)
+                && support.premises.iter().all(|p| through.contains(p))
+            {
+                for premise in &support.premises {
+                    if !reached.contains(premise) {
+                        reached.push(premise.clone());
+                    }
+                }
             }
         }
         if reached.len() == before {
@@ -433,46 +572,64 @@ fn oracle_reach(graph: &Graph, from: &str, removed: &str) -> Vec<String> {
     }
 }
 
+fn check_against_oracle(graph: &Graph, target: &str) {
+    let retraction = preview(graph, target);
+    let stood = oracle_stands(graph, "", false);
+    let may_have = oracle_stands(graph, "", true);
+    let stands = oracle_stands(graph, target, false);
+    let may_stand = oracle_stands(graph, target, true);
+    let mut downstream = oracle_reach(graph, target, true, &[]);
+    downstream.retain(|id| id != target);
+    downstream.sort();
+    for id in &downstream {
+        let fate = if !may_have.contains(id) {
+            "ungrounded"
+        } else if stands.contains(id) {
+            "surviving"
+        } else if stood.contains(id) && !may_stand.contains(id) {
+            "collapsing"
+        } else {
+            "unknown"
+        };
+        let listed = match fate {
+            "ungrounded" => retraction.ungrounded.contains(id),
+            "collapsing" => retraction.collapsing.contains(id),
+            "unknown" => retraction.unknown.contains(id),
+            _ => retraction.surviving.iter().any(|s| &s.id == id),
+        };
+        assert!(listed, "{id} should be {fate} after retracting {target}");
+    }
+    let listed = retraction.collapsing.len()
+        + retraction.surviving.len()
+        + retraction.unknown.len()
+        + retraction.ungrounded.len();
+    assert_eq!(listed, downstream.len());
+    for survivor in &retraction.surviving {
+        let mut roots: Vec<String> = oracle_reach(graph, &survivor.id, false, &stands)
+            .into_iter()
+            .filter(|id| id != &survivor.id && stands.contains(id))
+            .filter(|id| graph.node(id).map(|n| n.grounding) == Some(Grounding::Root))
+            .collect();
+        roots.sort();
+        assert_eq!(survivor.roots, roots);
+    }
+}
+
 #[test]
-fn random_retractions_match_a_brute_force_reachability_oracle() {
+fn random_retractions_match_a_brute_force_fixed_point_oracle() {
     let mut random = Lcg(2026);
     for _ in 0..400 {
         let graph = random_graph(&mut random);
         let before = graph.clone();
         let ids: Vec<String> = graph.nodes().map(|node| node.id.clone()).collect();
-        let roots: Vec<&String> = ids
-            .iter()
-            .filter(|id| graph.standing(id) == Some(Standing::IndependentRoot))
-            .collect();
         for target in &ids {
-            let preview = graph.retract_preview(target);
-            assert!(preview.is_some(), "a present node has a preview");
-            let Some(preview) = preview else {
-                continue;
-            };
-            assert_eq!(graph.retract_preview(target), Some(preview.clone()));
-            let downstream: Vec<String> = oracle_reach(&graph, target, "")
-                .into_iter()
-                .filter(|id| id != target)
-                .collect();
-            let mut partition: Vec<String> = preview.collapsing.clone();
-            partition.extend(preview.surviving.iter().map(|s| s.id.clone()));
-            partition.sort();
-            let mut expected = downstream.clone();
-            expected.sort();
-            assert_eq!(partition, expected);
-            for id in &downstream {
-                let supporting: Vec<String> = roots
-                    .iter()
-                    .filter(|root| **root != target)
-                    .filter(|root| oracle_reach(&graph, root, target).contains(id))
-                    .map(|root| (*root).clone())
-                    .collect();
-                let survived = preview.surviving.iter().find(|s| &s.id == id);
-                assert_eq!(survived.map(|s| s.roots.clone()), {
-                    (!supporting.is_empty()).then_some(supporting)
-                });
-            }
+            assert_eq!(graph.retract_preview(target), graph.retract_preview(target));
+            check_against_oracle(&graph, target);
+        }
+        for id in &ids {
+            let stands = oracle_stands(&graph, "", false).contains(id);
+            let standing = graph.standing(id).map(Standing::is_standing);
+            assert_eq!(standing, Some(stands), "{id}");
         }
         assert_eq!(graph, before);
     }

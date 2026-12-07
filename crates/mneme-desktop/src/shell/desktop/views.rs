@@ -1021,11 +1021,11 @@ pub(super) fn main_pane(
     if state.plugins.is_panel_open {
         return plugins::panel(state);
     }
-    if state.epistemics.is_open() {
-        return epistemics::pane(state);
-    }
     if state.navigation.is_inbox_open {
         return inbox_pane(state);
+    }
+    if state.epistemics.is_open() {
+        return epistemics::pane(state);
     }
     if state.context_tab == ContextTab::Engine {
         return engine::memory_pane(state);

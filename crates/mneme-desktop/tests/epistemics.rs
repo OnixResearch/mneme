@@ -1,7 +1,7 @@
 //! Bitemporal time travel and support exploration over a real workspace.
 
-use mneme_desktop::model::views::epistemics::{Exploration, Request, explore, node_id};
-use mneme_notes::direction::epistemics::support::{Standing, Survivor};
+use mneme_desktop::model::views::epistemics::{Exploration, Request, explore, explore_on, node_id};
+use mneme_notes::direction::epistemics::support::{NodeKind, Survivor};
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -10,14 +10,15 @@ fn scope() -> Outcome<mneme_core::ScopeId> {
         .map_err(|error| format!("scope: {error:?}").into())
 }
 
+fn config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
 fn open(root: &std::path::Path) -> Outcome<mneme_store::Workspace> {
-    Ok(mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )?)
+    Ok(mneme_store::Workspace::open(root, config())?)
 }
 
 fn reader(root: &std::path::Path) -> Outcome<mneme_desktop::model::views::runtime::ViewReader> {
@@ -103,7 +104,12 @@ fn evidence(
     ))
 }
 
-fn claim(byte: u8, predicate: &str, evidence: &[u8]) -> Outcome<mneme_store::RecordDraft> {
+fn claim(
+    byte: u8,
+    predicate: &str,
+    evidence: &[u8],
+    valid_time: mneme_core::ValidTime,
+) -> Outcome<mneme_store::RecordDraft> {
     let references = evidence
         .iter()
         .map(|byte| mneme_core::Reference::local(id(*byte), mneme_core::RecordKind::Evidence))
@@ -119,12 +125,36 @@ fn claim(byte: u8, predicate: &str, evidence: &[u8]) -> Outcome<mneme_store::Rec
             stance: mneme_memory::Stance::Affirm,
             origin: mneme_memory::Origin::AuthoredStatement,
             asserted_by: "synthetic author",
-            valid_time: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10)),
+            valid_time,
             evidence: &references,
             extraction: None,
             superseded_by: None,
         },
     ))
+}
+
+fn since_ten() -> mneme_core::ValidTime {
+    mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10))
+}
+
+fn commit(
+    root: &std::path::Path,
+    scope: mneme_core::ScopeId,
+    key: &str,
+    records: Vec<mneme_store::RecordDraft>,
+) -> Outcome {
+    let mut workspace = open(root)?;
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+        mneme_memory::Batch {
+            actor: "ui-test".to_owned(),
+            scope,
+            idempotency_key: key.to_owned(),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        },
+    )?;
+    Ok(())
 }
 
 /// The workspace after: two imported notes, then claim A on the first note
@@ -133,7 +163,6 @@ struct Fixture {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
     first: Imported,
-    second: Imported,
     only_first: mneme_core::RecordId,
     both: mneme_core::RecordId,
 }
@@ -141,13 +170,7 @@ struct Fixture {
 fn fixture() -> Outcome<Fixture> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().to_path_buf();
-    mneme_store::Workspace::create(
-        &root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )?;
+    mneme_store::Workspace::create(&root, config())?;
     let first = import(&root, "notes/first.adoc", "= First\n\nCedar uses SQLite.\n")?;
     let second = import(&root, "notes/second.adoc", "= Second\n\nSQLite again.\n")?;
     let records = vec![
@@ -160,28 +183,17 @@ fn fixture() -> Outcome<Fixture> {
             scope: scope()?,
             payload: mneme_core::fixtures::entity().payload,
         },
-        claim(0xa1, "storage-engine", &[0xe1])?,
+        claim(0xa1, "storage-engine", &[0xe1], since_ten())?,
         evidence(0xe1, id(0xa1), &first)?,
-        claim(0xb1, "storage-backend", &[0xe2, 0xe3])?,
+        claim(0xb1, "storage-backend", &[0xe2, 0xe3], since_ten())?,
         evidence(0xe2, id(0xb1), &first)?,
         evidence(0xe3, id(0xb1), &second)?,
     ];
-    let mut workspace = open(&root)?;
-    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
-        mneme_memory::Batch {
-            actor: "ui-test".to_owned(),
-            scope: scope()?,
-            idempotency_key: "claims".to_owned(),
-            records,
-            source_blobs: Vec::new(),
-            publications: Vec::new(),
-        },
-    )?;
+    commit(&root, scope()?, "claims", records)?;
     Ok(Fixture {
         _temp: temp,
         root,
         first,
-        second,
         only_first: id(0xa1),
         both: id(0xb1),
     })
@@ -218,13 +230,33 @@ fn at(root: &std::path::Path, revision: Option<&str>) -> Outcome<Exploration> {
     )?)
 }
 
+fn valid_at(root: &std::path::Path, instant: i64) -> Outcome<Exploration> {
+    Ok(explore(
+        &reader(root)?,
+        &Request {
+            recorded: None,
+            valid_at: Some(instant),
+        },
+    )?)
+}
+
 fn claims(exploration: &Exploration) -> Vec<String> {
     exploration
         .graph
         .nodes()
-        .filter(|node| node.kind == mneme_notes::direction::epistemics::support::NodeKind::Claim)
+        .filter(|node| node.kind == NodeKind::Claim)
         .map(|node| node.id.clone())
         .collect()
+}
+
+/// The source node whose label is the note path `path`.
+fn source_node(exploration: &Exploration, path: &str) -> Outcome<String> {
+    let found = exploration
+        .graph
+        .nodes()
+        .find(|node| node.kind == NodeKind::Source && node.label == path)
+        .map(|node| node.id.clone());
+    Ok(found.ok_or_else(|| format!("no source node for {path}"))?)
 }
 
 /// Every revision of the timeline window, oldest first.
@@ -241,13 +273,14 @@ fn scrubbing_across_committed_revisions_projects_each_revision_deterministically
     let fixture = fixture()?;
     let live = at(&fixture.root, None)?;
     assert!(!live.is_historical());
+    assert!(live.is_complete());
     let mut expected = vec![node_id(fixture.only_first), node_id(fixture.both)];
     expected.sort();
     assert_eq!(claims(&live), expected);
     assert_eq!(live.counts.sources, 2);
     let stops = revisions(&live);
-    assert!(stops.len() >= 3);
-    let before_claims = stops.get(stops.len() - 2).ok_or("revision before claims")?;
+    assert_eq!(stops.len(), 3, "the two imports and the claims");
+    let before_claims = stops.get(1).ok_or("revision before claims")?;
     let past = at(&fixture.root, Some(before_claims))?;
     assert!(past.is_historical());
     assert_eq!(past.metadata.revision, live.metadata.revision);
@@ -258,7 +291,8 @@ fn scrubbing_across_committed_revisions_projects_each_revision_deterministically
         .iter()
         .find(|stop| &stop.revision == before_claims);
     assert_eq!(viewed.and_then(|stop| stop.counts), Some(past.counts));
-    let one_note = stops.get(stops.len() - 3).ok_or("revision with one note")?;
+    assert_eq!(viewed.map(|stop| stop.sequence), Some(past.viewed_sequence));
+    let one_note = stops.first().ok_or("revision with one note")?;
     assert_eq!(at(&fixture.root, Some(one_note))?.counts.sources, 1);
     let again = at(&fixture.root, Some(before_claims))?;
     assert_eq!(again.graph, past.graph);
@@ -270,9 +304,8 @@ fn scrubbing_across_committed_revisions_projects_each_revision_deterministically
 fn scrubbing_back_before_a_forget_never_exposes_the_forgotten_source() -> Outcome {
     let fixture = fixture()?;
     let before = at(&fixture.root, None)?;
-    let forgotten = node_id(fixture.first.source);
-    assert!(before.graph.node(&forgotten).is_some());
-    let first_import = before.stops.iter().rev().nth(2).ok_or("first import")?;
+    let forgotten = source_node(&before, "notes/first.adoc")?;
+    let first_import = before.stops.first().ok_or("first import")?;
     let shown = at(&fixture.root, Some(&first_import.revision))?;
     assert!(shown.graph.node(&forgotten).is_some());
     forget(&fixture.root, fixture.first.source)?;
@@ -287,44 +320,44 @@ fn scrubbing_back_before_a_forget_never_exposes_the_forgotten_source() -> Outcom
             "a label names the forgotten note at {revision}"
         );
         assert!(
-            past.graph.edges().iter().all(|edge| edge.from != forgotten),
-            "an edge leaves the forgotten source at {revision}"
+            past.graph
+                .supports()
+                .iter()
+                .all(|support| !support.premises.contains(&forgotten)),
+            "a support rests on the forgotten source at {revision}"
         );
     }
     Ok(())
 }
 
 #[test]
-fn the_retraction_preview_matches_a_real_forget_and_writes_nothing() -> Outcome {
+fn the_retraction_preview_matches_a_real_forget() -> Outcome {
     let fixture = fixture()?;
-    let workspace = open(&fixture.root)?;
-    let revision = workspace.current_revision()?;
-    let sequence = workspace.current_sequence()?;
-    let generation = workspace.eligibility_generation()?;
     let live = at(&fixture.root, None)?;
-    let preview = live
-        .graph
-        .retract_preview(&node_id(fixture.first.source))
-        .ok_or("preview")?;
-    assert_eq!(preview.collapsing, vec![node_id(fixture.only_first)]);
+    let first = source_node(&live, "notes/first.adoc")?;
+    let second = source_node(&live, "notes/second.adoc")?;
+    let preview = live.graph.retract_preview(&first).ok_or("preview")?;
+    let mut collapsing = vec![
+        node_id(fixture.only_first),
+        node_id(id(0xe1)),
+        node_id(id(0xe2)),
+    ];
+    collapsing.sort();
+    assert_eq!(preview.collapsing, collapsing);
     assert_eq!(
         preview.surviving,
         vec![Survivor {
             id: node_id(fixture.both),
-            roots: vec![node_id(fixture.second.source)],
+            roots: vec![second],
         }]
     );
-    assert_eq!(workspace.current_revision()?, revision);
-    assert_eq!(workspace.current_sequence()?, sequence);
-    assert_eq!(workspace.eligibility_generation()?, generation);
+    assert!(preview.unknown.is_empty());
     forget(&fixture.root, fixture.first.source)?;
     let real = at(&fixture.root, None)?;
-    // A collapsing claim no longer stands: the forget either withholds it
-    // with its only source or leaves it with no independent root.
     for collapsed in &preview.collapsing {
         let standing = real.graph.standing(collapsed);
         assert!(
-            standing.is_none_or(|standing| standing == Standing::Unsupported),
+            standing.is_none_or(|standing| !standing.is_standing()),
             "{collapsed} still stands as {standing:?}"
         );
     }
@@ -335,26 +368,134 @@ fn the_retraction_preview_matches_a_real_forget_and_writes_nothing() -> Outcome 
     Ok(())
 }
 
+/// The content digest and modification time of the ledger and its
+/// write-ahead log.
+type FileState = (mneme_core::ContentDigest, Option<std::time::SystemTime>);
+
+fn ledger_state(root: &std::path::Path) -> Outcome<Vec<FileState>> {
+    let mut files = Vec::new();
+    for name in [
+        mneme_store::LEDGER_FILE.to_owned(),
+        format!("{}-wal", mneme_store::LEDGER_FILE),
+    ] {
+        let path = root.join(name);
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let modified = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok();
+        files.push((mneme_core::ContentDigest::of_source_bytes(&bytes), modified));
+    }
+    Ok(files)
+}
+
+#[test]
+fn exploring_and_previewing_write_nothing_to_the_workspace() -> Outcome {
+    let fixture = fixture()?;
+    let before = ledger_state(&fixture.root)?;
+    let lock = fixture.root.join("workspace.lock");
+    let had_lock = lock.exists();
+    let live = at(&fixture.root, None)?;
+    let past = at(
+        &fixture.root,
+        live.stops.first().map(|stop| stop.revision.as_str()),
+    )?;
+    let first = source_node(&live, "notes/first.adoc")?;
+    assert!(live.graph.retract_preview(&first).is_some());
+    assert!(past.is_historical());
+    assert_eq!(ledger_state(&fixture.root)?, before);
+    assert_eq!(lock.exists(), had_lock);
+    Ok(())
+}
+
 #[test]
 fn the_valid_time_filter_leaves_out_claims_not_yet_valid() -> Outcome {
     let fixture = fixture()?;
-    let request = |valid_at| Request {
-        recorded: None,
-        valid_at: Some(valid_at),
-    };
-    let early = explore(&reader(&fixture.root)?, &request(5))?;
+    let early = valid_at(&fixture.root, 5)?;
     assert!(claims(&early).is_empty());
     assert_eq!(early.outside_valid_time, 2);
-    let later = explore(&reader(&fixture.root)?, &request(50))?;
+    let later = valid_at(&fixture.root, 50)?;
     assert_eq!(claims(&later).len(), 2);
     assert_eq!(later.outside_valid_time, 0);
     Ok(())
 }
 
 #[test]
-fn a_revision_outside_the_timeline_is_refused() -> Outcome {
+fn valid_time_excludes_its_end_instant() -> Outcome {
     let fixture = fixture()?;
-    let unknown = mneme_core::WorkspaceRevisionId::from_bytes([0x5a; 16]).to_hex();
-    assert!(at(&fixture.root, Some(&unknown)).is_err());
+    let period = mneme_core::ValidTime::between(
+        mneme_core::Timestamp::from_nanos(10),
+        mneme_core::Timestamp::from_nanos(20),
+    )?;
+    commit(
+        &fixture.root,
+        scope()?,
+        "bounded",
+        vec![claim(0xc1, "storage-window", &[], period)?],
+    )?;
+    let bounded = node_id(id(0xc1));
+    assert!(claims(&valid_at(&fixture.root, 10)?).contains(&bounded));
+    assert!(claims(&valid_at(&fixture.root, 19)?).contains(&bounded));
+    let at_end = valid_at(&fixture.root, 20)?;
+    assert!(!claims(&at_end).contains(&bounded));
+    assert_eq!(at_end.outside_valid_time, 1);
+    Ok(())
+}
+
+#[test]
+fn the_timeline_never_lists_another_scope_s_commits() -> Outcome {
+    let fixture = fixture()?;
+    let before = at(&fixture.root, None)?;
+    let oak = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "oak")
+        .map_err(|error| format!("scope: {error:?}"))?;
+    let entity = mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: id(0x0a),
+        revision_id: rev(0x0a),
+        predecessor: None,
+        scope: oak.clone(),
+        payload: mneme_core::fixtures::entity().payload,
+    };
+    commit(&fixture.root, oak, "other-scope", vec![entity])?;
+    let after = at(&fixture.root, None)?;
+    assert_ne!(after.metadata.revision, before.metadata.revision);
+    assert_eq!(revisions(&after), revisions(&before));
+    Ok(())
+}
+
+#[test]
+fn a_restore_marked_pending_after_the_handle_opened_is_refused() -> Outcome {
+    let fixture = fixture()?;
+    let reader = reader(&fixture.root)?;
+    let handle = mneme_store::Workspace::open_read_only(&fixture.root, config())?;
+    assert!(explore_on(&handle, &reader, &Request::default()).is_ok());
+    mneme_store::Workspace::open_restored(&fixture.root, config())?;
+    // The handle read the restore marker before it was set: on its own it
+    // still serves, so only the fresh-handle recheck can refuse.
+    assert!(handle.snapshot().is_ok());
+    let refused = explore_on(&handle, &reader, &Request::default());
+    let error = refused.err().ok_or("a pending restore served the view")?;
+    assert!(
+        mneme_desktop::notes::catalog::withholds_index(&error),
+        "{error}"
+    );
+    assert!(explore(&reader, &Request::default()).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_view_read_before_a_forget_fails_its_recheck() -> Outcome {
+    let fixture = fixture()?;
+    let reader = reader(&fixture.root)?;
+    let read = explore(&reader, &Request::default())?;
+    assert!(mneme_desktop::model::views::epistemics::recheck(&reader, &read).is_ok());
+    forget(&fixture.root, fixture.first.source)?;
+    let error = mneme_desktop::model::views::epistemics::recheck(&reader, &read)
+        .err()
+        .ok_or("a view from before the forget still passed")?;
+    assert!(
+        mneme_desktop::notes::catalog::withholds_index(&error),
+        "{error}"
+    );
     Ok(())
 }
