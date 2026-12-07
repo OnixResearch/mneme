@@ -193,20 +193,24 @@ fn single_escape(code: char) -> Option<char> {
 
 /// The quote of a quoted YAML scalar still open at the end of `text`, one
 /// front matter line without its ending, which starts inside a scalar quoted
-/// with `quote` when one is given.
+/// with `quote` when one is given and inside `flow` flow collections, which
+/// it leaves as deep as the line leaves them.
 ///
 /// A quote opens a scalar only where one may start: at the start of the
-/// line, after a `- ` or `? ` indicator, after a `:` followed by a blank, or
-/// in a flow collection after its `[`, `{` or a `,`, and after a node's
-/// anchor (`&name`) or tag (`!tag`, `!!str`, `!<tag:…>`) in any of those
-/// places. Elsewhere a quote is a character of a plain scalar, as in
-/// `it's`. Inside double quotes a backslash escapes the next character, and
-/// inside single quotes `''` is a quote; a `#` after a blank outside quotes
-/// starts a comment.
-fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
+/// line, after a `- ` or `? ` indicator, after a `:` followed by a blank or,
+/// in a flow collection, after a quoted scalar or nested collection, or in a
+/// flow collection after its `[`, `{` or a `,`, and after a node's anchor
+/// (`&name`) or tag (`!tag`, `!!str`, `!<tag:…>`) in any of those places.
+/// Elsewhere a quote is a character of a plain scalar, as in `it's`. Inside
+/// double quotes a backslash escapes the next character, and inside single
+/// quotes `''` is a quote; a `#` after a blank outside quotes starts a
+/// comment.
+fn open_quote(text: &str, quote: Option<char>, flow: &mut usize) -> Option<char> {
     let mut quote = quote;
     let mut may_start = quote.is_none();
-    let mut flow = 0_usize;
+    // Whether the node before is quoted or a flow collection, so a `:` in a
+    // flow collection needs no blank after it.
+    let mut is_after_json = false;
     let mut is_escaped = false;
     let mut is_after_blank = true;
     let mut characters = text.chars().peekable();
@@ -221,6 +225,7 @@ fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
             } else if character == open {
                 quote = None;
                 may_start = false;
+                is_after_json = true;
             }
             is_after_blank = false;
             continue;
@@ -236,17 +241,18 @@ fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
             '#' if is_after_blank => return None,
             '"' | '\'' if may_start => quote = Some(character),
             // A node's properties leave the scalar after them to start.
-            '&' | '!' if may_start => skip_property(character, &mut characters, flow > 0),
+            '&' | '!' if may_start => skip_property(character, &mut characters, *flow > 0),
             '-' | '?' if may_start && is_blank_next => {}
-            ':' if is_blank_next => may_start = true,
-            '[' | '{' if may_start => flow = flow.saturating_add(1),
-            ',' if flow > 0 => may_start = true,
-            ']' | '}' if flow > 0 => {
-                flow = flow.saturating_sub(1);
+            ':' if is_blank_next || (*flow > 0 && is_after_json) => may_start = true,
+            '[' | '{' if may_start => *flow = flow.saturating_add(1),
+            ',' if *flow > 0 => may_start = true,
+            ']' | '}' if *flow > 0 => {
+                *flow = flow.saturating_sub(1);
                 may_start = false;
             }
             _ => may_start = false,
         }
+        is_after_json = matches!(character, ']' | '}');
         is_after_blank = false;
     }
     quote
@@ -357,8 +363,45 @@ enum Place {
     Scalar { parent: usize, is_item: bool },
     /// In a scalar quoted with `quote` that an earlier line left open: every
     /// line up to its closing quote is its text, whatever it holds. It is an
+    /// item of the `tags` block list or any other value, inside `flow` flow
+    /// collections of that value.
+    Quoted {
+        quote: char,
+        is_item: bool,
+        flow: usize,
+    },
+    /// Inside `flow` flow collections of a value other than the `tags` flow
+    /// list that an earlier line left open: every line up to the closing
+    /// bracket or brace is their text, whatever it holds. The value is an
     /// item of the `tags` block list or any other value.
-    Quoted { quote: char, is_item: bool },
+    Nested { flow: usize, is_item: bool },
+}
+
+impl Place {
+    /// Where the next line is after one that leaves a value of the `tags`
+    /// block list or of another key inside `flow` flow collections, and
+    /// inside the quoted scalar `quote` when one is open.
+    fn in_value(quote: Option<char>, flow: usize, is_item: bool) -> Option<Place> {
+        match quote {
+            Some(quote) => Some(Place::Quoted {
+                quote,
+                is_item,
+                flow,
+            }),
+            None if flow > 0 => Some(Place::Nested { flow, is_item }),
+            None => None,
+        }
+    }
+
+    /// Where the next line is after one that ends a value of the `tags`
+    /// block list or of another key.
+    fn after_value(is_item: bool) -> Place {
+        if is_item {
+            Place::Block
+        } else {
+            Place::Outside
+        }
+    }
 }
 
 /// The state of a front matter header as its lines stream past: where the
@@ -378,9 +421,10 @@ impl Header {
     ///
     /// Only a `tags:` or `tag:` key of the root mapping, indented as its
     /// first key is, names the tags; a key indented under another, inside a
-    /// block scalar or inside a quoted scalar that spans lines is that
-    /// value's text. A block list keeps going across blank lines, comment
-    /// lines and empty `-` items, and a flow list across lines until its `]`.
+    /// block scalar, inside a quoted scalar or inside a flow collection that
+    /// spans lines is that value's text. A block list keeps going across
+    /// blank lines, comment lines and empty `-` items, and a flow list across
+    /// lines until its `]`.
     fn line(&mut self, line: &str, tags: &mut Tags) {
         let content = crate::lines::without_ending(line);
         match self.place {
@@ -390,29 +434,34 @@ impl Header {
                 }
                 return;
             }
-            Place::Quoted { quote, is_item } => {
-                self.place = match open_quote(content, Some(quote)) {
-                    Some(quote) => Place::Quoted { quote, is_item },
-                    None if is_item => Place::Block,
-                    None => Place::Outside,
-                };
+            Place::Quoted {
+                quote,
+                is_item,
+                mut flow,
+            } => {
+                let quote = open_quote(content, Some(quote), &mut flow);
+                self.place =
+                    Place::in_value(quote, flow, is_item).unwrap_or(Place::after_value(is_item));
+                return;
+            }
+            Place::Nested { mut flow, is_item } => {
+                let quote = open_quote(content, None, &mut flow);
+                self.place =
+                    Place::in_value(quote, flow, is_item).unwrap_or(Place::after_value(is_item));
                 return;
             }
             Place::Scalar { parent, is_item } => {
                 if content.trim().is_empty() || indent(content) > parent {
                     return;
                 }
-                self.place = if is_item {
-                    Place::Block
-                } else {
-                    Place::Outside
-                };
+                self.place = Place::after_value(is_item);
             }
             Place::Outside | Place::Block => {}
         }
         let text = without_comment(content);
         let trimmed = text.trim();
-        let quote = open_quote(content, None);
+        let mut flow = 0_usize;
+        let quote = open_quote(content, None, &mut flow);
         if self.place == Place::Block {
             if trimmed.is_empty() || trimmed == "-" {
                 return;
@@ -422,11 +471,8 @@ impl Header {
                 .or_else(|| trimmed.strip_prefix("-\t"))
             {
                 let item = without_properties(item.trim());
-                self.place = match quote {
-                    Some(quote) => Place::Quoted {
-                        quote,
-                        is_item: true,
-                    },
+                self.place = match Place::in_value(quote, flow, true) {
+                    Some(place) => place,
                     None if is_block_scalar(item) => Place::Scalar {
                         parent: indent(content),
                         is_item: true,
@@ -472,11 +518,8 @@ impl Header {
             }
             return;
         }
-        if let Some(quote) = quote {
-            self.place = Place::Quoted {
-                quote,
-                is_item: false,
-            };
+        if let Some(place) = Place::in_value(quote, flow, false) {
+            self.place = place;
             return;
         }
         if is_block_scalar(value_of(trimmed)) {
@@ -501,7 +544,10 @@ impl Header {
 /// An item ends at a `,` or the list's `]` outside quotes and nested
 /// collections; inside a nested collection, which is never a tag, quoted
 /// scalars are still followed, so a `]` or `,` quoted there ends nothing. A
-/// node's anchor or tag before an item is not its text. A quoted item is read
+/// value indicator `:`, which after a quoted scalar or nested collection
+/// needs no blank after it, as in `{"k":"v"}`, makes the item a mapping that
+/// is never a tag and lets a quoted value start after it. A node's anchor or
+/// tag before an item is not its text. A quoted item is read
 /// without its quotes, with `''` in single quotes standing for `'` and a
 /// YAML escape in double quotes decoded, so
 /// `"a\u0062"` is `ab`; an escape YAML does not define, text after its
@@ -524,11 +570,15 @@ struct Flow {
     /// Brackets and braces open inside the list.
     nesting: usize,
     /// Inside a nested collection: the quote of an open quoted scalar,
-    /// whether a backslash in double quotes escapes the next character, and
-    /// whether a quoted scalar may start at the next character.
+    /// whether a backslash in double quotes escapes the next character,
+    /// whether a quoted scalar may start at the next character, and whether
+    /// the node before is quoted or a collection, so a `:` needs no blank.
     nested_quote: Option<char>,
     is_nested_escaped: bool,
     nested_may_start: bool,
+    is_nested_after_json: bool,
+    /// Whether a `:` made the item a mapping whose value may start next.
+    is_value_next: bool,
     /// Whether the item's closing quote has passed.
     is_closed: bool,
     /// Whether a blank follows the item's text, so more text spoils it.
@@ -583,37 +633,52 @@ impl Flow {
                         break;
                     }
                 }
-                None => match character {
-                    '[' if !self.is_open => self.is_open = true,
-                    '#' if is_after_blank => break,
-                    '"' | '\'' if self.item.is_empty() && !self.is_closed => {
-                        self.quote = Some(character);
-                    }
-                    '&' | '!' if self.item.is_empty() && !self.is_closed => {
-                        skip_property(character, &mut characters, true);
-                    }
-                    '[' | '{' => {
-                        self.nesting = self.nesting.saturating_add(1);
-                        self.nested_may_start = true;
-                        self.is_spoiled = true;
-                    }
-                    ']' => {
-                        self.finish(tags);
-                        return true;
-                    }
-                    ',' if self.nesting == 0 => {
-                        if self.finish(tags) {
+                None => {
+                    let may_start = (self.item.is_empty() && !self.is_closed) || self.is_value_next;
+                    let is_blank_next = characters
+                        .peek()
+                        .is_none_or(|next| matches!(next, ' ' | '\t'));
+                    match character {
+                        '[' if !self.is_open => self.is_open = true,
+                        '#' if is_after_blank => break,
+                        '"' | '\'' if may_start => {
+                            self.quote = Some(character);
+                            self.is_value_next = false;
+                        }
+                        '&' | '!' if may_start => {
+                            skip_property(character, &mut characters, true);
+                        }
+                        ':' if is_blank_next || self.is_closed => {
+                            // The item is a mapping, never a tag.
+                            self.is_spoiled = true;
+                            self.is_value_next = true;
+                        }
+                        '[' | '{' => {
+                            self.nesting = self.nesting.saturating_add(1);
+                            self.nested_may_start = true;
+                            self.is_nested_after_json = false;
+                            self.is_spoiled = true;
+                            self.is_value_next = false;
+                        }
+                        ']' => {
+                            self.finish(tags);
                             return true;
                         }
-                    }
-                    ' ' | '\t' => self.blank(),
-                    _ => {
-                        if self.is_closed {
-                            self.is_spoiled = true;
+                        ',' => {
+                            if self.finish(tags) {
+                                return true;
+                            }
                         }
-                        self.push(character);
+                        ' ' | '\t' => self.blank(),
+                        _ => {
+                            if self.is_closed {
+                                self.is_spoiled = true;
+                            }
+                            self.is_value_next = false;
+                            self.push(character);
+                        }
                     }
-                },
+                }
             }
             is_after_blank = matches!(character, ' ' | '\t');
         }
@@ -665,6 +730,7 @@ impl Flow {
                 if !is_doubled {
                     self.nested_quote = None;
                     self.nested_may_start = false;
+                    self.is_nested_after_json = true;
                 }
             }
             return false;
@@ -686,9 +752,12 @@ impl Flow {
             }
             ',' => self.nested_may_start = true,
             ':' | '?' if is_blank_next => self.nested_may_start = true,
-            ' ' | '\t' => {}
+            // After a quoted key or a collection, a `:` needs no blank.
+            ':' if self.is_nested_after_json => self.nested_may_start = true,
+            ' ' | '\t' => return false,
             _ => self.nested_may_start = false,
         }
+        self.is_nested_after_json = matches!(character, ']' | '}');
         false
     }
 
@@ -711,6 +780,7 @@ impl Flow {
         self.is_closed = false;
         self.is_blank_after = false;
         self.is_spoiled = false;
+        self.is_value_next = false;
         tags.is_full()
     }
 }
@@ -1024,6 +1094,16 @@ mod tests {
         assert_eq!(of_source(item, crate::Format::Markdown), vec!["real"]);
         let flow = "---\naliases: [\"a\ntags: phantom\", b]\ntags: [real]\n---\n";
         assert_eq!(of_source(flow, crate::Format::Markdown), vec!["real"]);
+        // The flow list stays open across lines, so the quote after its
+        // comma opens, and the list closes only after the quote does.
+        let spread = "---\nnotes: [first,\n  next, &memo \"open\ntags: phantom\nclose\"]\ntags: [real]\n---\n";
+        assert_eq!(of_source(spread, crate::Format::Markdown), vec!["real"]);
+        let inside = "---\nnotes: [first,\ntags: phantom]\ntags: [real]\n---\n";
+        assert_eq!(of_source(inside, crate::Format::Markdown), vec!["real"]);
+        let listed = "---\naliases:\n  - {k: [a,\n    'b\ntags: phantom']}\ntags:\n  - real\n---\n";
+        assert_eq!(of_source(listed, crate::Format::Markdown), vec!["real"]);
+        let json = "---\nnotes: [{\"k\":\"x\ntags: phantom\"}]\ntags: [real]\n---\n";
+        assert_eq!(of_source(json, crate::Format::Markdown), vec!["real"]);
         // A quote inside a plain scalar opens nothing.
         let plain = "---\ntitle: it's \"mine\ntags: [real]\n---\n";
         assert_eq!(of_source(plain, crate::Format::Markdown), vec!["real"]);
@@ -1062,6 +1142,10 @@ mod tests {
             "---\ntags: [['x]', 'it''s]'], keep]\n---\n",
             "---\ntags: [{a: \"},\\\"]\"}, keep]\n---\n",
             "---\ntags: [[\"multi\nline]\"], keep]\n---\n",
+            "---\ntags: [{\"k\":\"x]]\"}, keep]\n---\n",
+            "---\ntags: [{'k' :'x]]', [a]:'y]'}, keep]\n---\n",
+            "---\ntags: [\"k\":\"x]]\", keep]\n---\n",
+            "---\ntags: [k: \"x]]\", keep]\n---\n",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),

@@ -363,6 +363,54 @@ fn an_indented_rule_does_not_end_an_inline_code_span() {
 }
 
 #[test]
+fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
+    // The item ends at the blank line, so the fence is top-level and holds
+    // the link.
+    let source = "-\n\n  ~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]]\n";
+    assert_eq!(
+        rename(source, Format::Markdown),
+        Some("-\n\n  ~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[New]]\n".to_owned())
+    );
+    assert_eq!(
+        tags::of_source(source, Format::Markdown),
+        Vec::<String>::new()
+    );
+    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    // Content right after the marker keeps the item, which holds the fence
+    // until the unindented line ends both.
+    let kept = "-\n  ~~~\n[[Old]]\n";
+    assert_eq!(
+        rename(kept, Format::Markdown),
+        Some("-\n  ~~~\n[[New]]\n".to_owned())
+    );
+}
+
+#[test]
+fn a_link_reference_definition_is_no_paragraph() {
+    // The backtick in the destination pairs with nothing: the next line's
+    // span holds the link.
+    let spanned = "[ref]: /a`b\n`[[Old]]` #shown\n";
+    assert_eq!(rename(spanned, Format::Markdown), None);
+    assert_eq!(tags::of_source(spanned, Format::Markdown), vec!["shown"]);
+    let titled = "[ref]: /url\n\"a`b\"\n`[[Old]]`\n";
+    assert_eq!(rename(titled, Format::Markdown), None);
+    // A definition leaves no paragraph for `2.` to continue, so the list
+    // opens and its fence ends at the unindented link.
+    let listed = "[ref]: /url\n2. list\n   ~~~\n[[Old]]\n";
+    assert_eq!(
+        rename(listed, Format::Markdown),
+        Some(listed.replacen("[[Old]]", "[[New]]", 1))
+    );
+    // Inside a paragraph the same line is text and cannot interrupt it.
+    let continued = "start ``open\n[ref]: /url\n[[Old]] #hidden\nend``\n";
+    assert_eq!(rename(continued, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(continued, Format::Markdown),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn front_matter_never_reaches_the_body_fence_scanner() {
     let source = "---\nnotes: |\n  ~~~\n---\n~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]] #real\n";
     assert_eq!(

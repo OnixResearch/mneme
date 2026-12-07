@@ -406,6 +406,37 @@ fn an_indented_rule_does_not_end_an_inline_code_span() {
 }
 
 #[test]
+fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
+    assert_eq!(
+        markdown_embeds("-\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+        None,
+        "the fence is top-level, so it holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("-\n\n  ~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "-\n\n  ~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_link_reference_definition_does_not_join_the_next_paragraph() {
+    assert_eq!(
+        markdown_embeds("[ref]: /a`b\n`![ink](OLD)`\n"),
+        None,
+        "the span on the second line holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[ref]: /url\n2. list\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "[ref]: /url\n2. list\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the list opens after the definition, and the line ends its fence"
+    );
+}
+
+#[test]
 fn markdown_fenced_code_follows_the_shared_fence_rule() {
     assert_eq!(
         markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),

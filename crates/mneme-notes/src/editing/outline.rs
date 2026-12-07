@@ -203,11 +203,13 @@ fn next_content<'a>(lines: &[&'a str], from: usize) -> Option<(usize, &'a str)> 
         .map(|(index, line)| (index, *line))
 }
 
+/// Whether `line` is an ATX heading: one to six `#`, then a space, a tab or
+/// nothing.
 pub(crate) fn is_markdown_heading(line: &str) -> bool {
     let trimmed = line.trim_start();
     let level = trimmed.bytes().take_while(|byte| *byte == b'#').count();
     let rest = &trimmed[level..];
-    (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' '))
+    (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
 /// Whether `line` starts with a list item marker: `-`, `*` or `+`, or digits
@@ -589,6 +591,11 @@ mod tests {
             split("-\t~~~\n\tcode\n# Real\nafter\n", crate::Format::Markdown),
             vec!["-\t~~~|\tcode", "# Real", "after"],
             "a tab after the marker makes a list item too"
+        );
+        assert_eq!(
+            split("-\t~~~\n\tcode\n#\tReal\nafter\n", crate::Format::Markdown),
+            vec!["-\t~~~|\tcode", "#\tReal", "after"],
+            "a tab after `#` makes a heading too"
         );
     }
 }

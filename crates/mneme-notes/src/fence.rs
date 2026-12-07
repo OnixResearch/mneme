@@ -22,6 +22,14 @@
 //! may interrupt one: a list item interrupts a paragraph only when it has
 //! content and is a bullet or an ordered item numbered 1, so `2. text` after
 //! a paragraph line is more of that paragraph and opens no container.
+//! A list item whose marker line holds nothing else may begin with at most
+//! one blank line: a blank line right after that marker ends the item, so
+//! what follows is read in the item's parent.
+//! A link reference definition (`[label]: destination "title"`) is no
+//! paragraph, so the line after it neither continues one nor is kept from
+//! interrupting one. It cannot interrupt a paragraph itself, and it is
+//! recognized when it is written on one line, its title on that line or
+//! alone on the next; one spread over more lines reads as a paragraph.
 //! Indentation is ASCII spaces and tabs counted in columns, with a tab
 //! advancing to the next multiple of four; a tab only partly inside removed
 //! indentation leaves the rest of its columns as spaces, and any other
@@ -39,6 +47,8 @@ const TAB_STOP: usize = 4;
 const MAX_INDENT: usize = 3;
 /// The most digits an ordered list marker holds.
 const MARKER_DIGITS: usize = 9;
+/// The most characters between the brackets of a link label.
+const LABEL_LENGTH: usize = 999;
 
 /// What one Markdown line is to fenced code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +90,12 @@ pub struct Scanner {
     /// Whether the previous line left a paragraph open, which a line that
     /// ends no container by starting a block may continue lazily.
     is_paragraph: bool,
+    /// Whether the innermost container is a list item whose marker line, the
+    /// previous line, held nothing else, so a blank line ends it.
+    is_item_empty: bool,
+    /// Whether the previous line was a link reference definition without a
+    /// title, which the next line may hold.
+    is_title_next: bool,
 }
 
 /// Every open container, outermost first, and where the block quotes among
@@ -170,8 +186,14 @@ impl Scanner {
     /// the scanner examined to decide.
     fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, bool, usize) {
         let mut cursor = Cursor::new(crate::lines::without_ending(line));
-        let matched = self.matched(&mut cursor);
+        let is_item_empty = std::mem::take(&mut self.is_item_empty);
+        let is_title_next = std::mem::take(&mut self.is_title_next);
+        let mut matched = self.matched(&mut cursor);
         let depth = self.containers.open.len();
+        if is_item_empty && matched == depth && cursor.is_blank() {
+            // A list item begins with at most one blank line.
+            matched = depth.saturating_sub(1);
+        }
         let mut continues = false;
         let kind = match self.fence {
             Some(fence) if matched == depth => {
@@ -192,6 +214,10 @@ impl Scanner {
             {
                 // A lazy continuation line keeps every container open.
                 continues = true;
+                Line::Text
+            }
+            None if is_title_next && matched == depth && cursor.clone().holds_title() => {
+                // The title of the definition on the line above.
                 Line::Text
             }
             Some(_) | None => {
@@ -285,6 +311,7 @@ impl Scanner {
                 *is_continuing = false;
                 if is_empty {
                     self.is_paragraph = false;
+                    self.is_item_empty = true;
                     return Line::Text;
                 }
                 cursor.skip_columns(gap);
@@ -301,6 +328,13 @@ impl Scanner {
                 return Line::Open {
                     info: cursor.rest(),
                 };
+            }
+            if !*is_continuing && let Some(has_title) = definition(cursor.rest(), &mut cursor.work)
+            {
+                // A definition is no paragraph, and never interrupts one.
+                self.is_paragraph = false;
+                self.is_title_next = !has_title;
+                return Line::Text;
             }
             self.is_paragraph = !is_heading(cursor.rest());
             return Line::Text;
@@ -547,6 +581,14 @@ impl<'a> Cursor<'a> {
             || opening(rest, &mut self.work).is_some()
             || is_heading(rest)
     }
+
+    /// Whether the rest of the line is a link title and blanks after it.
+    fn holds_title(mut self) -> bool {
+        self.skip_blanks();
+        let rest = self.rest();
+        self.work = self.work.saturating_add(rest.len());
+        title(rest).is_some_and(is_blank)
+    }
 }
 
 /// Where a thematic break may start on one line: the line ends with three or
@@ -700,9 +742,134 @@ fn interrupts_paragraph(text: &str, length: usize, work: &mut usize) -> bool {
     has_content && is_first
 }
 
+/// Whether `text` holds only ASCII spaces and tabs.
+fn is_blank(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+/// Consume the character after a backslash when it is ASCII punctuation,
+/// which the backslash escapes.
+fn skip_escape(characters: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
+    characters.next_if(|(_, next)| next.is_ascii_punctuation());
+}
+
+/// Whether `text`, from its first non-blank on, is a whole link reference
+/// definition: a label, `:`, a destination, then optionally a title after a
+/// blank, and nothing but blanks after them. `Some` with whether its title
+/// is on the line.
+fn definition(text: &str, work: &mut usize) -> Option<bool> {
+    *work = work.saturating_add(text.len());
+    let rest = label(text)?.strip_prefix(':')?;
+    let rest = destination(rest.trim_start_matches([' ', '\t']))?;
+    if is_blank(rest) {
+        return Some(false);
+    }
+    let spaced = rest.trim_start_matches([' ', '\t']);
+    if spaced.len() == rest.len() {
+        // A title is set off from the destination by a blank.
+        return None;
+    }
+    title(spaced).is_some_and(is_blank).then_some(true)
+}
+
+/// The rest of `text` after the link label it starts with: `[`, at most
+/// [`LABEL_LENGTH`] characters holding a non-blank and no bracket a
+/// backslash does not escape, then `]`.
+fn label(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('[')?;
+    let mut characters = inner.char_indices().peekable();
+    let mut has_content = false;
+    let mut length = 0_usize;
+    while let Some((index, character)) = characters.next() {
+        match character {
+            ']' => {
+                return has_content
+                    .then(|| inner.get(index.saturating_add(1)..))
+                    .flatten();
+            }
+            '[' => return None,
+            '\\' if characters
+                .next_if(|(_, next)| next.is_ascii_punctuation())
+                .is_some() =>
+            {
+                // The escaped character counts too.
+                length = length.saturating_add(1);
+            }
+            _ => {}
+        }
+        length = length.saturating_add(1);
+        if length > LABEL_LENGTH {
+            return None;
+        }
+        has_content |= !character.is_whitespace();
+    }
+    None
+}
+
+/// The rest of `text` after the link destination it starts with: `<`, text
+/// without an unescaped `<` or `>`, then `>`; or a run without spaces or
+/// ASCII control characters whose unescaped parentheses are balanced.
+fn destination(text: &str) -> Option<&str> {
+    if let Some(inner) = text.strip_prefix('<') {
+        let mut characters = inner.char_indices().peekable();
+        while let Some((index, character)) = characters.next() {
+            match character {
+                '>' => return inner.get(index.saturating_add(1)..),
+                '<' => return None,
+                '\\' => skip_escape(&mut characters),
+                _ => {}
+            }
+        }
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut end = text.len();
+    let mut characters = text.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '\\' => skip_escape(&mut characters),
+            '(' => depth = depth.saturating_add(1),
+            ')' if depth > 0 => depth = depth.saturating_sub(1),
+            ')' | ' ' => {
+                end = index;
+                break;
+            }
+            _ if character.is_ascii_control() => {
+                end = index;
+                break;
+            }
+            _ => {}
+        }
+    }
+    (end > 0 && depth == 0).then(|| text.get(end..)).flatten()
+}
+
+/// The rest of `text` after the link title it starts with: text in `"`, in
+/// `'`, or in parentheses without an unescaped `(`, where a backslash
+/// escapes the closing character.
+fn title(text: &str) -> Option<&str> {
+    let mut characters = text.char_indices().peekable();
+    let close = match characters.next()?.1 {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
+    };
+    while let Some((index, character)) = characters.next() {
+        if character == '\\' {
+            skip_escape(&mut characters);
+        } else if character == close {
+            return text.get(index.saturating_add(1)..);
+        } else if close == ')' && character == '(' {
+            return None;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Line, Scanner};
+    use super::{Line, Scanner, definition};
 
     /// What each line of `source` is.
     fn kinds(source: &str) -> Vec<&'static str> {
@@ -923,6 +1090,108 @@ mod tests {
             "a tab across the opening indent leaves its other columns"
         );
         assert_eq!(code("- ```\n\tx\n"), vec!["-", "  x"]);
+    }
+
+    #[test]
+    fn a_blank_line_after_an_empty_item_marker_ends_the_item() {
+        assert_eq!(
+            kinds("-\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+            vec!["text", "text", "open", "code", "code", "close"],
+            "the item ended at the blank line, so the fence is top-level"
+        );
+        assert_eq!(
+            kinds("1.\n\n   ~~~\nx\n"),
+            vec!["text", "text", "open", "code"]
+        );
+        assert_eq!(
+            kinds("> -\n>\n>   ~~~\n> x\n"),
+            vec!["text", "text", "open", "code"]
+        );
+        assert_eq!(
+            kinds("-\n  ~~~\n  x\n"),
+            vec!["text", "open", "code"],
+            "content on the next line belongs to the item"
+        );
+        assert_eq!(
+            kinds("-\n  a\n\n  ~~~\nx\n"),
+            vec!["text", "text", "text", "open", "text"],
+            "an item with content keeps going across a blank line"
+        );
+        assert_eq!(
+            kinds("- -\n\n    ~~~\n    x\nend\n"),
+            vec!["text", "text", "open", "code", "text"],
+            "only the empty inner item ends; the fence is the outer item's"
+        );
+    }
+
+    #[test]
+    fn a_link_reference_definition_is_no_paragraph() {
+        assert_eq!(
+            kinds("[ref]: /url\n2. list\n   ~~~\n[[Old]]\n"),
+            vec!["text", "text", "open", "text"],
+            "`2.` starts a list after a definition, and its fence ends with it"
+        );
+        assert_eq!(
+            kinds("[ref]: /url \"title\"\n2. list\n   ~~~\n[[Old]]\n"),
+            vec!["text", "text", "open", "text"]
+        );
+        assert_eq!(
+            kinds("[ref]: /url\n'title'\n2. list\n   ~~~\n[[Old]]\n"),
+            vec!["text", "text", "text", "open", "text"],
+            "a title alone on the next line is the definition's"
+        );
+        assert_eq!(
+            kinds("> [ref]: /url\n> 2. list\n>    ~~~\n>    x\n"),
+            vec!["text", "text", "open", "code"]
+        );
+        assert_eq!(
+            kinds("paragraph\n[ref]: /url\n2. list\n   ~~~\nx\n"),
+            vec!["text", "text", "text", "open", "code"],
+            "a definition does not interrupt a paragraph"
+        );
+        assert_eq!(
+            kinds("[ref]: /url ok\n2. list\n   ~~~\nx\n"),
+            vec!["text", "text", "open", "code"],
+            "text after the destination makes the line a paragraph"
+        );
+        let mut scanner = Scanner::default();
+        scanner.line("[ref]: /a`b\n");
+        assert!(!scanner.is_in_paragraph());
+        assert_eq!(
+            scanner.line_in_paragraph("`[[Old]]`\n"),
+            (Line::Text, false)
+        );
+    }
+
+    #[test]
+    fn definitions_follow_the_label_destination_and_title_rules() {
+        let mut work = 0;
+        for (line, expected) in [
+            ("[a]: /u", Some(false)),
+            ("[a]:/u", Some(false)),
+            ("[a]: <>", Some(false)),
+            ("[a]: <b c> 't'", Some(true)),
+            ("[a\\]]: /u (t)  ", Some(true)),
+            ("[a]: /u(b(c)) \"t \\\" x\"", Some(true)),
+            ("[a]: /\u{1}u", None),
+            ("[a]: /u\"t\"", Some(false)),
+            ("[a]: <b>\"t\"", None),
+            ("[a]: /u 't", None),
+            ("[a]: /u (t(x))", None),
+            ("[a]: /u(", None),
+            ("[a]: <b<c>", None),
+            ("[a]:", None),
+            ("[ ]: /u", None),
+            ("[]: /u", None),
+            ("[a[b]: /u", None),
+            ("[a] : /u", None),
+        ] {
+            assert_eq!(definition(line, &mut work), expected, "{line:?}");
+        }
+        let long = format!("[{}]: /u", "x".repeat(999));
+        assert_eq!(definition(&long, &mut work), Some(false));
+        let longer = format!("[{}]: /u", "x".repeat(1_000));
+        assert_eq!(definition(&longer, &mut work), None);
     }
 
     #[test]
