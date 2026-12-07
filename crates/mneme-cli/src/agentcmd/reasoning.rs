@@ -57,10 +57,33 @@ const LIMIT_FIELDS: &[&str] = &[
     "max_output_bytes",
 ];
 
-const DATALOG_WORK: Bounds = bounds(10_000, 100_000);
-const DATALOG_ROWS: Bounds = bounds(100, 1_000);
-const DATALOG_DEPTH: Bounds = bounds(16, 32);
-const DATALOG_TIME_MS: Bounds = bounds(1_000, 2_000);
+/// The floor every reasoning ceiling shares: at least one unit. A tool's
+/// ceiling names its default and maximum and takes the rest from here.
+const AT_LEAST_ONE: Bounds = Bounds {
+    default: 1,
+    min: 1,
+    max: 1,
+};
+const DATALOG_WORK: Bounds = Bounds {
+    default: 10_000,
+    max: 100_000,
+    ..AT_LEAST_ONE
+};
+const DATALOG_ROWS: Bounds = Bounds {
+    default: 100,
+    max: 1_000,
+    ..AT_LEAST_ONE
+};
+const DATALOG_DEPTH: Bounds = Bounds {
+    default: 16,
+    max: 32,
+    ..AT_LEAST_ONE
+};
+const DATALOG_TIME_MS: Bounds = Bounds {
+    default: 1_000,
+    max: 2_000,
+    ..AT_LEAST_ONE
+};
 /// Final serialized result ceiling of the blast-radius and Datalog tools.
 const OUTPUT_BYTES: Bounds = Bounds {
     default: 65_536,
@@ -109,14 +132,6 @@ impl Ceiling {
     /// The bytes left for the serialized MCP tool-result envelope.
     fn result_bytes(self) -> u64 {
         u64::from(self.max_output_bytes).saturating_sub(self.wire_overhead)
-    }
-}
-
-const fn bounds(default: u32, max: u32) -> Bounds {
-    Bounds {
-        default,
-        min: 1,
-        max,
     }
 }
 
@@ -283,10 +298,12 @@ fn fit(
     arrays: &[&str],
     ceiling: Ceiling,
 ) -> Result<String, mneme_api::ApiError> {
-    let limit = ceiling.max_output_bytes;
+    let limit_bytes = ceiling.max_output_bytes;
+    debug_assert!(!arrays.is_empty());
+    debug_assert!(ceiling.result_bytes() <= u64::from(limit_bytes));
     let mut dropped = 0u64;
     loop {
-        mark_output(&mut document, limit, dropped);
+        mark_output(&mut document, limit_bytes, dropped);
         let text = encode(&document)?;
         let result_bytes = envelope_bytes(&super::tool_result(&text, false))?;
         let Some(mut excess) = result_bytes
@@ -318,14 +335,15 @@ fn pop_row(document: &mut serde_json::Value, arrays: &[&str]) -> Option<serde_js
     })
 }
 
-fn mark_output(document: &mut serde_json::Value, limit: u32, dropped: u64) {
+fn mark_output(document: &mut serde_json::Value, limit_bytes: u32, dropped: u64) {
     let Some(object) = document.as_object_mut() else {
         return;
     };
     object.insert(
         "output".to_owned(),
-        serde_json::json!({ "max_output_bytes": limit, "dropped_rows": dropped, "truncated": dropped > 0 }),
+        serde_json::json!({ "max_output_bytes": limit_bytes, "dropped_rows": dropped, "truncated": dropped > 0 }),
     );
+    debug_assert!(object.contains_key("output"));
     if dropped == 0 {
         return;
     }
@@ -337,6 +355,7 @@ fn mark_output(document: &mut serde_json::Value, limit: u32, dropped: u64) {
     if let Some(value) = object.get_mut("truncated") {
         *value = serde_json::Value::Bool(true);
     }
+    debug_assert_ne!(object.get("complete"), Some(&serde_json::Value::Bool(true)));
 }
 
 /// A wall-clock bound that reads no ambient clock: a watchdog thread waits on
@@ -355,7 +374,10 @@ impl Deadline {
 
     /// Start a deadline that also cancels `worker` when it expires.
     fn guarding(milliseconds: u32, worker: Option<mneme_prolog::process::WorkerControl>) -> Self {
+        // Every caller passes a validated `max_time_ms`, whose floor is one.
+        debug_assert!(milliseconds > 0);
         let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        debug_assert!(!expired.load(std::sync::atomic::Ordering::Acquire));
         let (stop, wait) = std::sync::mpsc::sync_channel::<()>(1);
         let flag = std::sync::Arc::clone(&expired);
         let watchdog = std::thread::Builder::new()
@@ -478,6 +500,7 @@ fn query_datalog(
     if !budget.charge(0) || budget.remaining() == 0 {
         return Err(budget.exhausted());
     }
+    debug_assert!(budget.remaining() > 0);
     let request = mneme_datalog::BuildRequest {
         actor: envelope.session.principal.clone(),
         scope: envelope.scope.clone(),
@@ -490,6 +513,7 @@ fn query_datalog(
         access: mneme_memory::Access::scopes([envelope.scope.clone()]),
         at: None,
     };
+    debug_assert!(requested.is_none_or(|revision| revision == request.revision));
     let answer = Answer {
         relation,
         max_rows: to_usize(limits.max_rows)?,
@@ -535,7 +559,7 @@ fn requested_revision(
 /// authorization is decided, so a foreign delta's size never spends a
 /// caller's budget and never tells a foreign revision from an unknown one.
 fn authorize_revision(
-    pinned: &super::pinned::Pinned,
+    pinned: &super::pinned::Snapshot,
     scope: &mneme_core::ScopeId,
     revision: mneme_core::WorkspaceRevisionId,
     budget: &mut Budget,
@@ -594,7 +618,7 @@ fn authorize_revision(
 /// in-scope records, and a foreign and an absent identity fail the same
 /// membership test, so the refusal never tells them apart.
 fn refuse_unscoped_extents(
-    pinned: &super::pinned::Pinned,
+    pinned: &super::pinned::Snapshot,
     bundle: &mneme_datalog::RuleBundle,
     (scope, requested): (
         &mneme_core::ScopeId,
@@ -643,7 +667,7 @@ fn refuse_unscoped_extents(
 /// before any host step reads them. The snapshot load itself is a
 /// noninterruptible engine call over every record of the revision.
 fn scoped_records(
-    pinned: &super::pinned::Pinned,
+    pinned: &super::pinned::Snapshot,
     scope: &mneme_core::ScopeId,
     revision: mneme_core::WorkspaceRevisionId,
     budget: &mut Budget,
@@ -744,7 +768,7 @@ fn record_id_value(value: &mneme_core::Value) -> Option<&mneme_core::Value> {
 
 /// Build the one-shot projection and query it; nothing is published.
 fn evaluate(
-    pinned: &mut super::pinned::Pinned,
+    pinned: &mut super::pinned::Snapshot,
     request: mneme_datalog::BuildRequest,
     answer: Answer,
 ) -> Result<mneme_datalog::QueryResult, mneme_api::ApiError> {
@@ -787,6 +811,8 @@ fn datalog_json(
             })
         })
         .collect::<Vec<_>>();
+    debug_assert_eq!(rows.len(), result.rows.len());
+    debug_assert!(rows.iter().all(serde_json::Value::is_object));
     serde_json::json!({
         "format": "mneme.datalog-query",
         "version": 1,
@@ -831,9 +857,11 @@ fn envelope_properties(extra: serde_json::Value) -> serde_json::Value {
             serde_json::json!({ "type": "string", "pattern": "^(user|workspace|project|agent|task|hypothesis):.+$", "description": "One scope authorized by the session; never widened." }),
         ),
     ]);
+    debug_assert_eq!(properties.len(), 3);
     if let serde_json::Value::Object(extra) = extra {
         properties.extend(extra);
     }
+    debug_assert!(properties.contains_key("scope"));
     serde_json::Value::Object(properties)
 }
 

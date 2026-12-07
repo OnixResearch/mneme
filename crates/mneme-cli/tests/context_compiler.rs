@@ -28,6 +28,7 @@ const CLAIM_CHALLENGED: u8 = 0x36;
 const SOURCE_OTHER_LATER: u8 = 0x15;
 const CLAIM_BEYOND: u8 = 0x37;
 const EVIDENCE_BEYOND_B: u8 = 0x28;
+const EVIDENCE_BEYOND_A: u8 = 0x29;
 const DERIVATION_BEYOND: u8 = 0x77;
 const PROFILE: u8 = 0x81;
 const ANSWER: u8 = 0x82;
@@ -84,6 +85,7 @@ impl Fixture {
             },
         )?;
         seed(&mut workspace)?;
+        assert!(root.is_dir());
         let session = temp.path().join("session.json");
         std::fs::write(
             &session,
@@ -93,6 +95,7 @@ impl Fixture {
                 "scopes": ["project:cedar"]
             }))?,
         )?;
+        assert!(session.is_file());
         Ok(Fixture {
             _temp: temp,
             root,
@@ -269,6 +272,7 @@ fn seed(workspace: &mut mneme_store::Workspace) -> TestResult {
         ),
     ] {
         let path = format!("{key}.txt");
+        assert!(!text.is_empty());
         let (source, blob) = mneme_memory::build_source(
             rid(id),
             rev(id),
@@ -280,11 +284,24 @@ fn seed(workspace: &mut mneme_store::Workspace) -> TestResult {
                 path_hint: Some(&path),
             },
         )?;
+        assert_eq!(source.kind, mneme_core::RecordKind::SourceRevision);
         commit(workspace, batch(key, scope, vec![source], vec![blob]))?;
     }
     seed_claims(workspace)?;
-    accept(workspace, CLAIM_SINGLE, 0x41)?;
-    accept(workspace, CLAIM_CORROBORATED, 0x42)
+    accept(
+        workspace,
+        Acceptance {
+            claim: CLAIM_SINGLE,
+            decision: 0x41,
+        },
+    )?;
+    accept(
+        workspace,
+        Acceptance {
+            claim: CLAIM_CORROBORATED,
+            decision: 0x42,
+        },
+    )
 }
 
 /// The fixture entity plus two papers for the Datalog projection.
@@ -323,15 +340,14 @@ fn seed_entities(workspace: &mut mneme_store::Workspace) -> TestResult {
             ]),
         });
     }
+    assert_eq!(drafts.len(), 3);
+    assert!(drafts.iter().all(|draft| draft.record_id != rid(0)));
     commit(workspace, batch("entities", scope()?, drafts, Vec::new()))
 }
 
 /// Supporting evidence citing bytes `0..=4` of one source.
-fn evidence(id: u8, claim: u8, source: u8) -> TestResult<mneme_store::RecordDraft> {
-    related_evidence(
-        &Cite { id, claim, source },
-        mneme_memory::SupportRelation::Supports,
-    )
+fn evidence(cite: &Cite) -> TestResult<mneme_store::RecordDraft> {
+    related_evidence(cite, mneme_memory::SupportRelation::Supports)
 }
 
 /// One evidence record: its id, the claim it is about and the cited source.
@@ -363,20 +379,6 @@ fn related_evidence(
     ))
 }
 
-fn claim(
-    id: u8,
-    predicate: &str,
-    value: &str,
-    cites: &[u8],
-) -> TestResult<mneme_store::RecordDraft> {
-    valued_claim(
-        id,
-        predicate,
-        mneme_core::Value::String(value.to_owned()),
-        cites,
-    )
-}
-
 fn valued_claim(
     id: u8,
     predicate: &str,
@@ -387,6 +389,8 @@ fn valued_claim(
         .iter()
         .map(|byte| mneme_core::Reference::local(rid(*byte), mneme_core::RecordKind::Evidence))
         .collect();
+    assert_eq!(references.len(), cites.len());
+    assert!(!predicate.is_empty());
     Ok(mneme_memory::build_proposed_assertion(
         rid(id),
         rev(id),
@@ -409,32 +413,54 @@ fn valued_claim(
 /// One claim cited only by source A, one corroborated by sources A and B.
 fn seed_claims(workspace: &mut mneme_store::Workspace) -> TestResult {
     let records = vec![
-        evidence(EVIDENCE_SINGLE_A, CLAIM_SINGLE, SOURCE_A)?,
-        claim(
+        evidence(&Cite {
+            id: EVIDENCE_SINGLE_A,
+            claim: CLAIM_SINGLE,
+            source: SOURCE_A,
+        })?,
+        valued_claim(
             CLAIM_SINGLE,
             "cedar_journal",
-            "cedar write-ahead log",
+            mneme_core::Value::string("cedar write-ahead log"),
             &[EVIDENCE_SINGLE_A],
         )?,
-        evidence(EVIDENCE_CORROBORATED_A, CLAIM_CORROBORATED, SOURCE_A)?,
-        evidence(EVIDENCE_CORROBORATED_B, CLAIM_CORROBORATED, SOURCE_B)?,
-        claim(
+        evidence(&Cite {
+            id: EVIDENCE_CORROBORATED_A,
+            claim: CLAIM_CORROBORATED,
+            source: SOURCE_A,
+        })?,
+        evidence(&Cite {
+            id: EVIDENCE_CORROBORATED_B,
+            claim: CLAIM_CORROBORATED,
+            source: SOURCE_B,
+        })?,
+        valued_claim(
             CLAIM_CORROBORATED,
             "cedar_store",
-            "cedar replicated store",
+            mneme_core::Value::string("cedar replicated store"),
             &[EVIDENCE_CORROBORATED_A, EVIDENCE_CORROBORATED_B],
         )?,
     ];
+    assert_eq!(records.len(), 5);
+    assert!(records.iter().all(|record| record.revision_id != rev(0)));
     commit(workspace, batch("claims", scope()?, records, Vec::new()))
 }
 
-fn accept(workspace: &mut mneme_store::Workspace, claim: u8, decision: u8) -> TestResult {
+/// One acceptance: the claim it accepts and the id of its decision record.
+struct Acceptance {
+    claim: u8,
+    decision: u8,
+}
+
+fn accept(workspace: &mut mneme_store::Workspace, acceptance: Acceptance) -> TestResult {
+    let Acceptance { claim, decision } = acceptance;
     let base = workspace.current_revision()?;
     let current = workspace
         .record_revisions(rid(claim))?
         .last()
         .cloned()
         .ok_or("claim revision")?;
+    assert_eq!(current.kind, mneme_core::RecordKind::Assertion);
     let decision_draft = mneme_memory::build_decision(
         rid(decision),
         rev(decision),
@@ -451,6 +477,7 @@ fn accept(workspace: &mut mneme_store::Workspace, claim: u8, decision: u8) -> Te
             related: &[],
         },
     );
+    assert_eq!(decision_draft.kind, mneme_core::RecordKind::Decision);
     let accepted = mneme_memory::build_assertion_revision(
         &current,
         rev(decision.saturating_add(0x10)),
@@ -651,9 +678,12 @@ fn compile_context_respects_tight_budgets_with_an_omissions_ledger() -> TestResu
             "mneme_compile_context",
             compile_arguments(token_budget, max_bytes),
         )?;
-        let limit = u64::from(max_bytes.unwrap_or(u32::MAX)).min(u64::from(token_budget) * 4);
-        let length = u64::try_from(reply.text.len())?;
-        assert!(length <= limit, "{length} bytes exceed {limit}");
+        let limit_bytes = u64::from(max_bytes.unwrap_or(u32::MAX)).min(u64::from(token_budget) * 4);
+        let length_bytes = u64::try_from(reply.text.len())?;
+        assert!(
+            length_bytes <= limit_bytes,
+            "{length_bytes} bytes exceed {limit_bytes}"
+        );
         let packet = reply.json()?;
         let omitted = &packet["ledger"]["omitted_items"];
         assert!(omitted["count"].as_u64().ok_or("count")? > 0, "{packet}");
@@ -695,6 +725,7 @@ fn forget_source(mcp: &mut Mcp, fixture: &Fixture, source: u8) -> TestResult {
             "selector": { "kind": "source", "target": rid(source).to_hex() }
         }),
     )?;
+    assert!(!reply.text.is_empty());
     let value = mneme_core::decode_document(&reply.text)?;
     let withdrawn = field(field(&value, "data")?, "logical-withdrawal")?;
     assert_eq!(
@@ -927,14 +958,25 @@ fn blast_radius_separates_collapsing_from_surviving_without_mutation() -> TestRe
     mcp.finish()
 }
 
-/// One derived claim concluded by one complete derivation from `premise`.
-fn derived_claim(
-    id: u8,
+/// The ids of one derived claim, its derivation and its single premise.
+#[derive(Clone, Copy)]
+struct Derived {
+    claim: u8,
     derivation: u8,
     premise: u8,
+}
+
+/// One derived claim concluded by one complete derivation from its premise.
+fn derived_claim(
+    ids: &Derived,
     predicate: &str,
     base: mneme_core::WorkspaceRevisionId,
 ) -> TestResult<Vec<mneme_store::RecordDraft>> {
+    let Derived {
+        claim: id,
+        derivation,
+        premise,
+    } = *ids;
     let claim = mneme_memory::build_proposed_assertion(
         rid(id),
         rev(id),
@@ -968,6 +1010,8 @@ fn derived_claim(
             completeness: "complete",
         },
     );
+    assert_eq!(claim.kind, mneme_core::RecordKind::Assertion);
+    assert_eq!(derivation.kind, mneme_core::RecordKind::Derivation);
     Ok(vec![claim, derivation])
 }
 
@@ -976,25 +1020,43 @@ fn seed_chain(fixture: &Fixture) -> TestResult {
     let mut workspace = fixture.open()?;
     let base = workspace.current_revision()?;
     let mut records = derived_claim(
-        CLAIM_DERIVED,
-        DERIVATION_DERIVED,
-        CLAIM_SINGLE,
+        &Derived {
+            claim: CLAIM_DERIVED,
+            derivation: DERIVATION_DERIVED,
+            premise: CLAIM_SINGLE,
+        },
         "cedar_derived",
         base,
     )?;
     records.extend(derived_claim(
-        CLAIM_TWICE_DERIVED,
-        DERIVATION_TWICE_DERIVED,
-        CLAIM_DERIVED,
+        &Derived {
+            claim: CLAIM_TWICE_DERIVED,
+            derivation: DERIVATION_TWICE_DERIVED,
+            premise: CLAIM_DERIVED,
+        },
         "cedar_twice_derived",
         base,
     )?);
+    assert_eq!(records.len(), 4);
+    assert!(records.iter().all(|record| record.record_id != rid(0)));
     commit(
         &mut workspace,
         batch("chain", scope()?, records, Vec::new()),
     )?;
-    accept(&mut workspace, CLAIM_DERIVED, 0x75)?;
-    accept(&mut workspace, CLAIM_TWICE_DERIVED, 0x76)
+    accept(
+        &mut workspace,
+        Acceptance {
+            claim: CLAIM_DERIVED,
+            decision: 0x75,
+        },
+    )?;
+    accept(
+        &mut workspace,
+        Acceptance {
+            claim: CLAIM_TWICE_DERIVED,
+            decision: 0x76,
+        },
+    )
 }
 
 /// M1: retraction follows the full dependency closure, intermediates kept.
@@ -1274,6 +1336,7 @@ fn goal(predicate: &str, terms: Vec<mneme_core::Value>) -> serde_json::Value {
 
 /// One tagged Prolog rule `head :- body` over positive literals.
 fn rule(id: &str, head: mneme_core::Value, body: Vec<mneme_core::Value>) -> serde_json::Value {
+    let count = body.len();
     let body = body
         .into_iter()
         .map(|atom| {
@@ -1285,7 +1348,9 @@ fn rule(id: &str, head: mneme_core::Value, body: Vec<mneme_core::Value>) -> serd
                 (mneme_core::Symbol::from("atom"), atom),
             ])
         })
-        .collect();
+        .collect::<Vec<_>>();
+    assert_eq!(body.len(), count);
+    assert!(!id.is_empty());
     mneme_core::encode_value(&mneme_core::Value::symbol_dictionary([
         (
             mneme_core::Symbol::from("id"),
@@ -1663,7 +1728,11 @@ fn seed_pointer(fixture: &Fixture) -> TestResult {
         .to_value(),
     ]);
     let records = vec![
-        evidence(EVIDENCE_POINTER, CLAIM_POINTER, SOURCE_A)?,
+        evidence(&Cite {
+            id: EVIDENCE_POINTER,
+            claim: CLAIM_POINTER,
+            source: SOURCE_A,
+        })?,
         valued_claim(
             CLAIM_POINTER,
             "cedar_pointer",
@@ -1675,7 +1744,13 @@ fn seed_pointer(fixture: &Fixture) -> TestResult {
         &mut workspace,
         batch("pointer", scope()?, records, Vec::new()),
     )?;
-    accept(&mut workspace, CLAIM_POINTER, 0x45)?;
+    accept(
+        &mut workspace,
+        Acceptance {
+            claim: CLAIM_POINTER,
+            decision: 0x45,
+        },
+    )?;
     let record = workspace
         .current_record(rid(CLAIM_POINTER))?
         .ok_or("pointer claim")?;
@@ -2026,6 +2101,19 @@ fn query_datalog_refuses_verdict_targets_outside_the_scope() -> TestResult {
 /// supported by source B: the withheld claim is its only dependency path
 /// from source A.
 fn seed_beyond_withheld(fixture: &Fixture) -> TestResult {
+    seed_beyond_withheld_citing(
+        fixture,
+        &Cite {
+            id: EVIDENCE_BEYOND_B,
+            claim: CLAIM_BEYOND,
+            source: SOURCE_B,
+        },
+    )
+}
+
+/// The pointer fixture plus an accepted claim beyond the withheld pointer:
+/// derived from it and supported by the evidence `cite` names.
+fn seed_beyond_withheld_citing(fixture: &Fixture, cite: &Cite) -> TestResult {
     seed_pointer(fixture)?;
     let mut workspace = fixture.open()?;
     let base = workspace.current_revision()?;
@@ -2046,12 +2134,12 @@ fn seed_beyond_withheld(fixture: &Fixture) -> TestResult {
         },
     );
     let records = vec![
-        evidence(EVIDENCE_BEYOND_B, CLAIM_BEYOND, SOURCE_B)?,
-        claim(
+        evidence(cite)?,
+        valued_claim(
             CLAIM_BEYOND,
             "cedar_beyond",
-            "cedar beyond the pointer",
-            &[EVIDENCE_BEYOND_B],
+            mneme_core::Value::string("cedar beyond the pointer"),
+            &[cite.id],
         )?,
         derivation,
     ];
@@ -2059,7 +2147,13 @@ fn seed_beyond_withheld(fixture: &Fixture) -> TestResult {
         &mut workspace,
         batch("beyond", scope()?, records, Vec::new()),
     )?;
-    accept(&mut workspace, CLAIM_BEYOND, 0x47)?;
+    accept(
+        &mut workspace,
+        Acceptance {
+            claim: CLAIM_BEYOND,
+            decision: 0x47,
+        },
+    )?;
     let derivation = workspace
         .current_record(rid(DERIVATION_BEYOND))?
         .ok_or("derivation")?;
@@ -2101,11 +2195,55 @@ fn blast_radius_reports_a_belief_beyond_a_withheld_dependency_as_unknown() -> Te
     mcp.finish()
 }
 
+/// M3: a missing dependency makes the result incomplete even when no
+/// belief is left unreached or unknown: source A reaches every belief, the
+/// one beyond the withheld assertion included, yet that belief's derivation
+/// naming the withheld premise still cuts the scoped dependency graph.
+#[test]
+fn blast_radius_with_only_a_missing_dependency_is_incomplete() -> TestResult {
+    let fixture = Fixture::new()?;
+    seed_beyond_withheld_citing(
+        &fixture,
+        &Cite {
+            id: EVIDENCE_BEYOND_A,
+            claim: CLAIM_BEYOND,
+            source: SOURCE_A,
+        },
+    )?;
+    let mut mcp = fixture.serve()?;
+    let reply = mcp.call(
+        "mneme_blast_radius",
+        blast_arguments(SOURCE_A, "project:cedar"),
+    )?;
+    let report = reply.json()?;
+    assert_eq!(
+        report["unknown_conclusions"],
+        serde_json::json!([]),
+        "{report}"
+    );
+    assert_eq!(report["unexamined_conclusions"], 0, "{report}");
+    let mut decided = conclusion_ids(&report, "collapsing_conclusions")?;
+    decided.extend(conclusion_ids(&report, "surviving_conclusions")?);
+    assert!(decided.contains(&rid(CLAIM_BEYOND).to_hex()), "{report}");
+    let flag = &report["truncation"]["dependency_coverage_incomplete"];
+    assert_eq!(flag, true, "{report}");
+    assert_eq!(report["complete"], false, "{report}");
+    assert!(
+        !reply.text.contains(&rid(CLAIM_POINTER).to_hex()),
+        "{report}"
+    );
+    mcp.finish()
+}
+
 /// A claim supported by source B and challenged by source A, accepted.
 fn seed_challenged(fixture: &Fixture) -> TestResult {
     let mut workspace = fixture.open()?;
     let records = vec![
-        evidence(EVIDENCE_SUPPORT_B, CLAIM_CHALLENGED, SOURCE_B)?,
+        evidence(&Cite {
+            id: EVIDENCE_SUPPORT_B,
+            claim: CLAIM_CHALLENGED,
+            source: SOURCE_B,
+        })?,
         related_evidence(
             &Cite {
                 id: EVIDENCE_CHALLENGE_A,
@@ -2114,10 +2252,10 @@ fn seed_challenged(fixture: &Fixture) -> TestResult {
             },
             mneme_memory::SupportRelation::Challenges,
         )?,
-        claim(
+        valued_claim(
             CLAIM_CHALLENGED,
             "cedar_quorum",
-            "cedar quorum replication",
+            mneme_core::Value::string("cedar quorum replication"),
             &[EVIDENCE_SUPPORT_B, EVIDENCE_CHALLENGE_A],
         )?,
     ];
@@ -2125,7 +2263,13 @@ fn seed_challenged(fixture: &Fixture) -> TestResult {
         &mut workspace,
         batch("challenged", scope()?, records, Vec::new()),
     )?;
-    accept(&mut workspace, CLAIM_CHALLENGED, 0x46)?;
+    accept(
+        &mut workspace,
+        Acceptance {
+            claim: CLAIM_CHALLENGED,
+            decision: 0x46,
+        },
+    )?;
     let challenge = workspace
         .current_record(rid(EVIDENCE_CHALLENGE_A))?
         .ok_or("challenge evidence")?;

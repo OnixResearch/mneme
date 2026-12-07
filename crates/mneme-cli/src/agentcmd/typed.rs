@@ -37,6 +37,9 @@ pub(super) fn call(
     if super::reasoning::is_tool(input.name) {
         return super::reasoning::call(server, input);
     }
+    // Only the regular typed tools reach the service from here.
+    debug_assert_ne!(input.name, super::context::TOOL_NAME);
+    debug_assert!(!super::reasoning::is_tool(input.name));
     let command = match decode_call(input) {
         Ok(command) => command,
         Err(error) => return super::structured_tool_error(error, server.diagnostics),

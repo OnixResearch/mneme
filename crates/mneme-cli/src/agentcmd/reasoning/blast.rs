@@ -50,10 +50,26 @@ const FIELDS: &[&str] = &[
     "as_of",
     "limits",
 ];
-const WORK: super::Bounds = super::bounds(20_000, 100_000);
-const ROWS: super::Bounds = super::bounds(64, 256);
-const DEPTH: super::Bounds = super::bounds(8, 16);
-const TIME_MS: super::Bounds = super::bounds(2_000, 5_000);
+const WORK: super::Bounds = super::Bounds {
+    default: 20_000,
+    max: 100_000,
+    ..super::AT_LEAST_ONE
+};
+const ROWS: super::Bounds = super::Bounds {
+    default: 64,
+    max: 256,
+    ..super::AT_LEAST_ONE
+};
+const DEPTH: super::Bounds = super::Bounds {
+    default: 8,
+    max: 16,
+    ..super::AT_LEAST_ONE
+};
+const TIME_MS: super::Bounds = super::Bounds {
+    default: 2_000,
+    max: 5_000,
+    ..super::AT_LEAST_ONE
+};
 /// Longest own-revision chain followed to find a derived source's parent.
 const MAX_SOURCE_CHAIN: u32 = 1_024;
 
@@ -138,6 +154,12 @@ pub(super) fn run(
         &mut meter,
     );
     let is_complete = meter.truncation.is_clear() && report.is_decided();
+    debug_assert!(report.examined <= beliefs.len());
+    debug_assert!(
+        beliefs
+            .iter()
+            .all(|belief| belief.record.record_id != target)
+    );
     let document = serde_json::json!({
         "format": "mneme.blast-radius",
         "version": 1,
@@ -225,7 +247,7 @@ fn resolve_target(
 /// foreign or absent subject is skipped before it is counted. The scoped
 /// records the enumeration visits are charged before it runs.
 fn scoped_beliefs(
-    pinned: &super::super::pinned::Pinned,
+    pinned: &super::super::pinned::Snapshot,
     scope: &mneme_core::ScopeId,
     at: mneme_core::Timestamp,
     target: RecordId,
@@ -267,14 +289,15 @@ struct Truncation {
     time: bool,
     unreadable: bool,
     /// A dependency edge led to a record the scoped view does not hold. It
-    /// leaves only unreached beliefs undecided, so it is reported but does
-    /// not by itself clear completeness: an unknown belief does.
+    /// leaves unreached beliefs undecided and the closure itself unproven,
+    /// so the result is never complete while it is set, even when no belief
+    /// was left unreached.
     dependencies: bool,
 }
 
 impl Truncation {
     fn is_clear(&self) -> bool {
-        !(self.work || self.rows || self.depth || self.time || self.unreadable)
+        !(self.work || self.rows || self.depth || self.time || self.unreadable || self.dependencies)
     }
 
     /// Why an undecided conclusion is undecided.
@@ -750,6 +773,8 @@ fn closure(graph: &Graph, target: Node, max_depth: u32, meter: &mut Meter) -> Cl
                     complete: false,
                 };
             }
+            // The room for this node's dependents was paid for above.
+            next.reserve(graph.dependents[*node].len());
             for dependent in &graph.dependents[*node] {
                 if depth.contains_key(dependent) || next.contains(dependent) {
                     continue;
@@ -847,6 +872,11 @@ fn analyse(
         report.examined = report.examined.saturating_add(1);
         analysis.classify(belief, &mut report, meter);
     }
+    debug_assert!(report.rows() <= max_rows);
+    debug_assert_eq!(
+        report.examined.saturating_add(report.unexamined),
+        beliefs.len()
+    );
     report
 }
 
@@ -876,6 +906,8 @@ impl Analysis<'_> {
                 .push(unknown_json(belief, None, "unreadable"));
             return;
         };
+        debug_assert!(node < self.graph.ids.len());
+        debug_assert_eq!(self.graph.ids[node], belief.record.record_id);
         match self.closure.depth.get(&node).copied() {
             Some(depth) if self.after.grounded[node] => {
                 let (roots, is_whole) = self.witness_roots(&self.after, node, meter);
@@ -915,6 +947,7 @@ impl Analysis<'_> {
         node: Node,
         meter: &mut Meter,
     ) -> (RootSet, bool) {
+        debug_assert!(node < self.graph.ids.len());
         let mut roots = RootSet::new();
         let mut seen = std::collections::BTreeSet::from([node]);
         let mut pending = vec![node];
@@ -933,6 +966,7 @@ impl Analysis<'_> {
                 None => self.push_root(current, &mut roots),
             }
         }
+        debug_assert!(pending.is_empty());
         (roots, true)
     }
 
@@ -1037,5 +1071,17 @@ mod tests {
         assert_eq!(sole, (Vec::new(), 1));
         let mixed = super::without_target(vec![0x31_u8, 0x32], |belief| *belief == 0x31);
         assert_eq!(mixed, (vec![0x32], 1));
+    }
+
+    /// M3: a dependency outside the scoped view alone makes the result
+    /// incomplete.
+    #[test]
+    fn a_missing_dependency_alone_is_never_clear() {
+        let truncation = super::Truncation {
+            dependencies: true,
+            ..super::Truncation::default()
+        };
+        assert!(!truncation.is_clear());
+        assert!(super::Truncation::default().is_clear());
     }
 }

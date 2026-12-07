@@ -89,7 +89,7 @@ const FIELDS: &[&str] = &[
 
 type Bounds = super::pinned::Bounds;
 type Envelope = super::pinned::Envelope;
-type Pinned = super::pinned::Pinned;
+type Pinned = super::pinned::Snapshot;
 type SourcePin = (mneme_core::RecordId, mneme_core::RevisionId);
 type RootSet = std::collections::BTreeSet<SourcePin>;
 
@@ -109,7 +109,7 @@ fn compile(
     raw: &str,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let envelope = super::pinned::envelope(server.session, raw, FIELDS)?;
-    let request = ContextRequest::parse(&envelope)?;
+    let request = Request::parse(&envelope)?;
     let mut pinned = super::pinned::pin(
         &envelope.session,
         server.cache,
@@ -136,14 +136,14 @@ fn compile(
 }
 
 /// The validated compile request.
-struct ContextRequest {
+struct Request {
     task: String,
     as_of: mneme_core::Timestamp,
     token_budget: u32,
     max_bytes: u32,
 }
 
-impl ContextRequest {
+impl Request {
     fn parse(envelope: &Envelope) -> Result<Self, mneme_api::ApiError> {
         let arguments = &envelope.arguments;
         let token_budget = super::pinned::bounded(arguments, "token_budget", TOKEN_BUDGET)?;
@@ -156,7 +156,7 @@ impl ContextRequest {
                 ..MAX_BYTES
             },
         )?;
-        Ok(ContextRequest {
+        Ok(Request {
             task: super::pinned::bounded_text(arguments, "task", MAX_TASK_BYTES)?.to_owned(),
             as_of: super::pinned::timestamp(arguments, "as_of")?,
             token_budget,
@@ -240,6 +240,8 @@ impl Ledger {
         let omitted = self.omitted_count();
         let is_complete =
             self.truncated_modes.is_empty() && self.coverage_gaps.is_empty() && omitted == 0;
+        debug_assert_eq!(reasons.len(), self.omitted.len());
+        debug_assert!(self.omitted.values().all(|count| *count > 0));
         serde_json::json!({
             "absence_established": self.absence_established,
             "truncated_modes": self.truncated_modes,
@@ -273,7 +275,7 @@ impl Sections {
 fn collect(
     pinned: &mut Pinned,
     envelope: &Envelope,
-    request: &ContextRequest,
+    request: &Request,
 ) -> Result<Sections, mneme_api::ApiError> {
     let mut sections = Sections::default();
     record_uncompiled_coverage(&mut sections.ledger);
@@ -335,9 +337,10 @@ fn record_uncompiled_coverage(ledger: &mut Ledger) {
 fn recall(
     pinned: &mut Pinned,
     envelope: &Envelope,
-    request: &ContextRequest,
+    request: &Request,
 ) -> Result<mneme_recall::Response, mneme_api::ApiError> {
     let revision = pinned.view.revision();
+    debug_assert!(!request.task.trim().is_empty());
     let mut recall = mneme_recall::Request::lexical(
         envelope.session.principal.clone(),
         envelope.scope.clone(),
@@ -346,6 +349,9 @@ fn recall(
         request.task.clone(),
     )
     .with_graph_ppr(mneme_recall::ppr::Config::new());
+    // Recall reads exactly the pinned revision under the caller's own scope.
+    debug_assert_eq!(recall.scope, envelope.scope);
+    debug_assert_eq!(recall.revision, revision);
     recall.include_hypothetical = envelope.scope.class() == mneme_core::ScopeClass::Hypothesis;
     recall.max_items = RECALL_MAX_ITEMS;
     recall.max_context_bytes = RECALL_MAX_CONTEXT_BYTES;
@@ -392,6 +398,9 @@ struct Citation {
 /// The corroboration identity of one root: its exact content digest when the
 /// source retains or remembers one, else the exact source revision. Two
 /// stored copies of identical bytes are one independent root.
+// Each identity is rendered as its own corroboration shape, so every match
+// on it is meant to be exhaustive.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum RootIdentity {
     Digest(mneme_core::ContentDigest),
@@ -639,6 +648,8 @@ fn support_json(support: &Support) -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
+    debug_assert_eq!(citations.len(), support.citations.len());
+    debug_assert!(citations.iter().all(serde_json::Value::is_object));
     serde_json::json!({
         "claim_id": support.claim.map(mneme_core::RecordId::to_hex),
         "kind": support.kind,
@@ -681,6 +692,8 @@ fn decision_section(
             }));
         }
     }
+    debug_assert!(items.len() <= MAX_DECISIONS);
+    debug_assert!(items.iter().all(serde_json::Value::is_object));
     items
 }
 
@@ -689,7 +702,7 @@ fn decision_section(
 fn conflict_section(
     pinned: &Pinned,
     envelope: &Envelope,
-    request: &ContextRequest,
+    request: &Request,
     ledger: &mut Ledger,
 ) -> Vec<serde_json::Value> {
     let belief_view = mneme_memory::BeliefView {
@@ -722,6 +735,7 @@ fn conflict_section(
                 })
             })
             .collect::<Vec<_>>();
+        debug_assert_eq!(assertions.len(), group.assertions.len());
         items.push(serde_json::json!({
             "data_only": true,
             "subject": group.subject.to_hex(),
@@ -730,6 +744,7 @@ fn conflict_section(
             "assertions": assertions,
         }));
     }
+    debug_assert!(items.len() <= MAX_CONFLICTS);
     items
 }
 
@@ -744,17 +759,17 @@ fn stance_name(stance: mneme_memory::Stance) -> &'static str {
 /// Everything the packet frame names besides its sections.
 struct Frame<'a> {
     envelope: &'a Envelope,
-    request: &'a ContextRequest,
+    request: &'a Request,
     pinned: &'a Pinned,
 }
 
 /// Drop lowest-priority items until the packet fits the effective ceiling.
 fn pack(frame: &Frame<'_>, mut sections: Sections) -> Result<String, mneme_api::ApiError> {
-    let limit = frame.request.byte_limit();
+    let limit_bytes = frame.request.byte_limit();
     let reason = frame.request.binding_budget();
     loop {
         let text = render(frame, &sections)?;
-        if byte_length(&text)? <= limit {
+        if byte_length(&text)? <= limit_bytes {
             return Ok(text);
         }
         if sections.drop_lowest(reason).is_none() {
@@ -772,11 +787,11 @@ fn render(frame: &Frame<'_>, sections: &Sections) -> Result<String, mneme_api::A
     for _ in 0..RENDER_ATTEMPTS {
         let text = serde_json::to_string(&packet(frame, sections, bytes))
             .map_err(|_| failed("cannot encode the context packet"))?;
-        let length = byte_length(&text)?;
-        if length == bytes {
+        let length_bytes = byte_length(&text)?;
+        if length_bytes == bytes {
             return Ok(text);
         }
-        bytes = length;
+        bytes = length_bytes;
     }
     Err(failed("context packet size did not converge"))
 }

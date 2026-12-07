@@ -36,10 +36,26 @@ const FIELDS: &[&str] = &[
     "rules",
     "limits",
 ];
-const WORK: super::Bounds = super::bounds(10_000, 100_000);
-const DEPTH: super::Bounds = super::bounds(8, 16);
-const TIME_MS: super::Bounds = super::bounds(500, 2_000);
-const SOLUTIONS: super::Bounds = super::bounds(16, 64);
+const WORK: super::Bounds = super::Bounds {
+    default: 10_000,
+    max: 100_000,
+    ..super::AT_LEAST_ONE
+};
+const DEPTH: super::Bounds = super::Bounds {
+    default: 8,
+    max: 16,
+    ..super::AT_LEAST_ONE
+};
+const TIME_MS: super::Bounds = super::Bounds {
+    default: 500,
+    max: 2_000,
+    ..super::AT_LEAST_ONE
+};
+const SOLUTIONS: super::Bounds = super::Bounds {
+    default: 16,
+    max: 64,
+    ..super::AT_LEAST_ONE
+};
 /// Worker output and final serialized result ceiling.
 pub(super) const OUTPUT_BYTES: super::Bounds = super::Bounds {
     default: 16_384,
@@ -198,7 +214,7 @@ pub(super) fn run(
     ceiling.max_output_bytes = limits.max_output_bytes;
     let mut query = prolog_query(&envelope, limits)?;
     let allowed = admit(&mut query, limits.max_depth)?;
-    let engine = configured_engine().ok_or_else(|| {
+    let engine = configured_engine(std::env::var_os).ok_or_else(|| {
         mneme_api::ApiError::new(
             mneme_api::ApiErrorCode::Unavailable,
             "Prolog is unavailable: MNEME_SCRYER_PROLOG does not name an engine executable",
@@ -229,6 +245,9 @@ pub(super) fn run(
         features: query.features,
         limits: query.limits,
     };
+    // The query runs over exactly the pinned revision of the caller's scope.
+    debug_assert_eq!(request.scope, envelope.scope);
+    debug_assert_eq!(request.revision, pinned.view.revision());
     let worker = mneme_prolog::process::WorkerLimits {
         max_wall_ms: request.limits.max_time_ms,
         max_output_bytes: request.limits.max_output_bytes,
@@ -249,7 +268,7 @@ pub(super) fn run(
 /// returns, refuses the image without handing it on. Only the host steps
 /// around it stop on the budget.
 fn input_image(
-    pinned: &super::super::pinned::Pinned,
+    pinned: &super::super::pinned::Snapshot,
     scope: &mneme_core::ScopeId,
     query: &mneme_api::ReasonQuery,
     budget: &mut super::Budget,
@@ -338,7 +357,7 @@ fn prolog_query(
         .ok_or_else(|| mneme_api::ApiError::invalid("goal is required"))?;
     let goal = mneme_core::decode_nested_value(goal, &mneme_core::Path::root().named("goal"), 2)
         .map_err(mneme_api::ApiError::from_diagnostic)?;
-    let rules = prolog_rules(arguments.get("rules"))?;
+    let rules = parse_rules(arguments.get("rules"))?;
     let mode = match arguments.get("mode") {
         Some(mode) => mode
             .as_str()
@@ -385,6 +404,13 @@ fn prolog_query(
             role: mneme_prolog::VariableRole::Output,
         })
         .collect();
+    debug_assert!(query.assumptions.is_empty());
+    debug_assert!(
+        query
+            .variables
+            .iter()
+            .all(|variable| matches!(variable.role, mneme_prolog::VariableRole::Output))
+    );
     Ok(query)
 }
 
@@ -395,6 +421,8 @@ fn reason_command(
 ) -> Result<mneme_core::Value, mneme_api::ApiError> {
     let version = i64::try_from(mneme_api::COMMAND_VERSION)
         .map_err(|_| mneme_api::ApiError::invalid("command version is out of range"))?;
+    debug_assert!(version >= 0);
+    debug_assert!(!envelope.request_id.is_empty());
     Ok(mneme_core::Value::symbol_dictionary([
         (
             mneme_core::Symbol::from("format"),
@@ -416,7 +444,7 @@ fn reason_command(
     ]))
 }
 
-fn prolog_rules(
+fn parse_rules(
     rules: Option<&serde_json::Value>,
 ) -> Result<Vec<mneme_core::Value>, mneme_api::ApiError> {
     let Some(rules) = rules else {
@@ -431,7 +459,8 @@ fn prolog_rules(
             "rules exceed the hard MCP ceiling of 64",
         ));
     }
-    rules
+    debug_assert!(rules.len() <= MAX_RULES);
+    let decoded = rules
         .iter()
         .enumerate()
         .map(|(index, rule)| {
@@ -439,7 +468,14 @@ fn prolog_rules(
             mneme_core::decode_nested_value(rule, &path, 3)
                 .map_err(mneme_api::ApiError::from_diagnostic)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>();
+    debug_assert!(
+        decoded
+            .as_ref()
+            .ok()
+            .is_none_or(|values| values.len() == rules.len())
+    );
+    decoded
 }
 
 /// Admit the query against the host-owned profile, bound its derivation
@@ -491,9 +527,11 @@ fn admit(
         ));
     }
     rename_defined(query, &defined);
+    debug_assert!(depth <= max_depth);
     let mut allowed = functors;
     allowed.extend(IMAGE_RELATIONS.iter().map(|name| (*name).to_owned()));
     allowed.extend(defined.iter().map(|name| caller_name(name)));
+    debug_assert!(allowed.len() >= IMAGE_RELATIONS.len());
     Ok(allowed)
 }
 
@@ -604,6 +642,8 @@ fn derivation_depth(
             }
         }
     }
+    debug_assert!(pending.is_empty());
+    debug_assert!(depths.len() <= defined.len());
     Ok(depths.get(goal).copied().unwrap_or(0))
 }
 
@@ -662,8 +702,12 @@ fn rename_defined(
 
 /// The host-configured engine: the same `MNEME_SCRYER_PROLOG` boundary the
 /// `mneme memory prove` command uses. A request never names an executable.
-fn configured_engine() -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("MNEME_SCRYER_PROLOG")?;
+/// The process environment is read through `read_env`, which the server
+/// passes in.
+fn configured_engine(
+    read_env: impl FnOnce(&'static str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let path = read_env("MNEME_SCRYER_PROLOG")?;
     let path = std::path::PathBuf::from(path);
     path.is_file().then_some(path)
 }
@@ -678,6 +722,9 @@ fn capability_metadata(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // The image relations are always callable; the caller's own add to them.
+    debug_assert!(allowed.len() >= IMAGE_RELATIONS.len());
+    debug_assert!(!allowed.is_empty());
     Ok(mneme_prolog::CapabilityMetadata {
         adapter_version: "1".to_owned(),
         profile: "positive-minimal/v1".to_owned(),
@@ -713,6 +760,11 @@ fn outcome_json(
         && outcome.coverage.complete
         && !outcome.solution_limit_exceeded
         && !outcome.output_limit_exceeded;
+    debug_assert!(solutions.iter().all(serde_json::Value::is_object));
+    debug_assert_eq!(
+        truth.is_null(),
+        !matches!(outcome.result, mneme_prolog::QueryResult::GroundTest { .. })
+    );
     serde_json::json!({
         "format": "mneme.prolog-query",
         "version": 1,
@@ -782,6 +834,8 @@ fn solution_json(solution: &mneme_prolog::Solution) -> serde_json::Value {
             })
         })
         .collect::<Vec<_>>();
+    debug_assert!(bindings.len() <= solution.bindings.len());
+    debug_assert_eq!(premises.len(), solution.premises.len());
     let certification = match &solution.certification {
         mneme_prolog::Certification::Certified => serde_json::json!("certified"),
         mneme_prolog::Certification::Uncertified { reason } => {
@@ -810,7 +864,9 @@ enum TermStep<'t> {
 /// One bound term, encoded with an explicit work stack and an output stack
 /// rather than recursion: each list or compound first schedules its
 /// assembly, then its arguments, so the arguments are encoded in order
-/// before they are assembled.
+/// before they are assembled. Assembly moves the finished argument values
+/// into the parent's array and object, so no completed subtree is walked or
+/// copied again.
 fn term_json(term: &mneme_prolog::Term) -> serde_json::Value {
     let mut pending = vec![TermStep::Visit(term)];
     let mut encoded: Vec<serde_json::Value> = Vec::with_capacity(1);
@@ -819,16 +875,35 @@ fn term_json(term: &mneme_prolog::Term) -> serde_json::Value {
             TermStep::Visit(term) => visit_term(term, &mut pending, &mut encoded),
             TermStep::List(count) => {
                 let items = encoded.split_off(encoded.len().saturating_sub(count));
-                encoded.push(serde_json::json!({ "list": items }));
+                encoded.push(list_json(items));
             }
             TermStep::Compound(functor, count) => {
                 let args = encoded.split_off(encoded.len().saturating_sub(count));
-                encoded.push(serde_json::json!({ "functor": functor, "args": args }));
+                encoded.push(compound_json(functor, args));
             }
         }
     }
+    debug_assert!(pending.is_empty());
     debug_assert_eq!(encoded.len(), 1);
     encoded.pop().unwrap_or(serde_json::Value::Null)
+}
+
+/// `{"list": items}`, moving the finished items in.
+fn list_json(items: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert("list".to_owned(), serde_json::Value::Array(items));
+    serde_json::Value::Object(object)
+}
+
+/// `{"functor": functor, "args": args}`, moving the finished arguments in.
+fn compound_json(functor: &str, args: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "functor".to_owned(),
+        serde_json::Value::String(functor.to_owned()),
+    );
+    object.insert("args".to_owned(), serde_json::Value::Array(args));
+    serde_json::Value::Object(object)
 }
 
 /// Encode a leaf term onto `encoded`, or schedule a list or compound.
@@ -948,5 +1023,44 @@ mod tests {
             ],
         });
         assert_eq!(super::term_json(&term), expected);
+    }
+
+    /// m1: a deeply nested term is encoded without recursion, and every
+    /// level is assembled once, in order, around its finished child.
+    #[test]
+    fn term_json_encodes_deep_nesting_without_recursion() {
+        const DEPTH: u32 = 2_000;
+        let mut term = mneme_prolog::Term::Integer(7);
+        for _ in 0..DEPTH {
+            term = mneme_prolog::Term::Compound {
+                functor: "wrap".to_owned(),
+                args: vec![term],
+            };
+        }
+        let encoded = super::term_json(&term);
+        // Walk the encoding iteratively: recursion here would defeat the test.
+        let mut levels = 0_u32;
+        let mut current = &encoded;
+        while let Some(args) = current.get("args").and_then(serde_json::Value::as_array) {
+            assert_eq!(current["functor"], "wrap");
+            assert_eq!(args.len(), 1);
+            levels = levels.saturating_add(1);
+            current = &args[0];
+        }
+        assert_eq!(levels, DEPTH);
+        assert_eq!(*current, serde_json::json!({ "integer": 7 }));
+        // Unwind both nestings level by level, so neither drop recurses.
+        let mut stack = vec![encoded];
+        while let Some(mut value) = stack.pop() {
+            if let Some(serde_json::Value::Array(args)) = value.get_mut("args") {
+                stack.append(args);
+            }
+        }
+        let mut terms = vec![term];
+        while let Some(term) = terms.pop() {
+            if let mneme_prolog::Term::Compound { args, .. } = term {
+                terms.extend(args);
+            }
+        }
     }
 }

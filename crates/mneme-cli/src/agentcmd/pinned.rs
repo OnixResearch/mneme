@@ -13,11 +13,15 @@
 //! workspace commit lock, taken (with a bounded wait) before a fresh
 //! read-only handle re-reads every observable condition that revokes the
 //! right to serve: a pending restore, the eligibility generation, the
-//! suppression state digest, the scope's key-puncture barriers and the
-//! file manifest of the `keytree/` directory holding every scope's
-//! decryption keys. Retention barriers take the lock exclusively, so while
-//! the server holds the fence through writing the response frame, no forget
-//! can commit.
+//! suppression state digest, the scope's key-puncture barriers, whether the
+//! engine encrypts the scope, and the file manifest of the `keytree/`
+//! directory holding every scope's decryption keys. An encrypted scope is
+//! served only while its own key file is present; an absent `keytree/` is
+//! witnessed by the workspace root's change stamps, so a tree that appeared
+//! and vanished again between two observations is never mistaken for one
+//! that stayed absent. Retention barriers take the lock exclusively, so
+//! while the server holds the fence through writing the response frame, no
+//! forget can commit.
 //!
 //! Engine boundary (`mneme-core@50aa72f`): the store offers no scoped
 //! snapshot or membership query, so `snapshot_at` loads and verifies every
@@ -51,7 +55,7 @@ pub(super) struct Bounds {
 
 /// One snapshot pinned at one eligibility generation, read under the caller's
 /// single authorized scope.
-pub(super) struct Pinned {
+pub(super) struct Snapshot {
     pub(super) workspace: mneme_store::Workspace,
     pub(super) view: mneme_memory::View,
     pub(super) generation: u64,
@@ -69,18 +73,34 @@ struct Custody {
     generation: u64,
     suppression: mneme_core::ContentDigest,
     punctures: Vec<mneme_store::KeyPunctureBarrier>,
+    /// Whether the engine encrypts the scope's payloads
+    /// (`mneme_store::keytree::is_scope_encrypted`).
+    encrypted: bool,
     keys: KeyTree,
 }
 
-/// The `keytree/` directory as one custody observation: `None` while it is
-/// absent, else its own `(device, inode)` identity and every key file in
-/// name order. The directory's own change stamps are not part of it: a key
-/// read creates and removes SQLite sidecar files there, which a quiescent
-/// reader never leaves behind. A result decrypted under these keys is
-/// released only while they are unchanged.
-type KeyTree = Option<((u64, u64), Vec<(std::ffi::OsString, FileStamp)>)>;
+/// The `keytree/` directory as one custody observation. A result decrypted
+/// under these keys is released only while the observation is unchanged.
+#[derive(PartialEq, Eq)]
+enum KeyTree {
+    /// No `keytree/` directory, witnessed by the identity and change stamps
+    /// of the workspace root read before the absence was: creating or
+    /// removing `keytree/` changes the root's modification and change
+    /// times, so absent, then present, then absent again never compares
+    /// equal to an absence that held throughout.
+    Absent(FileStamp),
+    /// The directory's own `(device, inode)` identity and every key file in
+    /// name order. Its own change stamps are not part of it: a key read
+    /// creates and removes SQLite sidecar files there, which a quiescent
+    /// reader never leaves behind.
+    Present {
+        identity: (u64, u64),
+        files: Vec<(std::ffi::OsString, FileStamp)>,
+    },
+}
 
-/// The identity and change stamps of one regular key file.
+/// The identity, length and change stamps of one regular key file, or of
+/// the workspace root directory.
 #[derive(PartialEq, Eq)]
 struct FileStamp {
     device: u64,
@@ -155,6 +175,8 @@ pub(super) fn envelope(
         .map_err(|error| invalid(error.to_string()))?;
     let session = mneme_api::LocalSession::load(session_path)?;
     session.authorize(&scope)?;
+    debug_assert!(arguments.contains_key("request_id"));
+    debug_assert!(!request_id.trim().is_empty());
     Ok(Envelope {
         request_id,
         scope,
@@ -232,7 +254,7 @@ pub(super) fn pin(
     cache: &mneme_store::SharedRecordCache,
     scope: &mneme_core::ScopeId,
     budget: &mut Budget,
-) -> Result<Pinned, mneme_api::ApiError> {
+) -> Result<Snapshot, mneme_api::ApiError> {
     let workspace = mneme_store::Workspace::open_read_only_with_cache(
         &session.workspace_root,
         crate::workspace_config(),
@@ -260,6 +282,14 @@ pub(super) fn pin(
     snapshot
         .records
         .retain(|record| !withheld.contains(&record.record_id));
+    // Only the caller's scope, and none of its withheld assertions, is read.
+    debug_assert!(snapshot.records.iter().all(|record| record.scope == *scope));
+    debug_assert!(
+        snapshot
+            .records
+            .iter()
+            .all(|record| !withheld.contains(&record.record_id))
+    );
     let context = mneme_memory::view_context(&workspace, &snapshot)
         .map_err(mneme_api::ApiError::from_memory)?;
     let suppressions = workspace
@@ -273,7 +303,7 @@ pub(super) fn pin(
         suppressions,
     )
     .with_access(mneme_memory::Access::scopes([scope.clone()]));
-    Ok(Pinned {
+    Ok(Snapshot {
         workspace,
         view,
         generation,
@@ -348,12 +378,16 @@ fn nested_record_ids(
     value: &mneme_core::Value,
     budget: &mut Budget,
 ) -> Result<Option<Vec<mneme_core::RecordId>>, mneme_api::ApiError> {
+    // Every node is paid for when it is scheduled: the root here, each
+    // container's children before any of them is enqueued, so a container
+    // wider than the budget is refused before its worklist is built, and no
+    // popped node is charged twice.
+    if !budget.charge(1) {
+        return Err(budget.exhausted());
+    }
     let mut found = Vec::new();
     let mut pending = vec![value];
     while let Some(current) = pending.pop() {
-        if !budget.charge(1) {
-            return Err(budget.exhausted());
-        }
         match current {
             mneme_core::Value::Record(record) => {
                 if is_record_id(record)
@@ -366,18 +400,26 @@ fn nested_record_ids(
                     found.push(id);
                     continue;
                 }
-                pending.push(record.label());
-                pending.extend(record.fields());
+                // The label and every field.
+                let width = record.fields().len().saturating_add(1);
+                let children = std::iter::once(record.label()).chain(record.fields());
+                schedule(budget, &mut pending, width, children)?;
             }
-            mneme_core::Value::Sequence(items) => pending.extend(items),
-            mneme_core::Value::Set(items) => pending.extend(items),
+            mneme_core::Value::Sequence(items) => {
+                schedule(budget, &mut pending, items.len(), items)?;
+            }
+            mneme_core::Value::Set(items) => {
+                schedule(budget, &mut pending, items.len(), items)?;
+            }
             mneme_core::Value::Dictionary(entries) => {
-                for (key, entry) in entries {
-                    pending.push(key);
-                    pending.push(entry);
-                }
+                // One key and one value per entry.
+                let width = entries.len().saturating_mul(2);
+                let children = entries.iter().flat_map(|(key, entry)| [key, entry]);
+                schedule(budget, &mut pending, width, children)?;
             }
-            mneme_core::Value::Embedded(inner) => pending.push(inner),
+            mneme_core::Value::Embedded(inner) => {
+                schedule(budget, &mut pending, 1, std::iter::once(&**inner))?;
+            }
             mneme_core::Value::Boolean(_)
             | mneme_core::Value::Double(_)
             | mneme_core::Value::SignedInteger(_)
@@ -391,6 +433,23 @@ fn nested_record_ids(
     Ok(Some(found))
 }
 
+/// Charge a container's `width` children to `budget` before any of them is
+/// enqueued on `pending`; refused, nothing is enqueued.
+fn schedule<'v>(
+    budget: &mut Budget,
+    pending: &mut Vec<&'v mneme_core::Value>,
+    width: usize,
+    children: impl IntoIterator<Item = &'v mneme_core::Value>,
+) -> Result<(), mneme_api::ApiError> {
+    if !budget.charge_len(width) {
+        return Err(budget.exhausted());
+    }
+    let before = pending.len();
+    pending.extend(children);
+    debug_assert_eq!(pending.len().saturating_sub(before), width);
+    Ok(())
+}
+
 fn is_record_id(record: &mneme_core::Record) -> bool {
     record
         .label()
@@ -398,7 +457,7 @@ fn is_record_id(record: &mneme_core::Record) -> bool {
         .is_some_and(|label| label.as_str() == RECORD_ID_LABEL)
 }
 
-impl Pinned {
+impl Snapshot {
     /// Whether `record` is present in the scope-filtered view.
     pub(super) fn has_record(&self, record: mneme_core::RecordId) -> bool {
         self.view.record(record).is_ok()
@@ -437,9 +496,13 @@ impl Pinned {
         //
         // Key availability is bound separately: a key tree removed or
         // rewritten after the pin, even with an unchanged ledger, withholds
-        // the result already decrypted under it. A nonparticipating writer
-        // that changes the key files after this check, while the fence is
-        // held, remains the tracked Wave 3 window above.
+        // the result already decrypted under it, an encrypted scope is never
+        // served without its key file, and an absent tree is bound to the
+        // root's change stamps. A nonparticipating writer that changes the
+        // key files after this check, while the fence is held, remains the
+        // tracked Wave 3 window above, as does a scope the engine no longer
+        // reports encrypted because its key file was deleted outside the
+        // engine: the pinned ledger records no per-scope encryption state.
         require_custody(root, &self.scope, &self.custody)?;
         Ok(Fence { _lock: lock })
     }
@@ -465,19 +528,27 @@ impl Custody {
             punctures: workspace
                 .key_puncture_barriers(scope)
                 .map_err(mneme_api::ApiError::from_store)?,
+            // Read after the manifest: a key file created in between makes
+            // the scope encrypted without its key in the manifest, which the
+            // fence refuses.
             keys: key_tree(workspace.root())?,
+            encrypted: mneme_store::keytree::is_scope_encrypted(workspace.root(), scope),
         })
     }
 }
 
-/// The manifest of the `keytree/` directory under `root`: its absence, or
-/// its identity and that of every key file. A symlink, a special file, an
-/// overfull directory or any read error refuses publication.
+/// The manifest of the `keytree/` directory under `root`: its absence with
+/// the root's own stamps read first, or its identity and that of every key
+/// file. A symlink, a special file, an overfull directory or any read error
+/// refuses publication.
 fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
+    let root_stamp = std::fs::metadata(root).map_err(|_| keys_withheld())?;
     let directory = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
     let metadata = match std::fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(KeyTree::Absent(FileStamp::of(&root_stamp)));
+        }
         Err(_) => return Err(keys_withheld()),
     };
     if !metadata.file_type().is_dir() {
@@ -501,7 +572,22 @@ fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
         std::os::unix::fs::MetadataExt::dev(&metadata),
         std::os::unix::fs::MetadataExt::ino(&metadata),
     );
-    Ok(Some((identity, files)))
+    Ok(KeyTree::Present { identity, files })
+}
+
+impl KeyTree {
+    /// Whether the manifest holds the key file of `scope` under `root`.
+    fn holds_key_of(&self, root: &std::path::Path, scope: &mneme_core::ScopeId) -> bool {
+        let KeyTree::Present { files, .. } = self else {
+            return false;
+        };
+        let path = mneme_store::keytree::db_path(root, scope);
+        path.file_name().is_some_and(|name| {
+            files
+                .binary_search_by(|(file, _)| file.as_os_str().cmp(name))
+                .is_ok()
+        })
+    }
 }
 
 impl FileStamp {
@@ -523,8 +609,11 @@ impl FileStamp {
 }
 
 /// Refuse unless the workspace at `root`, read through a fresh read-only
-/// handle, still has exactly the `pinned` custody for `scope`. Changed key
-/// files withhold the result as erased; any other change is a stale pin.
+/// handle, still has exactly the `pinned` custody for `scope`. A changed
+/// ledger is a stale pin. An encrypted scope without its key file, and any
+/// change to the key-tree observation (an absence whose root witness moved
+/// included), withhold the result as erased: the app cannot prove the
+/// result was computed without key material that is no longer the same.
 fn require_custody(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
@@ -533,12 +622,21 @@ fn require_custody(
     let fresh = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
         .map_err(mneme_api::ApiError::from_store)?;
     let current = Custody::read(&fresh, scope)?;
-    if current.keys != pinned.keys {
-        return Err(keys_withheld());
-    }
-    if current != *pinned {
+    let ledger = (current.generation, &current.suppression, &current.punctures);
+    if ledger != (pinned.generation, &pinned.suppression, &pinned.punctures) {
         return Err(stale());
     }
+    // Missing key evidence never authorizes an encrypted scope: an absence
+    // observed at both reads is not proof that no key was used between them.
+    let is_encrypted = current.encrypted || pinned.encrypted;
+    let is_key_missing = is_encrypted && !current.keys.holds_key_of(root, scope);
+    if is_key_missing {
+        return Err(keys_withheld());
+    }
+    if (&current.keys, current.encrypted) != (&pinned.keys, pinned.encrypted) {
+        return Err(keys_withheld());
+    }
+    debug_assert!(current == *pinned);
     Ok(())
 }
 
@@ -752,6 +850,26 @@ mod tests {
         assert!(super::nested_record_ids(&value, &mut short).is_err());
     }
 
+    /// M4: a container's children are charged before any is enqueued, so a
+    /// wide container on a nearly spent budget is refused at its width
+    /// charge: no child is scheduled or visited, and none is charged alone.
+    #[test]
+    fn a_wide_container_is_refused_before_its_children_are_scheduled() {
+        let items = (0..1_000)
+            .map(mneme_core::Value::integer)
+            .collect::<Vec<_>>();
+        let value = mneme_core::Value::sequence(items);
+        let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut budget = super::Budget::new(2, expired);
+        assert!(super::nested_record_ids(&value, &mut budget).is_err());
+        // The root, then the whole width in one charge, and nothing after.
+        assert_eq!(budget.used(), 1_001);
+        let mut pending = Vec::new();
+        let mut spent = super::Budget::new(1, std::sync::Arc::default());
+        assert!(super::schedule(&mut spent, &mut pending, 2, [&value, &value]).is_err());
+        assert!(pending.is_empty(), "a refused width enqueues nothing");
+    }
+
     /// B1: a scope whose key tree disappears between the pin and the fence
     /// is withheld as erased, although its ledger custody is unchanged; a
     /// key read that leaves the tree as it was does not refuse.
@@ -775,6 +893,57 @@ mod tests {
         )?);
         super::require_custody(&root, &scope, &custody)?;
         std::fs::remove_dir_all(root.join(mneme_store::keytree::KEYTREE_DIRECTORY))?;
+        let refused = super::require_custody(&root, &scope, &custody)
+            .err()
+            .map(|error| error.code);
+        assert_eq!(refused, Some(mneme_api::ApiErrorCode::Denied));
+        Ok(())
+    }
+
+    /// B1: a key tree that is absent at the pin, becomes available while the
+    /// result is computed and is absent again at the fence is refused: the
+    /// two absences differ in the root witness. An unencrypted scope whose
+    /// key tree stays absent is still served.
+    #[test]
+    fn a_key_tree_available_only_during_the_read_withholds_the_result() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        let (scope, custody) = custody_at_pin(&root)?;
+        assert!(matches!(custody.keys, super::KeyTree::Absent(_)));
+        assert!(!custody.encrypted);
+        super::require_custody(&root, &scope, &custody)?;
+        // Past the filesystem's coarse timestamp tick, so the transition
+        // stamps the root later than the pin observed it.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(mneme_store::keytree::PuncturableTree::open_or_init(
+            &root, &scope,
+        )?);
+        drop(mneme_store::keytree::PuncturableTree::open_existing(
+            &root, &scope,
+        )?);
+        std::fs::remove_dir_all(root.join(mneme_store::keytree::KEYTREE_DIRECTORY))?;
+        let refused = super::require_custody(&root, &scope, &custody)
+            .err()
+            .map(|error| error.code);
+        assert_eq!(refused, Some(mneme_api::ApiErrorCode::Denied));
+        Ok(())
+    }
+
+    /// B1: an encrypted scope is never served while its key tree is absent,
+    /// even when it was absent at the pin too.
+    #[test]
+    fn an_encrypted_scope_without_its_key_tree_is_withheld() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        drop(mneme_store::Workspace::create(
+            &root,
+            crate::workspace_config(),
+        )?);
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "confidential")?;
+        let reader = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())?;
+        let custody = super::Custody::read(&reader, &scope)?;
+        assert!(custody.encrypted);
+        assert!(matches!(custody.keys, super::KeyTree::Absent(_)));
         let refused = super::require_custody(&root, &scope, &custody)
             .err()
             .map(|error| error.code);

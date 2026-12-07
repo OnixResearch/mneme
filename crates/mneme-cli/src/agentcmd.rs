@@ -409,16 +409,7 @@ fn answer_line<W: Write + std::os::fd::AsFd>(
             // once the serve loop has returned, so no partial frame resumes.
             let fence = server.fence.take();
             match (answer, fence) {
-                (Some(frame), Some(fence)) => match write_fenced(output, &frame) {
-                    Ok(()) => {
-                        drop(fence);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        server.fence.replace(Some(fence));
-                        Err(error)
-                    }
-                },
+                (Some(frame), Some(fence)) => deliver_fenced(server, output, &frame, fence),
                 (Some(frame), None) => write_frame(output, &frame),
                 (None, _) => Ok(()),
             }
@@ -1036,71 +1027,169 @@ fn flush_output<W: Write>(output: &mut W) -> Result<(), crate::CliError> {
     }
 }
 
-/// Write one fenced frame with bounded progress while its fence is held.
+/// Deliver one fenced frame while its fence is held.
 ///
-/// The buffered writer was drained before the fence was taken, so no
-/// buffered work runs here: the frame goes straight to the descriptor in
-/// non-blocking mode under one monotonic deadline of `FENCED_WRITE_MS`. If
-/// the reader does not take it in time, the unsent bytes are discarded and
-/// the error ends the session, so no partial frame is ever resumed.
-fn write_fenced<W: std::os::fd::AsFd>(
+/// An endpoint that cannot take a bounded write is refused before any byte
+/// is written, so its fence is dropped before the refusal is reported. A
+/// frame abandoned part-way keeps its fence until the session has ended.
+fn deliver_fenced<W: std::os::fd::AsFd>(
+    server: &Server<'_>,
     output: &mut W,
     frame: &serde_json::Value,
+    fence: pinned::Fence,
 ) -> Result<(), crate::CliError> {
-    let rendered = render_frame(frame)?;
-    match write_bounded(output.as_fd(), &rendered, FENCED_WRITE_MS) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-            Err(crate::CliError::ClosedPipe)
+    let endpoint = match Endpoint::open(output.as_fd()) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            drop(fence);
+            return Err(fenced_error(&error, "refused"));
         }
-        Err(error) => Err(crate::CliError::Message(format!(
-            "MCP stdout: fenced response abandoned: {error}"
-        ))),
+    };
+    match write_fenced(&endpoint, frame) {
+        Ok(()) => {
+            drop(fence);
+            Ok(())
+        }
+        Err(error) => {
+            server.fence.replace(Some(fence));
+            Err(error)
+        }
     }
 }
 
-/// Write all of `bytes` to `fd` without blocking, waiting for writability
-/// with `poll` whenever the descriptor is full, and fail with `TimedOut` once
-/// `milliseconds` have passed on the monotonic clock. The descriptor's file
-/// status flags are restored afterwards.
-fn write_bounded(
-    fd: std::os::fd::BorrowedFd<'_>,
-    bytes: &[u8],
-    milliseconds: u32,
-) -> std::io::Result<()> {
-    let flags = rustix::fs::fcntl_getfl(fd)?;
-    rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
-    let deadline = monotonic_nanos()
-        .saturating_add(i128::from(milliseconds).saturating_mul(NANOS_PER_MILLISECOND));
-    let written = write_until(fd, bytes, deadline);
-    let restored = rustix::fs::fcntl_setfl(fd, flags).map_err(std::io::Error::from);
-    written.and(restored)
+/// Write one fenced frame with bounded progress.
+///
+/// The buffered writer was drained before the fence was taken, so no
+/// buffered work runs here: the frame goes straight to the transport-owned
+/// nonblocking endpoint under one monotonic deadline of `FENCED_WRITE_MS`.
+/// If the reader does not take it in time, the unsent bytes are discarded
+/// and the error ends the session, so no partial frame is ever resumed.
+fn write_fenced(endpoint: &Endpoint<'_>, frame: &serde_json::Value) -> Result<(), crate::CliError> {
+    let rendered = render_frame(frame)?;
+    write_bounded(endpoint, &rendered, FENCED_WRITE_MS)
+        .map_err(|error| fenced_error(&error, "abandoned"))
 }
 
-/// Write `bytes` to the non-blocking `fd` before `deadline` (monotonic
-/// nanoseconds). The time left is recomputed after every syscall returns, so
-/// slow progress, interrupted calls and late wakeups all spend the one
-/// deadline.
-fn write_until(
-    fd: std::os::fd::BorrowedFd<'_>,
-    bytes: &[u8],
-    deadline: i128,
-) -> std::io::Result<()> {
+fn fenced_error(error: &std::io::Error, outcome: &str) -> crate::CliError {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        return crate::CliError::ClosedPipe;
+    }
+    crate::CliError::Message(format!("MCP stdout: fenced response {outcome}: {error}"))
+}
+
+/// A transport-owned nonblocking route to the inherited stdout descriptor.
+/// Neither route changes the file status flags of the open file description
+/// stdout shares with its parent and every duplicate of it.
+// Each route decides how a byte reaches the peer, so every match on it is
+// meant to be exhaustive.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum Endpoint<'fd> {
+    /// A socket: every send carries `MSG_DONTWAIT`.
+    Socket(std::os::fd::BorrowedFd<'fd>),
+    /// A pipe or FIFO, reopened through `/proc/self/fd` as a private open
+    /// file description with `O_NONBLOCK` set; it is closed on drop.
+    Pipe(std::os::fd::OwnedFd),
+}
+
+impl<'fd> Endpoint<'fd> {
+    /// The nonblocking route to `fd`, or `Unsupported` for any endpoint (a
+    /// regular file, a terminal or another device) for which a private
+    /// nonblocking write cannot be guaranteed.
+    fn open(fd: std::os::fd::BorrowedFd<'fd>) -> std::io::Result<Self> {
+        let stat = rustix::fs::fstat(fd)?;
+        match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+            rustix::fs::FileType::Socket => Ok(Endpoint::Socket(fd)),
+            rustix::fs::FileType::Fifo => {
+                let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
+                let flags = rustix::fs::OFlags::WRONLY
+                    | rustix::fs::OFlags::NONBLOCK
+                    | rustix::fs::OFlags::CLOEXEC
+                    | rustix::fs::OFlags::NOCTTY;
+                // A FIFO without a reader refuses a nonblocking writer.
+                let private =
+                    rustix::fs::open(path, flags, rustix::fs::Mode::empty()).map_err(|errno| {
+                        match errno {
+                            rustix::io::Errno::NXIO => std::io::ErrorKind::BrokenPipe.into(),
+                            other => std::io::Error::from(other),
+                        }
+                    })?;
+                let reopened = rustix::fs::fstat(&private)?;
+                if (reopened.st_dev, reopened.st_ino) != (stat.st_dev, stat.st_ino) {
+                    return Err(std::io::Error::other(
+                        "stdout changed while it was reopened",
+                    ));
+                }
+                debug_assert_eq!(
+                    rustix::fs::FileType::from_raw_mode(reopened.st_mode),
+                    rustix::fs::FileType::Fifo
+                );
+                debug_assert!(
+                    rustix::fs::fcntl_getfl(&private)
+                        .is_ok_and(|flags| flags.contains(rustix::fs::OFlags::NONBLOCK))
+                );
+                Ok(Endpoint::Pipe(private))
+            }
+            rustix::fs::FileType::RegularFile
+            | rustix::fs::FileType::Directory
+            | rustix::fs::FileType::Symlink
+            | rustix::fs::FileType::CharacterDevice
+            | rustix::fs::FileType::BlockDevice
+            | rustix::fs::FileType::Unknown => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "stdout is neither a pipe nor a socket, so a bounded write cannot be guaranteed",
+            )),
+        }
+    }
+
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        match self {
+            Endpoint::Socket(fd) => *fd,
+            Endpoint::Pipe(fd) => std::os::fd::AsFd::as_fd(fd),
+        }
+    }
+
+    /// One nonblocking write attempt.
+    fn write(&self, bytes: &[u8]) -> rustix::io::Result<usize> {
+        match self {
+            Endpoint::Socket(fd) => rustix::net::send(
+                fd,
+                bytes,
+                rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL,
+            ),
+            Endpoint::Pipe(fd) => rustix::io::write(fd, bytes),
+        }
+    }
+}
+
+/// Write all of `bytes` to `endpoint` without blocking, waiting for
+/// writability with `poll` whenever it is full, and fail with `TimedOut`
+/// once `milliseconds` have passed on the monotonic clock.
+fn write_bounded(endpoint: &Endpoint<'_>, bytes: &[u8], milliseconds: u32) -> std::io::Result<()> {
+    let deadline = monotonic_nanos()
+        .saturating_add(i128::from(milliseconds).saturating_mul(NANOS_PER_MILLISECOND));
+    write_until(endpoint, bytes, deadline)
+}
+
+/// Write `bytes` to `endpoint` before `deadline` (monotonic nanoseconds).
+/// The deadline is checked before every write and the time left recomputed
+/// immediately before every wait, so slow progress, interrupted calls and
+/// late wakeups all spend the one deadline.
+fn write_until(endpoint: &Endpoint<'_>, bytes: &[u8], deadline: i128) -> std::io::Result<()> {
     let mut sent = 0usize;
     // Every pass sends at least one byte or spends one readiness wakeup.
     for _ in 0..bytes.len().saturating_add(MAX_FENCED_WAKEUPS) {
         let Some(rest) = bytes.get(sent..).filter(|rest| !rest.is_empty()) else {
             return Ok(());
         };
-        let Some(remaining) = time_left(deadline) else {
+        if time_left(deadline).is_none() {
             break;
-        };
-        match rustix::io::write(fd, rest) {
+        }
+        match endpoint.write(rest) {
             Ok(count) => {
                 debug_assert!(count <= rest.len());
                 sent = sent.saturating_add(count);
             }
-            Err(rustix::io::Errno::AGAIN) => wait_writable(fd, &remaining)?,
+            Err(rustix::io::Errno::AGAIN) => wait_writable(endpoint.as_fd(), deadline)?,
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
@@ -1109,23 +1198,29 @@ fn write_until(
     if sent == bytes.len() {
         return Ok(());
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        "the reader stopped draining the response",
-    ))
+    Err(stalled())
 }
 
-/// Wait until `fd` is writable or `remaining` has passed; an interrupted
-/// wait returns so the caller recomputes the time left.
-fn wait_writable(
-    fd: std::os::fd::BorrowedFd<'_>,
-    remaining: &rustix::time::Timespec,
-) -> std::io::Result<()> {
+fn stalled() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "the reader stopped draining the response",
+    )
+}
+
+/// Wait until `fd` is writable or `deadline` (monotonic nanoseconds) has
+/// passed. The time left is computed immediately before `poll`, and an
+/// expired deadline fails without waiting; an interrupted wait returns so
+/// the caller checks the deadline again.
+fn wait_writable(fd: std::os::fd::BorrowedFd<'_>, deadline: i128) -> std::io::Result<()> {
+    let Some(remaining) = time_left(deadline) else {
+        return Err(stalled());
+    };
     let mut ready = [rustix::event::PollFd::new(
         &fd,
         rustix::event::PollFlags::OUT,
     )];
-    match rustix::event::poll(&mut ready, Some(remaining)) {
+    match rustix::event::poll(&mut ready, Some(&remaining)) {
         Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -1158,7 +1253,8 @@ fn fenced_write_gives_up_on_a_reader_that_never_drains() -> std::io::Result<()> 
     // Far more than any pipe buffer holds, with nobody reading.
     let frame = vec![b'x'; 4 * 1_048_576];
     let started = std::time::Instant::now();
-    let stalled = write_bounded(std::os::fd::AsFd::as_fd(&writer), &frame, 20);
+    let endpoint = Endpoint::open(std::os::fd::AsFd::as_fd(&writer))?;
+    let stalled = write_bounded(&endpoint, &frame, 20);
     let elapsed = started.elapsed();
     assert_eq!(
         stalled.err().map(|error| error.kind()),
@@ -1167,6 +1263,69 @@ fn fenced_write_gives_up_on_a_reader_that_never_drains() -> std::io::Result<()> 
     // One monotonic deadline, not a count of nominal sleeps, bounds the wait.
     assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
     drop(reader);
+    Ok(())
+}
+
+/// M2: a fenced write to a pipe goes through a private open file
+/// description, so the inherited write end never has `O_NONBLOCK` set, not
+/// even while the write is stalled.
+#[cfg(test)]
+#[test]
+fn fenced_pipe_write_never_sets_nonblocking_on_stdout() -> std::io::Result<()> {
+    let (reader, writer) = std::io::pipe()?;
+    let frame = vec![b'x'; 4 * 1_048_576];
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let is_nonblocking = || {
+        rustix::fs::fcntl_getfl(&writer)
+            .map(|flags| flags.contains(rustix::fs::OFlags::NONBLOCK))
+            .unwrap_or(true)
+    };
+    let (stalled, sampled) = std::thread::scope(|scope| {
+        let sampler = scope.spawn(|| {
+            let mut is_seen = false;
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                is_seen |= is_nonblocking();
+            }
+            is_seen
+        });
+        let stalled = Endpoint::open(std::os::fd::AsFd::as_fd(&writer))
+            .and_then(|endpoint| write_bounded(&endpoint, &frame, 50));
+        done.store(true, std::sync::atomic::Ordering::Release);
+        (stalled, sampler.join().unwrap_or(true))
+    });
+    assert_eq!(
+        stalled.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::TimedOut)
+    );
+    assert!(!sampled, "stdout was made nonblocking during the write");
+    assert!(!is_nonblocking());
+    drop(reader);
+    Ok(())
+}
+
+/// M2: a socket is written with per-call `MSG_DONTWAIT`, leaving its flags
+/// alone; an endpoint with no private nonblocking route is refused before
+/// anything is written.
+#[cfg(test)]
+#[test]
+fn fenced_writes_use_sockets_as_they_are_and_refuse_regular_files() -> std::io::Result<()> {
+    let (writer, reader) = std::os::unix::net::UnixStream::pair()?;
+    let frame = vec![b'x'; 4 * 1_048_576];
+    let endpoint = Endpoint::open(std::os::fd::AsFd::as_fd(&writer))?;
+    let stalled = write_bounded(&endpoint, &frame, 20);
+    assert_eq!(
+        stalled.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::TimedOut)
+    );
+    let flags = rustix::fs::fcntl_getfl(&writer)?;
+    assert!(!flags.contains(rustix::fs::OFlags::NONBLOCK));
+    drop(reader);
+    let file = tempfile::tempfile()?;
+    let refused = Endpoint::open(std::os::fd::AsFd::as_fd(&file)).err();
+    assert_eq!(
+        refused.map(|error| error.kind()),
+        Some(std::io::ErrorKind::Unsupported)
+    );
     Ok(())
 }
 

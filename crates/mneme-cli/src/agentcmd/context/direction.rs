@@ -33,7 +33,7 @@ const HUMAN_ACTORS: [&str; 2] = ["desktop-user", "local-operator"];
 const MAX_DIRECTIONS: usize = 4;
 const MAX_RESEARCH_INPUTS: usize = 512;
 
-type Pinned = super::super::pinned::Pinned;
+type Pinned = super::super::pinned::Snapshot;
 type Pin = mneme_notes::direction::Pin;
 
 /// Project the scope's active direction profiles with their open questions.
