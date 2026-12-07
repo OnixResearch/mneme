@@ -517,11 +517,10 @@ is compiled into that binary by `crates/mneme-eval/build.rs`:
   git's index: the script (`crates/mneme-eval/build/provenance.rs`) hashes
   every file HEAD's tree records (outside the app's `vendor/`) as a git
   blob, the bytes of a regular file or the target of a symlink, and
-  requires the object name `git ls-tree` gives it. A
-  tracked file marked `assume-unchanged` or `skip-worktree`, which
-  `git status` passes over, a missing one, or one whose kind changed reads as
-  dirty. A tree holding a submodule, or a SHA-256 repository, reads as
-  `unknown`.
+  requires the object name `git ls-tree` gives it. A tracked file marked
+  `assume-unchanged` or `skip-worktree`, which `git status` passes over, a
+  missing one, or one whose kind changed reads as dirty. A tree holding a
+  submodule, or a SHA-256 repository, reads as `unknown`.
 - `rats_pinned_rev`: the rats revision `flake.nix` pins.
 - `source_origin`: `git` when the revisions were read from the checkouts' own
   repositories, `build_input` when the builder supplied them and each
