@@ -1,13 +1,16 @@
 //! Persistent multi-client daemon (`mnemed`, issue #174).
 //!
 //! One process keeps one hot [`coordinator::Coordinator`] per workspace root:
-//! warm read results keyed by `(revision, eligibility generation, scope,
-//! request)`, a shared verified-record cache, concurrent readers over SQLite
-//! WAL, and one serialized writer so concurrent clients never contend for the
-//! SQLite write lock. Every cached read is re-checked under the workspace
-//! eligibility guard before it is served, and any revision or erasure-barrier
-//! advance clears the warm state and is broadcast to subscribers before a read
-//! at the new state is answered.
+//! warm read results keyed by the authoritative state (revision, eligibility
+//! generation, restore gate and a custody digest over suppressions and key
+//! punctures), scope and request, a shared verified-record cache, concurrent
+//! readers over SQLite WAL, and one serialized writer so concurrent clients
+//! never contend for the SQLite write lock. Every read observes that state on
+//! a fresh handle under the workspace eligibility guard, a pending restore is
+//! refused before any cached content is considered, any change clears the
+//! warm state and enqueues its invalidation to subscribers before a read at
+//! the new state is answered, and the guard is held until the answer has been
+//! written, so a forget cannot commit while an older answer is in flight.
 //!
 //! Transports: a private Unix socket (default), an optional bearer-token
 //! loopback Streamable HTTP MCP endpoint, and a thin stdio MCP proxy. The

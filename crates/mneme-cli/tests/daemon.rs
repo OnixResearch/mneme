@@ -555,13 +555,14 @@ struct HttpCall<'a> {
     body: &'a str,
 }
 
-fn http_request(call: &HttpCall<'_>) -> String {
+/// One request naming `host` (the endpoint's address) in its `Host` header.
+fn http_request(host: &str, call: &HttpCall<'_>) -> String {
     let authorization = call
         .token
         .map(|token| format!("Authorization: Bearer {token}\r\n"))
         .unwrap_or_default();
     format!(
-        "{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "{} {} HTTP/1.1\r\nHost: {host}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         call.method,
         call.path,
         call.body.len(),
@@ -570,9 +571,14 @@ fn http_request(call: &HttpCall<'_>) -> String {
 }
 
 fn http(address: &str, call: &HttpCall<'_>) -> TestResult<(u16, String)> {
+    raw_http(address, &http_request(address, call))
+}
+
+/// Send `request` verbatim; the status and body of the answer.
+fn raw_http(address: &str, request: &str) -> TestResult<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(address)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.write_all(http_request(call).as_bytes())?;
+    stream.write_all(request.as_bytes())?;
     let mut response = String::new();
     stream.read_to_string(&mut response)?;
     let status = response
@@ -638,6 +644,13 @@ fn http_mcp_requires_the_bearer_token_and_stays_in_scope() -> TestResult {
     let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
     let daemon = Daemon::start(&vault, &http_args)?;
     let endpoint = daemon.endpoint()?;
+    // The generated token is named after the socket, so two daemons with
+    // different socket names in one directory never share a token file.
+    let token_name = daemon.token_file()?;
+    assert_eq!(
+        token_name.file_name().and_then(std::ffi::OsStr::to_str),
+        Some("mnemed.sock.http-token")
+    );
     let mode = std::fs::metadata(daemon.token_file()?)?
         .permissions()
         .mode();
@@ -738,7 +751,7 @@ impl EventStream {
             token: Some(&endpoint.token),
             body: "",
         };
-        stream.write_all(http_request(&call).as_bytes())?;
+        stream.write_all(http_request(&endpoint.address, &call).as_bytes())?;
         let mut lines = std::io::BufReader::new(stream).lines();
         let status = lines.next().ok_or_else(|| fail("no status line"))??;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
@@ -767,8 +780,13 @@ impl EventStream {
     }
 }
 
+/// The daemon guarantees that an invalidation for every state a response can
+/// reflect is *enqueued* to every subscriber before that response is
+/// written; delivery to a subscriber is asynchronous, so this test checks
+/// that the event exists and carries the new generation, not that it arrives
+/// before the response on another connection.
 #[test]
-fn erasure_barrier_invalidates_warm_reads_and_notifies_before_serving() -> TestResult {
+fn erasure_barrier_invalidates_warm_reads_and_publishes_its_event() -> TestResult {
     let vault = Vault::new()?;
     let recorded = vault.seed()?;
     let daemon = Daemon::start(&vault, &["--http", "127.0.0.1:0", "--http-scope", CEDAR])?;
@@ -906,5 +924,293 @@ fn stdio_proxy_forwards_to_the_running_daemon_within_its_scope() -> TestResult {
     ];
     let embedded = run_proxy(&fallback, &[recall])?;
     assert_eq!(embedded, vec![direct]);
+    Ok(())
+}
+
+fn system_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+/// A pinned recall answered twice, the second time warm; the daemon status
+/// after the warm hit.
+fn warm_pinned(
+    vault: &Vault,
+    call: &serde_json::Value,
+    expected: &str,
+) -> TestResult<serde_json::Value> {
+    assert_recalled(&socket_mcp(&vault.socket, CEDAR, call)?, expected)?;
+    let cold = daemon_status(&vault.socket)?;
+    assert_recalled(&socket_mcp(&vault.socket, CEDAR, call)?, expected)?;
+    let warm = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&warm, "warmHits")?, counter(&cold, "warmHits")? + 1);
+    Ok(warm)
+}
+
+#[test]
+fn restore_pending_refuses_a_warm_answer_with_the_engine_denial() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "restore",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let warm = warm_pinned(&vault, &pinned, "restore")?;
+    assert!(counter(&warm, "warmEntries")? >= 1, "{warm}");
+
+    // A restore marks the workspace pending without moving its revision or
+    // generation; the warm answer must not outlive it.
+    drop(mneme_store::Workspace::open_restored(
+        &vault.root,
+        system_config(),
+    )?);
+    let (is_error, text) = tool_output(&socket_mcp(&vault.socket, CEDAR, &pinned)?)?;
+    assert!(is_error, "a restore-pending workspace was served: {text}");
+    assert_eq!(error_code(&text)?.as_deref(), Some("denied"), "{text}");
+    assert!(!text.contains("SQLite"), "content was served: {text}");
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
+    assert_eq!(counter(&after, "warmEntries")?, 0);
+    assert_eq!(after["state"]["restorePending"], true, "{after}");
+    Ok(())
+}
+
+#[test]
+fn key_puncture_invalidates_warm_reads_without_a_generation_change() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "puncture",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let warm = warm_pinned(&vault, &pinned, "puncture")?;
+
+    let mut workspace = mneme_store::Workspace::open(&vault.root, system_config())?;
+    let generation = workspace.eligibility_generation()?;
+    workspace.apply_key_puncture_barrier(&mneme_store::KeyPunctureBarrier {
+        scope: scope()?,
+        key_slot: 7,
+        generation,
+        digest: None,
+        signer_key_id: None,
+        signature_hex: None,
+    })?;
+    drop(workspace);
+
+    socket_mcp(&vault.socket, CEDAR, &pinned)?;
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(
+        counter(&after, "warmHits")?,
+        counter(&warm, "warmHits")?,
+        "a warm answer outlived a key puncture"
+    );
+    assert_eq!(after["state"]["generation"], warm["state"]["generation"]);
+    assert_ne!(after["state"]["custody"], warm["state"]["custody"]);
+    assert!(counter(&after, "invalidations")? > counter(&warm, "invalidations")?);
+    Ok(())
+}
+
+/// Open one Unix-socket subscription; its reader and first frame.
+fn socket_subscribe(
+    socket: &std::path::Path,
+    scope: Option<&str>,
+) -> TestResult<(
+    std::io::BufReader<std::os::unix::net::UnixStream>,
+    serde_json::Value,
+)> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    let mut frame = serde_json::json!({ "v": 1, "op": "subscribe" });
+    if let (Some(object), Some(scope)) = (frame.as_object_mut(), scope) {
+        object.insert("scope".to_owned(), scope.into());
+    }
+    writeln!(stream, "{frame}")?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let first = serde_json::from_str(&line)?;
+    Ok((reader, first))
+}
+
+#[test]
+fn subscriptions_need_a_live_grant_and_free_their_slot_when_the_peer_leaves() -> TestResult {
+    let vault = Vault::new()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    for scope in [None, Some("project:birch")] {
+        let (_, refused) = socket_subscribe(&vault.socket, scope)?;
+        assert_eq!(refused["ok"], false, "{refused}");
+    }
+
+    // Fill the registry, then leave without a word on an idle workspace.
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        let (reader, ready) = socket_subscribe(&vault.socket, Some(CEDAR))?;
+        assert_eq!(ready["event"]["kind"], "ready", "{ready}");
+        held.push(reader);
+    }
+    drop(held);
+    let mut admitted = None;
+    for _ in 0..100 {
+        let (reader, first) = socket_subscribe(&vault.socket, Some(CEDAR))?;
+        if first["ok"] == true {
+            admitted = Some(reader);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut reader = admitted.ok_or_else(|| fail("departed subscribers were never released"))?;
+
+    // Revoking the grant ends the live subscription.
+    std::fs::write(
+        &vault.session,
+        serde_json::to_vec(&serde_json::json!({
+            "principal": "daemon-agent",
+            "workspace_root": vault.root,
+            "scopes": ["project:oak"],
+        }))?,
+    )?;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(fail("subscription closed without a reason"));
+        }
+        let frame: serde_json::Value = serde_json::from_str(&line)?;
+        if frame["ok"] == false {
+            assert_eq!(frame["error"], "scope is no longer granted to this session");
+            return Ok(());
+        }
+    }
+}
+
+#[test]
+fn http_refuses_foreign_hosts_and_malformed_or_duplicate_origins() -> TestResult {
+    let vault = Vault::new()?;
+    let daemon = Daemon::start(&vault, &["--http", "127.0.0.1:0", "--http-scope", CEDAR])?;
+    let endpoint = daemon.endpoint()?;
+    let port = endpoint
+        .address
+        .rsplit_once(':')
+        .map(|(_, port)| port.to_owned())
+        .ok_or_else(|| fail("no port"))?;
+    let address = endpoint.address.as_str();
+    let localhost = format!("localhost:{port}");
+    let foreign = format!("rebound.example:{port}");
+    let duplicate_host = format!("Host: {address}\r\n");
+    let cases = [
+        (address, "", 200),
+        (localhost.as_str(), "", 200),
+        ("127.0.0.1", "", 421),
+        (foreign.as_str(), "", 421),
+        ("127.0.0.1:1", "", 421),
+        (address, duplicate_host.as_str(), 421),
+        (address, "Origin: http://[::1]\r\n", 200),
+        (address, "Origin: http://localhost:5173\r\n", 200),
+        (address, "Origin: null\r\n", 403),
+        (address, "Origin: http://127.0.0.1:99999\r\n", 403),
+        (address, "Origin: http://localhost.rebound.example\r\n", 403),
+        (address, "Origin: http://[::1\r\n", 403),
+        (
+            address,
+            "Origin: http://127.0.0.1\r\nOrigin: http://127.0.0.1\r\n",
+            403,
+        ),
+    ];
+    for (host, extra, expected) in cases {
+        let request = format!(
+            "GET /health HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\n{extra}Connection: close\r\n\r\n",
+            endpoint.token
+        );
+        let (status, body) = raw_http(address, &request)?;
+        assert_eq!(status, expected, "Host {host} with {extra:?}: {body}");
+    }
+    Ok(())
+}
+
+/// Run `mnemed serve` expecting it to refuse to start; its diagnostics.
+fn refused_start(vault: &Vault, extra: &[&str]) -> TestResult<String> {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mnemed"))
+        .args(["serve", "--session", vault.session_arg()?])
+        .args(["--socket", vault.socket_arg()?])
+        .args(extra)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| fail("no daemon stdout"))?;
+    let mut line = String::new();
+    std::io::BufReader::new(stdout).read_line(&mut line)?;
+    if !line.is_empty() {
+        child.kill()?;
+        child.wait()?;
+        return Err(fail(format!("the daemon started: {line}")));
+    }
+    let output = child.wait_with_output()?;
+    assert!(!output.status.success());
+    Ok(String::from_utf8(output.stderr)?)
+}
+
+#[test]
+fn operator_token_file_must_be_a_private_regular_file_and_never_a_symlink() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let vault = Vault::new()?;
+    let directory = vault
+        .session
+        .parent()
+        .ok_or_else(|| fail("no vault directory"))?;
+    let token = directory.join("operator.token");
+    std::fs::write(&token, "0123456789abcdef0123456789abcdef01234567\n")?;
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600))?;
+    let link = directory.join("operator.link");
+    std::os::unix::fs::symlink(&token, &link)?;
+    let http = |path: &std::path::Path| -> TestResult<Vec<String>> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| fail("token path is not UTF-8"))?;
+        Ok([
+            "--http",
+            "127.0.0.1:0",
+            "--http-scope",
+            CEDAR,
+            "--token-file",
+            path,
+        ]
+        .map(str::to_owned)
+        .to_vec())
+    };
+    for path in [link.as_path(), directory] {
+        let owned = http(path)?;
+        let borrowed: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let diagnostics = refused_start(&vault, &borrowed)?;
+        assert!(diagnostics.contains("token file"), "{diagnostics}");
+    }
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o640))?;
+    let owned = http(&token)?;
+    let borrowed: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let diagnostics = refused_start(&vault, &borrowed)?;
+    assert!(diagnostics.contains("group or others"), "{diagnostics}");
+
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600))?;
+    let daemon = Daemon::start(&vault, &borrowed)?;
+    assert_eq!(
+        daemon.endpoint()?.token,
+        "0123456789abcdef0123456789abcdef01234567"
+    );
     Ok(())
 }

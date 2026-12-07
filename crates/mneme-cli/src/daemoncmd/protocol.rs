@@ -30,7 +30,8 @@ pub(super) enum Operation {
     Mcp,
     /// Report revision, generation and cache counters.
     Status,
-    /// Stream invalidation events until the peer leaves or falls behind.
+    /// Stream invalidation events within the requested scope's live grant
+    /// until the peer leaves, falls behind, or the grant is revoked.
     Subscribe,
 }
 
@@ -92,9 +93,13 @@ pub(super) fn refusal(message: &str) -> serde_json::Value {
 }
 
 /// Buffered reader of newline-terminated frames.
+///
+/// `scanned` counts the pending bytes already searched for a newline, so a
+/// frame arriving in many short reads is scanned once, not once per read.
 #[derive(Default)]
 pub(super) struct FrameReader {
     pending: Vec<u8>,
+    scanned: usize,
 }
 
 impl FrameReader {
@@ -109,28 +114,32 @@ impl FrameReader {
             }
             let mut chunk = [0_u8; READ_CHUNK_BYTES];
             let read = super::wire::read_some(stream, &mut chunk)?;
-            if read == 0 {
+            if read.is_empty() {
                 if self.pending.is_empty() {
                     return Ok(None);
                 }
                 return Err("peer closed the connection mid-frame".to_owned());
             }
-            self.pending.extend_from_slice(&chunk[..read]);
+            self.pending.extend_from_slice(read);
         }
     }
 
     fn take_line(&mut self) -> Result<Option<String>, String> {
         let limit = max_frame_bytes();
-        let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') else {
+        let unscanned = self.pending.get(self.scanned..).unwrap_or_default();
+        let Some(offset) = unscanned.iter().position(|byte| *byte == b'\n') else {
+            self.scanned = self.pending.len();
             if self.pending.len() > limit {
                 return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
             }
             return Ok(None);
         };
+        let end = self.scanned.saturating_add(offset);
         if end > limit {
             return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
         }
         let mut line: Vec<u8> = self.pending.drain(..=end).collect();
+        self.scanned = 0;
         line.pop();
         String::from_utf8(line)
             .map(Some)
@@ -149,6 +158,30 @@ pub(super) fn write_frame<S: super::wire::Timed>(
     }
     bytes.push(b'\n');
     super::wire::write_all(stream, &bytes)
+}
+
+/// Whether `value` encodes to at most `limit` bytes, measured without
+/// materializing the encoding.
+pub(super) fn fits(value: &serde_json::Value, limit: u64) -> bool {
+    serde_json::to_writer(Budget { left: limit }, value).is_ok()
+}
+
+/// A sink that refuses bytes beyond its remaining budget.
+struct Budget {
+    left: u64,
+}
+
+impl std::io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let over = || std::io::Error::other("over the byte budget");
+        let count = u64::try_from(bytes.len()).map_err(|_| over())?;
+        self.left = self.left.checked_sub(count).ok_or_else(over)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Parse one JSON document, refusing a duplicate object member at any depth.

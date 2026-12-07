@@ -4,9 +4,15 @@
 //! whose scope is outside the binding is refused before execution, and the
 //! command then runs on a session authorized for that one scope only, so no
 //! argument, header or document member can widen what a connection reaches.
+//! An answer whose encoding would exceed [`MAX_MESSAGE_BYTES`] is replaced by
+//! a bounded JSON-RPC error, measured without materializing the encoding.
 
 /// The MCP protocol revision this endpoint speaks.
 const PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Largest encoded answer either transport sends; below the Unix frame limit
+/// with room for its envelope.
+const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024 - 4 * 1024;
 
 /// JSON-RPC 2.0 parse error.
 pub(super) const PARSE_ERROR: i64 = -32700;
@@ -21,6 +27,23 @@ pub(super) const INTERNAL_ERROR: i64 = -32603;
 pub(super) struct Binding<'a> {
     pub(super) coordinator: &'a super::coordinator::Coordinator,
     pub(super) scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
+    pub(super) deadline: &'a super::wire::Deadline,
+}
+
+/// One answer, `None` for a notification, and the fence its delivery holds.
+pub(super) struct Reply {
+    pub(super) frame: Option<serde_json::Value>,
+    pub(super) fence: super::coordinator::Fence,
+}
+
+impl From<Option<serde_json::Value>> for Reply {
+    /// A reply that holds no fence.
+    fn from(frame: Option<serde_json::Value>) -> Self {
+        Self {
+            frame,
+            fence: super::coordinator::Fence::default(),
+        }
+    }
 }
 
 /// A tool call that never reached execution.
@@ -30,48 +53,69 @@ enum Lowering {
 }
 
 /// Answer one message, or `None` for a notification.
-pub(super) fn handle(
-    binding: &Binding<'_>,
-    message: &serde_json::Value,
-) -> Option<serde_json::Value> {
+///
+/// The returned fence must be held until the frame has been written.
+pub(super) fn handle(binding: &Binding<'_>, message: &serde_json::Value) -> Reply {
     let Some(object) = message.as_object() else {
         let detail = if message.is_array() {
             "batch requests are not supported"
         } else {
             "request must be a JSON object"
         };
-        return Some(error_frame(
+        return Reply::from(Some(error_frame(
             &serde_json::Value::Null,
             INVALID_REQUEST,
             detail,
-        ));
+        )));
     };
     if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
-        return Some(error_frame(
+        return Reply::from(Some(error_frame(
             &serde_json::Value::Null,
             INVALID_REQUEST,
             "jsonrpc must be \"2.0\"",
-        ));
+        )));
     }
     // A request without an id is a notification and is never executed.
-    let id = object.get("id")?;
+    let Some(id) = object.get("id") else {
+        return Reply::from(None);
+    };
     if !matches!(
         id,
         serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Null
     ) {
-        return Some(error_frame(
+        return Reply::from(Some(error_frame(
             &serde_json::Value::Null,
             INVALID_REQUEST,
             "id must be a string, number or null",
-        ));
+        )));
     }
     let Some(method) = object.get("method").and_then(serde_json::Value::as_str) else {
-        return Some(error_frame(id, INVALID_REQUEST, "method must be a string"));
+        let frame = error_frame(id, INVALID_REQUEST, "method must be a string");
+        return Reply::from(Some(frame));
     };
-    Some(match dispatch(binding, method, object.get("params")) {
-        Ok(result) => serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err((code, detail)) => error_frame(id, code, detail),
-    })
+    let (frame, fence) = match dispatch(binding, method, object.get("params")) {
+        Ok((result, fence)) => (
+            serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            fence,
+        ),
+        Err((code, detail)) => (
+            error_frame(id, code, detail),
+            super::coordinator::Fence::default(),
+        ),
+    };
+    let frame = if super::protocol::fits(&frame, MAX_MESSAGE_BYTES) {
+        frame
+    } else {
+        error_frame(
+            id,
+            INTERNAL_ERROR,
+            "the result exceeds the daemon's response limit",
+        )
+    };
+    Reply {
+        frame: Some(frame),
+        fence,
+    }
 }
 
 /// One JSON-RPC error frame.
@@ -87,8 +131,8 @@ fn dispatch(
     binding: &Binding<'_>,
     method: &str,
     params: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, (i64, &'static str)> {
-    match method {
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let result = match method {
         "initialize" => Ok(serde_json::json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
@@ -96,16 +140,18 @@ fn dispatch(
         })),
         "ping" => Ok(serde_json::json!({})),
         "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
-        "tools/call" => call_tool(binding, params),
+        "tools/call" => return call_tool(binding, params),
         _ if method.starts_with("notifications/") => Ok(serde_json::json!({})),
         _ => Err((METHOD_NOT_FOUND, "method not found")),
-    }
+    };
+    result.map(|value| (value, super::coordinator::Fence::default()))
 }
 
 fn call_tool(
     binding: &Binding<'_>,
     params: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, (i64, &'static str)> {
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
     let params = params
         .and_then(serde_json::Value::as_object)
         .ok_or((INVALID_PARAMS, "params must be an object"))?;
@@ -116,16 +162,18 @@ fn call_tool(
     let (command, canonical) = match lower(name, params.get("arguments"), binding.scopes) {
         Ok(lowered) => lowered,
         Err(Lowering::Unknown) => return Err((INVALID_PARAMS, "unknown tool")),
-        Err(Lowering::Refused(error)) => return Ok(refusal(&error)),
+        Err(Lowering::Refused(error)) => return unfenced(refusal(&error)),
     };
     let Some(scope) = bound_scope(binding.scopes, &command) else {
-        return Ok(refusal(&mneme_api::ApiError::denied()));
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
     };
     let call = super::coordinator::Call {
         command: &command,
         canonical: &canonical,
+        deadline: binding.deadline,
     };
-    Ok(tool_result(&binding.coordinator.execute(&scope, &call)))
+    let answer = binding.coordinator.execute(&scope, &call);
+    Ok((tool_result(&answer.response), answer.fence))
 }
 
 /// The binding scope a command runs under, or `None` when it names another.

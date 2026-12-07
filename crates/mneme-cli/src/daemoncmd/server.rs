@@ -6,15 +6,14 @@
 //! is stale by construction and is replaced without a racy liveness probe.
 //! Every connection must come from the daemon's own user (`SO_PEERCRED`),
 //! carries one bounded request frame and one response frame (or an event
-//! stream), and concurrent connections are capped.
+//! stream), and concurrent connections are capped. A subscription names one
+//! scope and ends as soon as the session stops granting it or its peer
+//! leaves.
 
 use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _};
 
 /// Most Unix socket connections served at once.
 const MAX_CONNECTIONS: u32 = 64;
-
-/// Interval between keepalive frames on an idle subscription.
-pub(super) const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// A bounded pool of connection slots.
 pub(super) struct Slots {
@@ -144,7 +143,7 @@ fn connection(
             return;
         }
     };
-    if peer_is_owner(&stream) {
+    if super::wire::peer_is_owner(&stream) {
         let request = match super::protocol::FrameReader::default().next(&mut stream) {
             Ok(Some(text)) => super::protocol::parse_request(&text),
             Ok(None) => return,
@@ -163,6 +162,8 @@ fn connection(
 }
 
 /// Answer one admitted request; the watchdog bounds it unless it subscribes.
+///
+/// An MCP answer's fence is released only after its frame has been written.
 fn answer(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Coordinator,
@@ -174,47 +175,80 @@ fn answer(
             &mut stream,
             &super::protocol::accepted("status", coordinator.status()),
         ),
-        super::protocol::Operation::Mcp => reply(&mut stream, &mcp(coordinator, request)),
+        super::protocol::Operation::Mcp => {
+            let (frame, fence) = mcp(coordinator, request, &watchdog.deadline());
+            reply(&mut stream, &frame);
+            drop(fence);
+        }
         super::protocol::Operation::Subscribe => {
             // A subscription outlives one exchange; each event write is
             // bounded by its own watchdog instead.
             drop(watchdog);
-            subscribe(stream, coordinator);
+            subscribe(stream, coordinator, request);
         }
     }
+}
+
+/// The one scope a request names and the session grants now.
+fn granted_scope(
+    coordinator: &super::coordinator::Coordinator,
+    request: &super::protocol::Request,
+) -> Result<mneme_core::ScopeId, &'static str> {
+    let text = request
+        .scope
+        .as_deref()
+        .ok_or("the request needs a scope")?;
+    let scope = super::parse_scope(text).map_err(|_| "scope must be class:local")?;
+    coordinator
+        .admit(&scope)
+        .map_err(|_| "scope is not granted to this session")?;
+    Ok(scope)
 }
 
 /// Answer one MCP message inside the one scope the request was admitted for.
 fn mcp(
     coordinator: &super::coordinator::Coordinator,
     request: &super::protocol::Request,
-) -> serde_json::Value {
-    let Some(scope) = request.scope.as_deref() else {
-        return super::protocol::refusal("an MCP request needs a scope");
+    deadline: &super::wire::Deadline,
+) -> (serde_json::Value, super::coordinator::Fence) {
+    let refused = |detail| {
+        (
+            super::protocol::refusal(detail),
+            super::coordinator::Fence::default(),
+        )
     };
-    let Ok(scope) = super::parse_scope(scope) else {
-        return super::protocol::refusal("scope must be class:local");
+    let scope = match granted_scope(coordinator, request) {
+        Ok(scope) => scope,
+        Err(detail) => return refused(detail),
     };
-    if coordinator.admit(&scope).is_err() {
-        return super::protocol::refusal("scope is not granted to this session");
-    }
     let Some(body) = request.body.as_ref() else {
-        return super::protocol::refusal("an MCP request needs a body");
+        return refused("an MCP request needs a body");
     };
     let scopes = std::collections::BTreeSet::from([scope]);
     let binding = super::mcp::Binding {
         coordinator,
         scopes: &scopes,
+        deadline,
     };
-    let answer = super::mcp::handle(&binding, body).unwrap_or(serde_json::Value::Null);
-    super::protocol::accepted("body", answer)
+    let reply = super::mcp::handle(&binding, body);
+    let answer = reply.frame.unwrap_or(serde_json::Value::Null);
+    (super::protocol::accepted("body", answer), reply.fence)
 }
 
-/// Stream invalidation events until the peer leaves or falls behind.
+/// Stream invalidation events until the peer leaves, falls behind, or loses
+/// its grant.
 fn subscribe(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Coordinator,
+    request: &super::protocol::Request,
 ) {
+    let scope = match granted_scope(coordinator, request) {
+        Ok(scope) => scope,
+        Err(detail) => {
+            reply(&mut stream, &super::protocol::refusal(detail));
+            return;
+        }
+    };
     let Some((events, ready)) = coordinator.subscribe() else {
         reply(
             &mut stream,
@@ -227,16 +261,23 @@ fn subscribe(
         if deliver(&mut stream, &frame).is_err() {
             return;
         }
-        frame = match events.recv_timeout(KEEPALIVE) {
-            Ok(event) => super::protocol::accepted("event", event),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        let live = || {
+            if !super::wire::peer_present(&stream) {
+                return Err(super::events::Stop::Departed);
+            }
+            coordinator.admit(&scope).map_err(|_| {
+                super::events::Stop::Refused("scope is no longer granted to this session")
+            })
+        };
+        frame = match events.next(live) {
+            super::events::Next::Event(event) => super::protocol::accepted("event", event),
+            super::events::Next::Keepalive => {
                 super::protocol::accepted("keepalive", serde_json::Value::Bool(true))
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                reply(
-                    &mut stream,
-                    &super::protocol::refusal("subscriber fell behind and was dropped"),
-                );
+            super::events::Next::End(super::events::Stop::Departed) => return,
+            super::events::Next::End(super::events::Stop::Refused(reason)) => {
+                drop(events);
+                reply(&mut stream, &super::protocol::refusal(reason));
                 return;
             }
         };
@@ -257,19 +298,6 @@ fn reply(stream: &mut std::os::unix::net::UnixStream, frame: &serde_json::Value)
     if let Err(error) = deliver(stream, frame) {
         eprintln!("mnemed: reply: {error}");
     }
-}
-
-/// Whether the kernel reports the peer as the daemon's own user.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn peer_is_owner(stream: &std::os::unix::net::UnixStream) -> bool {
-    rustix::net::sockopt::socket_peercred(stream)
-        .is_ok_and(|credentials| credentials.uid == rustix::process::getuid())
-}
-
-/// No kernel peer credentials on this platform: every peer is refused.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn peer_is_owner(_stream: &std::os::unix::net::UnixStream) -> bool {
-    false
 }
 
 /// Bind in a private directory, replacing only a stale socket this user owns.

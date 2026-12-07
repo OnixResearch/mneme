@@ -3,7 +3,11 @@
 //! Each subscriber owns a fixed-depth queue. Publishing never blocks: a
 //! subscriber whose queue is full has fallen behind and is dropped (its
 //! connection then ends), so a slow reader costs at most its queue depth and
-//! never grows daemon memory.
+//! never grows daemon memory. A [`Subscription`] unregisters itself when it is
+//! dropped, and its waiting loop re-checks liveness (the peer is still
+//! connected and still holds a live grant) every [`LIVENESS_TICK`], so a
+//! departed or revoked subscriber frees its registry entry promptly even on an
+//! idle workspace.
 
 /// Most concurrent subscribers across every transport.
 const MAX_SUBSCRIBERS: usize = 64;
@@ -11,33 +15,109 @@ const MAX_SUBSCRIBERS: usize = 64;
 /// Events one subscriber may have pending before it is dropped.
 const QUEUE_DEPTH: usize = 32;
 
+/// How often an idle subscription re-checks that it may continue.
+const LIVENESS_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Liveness ticks between keepalives on an idle subscription.
+const KEEPALIVE_TICKS: u32 = 15;
+
+/// Registered subscribers and the next registration identity.
+#[derive(Default)]
+struct Registry {
+    next: u64,
+    senders: Vec<(u64, std::sync::mpsc::SyncSender<serde_json::Value>)>,
+}
+
 /// The subscriber registry.
 #[derive(Default)]
 pub(super) struct Hub {
-    subscribers: std::sync::Mutex<Vec<std::sync::mpsc::SyncSender<serde_json::Value>>>,
+    registry: std::sync::Mutex<Registry>,
+}
+
+/// One registered subscriber, unregistered when dropped.
+pub(super) struct Subscription<'hub> {
+    hub: &'hub Hub,
+    id: u64,
+    receiver: std::sync::mpsc::Receiver<serde_json::Value>,
+}
+
+/// What a subscription delivers next.
+pub(super) enum Next {
+    /// An event to deliver.
+    Event(serde_json::Value),
+    /// Nothing happened for a keepalive interval.
+    Keepalive,
+    /// The subscription ends.
+    End(Stop),
+}
+
+/// Why a subscription ends.
+pub(super) enum Stop {
+    /// The peer left; there is no one to tell.
+    Departed,
+    /// The subscription is refused from now on, for the stated reason.
+    Refused(&'static str),
 }
 
 impl Hub {
     /// Register one subscriber, or `None` when the registry is full.
-    pub(super) fn subscribe(&self) -> Option<std::sync::mpsc::Receiver<serde_json::Value>> {
-        let mut subscribers = lock(&self.subscribers);
-        if subscribers.len() >= MAX_SUBSCRIBERS {
+    pub(super) fn subscribe(&self) -> Option<Subscription<'_>> {
+        let mut registry = lock(&self.registry);
+        if registry.senders.len() >= MAX_SUBSCRIBERS {
             return None;
         }
         let (sender, receiver) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
-        subscribers.push(sender);
-        Some(receiver)
+        let id = registry.next;
+        registry.next = registry.next.wrapping_add(1);
+        registry.senders.push((id, sender));
+        Some(Subscription {
+            hub: self,
+            id,
+            receiver,
+        })
     }
 
     /// Offer `event` to every subscriber, dropping the gone and the lagging.
     pub(super) fn publish(&self, event: &serde_json::Value) {
-        lock(&self.subscribers).retain(|subscriber| subscriber.try_send(event.clone()).is_ok());
+        lock(&self.registry)
+            .senders
+            .retain(|(_, subscriber)| subscriber.try_send(event.clone()).is_ok());
     }
 
     /// The registered subscriber count.
     pub(super) fn count(&self) -> u32 {
         // Bounded by MAX_SUBSCRIBERS, which fits in u32.
-        lock(&self.subscribers).len() as u32
+        lock(&self.registry).senders.len() as u32
+    }
+}
+
+impl Subscription<'_> {
+    /// Wait for the next event, a keepalive, or the end of the subscription.
+    ///
+    /// `live` is asked every tick whether the subscription may continue; an
+    /// `Err` ends it.
+    pub(super) fn next(&self, live: impl Fn() -> Result<(), Stop>) -> Next {
+        for _ in 0..KEEPALIVE_TICKS {
+            if let Err(stop) = live() {
+                return Next::End(stop);
+            }
+            match self.receiver.recv_timeout(LIVENESS_TICK) {
+                Ok(event) => return Next::Event(event),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Next::End(Stop::Refused("subscriber fell behind and was dropped"));
+                }
+            }
+        }
+        Next::Keepalive
+    }
+}
+
+impl Drop for Subscription<'_> {
+    fn drop(&mut self) {
+        lock(&self.hub.registry)
+            .senders
+            .retain(|(id, _)| *id != self.id);
     }
 }
 

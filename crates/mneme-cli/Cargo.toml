@@ -4,6 +4,9 @@ description = "Mneme command-line interface"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# `mneme` stays the binary `cargo run -p mneme-cli` runs now that the package
+# also builds `mnemed`.
+default-run = "mneme"
 
 [[bin]]
 name = "mneme"
