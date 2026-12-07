@@ -636,25 +636,28 @@ fn assert_unauthenticated_refused(endpoint: &Endpoint) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn http_mcp_requires_the_bearer_token_and_stays_in_scope() -> TestResult {
+/// Assert the generated token is a private file named after the socket, so
+/// two daemons with different socket names in one directory never share one.
+fn assert_generated_token_file(daemon: &Daemon) -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
-    let vault = Vault::new()?;
-    vault.seed()?;
-    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
-    let daemon = Daemon::start(&vault, &http_args)?;
-    let endpoint = daemon.endpoint()?;
-    // The generated token is named after the socket, so two daemons with
-    // different socket names in one directory never share a token file.
     let token_name = daemon.token_file()?;
     assert_eq!(
         token_name.file_name().and_then(std::ffi::OsStr::to_str),
         Some("mnemed.sock.http-token")
     );
-    let mode = std::fs::metadata(daemon.token_file()?)?
-        .permissions()
-        .mode();
+    let mode = std::fs::metadata(token_name)?.permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    Ok(())
+}
+
+#[test]
+fn http_mcp_requires_the_bearer_token_and_stays_in_scope() -> TestResult {
+    let vault = Vault::new()?;
+    vault.seed()?;
+    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
+    let daemon = Daemon::start(&vault, &http_args)?;
+    let endpoint = daemon.endpoint()?;
+    assert_generated_token_file(&daemon)?;
     assert_unauthenticated_refused(&endpoint)?;
 
     let health = HttpCall {
@@ -983,9 +986,29 @@ fn restore_pending_refuses_a_warm_answer_with_the_engine_denial() -> TestResult 
     Ok(())
 }
 
+/// Puncture every key slot the fixture's encrypted payloads can occupy.
+fn puncture_every_slot(vault: &Vault) -> TestResult {
+    let mut workspace = mneme_store::Workspace::open(&vault.root, system_config())?;
+    let generation = workspace.eligibility_generation()?;
+    for key_slot in 0..32 {
+        workspace.apply_key_puncture_barrier(&mneme_store::KeyPunctureBarrier {
+            scope: scope()?,
+            key_slot,
+            generation,
+            digest: None,
+            signer_key_id: None,
+            signature_hex: None,
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
-fn key_puncture_invalidates_warm_reads_without_a_generation_change() -> TestResult {
+fn key_puncture_withholds_punctured_content_without_a_generation_change() -> TestResult {
     let vault = Vault::new()?;
+    // An encrypted scope, so a puncture destroys the keys its payloads need.
+    mneme_store::Workspace::open(&vault.root, system_config())?
+        .enable_scope_encryption(&scope()?)?;
     let recorded = vault.seed()?;
     let _daemon = Daemon::start(&vault, &[])?;
     let pinned = tool_call(
@@ -998,20 +1021,14 @@ fn key_puncture_invalidates_warm_reads_without_a_generation_change() -> TestResu
         }),
     );
     let warm = warm_pinned(&vault, &pinned, "puncture")?;
+    puncture_every_slot(&vault)?;
 
-    let mut workspace = mneme_store::Workspace::open(&vault.root, system_config())?;
-    let generation = workspace.eligibility_generation()?;
-    workspace.apply_key_puncture_barrier(&mneme_store::KeyPunctureBarrier {
-        scope: scope()?,
-        key_slot: 7,
-        generation,
-        digest: None,
-        signer_key_id: None,
-        signature_hex: None,
-    })?;
-    drop(workspace);
-
-    socket_mcp(&vault.socket, CEDAR, &pinned)?;
+    let (is_error, text) = tool_output(&socket_mcp(&vault.socket, CEDAR, &pinned)?)?;
+    assert!(is_error, "a punctured payload was answered: {text}");
+    assert!(
+        !text.contains("SQLite"),
+        "punctured content was served: {text}"
+    );
     let after = daemon_status(&vault.socket)?;
     assert_eq!(
         counter(&after, "warmHits")?,
@@ -1212,5 +1229,210 @@ fn operator_token_file_must_be_a_private_regular_file_and_never_a_symlink() -> T
         daemon.endpoint()?.token,
         "0123456789abcdef0123456789abcdef01234567"
     );
+    Ok(())
+}
+
+/// Remove every payload file under the workspace's `blobs` directory, leaving
+/// the ledger untouched; how many were removed.
+fn remove_payloads(root: &std::path::Path) -> TestResult<u32> {
+    let mut removed = 0_u32;
+    let mut directories = vec![root.join("blobs")];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if std::fs::symlink_metadata(&path)?.is_dir() {
+                directories.push(path);
+            } else {
+                std::fs::remove_file(&path)?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+#[test]
+fn a_payload_removed_behind_the_ledger_refuses_the_next_warm_read() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "payload",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let warm = warm_pinned(&vault, &pinned, "payload")?;
+    assert!(
+        remove_payloads(&vault.root)? > 0,
+        "the fixture wrote no payload"
+    );
+
+    let (is_error, text) = tool_output(&socket_mcp(&vault.socket, CEDAR, &pinned)?)?;
+    assert!(is_error, "a warm answer outlived its payload: {text}");
+    assert!(!text.contains("SQLite"), "stale content was served: {text}");
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
+    assert_eq!(after["state"], warm["state"], "the ledger moved");
+    Ok(())
+}
+
+/// Every frame a subscription sends until the daemon closes it.
+fn frames_until_closed(
+    reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+) -> TestResult<Vec<serde_json::Value>> {
+    let mut frames = Vec::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(frames);
+        }
+        frames.push(serde_json::from_str(&line)?);
+    }
+}
+
+/// Rewrite the session so it no longer grants `project:cedar`.
+fn revoke_cedar(vault: &Vault) -> TestResult {
+    std::fs::write(
+        &vault.session,
+        serde_json::to_vec(&serde_json::json!({
+            "principal": "daemon-agent",
+            "workspace_root": vault.root,
+            "scopes": ["project:oak"],
+        }))?,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_revoked_subscription_ends_without_one_more_event() -> TestResult {
+    let vault = Vault::new()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let (mut reader, ready) = socket_subscribe(&vault.socket, Some(CEDAR))?;
+    assert_eq!(ready["event"]["kind"], "ready", "{ready}");
+    // Revoking also moves the custody digest, whose invalidation the daemon
+    // publishes within one watch interval: it must never reach this peer.
+    revoke_cedar(&vault)?;
+    let frames = frames_until_closed(&mut reader)?;
+    let escaped: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|frame| frame["event"]["kind"] == "invalidate")
+        .collect();
+    assert_eq!(
+        escaped.len(),
+        0,
+        "events escaped after revocation: {frames:?}"
+    );
+    let last = frames.last().ok_or_else(|| fail("no closing frame"))?;
+    assert_eq!(last["error"], "scope is no longer granted to this session");
+    Ok(())
+}
+
+#[test]
+fn a_subscriber_that_closed_its_write_half_still_receives_events() -> TestResult {
+    let vault = Vault::new()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let (mut reader, ready) = socket_subscribe(&vault.socket, Some(CEDAR))?;
+    assert_eq!(ready["event"]["kind"], "ready", "{ready}");
+    reader.get_ref().shutdown(std::net::Shutdown::Write)?;
+    // Past a liveness tick, where a read-half probe would have ended it.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    vault.seed()?;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(fail("the half-closed subscription was ended"));
+        }
+        let frame: serde_json::Value = serde_json::from_str(&line)?;
+        if frame["event"]["kind"] == "invalidate" {
+            return Ok(());
+        }
+    }
+}
+
+/// Where `mnemed` publishes its generated token for the vault's socket.
+fn generated_token_path(vault: &Vault) -> TestResult<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let directory = vault
+        .socket
+        .parent()
+        .ok_or_else(|| fail("no socket directory"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    Ok(directory.join("mnemed.sock.http-token"))
+}
+
+#[test]
+fn an_operator_file_at_the_generated_token_name_is_never_destroyed() -> TestResult {
+    let vault = Vault::new()?;
+    let path = generated_token_path(&vault)?;
+    std::fs::write(&path, "operator notes\n")?;
+    // The listener cannot bind: startup fails before any token is written.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = taken.local_addr()?.to_string();
+    let diagnostics = refused_start(&vault, &["--http", &address, "--http-scope", CEDAR])?;
+    assert!(diagnostics.contains("bind"), "{diagnostics}");
+    assert_eq!(std::fs::read_to_string(&path)?, "operator notes\n");
+    drop(taken);
+
+    // The listener binds, but the file was never published by this daemon.
+    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
+    let diagnostics = refused_start(&vault, &http_args)?;
+    assert!(
+        diagnostics.contains("not a token this daemon published"),
+        "{diagnostics}"
+    );
+    assert_eq!(std::fs::read_to_string(&path)?, "operator notes\n");
+    Ok(())
+}
+
+#[test]
+fn a_killed_daemons_generated_token_is_replaced_on_restart() -> TestResult {
+    let vault = Vault::new()?;
+    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
+    let first = Daemon::start(&vault, &http_args)?;
+    let stale = first.endpoint()?.token;
+    // Killed outright: nothing removes its token file.
+    drop(first);
+    assert!(generated_token_path(&vault)?.exists(), "the token vanished");
+
+    let second = Daemon::start(&vault, &http_args)?;
+    let endpoint = second.endpoint()?;
+    assert_ne!(endpoint.token, stale);
+    let health = HttpCall {
+        method: "GET",
+        path: "/health",
+        token: Some(&endpoint.token),
+        body: "",
+    };
+    let (status, body) = http(&endpoint.address, &health)?;
+    assert_eq!(status, 200, "{body}");
+    Ok(())
+}
+
+#[test]
+fn http_refuses_malformed_header_syntax_instead_of_normalizing_it() -> TestResult {
+    let vault = Vault::new()?;
+    let daemon = Daemon::start(&vault, &["--http", "127.0.0.1:0", "--http-scope", CEDAR])?;
+    let endpoint = daemon.endpoint()?;
+    let address = endpoint.address.as_str();
+    let bearer = format!("Authorization: Bearer {}", endpoint.token);
+    let cases = [
+        (format!("Host : {address}\r\n{bearer}\r\n"), 400),
+        (format!("Host:\u{b}{address}\r\n{bearer}\r\n"), 400),
+        (format!("Host: {address}\u{a0}\r\n{bearer}\r\n"), 421),
+        (format!("Host: {address}\r\n{bearer}\u{a0}\r\n"), 401),
+        (format!("Host: {address} \t\r\n{bearer}\t\r\n"), 200),
+    ];
+    for (headers, expected) in cases {
+        let request = format!("GET /health HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+        let (status, body) = raw_http(address, &request)?;
+        assert_eq!(status, expected, "{headers:?}: {body}");
+    }
     Ok(())
 }

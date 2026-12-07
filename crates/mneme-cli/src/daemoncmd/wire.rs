@@ -70,8 +70,43 @@ impl Deadline {
         self.0.load(Ordering::Acquire)
     }
 
-    fn expire(&self) {
+    /// Mark the budget spent.
+    pub(super) fn expire(&self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Marks its [`Deadline`] passed once a budget elapses, unless dropped first.
+pub(super) struct Timer {
+    _finished: std::sync::mpsc::SyncSender<()>,
+    deadline: Deadline,
+}
+
+impl Timer {
+    /// Start counting `budget` down on a thread of its own.
+    pub(super) fn start(budget: std::time::Duration) -> Result<Self, String> {
+        let (finished, waiting) = std::sync::mpsc::sync_channel::<()>(0);
+        let deadline = Deadline::default();
+        let expiring = deadline.clone();
+        std::thread::Builder::new()
+            .name("mnemed-timer".to_owned())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    waiting.recv_timeout(budget)
+                {
+                    expiring.expire();
+                }
+            })
+            .map_err(|error| format!("start timer: {error}"))?;
+        Ok(Self {
+            _finished: finished,
+            deadline,
+        })
+    }
+
+    /// Whether the budget has elapsed.
+    pub(super) fn passed(&self) -> bool {
+        self.deadline.passed()
     }
 }
 
@@ -166,22 +201,6 @@ pub(super) fn write_all<S: Timed>(stream: &mut S, bytes: &[u8]) -> Result<(), St
         }
     }
     stream.flush().map_err(|error| format!("flush: {error}"))
-}
-
-/// Whether the peer of an idle connection is still there.
-///
-/// Peeks without blocking: a clean close or a reset means gone, nothing to
-/// read means still connected.
-pub(super) fn peer_present(stream: &impl rustix::fd::AsFd) -> bool {
-    let mut probe = [0_u8; 1];
-    match rustix::net::recv(
-        stream,
-        &mut probe[..],
-        rustix::net::RecvFlags::PEEK | rustix::net::RecvFlags::DONTWAIT,
-    ) {
-        Ok((read, _)) => read != 0,
-        Err(error) => matches!(error, rustix::io::Errno::AGAIN | rustix::io::Errno::INTR),
-    }
 }
 
 /// Whether the kernel reports the peer as this process's own user.

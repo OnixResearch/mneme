@@ -4,15 +4,17 @@
 //! whose scope is outside the binding is refused before execution, and the
 //! command then runs on a session authorized for that one scope only, so no
 //! argument, header or document member can widen what a connection reaches.
-//! An answer whose encoding would exceed [`MAX_MESSAGE_BYTES`] is replaced by
-//! a bounded JSON-RPC error, measured without materializing the encoding.
+//! A tool answer arrives already encoded, once, within its budget; the frame
+//! around it is measured without materializing its encoding, and one that
+//! would exceed [`MAX_MESSAGE_BYTES`] is replaced by a JSON-RPC error that is
+//! itself bounded (its id, then its detail, are dropped if they do not fit).
 
 /// The MCP protocol revision this endpoint speaks.
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Largest encoded answer either transport sends; below the Unix frame limit
 /// with room for its envelope.
-const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024 - 4 * 1024;
+pub(super) const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024 - 4 * 1024;
 
 /// JSON-RPC 2.0 parse error.
 pub(super) const PARSE_ERROR: i64 = -32700;
@@ -118,13 +120,27 @@ pub(super) fn handle(binding: &Binding<'_>, message: &serde_json::Value) -> Repl
     }
 }
 
-/// One JSON-RPC error frame.
+/// One JSON-RPC error frame within [`MAX_MESSAGE_BYTES`]: an id or detail too
+/// large to fit is replaced by `null` and a fixed detail.
 pub(super) fn error_frame(id: &serde_json::Value, code: i64, detail: &str) -> serde_json::Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": { "code": code, "message": detail }
-    })
+    let frame = |id: &serde_json::Value, detail: &str| {
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": detail }
+        });
+        super::protocol::fits(&frame, MAX_MESSAGE_BYTES).then_some(frame)
+    };
+    let anonymous = serde_json::Value::Null;
+    frame(id, detail)
+        .or_else(|| frame(&anonymous, detail))
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": anonymous,
+                "error": { "code": code, "message": "the error exceeds the daemon's response limit" }
+            })
+        })
 }
 
 fn dispatch(
@@ -173,7 +189,7 @@ fn call_tool(
         deadline: binding.deadline,
     };
     let answer = binding.coordinator.execute(&scope, &call);
-    Ok((tool_result(&answer.response), answer.fence))
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
 }
 
 /// The binding scope a command runs under, or `None` when it names another.
@@ -235,19 +251,15 @@ fn canonical_text(document: &mneme_core::Value) -> String {
 }
 
 fn refusal(error: &mneme_api::ApiError) -> serde_json::Value {
-    tool_result(&mneme_api::CallResponse {
-        value: mneme_api::error_document_for(error),
-        ok: false,
-    })
+    let document = mneme_api::error_document_for(error);
+    tool_result(mneme_core::encode_document_string(&document), false)
 }
 
-fn tool_result(response: &mneme_api::CallResponse) -> serde_json::Value {
+/// A tool result carrying one already encoded document.
+fn tool_result(text: String, ok: bool) -> serde_json::Value {
     serde_json::json!({
-        "content": [{
-            "type": "text",
-            "text": mneme_core::encode_document_string(&response.value),
-        }],
-        "isError": !response.ok,
+        "content": [{ "type": "text", "text": text }],
+        "isError": !ok,
     })
 }
 

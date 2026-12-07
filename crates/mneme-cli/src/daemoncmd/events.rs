@@ -4,10 +4,12 @@
 //! subscriber whose queue is full has fallen behind and is dropped (its
 //! connection then ends), so a slow reader costs at most its queue depth and
 //! never grows daemon memory. A [`Subscription`] unregisters itself when it is
-//! dropped, and its waiting loop re-checks liveness (the peer is still
-//! connected and still holds a live grant) every [`LIVENESS_TICK`], so a
-//! departed or revoked subscriber frees its registry entry promptly even on an
-//! idle workspace.
+//! dropped. Its waiting loop re-checks the live grant every [`LIVENESS_TICK`]
+//! and again after dequeuing an event, so an event dequeued after a
+//! revocation is never handed out, and an idle subscription is offered a
+//! keepalive every [`KEEPALIVE_TICKS`] ticks. A peer's departure is found by
+//! the failure of those bounded writes, never by reading: a client that
+//! closed only its write half after subscribing still receives events.
 
 /// Most concurrent subscribers across every transport.
 const MAX_SUBSCRIBERS: usize = 64;
@@ -19,7 +21,7 @@ const QUEUE_DEPTH: usize = 32;
 const LIVENESS_TICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Liveness ticks between keepalives on an idle subscription.
-const KEEPALIVE_TICKS: u32 = 15;
+const KEEPALIVE_TICKS: u32 = 2;
 
 /// Registered subscribers and the next registration identity.
 #[derive(Default)]
@@ -47,16 +49,8 @@ pub(super) enum Next {
     Event(serde_json::Value),
     /// Nothing happened for a keepalive interval.
     Keepalive,
-    /// The subscription ends.
-    End(Stop),
-}
-
-/// Why a subscription ends.
-pub(super) enum Stop {
-    /// The peer left; there is no one to tell.
-    Departed,
     /// The subscription is refused from now on, for the stated reason.
-    Refused(&'static str),
+    End(&'static str),
 }
 
 impl Hub {
@@ -94,22 +88,30 @@ impl Hub {
 impl Subscription<'_> {
     /// Wait for the next event, a keepalive, or the end of the subscription.
     ///
-    /// `live` is asked every tick whether the subscription may continue; an
-    /// `Err` ends it.
-    pub(super) fn next(&self, live: impl Fn() -> Result<(), Stop>) -> Next {
+    /// `live` is asked every tick, and again after an event is dequeued,
+    /// whether the subscription may continue; an `Err` ends it.
+    pub(super) fn next(&self, live: impl Fn() -> Result<(), &'static str>) -> Next {
         for _ in 0..KEEPALIVE_TICKS {
-            if let Err(stop) = live() {
-                return Next::End(stop);
+            if let Err(reason) = live() {
+                return Next::End(reason);
             }
             match self.receiver.recv_timeout(LIVENESS_TICK) {
-                Ok(event) => return Next::Event(event),
+                Ok(event) => {
+                    return match live() {
+                        Ok(()) => Next::Event(event),
+                        Err(reason) => Next::End(reason),
+                    };
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Next::End(Stop::Refused("subscriber fell behind and was dropped"));
+                    return Next::End("subscriber fell behind and was dropped");
                 }
             }
         }
-        Next::Keepalive
+        match live() {
+            Ok(()) => Next::Keepalive,
+            Err(reason) => Next::End(reason),
+        }
     }
 }
 

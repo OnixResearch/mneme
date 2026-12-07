@@ -3,14 +3,18 @@
 //! One process keeps one hot [`coordinator::Coordinator`] per workspace root:
 //! warm read results keyed by the authoritative state (revision, eligibility
 //! generation, restore gate and a custody digest over suppressions and key
-//! punctures), scope and request, a shared verified-record cache, concurrent
+//! punctures), scope and request, held as encoded bytes and bound to the
+//! identity of every payload file, a shared verified-record cache, concurrent
 //! readers over SQLite WAL, and one serialized writer so concurrent clients
-//! never contend for the SQLite write lock. Every read observes that state on
-//! a fresh handle under the workspace eligibility guard, a pending restore is
-//! refused before any cached content is considered, any change clears the
-//! warm state and enqueues its invalidation to subscribers before a read at
-//! the new state is answered, and the guard is held until the answer has been
-//! written, so a forget cannot commit while an older answer is in flight.
+//! never contend for the SQLite write lock. Every read takes the workspace
+//! eligibility guard first and then observes that state on a handle opened
+//! under it, a pending restore is refused before any cached content is
+//! considered, any change clears the warm state and enqueues its invalidation
+//! to subscribers before a read at the new state is answered, an answer whose
+//! final custody check moved or failed is discarded and retried, and the
+//! guard is held until the answer has been written (within a deadline on
+//! every transport), so a forget cannot commit while an older answer is in
+//! flight.
 //!
 //! Transports: a private Unix socket (default), an optional bearer-token
 //! loopback Streamable HTTP MCP endpoint, and a thin stdio MCP proxy. The
@@ -18,6 +22,8 @@
 //! binary (`mneme daemon …`) and the standalone `mnemed` binary compile the
 //! same source.
 
+#[path = "daemoncmd/cache.rs"]
+mod cache;
 #[path = "daemoncmd/coordinator.rs"]
 mod coordinator;
 #[path = "daemoncmd/events.rs"]

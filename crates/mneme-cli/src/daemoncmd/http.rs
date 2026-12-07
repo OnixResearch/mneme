@@ -5,16 +5,26 @@
 //! port), may carry at most one `Origin`, which must be a well-formed
 //! loopback origin (DNS-rebinding defense), and, `/health` included, must
 //! present the bearer token; the token is compared through SHA-256 digests
-//! with no early exit. Requests are bounded (header bytes, header count,
+//! with no early exit. Header field names must be RFC 9110 tokens and only
+//! optional whitespace (SP, HTAB) is trimmed from values, so a malformed
+//! security header is refused rather than normalized. Requests are bounded
+//! (header bytes with the blank line counted, header count,
 //! `Content-Length`, one overall deadline) and refused when chunked.
 //! `POST /mcp` answers one JSON-RPC message within the scopes fixed at
 //! startup by `--http-scope`; `GET /events` streams invalidation events as
-//! server-sent events while the session still grants one of those scopes;
-//! `GET /health` reports only that the daemon is up.
+//! server-sent events while the session still grants one of those scopes,
+//! rechecked before every event is written; `GET /health` reports only that
+//! the daemon is up.
+//!
+//! A generated token is published only after the listener is bound, by
+//! linking a complete private file into place; a file already at its name is
+//! replaced only when the socket's startup lock records it as this socket
+//! name's earlier generated token, and is otherwise refused and left alone.
 
 use sha2::Digest as _;
 
 const MAX_CONNECTIONS: u32 = 64;
+/// Bytes of a request head, its terminating blank line included.
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -23,13 +33,57 @@ const MIN_TOKEN_CHARS: usize = 32;
 const MAX_TOKEN_FILE_BYTES: u64 = 4 * 1024;
 /// Suffix appended to the socket's file name to name its generated token.
 const TOKEN_FILE_SUFFIX: &str = ".http-token";
+/// What the startup lock records about the generated token it published.
+const TOKEN_RECORD: &str = "mnemed-http-token";
+/// Largest startup-lock record read.
+const MAX_RECORD_BYTES: usize = 256;
 /// The port a `Host` header may omit.
 const DEFAULT_HTTP_PORT: u16 = 80;
+/// The blank line ending a request head.
+const HEAD_END: &[u8] = b"\r\n\r\n";
 
 /// Where the endpoint listens and which file holds its token.
 pub(super) struct Endpoint {
     pub(super) address: std::net::SocketAddr,
     pub(super) token_file: std::path::PathBuf,
+    pub(super) generated: Option<Generated>,
+}
+
+/// A token file this daemon published, withdrawn when dropped.
+pub(super) struct Generated(Retirement);
+
+/// How to withdraw a published token file: only while it is still the file
+/// that was published.
+#[derive(Clone)]
+pub(super) struct Retirement {
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl Generated {
+    /// What a shutdown path needs to withdraw the token.
+    pub(super) fn retirement(&self) -> Retirement {
+        self.0.clone()
+    }
+}
+
+impl Drop for Generated {
+    fn drop(&mut self) {
+        self.0.withdraw();
+    }
+}
+
+impl Retirement {
+    /// Remove the published token unless something else now holds its name.
+    pub(super) fn withdraw(&self) {
+        use std::os::unix::fs::MetadataExt as _;
+        let published = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == (self.device, self.inode));
+        if published && let Err(error) = std::fs::remove_file(&self.path) {
+            eprintln!("mnemed: remove token file: {error}");
+        }
+    }
 }
 
 /// Shared state of the HTTP listener.
@@ -54,11 +108,12 @@ struct Refusal {
     detail: &'static str,
 }
 
-/// Start the endpoint when `--http` was given.
+/// Start the endpoint when `--http` was given; the listener is bound before
+/// any token file is written.
 pub(super) fn start(
     args: &super::ServeArgs,
     coordinator: &std::sync::Arc<super::coordinator::Coordinator>,
-    socket: &std::path::Path,
+    (socket, lock): (&std::path::Path, &std::fs::File),
 ) -> Result<Option<Endpoint>, super::DaemonError> {
     let Some(address) = args.http else {
         return Ok(None);
@@ -69,15 +124,18 @@ pub(super) fn start(
         ));
     }
     let scopes = http_scopes(&args.http_scopes, coordinator)?;
-    let (token, token_file) = match args.token_file.as_deref() {
-        Some(path) => (read_token(path)?, path.to_path_buf()),
-        None => generate_token(socket)?,
-    };
     let listener = std::net::TcpListener::bind(address)
         .map_err(|error| super::DaemonError::new(format!("bind {address}: {error}")))?;
     let address = listener
         .local_addr()
         .map_err(|error| super::DaemonError::new(format!("local address: {error}")))?;
+    let (token, token_file, generated) = match args.token_file.as_deref() {
+        Some(path) => (read_token(path)?, path.to_path_buf(), None),
+        None => {
+            let (token, generated) = publish_token(socket, lock)?;
+            (token, generated.0.path.clone(), Some(generated))
+        }
+    };
     let http = std::sync::Arc::new(Http {
         coordinator: std::sync::Arc::clone(coordinator),
         scopes,
@@ -91,6 +149,7 @@ pub(super) fn start(
     Ok(Some(Endpoint {
         address,
         token_file,
+        generated,
     }))
 }
 
@@ -172,52 +231,118 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
     Ok(token)
 }
 
-/// Write a fresh per-run token beside the socket, mode `0600`.
+/// Publish a fresh per-run token beside the socket, mode `0600`.
 ///
 /// The file is named after the socket (`<socket>.http-token`), whose startup
-/// lock this daemon holds, so a file found there is this name's stale token;
-/// anything that is not a regular file owned by this user is left alone.
-fn generate_token(
+/// lock this daemon holds. The token is written and synced to a new private
+/// file first and then linked into place, so it appears whole or not at all.
+/// A file already at that name is replaced only when the startup lock records
+/// it (by device and inode, still a private regular file of this user) as the
+/// token an earlier run of this socket name published; anything else there is
+/// refused and left untouched.
+fn publish_token(
     socket: &std::path::Path,
-) -> Result<(String, std::path::PathBuf), super::DaemonError> {
-    use std::io::Write as _;
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| super::DaemonError::new(format!("token entropy: {error}")))?;
-    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    lock: &std::fs::File,
+) -> Result<(String, Generated), super::DaemonError> {
+    use std::os::unix::fs::MetadataExt as _;
+    let token = fresh_hex()?;
     let mut name = socket
         .file_name()
         .ok_or_else(|| super::DaemonError::new("the socket path names no file"))?
         .to_owned();
     name.push(TOKEN_FILE_SUFFIX);
-    let path = socket.with_file_name(name);
-    let failure = |error: std::io::Error| {
-        super::DaemonError::new(format!("token file {}: {error}", path.display()))
-    };
-    match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(failure(error)),
-        Ok(existing) => {
-            let owned = existing.uid() == rustix::process::getuid().as_raw();
-            if !(existing.file_type().is_file() && owned) {
-                return Err(failure(std::io::Error::other(
-                    "exists and is not a token file owned by this user",
-                )));
-            }
-            std::fs::remove_file(&path).map_err(failure)?;
+    let path = socket.with_file_name(&name);
+    let shown = path.display().to_string();
+    let failure = |detail: String| super::DaemonError::new(format!("token file {shown}: {detail}"));
+    name.push(format!(".{}.tmp", fresh_hex()?));
+    let staged = socket.with_file_name(name);
+    stage(&staged, &token).map_err(|error| failure(format!("stage: {error}")))?;
+    let linked = link_into_place(&staged, &path, lock);
+    match std::fs::remove_file(&staged) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("mnemed: remove staged token file: {error}");
         }
+        _ => {}
     }
+    linked.map_err(failure)?;
+    let metadata =
+        std::fs::symlink_metadata(&path).map_err(|error| failure(format!("inspect: {error}")))?;
+    let generated = Generated(Retirement {
+        path,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    });
+    record(lock, &generated.0).map_err(|error| failure(format!("record: {error}")))?;
+    Ok((token, generated))
+}
+
+/// 32 fresh random bytes as lowercase hex.
+fn fresh_hex() -> Result<String, super::DaemonError> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| super::DaemonError::new(format!("token entropy: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Write `token` to a new private file at `staged` and sync it.
+fn stage(staged: &std::path::Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-        .map_err(failure)?;
-    writeln!(file, "{token}")
-        .and_then(|()| file.sync_all())
-        .map_err(failure)?;
-    Ok((token, path))
+        .open(staged)?;
+    writeln!(file, "{token}").and_then(|()| file.sync_all())
+}
+
+/// Link the staged token to `path`, replacing only this socket name's
+/// recorded earlier token.
+fn link_into_place(
+    staged: &std::path::Path,
+    path: &std::path::Path,
+    lock: &std::fs::File,
+) -> Result<(), String> {
+    match std::fs::hard_link(staged, path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if recorded_earlier_token(path, lock) {
+                std::fs::rename(staged, path).map_err(|error| format!("replace: {error}"))
+            } else {
+                Err("exists and is not a token this daemon published; \
+                     remove it or pass --token-file"
+                    .to_owned())
+            }
+        }
+        Err(error) => Err(format!("publish: {error}")),
+    }
+}
+
+/// Whether `path` is the private regular file the startup lock records as
+/// this socket name's earlier generated token.
+fn recorded_earlier_token(path: &std::path::Path, lock: &std::fs::File) -> bool {
+    use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let private = metadata.file_type().is_file()
+        && metadata.uid() == rustix::process::getuid().as_raw()
+        && metadata.mode() & 0o777 == 0o600;
+    let mut buffer = [0_u8; MAX_RECORD_BYTES];
+    let Ok(read) = lock.read_at(&mut buffer, 0) else {
+        return false;
+    };
+    let expected = format!("{TOKEN_RECORD} {} {}\n", metadata.dev(), metadata.ino());
+    private && buffer.get(..read) == Some(expected.as_bytes())
+}
+
+/// Record the published token's identity in the startup lock.
+fn record(lock: &std::fs::File, published: &Retirement) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt as _;
+    let line = format!("{TOKEN_RECORD} {} {}\n", published.device, published.inode);
+    lock.set_len(0)?;
+    lock.write_all_at(line.as_bytes(), 0)?;
+    lock.sync_data()
 }
 
 fn accept(listener: &std::net::TcpListener, http: &std::sync::Arc<Http>) {
@@ -308,7 +433,8 @@ fn route(
 }
 
 /// Answer one JSON-RPC message; its fence is released only after the
-/// response has been written.
+/// response has been written, and before anything is logged, so a blocked
+/// log pipe can never extend it.
 fn mcp(
     stream: &mut std::net::TcpStream,
     http: &Http,
@@ -339,11 +465,15 @@ fn mcp(
         deadline,
     };
     let reply = super::mcp::handle(&binding, &message);
-    match &reply.frame {
-        Some(frame) => respond_json(stream, 200, frame),
-        None => respond_text(stream, 202, ""),
-    }
+    let body = reply.frame.as_ref().map(serde_json::Value::to_string);
+    let sent = match &body {
+        Some(body) => send(stream, json_response(200, body)),
+        None => send(stream, text_response(202, b"")),
+    };
     drop(reply.fence);
+    if let Err(error) = sent {
+        eprintln!("mnemed: HTTP response: {error}");
+    }
 }
 
 /// Whether the session still grants one of the endpoint's scopes.
@@ -353,10 +483,19 @@ fn granted(http: &Http) -> bool {
         .any(|scope| http.coordinator.admit(scope).is_ok())
 }
 
-/// Stream invalidation events as server-sent events while the peer stays
-/// and the session still grants one of the endpoint's scopes.
+/// Stream invalidation events as server-sent events while the session still
+/// grants one of the endpoint's scopes, checked again immediately before every
+/// write (the first included); the peer's departure ends the stream when a
+/// bounded event or keepalive write fails.
 fn events(mut stream: std::net::TcpStream, http: &Http) {
-    if !granted(http) {
+    let live = || {
+        if granted(http) {
+            Ok(())
+        } else {
+            Err("no endpoint scope is granted")
+        }
+    };
+    if live().is_err() {
         respond_text(&mut stream, 403, "no endpoint scope is granted");
         return;
     }
@@ -367,22 +506,15 @@ fn events(mut stream: std::net::TcpStream, http: &Http) {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     let mut chunk = format!("{head}event: ready\ndata: {ready}\n\n");
     loop {
+        if live().is_err() {
+            return;
+        }
         // Each event write is bounded by its own watchdog.
         let written = super::wire::Watchdog::arm(&stream)
             .and_then(|_watchdog| super::wire::write_all(&mut stream, chunk.as_bytes()));
         if written.is_err() {
             return;
         }
-        let live = || {
-            if !super::wire::peer_present(&stream) {
-                return Err(super::events::Stop::Departed);
-            }
-            if granted(http) {
-                Ok(())
-            } else {
-                Err(super::events::Stop::Refused("no endpoint scope is granted"))
-            }
-        };
         chunk = match events.next(live) {
             super::events::Next::Event(event) => format!("event: invalidate\ndata: {event}\n\n"),
             super::events::Next::Keepalive => ": keepalive\n\n".to_owned(),
@@ -407,8 +539,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<Request, Refusal> {
                 detail: "too many headers",
             });
         }
-        let (name, value) = line.split_once(':').ok_or_else(bad_request)?;
-        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        headers.push(header_field(line)?);
     }
     let mut request = Request {
         method,
@@ -417,39 +548,50 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<Request, Refusal> {
         body: Vec::new(),
     };
     let already = received
-        .get(head_end.saturating_add(4)..)
+        .get(head_end.saturating_add(HEAD_END.len())..)
         .unwrap_or_default();
     request.body = read_body(stream, &request, already)?;
     Ok(request)
 }
 
-/// Read until the blank line ending the head; the index where it starts.
+/// One `name: value` field.
 ///
-/// Each read resumes the search where the last one stopped (less the three
-/// bytes a terminator split across reads can occupy).
+/// The name must be an RFC 9110 token, so whitespace before the colon is
+/// refused; only optional whitespace (SP and HTAB) is trimmed from the value,
+/// which may hold no other control character.
+fn header_field(line: &str) -> Result<(String, String), Refusal> {
+    let (name, value) = line.split_once(':').ok_or_else(bad_request)?;
+    if name.is_empty() || !name.bytes().all(token_byte) {
+        return Err(bad_request());
+    }
+    let value = value.trim_matches(optional_whitespace);
+    if value
+        .bytes()
+        .any(|byte| byte.is_ascii_control() && byte != b'\t')
+    {
+        return Err(bad_request());
+    }
+    Ok((name.to_ascii_lowercase(), value.to_owned()))
+}
+
+/// Whether `byte` may appear in an RFC 9110 token.
+fn token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+}
+
+/// HTTP optional whitespace: SP and HTAB, nothing else.
+fn optional_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\t')
+}
+
+/// Read until the blank line ending the head; the index where it starts.
 fn read_head(stream: &mut std::net::TcpStream, received: &mut Vec<u8>) -> Result<usize, Refusal> {
-    let too_large = || Refusal {
-        status: 431,
-        detail: "request head is too large",
-    };
     let mut scanned: usize = 0;
     loop {
-        let from = scanned.saturating_sub(3);
-        let unscanned = received.get(from..).unwrap_or_default();
-        if let Some(offset) = unscanned
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-        {
-            let end = from.saturating_add(offset);
-            if end > MAX_HEADER_BYTES {
-                return Err(too_large());
-            }
+        if let Some(end) = head_end(received, scanned)? {
             return Ok(end);
         }
         scanned = received.len();
-        if received.len() > MAX_HEADER_BYTES {
-            return Err(too_large());
-        }
         let mut chunk = [0_u8; 4096];
         let read = super::wire::read_some(stream, &mut chunk).map_err(|_| Refusal {
             status: 408,
@@ -460,6 +602,34 @@ fn read_head(stream: &mut std::net::TcpStream, received: &mut Vec<u8>) -> Result
         }
         received.extend_from_slice(read);
     }
+}
+
+/// Where the head in `received` ends (the index its blank line starts at),
+/// searching from `scanned` less the bytes a blank line split across reads
+/// can occupy.
+///
+/// Only the first [`MAX_HEADER_BYTES`] bytes are searched, the blank line
+/// included, so whether a head fits depends on its bytes alone, never on how
+/// they were split across reads.
+fn head_end(received: &[u8], scanned: usize) -> Result<Option<usize>, Refusal> {
+    let window = received.get(..MAX_HEADER_BYTES).unwrap_or(received);
+    let from = scanned
+        .saturating_sub(HEAD_END.len().saturating_sub(1))
+        .min(window.len());
+    let unscanned = window.get(from..).unwrap_or_default();
+    if let Some(offset) = unscanned
+        .windows(HEAD_END.len())
+        .position(|candidate| candidate == HEAD_END)
+    {
+        return Ok(Some(from.saturating_add(offset)));
+    }
+    if received.len() >= MAX_HEADER_BYTES {
+        return Err(Refusal {
+            status: 431,
+            detail: "request head is too large",
+        });
+    }
+    Ok(None)
 }
 
 fn request_line(line: &str) -> Result<(String, String), Refusal> {
@@ -554,7 +724,8 @@ fn authorized(request: &Request, expected: &[u8; 32]) -> bool {
     let Some(token) = value.strip_prefix("Bearer ") else {
         return false;
     };
-    let presented: [u8; 32] = sha2::Sha256::digest(token.trim().as_bytes()).into();
+    let presented: [u8; 32] =
+        sha2::Sha256::digest(token.trim_matches(optional_whitespace).as_bytes()).into();
     presented
         .iter()
         .zip(expected)
@@ -663,15 +834,7 @@ struct Response<'a> {
 
 fn respond_json(stream: &mut std::net::TcpStream, status: u16, value: &serde_json::Value) {
     let body = value.to_string();
-    respond(
-        stream,
-        Response {
-            status,
-            content_type: "application/json",
-            extra: "",
-            body: body.as_bytes(),
-        },
-    );
+    respond(stream, json_response(status, &body));
 }
 
 fn respond_text(stream: &mut std::net::TcpStream, status: u16, detail: &str) {
@@ -680,18 +843,36 @@ fn respond_text(stream: &mut std::net::TcpStream, status: u16, detail: &str) {
     } else {
         format!("{detail}\n")
     };
-    respond(
-        stream,
-        Response {
-            status,
-            content_type: "text/plain",
-            extra: "",
-            body: body.as_bytes(),
-        },
-    );
+    respond(stream, text_response(status, body.as_bytes()));
 }
 
+fn json_response(status: u16, body: &str) -> Response<'_> {
+    Response {
+        status,
+        content_type: "application/json",
+        extra: "",
+        body: body.as_bytes(),
+    }
+}
+
+fn text_response(status: u16, body: &[u8]) -> Response<'_> {
+    Response {
+        status,
+        content_type: "text/plain",
+        extra: "",
+        body,
+    }
+}
+
+/// Send one response, reporting a failure.
 fn respond(stream: &mut std::net::TcpStream, response: Response<'_>) {
+    if let Err(error) = send(stream, response) {
+        eprintln!("mnemed: HTTP response: {error}");
+    }
+}
+
+/// Send one response under its own watchdog.
+fn send(stream: &mut std::net::TcpStream, response: Response<'_>) -> Result<(), String> {
     let head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n{}\r\n",
         response.status,
@@ -701,13 +882,10 @@ fn respond(stream: &mut std::net::TcpStream, response: Response<'_>) {
         response.extra,
     );
     // Head and body are written separately so the body is never copied.
-    let written = super::wire::Watchdog::arm(stream).and_then(|_watchdog| {
+    super::wire::Watchdog::arm(stream).and_then(|_watchdog| {
         super::wire::write_all(stream, head.as_bytes())?;
         super::wire::write_all(stream, response.body)
-    });
-    if let Err(error) = written {
-        eprintln!("mnemed: HTTP response: {error}");
-    }
+    })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -729,3 +907,7 @@ fn reason(status: u16) -> &'static str {
         _ => "Service Unavailable",
     }
 }
+
+#[cfg(test)]
+#[path = "http/tests.rs"]
+mod tests;

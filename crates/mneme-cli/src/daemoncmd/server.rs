@@ -7,8 +7,10 @@
 //! Every connection must come from the daemon's own user (`SO_PEERCRED`),
 //! carries one bounded request frame and one response frame (or an event
 //! stream), and concurrent connections are capped. A subscription names one
-//! scope and ends as soon as the session stops granting it or its peer
-//! leaves.
+//! scope; the grant is checked again immediately before every frame it is
+//! sent, so a revoked subscription ends without one more event, and a peer
+//! that left is found when a bounded event or keepalive write fails (a peer
+//! that only closed its write half keeps receiving).
 
 use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _};
 
@@ -56,11 +58,15 @@ impl Drop for Slot {
 /// Serve until terminated.
 pub(super) fn serve(args: &super::ServeArgs) -> Result<std::process::ExitCode, super::DaemonError> {
     let socket = super::socket_path(args.socket.as_deref())?;
-    let (listener, _lock) = bind(&socket)?;
+    let (listener, lock) = bind(&socket)?;
     let coordinator =
         super::coordinator::Coordinator::start(&args.session).map_err(super::DaemonError::new)?;
-    let endpoint = super::http::start(args, &coordinator, &socket)?;
-    remove_on_signal(&socket);
+    let endpoint = super::http::start(args, &coordinator, (&socket, &lock))?;
+    let token = endpoint
+        .as_ref()
+        .and_then(|endpoint| endpoint.generated.as_ref())
+        .map(super::http::Generated::retirement);
+    remove_on_signal(&socket, token);
     announce(&socket, endpoint.as_ref())?;
     let slots = Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
@@ -94,12 +100,16 @@ fn announce(
         .map_err(|error| super::DaemonError::new(format!("announce readiness: {error}")))
 }
 
-/// Remove the socket file on SIGINT or SIGTERM before exiting.
-fn remove_on_signal(socket: &std::path::Path) {
+/// Remove the socket file, and the token this daemon generated, on SIGINT or
+/// SIGTERM before exiting.
+fn remove_on_signal(socket: &std::path::Path, token: Option<super::http::Retirement>) {
     let socket = socket.to_path_buf();
     let installed = ctrlc::set_handler(move || {
         if let Err(error) = std::fs::remove_file(&socket) {
             eprintln!("mnemed: remove socket: {error}");
+        }
+        if let Some(token) = &token {
+            token.withdraw();
         }
         std::process::exit(0);
     });
@@ -163,7 +173,8 @@ fn connection(
 
 /// Answer one admitted request; the watchdog bounds it unless it subscribes.
 ///
-/// An MCP answer's fence is released only after its frame has been written.
+/// An MCP answer's fence is released only after its frame has been written,
+/// and before anything is logged, so a blocked log pipe can never extend it.
 fn answer(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Coordinator,
@@ -177,8 +188,11 @@ fn answer(
         ),
         super::protocol::Operation::Mcp => {
             let (frame, fence) = mcp(coordinator, request, &watchdog.deadline());
-            reply(&mut stream, &frame);
+            let delivered = deliver(&mut stream, &frame);
             drop(fence);
+            if let Err(error) = delivered {
+                eprintln!("mnemed: reply: {error}");
+            }
         }
         super::protocol::Operation::Subscribe => {
             // A subscription outlives one exchange; each event write is
@@ -236,7 +250,8 @@ fn mcp(
 }
 
 /// Stream invalidation events until the peer leaves, falls behind, or loses
-/// its grant.
+/// its grant; the grant is checked again immediately before every frame,
+/// the first included.
 fn subscribe(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Coordinator,
@@ -256,26 +271,27 @@ fn subscribe(
         );
         return;
     };
+    let live = || {
+        coordinator
+            .admit(&scope)
+            .map_err(|_| "scope is no longer granted to this session")
+    };
     let mut frame = super::protocol::accepted("event", ready);
     loop {
+        if let Err(reason) = live() {
+            drop(events);
+            reply(&mut stream, &super::protocol::refusal(reason));
+            return;
+        }
         if deliver(&mut stream, &frame).is_err() {
             return;
         }
-        let live = || {
-            if !super::wire::peer_present(&stream) {
-                return Err(super::events::Stop::Departed);
-            }
-            coordinator.admit(&scope).map_err(|_| {
-                super::events::Stop::Refused("scope is no longer granted to this session")
-            })
-        };
         frame = match events.next(live) {
             super::events::Next::Event(event) => super::protocol::accepted("event", event),
             super::events::Next::Keepalive => {
                 super::protocol::accepted("keepalive", serde_json::Value::Bool(true))
             }
-            super::events::Next::End(super::events::Stop::Departed) => return,
-            super::events::Next::End(super::events::Stop::Refused(reason)) => {
+            super::events::Next::End(reason) => {
                 drop(events);
                 reply(&mut stream, &super::protocol::refusal(reason));
                 return;
