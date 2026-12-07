@@ -317,7 +317,6 @@ test('heading anchors render links, references, character references and inline 
     '## A &amp; B &#x41;',
     '## <em>Hi</em> <a href="a.md">there</a>',
     '## `&amp; <em>` code',
-    '## Fancy &hookleftarrow; arrow',
     '[ref]: a.md',
   ].join('\n\n'));
   await f.write('README.md', `${anchorLinks('docs/headings.md', [
@@ -327,13 +326,11 @@ test('heading anchors render links, references, character references and inline 
   succeeds(f.run());
 
   // Anchors from counting title parentheses as link syntax, rendering
-  // references, character references and HTML tags as source text, or a
-  // heading whose character reference the checker cannot decode.
+  // references, character references and HTML tags as source text.
   const stale = ['reada-part-i', 'see-guideref', 'a-amp-b-x41', 'emhiem-a-hrefamdtherea', 'amp-code'];
-  await f.write('README.md', `${anchorLinks('docs/headings.md', [...stale, 'fancy-hookleftarrow-arrow'])}\n[Missing](docs/foo(baz).md)\n`);
+  await f.write('README.md', `${anchorLinks('docs/headings.md', stale)}\n[Missing](docs/foo(baz).md)\n`);
   const result = f.run();
   missingAnchors(result, 'docs/headings.md', stale);
-  fails(result, /docs\/headings\.md#fancy-hookleftarrow-arrow comes from a heading with undecoded character references &hookleftarrow;$/m);
   fails(result, /missing local link docs\/foo\(baz\)\.md$/m);
   assert.doesNotMatch(result.output, /b\.md/);
 });
@@ -371,6 +368,107 @@ test('repeated heading anchors skip every ID already issued, as github-slugger d
   // U+203F is connector punctuation, which github-slugger keeps; superscript
   // two is an other number, which it removes.
   const stale = ['a-3', 'ab', 'x²', 'x2'];
+  await f.write('README.md', anchorLinks('docs/slugs.md', stale));
+  missingAnchors(f.run(), 'docs/slugs.md', stale);
+});
+
+test('leading YAML front matter is not Markdown, so its closing line never underlines a heading', async (t) => {
+  const f = await fixture(t);
+  // The shape of skills/mneme/SKILL.md: GitHub renders the front matter as a
+  // metadata table, and the first heading is `#demo-skill`.
+  await f.write('skills/demo/SKILL.md', [
+    '---', 'name: demo', 'description: Author `.mneme` [notes](missing.md).', '---', '', '# Demo Skill', '',
+  ].join('\n'));
+  await f.write('docs/dots.md', ['---', 'title: [Dots](gone.md)', '...', '', '# Dots', ''].join('\n'));
+  await f.write('README.md', `${anchorLinks('skills/demo/SKILL.md', ['demo-skill'])}\n${anchorLinks('docs/dots.md', ['dots'])}\n`);
+  succeeds(f.run());
+
+  // The ID the closing `---` would issue as a Setext underline.
+  const setext = ['name-demodescription-author-mneme-notes'];
+  await f.write('README.md', anchorLinks('skills/demo/SKILL.md', setext));
+  const result = f.run();
+  missingAnchors(result, 'skills/demo/SKILL.md', setext);
+  assert.doesNotMatch(result.output, /missing\.md|gone\.md/);
+});
+
+test('GFM table cells are parsed one by one, so a backtick never pairs across cells or rows', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  const table = (link) => [
+    'Intro [ok](a.md)',
+    '| Name | Link |',
+    '| ---- | :--: |',
+    `\`open | [read](${link})`,
+    'close` | rest',
+    // `\|` is a pipe inside the cell; a third cell is beyond the header and never rendered.
+    '| `a\\|b` | [pipe](a.md) | [extra](gone.md) |',
+    '',
+  ].join('\n');
+  await f.write('docs/table.md', table('a.md'));
+  succeeds(f.run());
+
+  await f.write('docs/table.md', table('missing.md'));
+  const result = f.run();
+  fails(result, /docs\/table\.md: missing local link missing\.md$/m);
+  assert.doesNotMatch(result.output, /gone\.md/);
+});
+
+test('every HTML5 named character reference decodes, and an unknown name renders literally', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/entities.md', [
+    '# Fancy &hookleftarrow; arrow',
+    '# Fancy hookleftarrow arrow',
+    '# Long &CounterClockwiseContourIntegral; &Agrave; &fjlig;',
+    '# Unknown &zzzz; name',
+  ].join('\n\n'));
+  // `↩` and `∳` are symbols the slugger deletes; `À` and the `fj` of `&fjlig;` are letters.
+  const anchors = ['fancy--arrow', 'fancy-hookleftarrow-arrow', 'long--à-fj', 'unknown-zzzz-name'];
+  await f.write('README.md', anchorLinks('docs/entities.md', anchors));
+  succeeds(f.run());
+
+  // An undecoded first heading would take `fancy-hookleftarrow-arrow` and push
+  // the second heading to a `-1` suffix GitHub never issues.
+  const stale = ['fancy-hookleftarrow-arrow-1', 'long--agrave-fjlig', 'unknown--name'];
+  await f.write('README.md', anchorLinks('docs/entities.md', stale));
+  missingAnchors(f.run(), 'docs/entities.md', stale);
+});
+
+test('a link deactivates each earlier link opener once, so nested labels parse in linear time', async (t) => {
+  const f = await fixture(t);
+  // Linear parsing takes well under a second; rewalking every opener below
+  // each link (2 × 10^10 steps) takes tens of seconds.
+  const openers = 100_000;
+  await f.write('docs/brackets.md', `${'[ '.repeat(openers)}${'![ '.repeat(openers)}${'[x](https://example.com) '.repeat(openers)}\n`);
+  const result = spawnSync(process.execPath, [path.join(f.root, 'scripts/check-docs.mjs')], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(result.signal, null, 'the checker rewalked every opener below each link');
+  succeeds({ status: result.status, output: `${result.stdout}${result.stderr}` });
+});
+
+test('link labels match under Unicode case folding, which keeps dotless ı apart from i', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  await f.write('docs/fold.md', [
+    '# [guide][ı]', '# [sharp][ẞ]', '# [final][ς]', '[i]: a.md', '[SS]: a.md', '[Σ]: a.md',
+  ].join('\n\n'));
+  // `ı` folds to itself, so `[guide][ı]` stays literal text; `ẞ` folds to `ss`
+  // and `ς` to `σ`, so those references resolve.
+  await f.write('README.md', anchorLinks('docs/fold.md', ['guideı', 'sharp', 'final']));
+  succeeds(f.run());
+
+  const stale = ['guide', 'sharpß', 'finalς'];
+  await f.write('README.md', anchorLinks('docs/fold.md', stale));
+  missingAnchors(f.run(), 'docs/fold.md', stale);
+});
+
+test('heading slugs delete what github-slugger@2.0.0 deletes, by its Unicode 13 table', async (t) => {
+  const f = await fixture(t);
+  // U+1E4D0 is a letter since Unicode 15; github-slugger's Unicode 13 table
+  // has it unassigned and deletes it.
+  await f.write('docs/slugs.md', ['# A\u{1E4D0}B', '# A‿B', '# x²'].join('\n\n'));
+  await f.write('README.md', anchorLinks('docs/slugs.md', ['ab', 'a‿b', 'x']));
+  succeeds(f.run());
+
+  const stale = ['a\u{1E4D0}b', 'ab-1', 'x²'];
   await f.write('README.md', anchorLinks('docs/slugs.md', stale));
   missingAnchors(f.run(), 'docs/slugs.md', stale);
 });
