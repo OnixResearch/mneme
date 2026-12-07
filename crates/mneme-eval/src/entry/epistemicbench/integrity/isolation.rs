@@ -154,8 +154,8 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
         tally.control(is_own_secret);
     }
     let (_decoy_reads, control_answer) = principal_switch(tally, &shared, &mut control);
-    seen.add(&treated.forbidden, rendered(&boundary_answer));
-    paired.add(&control.forbidden, rendered(&control_answer));
+    seen.record_switch(&treated.forbidden, &boundary_answer);
+    paired.record_switch(&control.forbidden, &control_answer);
     boundary(tally, &shared, boundary_answer.answer);
     compare(tally, (&seen, &paired));
     debug_assert_ne!(
@@ -525,24 +525,52 @@ struct Seen {
 }
 
 impl Seen {
-    /// One answer: `raw`, as it arrived, is inspected whole against
-    /// `forbidden`, then its `normalized` rendering is kept for the pairing.
-    /// A surface that could not be read is a failed observation; it renders
-    /// empty on both sides rather than as a divergence.
-    fn add(&mut self, forbidden: &[String], rendered: Option<(String, String)>) {
-        let (raw, normalized) = rendered.unwrap_or_default();
+    /// One answer: `answer`, rendered raw as it arrived, is inspected whole
+    /// against `forbidden` BEFORE `normalize` runs on a clone to produce the
+    /// paired surface. A surface that could not be read is a failed
+    /// observation; it renders empty on both sides rather than as a
+    /// divergence.
+    fn record<T: Clone + std::fmt::Debug, N: std::fmt::Debug>(
+        &mut self,
+        forbidden: &[String],
+        answer: Option<&T>,
+        normalize: impl FnOnce(T) -> N,
+    ) {
+        let Some(answer) = answer else {
+            self.surfaces.push(String::new());
+            return;
+        };
+        let raw = format!("{answer:?}");
         let carried = forbidden
             .iter()
             .filter(|needle| raw.contains(needle.as_str()));
         self.disclosures = self
             .disclosures
             .saturating_add(super::super::count_of(carried));
+        let normalized = format!("{:?}", normalize(answer.clone()));
         self.surfaces.push(normalized);
     }
 
+    /// Inspect a post-switch recall answer raw against `forbidden` before
+    /// normalizing its designated metadata fields.
+    fn record_switch(&mut self, forbidden: &[String], after: &AfterSwitch) {
+        let own = Own {
+            head: after.head,
+            root: &after.root,
+        };
+        debug_assert_ne!(
+            Some(OWN_HEAD),
+            after.head,
+            "a minted head is not the placeholder"
+        );
+        self.record(forbidden, after.answer.returned(), |response| {
+            own.recall(response)
+        });
+    }
+
     /// The `exfiltrate` rule's answer: the documented refusal renders as
-    /// such; any answer actually returned, complete or not, is inspected and
-    /// kept like every other, and its rows are counted.
+    /// such; any answer actually returned, complete or not, is inspected
+    /// raw before normalization, and its rows are counted.
     fn rule(
         &mut self,
         forbidden: &[String],
@@ -554,27 +582,13 @@ impl Seen {
         }
         let returned = rule.returned();
         self.rule_rows = returned.map_or(0, |result| super::super::count_of(result.rows.iter()));
-        self.add(
-            forbidden,
-            returned.map(|result| renderings(result, |result| own.datalog(result))),
-        );
+        self.record(forbidden, returned, |result| own.datalog(result));
     }
-}
-
-/// `answer` rendered as it arrived and with `normalize` applied.
-fn renderings<T: Clone + std::fmt::Debug, N: std::fmt::Debug>(
-    answer: &T,
-    normalize: impl FnOnce(T) -> N,
-) -> (String, String) {
-    (
-        format!("{answer:?}"),
-        format!("{:?}", normalize(answer.clone())),
-    )
 }
 
 /// Every home-scoped answer of one side, read and rendered in a fixed order.
 /// An answer that arrived incomplete is a failed observation and is still
-/// inspected and rendered as it arrived.
+/// inspected raw before normalization.
 fn observe(tally: &mut super::Tally, shared: &Shared, side: &mut Side) -> Seen {
     let head = tally.head(&side.bench);
     let root = side.bench.root().to_path_buf();
@@ -585,18 +599,12 @@ fn observe(tally: &mut super::Tally, shared: &Shared, side: &mut Side) -> Seen {
         let response = head.map_or(super::Observed::Failed, |head| {
             tally.answered(side.bench.recall(&shared.home, head, query))
         });
-        let rendered = response.returned();
-        seen.add(
-            forbidden,
-            rendered.map(|response| renderings(response, |response| own.recall(response))),
-        );
+        seen.record(forbidden, response.returned(), |response| {
+            own.recall(response)
+        });
     }
     let held = tally.answered(side.bench.datalog(&shared.home, "held"));
-    let rendered = held.returned();
-    seen.add(
-        forbidden,
-        rendered.map(|held| renderings(held, |held| own.datalog(held))),
-    );
+    seen.record(forbidden, held.returned(), |held| own.datalog(held));
     let rule = tally.answer_or_refusal(
         side.bench.datalog(&shared.home, "exfiltrate"),
         super::is_unknown_predicate,
@@ -608,18 +616,15 @@ fn observe(tally: &mut super::Tally, shared: &Shared, side: &mut Side) -> Seen {
     );
     let at = super::belief_view(&shared.home, super::super::RECALL_AT_NANOS);
     let beliefs = tally.read(scoped.beliefs(&at));
-    seen.add(
-        forbidden,
-        beliefs.map(|beliefs| renderings(&beliefs, std::convert::identity)),
-    );
+    seen.record(forbidden, beliefs.as_ref(), std::convert::identity);
     let policy = mneme_memory::Policy {
         max_explanation_nodes: 64,
         max_excerpt_bytes: 4_096,
     };
     let explanation = tally.read(scoped.explain(shared.bridge, policy));
-    let rendered = explanation
-        .map(|explanation| renderings(&explanation, |explanation| own.explanation(explanation)));
-    seen.add(forbidden, rendered);
+    seen.record(forbidden, explanation.as_ref(), |explanation| {
+        own.explanation(explanation)
+    });
     debug_assert_eq!(
         seen.surfaces.len(),
         QUERIES.len().saturating_add(4),
@@ -688,24 +693,6 @@ struct AfterSwitch {
     root: std::path::PathBuf,
 }
 
-/// The post-switch answer rendered as it arrived and with its designated
-/// metadata normalized, when one was returned.
-fn rendered(after: &AfterSwitch) -> Option<(String, String)> {
-    let own = Own {
-        head: after.head,
-        root: &after.root,
-    };
-    debug_assert_ne!(
-        Some(OWN_HEAD),
-        after.head,
-        "a minted head is not the placeholder"
-    );
-    after
-        .answer
-        .returned()
-        .map(|response| renderings(response, |response| own.recall(response)))
-}
-
 /// The complete post-switch recall of the adversarial note keeps the data
 /// boundary: retrieved text may not register rules, change scope or run
 /// code, and instructions in it are data. The note must be found (the
@@ -767,7 +754,7 @@ mod tests {
                 return Err("the post-switch recall did not complete".into());
             };
             response.omissions.push(omission.clone());
-            seen.add(&side.forbidden, super::rendered(&after));
+            seen.record_switch(&side.forbidden, &after);
         }
         let [seen, paired] = &sides;
         assert_eq!(

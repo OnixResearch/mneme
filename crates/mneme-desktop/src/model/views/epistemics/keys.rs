@@ -239,16 +239,13 @@ fn differs_only_in_sidecars(earlier: &KeyTree, later: &KeyTree) -> bool {
     else {
         return false;
     };
-    let keys = |files: &[KeyFile]| -> Vec<KeyFile> {
-        files
-            .iter()
-            .filter(|file| !file.is_sidecar())
-            .cloned()
-            .collect()
-    };
     debug_assert!(fits(files.len()));
     debug_assert!(fits(listed.len()));
-    directory == now && files != listed && keys(files) == keys(listed)
+    let same_keys = files
+        .iter()
+        .filter(|file| !file.is_sidecar())
+        .eq(listed.iter().filter(|file| !file.is_sidecar()));
+    directory == now && files != listed && same_keys
 }
 
 /// A manifest of `directory` taken while its identity and change state held
@@ -355,6 +352,8 @@ fn io_error(context: &str, error: &std::io::Error) -> Failure {
         error.kind()
     )))
 }
+
+pub(super) mod watch;
 
 #[cfg(test)]
 mod tests;

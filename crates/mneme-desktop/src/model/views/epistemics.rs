@@ -305,6 +305,7 @@ fn explored(
     budget: &Budget,
 ) -> Result<Exploration, super::super::UiError> {
     let workspace = reader.read_only_handle()?;
+    let continuity = keys::watch::Continuity::arm(workspace.root())?;
     let custody = Custody::read(&workspace, &reader.scope, workspace.current_sequence()?)?;
     if let Some(refusal) = custody.keys.invalid() {
         return Err(refusal);
@@ -316,6 +317,7 @@ fn explored(
     }
     let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)?;
     recheck(reader, &candidate.custody)?;
+    continuity.require_quiet(workspace.root())?;
     Ok(candidate)
 }
 

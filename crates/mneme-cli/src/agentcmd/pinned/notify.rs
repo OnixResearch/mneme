@@ -179,7 +179,11 @@ impl Witness {
         if Some(event.wd()) == self.directory_watch {
             let is_key = name == Some(self.key_name.as_os_str());
             let is_log_write = name == Some(self.log_name.as_os_str())
-                && flags.contains(rustix::fs::inotify::ReadFlags::MODIFY);
+                && flags.intersects(
+                    rustix::fs::inotify::ReadFlags::MODIFY
+                        | rustix::fs::inotify::ReadFlags::MOVED_FROM
+                        | rustix::fs::inotify::ReadFlags::MOVED_TO,
+                );
             return is_key || is_log_write;
         }
         // The key file's own watch reports only changes to it, and a watch
@@ -361,6 +365,32 @@ mod tests {
         )?);
         read_key(&root, &scope)?;
         std::fs::remove_dir_all(keytree(&root))?;
+        super::super::require_custody(&root, &scope, &custody)?;
+        assert_eq!(
+            refusal(&witness, &root),
+            Some(mneme_api::ApiErrorCode::Denied)
+        );
+        Ok(())
+    }
+
+    /// B1: a populated WAL staged outside the key tree, renamed into the
+    /// scope's `-wal` entry during the read, and removed before the fence is
+    /// refused even though both endpoint manifests match.
+    #[test]
+    fn a_staged_wal_renamed_into_the_key_tree_during_the_read_is_refused() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        let (scope, witness, custody) = armed(&root, "confidential", |scope| {
+            drop(mneme_store::keytree::PuncturableTree::open_or_init(
+                &root, scope,
+            )?);
+            Ok(())
+        })?;
+        let staged = temp.path().join("staged.wal");
+        std::fs::write(&staged, b"staged-wal-payload")?;
+        let wal = keytree(&root).join(&witness.log_name);
+        std::fs::rename(&staged, &wal)?;
+        std::fs::remove_file(&wal)?;
         super::super::require_custody(&root, &scope, &custody)?;
         assert_eq!(
             refusal(&witness, &root),

@@ -143,3 +143,26 @@ fn a_changed_key_database_is_never_resampled_away() {
     assert!(settled.expect("a sample") != custody);
     assert_eq!(waits, 0, "a key change is no write-ahead difference");
 }
+
+#[test]
+fn a_transient_file_inside_key_tree_during_collection_is_refused() {
+    let temp = tempfile::tempdir().expect("temp");
+    let keys = keyed(temp.path());
+    let continuity = watch::Continuity::arm(temp.path()).expect("arm watch");
+    let before = read(temp.path()).expect("before");
+    let transient = keys.join("transient.sqlite3");
+    std::fs::write(&transient, b"temporary key").expect("write transient");
+    std::fs::remove_file(&transient).expect("remove transient");
+    let after = read(temp.path()).expect("after");
+    assert!(
+        before == after,
+        "endpoint manifests and workspace root witness match"
+    );
+    assert!(
+        matches!(
+            continuity.require_quiet(temp.path()),
+            Err(crate::model::UiError::Conflict(_))
+        ),
+        "in-tree transient key file is caught by continuity watch"
+    );
+}
