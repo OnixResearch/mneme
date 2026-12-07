@@ -1616,9 +1616,10 @@ fn a_mount_beneath_the_vault_splits_its_storage() -> Result {
 /// checked.
 #[test]
 fn version_five_reports_from_before_the_nested_mount_scan_are_rejected() -> Result {
+    let current = mneme_eval::entry::scalingstages::schema::REPORT_VERSION;
     require(
-        mneme_eval::entry::scalingstages::schema::REPORT_VERSION == 6,
-        "the nested-mount scan is report version 6",
+        current >= 6,
+        "the nested-mount scan is report version 6 or later",
     )?;
     let mut tiers = flat()?;
     for report in &mut tiers {
@@ -1635,9 +1636,48 @@ fn version_five_reports_from_before_the_nested_mount_scan_are_rejected() -> Resu
         "every version 5 tier is an invalid report",
     )?;
     require(
+        problems(&tiers[2]).iter().any(|problem| {
+            problem.contains("version 5 is not") && problem.contains(&format!("version {current}"))
+        }),
+        "the refusal names the old and the current version",
+    )
+}
+
+/// Version 6 builds read tracked-file cleanliness from git's index, so a file
+/// marked `assume-unchanged` or `skip-worktree` read as clean. Three unedited
+/// reports from one such binary match each other, and matching executable
+/// hashes show only that one binary ran, not that its builder checked the
+/// bytes; the current version is the control.
+#[test]
+fn version_six_reports_from_before_byte_level_tree_verification_are_rejected() -> Result {
+    require(
+        mneme_eval::entry::scalingstages::schema::REPORT_VERSION == 7,
+        "byte-level tree verification of tracked inputs is report version 7",
+    )?;
+    let control = flat()?;
+    let accepted = gate(&control);
+    require(
+        accepted.passed && failed(&accepted).is_empty(),
+        "three qualifying version 7 reports pass the gate",
+    )?;
+    let mut tiers = control;
+    for report in &mut tiers {
+        report.version = 6;
+    }
+    let verdict = gate(&tiers);
+    let invalid: Vec<_> = failed(&verdict)
+        .into_iter()
+        .filter(|(rule, _, _)| rule == "report_valid")
+        .map(|(_, _, notes)| notes)
+        .collect();
+    require(
+        !verdict.passed && invalid == vec![Some(1_000), Some(10_000), Some(100_000)],
+        "every version 6 tier is an invalid report",
+    )?;
+    require(
         problems(&tiers[2])
             .iter()
-            .any(|problem| problem.contains("version 5 is not") && problem.contains("version 6")),
+            .any(|problem| problem.contains("version 6 is not") && problem.contains("version 7")),
         "the refusal names the old and the current version",
     )
 }

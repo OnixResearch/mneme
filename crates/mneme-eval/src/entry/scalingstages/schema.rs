@@ -4,12 +4,14 @@
 /// The measurement report format name.
 pub const REPORT_FORMAT: &str = "mneme.first-journey-stages";
 
-/// The measurement report format version. Version 6 is the first report
-/// version that guarantees the nested-mount scan: its `host.storage_split`
-/// accounts for a mount beneath the vault root or its ledger. The gate refuses
-/// earlier versions, whose split bit need not reflect a child mount such as a
-/// dataset at `.mneme/blobs`.
-pub const REPORT_VERSION: u32 = 6;
+/// The measurement report format version. Version 7 is the first report
+/// version that guarantees byte-level tree verification of tracked inputs:
+/// its build script hashes every file HEAD's tree records instead of trusting
+/// git's index, so a tracked file marked `assume-unchanged` or
+/// `skip-worktree` reads as dirty. Version 6 first guaranteed the nested-mount
+/// scan behind `host.storage_split`. The gate refuses earlier versions, whose
+/// cleanliness readings need not reflect the bytes the build compiled.
+pub const REPORT_VERSION: u32 = 7;
 
 /// The five first-journey operations, in report order.
 pub const OPERATIONS: [&str; 5] = [

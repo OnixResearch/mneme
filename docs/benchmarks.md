@@ -557,13 +557,18 @@ tool-specific prefix and the file system type and source (for ZFS, the
 dataset) of both mounts, so tiers on one storage layout match without
 publishing a dataset name; the platform; and the timestamp. `seed` captures
 them after the import, once the ledger exists. The current report version
-is 6, the first report version that guarantees the nested-mount scan: its
-`host.storage_split` accounts for a mount beneath the vault root or its
-ledger. The gate refuses version 5 and earlier reports: a version 5 report
-does not guarantee that scan (some drivers that emitted it ran it, earlier
-ones did not), so its split bit can miss a child mount such as a dataset at
-`.mneme/blobs`, and three of them from one driver could match each other on
-storage they never checked.
+is 7, the first report version that guarantees byte-level tree verification
+of tracked inputs: its `build_source_dirty` and `rats_dirty` readings come
+from hashing every file HEAD's tree records, not from git's index. The gate
+refuses version 6 and earlier reports: a version 6 report does not guarantee
+that verification (some drivers that emitted it hashed the tree, earlier ones
+trusted `git status`), so its clean reading can miss a tracked file marked
+`assume-unchanged` or `skip-worktree`, and three of them from one binary
+could match each other on source bytes its build never checked. Matching
+`executable_sha256` values show that one binary ran, not that its builder
+checked the bytes. Version 6 was the first report version that guaranteed the
+nested-mount scan, so version 5 and earlier reports can also miss a child
+mount such as a dataset at `.mneme/blobs` in `host.storage_split`.
 
 ### Frozen scaling rule
 
