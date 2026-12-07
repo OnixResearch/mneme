@@ -7,6 +7,7 @@ use super::*;
 
 mod comments;
 pub(super) mod engine;
+pub(super) mod epistemics;
 mod layouts;
 mod media;
 mod pages;
@@ -1019,6 +1020,9 @@ pub(super) fn main_pane(
     }
     if state.plugins.is_panel_open {
         return plugins::panel(state);
+    }
+    if state.epistemics.is_open() {
+        return epistemics::pane(state);
     }
     if state.navigation.is_inbox_open {
         return inbox_pane(state);

@@ -621,6 +621,7 @@ struct State {
     backlink_limit: usize,
     context_tab: ContextTab,
     direction: direction::Panel,
+    epistemics: views::epistemics::Panel,
     /// Bounded pages of the open note's retained committed history.
     history_pages: Vec<mneme_desktop::notes::revisions::NoteHistoryPage>,
     history_page_index: usize,
@@ -1174,6 +1175,7 @@ enum Message {
     InitialVaultReply(Box<Message>),
     Research(research::Event),
     Direction(direction::Action),
+    Epistemics(views::epistemics::Action),
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
@@ -2382,6 +2384,7 @@ fn save_failure_message(
 fn invalidate_content_caches(state: &mut State, reason: &str) {
     research::invalidate(state, reason);
     direction::invalidate(state, reason);
+    views::epistemics::invalidate(state, reason);
     // A read that started before the invalidation must not repopulate a pane
     // with content from the superseded generation: this covers the note and
     // panel load and every background read.
@@ -2896,6 +2899,7 @@ fn update_finished(state: &mut State, message: &Message) -> Option<iced::Task<Me
 fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::Direction(action) => direction::update(state, action),
+        Message::Epistemics(action) => views::epistemics::update(state, action),
         Message::FolderOpen(_)
         | Message::InitialVaultReply(_)
         | Message::Booted { .. }
