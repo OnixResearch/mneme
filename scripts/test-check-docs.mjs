@@ -291,6 +291,90 @@ test('heading anchors follow GitHub rendering of inline Markdown', async (t) => 
   fails(result, /missing Markdown anchor docs\/benchmarks\.md#longmemevals$/m);
 });
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const anchorLinks = (file, anchors) => anchors.map((anchor) => `[${anchor}](${file}#${anchor})`).join('\n');
+function missingAnchors(result, file, anchors) {
+  for (const anchor of anchors) {
+    fails(result, new RegExp(`missing Markdown anchor ${escapeRegExp(`${file}#${anchor}`)}$`, 'm'));
+  }
+}
+
+test('heading anchors render links, references, character references and inline HTML as GFM does', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  await f.write('docs/i.png', '');
+  await f.write('docs/foo(bar).md', '# Foo\n');
+  await f.write('docs/headings.md', [
+    '# [Read](a.md "Part (I")',
+    '## [Balanced](foo(bar).md)',
+    '## [Angle](<a.md> "t")',
+    '## [a [b] c](a.md)',
+    // The inner link deactivates the outer `[`, so `(b.md)` is text, not a link.
+    '## [outer [inner](a.md) text](b.md)',
+    '## [![logo](i.png) Home](a.md)',
+    '## See [guide][ref]',
+    '## [Ref]',
+    '## A &amp; B &#x41;',
+    '## <em>Hi</em> <a href="a.md">there</a>',
+    '## `&amp; <em>` code',
+    '## Fancy &hookleftarrow; arrow',
+    '[ref]: a.md',
+  ].join('\n\n'));
+  await f.write('README.md', `${anchorLinks('docs/headings.md', [
+    'read', 'balanced', 'angle', 'a-b-c', 'outer-inner-textbmd', 'logo-home', 'see-guide', 'ref', 'a--b-a',
+    'hi-there', 'amp-em-code',
+  ])}\n[Balanced file](docs/foo(bar).md)\n`);
+  succeeds(f.run());
+
+  // Anchors from counting title parentheses as link syntax, rendering
+  // references, character references and HTML tags as source text, or a
+  // heading whose character reference the checker cannot decode.
+  const stale = ['reada-part-i', 'see-guideref', 'a-amp-b-x41', 'emhiem-a-hrefamdtherea', 'amp-code'];
+  await f.write('README.md', `${anchorLinks('docs/headings.md', [...stale, 'fancy-hookleftarrow-arrow'])}\n[Missing](docs/foo(baz).md)\n`);
+  const result = f.run();
+  missingAnchors(result, 'docs/headings.md', stale);
+  fails(result, /docs\/headings\.md#fancy-hookleftarrow-arrow comes from a heading with undecoded character references &hookleftarrow;$/m);
+  fails(result, /missing local link docs\/foo\(baz\)\.md$/m);
+  assert.doesNotMatch(result.output, /b\.md/);
+});
+
+test('heading anchors come from parsed headings, never from code', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  await f.write('docs/blocks.md', [
+    // `~~~info` cannot close a `~~~` fence: only spaces and tabs may follow a closer.
+    '~~~', '~~~info', '## Inside code', '~~~', '',
+    '## After code', '',
+    'Setext One', '===', '',
+    'Setext Two', '---', '',
+    '> ## Quoted', '',
+    '    ## Indented code', '',
+    '- ## In list', '',
+    '```', '[nope]: a.md', '```', '',
+    '## X [y][nope]', '',
+  ].join('\n'));
+  const anchors = ['after-code', 'setext-one', 'setext-two', 'quoted', 'in-list', 'x-ynope'];
+  await f.write('README.md', anchorLinks('docs/blocks.md', anchors));
+  succeeds(f.run());
+
+  const code = ['inside-code', 'indented-code', 'x-y'];
+  await f.write('README.md', anchorLinks('docs/blocks.md', code));
+  missingAnchors(f.run(), 'docs/blocks.md', code);
+});
+
+test('repeated heading anchors skip every ID already issued, as github-slugger does', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/slugs.md', ['# A', '# A-1', '# A', '# A‿B', '# x²'].join('\n\n'));
+  await f.write('README.md', anchorLinks('docs/slugs.md', ['a', 'a-1', 'a-2', 'a‿b', 'x']));
+  succeeds(f.run());
+
+  // U+203F is connector punctuation, which github-slugger keeps; superscript
+  // two is an other number, which it removes.
+  const stale = ['a-3', 'ab', 'x²', 'x2'];
+  await f.write('README.md', anchorLinks('docs/slugs.md', stale));
+  missingAnchors(f.run(), 'docs/slugs.md', stale);
+});
+
 test('a change may archive deltas for several capabilities', async (t) => {
   const f = await fixture(t);
   const second = 'second';
