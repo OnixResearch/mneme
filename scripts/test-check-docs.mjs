@@ -481,6 +481,54 @@ test('a footnote paragraph indented four spaces is footnote text whose links are
   assert.doesNotMatch(result.output, /gone\.md/);
 });
 
+test('only referenced footnote definitions render headings and links, after the body', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub omits a footnote definition nothing refers to, with its headings
+  // and links. `[^b]` is referred to only from inside `[^a]`, and rendered
+  // definitions follow the body, so the body's `Shared` keeps `shared`.
+  await f.write('docs/notes.md', [
+    'Body.[^a]',
+    '',
+    '[^a]: See[^b] and [a](a.md).',
+    '',
+    '    ## Shared',
+    '',
+    '[^b]: Second.',
+    '',
+    '    ## Kept',
+    '',
+    '[^unused]: Never referenced, [gone](gone.md).',
+    '',
+    '    ## Phantom',
+    '',
+    '## Shared',
+    '',
+  ].join('\n'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['shared', 'shared-1', 'kept']));
+  succeeds(f.run());
+
+  await f.write('README.md', `${anchorLinks('docs/notes.md', ['phantom'])}\n\n[Broken](docs/notes.md#shared-2)\n`);
+  missingAnchors(f.run(), 'docs/notes.md', ['phantom', 'shared-2']);
+});
+
+test('a footnote label holds no whitespace, so `[^not a note]:` is an ordinary link reference definition', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  const notes = (target) => `See [ref][^not a note].\n\n[^not a note]: ${target}\n`;
+  await f.write('docs/notes.md', notes('a.md'));
+  succeeds(f.run());
+
+  await f.write('docs/notes.md', notes('missing.md'));
+  fails(f.run(), /docs\/notes\.md: missing local link missing\.md$/m);
+});
+
+test('a document of many sibling blocks never overflows the call stack', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/flat.md', 'a\n\n'.repeat(150_000));
+  succeeds(f.run());
+});
+
 test('a leading byte-order mark never hides the first heading', async (t) => {
   const f = await fixture(t);
   await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');

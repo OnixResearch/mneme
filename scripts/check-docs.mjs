@@ -27,7 +27,10 @@ async function walk(dir) {
     if (['.git', 'node_modules', '.runtime', '.local', '.mneme-loop', 'target', '.direnv', 'coverage', 'result', '.lake', 'vendor'].includes(entry.name)
       || entry.name.startsWith('result-')) continue;
     const file = path.join(dir, entry.name);
-    if (entry.isDirectory()) result.push(...await walk(file));
+    if (entry.isDirectory()) {
+      const nested = await walk(file);
+      for (let index = 0; index < nested.length; index++) result.push(nested[index]);
+    }
     else if (entry.isFile()) result.push(file);
   }
   return result;
@@ -401,12 +404,13 @@ function parseLinkDestination(state) {
 }
 
 // A link reference definition at the start of `subject`: records it and
-// returns the characters it spans, or 0. GFM footnote definitions `[^x]:` are
-// not link reference definitions.
+// returns the characters it spans, or 0. A GFM footnote definition `[^x]:` is
+// not a link reference definition, but a footnote label holds no whitespace,
+// so `[^not a note]: url` is an ordinary one.
 function parseReference(subject, references, definitions) {
   const state = { subject, pos: 0 };
   const labelLength = linkLabelLength(state);
-  if (!labelLength || subject[state.pos] !== ':' || subject[1] === '^') return 0;
+  if (!labelLength || subject[state.pos] !== ':' || reFootnoteLabel.test(subject.slice(0, labelLength))) return 0;
   state.pos++;
   matchAt(state, reSpnl);
   const destination = parseLinkDestination(state);
@@ -565,6 +569,11 @@ function closeBracket(state, references) {
   state.brackets = opener.prev;
   if (!matched) {
     state.pos = afterClose;
+    // cmark-gfm: an unmatched `[^…]` with text after the caret is a footnote
+    // reference; it resolves later, when every definition is known.
+    if (!opener.image && subject[opener.index + 1] === '^' && afterClose - opener.index > 3) {
+      state.footnotes.push(normalizeLabel(`[${subject.slice(opener.index + 2, afterClose - 1)}]`));
+    }
     pushText(state, ']');
     return;
   }
@@ -603,12 +612,13 @@ function handleDelimiters(state, char) {
 
 // The plain text GitHub renders for a block's inline content; the
 // destinations of its inline links and images are appended to `destinations`
-// (never spread into a call, whose argument count is bounded). Code spans keep
-// their contents, links and images their label, autolinks their address; raw
-// HTML and the delimiters of emphasis, strong emphasis and strikethrough render
-// no text.
-function parseInline(subject, references, destinations) {
-  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations };
+// and the normalized labels of its footnote references to `footnotes` (never
+// spread into a call, whose argument count is bounded). Code spans keep their
+// contents, links and images their label, autolinks their address; raw HTML
+// and the delimiters of emphasis, strong emphasis and strikethrough render no
+// text.
+function parseInline(subject, references, destinations, footnotes) {
+  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations, footnotes };
   const ticks = backtickRuns(subject);
   while (state.pos < subject.length) {
     const char = subject[state.pos];
@@ -696,8 +706,10 @@ const listsMatch = (list, item) => list.listType === item.listType && list.delim
 // `---` or `...` line. It renders as a metadata table, never as Markdown.
 const reFrontMatterOpen = /^---[ \t]*$/;
 const reFrontMatterClose = /^(?:---|\.\.\.)[ \t]*$/;
-// A GFM footnote definition opener, as cmark-gfm's scan_footnote_definition.
-const reFootnoteDefinition = /^\[\^[^\] \t\r\n\0]+\]:[ \t]*/;
+// A GFM footnote definition opener, as cmark-gfm's scan_footnote_definition:
+// the label holds no whitespace.
+const reFootnoteDefinition = /^\[\^([^\] \t\r\n\0]+)\]:[ \t]*/;
+const reFootnoteLabel = /^\[\^[^\] \t\r\n\0]+\]$/;
 // A GFM table delimiter row: cells of `-` with optional `:` at either end.
 const reTableDelimiterRow = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 
@@ -783,7 +795,7 @@ const blockStarts = [
     p.advanceNextNonspace();
     p.advanceOffset(match[0].length, false);
     p.closeUnmatchedBlocks();
-    p.addChild('footnote');
+    p.addChild('footnote').label = normalizeLabel(`[${match[1]}]`);
     return 1;
   },
   (p, container) => {
@@ -1183,34 +1195,67 @@ const parsedMarkdown = new Map();
 function markdownDocument(text) {
   if (parsedMarkdown.has(text)) return parsedMarkdown.get(text);
   const blocks = new BlockParser().parse(text);
+  // GitHub renders a footnote definition only when a `[^label]` somewhere in
+  // the source refers to it, even one inside an unrendered definition or the
+  // definition itself; the first definition of a label wins. Rendered
+  // definitions move to the end of the document, ordered by first reference.
+  // So every block is parsed in source order, recording its links and
+  // heading text under its nearest footnote definition (or the body), and
+  // only the body and the rendered definitions contribute links and anchors.
+  const body = [];
+  const groups = new Map();
+  const definitionsByLabel = new Map();
+  const footnoteReferences = [];
+  const pending = [[blocks.document, null]];
+  while (pending.length) {
+    const [node, enclosing] = pending.pop();
+    const owner = node.type === 'footnote' ? node : enclosing;
+    if (node.type === 'footnote') {
+      groups.set(node, []);
+      if (!definitionsByLabel.has(node.label)) definitionsByLabel.set(node.label, node);
+    }
+    for (let index = node.children.length - 1; index >= 0; index--) pending.push([node.children[index], owner]);
+    const entries = owner ? groups.get(owner) : body;
+    if (node.type === 'table') {
+      // Each cell is parsed alone; cells past the header's count are not rendered.
+      const links = [];
+      for (const row of node.content.split('\n').slice(0, -1)) {
+        for (const cell of tableCells(row).slice(0, node.columns)) parseInline(cell, blocks.references, links, footnoteReferences);
+      }
+      entries.push({ links, heading: null });
+      continue;
+    }
+    if (node.type !== 'heading' && node.type !== 'paragraph') continue;
+    const links = [];
+    const text = parseInline(node.content.trim(), blocks.references, links, footnoteReferences);
+    entries.push({ links, heading: node.type === 'heading' ? text : null });
+  }
+  const firstReference = new Map();
+  for (const label of footnoteReferences) if (!firstReference.has(label)) firstReference.set(label, firstReference.size);
+  const rendered = [body];
+  const definitions = [];
+  for (const [label, node] of definitionsByLabel) if (firstReference.has(label)) definitions.push([firstReference.get(label), node]);
+  definitions.sort((left, right) => left[0] - right[0]);
+  for (const [, node] of definitions) rendered.push(groups.get(node));
   const links = [];
   // github-slugger's Slugger: a repeated slug takes the next `-N` suffix not
   // already issued in the document, so headings `A`, `A-1`, `A` become `a`,
   // `a-1`, `a-2`.
   const occurrences = new Map();
   const ids = new Set();
-  const pending = [blocks.document];
-  while (pending.length) {
-    const node = pending.pop();
-    pending.push(...[...node.children].reverse());
-    if (node.type === 'table') {
-      // Each cell is parsed alone; cells past the header's count are not rendered.
-      for (const row of node.content.split('\n').slice(0, -1)) {
-        for (const cell of tableCells(row).slice(0, node.columns)) parseInline(cell, blocks.references, links);
+  for (const entries of rendered) {
+    for (const entry of entries) {
+      for (const link of entry.links) links.push(link);
+      if (entry.heading === null) continue;
+      const base = slug(entry.heading);
+      let id = base;
+      while (occurrences.has(id)) {
+        occurrences.set(base, occurrences.get(base) + 1);
+        id = `${base}-${occurrences.get(base)}`;
       }
-      continue;
+      occurrences.set(id, 0);
+      ids.add(id);
     }
-    if (node.type !== 'heading' && node.type !== 'paragraph') continue;
-    const text = parseInline(node.content.trim(), blocks.references, links);
-    if (node.type !== 'heading') continue;
-    const base = slug(text);
-    let id = base;
-    while (occurrences.has(id)) {
-      occurrences.set(base, occurrences.get(base) + 1);
-      id = `${base}-${occurrences.get(base)}`;
-    }
-    occurrences.set(id, 0);
-    ids.add(id);
   }
   const prose = text.split(/\r\n|\n|\r/).map((line, index) => (blocks.codeLines.has(index) ? '' : line)).join('\n');
   const document = { links, definitions: blocks.definitions, ids, prose };
