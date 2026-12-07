@@ -1,0 +1,126 @@
+//! Model-level checks of the time-travel adapter's internals: the timeline
+//! scan's removal bound and exact-revision withdrawal.
+
+use super::*;
+
+/// Record `index` of a test family, as a manifest entry.
+fn removed(index: u32) -> mneme_store::ManifestRecord {
+    let mut bytes = [0x5a_u8; 16];
+    for (slot, byte) in bytes.iter_mut().zip(index.to_be_bytes()) {
+        *slot = byte;
+    }
+    mneme_store::ManifestRecord {
+        record_id: mneme_core::RecordId::from_bytes(bytes),
+        revision_id: mneme_core::RevisionId::from_bytes(bytes),
+        kind: mneme_core::RecordKind::Assertion,
+    }
+}
+
+fn revision(byte: u8) -> mneme_core::WorkspaceRevisionId {
+    mneme_core::WorkspaceRevisionId::from_bytes([byte; 16])
+}
+
+/// A commit at `sequence` removing records `range` and adding nothing.
+fn removal(sequence: u64, range: std::ops::Range<u32>) -> mneme_store::RevisionDelta {
+    mneme_store::RevisionDelta {
+        from_revision: revision(1),
+        to_revision: revision(2),
+        from_sequence: sequence.saturating_sub(1),
+        to_sequence: sequence,
+        to_parent: None,
+        to_manifest_digest: mneme_core::ContentDigest::of_source_bytes(b""),
+        eligibility_generation: 0,
+        removed: range.map(removed).collect(),
+        added: Vec::new(),
+        forgotten_identities: std::collections::BTreeSet::new(),
+        forgotten_revisions: std::collections::BTreeSet::new(),
+    }
+}
+
+/// The scan after one commit per `(first, end)` pair, each removing records
+/// `first..end`.
+fn remembered(commits: &[(u32, u32)]) -> Scan {
+    commits
+        .iter()
+        .zip(1_u64..)
+        .fold(Scan::default(), |scan, ((first, end), sequence)| {
+            scan.remember((sequence, revision(3)), &removal(sequence, *first..*end))
+        })
+}
+
+#[test]
+fn a_commit_that_exactly_fills_the_removal_bound_is_remembered_whole() {
+    let scan = remembered(&[(0, MAX_PENDING_REMOVALS)]);
+    assert_eq!(scan.pending.len(), 4096);
+    assert!(!scan.is_overflowed);
+    assert!(!scan.newest().1);
+}
+
+#[test]
+fn one_removal_past_the_bound_is_never_remembered() {
+    let scan = remembered(&[(0, MAX_PENDING_REMOVALS.saturating_add(1))]);
+    assert_eq!(scan.pending.len(), 4096);
+    assert!(scan.is_overflowed);
+    assert!(scan.newest().1, "an unattributed removal may hide a stop");
+}
+
+#[test]
+fn a_commit_wider_than_the_room_left_is_bounded_per_record() {
+    let scan = remembered(&[(0, 4000), (4000, 4200)]);
+    assert_eq!(scan.pending.len(), 4096);
+    assert!(scan.is_overflowed);
+    assert_eq!(scan.removals.len(), 2);
+}
+
+/// A suppression of `target`, at `revision` or every revision.
+fn suppression(
+    target: mneme_core::RecordId,
+    revision: Option<mneme_core::RevisionId>,
+    mode: mneme_store::SuppressionMode,
+) -> mneme_store::RetentionSuppression {
+    mneme_store::RetentionSuppression {
+        operation_id: "test".to_owned(),
+        target,
+        revision,
+        target_kind: "source".to_owned(),
+        mode,
+        content_digest: None,
+        generation: 1,
+    }
+}
+
+/// Revision `byte` of the test record.
+fn envelope(byte: u8) -> mneme_core::RecordEnvelope {
+    mneme_core::RecordEnvelope {
+        record_id: mneme_core::RecordId::from_bytes([0x5b; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([byte; 16]),
+        ..mneme_core::fixtures::entity()
+    }
+}
+
+#[test]
+fn a_withdrawal_naming_one_revision_leaves_the_others_eligible() {
+    let (first, second) = (envelope(1), envelope(2));
+    let exact = Withheld::of(&[suppression(
+        first.record_id,
+        Some(first.revision_id),
+        mneme_store::SuppressionMode::Withdrawn,
+    )]);
+    assert!(exact.is_withdrawn(&first));
+    assert!(!exact.is_withdrawn(&second));
+    let whole = Withheld::of(&[suppression(
+        first.record_id,
+        None,
+        mneme_store::SuppressionMode::Withdrawn,
+    )]);
+    assert!(whole.is_withdrawn(&second));
+    let forgotten = Withheld::of(&[suppression(
+        first.record_id,
+        Some(first.revision_id),
+        mneme_store::SuppressionMode::Forgotten,
+    )]);
+    assert!(
+        forgotten.is_forgotten(second.record_id),
+        "forgetting stays identity-wide"
+    );
+}

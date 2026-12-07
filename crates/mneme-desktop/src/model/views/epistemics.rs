@@ -12,9 +12,13 @@
 //! workspace (the genesis revision and the exact revision at the head
 //! sequence it read), to the reader's authorized scope, and to the retention
 //! state: erasure generation, active-suppression digest, the scope's key
-//! puncture barriers and whether a restore is pending. A recheck through a
-//! reader of another workspace or scope fails, so two vaults that happen to
-//! share a generation and sequence never vouch for each other.
+//! puncture barriers, the key-tree directory (`keys`: removing or replacing
+//! a scope's key tree makes its content unreadable without any ledger change)
+//! and whether a restore is pending. A recheck through a reader of another
+//! workspace or scope fails, so two vaults that happen to share a generation
+//! and sequence never vouch for each other. Custody is opaque: its `Debug`
+//! output is redacted, and a refusal names what moved, never a generation,
+//! sequence or digest.
 //!
 //! Every handle is opened strictly read-only
 //! ([`mneme_store::Workspace::open_read_only_with_cache`]): no migration, no
@@ -34,7 +38,9 @@
 //! its commit bound or genesis is reached, so another scope's commits never
 //! push a quiet scope's stops out of the window. Nothing a view returns
 //! names the workspace head, its sequence or how many commits it holds: a
-//! live view reads the head but reports only the scope's own stops.
+//! live view reads the head but reports only the scope's own stops, numbered
+//! 1, 2, … oldest first on the scope's own timeline, so commits other scopes
+//! made between two of them leave no gap.
 //!
 //! Nothing here writes: the counterfactual retraction preview runs on the
 //! returned in-memory graph ([`mneme_notes::direction::epistemics::support`]),
@@ -43,6 +49,7 @@
 //! [`MAX_STOPS`]: mneme_notes::direction::epistemics::timeline::MAX_STOPS
 
 mod collect;
+mod keys;
 
 /// Default bound on the scope's records one view admits, and so on the
 /// record histories it reads.
@@ -108,8 +115,17 @@ pub struct Exploration {
     /// graph, and justifications naming them leave their conclusions unknown.
     pub unreadable: u32,
     /// Dependencies (a source's parent, an excerpt's source) whose read
-    /// failed. The nodes resting on them are shown as not fully supported.
+    /// failed, and accepting-decision reads that failed. The nodes resting
+    /// on them are shown as not fully supported.
     pub unresolved: u32,
+    /// Dependencies this view cannot disclose: outside the scope, not
+    /// admitted, or of a kind support never rests on. The nodes resting on
+    /// them are shown as not fully supported; no foreign identity is named.
+    pub undisclosed: u32,
+    /// Records of the scope with more than one concurrent head (disputed).
+    /// A disputed source shows every exact pin; any other disputed record is
+    /// withheld until the dispute is resolved, and could support anything.
+    pub disputed: u32,
     /// A record, node, justification, width or ancestry-depth bound cut the
     /// collection short.
     pub truncated: bool,
@@ -125,7 +141,9 @@ impl Exploration {
     /// Whether every record and dependency in view is in the graph.
     pub fn is_complete(&self) -> bool {
         let is_read = self.unreadable == 0 && self.unresolved == 0;
-        is_read && !self.truncated && !self.graph.is_truncated()
+        let is_disclosed = self.undisclosed == 0 && self.disputed == 0;
+        let is_whole = !self.truncated && !self.graph.is_truncated();
+        is_read && is_disclosed && is_whole
     }
 
     /// The custody this view was read under.
@@ -134,8 +152,9 @@ impl Exploration {
     }
 }
 
-/// The workspace, scope and retention state a view is served under.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The workspace, scope and retention state a view is served under. Opaque:
+/// it is compared, never shown, and its `Debug` output is redacted.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Custody {
     genesis: mneme_core::WorkspaceRevisionId,
     scope: mneme_core::ScopeId,
@@ -145,7 +164,14 @@ pub struct Custody {
     generation: u64,
     suppressions: mneme_core::ContentDigest,
     punctures: Vec<mneme_store::KeyPunctureBarrier>,
+    keys: keys::KeyTree,
     is_restore_pending: bool,
+}
+
+impl std::fmt::Debug for Custody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Custody(<redacted>)")
+    }
 }
 
 impl Custody {
@@ -174,29 +200,34 @@ impl Custody {
             generation: workspace.eligibility_generation()?,
             suppressions: workspace.suppression_state_digest()?,
             punctures: workspace.key_puncture_barriers(scope)?,
+            keys: keys::read(workspace.root())?,
             is_restore_pending,
         })
     }
 
-    /// Why `current`, read now, no longer serves this custody, if it does not.
-    fn moved_to(&self, current: &Custody) -> Option<String> {
+    /// Why `current`, read now, no longer serves this custody, if it does
+    /// not. The reason names what moved, never its values.
+    fn moved_to(&self, current: &Custody) -> Option<&'static str> {
         if current.genesis != self.genesis || current.head != self.head {
             return Some(if current.is_restore_pending {
-                "a restore was marked pending while the time-travel view was read".to_owned()
+                "a restore was marked pending since the time-travel view was read"
             } else {
-                "the time-travel view was read from another workspace".to_owned()
+                "the time-travel view was read from another workspace"
             });
         }
         if current.generation != self.generation {
-            return Some(format!(
-                "the erasure generation moved from {} to {} while the time-travel view was read",
-                self.generation, current.generation
-            ));
+            return Some(GENERATION_MOVED);
+        }
+        if current.keys != self.keys {
+            return Some("the encryption key tree changed since the time-travel view was read");
         }
         (current != self)
-            .then(|| "the retention state changed while the time-travel view was read".to_owned())
+            .then_some("the retention state changed since the time-travel view was read")
     }
 }
+
+/// The refusal when the erasure generation moved under a view.
+const GENERATION_MOVED: &str = "the erasure generation moved since the time-travel view was read";
 
 /// Node identity of a record that is not a source revision.
 pub fn node_id(record: mneme_core::RecordId) -> String {
@@ -235,9 +266,24 @@ pub fn explore_within(
             "a restore is pending: the time-travel view is withheld until it is applied".to_owned(),
         ));
     }
-    let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)?;
+    let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)
+        .map_err(sanitized)?;
     recheck(reader, &candidate.custody)?;
     Ok(candidate)
+}
+
+/// A barrier that advanced during the read is refused without its values:
+/// the engine's own error names both generations.
+fn sanitized(error: super::super::UiError) -> super::super::UiError {
+    let is_generation_moved = matches!(
+        error,
+        super::super::UiError::Store(mneme_store::Failure::BarrierAdvanced { .. })
+    );
+    if is_generation_moved {
+        super::super::UiError::Conflict(GENERATION_MOVED.to_owned())
+    } else {
+        error
+    }
 }
 
 /// Check, on a handle opened now through `reader`, that a view read under
@@ -256,7 +302,7 @@ pub fn recheck(
     let fresh = reader.read_only_handle()?;
     let current = Custody::read(&fresh, &reader.scope, custody.head_sequence)?;
     match custody.moved_to(&current) {
-        Some(reason) => Err(super::super::UiError::Conflict(reason)),
+        Some(reason) => Err(super::super::UiError::Conflict(reason.to_owned())),
         None => Ok(()),
     }
 }
@@ -308,26 +354,42 @@ fn timeline_stops(
     Ok((stops, is_trimmed || sequence > 0))
 }
 
-/// The stops with their recorded time.
+/// The stops with their recorded time, numbered 1, 2, … oldest first on the
+/// scope's own timeline: the workspace sequences that found them are dropped.
 fn stamped(
     workspace: &mneme_store::Workspace,
     touching: std::collections::BTreeMap<u64, mneme_core::WorkspaceRevisionId>,
 ) -> Result<Vec<mneme_notes::direction::epistemics::timeline::Stop>, super::super::UiError> {
     let named = touching.values().copied().collect();
     let commits = workspace.revision_commits_for(&named)?;
-    Ok(touching
-        .into_iter()
+    let stops: Vec<mneme_notes::direction::epistemics::timeline::Stop> = touching
+        .into_values()
+        .zip(1_u64..)
         .map(
-            |(sequence, revision)| mneme_notes::direction::epistemics::timeline::Stop {
+            |(revision, ordinal)| mneme_notes::direction::epistemics::timeline::Stop {
                 revision: revision.to_hex(),
-                sequence,
+                ordinal,
                 recorded_at: commits
                     .get(&revision)
                     .map_or(0, |commit| commit.committed_at_ns),
                 counts: None,
             },
         )
-        .collect())
+        .collect();
+    debug_assert!(
+        stops
+            .iter()
+            .zip(1_u64..)
+            .all(|(stop, at)| stop.ordinal == at)
+    );
+    debug_assert!(fits_stops(stops.len()));
+    Ok(stops)
+}
+
+/// Whether `count` stops fit in one timeline window.
+fn fits_stops(count: usize) -> bool {
+    u32::try_from(count)
+        .is_ok_and(|count| count <= mneme_notes::direction::epistemics::timeline::MAX_STOPS)
 }
 
 /// What one backwards timeline scan has found so far.
@@ -340,6 +402,9 @@ struct Scan {
     /// Removed records waiting for the commit that added them, with the
     /// sequences that removed them.
     pending: std::collections::BTreeMap<mneme_core::RecordId, std::collections::BTreeSet<u64>>,
+    /// A removal was left unattributed because the pending bound was
+    /// reached, so an older stop may be missing.
+    is_overflowed: bool,
 }
 
 impl Scan {
@@ -381,27 +446,47 @@ impl Scan {
         self
     }
 
-    /// Wait to attribute the records the commit `at` removed, within bound.
+    /// Wait to attribute the records the commit `at` removed. The bound is
+    /// checked before every insertion: a commit removing more records than
+    /// the room left is remembered up to the bound and marks the scan
+    /// overflowed.
     fn remember(
         mut self,
         at: (u64, mneme_core::WorkspaceRevisionId),
         delta: &mneme_store::RevisionDelta,
     ) -> Self {
-        let has_room =
-            u32::try_from(self.pending.len()).is_ok_and(|waiting| waiting < MAX_PENDING_REMOVALS);
-        if has_room && !delta.removed.is_empty() {
-            self.removals.insert(at.0, at.1);
-            for record in &delta.removed {
-                self.pending
-                    .entry(record.record_id)
-                    .or_default()
-                    .insert(at.0);
+        let mut has_remembered = false;
+        for record in &delta.removed {
+            let is_waiting = self.pending.contains_key(&record.record_id);
+            if !is_waiting && !self.has_room() {
+                self.is_overflowed = true;
+                break;
             }
+            self.pending
+                .entry(record.record_id)
+                .or_default()
+                .insert(at.0);
+            has_remembered = true;
         }
+        if has_remembered {
+            self.removals.insert(at.0, at.1);
+        }
+        debug_assert!(self.pending_fits());
+        debug_assert!(self.pending.values().all(|removing| !removing.is_empty()));
         self
     }
 
-    /// The newest [`MAX_STOPS`] stops found, and whether older ones were cut.
+    /// Whether one more removed record may wait.
+    fn has_room(&self) -> bool {
+        u32::try_from(self.pending.len()).is_ok_and(|waiting| waiting < MAX_PENDING_REMOVALS)
+    }
+
+    fn pending_fits(&self) -> bool {
+        u32::try_from(self.pending.len()).is_ok_and(|waiting| waiting <= MAX_PENDING_REMOVALS)
+    }
+
+    /// The newest [`MAX_STOPS`] stops found, and whether older ones were cut
+    /// or may be missing.
     ///
     /// [`MAX_STOPS`]: mneme_notes::direction::epistemics::timeline::MAX_STOPS
     fn newest(
@@ -417,7 +502,7 @@ impl Scan {
             .zip(0..mneme_notes::direction::epistemics::timeline::MAX_STOPS)
             .map(|((sequence, revision), _)| (*sequence, *revision))
             .collect();
-        let is_trimmed = kept.len() < self.stops.len();
+        let is_trimmed = kept.len() < self.stops.len() || self.is_overflowed;
         (kept, is_trimmed)
     }
 }
@@ -431,26 +516,53 @@ fn revision_at(
     })
 }
 
-/// Record identities a current suppression withholds from support.
+/// Records a current suppression withholds from support.
+///
+/// Forgetting is withheld by identity, whatever revision it names: the
+/// forgotten content may be any of them. Withdrawal is exact, as the engine
+/// reads it (`mneme_memory::View::suppression_for`): one naming a revision
+/// withdraws that revision only, one naming none withdraws them all.
 struct Withheld {
     /// Forgotten identities: never shown, at any revision.
     forgotten: std::collections::BTreeSet<mneme_core::RecordId>,
-    /// Withdrawn identities: shown, but never supporting anything.
-    withdrawn: std::collections::BTreeSet<mneme_core::RecordId>,
+    /// Withdrawn records, shown but never supporting anything: every
+    /// revision (`None`) or the exact revisions named.
+    withdrawn: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        Option<std::collections::BTreeSet<mneme_core::RevisionId>>,
+    >,
 }
 
 impl Withheld {
     fn of(suppressions: &[mneme_store::RetentionSuppression]) -> Self {
-        let of = |mode: mneme_store::SuppressionMode| {
-            suppressions
-                .iter()
-                .filter(|suppression| suppression.mode == mode)
-                .map(|suppression| suppression.target)
-                .collect()
+        let mut withheld = Withheld {
+            forgotten: std::collections::BTreeSet::new(),
+            withdrawn: std::collections::BTreeMap::new(),
         };
-        Withheld {
-            forgotten: of(mneme_store::SuppressionMode::Forgotten),
-            withdrawn: of(mneme_store::SuppressionMode::Withdrawn),
+        for suppression in suppressions {
+            if suppression.mode == mneme_store::SuppressionMode::Forgotten {
+                withheld.forgotten.insert(suppression.target);
+            } else {
+                withheld.withdraw(suppression.target, suppression.revision);
+            }
+        }
+        debug_assert!(withheld.forgotten.len() <= suppressions.len());
+        debug_assert!(withheld.withdrawn.len() <= suppressions.len());
+        withheld
+    }
+
+    /// Withdraw `revision` of `target`, or every revision when `None`.
+    fn withdraw(&mut self, target: mneme_core::RecordId, revision: Option<mneme_core::RevisionId>) {
+        let entry = self
+            .withdrawn
+            .entry(target)
+            .or_insert_with(|| Some(std::collections::BTreeSet::new()));
+        match (revision, entry) {
+            (None, entry) => *entry = None,
+            (Some(revision), Some(revisions)) => {
+                revisions.insert(revision);
+            }
+            (Some(_), None) => {}
         }
     }
 
@@ -458,7 +570,17 @@ impl Withheld {
         self.forgotten.contains(&id)
     }
 
-    fn is_withdrawn(&self, id: mneme_core::RecordId) -> bool {
-        self.withdrawn.contains(&id)
+    /// Whether this exact revision of the record is withdrawn.
+    fn is_withdrawn(&self, record: &mneme_core::RecordEnvelope) -> bool {
+        self.withdrawn
+            .get(&record.record_id)
+            .is_some_and(|revisions| {
+                revisions
+                    .as_ref()
+                    .is_none_or(|revisions| revisions.contains(&record.revision_id))
+            })
     }
 }
+
+#[cfg(test)]
+mod tests;

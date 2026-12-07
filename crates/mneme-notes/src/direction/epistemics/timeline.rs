@@ -8,6 +8,10 @@
 //! the head. A new commit therefore moves a live view forward and leaves an
 //! exact one where it is. The valid-time cursor is an independent instant
 //! that filters which claims apply.
+//!
+//! A stop is numbered on its reader's own timeline ([`Stop::ordinal`]), never
+//! by the workspace's commit sequence: a reader of one scope must not learn
+//! how many commits other scopes made between two of its own.
 
 /// Most stops one timeline window holds.
 pub const MAX_STOPS: u32 = 64;
@@ -26,8 +30,9 @@ pub struct Counts {
 pub struct Stop {
     /// Transport spelling of the workspace revision identity.
     pub revision: String,
-    /// Monotonic commit sequence of the revision.
-    pub sequence: u64,
+    /// The stop's 1-based position on its reader's timeline, oldest first:
+    /// monotonic and gap-free, so it says nothing of other scopes' commits.
+    pub ordinal: u64,
     /// Recorded (transaction) time of the commit, in Unix nanoseconds.
     pub recorded_at: i64,
     /// Counts for this stop, when the reader measured them.
@@ -45,8 +50,8 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    /// A live cursor over `stops`, ordered by sequence with duplicate
-    /// sequences removed and at most [`MAX_STOPS`] of the newest kept.
+    /// A live cursor over `stops`, ordered by ordinal with duplicate
+    /// ordinals removed and at most [`MAX_STOPS`] of the newest kept.
     pub fn new(stops: Vec<Stop>) -> Self {
         Cursor {
             stops: ordered(stops),
@@ -190,10 +195,10 @@ impl Cursor {
     }
 }
 
-/// Stops ordered by sequence, deduplicated, the newest [`MAX_STOPS`] kept.
+/// Stops ordered by ordinal, deduplicated, the newest [`MAX_STOPS`] kept.
 fn ordered(mut stops: Vec<Stop>) -> Vec<Stop> {
-    stops.sort_by_key(|stop| stop.sequence);
-    stops.dedup_by_key(|stop| stop.sequence);
+    stops.sort_by_key(|stop| stop.ordinal);
+    stops.dedup_by_key(|stop| stop.ordinal);
     let mut newest: Vec<Stop> = stops
         .into_iter()
         .rev()

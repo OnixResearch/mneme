@@ -17,7 +17,11 @@
 //! key puncture after these checks, so they narrow that window rather than
 //! close it; a read-only custody fence is tracked for Wave 3 in `mneme-core`.
 //! While a view is installed, every revalidation tick rechecks its custody
-//! ([`poll`]), with or without an open note.
+//! ([`poll`]), with or without an open note and whether or not a scrub
+//! worker is reading another position: a custody check waits only for
+//! another custody check. A check that cannot establish custody withdraws
+//! the view, whatever the reason; only a fresh successful read shows it
+//! again. A refusal never shows a generation, sequence or record identity.
 //!
 //! Workspace-supplied state (the timeline's stops, the loaded view) is purged
 //! on every refusal or erasure change; the position the reader asked for and
@@ -52,6 +56,9 @@ pub(in crate::shell::desktop) struct Panel {
     is_queued: bool,
     /// A custody check of the installed view is in flight.
     is_polling: bool,
+    /// Advanced whenever a view is installed or purged: a custody check
+    /// answers only for the view it checked.
+    shown: u64,
     message: String,
 }
 
@@ -74,8 +81,9 @@ struct Active {
 pub(in crate::shell::desktop) enum Target {
     /// A record by identity: its node, or the newest pin of a source.
     Record(String),
-    /// A note by path: the newest pin of its source.
-    Path(String),
+    /// One exact source pin, by its node identity: the open note's own
+    /// source revision. Display labels are never used to find it.
+    Pin(String),
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +111,7 @@ pub(in crate::shell::desktop) enum Action {
         u64,
         Delivery<Result<mneme_desktop::model::views::epistemics::Exploration, reads::NotesFailure>>,
     ),
-    Polled(Delivery<Result<(), reads::NotesFailure>>),
+    Polled(u64, Delivery<Result<(), reads::NotesFailure>>),
 }
 
 /// Drop everything read from the workspace after a withholding or erasure
@@ -133,15 +141,18 @@ pub(in crate::shell::desktop) fn observe_generation(state: &mut State, generatio
 
 /// Recheck the installed view's whole custody on a fresh read-only handle:
 /// vault-scoped, so it runs on every revalidation tick whether or not a note
-/// is open. A read in flight is rechecked when it arrives instead.
+/// is open. A scrub worker reading another position never defers it: that
+/// read is checked when it arrives, the view on screen is checked now. Only
+/// a custody check already in flight does.
 pub(in crate::shell::desktop) fn poll(state: &mut State) -> iced::Task<Message> {
     let panel = &state.epistemics;
-    let is_busy = panel.is_polling || panel.active.is_some();
+    let shown = panel.shown;
     let custody = panel
         .exploration
         .as_ref()
         .map(|view| view.custody().clone());
-    let (Some(custody), Some(vault), false) = (custody, state.vault.as_ref(), is_busy) else {
+    let (Some(custody), Some(vault), false) = (custody, state.vault.as_ref(), panel.is_polling)
+    else {
         return iced::Task::none();
     };
     let reader = vault.view_reader();
@@ -150,34 +161,45 @@ pub(in crate::shell::desktop) fn poll(state: &mut State) -> iced::Task<Message> 
             .map_err(reads::NotesFailure::from)
     };
     debug_assert!(!state.epistemics.is_polling);
-    debug_assert!(state.epistemics.active.is_none());
+    debug_assert!(state.epistemics.exploration.is_some());
     if matches!(state.work.dispatch, LoadDispatch::Background) {
         state.epistemics.is_polling = true;
-        iced::Task::perform(async move { check() }, |result| {
-            Message::Epistemics(Action::Polled(Delivery::new(result)))
+        iced::Task::perform(async move { check() }, move |result| {
+            Message::Epistemics(Action::Polled(shown, Delivery::new(result)))
         })
     } else {
-        polled(state, Some(check()))
+        polled(state, shown, Some(check()))
     }
 }
 
-/// Act on one custody check: a withholding refusal revokes shell-wide.
+/// Act on one custody check of the view `shown` named. A withholding
+/// refusal revokes shell-wide, whichever view it checked; any other failure
+/// withdraws the view it checked, since its custody could not be
+/// established.
 fn polled(
     state: &mut State,
+    shown: u64,
     result: Option<Result<(), reads::NotesFailure>>,
 ) -> iced::Task<Message> {
     state.epistemics.is_polling = false;
+    let is_current = shown == state.epistemics.shown;
     match result {
-        Some(Err(reads::NotesFailure::Withheld(error))) => withhold(state, &error),
-        Some(Err(reads::NotesFailure::Failed(error))) => {
-            state.epistemics.message = format!("custody check unavailable: {error}");
+        Some(Err(reads::NotesFailure::Withheld(_))) => withhold(state),
+        Some(Err(reads::NotesFailure::Failed(error))) if is_current => {
+            purge(&mut state.epistemics);
+            state.epistemics.message = format!(
+                "time-travel view withdrawn: its custody could not be checked ({error}); \
+                 scrub or reopen to re-read"
+            );
         }
-        Some(Ok(())) | None => {}
+        Some(Ok(()) | Err(reads::NotesFailure::Failed(_))) | None => {}
     }
+    debug_assert!(!state.epistemics.is_polling);
     iced::Task::none()
 }
 
 fn purge(panel: &mut Panel) {
+    panel.shown = panel.shown.wrapping_add(1);
     panel.timeline = mneme_notes::direction::epistemics::timeline::Cursor::new(Vec::new());
     panel.exploration = None;
     panel.selected = None;
@@ -205,7 +227,7 @@ pub(in crate::shell::desktop) fn update(state: &mut State, action: Action) -> ic
         Action::TogglePreview => edit(state, |panel| panel.is_previewing = !panel.is_previewing),
         Action::Inspect(target) => inspect(state, target),
         Action::Loaded(serial, result) => finish(state, serial, result.take()),
-        Action::Polled(result) => polled(state, result.take()),
+        Action::Polled(shown, result) => polled(state, shown, result.take()),
     }
 }
 
@@ -335,9 +357,9 @@ fn apply_valid(state: &mut State) -> iced::Task<Message> {
     scrub(state, Move::Valid(at))
 }
 
-/// Jump to the stop the typed text names: `#12` by sequence, a unique
-/// revision prefix of at least four characters, or a plain number that is
-/// no such prefix by sequence.
+/// Jump to the stop the typed text names: `#12` by its number on this
+/// scope's timeline, a unique revision prefix of at least four characters,
+/// or a plain number that is no such prefix by its number.
 fn apply_revision(state: &mut State) -> iced::Task<Message> {
     let panel = &mut state.epistemics;
     let text = panel.revision_input.trim().to_owned();
@@ -354,16 +376,16 @@ fn named_stop(
     timeline: &mneme_notes::direction::epistemics::timeline::Cursor,
     text: &str,
 ) -> Option<String> {
-    let by_sequence = |number: &str| {
-        let sequence = number.parse::<u64>().ok()?;
+    let by_ordinal = |number: &str| {
+        let ordinal = number.parse::<u64>().ok()?;
         let stop = timeline
             .stops()
             .iter()
-            .find(|stop| stop.sequence == sequence)?;
+            .find(|stop| stop.ordinal == ordinal)?;
         Some(stop.revision.clone())
     };
     if let Some(number) = text.strip_prefix('#') {
-        return by_sequence(number);
+        return by_ordinal(number);
     }
     let prefix = text.to_ascii_lowercase();
     debug_assert!(prefix.len() == text.len());
@@ -375,7 +397,7 @@ fn named_stop(
     match (matches.next(), matches.next()) {
         (Some(found), None) => Some(found.revision.clone()),
         (Some(_), Some(_)) => None,
-        (None, _) => by_sequence(text),
+        (None, _) => by_ordinal(text),
     }
 }
 
@@ -475,9 +497,8 @@ fn finish(
     panel.active = None;
     debug_assert!(serial <= panel.serial);
     debug_assert!(panel.active.is_none());
-    if let Some(Err(reads::NotesFailure::Withheld(error))) = &result {
-        let error = error.clone();
-        withhold(state, &error);
+    if matches!(result, Some(Err(reads::NotesFailure::Withheld(_)))) {
+        withhold(state);
         return follow_up(state);
     }
     let panel = &state.epistemics;
@@ -502,10 +523,15 @@ fn follow_up(state: &mut State) -> iced::Task<Message> {
     }
 }
 
-/// Revoke every view the workspace withheld, shell-wide.
-fn withhold(state: &mut State, error: &str) {
+/// Revoke every view the workspace withheld, shell-wide. The engine's own
+/// refusal may name generations or records, so the reader is told only that
+/// the view was withheld.
+fn withhold(state: &mut State) {
     invalidate_content_caches(state, "the workspace withheld the time-travel view");
-    state.epistemics.message = format!("time-travel view withheld: {error}");
+    state.epistemics.message =
+        "time-travel view withheld: the workspace no longer vouches for it; \
+         scrub or reopen to re-read"
+            .to_owned();
 }
 
 /// Install `candidate` between two custody checks on fresh handles. The
@@ -525,13 +551,11 @@ fn publish(state: &mut State, candidate: mneme_desktop::model::views::epistemics
 }
 
 fn refuse(state: &mut State, failure: reads::NotesFailure) {
-    let is_withheld = matches!(failure, reads::NotesFailure::Withheld(_));
-    let (reads::NotesFailure::Withheld(error) | reads::NotesFailure::Failed(error)) = failure;
-    if is_withheld {
-        withhold(state, &error);
-    } else {
+    if let reads::NotesFailure::Failed(error) = failure {
         purge(&mut state.epistemics);
         state.epistemics.message = format!("time-travel view unavailable: {error}");
+    } else {
+        withhold(state);
     }
 }
 
@@ -589,10 +613,11 @@ fn install(panel: &mut Panel, exploration: mneme_desktop::model::views::epistemi
         panel.timeline.stop_count() <= mneme_notes::direction::epistemics::timeline::MAX_STOPS
     );
     panel.exploration = Some(exploration);
+    panel.shown = panel.shown.wrapping_add(1);
 }
 
-/// The node `target` names: a record's own node, or the newest pin of a
-/// source by identity or by note path.
+/// The node `target` names: a record's own node, the newest pin of a source
+/// by identity, or one exact pin.
 fn targeted(
     graph: &mneme_notes::direction::epistemics::support::Graph,
     target: &Target,
@@ -605,13 +630,7 @@ fn targeted(
                 .filter(|node| node.id == *record || node.id.starts_with(&pin));
             matching.last().map(|node| node.id.clone())
         }
-        Target::Path(path) => {
-            let source = mneme_notes::direction::epistemics::support::NodeKind::Source;
-            let matching = graph
-                .nodes()
-                .filter(|node| node.kind == source && node.label == *path);
-            matching.last().map(|node| node.id.clone())
-        }
+        Target::Pin(pin) => graph.node(pin).map(|node| node.id.clone()),
     }
 }
 
@@ -643,6 +662,18 @@ fn incomplete_notes(
         }),
         (exploration.truncated || exploration.graph.is_truncated()).then(|| {
             "incomplete: a bound cut the graph; no conclusion is shown as collapsing".to_owned()
+        }),
+        (exploration.undisclosed > 0).then(|| {
+            format!(
+                "incomplete: {} dependency(ies) lie outside this view; what rests on them is not fully shown",
+                exploration.undisclosed
+            )
+        }),
+        (exploration.disputed > 0).then(|| {
+            format!(
+                "incomplete: {} record(s) have concurrent heads and are withheld until resolved",
+                exploration.disputed
+            )
         }),
         exploration
             .stops_truncated
@@ -689,15 +720,19 @@ fn inspection_commands(state: &State) -> Vec<navigation::Command> {
         .collect()
 }
 
-/// The open note and the inspected claim, each when there is one.
+/// The open note's exact source pin and the inspected claim, each when
+/// there is one.
 fn inspection_targets(state: &State) -> [(&'static str, Option<Target>); 2] {
     [
         (
             "Inspect Support / Blast Radius of Open Note",
-            state
-                .controller
-                .as_ref()
-                .map(|controller| Target::Path(controller.state().path.clone())),
+            state.controller.as_ref().map(|controller| {
+                let pin = controller.state().source_pin;
+                Target::Pin(mneme_desktop::model::views::epistemics::source_node_id(
+                    pin.source,
+                    pin.revision,
+                ))
+            }),
         ),
         (
             "Inspect Support / Blast Radius of Inspected Claim",
@@ -786,8 +821,8 @@ pub(in crate::shell::desktop) fn pane(state: &State) -> iced::Element<'_, Messag
     .into()
 }
 
-/// A position as the reader sees it: an exact stop by its sequence, or live,
-/// with its valid time.
+/// A position as the reader sees it: an exact stop by its number on this
+/// scope's timeline, or live, with its valid time.
 fn position(
     request: &mneme_desktop::model::views::epistemics::Request,
     stops: &[mneme_notes::direction::epistemics::timeline::Stop],
@@ -799,7 +834,7 @@ fn position(
             .find(|stop| stop.revision == revision)
             .map_or_else(
                 || short(revision).to_owned(),
-                |stop| format!("#{}", stop.sequence),
+                |stop| format!("#{}", stop.ordinal),
             ),
     };
     with_valid(recorded, request.valid_at)
@@ -827,17 +862,18 @@ fn applied_position(exploration: &mneme_desktop::model::views::epistemics::Explo
         Some(stop) => format!(
             "exact revision {} · #{}",
             short(&stop.revision),
-            stop.sequence
+            stop.ordinal
         ),
         None => match exploration.stops.last() {
-            Some(newest) => format!("live · newest change in this scope #{}", newest.sequence),
+            Some(newest) => format!("live · newest change in this scope #{}", newest.ordinal),
             None => "live · no change in this scope within the window".to_owned(),
         },
     }
 }
 
-/// The worker's position and the newest requested one, each when it differs
-/// from what is on screen.
+/// The worker's position when it differs from what is on screen, and the
+/// newest requested one whenever a read is queued, even when it asks for
+/// the position on screen again: the reader sees that it is read next.
 fn pending(panel: &Panel) -> Vec<String> {
     let shown = panel
         .exploration
@@ -849,10 +885,7 @@ fn pending(panel: &Panel) -> Vec<String> {
         .as_ref()
         .map(|active| &active.request)
         .filter(|request| Some(*request) != shown);
-    let waiting = panel
-        .is_queued
-        .then_some(&panel.intent)
-        .filter(|intent| Some(*intent) != shown && Some(*intent) != reading);
+    let waiting = panel.is_queued.then_some(&panel.intent);
     let reading = reading.map(|request| format!("reading {} …", position(request, stops)));
     let waiting = waiting.map(|intent| format!("requested {}, read next", position(intent, stops)));
     reading.into_iter().chain(waiting).collect()
@@ -931,7 +964,7 @@ fn scrubber(panel: &Panel) -> iced::Element<'_, Message> {
     let stop_button =
         |(stop, index): (&mneme_notes::direction::epistemics::timeline::Stop, u32)| {
             iced::Element::from(
-                iced::widget::button(small(format!("#{}", stop.sequence)))
+                iced::widget::button(small(format!("#{}", stop.ordinal)))
                     .padding([3, 6])
                     .style(mneme_desktop::design::selectable(marker(
                         recorded == Some(index),

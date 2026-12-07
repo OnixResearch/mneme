@@ -194,7 +194,7 @@ fn the_palette_applies_a_valid_time_and_jumps_straight_to_a_revision() {
     let first = state.epistemics.timeline.stops()[0].clone();
     let _task = update(
         &mut state,
-        Action::RevisionInput(format!("#{}", first.sequence)),
+        Action::RevisionInput(format!("#{}", first.ordinal)),
     );
     run(&mut state, "Apply Revision Jump");
     let viewed = view(&state).viewed.clone();
@@ -202,7 +202,7 @@ fn the_palette_applies_a_valid_time_and_jumps_straight_to_a_revision() {
         viewed.map(|stop| stop.revision),
         Some(first.revision.clone())
     );
-    assert!(applied(view(&state)).contains(&format!("#{}", first.sequence)));
+    assert!(applied(view(&state)).contains(&format!("#{}", first.ordinal)));
     let _task = update(
         &mut state,
         Action::ValidInput("2026-01-01T00:00:00Z".to_owned()),
@@ -217,10 +217,10 @@ fn the_palette_applies_a_valid_time_and_jumps_straight_to_a_revision() {
     assert!(state.epistemics.message.starts_with("no revision"));
 }
 
-fn stop_named(sequence: u64, revision: &str) -> mneme_notes::direction::epistemics::timeline::Stop {
+fn stop_named(ordinal: u64, revision: &str) -> mneme_notes::direction::epistemics::timeline::Stop {
     mneme_notes::direction::epistemics::timeline::Stop {
         revision: revision.to_owned(),
-        sequence,
+        ordinal,
         recorded_at: 0,
         counts: None,
     }
@@ -282,7 +282,12 @@ fn an_open_canvas_keeps_the_pane_and_opening_waits_visibly() {
 /// The demo vault with the note titled Alpha open.
 fn note_state() -> (tempfile::TempDir, State) {
     let (temp, _) = three_note_state();
-    let document = document_of(temp.path(), "Alpha");
+    with_open_note(temp, "Alpha")
+}
+
+/// A fresh shell over the vault in `temp` with the note titled `title` open.
+fn with_open_note(temp: tempfile::TempDir, title: &str) -> (tempfile::TempDir, State) {
+    let document = document_of(temp.path(), title);
     let state = State::new(Config {
         workspace: temp.path().to_path_buf(),
         scope: parse_scope("project:cedar").expect("scope"),
@@ -587,4 +592,157 @@ fn an_unparsable_valid_time_is_refused_without_a_read() {
     let _task = update(&mut state, Action::ApplyValid);
     assert!(state.epistemics.timeline.valid_time().is_some());
     assert!(state.epistemics.exploration.is_some());
+}
+
+/// An installed noteless view with a scrub worker deliberately left
+/// outstanding: its answer is never delivered.
+fn view_with_outstanding_worker() -> (tempfile::TempDir, State, Active) {
+    let (temp, mut state) = noteless_view();
+    state.work.dispatch = LoadDispatch::Background;
+    run(&mut state, "Scrub Earlier");
+    let worker = active(&state);
+    state.work.dispatch = LoadDispatch::Inline;
+    (temp, state, worker)
+}
+
+#[test]
+fn a_tick_rechecks_the_view_on_screen_while_a_scrub_worker_reads_after_a_forget() {
+    let (temp, mut state, worker) = view_with_outstanding_worker();
+    forget(temp.path(), "Alpha");
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert!(state.index.is_none(), "the shell-wide withholding ran");
+    assert_eq!(
+        active(&state).serial,
+        worker.serial,
+        "the worker keeps its slot"
+    );
+    let message = &state.epistemics.message;
+    assert!(message.contains("withheld"), "{message}");
+    assert!(!message.chars().any(|c| c.is_ascii_digit()), "{message}");
+}
+
+#[test]
+fn a_tick_rechecks_the_view_on_screen_while_a_scrub_worker_reads_after_a_restore() {
+    let (temp, mut state, _worker) = view_with_outstanding_worker();
+    mark_restore_pending(temp.path());
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+}
+
+#[test]
+fn a_custody_check_that_cannot_read_the_vault_withdraws_the_view() {
+    let (temp, mut state) = noteless_view();
+    let ledger = temp.path().join(mneme_store::LEDGER_FILE);
+    std::fs::rename(&ledger, temp.path().join("ledger-moved-away")).expect("hide the ledger");
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+    let message = &state.epistemics.message;
+    assert!(
+        message.starts_with("time-travel view withdrawn"),
+        "{message}"
+    );
+    tick(&mut state);
+    assert!(
+        state.epistemics.exploration.is_none(),
+        "nothing redisplays it"
+    );
+}
+
+#[test]
+fn losing_the_key_tree_purges_an_installed_encrypted_view_on_an_idle_tick() {
+    let (temp, mut state) = three_note_state();
+    let scope = parse_scope("project:cedar").expect("scope");
+    mneme_store::Workspace::open(temp.path(), config())
+        .expect("workspace")
+        .enable_scope_encryption(&scope)
+        .expect("encrypt the scope");
+    let vault = state.vault.as_ref().expect("vault");
+    vault
+        .create_note("Sealed", mneme_notes::Format::AsciiDoc)
+        .expect("sealed");
+    run(&mut state, OPEN);
+    state.controller = None;
+    tick(&mut state);
+    assert!(
+        state.epistemics.exploration.is_some(),
+        "an unchanged key tree keeps the view"
+    );
+    let keys = temp.path().join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    std::fs::remove_dir_all(keys).expect("remove the key tree");
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert_eq!(state.epistemics.timeline.stop_count(), 0);
+}
+
+#[test]
+fn the_banner_shows_a_queued_return_to_the_position_on_screen() {
+    let (_temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    state.work.dispatch = LoadDispatch::Background;
+    run(&mut state, "Scrub Earlier");
+    run(&mut state, "Return to Live Head");
+    assert!(state.epistemics.is_queued);
+    assert_eq!(
+        Some(&state.epistemics.intent),
+        state
+            .epistemics
+            .exploration
+            .as_ref()
+            .map(|view| &view.request)
+    );
+    let lines = pending(&state.epistemics);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1], "requested live, read next");
+}
+
+/// The demo vault with a note whose path is longer than any label, open.
+fn long_note_state() -> (tempfile::TempDir, State) {
+    let (temp, state) = three_note_state();
+    let title = "Storage engine decision record ".repeat(6);
+    state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .create_note(title.trim(), mneme_notes::Format::AsciiDoc)
+        .expect("long note");
+    with_open_note(temp, title.trim())
+}
+
+#[test]
+fn a_note_with_a_path_longer_than_a_label_is_found_by_its_exact_pin() {
+    let (_temp, mut state) = long_note_state();
+    let controller = state.controller.as_ref().expect("a note is open");
+    let pin = controller.state().source_pin;
+    assert!(controller.state().path.len() > 160);
+    run(&mut state, "Inspect Support / Blast Radius of Open Note");
+    let expected =
+        mneme_desktop::model::views::epistemics::source_node_id(pin.source, pin.revision);
+    assert_eq!(state.epistemics.selected, Some(expected));
+}
+
+fn labelled_pin(id: &str) -> mneme_notes::direction::epistemics::support::Node {
+    mneme_notes::direction::epistemics::support::Node {
+        id: id.to_owned(),
+        kind: mneme_notes::direction::epistemics::support::NodeKind::Source,
+        label: "notes/same.adoc".to_owned(),
+        grounding: mneme_notes::direction::epistemics::support::Grounding::Root,
+        eligible: true,
+        observation: None,
+    }
+}
+
+#[test]
+fn pins_sharing_a_display_path_are_told_apart_by_revision() {
+    let graph = mneme_notes::direction::epistemics::support::Graph::new(
+        vec![labelled_pin("source:aa@01"), labelled_pin("source:aa@02")],
+        Vec::new(),
+        mneme_notes::direction::epistemics::support::Limits::STANDARD,
+    );
+    let older = Target::Pin("source:aa@01".to_owned());
+    assert_eq!(targeted(&graph, &older), Some("source:aa@01".to_owned()));
+    let absent = Target::Pin("source:aa@03".to_owned());
+    assert_eq!(targeted(&graph, &absent), None);
 }

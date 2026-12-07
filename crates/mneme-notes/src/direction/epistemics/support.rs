@@ -16,19 +16,23 @@
 //! exist, yet a citation that restates declared ancestors is credited with
 //! those ancestors only, never with its own source as one more independent
 //! observation. Credited corroboration ([`Upstream::roots`]) follows only
-//! complete justifications whose dependencies all stand, and only through
-//! their `premises`; the structural ancestry ([`Upstream::nodes`]) shows
-//! every dependency. Roots are exact nodes, each with its own eligibility;
-//! two roots that observe the same content are one credited observation
-//! ([`Node::observation`]).
+//! complete justifications whose dependencies and whose conclusion all
+//! stand, and only through their `premises`: a node that does not stand
+//! (withdrawn, unaccepted, unsupported) is credited with nothing, whatever
+//! stands upstream of it. The structural ancestry ([`Upstream::nodes`])
+//! shows every dependency, standing or not. Roots are exact nodes, each with
+//! its own eligibility; two roots that observe the same content are one
+//! credited observation ([`Node::observation`]).
 //!
 //! Grounding is declared by the caller, never inferred from what is left of
 //! the graph: a node is an independent root only when the caller says it is
-//! an original observation ([`Grounding::Root`]). A node whose support could
-//! not be disclosed, or was cut by a bound, is [`Grounding::Partial`]: it may
-//! stand on support the graph cannot show, so the graph never reports that
-//! it collapses. An ineligible node (withdrawn, unaccepted, incomplete) is
-//! shown but neither stands nor supports anything.
+//! an original observation ([`Grounding::Root`]), or an original observation
+//! that still needs listed dependencies to stand ([`Grounding::Observation`],
+//! such as an episode that names related records but no source). A node
+//! whose support could not be disclosed, or was cut by a bound, is
+//! [`Grounding::Partial`]: it may stand on support the graph cannot show, so
+//! the graph never reports that it collapses. An ineligible node (withdrawn,
+//! unaccepted, incomplete) is shown but neither stands nor supports anything.
 //!
 //! Standing is the least fixed point from the roots, so circular support never
 //! props a node up: a cycle no root reaches stands on nothing. Every bound is
@@ -70,6 +74,10 @@ pub enum EdgeKind {
 pub enum Grounding {
     /// An original observation: it attests on its own.
     Root,
+    /// An original observation that stands only through a complete listed
+    /// justification, and is then credited as its own root: its
+    /// justification's dependencies are requirements, never corroboration.
+    Observation,
     /// It stands only through a complete listed justification.
     Supported,
     /// Some of its support was not disclosed or was cut by a bound: it may
@@ -416,7 +424,7 @@ impl Graph {
             });
         }
         Some(match node.grounding {
-            Grounding::Root => Standing::IndependentRoot,
+            Grounding::Root | Grounding::Observation => Standing::IndependentRoot,
             Grounding::Detached => Standing::Recorded,
             Grounding::Supported | Grounding::Partial if self.is_derived(at, node) => {
                 Standing::DerivedSummary
@@ -542,19 +550,23 @@ impl Graph {
     }
 
     /// The independent roots credited to `at` through edges complete in
-    /// `stood`, following premises only.
+    /// `stood`, following premises only. An edge credits only a conclusion
+    /// that itself stands in `stood`, so a node that does not stand is
+    /// credited with nothing; the structural walk ([`Through::Needs`]) is
+    /// unconditional.
     fn credited_roots(&self, at: usize, stood: &[bool]) -> Vec<bool> {
         let is_set = |index: &usize| stood.get(*index).is_some_and(|is| *is);
-        let is_complete = |edge: &Edge| edge.needs.iter().all(is_set);
+        let is_complete = |edge: &Edge| is_set(&edge.conclusion) && edge.needs.iter().all(is_set);
         let mut credited = self.ancestry(at, Through::Credits, &is_complete);
         for (index, flag) in credited.iter_mut().enumerate() {
-            let is_root = self
-                .nodes
-                .get(index)
-                .is_some_and(|node| node.grounding == Grounding::Root);
+            let is_root = self.nodes.get(index).is_some_and(|node| {
+                matches!(node.grounding, Grounding::Root | Grounding::Observation)
+            });
             let is_credited = is_set(&index) && is_root;
             *flag = *flag && index != at && is_credited;
         }
+        debug_assert!(credited.len() == self.nodes.len());
+        debug_assert!(credited.get(at).is_none_or(|is| !*is));
         credited
     }
 
@@ -609,7 +621,7 @@ impl Bound {
         match grounding {
             Grounding::Root | Grounding::Detached => true,
             Grounding::Partial => matches!(self, Bound::Possible),
-            Grounding::Supported => false,
+            Grounding::Observation | Grounding::Supported => false,
         }
     }
 }
@@ -742,7 +754,11 @@ fn incidence(count: usize, edges: &[Edge]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>)
 
 /// A supported node that lost a justification may still stand on it.
 fn with_partial(node: Node, partial: &std::collections::BTreeSet<String>) -> Node {
-    if node.grounding == Grounding::Supported && partial.contains(&node.id) {
+    let is_supported = matches!(
+        node.grounding,
+        Grounding::Supported | Grounding::Observation
+    );
+    if is_supported && partial.contains(&node.id) {
         Node {
             grounding: Grounding::Partial,
             ..node

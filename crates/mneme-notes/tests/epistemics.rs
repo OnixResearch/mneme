@@ -3,11 +3,11 @@
 use mneme_notes::direction::epistemics::support::*;
 use mneme_notes::direction::epistemics::timeline::*;
 
-fn stop(sequence: u32) -> Stop {
+fn stop(ordinal: u32) -> Stop {
     Stop {
-        revision: format!("rev-{sequence:03}"),
-        sequence: u64::from(sequence),
-        recorded_at: i64::from(sequence).saturating_mul(1_000),
+        revision: format!("rev-{ordinal:03}"),
+        ordinal: u64::from(ordinal),
+        recorded_at: i64::from(ordinal).saturating_mul(1_000),
         counts: None,
     }
 }
@@ -26,11 +26,11 @@ fn a_new_timeline_is_ordered_deduplicated_and_live() {
         summaries: 0,
     });
     let timeline = Cursor::new(stops);
-    let sequences: Vec<u64> = timeline.stops().iter().map(|stop| stop.sequence).collect();
-    assert_eq!(sequences, vec![1, 2, 3]);
+    let ordinals: Vec<u64> = timeline.stops().iter().map(|stop| stop.ordinal).collect();
+    assert_eq!(ordinals, vec![1, 2, 3]);
     assert!(timeline.is_live());
     assert_eq!(timeline.selected(), None);
-    assert_eq!(timeline.newest().map(|stop| stop.sequence), Some(3));
+    assert_eq!(timeline.newest().map(|stop| stop.ordinal), Some(3));
     assert_eq!(timeline.recorded_revision(), None);
 }
 
@@ -84,7 +84,7 @@ fn an_empty_timeline_never_leaves_live_and_a_single_stop_is_exact() {
     assert!(empty.is_live());
     assert_eq!(empty.selected(), None);
     let single = Cursor::new(vec![stop(7)]).step_earlier();
-    assert_eq!(single.selected().map(|stop| stop.sequence), Some(7));
+    assert_eq!(single.selected().map(|stop| stop.ordinal), Some(7));
     assert!(single.step_later().is_live());
 }
 
@@ -121,9 +121,9 @@ fn a_timeline_keeps_only_the_newest_stops() {
     let total = MAX_STOPS.saturating_add(10);
     let timeline = Cursor::new((0..total).map(stop).collect());
     assert_eq!(timeline.stop_count(), MAX_STOPS);
-    assert_eq!(timeline.stops().first().map(|stop| stop.sequence), Some(10));
+    assert_eq!(timeline.stops().first().map(|stop| stop.ordinal), Some(10));
     assert_eq!(
-        timeline.newest().map(|stop| stop.sequence),
+        timeline.newest().map(|stop| stop.ordinal),
         Some(u64::from(total.saturating_sub(1)))
     );
 }
@@ -547,6 +547,62 @@ fn ineligible_nodes_neither_stand_nor_transmit_support() {
 }
 
 #[test]
+fn a_node_that_does_not_stand_is_credited_with_no_root() {
+    let graph = graph(
+        vec![
+            root("a"),
+            ineligible(node("e", NodeKind::Evidence, Grounding::Supported)),
+            claim("c"),
+        ],
+        vec![
+            support(&["a"], "e", EdgeKind::IndependentRoot),
+            support(&["e"], "c", EdgeKind::CorroboratedBy),
+        ],
+    );
+    assert_eq!(graph.standing("e"), Some(Standing::Ineligible));
+    assert_eq!(roots_of(&graph, "e"), Some(Vec::new()));
+    assert_eq!(roots_of(&graph, "c"), Some(Vec::new()));
+    let ancestry: Vec<String> = graph
+        .upstream("e")
+        .map(|upstream| upstream.nodes.into_iter().map(|(id, _)| id).collect())
+        .unwrap_or_default();
+    assert_eq!(ancestry, names(&["a", "e"]), "the structural walk is kept");
+}
+
+#[test]
+fn an_observation_needs_its_requirements_and_is_credited_as_its_own_root() {
+    let required = Justification {
+        premises: Vec::new(),
+        requires: names(&["related"]),
+        conclusion: "episode".to_owned(),
+        kind: EdgeKind::CorroboratedBy,
+    };
+    let nodes = vec![
+        root("related"),
+        node("episode", NodeKind::Episode, Grounding::Observation),
+        claim("c"),
+    ];
+    let justifications = vec![required, support(&["episode"], "c", EdgeKind::DerivedFrom)];
+    let standing = graph(nodes.clone(), justifications.clone());
+    assert_eq!(
+        standing.standing("episode"),
+        Some(Standing::IndependentRoot)
+    );
+    assert_eq!(roots_of(&standing, "c"), Some(names(&["episode"])));
+    assert_eq!(roots_of(&standing, "episode"), Some(Vec::new()));
+    let without: Vec<Node> = nodes
+        .into_iter()
+        .map(|node| match node.id.as_str() {
+            "related" => ineligible(node),
+            _ => node,
+        })
+        .collect();
+    let fallen = graph(without, justifications);
+    assert_eq!(fallen.standing("episode"), Some(Standing::Unsupported));
+    assert_eq!(roots_of(&fallen, "c"), Some(Vec::new()));
+}
+
+#[test]
 fn upstream_lists_the_ancestors_their_roots_and_only_their_justifications() {
     let graph = graph(
         vec![
@@ -648,10 +704,11 @@ fn random_kind(random: &mut Lcg) -> NodeKind {
 }
 
 fn random_grounding(random: &mut Lcg) -> Grounding {
-    match random.below(5) {
+    match random.below(6) {
         0 => Grounding::Root,
         1 | 2 => Grounding::Supported,
         3 => Grounding::Partial,
+        4 => Grounding::Observation,
         _ => Grounding::Detached,
     }
 }
@@ -717,7 +774,7 @@ fn oracle_seeds(graph: &Graph, removed: &str, seed: Seed) -> Vec<String> {
     let seeds = |grounding: Grounding| match grounding {
         Grounding::Root | Grounding::Detached => true,
         Grounding::Partial => matches!(seed, Seed::Possible),
-        Grounding::Supported => false,
+        Grounding::Observation | Grounding::Supported => false,
     };
     graph
         .nodes()
@@ -767,7 +824,7 @@ fn oracle_downstream(graph: &Graph, from: &str) -> Vec<String> {
 }
 
 /// Roots credited to `id` through premises of justifications complete in
-/// `stands`.
+/// `stands` whose conclusion stands too.
 fn oracle_roots(graph: &Graph, id: &str, stands: &[String]) -> Vec<String> {
     let mut reached = vec![id.to_owned()];
     loop {
@@ -775,6 +832,7 @@ fn oracle_roots(graph: &Graph, id: &str, stands: &[String]) -> Vec<String> {
             .justifications()
             .iter()
             .filter(|j| reached.contains(&j.conclusion))
+            .filter(|j| stands.contains(&j.conclusion))
             .filter(|j| needs(j).iter().all(|p| stands.contains(p)))
             .flat_map(|j| j.premises.clone())
             .filter(|p| !reached.contains(p))
@@ -788,8 +846,11 @@ fn oracle_roots(graph: &Graph, id: &str, stands: &[String]) -> Vec<String> {
 
 /// The standing roots among `reached`, other than `id`, ordered.
 fn standing_roots(graph: &Graph, reached: Vec<String>, id: &str, stands: &[String]) -> Vec<String> {
-    let is_root =
-        |member: &String| graph.node(member).map(|n| n.grounding) == Some(Grounding::Root);
+    let is_root = |member: &String| {
+        graph
+            .node(member)
+            .is_some_and(|n| matches!(n.grounding, Grounding::Root | Grounding::Observation))
+    };
     let mut roots: Vec<String> = reached
         .into_iter()
         .filter(|member| member != id && stands.contains(member))

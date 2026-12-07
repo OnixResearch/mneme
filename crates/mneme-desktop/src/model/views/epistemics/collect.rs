@@ -12,16 +12,40 @@
 //! pins of one content share an observation identity so corroboration counts
 //! that content once. Premise eligibility is the engine's wherever a premise
 //! is reached: a claim transmits support only when accepted, backed by an
-//! accepting decision and not withdrawn, whether a derivation names it or an
-//! excerpt's ancestry does. Withdrawn, retracted or incomplete records are
-//! shown but never support anything.
+//! accepting decision and not withdrawn, whether a derivation names it, an
+//! excerpt's ancestry does or an episode relates it. An episode requires its
+//! source and every related record, as `mneme-retention` registers them as
+//! one hyperedge, but is credited only with its source's corroboration, or
+//! is its own observation when it names no source (`contraction.rs` root
+//! accounting): a related record is a requirement, never an observation.
+//! Withdrawn, retracted or incomplete records are shown but never support
+//! anything. Withdrawal is exact: a suppression naming one revision of a
+//! source withdraws that pin only.
 //!
-//! Every bound is applied before the work it bounds: the scope's records are
-//! admitted up to the record bound before their histories are read, and a
-//! roster or premise list wider than the graph's bounds is cut before it is
-//! expanded. When the collection was cut or a record could not be read, an
-//! omitted record could support any conclusion, so no conclusion is ever
-//! reported as collapsing: every supported node is left partial.
+//! A record of the scope with several concurrent heads (a synced, disputed
+//! frontier) is never collapsed to one of them: a disputed source shows
+//! each exact pin, and any other disputed record is withheld and counted
+//! ([`super::Exploration::disputed`]), so no head is silently dropped.
+//!
+//! Every bound this module owns is applied before the work it bounds: the
+//! scope's records are admitted up to the record bound (one record of
+//! lookahead tells whether more were left) before their histories are read,
+//! and a roster, premise list or episode wider than the graph's bounds is cut
+//! before it is copied, expanded or scanned. When the collection was cut, a
+//! record could not be read or a disputed record was withheld, an omitted
+//! record could support any conclusion, so no conclusion is ever reported as
+//! collapsing: every supported node is left partial.
+//!
+//! These are bounds on what the view admits and discloses (output and
+//! collection caps), not on engine I/O. The pinned engine
+//! (`mneme-core@50aa72f`) has no bounded acquisition: `snapshot_at` loads
+//! and decodes every record of the snapshot before returning
+//! (`mneme-store/src/coordinator/mod.rs:2596-2629`), and
+//! `record_histories_of` loads every retained revision of each admitted
+//! record before it checks their total
+//! (`mneme-store/src/coordinator/mod.rs:3210-3221`). Bounded, decode-free
+//! acquisition (a record and revision budget the engine applies before it
+//! decodes) is Wave 3 engine work in `mneme-core`.
 
 /// Longest node label shown, in UTF-8 bytes, the ellipsis included.
 const LABEL_BYTES: usize = 160;
@@ -93,7 +117,8 @@ struct Admission<'a> {
     budget: &'a super::Budget,
 }
 
-/// The scope's visible records admitted under the record bound.
+/// The scope's visible records admitted under the record bound. Every
+/// concurrent head of a record is one admitted envelope.
 struct Admitted {
     ids: std::collections::BTreeSet<mneme_core::RecordId>,
     records: Vec<mneme_core::RecordEnvelope>,
@@ -101,27 +126,34 @@ struct Admitted {
 }
 
 impl Admitted {
+    /// Admit up to `bound` envelopes, reading one more only to tell whether
+    /// any were left out.
     fn of(snapshot: &mneme_store::Snapshot, window: &super::Window<'_>, bound: u32) -> Self {
-        let visible = snapshot
+        let mut visible = snapshot
             .records
             .iter()
             .filter(|record| record.scope == *window.scope)
             .filter(|record| !window.withheld.is_forgotten(record.record_id));
         let records: Vec<mneme_core::RecordEnvelope> = visible
-            .clone()
+            .by_ref()
             .zip(0..bound)
             .map(|(record, _)| record.clone())
             .collect();
+        let is_cut = visible.next().is_some();
+        debug_assert!(fits_within(records.len(), bound));
+        debug_assert!(records.iter().all(|record| record.scope == *window.scope));
         Admitted {
             ids: records.iter().map(|record| record.record_id).collect(),
-            is_cut: visible.count() > records.len(),
+            is_cut,
             records,
         }
     }
 }
 
 /// Build the memory view of the admitted records of `snapshot` and collect
-/// its bounded graph. Histories are read for the admitted records only.
+/// its bounded graph. Histories are read for the admitted records only; the
+/// pinned engine reads each one's whole retained history (see the module
+/// note), so the record bound is what bounds that I/O here.
 fn read_view(
     workspace: &mneme_store::Workspace,
     snapshot: mneme_store::Snapshot,
@@ -130,7 +162,7 @@ fn read_view(
     admission: &Admission<'_>,
 ) -> Result<Collector, crate::model::UiError> {
     let admitted = Admitted::of(&snapshot, window, admission.budget.records);
-    debug_assert!(admitted.ids.len() == admitted.records.len());
+    debug_assert!(admitted.ids.len() <= admitted.records.len());
     let history: std::collections::BTreeMap<_, _> = workspace
         .record_histories_of(&snapshot, &admitted.ids)?
         .into_values()
@@ -191,8 +223,12 @@ struct Reading<'a> {
     withheld: &'a super::Withheld,
     sequences: &'a std::collections::BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
     valid_at: Option<i64>,
-    /// The scope's admitted records in view, by identity.
+    /// The scope's admitted records with one head, by identity: what a
+    /// dependency naming a record resolves to.
     records: std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
+    /// Every admitted head of the scope's records, by identity; a disputed
+    /// record has more than one.
+    heads: std::collections::BTreeMap<mneme_core::RecordId, Vec<&'a mneme_core::RecordEnvelope>>,
 }
 
 /// The bounded nodes and justifications one view discloses, collected under
@@ -213,6 +249,8 @@ struct Collector {
     outside_valid_time: u32,
     unreadable: u32,
     unresolved: u32,
+    undisclosed: u32,
+    disputed: u32,
     truncated: bool,
 }
 
@@ -236,6 +274,8 @@ impl Collector {
             outside_valid_time: 0,
             unreadable: 0,
             unresolved: 0,
+            undisclosed: 0,
+            disputed: 0,
             truncated: false,
         }
     }
@@ -310,9 +350,15 @@ impl Collector {
     fn note(&mut self, parent: &Parent) {
         match parent {
             Parent::Failed => self.unresolved = self.unresolved.saturating_add(1),
+            Parent::Fenced => self.undisclose(),
             Parent::Cut => self.truncated = true,
-            Parent::Original | Parent::Found(_) | Parent::Forgotten | Parent::Fenced => {}
+            Parent::Original | Parent::Found(_) | Parent::Forgotten => {}
         }
+    }
+
+    /// Count one dependency this view cannot disclose.
+    fn undisclose(&mut self) {
+        self.undisclosed = self.undisclosed.saturating_add(1);
     }
 
     fn cut_if(mut self, is_cut: bool) -> Self {
@@ -321,15 +367,19 @@ impl Collector {
     }
 
     /// Apply partial groundings and drop justifications resting on excluded
-    /// nodes. A collection that was cut or met an unreadable record may have
-    /// left out support for anything, so every supported node is partial.
+    /// nodes. A collection that was cut, met an unreadable record or
+    /// withheld a disputed one may have left out support for anything, so
+    /// every supported node is partial.
     fn finish(mut self) -> Self {
-        let is_open = self.truncated || self.unreadable > 0;
+        let is_open = self.truncated || self.unreadable > 0 || self.disputed > 0;
         let partial = std::mem::take(&mut self.partial);
         let grounding = |node: &mneme_notes::direction::epistemics::support::Node| {
             let is_partial = is_open || partial.contains(&node.id);
             match node.grounding {
-                mneme_notes::direction::epistemics::support::Grounding::Supported if is_partial => {
+                mneme_notes::direction::epistemics::support::Grounding::Supported
+                | mneme_notes::direction::epistemics::support::Grounding::Observation
+                    if is_partial =>
+                {
                     mneme_notes::direction::epistemics::support::Grounding::Partial
                 }
                 other => other,
@@ -392,6 +442,8 @@ impl Collector {
             outside_valid_time: self.outside_valid_time,
             unreadable: self.unreadable,
             unresolved: self.unresolved,
+            undisclosed: self.undisclosed,
+            disputed: self.disputed,
             truncated: self.truncated,
             custody,
         }
@@ -465,7 +517,8 @@ struct Plan {
     is_disclosed: bool,
     /// False when a dependency may not transmit support or was forgotten.
     is_eligible: bool,
-    has_forgotten: bool,
+    /// A bound cut the dependency list before any dependency was read.
+    is_cut: bool,
 }
 
 impl Plan {
@@ -487,7 +540,7 @@ impl Plan {
             is_disclosed: justification.is_some(),
             justification,
             is_eligible,
-            has_forgotten: false,
+            is_cut: false,
         }
     }
 
@@ -497,16 +550,18 @@ impl Plan {
             justification: None,
             is_disclosed: true,
             is_eligible: false,
-            has_forgotten: true,
+            is_cut: false,
         }
     }
 
-    fn undisclosed() -> Self {
+    /// A dependency list wider than its bound, cut before it was read: the
+    /// record's support exists but cannot be shown.
+    fn cut() -> Self {
         Plan {
             justification: None,
             is_disclosed: false,
             is_eligible: true,
-            has_forgotten: false,
+            is_cut: true,
         }
     }
 }
@@ -525,14 +580,25 @@ impl<'a> Reading<'a> {
         sequences: &'a std::collections::BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
         valid_at: Option<i64>,
     ) -> Self {
-        let records = view
+        let mut heads: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+        let visible = view
             .snapshot()
             .records
             .iter()
             .filter(|record| record.scope == *window.scope)
-            .filter(|record| !window.withheld.is_forgotten(record.record_id))
-            .map(|record| (record.record_id, record))
+            .filter(|record| !window.withheld.is_forgotten(record.record_id));
+        for record in visible {
+            heads.entry(record.record_id).or_default().push(record);
+        }
+        let records: std::collections::BTreeMap<_, _> = heads
+            .iter()
+            .filter_map(|(id, heads)| match heads.as_slice() {
+                [head] => Some((*id, *head)),
+                _ => None,
+            })
             .collect();
+        debug_assert!(records.len() <= heads.len());
+        debug_assert!(heads.values().all(|heads| !heads.is_empty()));
         Reading {
             view,
             scope: window.scope,
@@ -540,20 +606,43 @@ impl<'a> Reading<'a> {
             sequences,
             valid_at,
             records,
+            heads,
         }
     }
 
-    /// Collect in record order, stopping once the node bound is reached.
+    /// Collect in record order, stopping once the node bound is reached. A
+    /// record with several concurrent heads is collected by
+    /// [`Reading::add_disputed`], never as one of its heads.
     fn collect(&self, limits: mneme_notes::direction::epistemics::support::Limits) -> Collector {
         let mut out = Collector::new(limits);
-        for record in self.records.values() {
-            if out.is_full() && is_epistemic(record.kind) {
+        for heads in self.heads.values() {
+            if out.is_full() && heads.iter().any(|record| is_epistemic(record.kind)) {
                 out.truncated = true;
                 break;
             }
-            self.add_record(&mut out, record);
+            match heads.as_slice() {
+                [record] => self.add_record(&mut out, record),
+                disputed => self.add_disputed(&mut out, disputed),
+            }
         }
         out
+    }
+
+    /// Every exact pin of a disputed source; any other disputed record is
+    /// withheld and counted, since no single head speaks for it.
+    fn add_disputed(&self, out: &mut Collector, heads: &[&mneme_core::RecordEnvelope]) {
+        debug_assert!(heads.len() > 1);
+        let is_source = |record: &&mneme_core::RecordEnvelope| {
+            record.kind == mneme_core::RecordKind::SourceRevision
+        };
+        if heads.iter().all(is_source) {
+            for head in heads {
+                self.add_source_record(out, head);
+            }
+        } else if heads.iter().any(|record| is_epistemic(record.kind)) {
+            out.disputed = out.disputed.saturating_add(1);
+        }
+        debug_assert!(out.node_count <= out.limits.nodes);
     }
 
     fn add_record(&self, out: &mut Collector, record: &mneme_core::RecordEnvelope) {
@@ -657,7 +746,7 @@ impl<'a> Reading<'a> {
         let plan = self.excerpt_plan(out, &evidence);
         let label = format!("supporting excerpt {}", short(record.record_id));
         let node = mneme_notes::direction::epistemics::support::Node {
-            eligible: plan.is_eligible && !self.withheld.is_withdrawn(record.record_id),
+            eligible: plan.is_eligible && !self.withheld.is_withdrawn(record),
             ..supported(
                 mneme_notes::direction::epistemics::support::NodeKind::Evidence,
                 &id,
@@ -683,7 +772,7 @@ impl<'a> Reading<'a> {
         let width = evidence.ancestry.len().saturating_add(1);
         if !fits_within(width, out.limits.dependencies) {
             out.truncated = true;
-            return Plan::undisclosed();
+            return Plan::cut();
         }
         let (source, kind) = self.excerpt_source(out, evidence);
         if evidence.ancestry.is_empty() {
@@ -708,6 +797,8 @@ impl<'a> Reading<'a> {
         Dependency,
         mneme_notes::direction::epistemics::support::EdgeKind,
     ) {
+        debug_assert!(out.node_count <= out.limits.nodes);
+        debug_assert!(out.justification_count <= out.limits.justifications);
         let corroborated = mneme_notes::direction::epistemics::support::EdgeKind::CorroboratedBy;
         match self.view.evidence_source(evidence) {
             Ok(source) if source.record.scope == *self.scope => {
@@ -719,7 +810,10 @@ impl<'a> Reading<'a> {
                 let shown = self.add_source_chain(out, source);
                 (shown.map_or(Dependency::Fenced, Dependency::Shown), kind)
             }
-            Ok(_) => (Dependency::Fenced, corroborated),
+            Ok(_) => {
+                out.undisclose();
+                (Dependency::Fenced, corroborated)
+            }
             Err(_) => {
                 out.unresolved = out.unresolved.saturating_add(1);
                 (Dependency::Fenced, corroborated)
@@ -728,14 +822,19 @@ impl<'a> Reading<'a> {
     }
 
     /// How one record a justification depends on resolves, under the
-    /// engine's premise eligibility wherever it is reached.
+    /// engine's premise eligibility wherever it is reached. A record this
+    /// view does not hold (another scope's, one not admitted, or a disputed
+    /// one with no single head) is counted as undisclosed.
     fn dependency(&self, out: &mut Collector, record: mneme_core::RecordId) -> Dependency {
         if self.withheld.is_forgotten(record) {
             return Dependency::Forgotten;
         }
         match self.records.get(&record) {
             Some(envelope) => self.dependency_on(out, envelope),
-            None => Dependency::Fenced,
+            None => {
+                out.undisclose();
+                Dependency::Fenced
+            }
         }
     }
 
@@ -746,7 +845,7 @@ impl<'a> Reading<'a> {
     ) -> Dependency {
         match envelope.kind {
             mneme_core::RecordKind::SourceRevision => self.source_dependency(out, envelope),
-            mneme_core::RecordKind::Assertion if self.claim_transmits(envelope) => {
+            mneme_core::RecordKind::Assertion if self.claim_transmits(out, envelope) => {
                 Dependency::Shown(node_id(envelope.record_id))
             }
             mneme_core::RecordKind::Assertion => {
@@ -766,7 +865,10 @@ impl<'a> Reading<'a> {
             | mneme_core::RecordKind::DocumentAnchor
             | mneme_core::RecordKind::Comment
             | mneme_core::RecordKind::RecognitionRun
-            | mneme_core::RecordKind::RecognitionSegment => Dependency::Fenced,
+            | mneme_core::RecordKind::RecognitionSegment => {
+                out.undisclose();
+                Dependency::Fenced
+            }
         }
     }
 
@@ -787,14 +889,25 @@ impl<'a> Reading<'a> {
     }
 
     /// The engine's premise eligibility for a claim: accepted, backed by an
-    /// accepting decision, and not withdrawn.
-    fn claim_transmits(&self, envelope: &mneme_core::RecordEnvelope) -> bool {
-        let is_withdrawn = self.withheld.is_withdrawn(envelope.record_id);
-        !is_withdrawn
-            && mneme_memory::AssertionView::parse(envelope.clone()).is_ok_and(|claim| {
-                claim.lifecycle == mneme_core::Lifecycle::Accepted
-                    && self.view.accepted_decision(&claim).unwrap_or(false)
-            })
+    /// accepting decision, and not withdrawn. A decision read that fails
+    /// transmits nothing and is counted as unresolved.
+    fn claim_transmits(&self, out: &mut Collector, envelope: &mneme_core::RecordEnvelope) -> bool {
+        if self.withheld.is_withdrawn(envelope) {
+            return false;
+        }
+        let Ok(claim) = mneme_memory::AssertionView::parse(envelope.clone()) else {
+            return false;
+        };
+        if claim.lifecycle != mneme_core::Lifecycle::Accepted {
+            return false;
+        }
+        match self.view.accepted_decision(&claim) {
+            Ok(is_accepted) => is_accepted,
+            Err(_) => {
+                out.unresolved = out.unresolved.saturating_add(1);
+                false
+            }
+        }
     }
 
     fn add_claim(&self, out: &mut Collector, record: &mneme_core::RecordEnvelope) {
@@ -810,7 +923,7 @@ impl<'a> Reading<'a> {
             out.excluded.insert(id);
             return;
         }
-        let is_withdrawn = self.withheld.is_withdrawn(record.record_id);
+        let is_withdrawn = self.withheld.is_withdrawn(record);
         let label = claim_label(&claim, is_withdrawn);
         let node = mneme_notes::direction::epistemics::support::Node {
             eligible: !is_withdrawn && claim.lifecycle != mneme_core::Lifecycle::Retracted,
@@ -838,7 +951,10 @@ impl<'a> Reading<'a> {
             match self.roster_entry(*excerpt, claim.record.record_id) {
                 Roster::Supports => out.corroborate(node_id(*excerpt), id),
                 Roster::Ignored => {}
-                Roster::Undisclosed => is_undisclosed = true,
+                Roster::Undisclosed => {
+                    out.undisclose();
+                    is_undisclosed = true;
+                }
             }
         }
         out.truncated = out.truncated || is_cut;
@@ -865,7 +981,7 @@ impl<'a> Reading<'a> {
         };
         let id = node_id(record.record_id);
         let plan = self.derivation_plan(out, &summary);
-        let is_eligible = plan.is_eligible && self.derivation_eligible(&summary);
+        let is_eligible = plan.is_eligible && self.derivation_eligible(&summary, plan.is_cut);
         let label = summary_label(&summary, is_eligible);
         let node = mneme_notes::direction::epistemics::support::Node {
             eligible: is_eligible,
@@ -889,11 +1005,12 @@ impl<'a> Reading<'a> {
     }
 
     /// The one justification of a derivation: all of its premises, under the
-    /// same premise eligibility an excerpt's ancestry gets.
+    /// same premise eligibility an excerpt's ancestry gets. A premise list
+    /// wider than the bound is cut before any premise is read.
     fn derivation_plan(&self, out: &mut Collector, summary: &mneme_memory::DerivationView) -> Plan {
         if !fits_within(summary.premises.len(), out.limits.dependencies) {
             out.truncated = true;
-            return Plan::undisclosed();
+            return Plan::cut();
         }
         let premises: Vec<Dependency> = summary
             .premises
@@ -905,20 +1022,25 @@ impl<'a> Reading<'a> {
 
     /// The engine's eligibility for a derivation: not withdrawn, declared
     /// complete, evaluated no later than the viewed revision, and every
-    /// premise of an admissible kind.
-    fn derivation_eligible(&self, summary: &mneme_memory::DerivationView) -> bool {
+    /// premise of an admissible kind. A derivation whose premise list was
+    /// cut is never scanned: its premises' kinds are left unread, and it is
+    /// shown partial on the record-level checks alone.
+    fn derivation_eligible(&self, summary: &mneme_memory::DerivationView, is_cut: bool) -> bool {
         let viewed = self.view.snapshot().sequence;
         let is_evaluated = self
             .sequences
             .get(&summary.evaluation_revision)
             .is_some_and(|sequence| *sequence <= viewed);
-        let is_admissible = summary
-            .premises
-            .iter()
-            .all(|premise| self.is_admissible(*premise));
         let is_whole = summary.is_complete() && !summary.premises.is_empty();
-        let is_withdrawn = self.withheld.is_withdrawn(summary.record.record_id);
-        !is_withdrawn && is_whole && is_evaluated && is_admissible
+        let is_withdrawn = self.withheld.is_withdrawn(&summary.record);
+        if is_withdrawn || !is_whole || !is_evaluated {
+            return false;
+        }
+        is_cut
+            || summary
+                .premises
+                .iter()
+                .all(|premise| self.is_admissible(*premise))
     }
 
     /// Whether a premise is of a kind a derivation may rest on; one this
@@ -934,8 +1056,12 @@ impl<'a> Reading<'a> {
         })
     }
 
-    /// An episode is an original observation when it names no source and
-    /// no related record; otherwise it stands on them.
+    /// An episode is an original observation when it names no dependency.
+    /// Otherwise it requires its source and every related record and stands
+    /// only on all of them: with a source it is credited with the source's
+    /// corroboration, without one it is its own observation once its related
+    /// records stand. Any dependency that may not transmit support (such as
+    /// an unaccepted claim) leaves it ineligible.
     fn add_episode(&self, out: &mut Collector, record: &mneme_core::RecordEnvelope) {
         let Ok(episode) = mneme_memory::EpisodeView::parse(record.clone()) else {
             out.unreadable = out.unreadable.saturating_add(1);
@@ -943,12 +1069,12 @@ impl<'a> Reading<'a> {
         };
         let id = node_id(record.record_id);
         let plan = self.episode_plan(out, &episode);
-        let has_forgotten = plan.as_ref().is_some_and(|plan| plan.has_forgotten);
+        let is_transmitting = plan.as_ref().is_none_or(|plan| plan.is_eligible);
         let label = format!("episode: {}", episode.summary);
         let kind = mneme_notes::direction::epistemics::support::NodeKind::Episode;
         let node = mneme_notes::direction::epistemics::support::Node {
-            grounding: episode_grounding(plan.as_ref()),
-            eligible: !has_forgotten && !self.withheld.is_withdrawn(record.record_id),
+            grounding: episode_grounding(&episode),
+            eligible: is_transmitting && !self.withheld.is_withdrawn(record),
             ..supported(kind, &id, label)
         };
         if out.add(node)
@@ -960,33 +1086,40 @@ impl<'a> Reading<'a> {
         debug_assert!(out.justification_count <= out.limits.justifications);
     }
 
-    /// The one justification of an episode with dependencies, if it has any.
+    /// The one justification of an episode with dependencies, if it has
+    /// any: its source as the premise it is credited through, its related
+    /// records as requirements. Its width is checked before anything is
+    /// copied or read.
     fn episode_plan(
         &self,
         out: &mut Collector,
         episode: &mneme_memory::EpisodeView,
     ) -> Option<Plan> {
-        let width = episode.related.len().saturating_add(1);
-        let dependencies: Vec<mneme_core::RecordId> = episode
-            .source
-            .into_iter()
-            .chain(episode.related.iter().copied())
-            .collect();
-        if dependencies.is_empty() {
+        let width = episode
+            .related
+            .len()
+            .saturating_add(usize::from(episode.source.is_some()));
+        if width == 0 {
             return None;
         }
         if !fits_within(width, out.limits.dependencies) {
             out.truncated = true;
-            return Some(Plan::undisclosed());
+            return Some(Plan::cut());
         }
-        let resolved: Vec<Dependency> = dependencies
+        let source: Vec<Dependency> = episode
+            .source
             .iter()
-            .map(|dependency| self.dependency(out, *dependency))
+            .map(|source| self.dependency(out, *source))
             .collect();
-        debug_assert!(resolved.len() == dependencies.len());
+        let related: Vec<Dependency> = episode
+            .related
+            .iter()
+            .map(|related| self.dependency(out, *related))
+            .collect();
+        debug_assert!(source.len().saturating_add(related.len()) == width);
         debug_assert!(fits_within(width, out.limits.dependencies));
         let corroborated = mneme_notes::direction::epistemics::support::EdgeKind::CorroboratedBy;
-        Some(Plan::of(&resolved, &[], corroborated))
+        Some(Plan::of(&source, &related, corroborated))
     }
 
     /// A decision is recorded outside support: retraction never collapses
@@ -1001,7 +1134,7 @@ impl<'a> Reading<'a> {
         let kind = mneme_notes::direction::epistemics::support::NodeKind::Decision;
         let node = mneme_notes::direction::epistemics::support::Node {
             grounding: mneme_notes::direction::epistemics::support::Grounding::Detached,
-            eligible: !self.withheld.is_withdrawn(record.record_id),
+            eligible: !self.withheld.is_withdrawn(record),
             ..supported(kind, &id, label)
         };
         if out.add(node) {
@@ -1048,14 +1181,16 @@ fn supported(
     }
 }
 
-/// An episode with a plan stands on its dependencies; one without is an
-/// original observation.
+/// How an episode may stand: an original observation when it names no
+/// dependency; one that also needs its related records when it names no
+/// source; otherwise supported through its source.
 fn episode_grounding(
-    plan: Option<&Plan>,
+    episode: &mneme_memory::EpisodeView,
 ) -> mneme_notes::direction::epistemics::support::Grounding {
-    match plan {
-        Some(_) => mneme_notes::direction::epistemics::support::Grounding::Supported,
-        None => mneme_notes::direction::epistemics::support::Grounding::Root,
+    match (episode.source, episode.related.is_empty()) {
+        (None, true) => mneme_notes::direction::epistemics::support::Grounding::Root,
+        (None, false) => mneme_notes::direction::epistemics::support::Grounding::Observation,
+        (Some(_), _) => mneme_notes::direction::epistemics::support::Grounding::Supported,
     }
 }
 
@@ -1101,7 +1236,7 @@ fn source_node(
         .unwrap_or_else(|| format!("source {}", short(source.record.record_id)));
     mneme_notes::direction::epistemics::support::Node {
         grounding: pin_grounding(parent),
-        eligible: is_grounded && !withheld.is_withdrawn(source.record.record_id),
+        eligible: is_grounded && !withheld.is_withdrawn(&source.record),
         observation: source
             .digest()
             .or(source.prior_digest)
@@ -1174,29 +1309,4 @@ fn bounded(label: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_bounded_label_fits_its_byte_limit_with_the_ellipsis() {
-        let ascii = bounded(&"x".repeat(400));
-        assert_eq!(ascii.len(), LABEL_BYTES);
-        assert!(ascii.ends_with(ELLIPSIS));
-        let wide = bounded(&"é".repeat(200));
-        assert!(wide.len() <= LABEL_BYTES);
-        assert!(wide.ends_with(ELLIPSIS));
-        let exact = "y".repeat(LABEL_BYTES);
-        assert_eq!(bounded(&exact), exact);
-    }
-
-    #[test]
-    fn valid_time_is_half_open() {
-        let start = mneme_core::Timestamp::from_nanos(10);
-        let end = mneme_core::Timestamp::from_nanos(20);
-        let period = mneme_core::ValidTime::between(start, end);
-        assert_eq!(period.map(|period| holds_at(period, 9)), Ok(false));
-        assert_eq!(period.map(|period| holds_at(period, 10)), Ok(true));
-        assert_eq!(period.map(|period| holds_at(period, 19)), Ok(true));
-        assert_eq!(period.map(|period| holds_at(period, 20)), Ok(false));
-    }
-}
+mod tests;

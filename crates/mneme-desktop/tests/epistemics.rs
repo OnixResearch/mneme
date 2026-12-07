@@ -597,8 +597,8 @@ fn the_newest_stop_is_an_exact_revision_distinct_from_live() -> Outcome {
     let exact = at(&fixture.root, Some(&newest.revision))?;
     assert!(exact.is_historical());
     assert_eq!(
-        exact.viewed.as_ref().map(|stop| stop.sequence),
-        Some(newest.sequence)
+        exact.viewed.as_ref().map(|stop| stop.ordinal),
+        Some(newest.ordinal)
     );
     assert_eq!(exact.graph, live.graph);
     assert_eq!(live.viewed, None);
@@ -914,5 +914,188 @@ fn an_ancestry_chain_past_its_depth_bound_is_cut_and_never_reads_complete() -> O
         .retract_preview(&fixture.first.pin())
         .ok_or("preview")?;
     assert_eq!(preview.collapsing, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn stops_are_numbered_on_the_scope_s_own_timeline_without_gaps() -> Outcome {
+    let fixture = fixture()?;
+    commit_elsewhere(&fixture.root, 1)?;
+    let between = vec![claim(0xc8, "storage-between", &[], since_ten())?];
+    commit(&fixture.root, scope()?, records("between", between))?;
+    commit_elsewhere(&fixture.root, 2)?;
+    commit_elsewhere(&fixture.root, 3)?;
+    let after = vec![claim(0xc9, "storage-after", &[], since_ten())?];
+    commit(&fixture.root, scope()?, records("after", after))?;
+    commit_elsewhere(&fixture.root, 4)?;
+    let live = at(&fixture.root, None)?;
+    let ordinals: Vec<u64> = live.stops.iter().map(|stop| stop.ordinal).collect();
+    assert_eq!(ordinals, vec![1, 2, 3, 4, 5]);
+    let newest = live.stops.last().ok_or("newest stop")?;
+    let exact = at(&fixture.root, Some(&newest.revision))?;
+    assert_eq!(exact.viewed.map(|stop| stop.ordinal), Some(5));
+    Ok(())
+}
+
+#[test]
+fn custody_is_opaque_and_its_refusals_name_no_value() -> Outcome {
+    let fixture = fixture()?;
+    commit_elsewhere(&fixture.root, 1)?;
+    let reader = reader(&fixture.root)?;
+    let live = explore(&reader, &Request::default())?;
+    let (head, digest) = {
+        let workspace = open(&fixture.root)?;
+        (
+            workspace.current_revision()?.to_hex(),
+            workspace.suppression_state_digest()?.to_hex(),
+        )
+    };
+    let shown = format!("{live:?}");
+    assert!(!shown.contains(&head), "the workspace head leaked");
+    assert!(!shown.contains(&digest), "the suppression digest leaked");
+    assert_eq!(format!("{:?}", live.custody()), "Custody(<redacted>)");
+    forget(&fixture.root, fixture.first.source)?;
+    let refusal = recheck(&reader, live.custody())
+        .err()
+        .ok_or("a view from before the forget still passed")?
+        .to_string();
+    assert!(refusal.contains("erasure generation"), "{refusal}");
+    assert!(!refusal.chars().any(|c| c.is_ascii_digit()), "{refusal}");
+    Ok(())
+}
+
+#[test]
+fn losing_the_key_tree_fails_the_recheck_of_an_encrypted_view() -> Outcome {
+    let fixture = fixture()?;
+    open(&fixture.root)?.enable_scope_encryption(&scope()?)?;
+    let sealed = vec![claim(0xca, "storage-sealed", &[], since_ten())?];
+    commit(&fixture.root, scope()?, records("sealed", sealed))?;
+    let reader = reader(&fixture.root)?;
+    let read = explore(&reader, &Request::default())?;
+    assert!(read.graph.node(&node_id(id(0xca))).is_some());
+    assert!(
+        recheck(&reader, read.custody()).is_ok(),
+        "an unchanged key tree keeps the view"
+    );
+    let keys = fixture.root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    std::fs::remove_dir_all(keys)?;
+    let error = recheck(&reader, read.custody())
+        .err()
+        .ok_or("the view outlived its key tree")?;
+    assert!(
+        mneme_desktop::notes::catalog::withholds_index(&error),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Episode `byte`, from `source` when given, relating `related`.
+fn episode(
+    byte: u8,
+    source: Option<mneme_core::Reference>,
+    related: &[mneme_core::Reference],
+) -> Outcome<mneme_store::RecordDraft> {
+    let options = mneme_memory::EpisodeOptions {
+        actor: "ui-test",
+        episode_type: "observation",
+        occurred: since_ten(),
+        summary: "watched the storage engine start",
+        source,
+        related,
+    };
+    Ok(mneme_memory::build_episode(
+        id(byte),
+        rev(byte),
+        &scope()?,
+        options,
+    ))
+}
+
+fn source_reference(imported: &Imported) -> mneme_core::Reference {
+    mneme_core::Reference::local(imported.source, mneme_core::RecordKind::SourceRevision)
+}
+
+#[test]
+fn an_episode_requires_its_related_records_but_is_credited_only_through_its_source() -> Outcome {
+    let fixture = fixture()?;
+    let observed = [source_reference(&fixture.second)];
+    let hearsay = [local(0xa1, mneme_core::RecordKind::Assertion)];
+    let episodes = vec![
+        episode(0x52, Some(source_reference(&fixture.first)), &observed)?,
+        episode(0x53, Some(source_reference(&fixture.first)), &hearsay)?,
+    ];
+    commit(&fixture.root, scope()?, records("episodes", episodes))?;
+    let live = at(&fixture.root, None)?;
+    let upstream = live.graph.upstream(&node_id(id(0x52))).ok_or("upstream")?;
+    assert_eq!(upstream.roots, vec![fixture.first.pin()]);
+    let is_required = upstream
+        .nodes
+        .iter()
+        .any(|(member, _)| *member == fixture.second.pin());
+    assert!(
+        is_required,
+        "the related source is a structural requirement"
+    );
+    assert_eq!(
+        live.graph.standing(&node_id(id(0x53))),
+        Some(Standing::Ineligible)
+    );
+    let preview = live
+        .graph
+        .retract_preview(&fixture.second.pin())
+        .ok_or("preview")?;
+    assert!(preview.collapsing.contains(&node_id(id(0x52))));
+    Ok(())
+}
+
+/// `count` entities of the scope, and references to them.
+fn related_entities(
+    count: u8,
+) -> Outcome<(Vec<mneme_store::RecordDraft>, Vec<mneme_core::Reference>)> {
+    let identities: Vec<[u8; 16]> = (0..count).map(numbered::<0x7e>).collect();
+    let drafts = identities
+        .iter()
+        .map(|identity| Ok(entity(scope()?, *identity)))
+        .collect::<Outcome<Vec<_>>>()?;
+    let references = identities
+        .iter()
+        .map(|identity| {
+            mneme_core::Reference::local(
+                mneme_core::RecordId::from_bytes(*identity),
+                mneme_core::RecordKind::Entity,
+            )
+        })
+        .collect();
+    Ok((drafts, references))
+}
+
+#[test]
+fn an_episode_exactly_as_wide_as_the_bound_fits_and_one_wider_is_cut() -> Outcome {
+    let fixture = fixture()?;
+    let (mut drafts, references) = related_entities(65)?;
+    let exact = references.get(..64).ok_or("64 references")?;
+    drafts.push(episode(0x54, None, exact)?);
+    commit(&fixture.root, scope()?, records("exact-fit", drafts))?;
+    let fits = at(&fixture.root, None)?;
+    assert!(
+        !fits.truncated,
+        "64 related records and no source fit the bound"
+    );
+    assert_eq!(
+        fits.undisclosed, 64,
+        "each entity is a dependency not shown"
+    );
+    assert!(!fits.is_complete());
+    let wider = vec![episode(0x55, None, &references)?];
+    commit(&fixture.root, scope()?, records("one-over", wider))?;
+    let cut = at(&fixture.root, None)?;
+    assert!(
+        cut.truncated,
+        "65 related records are cut before they are read"
+    );
+    assert_eq!(
+        cut.undisclosed, 64,
+        "the cut episode's records are never read"
+    );
     Ok(())
 }

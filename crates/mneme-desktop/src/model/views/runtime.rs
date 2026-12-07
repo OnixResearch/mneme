@@ -8,6 +8,9 @@ pub struct DocumentState {
     pub title: String,
     pub entity: Option<mneme_core::RecordId>,
     pub source: String,
+    /// The exact source revision the document renders, as the engine names
+    /// it: the identity to look the note up by, never its display path.
+    pub source_pin: mneme_doc::SourcePin,
     pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
     pub scope: mneme_core::ScopeId,
