@@ -27,9 +27,10 @@ pub struct Heading {
 
 /// The headings of a source in `format`, in source order.
 pub fn headings(source: &str, format: crate::Format) -> Vec<Heading> {
-    let mut found = Vec::with_capacity(source.matches('\n').count().min(HEADING_LIMIT));
-    let mut state = crate::editing::highlight::LineState::start(format);
-    for (line, text) in source.lines().enumerate() {
+    let lines = crate::lines::of(source);
+    let mut found = Vec::with_capacity(lines.clone().count().min(HEADING_LIMIT));
+    let mut state = crate::editing::highlight::LineState::of_source(format, source);
+    for (line, text) in lines.map(crate::lines::without_ending).enumerate() {
         let (spans, next) = crate::editing::highlight::scan(state, text);
         state = next;
         let is_heading = spans.first().is_some_and(|span| {
@@ -101,7 +102,9 @@ pub fn find(source: &str, format: crate::Format, wanted: &str) -> Option<Heading
 /// between parts belong to none.
 #[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
 pub fn parts(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = crate::lines::of(source)
+        .map(crate::lines::without_ending)
+        .collect();
     let mut found = Vec::with_capacity(lines.len().min(PART_LIMIT));
     let mut start = 0;
     while start < lines.len() {
@@ -130,7 +133,9 @@ pub(crate) fn is_blank(line: &str) -> bool {
 /// `source` with `text` added as a part of its own right after the part that
 /// holds line `line` (after `line` itself when it is blank or past the last
 /// part), with blank lines around it where needed; and the zero-based line
-/// `text` starts on. Every other byte of `source` is kept.
+/// `text` starts on. Lines are those [`crate::lines`] splits, and the line
+/// breaks added are the source's own, the first line's ending or `\n`. Every
+/// other byte of `source` is kept.
 #[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
 pub fn insert_part(
     source: &str,
@@ -142,32 +147,36 @@ pub fn insert_part(
         .into_iter()
         .find(|part| part.contains(&line))
         .map_or(line.saturating_add(1), |part| part.end);
+    let ending = crate::lines::of(source)
+        .next()
+        .map(crate::lines::ending)
+        .filter(|ending| !ending.is_empty())
+        .unwrap_or("\n");
     // The byte offset where line `after` starts, or the end of the source.
-    let at = source
-        .match_indices('\n')
-        .nth(after.saturating_sub(1))
-        .map_or(source.len(), |(index, _)| index + 1)
+    let at = crate::lines::of(source)
+        .take(after)
+        .map(str::len)
+        .fold(0_usize, usize::saturating_add)
         .min(source.len());
     let (before, rest) = source.split_at(at);
-    let is_after_content = before
-        .trim_end_matches('\n')
-        .rsplit('\n')
+    let last = crate::lines::of(before).last();
+    let is_after_content = last.is_some_and(|last| !is_blank(last));
+    let is_before_content = crate::lines::of(rest)
         .next()
-        .is_some_and(|last| !is_blank(last));
-    let is_before_content = rest.split('\n').next().is_some_and(|next| !is_blank(next));
+        .is_some_and(|next| !is_blank(next));
     let mut inserted = String::with_capacity(source.len() + text.len() + 4);
     inserted.push_str(before);
-    if !before.is_empty() && !before.ends_with('\n') {
-        inserted.push('\n');
+    if last.is_some_and(|last| crate::lines::ending(last).is_empty()) {
+        inserted.push_str(ending);
     }
-    if is_after_content && !before.ends_with("\n\n") {
-        inserted.push('\n');
+    if is_after_content {
+        inserted.push_str(ending);
     }
-    let start = inserted.matches('\n').count();
+    let start = crate::lines::of(&inserted).count();
     inserted.push_str(text);
-    inserted.push('\n');
+    inserted.push_str(ending);
     if is_before_content {
-        inserted.push('\n');
+        inserted.push_str(ending);
     }
     inserted.push_str(rest);
     (inserted, start)
@@ -175,7 +184,7 @@ pub fn insert_part(
 
 /// The first index at or after `from` whose line satisfies `is_close`, plus
 /// one, or the line count when none does.
-fn closing(lines: &[&str], from: usize, is_close: impl Fn(&str) -> bool) -> usize {
+fn closing(lines: &[&str], from: usize, mut is_close: impl FnMut(&str) -> bool) -> usize {
     lines
         .iter()
         .enumerate()
@@ -194,39 +203,28 @@ fn next_content<'a>(lines: &[&'a str], from: usize) -> Option<(usize, &'a str)> 
         .map(|(index, line)| (index, *line))
 }
 
-/// A Markdown code fence opening: three or more backticks or tildes, indented
-/// at most three spaces; its character and length.
-fn markdown_fence(line: &str) -> Option<(u8, usize)> {
-    let indent = line.len() - line.trim_start().len();
-    let trimmed = line.trim_start().as_bytes();
-    let character = *trimmed.first().filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = trimmed
-        .iter()
-        .take_while(|byte| **byte == character)
-        .count();
-    (indent <= 3 && length >= 3).then_some((character, length))
-}
-
+/// Whether `line` is an ATX heading: one to six `#`, then a space, a tab or
+/// nothing.
 pub(crate) fn is_markdown_heading(line: &str) -> bool {
     let trimmed = line.trim_start();
     let level = trimmed.bytes().take_while(|byte| *byte == b'#').count();
     let rest = &trimmed[level..];
-    (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' '))
+    (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
+/// Whether `line` starts with a list item marker: `-`, `*` or `+`, or digits
+/// and `.` or `)`, then a space or a tab.
 pub(crate) fn is_markdown_list_item(line: &str) -> bool {
     let trimmed = line.trim_start();
-    if ["- ", "* ", "+ "]
-        .iter()
-        .any(|marker| trimmed.starts_with(marker))
-    {
-        return true;
-    }
     let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0
-        && [". ", ") "]
-            .iter()
-            .any(|marker| trimmed[digits..].starts_with(marker))
+    let marker = match trimmed.as_bytes().first() {
+        Some(b'-' | b'*' | b'+') => 1,
+        _ if digits > 0 && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')')) => {
+            digits + 1
+        }
+        _ => return false,
+    };
+    matches!(trimmed.as_bytes().get(marker), Some(b' ' | b'\t'))
 }
 
 fn is_indented(line: &str) -> bool {
@@ -234,15 +232,29 @@ fn is_indented(line: &str) -> bool {
 }
 
 /// Where the Markdown part starting at `start` ends.
+///
+/// Fenced code is found as [`crate::fence::Scanner`] finds it, from the top
+/// level at `start`: a top-level fence opening there is its own part, one
+/// opening after a paragraph's line ends the paragraph, and the lines of a
+/// fence inside a list item or block quote stay in that part whatever they
+/// hold.
 fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     let line = lines[start];
-    if start == 0 && line.trim_end() == "---" {
-        return closing(lines, 1, |line| matches!(line.trim(), "---" | "..."));
+    if start == 0
+        && let Some(header) = crate::frontmatter::line_count(lines)
+    {
+        return header;
     }
-    if let Some((character, length)) = markdown_fence(line) {
+    let is_list = is_markdown_list_item(line);
+    let mut scanner = crate::fence::Scanner::default();
+    let (next, kind) = scanner.line(line);
+    scanner = next;
+    let is_open = matches!(kind, crate::fence::Line::Open { .. });
+    if is_open && !is_list && !is_quoted(line) {
         return closing(lines, start + 1, |line| {
-            let trimmed = line.trim();
-            trimmed.len() >= length && trimmed.bytes().all(|byte| byte == character)
+            let (next, kind) = std::mem::take(&mut scanner).line(line);
+            scanner = next;
+            kind == crate::fence::Line::Close
         });
     }
     if line.trim_start().starts_with("<!--") && !line.contains("-->") {
@@ -251,10 +263,23 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     if is_markdown_heading(line) {
         return start + 1;
     }
-    let is_list = is_markdown_list_item(line);
     let mut index = start + 1;
     while index < lines.len() {
         let line = lines[index];
+        let is_in_fence = scanner.is_in_fence();
+        let (next, kind) = scanner.line(line);
+        scanner = next;
+        // A line that ends the fence's container is no longer its code: it
+        // is text or opens a fence of its own, and is read below as such.
+        if is_in_fence
+            && matches!(
+                kind,
+                crate::fence::Line::Code { .. } | crate::fence::Line::Close
+            )
+        {
+            index += 1;
+            continue;
+        }
         if is_blank(line) {
             let is_continued = is_list
                 && next_content(lines, index)
@@ -265,9 +290,10 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
             index = next_content(lines, index).map_or(lines.len(), |(next, _)| next);
             continue;
         }
-        let is_unindented_fence = markdown_fence(line).is_some() && !is_indented(line);
-        if is_markdown_heading(line) || is_unindented_fence || line.trim_start().starts_with("<!--")
-        {
+        let is_new_fence = matches!(kind, crate::fence::Line::Open { .. })
+            && !is_quoted(line)
+            && (!is_list || !is_indented(line));
+        if is_markdown_heading(line) || is_new_fence || line.trim_start().starts_with("<!--") {
             return index;
         }
         index += 1;
@@ -275,9 +301,14 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     lines.len()
 }
 
+/// Whether a Markdown line starts in a block quote.
+fn is_quoted(line: &str) -> bool {
+    line.trim_start_matches([' ', '\t']).starts_with('>')
+}
+
 /// An AsciiDoc block delimiter: four or more of one delimiter character, `--`
 /// for an open block or `|===` for a table.
-fn is_asciidoc_delimiter(line: &str) -> bool {
+pub(crate) fn is_asciidoc_delimiter(line: &str) -> bool {
     let trimmed = line.trim_end();
     if trimmed == "--" || trimmed == "|===" {
         return true;
@@ -453,6 +484,36 @@ mod tests {
     }
 
     #[test]
+    fn markdown_parts_find_fences_by_column_and_container() {
+        let markdown = crate::Format::Markdown;
+        assert_eq!(
+            split("Text\n   ```\n# code\n   ```\n", markdown),
+            vec!["Text", "   ```|# code|   ```"]
+        );
+        assert_eq!(
+            split("Text\n\t```\nmore\n", markdown),
+            vec!["Text|\t```|more"]
+        );
+        assert_eq!(
+            split(
+                "- item\n  ```\n  # not a heading\n\n  ```\n\nafter\n",
+                markdown
+            ),
+            vec!["- item|  ```|  # not a heading||  ```", "after"]
+        );
+        assert_eq!(
+            split("> quote\n> ```\n> # code\n>\n> ```\n", markdown),
+            vec!["> quote|> ```|> # code|>|> ```"]
+        );
+        // A blank line without `>` ends the quote and the fence inside it,
+        // so the next quoted run opens a part of its own.
+        assert_eq!(
+            split("> quote\n> ```\n> # code\n\n> ```\n", markdown),
+            vec!["> quote|> ```|> # code", "> ```"]
+        );
+    }
+
+    #[test]
     fn asciidoc_parts_keep_headers_blocks_and_their_leads_whole() {
         let source = "= Title\n:toc:\n\nIntro text\n[source,rust]\n----\nfn a() {}\n\nfn b() {}\n----\n\n[[beds]]\n== Beds\n* one\n\n* two\n+\n----\nlisting\n----\n\n.Example\n====\ninside\n\nstill\n====\nLast\n";
         assert_eq!(
@@ -490,6 +551,56 @@ mod tests {
             insert("```\na\n\nb\n```\nafter\n", 1),
             ("```\na\n\nb\n```\n\nNEW\n\nafter\n".to_owned(), 6),
             "never inside fenced code"
+        );
+    }
+
+    #[test]
+    fn bare_carriage_returns_end_lines_for_headings_and_parts() {
+        let source = "---\ra: b\r---\r# Real\rtext\r";
+        assert_eq!(
+            named(&headings(source, crate::Format::Markdown)),
+            vec![(1, "Real", 3)]
+        );
+        assert_eq!(
+            parts(source, crate::Format::Markdown),
+            vec![0..3, 3..4, 4..5]
+        );
+        let insert =
+            |source: &str, line: usize| insert_part(source, crate::Format::Markdown, line, "NEW");
+        assert_eq!(
+            insert(source, 1),
+            ("---\ra: b\r---\r\rNEW\r\r# Real\rtext\r".to_owned(), 4),
+            "right after the front matter, not at the end"
+        );
+        assert_eq!(
+            insert("---\ra: b\r---\r# Real", 3),
+            ("---\ra: b\r---\r# Real\r\rNEW\r".to_owned(), 5)
+        );
+        assert_eq!(
+            insert("A\r\n\r\nB\r\n", 0),
+            ("A\r\n\r\nNEW\r\n\r\nB\r\n".to_owned(), 2)
+        );
+    }
+
+    #[test]
+    fn a_line_that_ends_a_fence_container_starts_its_own_part() {
+        assert_eq!(
+            split("> ~~~\n> code\n# Real\nafter\n", crate::Format::Markdown),
+            vec!["> ~~~|> code", "# Real", "after"]
+        );
+        assert_eq!(
+            split("- ~~~\n  code\n```\nfenced\n```\n", crate::Format::Markdown),
+            vec!["- ~~~|  code", "```|fenced|```"]
+        );
+        assert_eq!(
+            split("-\t~~~\n\tcode\n# Real\nafter\n", crate::Format::Markdown),
+            vec!["-\t~~~|\tcode", "# Real", "after"],
+            "a tab after the marker makes a list item too"
+        );
+        assert_eq!(
+            split("-\t~~~\n\tcode\n#\tReal\nafter\n", crate::Format::Markdown),
+            vec!["-\t~~~|\tcode", "#\tReal", "after"],
+            "a tab after `#` makes a heading too"
         );
     }
 }

@@ -16,18 +16,29 @@ const CONSTRUCT_LIMIT: usize = super::LINK_LABEL_LIMIT;
 
 /// Parse Markdown into raw blocks, retaining definitions for note finalization.
 pub(super) fn parse(source: &str) -> super::RawParse {
-    let mut reader = Reader::new(source.lines().count());
-    for (index, line) in source.lines().enumerate() {
+    // Front matter is hidden only when it closes, as every reader of the note
+    // finds it; its lines never reach the fence scanner. Lines end at `\n`,
+    // `\r\n` or a bare `\r`, as every reader of the note splits them.
+    let header_end = mneme_notes::frontmatter::split(source)
+        .0
+        .map_or(0, str::len);
+    let lines = mneme_notes::lines::of(source);
+    let mut reader = Reader::new(lines.clone().count());
+    let mut start = 0_usize;
+    for (index, line) in lines.enumerate() {
+        let is_body = start >= header_end;
+        start = start.saturating_add(line.len());
+        let line = mneme_notes::lines::without_ending(line);
         reader.steps = reader.steps.saturating_add(line.len());
-        reader.line(index, line);
+        if is_body {
+            reader.line(index, line);
+        }
     }
     reader.finish()
 }
 
 /// An open fenced code block.
 struct Fence {
-    character: u8,
-    length: usize,
     language: Option<String>,
     lines: Vec<String>,
 }
@@ -45,7 +56,6 @@ struct PendingItem {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Region {
     Body,
-    FrontMatter,
     Comment,
 }
 
@@ -56,6 +66,8 @@ struct Reader {
     quote: Vec<String>,
     table: Vec<String>,
     fence: Option<Fence>,
+    /// The containers and fenced code of the body lines read so far.
+    markdown: mneme_notes::fence::Scanner,
     display_math: Option<(String, String)>,
     footnotes: Vec<super::FootnoteDefinition>,
     region: Region,
@@ -71,6 +83,7 @@ impl Reader {
             quote: Vec::new(),
             table: Vec::new(),
             fence: None,
+            markdown: mneme_notes::fence::Scanner::default(),
             display_math: None,
             footnotes: Vec::new(),
             region: Region::Body,
@@ -80,20 +93,32 @@ impl Reader {
 
     fn line(&mut self, index: usize, line: &str) {
         let trimmed = line.trim();
-        if self.fenced_line(line, trimmed) || self.hidden_line(index, trimmed) {
+        // Inside fenced code the scanner reads every line; a line that ends
+        // the fence's container is then read afresh below as what it is.
+        let fenced = self.fence.is_some().then(|| {
+            let (markdown, kind) = std::mem::take(&mut self.markdown).line(line);
+            self.markdown = markdown;
+            kind
+        });
+        if fenced.is_some_and(|kind| self.fenced_line(kind)) || self.hidden_line(trimmed) {
             return;
         }
         if self.display_math.is_some() || trimmed.starts_with("$$") {
             self.math_line(trimmed);
             return;
         }
+        let kind = fenced.unwrap_or_else(|| {
+            let (markdown, kind) = std::mem::take(&mut self.markdown).line(line);
+            self.markdown = markdown;
+            kind
+        });
         if trimmed.is_empty() {
             self.flush();
             return;
         }
-        if let Some(fence) = fence_open(trimmed) {
+        if let mneme_notes::fence::Line::Open { info, .. } = kind {
             self.flush();
-            self.fence = Some(fence);
+            self.fence = Some(fence_open(info));
             return;
         }
         if let Some((level, text)) = heading(trimmed) {
@@ -151,40 +176,33 @@ impl Reader {
         }
     }
 
-    /// Collect a line inside fenced code, closing it at its own fence.
-    fn fenced_line(&mut self, line: &str, trimmed: &str) -> bool {
+    /// Collect a line inside fenced code, `kind` as the scanner read it,
+    /// without its container prefix or the opening fence's indentation, and
+    /// close the block at its own fence or where its container ends. Whether
+    /// the line was the block's.
+    fn fenced_line(&mut self, kind: mneme_notes::fence::Line<'_>) -> bool {
         let Some(fence) = self.fence.as_mut() else {
             return false;
         };
-        let is_close =
-            trimmed.len() >= fence.length && trimmed.bytes().all(|byte| byte == fence.character);
-        if !is_close {
-            fence.lines.push(line.to_owned());
+        if let mneme_notes::fence::Line::Code { padding, text } = kind {
+            let mut code = " ".repeat(usize::from(padding));
+            code.push_str(text);
+            fence.lines.push(code);
             return true;
         }
         if let Some(fence) = self.fence.take() {
             self.blocks.push(fenced_block(fence, &mut self.steps));
         }
-        true
+        kind == mneme_notes::fence::Line::Close
     }
 
-    /// Skip front matter on the first line and HTML comments.
-    fn hidden_line(&mut self, index: usize, trimmed: &str) -> bool {
+    /// Skip HTML comments.
+    fn hidden_line(&mut self, trimmed: &str) -> bool {
         match self.region {
-            Region::FrontMatter => {
-                if trimmed == "---" || trimmed == "..." {
-                    self.region = Region::Body;
-                }
-                true
-            }
             Region::Comment => {
                 if trimmed.contains("-->") {
                     self.region = Region::Body;
                 }
-                true
-            }
-            Region::Body if index == 0 && trimmed == "---" => {
-                self.region = Region::FrontMatter;
                 true
             }
             Region::Body if trimmed.starts_with("<!--") => {
@@ -428,32 +446,18 @@ fn footnote_definition(line: &str) -> Option<(String, String)> {
     Some((label.to_owned(), text.trim().to_owned()))
 }
 
-/// A code fence opening: three or more backticks or tildes and an optional
-/// language.
-fn fence_open(trimmed: &str) -> Option<Fence> {
-    let character = *trimmed
-        .as_bytes()
-        .first()
-        .filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = trimmed
-        .bytes()
-        .take_while(|byte| *byte == character)
-        .count();
-    if length < 3 {
-        return None;
-    }
-    let info = trimmed[length..].trim();
+/// A code block opened by a fence whose info string is `info`, in the
+/// language that string names.
+fn fence_open(info: &str) -> Fence {
     let language = info
         .split_whitespace()
         .next()
         .filter(|language| !language.is_empty())
         .map(|language| language.chars().take(32).collect());
-    Some(Fence {
-        character,
-        length,
+    Fence {
         language,
         lines: Vec::new(),
-    })
+    }
 }
 
 /// An ATX heading's level and text: one to six `#`, a space, the text.
@@ -1198,6 +1202,96 @@ mod tests {
                 super::super::Block::Paragraph(_)
             ),
             "an embed shares no line"
+        );
+    }
+
+    /// The language and lines of each code block `source` renders.
+    fn code_blocks(source: &str) -> Vec<(Option<String>, Vec<String>)> {
+        parse(source)
+            .blocks
+            .into_iter()
+            .filter_map(|block| {
+                if let super::super::Block::Code {
+                    language, lines, ..
+                } = block
+                {
+                    Some((language, lines))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_run_followed_by_a_no_break_space_keeps_the_fence_open() {
+        assert_eq!(
+            code_blocks("```\ncode\n```\u{a0}\nstill code\n```\nafter\n"),
+            vec![(None, lines(&["code", "```\u{a0}", "still code"]))]
+        );
+    }
+
+    #[test]
+    fn code_lines_lose_the_container_and_up_to_the_opening_indent() {
+        assert_eq!(
+            code_blocks("  ```text\n  two\n    four\n one\nnone\n  ```\n"),
+            vec![(
+                Some("text".to_owned()),
+                lines(&["two", "  four", "one", "none"])
+            )]
+        );
+        assert_eq!(
+            code_blocks("- item\n\n  ```\n  code\n    more\n  ```\n"),
+            vec![(None, lines(&["code", "  more"]))]
+        );
+        assert_eq!(
+            code_blocks("> ```rust\n> let x = 1;\n> ```\n"),
+            vec![(Some("rust".to_owned()), lines(&["let x = 1;"]))]
+        );
+        assert_eq!(code_blocks("\t```\ncode\n"), Vec::new());
+        assert_eq!(
+            code_blocks("  ```\n\tcode\n  ```\n"),
+            vec![(None, lines(&["  code"]))],
+            "a tab across the removed indent keeps its other columns"
+        );
+    }
+
+    #[test]
+    fn a_line_that_ends_a_fence_container_is_read_afresh() {
+        let blocks = parse("> ```\n> code\nafter\n").blocks;
+        assert_eq!(
+            code_blocks("> ```\n> code\nafter\n"),
+            vec![(None, lines(&["code"]))]
+        );
+        assert!(
+            matches!(blocks.last(), Some(super::super::Block::Paragraph(_))),
+            "{blocks:?}"
+        );
+    }
+
+    #[test]
+    fn only_front_matter_that_closes_is_hidden() {
+        assert_eq!(parse("---\na: b\n---\n").blocks, Vec::new());
+        assert_eq!(parse("---\nnotes: |\n  ---\n---\n").blocks, Vec::new());
+        assert!(!parse("---\nshown\n").blocks.is_empty());
+    }
+
+    #[test]
+    fn bare_carriage_returns_end_header_and_body_lines() {
+        let heading = super::super::Block::Heading {
+            level: 1,
+            text: "Real".to_owned(),
+        };
+        for source in ["---\ra: b\r---\r# Real", "---\r\na: b\r\n---\r\n# Real\r\n"] {
+            assert_eq!(parse(source).blocks, vec![heading.clone()], "{source:?}");
+        }
+        assert_eq!(
+            code_blocks("```\rcode\r```\rafter\r"),
+            vec![(None, lines(&["code"]))]
         );
     }
 }

@@ -1103,7 +1103,7 @@ fn save_conflict_keeps_the_draft_and_rendered_preview() {
         .expect("external draft");
     controller.save_draft().expect("external save");
 
-    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nlocal words\n");
+    state.editor = editing::EditorText::with_text("= Alpha\n\nlocal words\n");
     state
         .controller
         .as_mut()
@@ -1136,7 +1136,7 @@ fn preview_link_opens_the_resolved_note() {
         .expect("alpha note")
         .document;
     let _ = update(&mut state, Message::OpenNote(beta));
-    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
+    state.editor = editing::EditorText::with_text("= Beta\n\nSee [[Alpha]].\n");
     state
         .controller
         .as_mut()
@@ -1174,7 +1174,7 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
         .expect("alpha note")
         .document;
     let _ = update(&mut state, Message::OpenNote(beta));
-    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
+    state.editor = editing::EditorText::with_text("= Beta\n\nDraft [[Alpha]].\n");
     state
         .controller
         .as_mut()
@@ -1197,7 +1197,7 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
 
 fn commit_source_through_updates(state: &mut State, document: mneme_core::RecordId, source: &str) {
     let _ = update(state, Message::OpenNote(document));
-    state.editor = iced::widget::text_editor::Content::with_text(source);
+    state.editor = editing::EditorText::with_text(source);
     state
         .controller
         .as_mut()
@@ -1407,8 +1407,7 @@ fn theme_toggle_preserves_note_draft_and_projection() {
         .expect("controller")
         .set_draft("= Alpha\n\nunsaved theme draft\n")
         .expect("draft");
-    state.editor =
-        iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
+    state.editor = editing::EditorText::with_text("= Alpha\n\nunsaved theme draft\n");
     state.refresh_preview();
     let before = state
         .controller
@@ -2104,7 +2103,7 @@ fn seed_history_panel_state(
         controller.set_draft(later).expect("later draft");
         controller.save_draft().expect("later version");
     }
-    state.editor = iced::widget::text_editor::Content::with_text(later);
+    state.editor = editing::EditorText::with_text(later);
     let vault = state.vault.clone().expect("vault");
     let _ = update(state, Message::SetContextTab(ContextTab::History));
     assert!(!state.history_pages.is_empty());
@@ -2137,10 +2136,10 @@ fn history_panel_compares_refuses_dirty_restore_and_restores_as_a_new_revision()
     let (vault, document, older_sequence, current_sequence) =
         seed_history_panel_state(&mut state, older, later);
     select_history_comparison(&mut state, older_sequence, older);
-    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved text\n");
+    state.editor = editing::EditorText::with_text("= Alpha\n\nunsaved text\n");
     let _ = update(&mut state, Message::RestoreHistory);
     assert!(state.history_comparison_message.contains("save or discard"));
-    state.editor = iced::widget::text_editor::Content::with_text(later);
+    state.editor = editing::EditorText::with_text(later);
     let _ = update(&mut state, Message::RestoreHistory);
     assert_eq!(
         state
@@ -2810,7 +2809,7 @@ fn late_draft_recovery_does_not_replace_text_typed_while_it_runs() {
     let _task = update(&mut state, Message::RecoverDraft(candidate));
     let dispatched = state.controller.clone();
     let typed = "= Cedar Notes\n\nnewer text stays\n";
-    state.editor = iced::widget::text_editor::Content::with_text(typed);
+    state.editor = editing::EditorText::with_text(typed);
     state.edit_sequence = state.edit_sequence.saturating_add(1);
     let subject = Some(document);
     deliver_command_from(&mut state, subject, dispatched);
@@ -3886,7 +3885,7 @@ fn text_typed_during_a_background_save_stays_a_draft() {
         .expect("controller")
         .set_draft("= Alpha\n\nsaved body\n")
         .expect("draft");
-    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nsaved body\n");
+    state.editor = editing::EditorText::with_text("= Alpha\n\nsaved body\n");
     let _task = update(&mut state, Message::Save);
     // The background task owns the controller as it was at dispatch.
     let dispatched = state.controller.clone();
@@ -4207,7 +4206,7 @@ fn a_command_that_crosses_an_erasure_generation_clears_cached_content() {
         .expect("controller")
         .set_draft(draft)
         .expect("pre-barrier draft");
-    state.editor = iced::widget::text_editor::Content::with_text(draft);
+    state.editor = editing::EditorText::with_text(draft);
     advance_generation(&state);
     let mut stale_controller = state.controller.as_ref().expect("controller").clone();
     assert!(matches!(

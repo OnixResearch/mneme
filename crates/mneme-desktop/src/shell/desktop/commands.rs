@@ -2385,7 +2385,7 @@ fn apply_failure_state(
     if failure.is_unavailable {
         // The open note became suppressed: its source, and every panel derived
         // from it, may not stay on screen.
-        state.editor = iced::widget::text_editor::Content::new();
+        state.editor = editing::EditorText::default();
     } else {
         // The failure kept the recoverable draft; the user's own typing since
         // the command started still wins over it.

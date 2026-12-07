@@ -343,7 +343,360 @@ fn embed_update_leaves_citations_code_and_other_embeds_unchanged() {
         "![drawing]({new})\n[exact citation]({old})\n`![literal]({old})`\n```md\n![code]({old})\n```\nimage::{new}[drawing]\n"
     );
     assert_eq!(
-        replace_embeds(&source, old, new).as_deref(),
+        replace_embeds(&source, mneme_notes::Format::Markdown, old, new).as_deref(),
         Some(expected.as_str())
+    );
+}
+
+const OLD_INK: &str = "mneme-ink:11111111111111111111111111111111/22222222222222222222222222222222";
+const NEW_INK: &str = "mneme-ink:11111111111111111111111111111111/33333333333333333333333333333333";
+
+/// `source` with every `OLD` replaced by the old target and every `NEW` by the new one.
+fn with_targets(source: &str) -> String {
+    source.replace("OLD", OLD_INK).replace("NEW", NEW_INK)
+}
+
+fn markdown_embeds(source: &str) -> Option<String> {
+    replace_embeds(
+        &with_targets(source),
+        mneme_notes::Format::Markdown,
+        OLD_INK,
+        NEW_INK,
+    )
+}
+
+#[test]
+fn a_markdown_thematic_break_is_not_code() {
+    assert_eq!(
+        markdown_embeds("![first](OLD)\n\n----\n\n![second](OLD)\n"),
+        Some(with_targets("![first](NEW)\n\n----\n\n![second](NEW)\n"))
+    );
+    assert_eq!(
+        markdown_embeds("Intro\n\n----\n\n![drawing](OLD)\n"),
+        Some(with_targets("Intro\n\n----\n\n![drawing](NEW)\n"))
+    );
+}
+
+#[test]
+fn an_ordered_item_not_numbered_one_leaves_a_following_fence_top_level() {
+    assert_eq!(
+        markdown_embeds("paragraph\n2. ordinary\n   ~~~\n![code](OLD)\n"),
+        None,
+        "`2.` continues the paragraph, so the fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("paragraph\n1. ordinary\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "paragraph\n1. ordinary\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the item numbered 1 holds the fence, and the line ends both"
+    );
+}
+
+#[test]
+fn an_indented_rule_does_not_end_an_inline_code_span() {
+    assert_eq!(
+        markdown_embeds("start ``open\n    ___\n![code](OLD)\nend``\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("start ``open\n   ___\n![prose](OLD)\nend``\n"),
+        Some(with_targets("start ``open\n   ___\n![prose](NEW)\nend``\n"))
+    );
+}
+
+#[test]
+fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
+    assert_eq!(
+        markdown_embeds("-\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+        None,
+        "the fence is top-level, so it holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("-\n\n  ~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "-\n\n  ~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn an_empty_item_after_another_list_ends_before_its_fence() {
+    assert_eq!(
+        markdown_embeds("- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n"),
+        None,
+        "`+` starts its own empty item, so the fence is top-level"
+    );
+    assert_eq!(
+        markdown_embeds("- a\n+\n\n  ~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "- a\n+\n\n  ~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_link_reference_definition_over_lines_does_not_join_the_next_paragraph() {
+    assert_eq!(
+        markdown_embeds("[ref]:\n /a`b\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the definition ends at its destination, so the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[ref]:\n /a\n2. list\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "[ref]:\n /a\n2. list\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the list opens after the definition, and the line ends its fence"
+    );
+}
+
+#[test]
+fn a_link_reference_definition_does_not_join_the_next_paragraph() {
+    assert_eq!(
+        markdown_embeds("[ref]: /a`b\n`![ink](OLD)`\n"),
+        None,
+        "the span on the second line holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[ref]: /url\n2. list\n   ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "[ref]: /url\n2. list\n   ~~~\n![prose](NEW)\n"
+        )),
+        "the list opens after the definition, and the line ends its fence"
+    );
+}
+
+#[test]
+fn a_setext_underline_ends_a_label_before_the_next_definition() {
+    assert_eq!(
+        markdown_embeds("[a\n===\n[r]: /x`y\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "`[a` is a heading, so `[r]:` defines and the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("[a\n===\n[r]: /x`y\n`![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets(
+            "[a\n===\n[r]: /x`y\n`![code](OLD)` ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_fence_marker_inside_an_html_comment_opens_nothing() {
+    assert_eq!(
+        markdown_embeds("<!--\n~~~\n-->\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n"),
+        None,
+        "the real fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("<!--\n~~~\n-->\n\n~~~\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "<!--\n~~~\n-->\n\n~~~\n![code](OLD)\n~~~\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_backtick_in_a_link_destination_opens_no_code_span() {
+    assert_eq!(
+        markdown_embeds("[x](/a`b)\n`[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the link forms first, so the next line's span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("<http://a`b> `![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets("<http://a`b> `![code](OLD)` ![prose](NEW)\n"))
+    );
+}
+
+#[test]
+fn a_lone_raw_text_closing_tag_starts_an_html_block() {
+    assert_eq!(
+        markdown_embeds("</pre>\n~~~\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n"),
+        None,
+        "the first `~~~` is the block's, so the real fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("</pre>\n~~~\n\n~~~\n![code](OLD)\n~~~\nafter [[Edit]] ![prose](OLD)\n"),
+        Some(with_targets(
+            "</pre>\n~~~\n\n~~~\n![code](OLD)\n~~~\nafter [[Edit]] ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_quoted_link_destination_on_the_next_line_skips_the_quote_marker() {
+    assert_eq!(
+        markdown_embeds("> [x](\n> /a`b)\n> `[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the `>` is the quote's, so the link ends and the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("> [x](\n> /a`b)\n> `![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets(
+            "> [x](\n> /a`b)\n> `![code](OLD)` ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn markdown_fenced_code_follows_the_shared_fence_rule() {
+    assert_eq!(
+        markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("~~~\n```\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets("~~~\n```\n![code](OLD)\n~~~\n![prose](NEW)\n"))
+    );
+    assert_eq!(
+        markdown_embeds("```\n~~~\n![code](OLD)\n``` not a closer\n![code](OLD)\n"),
+        None
+    );
+}
+
+#[test]
+fn asciidoc_listing_literal_and_comment_blocks_keep_their_embeds() {
+    let source = with_targets(
+        "image::OLD[drawing]\n----\nimage::OLD[listing]\n----\n....\nimage::OLD[literal]\n....\n////\nimage::OLD[comment]\n////\n",
+    );
+    let expected = with_targets(
+        "image::NEW[drawing]\n----\nimage::OLD[listing]\n----\n....\nimage::OLD[literal]\n....\n////\nimage::OLD[comment]\n////\n",
+    );
+    assert_eq!(
+        replace_embeds(&source, mneme_notes::Format::AsciiDoc, OLD_INK, NEW_INK),
+        Some(expected)
+    );
+}
+
+fn asciidoc_embeds(source: &str) -> Option<String> {
+    replace_embeds(
+        &with_targets(source),
+        mneme_notes::Format::AsciiDoc,
+        OLD_INK,
+        NEW_INK,
+    )
+}
+
+#[test]
+fn a_run_followed_by_a_no_break_space_does_not_close_a_markdown_fence() {
+    assert_eq!(
+        markdown_embeds("```\n![code](OLD)\n```\u{a0}\n![code](OLD)\n```\n![prose](OLD)\n"),
+        Some(with_targets(
+            "```\n![code](OLD)\n```\u{a0}\n![code](OLD)\n```\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn multi_backtick_code_spans_keep_their_embeds() {
+    assert_eq!(
+        markdown_embeds("``![not](OLD)`` ```a `` ![not](OLD)``` ![yes](OLD)\n"),
+        Some(with_targets(
+            "``![not](OLD)`` ```a `` ![not](OLD)``` ![yes](NEW)\n"
+        ))
+    );
+    assert_eq!(
+        markdown_embeds("`` ![yes](OLD) `\n"),
+        Some(with_targets("`` ![yes](NEW) `\n"))
+    );
+    assert_eq!(
+        asciidoc_embeds("``image::OLD[not]`` image::OLD[yes]\n"),
+        Some(with_targets("``image::OLD[not]`` image::NEW[yes]\n"))
+    );
+}
+
+#[test]
+fn an_asciidoc_block_closes_only_at_its_own_delimiter() {
+    assert_eq!(
+        asciidoc_embeds("----\n....\nimage::OLD[listing]\n----\nimage::OLD[after]\n"),
+        Some(with_targets(
+            "----\n....\nimage::OLD[listing]\n----\nimage::NEW[after]\n"
+        ))
+    );
+    assert_eq!(
+        asciidoc_embeds("//// explanation\nimage::OLD[prose]\n"),
+        Some(with_targets("//// explanation\nimage::NEW[prose]\n"))
+    );
+}
+
+#[test]
+fn asciidoc_comment_lines_keep_their_embeds() {
+    assert_eq!(
+        asciidoc_embeds("// image::OLD[comment]\nimage::OLD[prose]\n"),
+        Some(with_targets("// image::OLD[comment]\nimage::NEW[prose]\n"))
+    );
+}
+
+#[test]
+fn fences_follow_their_containers_in_order() {
+    // A quote inside a list item: the indented quoted line is code.
+    assert_eq!(
+        markdown_embeds("- > ~~~\n  > ![code](OLD)\n  > ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "- > ~~~\n  > ![code](OLD)\n  > ~~~\n![prose](NEW)\n"
+        ))
+    );
+    // An unquoted line ends the quote and its fence.
+    assert_eq!(
+        markdown_embeds("> ~~~\n> ![code](OLD)\n![prose](OLD)\n"),
+        Some(with_targets("> ~~~\n> ![code](OLD)\n![prose](NEW)\n"))
+    );
+}
+
+#[test]
+fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
+    assert_eq!(
+        markdown_embeds("a ``open\n![code](OLD)\nclose`` ![prose](OLD)\n"),
+        Some(with_targets(
+            "a ``open\n![code](OLD)\nclose`` ![prose](NEW)\n"
+        ))
+    );
+    assert_eq!(
+        markdown_embeds("\\` ![prose](OLD) `![code](OLD)`\n"),
+        Some(with_targets("\\` ![prose](NEW) `![code](OLD)`\n"))
+    );
+    assert_eq!(
+        markdown_embeds("---\nnotes: |\n  ~~~\n---\n~~~\n![code](OLD)\n~~~\n"),
+        None,
+        "front matter does not reverse the body's fence state"
+    );
+}
+
+#[test]
+fn a_fence_nine_containers_deep_is_not_closed_by_one_eight_deep() {
+    let nine = "> ".repeat(9);
+    let eight = "> ".repeat(8);
+    assert_eq!(
+        markdown_embeds(&format!("{nine}~~~\n{eight}~~~\n{eight}![code](OLD)\n")),
+        None,
+        "the eight-deep run opens a fence of its own"
+    );
+}
+
+#[test]
+fn a_lone_underscore_continues_an_inline_code_span() {
+    assert_eq!(
+        markdown_embeds("start ``open\n_\n![code](OLD)\nend``\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("start ``open\n___\n![prose](OLD)\nend``\n"),
+        Some(with_targets("start ``open\n___\n![prose](NEW)\nend``\n")),
+        "three underscores are a thematic break that ends the paragraph"
+    );
+}
+
+#[test]
+fn only_image_targets_with_a_plain_unescaped_label_are_embeds() {
+    let links = "[a](OLD) ".repeat(50);
+    assert_eq!(
+        markdown_embeds(&format!(
+            "{links}![c](OLD) [d](OLD) ![e [x](y) f](OLD) \\![g](OLD) ![h](OLD)\n"
+        )),
+        Some(with_targets(&format!(
+            "{links}![c](NEW) [d](OLD) ![e [x](y) f](OLD) \\![g](OLD) ![h](NEW)\n"
+        )))
     );
 }

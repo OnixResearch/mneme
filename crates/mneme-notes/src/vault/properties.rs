@@ -237,7 +237,7 @@ pub fn set(source: &str, format: crate::Format, name: &str, value: &str) -> Opti
 /// `source` without property `name`; `None` when the note has no such
 /// property.
 pub fn remove(source: &str, format: crate::Format, name: &str) -> Option<String> {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = crate::lines::of(source).collect();
     let range = match format {
         crate::Format::Markdown => markdown_entry(&lines, name)?,
         crate::Format::AsciiDoc => asciidoc_entry(&lines, name)?,
@@ -336,18 +336,10 @@ fn unquote(value: &str) -> String {
         .to_owned()
 }
 /// The lines of the front matter block, without its fences, when the note
-/// starts with one that closes.
+/// starts with one that closes, as [`crate::frontmatter`] finds it.
 fn front_matter_range(lines: &[&str]) -> Option<std::ops::Range<usize>> {
-    if lines.first().map(|line| line.trim_end()) != Some("---") {
-        return None;
-    }
-    let close = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, line)| matches!(line.trim_end(), "---" | "..."))
-        .map(|(index, _)| index)?;
-    Some(1..close)
+    let count = crate::frontmatter::line_count(lines)?;
+    Some(1..count.saturating_sub(1))
 }
 
 /// The `name: value` split of a front matter line that starts a field.
@@ -361,7 +353,7 @@ fn field(line: &str) -> Option<(&str, &str)> {
 }
 
 fn markdown(source: &str) -> Vec<Property> {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = crate::lines::of(source).collect();
     let Some(range) = front_matter_range(&lines) else {
         return Vec::new();
     };
@@ -424,7 +416,7 @@ fn attribute(line: &str) -> Option<(&str, &str)> {
 }
 
 fn asciidoc(source: &str) -> Vec<Property> {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = crate::lines::of(source).collect();
     lines
         .get(asciidoc_header(&lines))
         .unwrap_or_default()
@@ -467,20 +459,32 @@ fn asciidoc_entry(lines: &[&str], name: &str) -> Option<std::ops::Range<usize>> 
 }
 
 /// `lines` with `range` replaced by `replacement` (one line, without its
-/// newline).
+/// newline), which ends as the line it replaces or comes before does, or
+/// else as the line before it: `\n`, `\r\n` or a bare `\r`.
 fn splice(lines: &[&str], range: std::ops::Range<usize>, replacement: &str) -> String {
+    let ending = lines
+        .get(range.start)
+        .or_else(|| {
+            range
+                .start
+                .checked_sub(1)
+                .and_then(|before| lines.get(before))
+        })
+        .map(|line| crate::lines::ending(line))
+        .filter(|ending| !ending.is_empty())
+        .unwrap_or("\n");
     let mut text = String::with_capacity(
         lines
             .iter()
             .map(|line| line.len())
             .sum::<usize>()
             .saturating_add(replacement.len())
-            .saturating_add(1),
+            .saturating_add(ending.len()),
     );
     for (index, line) in lines.iter().enumerate() {
         if index == range.start {
             text.push_str(replacement);
-            text.push('\n');
+            text.push_str(ending);
         }
         if !range.contains(&index) {
             text.push_str(line);
@@ -488,25 +492,33 @@ fn splice(lines: &[&str], range: std::ops::Range<usize>, replacement: &str) -> S
     }
     if range.start >= lines.len() {
         text.push_str(replacement);
-        text.push('\n');
+        text.push_str(ending);
     }
     text
 }
 
 fn set_markdown(source: &str, name: &str, value: &str) -> String {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = crate::lines::of(source).collect();
     let line = format!("{name}: {value}");
     if let Some(existing) = markdown_entry(&lines, name) {
         return splice(&lines, existing, &line);
     }
     match front_matter_range(&lines) {
         Some(range) => splice(&lines, range.end..range.end, &line),
-        None => format!("---\n{line}\n---\n{source}"),
+        None => {
+            // The new header ends its lines as the note ends its first.
+            let ending = lines
+                .first()
+                .map(|first| crate::lines::ending(first))
+                .filter(|ending| !ending.is_empty())
+                .unwrap_or("\n");
+            format!("---{ending}{line}{ending}---{ending}{source}")
+        }
     }
 }
 
 fn set_asciidoc(source: &str, name: &str, value: &str) -> String {
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let lines: Vec<&str> = crate::lines::of(source).collect();
     let line = format!(":{name}: {value}");
     if let Some(existing) = asciidoc_entry(&lines, name) {
         return splice(&lines, existing, &line);
@@ -570,6 +582,31 @@ mod tests {
     fn writing_replaces_adds_creates_and_removes_entries() {
         let source = "---\nstatus: todo\nowners:\n  - Ann\n---\nBody\n";
         let markdown = crate::Format::Markdown;
+        let bare = "---\rstatus: todo\rowners:\r  - Ann\r---\r# Real\r";
+        assert_eq!(
+            shown(&of_source(bare, markdown)),
+            vec![
+                ("status", "todo", Kind::Text),
+                ("owners", "Ann", Kind::List)
+            ]
+        );
+        assert_eq!(
+            set(bare, markdown, "due", "2026-06-01").as_deref(),
+            Some("---\rstatus: todo\rowners:\r  - Ann\rdue: 2026-06-01\r---\r# Real\r"),
+            "a bare-CR header gains the entry instead of a second header"
+        );
+        assert_eq!(
+            set(bare, markdown, "status", "done").as_deref(),
+            Some("---\rstatus: done\rowners:\r  - Ann\r---\r# Real\r")
+        );
+        assert_eq!(
+            remove(bare, markdown, "owners").as_deref(),
+            Some("---\rstatus: todo\r---\r# Real\r")
+        );
+        assert_eq!(
+            set("Body\r\n", markdown, "status", "todo").as_deref(),
+            Some("---\r\nstatus: todo\r\n---\r\nBody\r\n")
+        );
         assert_eq!(
             set(source, markdown, "status", "done").as_deref(),
             Some("---\nstatus: done\nowners:\n  - Ann\n---\nBody\n")

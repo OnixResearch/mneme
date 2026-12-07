@@ -2359,7 +2359,7 @@ fn note_editor_body(
                 state.editing.vim,
             ))
             .highlight_with::<editing::SourceHighlighter>(
-                editing::source_settings(state, format),
+                editing::source_settings(state, format, &state.editor),
                 editing::source_format,
             )
             .style(mneme_desktop::design::editor_style)
@@ -2543,7 +2543,7 @@ fn part_editor(state: &State) -> iced::Element<'_, Message> {
                 state.editing.vim,
             ))
             .highlight_with::<editing::SourceHighlighter>(
-                editing::source_settings(state, format),
+                editing::source_settings(state, format, &state.editing.part_editor),
                 editing::source_format,
             )
             .style(mneme_desktop::design::editor_style)

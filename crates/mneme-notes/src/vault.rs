@@ -603,7 +603,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         crate::ports::NoteText::Text(text) if text.len() <= INDEX_SOURCE_LIMIT => (
             crate::linking::tags::of_source(text, format),
             properties::of_source(text, format),
-            sync::has_merge_markers(text),
+            sync::has_merge_markers(text, format),
         ),
         crate::ports::NoteText::Text(_) | crate::ports::NoteText::Unavailable(_) => {
             (Vec::new(), Vec::new(), false)

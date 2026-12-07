@@ -60,48 +60,73 @@ pub fn encode(document: &mneme_notes::ink::Document) -> Result<Vec<u8>, String> 
 }
 
 /// Update ink embeds only. A bare target, ordinary hyperlink, quoted citation,
-/// or target inside code remains pinned to its exact original revision.
-pub fn replace_embeds(source: &str, old: &str, new: &str) -> Option<String> {
-    let mut output = String::with_capacity(source.len());
-    let mut is_fenced = false;
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```")
-            || trimmed.starts_with("~~~")
-            || trimmed.trim_end() == "----"
-            || trimmed.trim_end() == "...."
-        {
-            is_fenced = !is_fenced;
-        }
-        if !is_fenced {
-            let mut line_copied = 0;
-            for (at, _) in line.match_indices(old) {
-                let before = &line[..at];
-                let after = &line[at + old.len()..];
-                let is_asciidoc = (before.ends_with("image::") || before.ends_with("image:"))
-                    && after.starts_with('[')
-                    && before.bytes().filter(|byte| *byte == b'`').count() % 2 == 0;
-                let is_markdown = before.ends_with("](")
-                    && after.starts_with(')')
-                    && before.rfind("![").is_some_and(|start| {
-                        let label = &before[start + 2..before.len() - 2];
-                        !label.contains("](")
-                            && !label.contains('`')
-                            && !before[..start].ends_with('\\')
-                            && before[..start].bytes().filter(|byte| *byte == b'`').count() % 2 == 0
-                    });
-                if is_asciidoc || is_markdown {
-                    output.push_str(&line[line_copied..at]);
-                    output.push_str(new);
-                    line_copied = at + old.len();
-                }
+/// or target inside code remains pinned to its exact original revision. Code
+/// is what [`mneme_notes::linking::map_prose`] says it is in `format`:
+/// Markdown fenced code, AsciiDoc listing, literal and comment blocks and
+/// comment lines, and inline code spans across the lines of a paragraph, so
+/// this only ever sees text outside code, one line's piece at a time.
+pub fn replace_embeds(
+    source: &str,
+    format: mneme_notes::Format,
+    old: &str,
+    new: &str,
+) -> Option<String> {
+    let output = mneme_notes::linking::map_prose(source, format, |text, output| {
+        replace_in(text, old, new, output);
+    });
+    (output != source).then_some(output)
+}
+
+/// Append `text`, a piece of one line outside code, with each ink embed of
+/// `old` in it pointed at `new`: an AsciiDoc `image::old[` or `image:old[`,
+/// or a Markdown `![label](old)` whose `!` no backslash escapes.
+///
+/// The label is what lies between the last `![` before the target and the
+/// `](` that ends right before it, and holds no other `](`. One forward pass
+/// remembers the last `![` and the last two `](` it has read, so each
+/// candidate is judged without searching the text before it again.
+fn replace_in(text: &str, old: &str, new: &str, output: &mut String) {
+    let bytes = text.as_bytes();
+    let mut copied = 0;
+    // Every two-byte pair starting before `scanned` has been read.
+    let mut scanned = 0_usize;
+    let mut image: Option<usize> = None;
+    // The latest `](` read, and the one before it.
+    let mut closes: (Option<usize>, Option<usize>) = (None, None);
+    for (at, _) in text.match_indices(old) {
+        // Read every pair that ends by `at`.
+        while scanned.saturating_add(2) <= at {
+            match bytes.get(scanned..scanned.saturating_add(2)) {
+                Some(b"![") => image = Some(scanned),
+                Some(b"](") => closes = (Some(scanned), closes.0),
+                _ => {}
             }
-            output.push_str(&line[line_copied..]);
-        } else {
-            output.push_str(line);
+            scanned = scanned.saturating_add(1);
+        }
+        let before = text.get(..at).unwrap_or_default();
+        let end = at.saturating_add(old.len());
+        let after = text.get(end..).unwrap_or_default();
+        let is_asciidoc =
+            (before.ends_with("image::") || before.ends_with("image:")) && after.starts_with('[');
+        // Before ends with `](`, so the latest `](` is that one and any other
+        // inside the label is the one before it.
+        let is_markdown = before.ends_with("](")
+            && after.starts_with(')')
+            && image.is_some_and(|start| {
+                let has_plain_label = closes.1.is_none_or(|close| close < start.saturating_add(2));
+                let is_escaped = start
+                    .checked_sub(1)
+                    .and_then(|previous| bytes.get(previous))
+                    == Some(&b'\\');
+                has_plain_label && !is_escaped
+            });
+        if is_asciidoc || is_markdown {
+            output.push_str(text.get(copied..at).unwrap_or_default());
+            output.push_str(new);
+            copied = end;
         }
     }
-    (output != source).then_some(output)
+    output.push_str(text.get(copied..).unwrap_or_default());
 }
 
 /// The revision a drafted ink original takes, and the one it replaces.

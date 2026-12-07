@@ -182,32 +182,64 @@ pub(crate) fn innermost(lines: &[&str], code: &[bool], line: usize) -> Option<It
     None
 }
 
-/// Which lines are fenced code or front matter, where nothing is an item.
-pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
-    let mut code = Vec::with_capacity(lines.len());
-    let mut is_front = lines.first().is_some_and(|first| first.trim_end() == "---");
-    let mut fence: Option<(u8, usize)> = None;
-    for (index, text) in lines.iter().enumerate() {
-        let trimmed = text.trim();
-        if is_front {
-            code.push(true);
-            is_front = index == 0 || !matches!(trimmed, "---" | "...");
-            continue;
-        }
-        match fence {
-            Some((character, length)) => {
-                code.push(true);
-                if trimmed.len() >= length && trimmed.bytes().all(|byte| byte == character) {
-                    fence = None;
+/// What a line of a Markdown source is to list structure and to the readers
+/// of its prose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Text: an item when it has a marker, and prose either way.
+    Prose,
+    /// A list item's marker line that opens a fence: an item, whose text
+    /// after the marker is the fence's info string rather than prose.
+    FenceItem,
+    /// Fenced code, a fence or front matter.
+    Code,
+}
+
+/// What each of `lines` is. Front matter is found as
+/// [`crate::frontmatter`] finds it, and the body's fenced code state starts
+/// fresh after it.
+fn kinds(lines: &[&str]) -> Vec<Kind> {
+    let header = crate::frontmatter::line_count(lines).unwrap_or(0);
+    let mut scanner = crate::fence::Scanner::default();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            if index < header {
+                return Kind::Code;
+            }
+            let (next, kind) = std::mem::take(&mut scanner).line(text);
+            scanner = next;
+            match kind {
+                crate::fence::Line::Open { .. } if super::is_markdown_list_item(text) => {
+                    Kind::FenceItem
                 }
+                crate::fence::Line::Open { .. }
+                | crate::fence::Line::Code { .. }
+                | crate::fence::Line::Close => Kind::Code,
+                crate::fence::Line::Text => Kind::Prose,
             }
-            None => {
-                fence = super::markdown_fence(text.trim_start());
-                code.push(fence.is_some());
-            }
-        }
-    }
-    code
+        })
+        .collect()
+}
+
+/// Which lines are fenced code or front matter, where nothing is an item. A
+/// list item whose marker line opens a fence is still an item.
+pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
+    kinds(lines)
+        .into_iter()
+        .map(|kind| kind == Kind::Code)
+        .collect()
+}
+
+/// Which lines are prose that block ids and references are read from: not
+/// fenced code, front matter or a fence, even one on a list item's marker
+/// line.
+pub(crate) fn prose_lines(lines: &[&str]) -> Vec<bool> {
+    kinds(lines)
+        .into_iter()
+        .map(|kind| kind == Kind::Prose)
+        .collect()
 }
 
 /// A Markdown list marker line's indent and the column its text starts at.

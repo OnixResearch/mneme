@@ -1032,7 +1032,7 @@ mod tests {
         let dictionary = synthetic();
         let state = super::highlight::LineState::start(crate::Format::Markdown);
         let (spans, next) = super::spellcheck_line(
-            state,
+            state.clone(),
             "hello bork [[bork]] https://bork.example ftp://bork.example mailto:bork@example.test `bork`",
             &dictionary,
             &[],
@@ -1045,7 +1045,8 @@ mod tests {
             })
             .collect();
         assert_eq!(misses, vec!["bork"]);
-        let (opening, code_state) = super::spellcheck_line(state, "```text", &dictionary, &[]);
+        let (opening, code_state) =
+            super::spellcheck_line(state.clone(), "```text", &dictionary, &[]);
         assert_eq!(opening[0].category, super::highlight::Category::Delimiter);
         let (code, _) = super::spellcheck_line(code_state, "bork", &dictionary, &[]);
         assert!(

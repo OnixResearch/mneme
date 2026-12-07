@@ -62,22 +62,33 @@ pub(crate) fn scan_source(input: ScanInput<'_>) -> Vec<Occurrence> {
         limit,
         found: Vec::with_capacity(limit.min(MENTION_LIMIT)),
     };
-    let mut region = super::Region::Text;
-    let mut offset = 0_usize;
     let mut line_number = 1_usize;
-    for line in source.split_inclusive('\n') {
-        let content = line.trim_end_matches(['\n', '\r']);
-        let (next, is_text) = super::next_region(format, region, content.trim());
-        region = next;
-        if is_text {
-            let excluded = exclusions(content, format);
-            scan = scan.line(content, offset, line_number, &excluded);
+    for stretch in super::prose::stretches(source, format) {
+        let mut code = super::prose::CodeSpans::of(&stretch);
+        let mut offset = 0_usize;
+        for line in crate::lines::of(stretch.text) {
+            if stretch.role != super::prose::Role::Code {
+                let content = crate::lines::without_ending(line);
+                let (next, within) = code.within(offset..offset.saturating_add(content.len()));
+                code = next;
+                let inline = within
+                    .into_iter()
+                    .map(|span| span.start.saturating_sub(offset)..span.end.saturating_sub(offset))
+                    .collect();
+                let excluded = exclusions(content, format, inline);
+                scan = scan.line(
+                    content,
+                    stretch.start.saturating_add(offset),
+                    line_number,
+                    &excluded,
+                );
+                if scan.found.len() >= limit {
+                    return scan.found;
+                }
+            }
+            offset = offset.saturating_add(line.len());
+            line_number = line_number.saturating_add(1);
         }
-        if scan.found.len() >= limit {
-            break;
-        }
-        offset = offset.saturating_add(line.len());
-        line_number = line_number.saturating_add(1);
     }
     scan.found
 }
@@ -264,11 +275,17 @@ fn excerpt(line: &str, start: usize, end: usize) -> String {
     excerpt
 }
 
-/// Source ranges that cannot contain unlinked prose occurrences.
-fn exclusions(line: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
-    let mut spans = delimiter_spans(line, b'`');
+/// Source ranges of `line` that cannot contain unlinked prose occurrences:
+/// its parts of the inline code spans of its paragraph, `inline`, and its
+/// passthroughs and links.
+fn exclusions(
+    line: &str,
+    format: crate::Format,
+    inline: Vec<std::ops::Range<usize>>,
+) -> Vec<std::ops::Range<usize>> {
+    let mut spans = inline;
     if format == crate::Format::AsciiDoc {
-        spans.extend(delimiter_spans(line, b'+'));
+        spans.extend(super::delimited_spans(line, b'+'));
     }
     for span in super::link_spans(line, format) {
         if super::parse_wiki_target(&line[span.clone()], format).is_some() {
@@ -296,53 +313,6 @@ fn merge_spans(spans: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>
         }
     }
     merged
-}
-
-/// Inline code delimited by equal-length runs of one marker.
-fn delimiter_spans(line: &str, marker: u8) -> Vec<std::ops::Range<usize>> {
-    let bytes = line.as_bytes();
-    let mut spans = Vec::with_capacity(bytes.iter().filter(|byte| **byte == marker).count() / 2);
-    let mut position = 0_usize;
-    while position < bytes.len() {
-        if bytes[position] != marker {
-            position = position.saturating_add(1);
-            continue;
-        }
-        let opening_end = run_end(bytes, position, marker);
-        let run = opening_end.saturating_sub(position);
-        let Some(closing) = matching_run(bytes, opening_end, marker, run) else {
-            position = opening_end;
-            continue;
-        };
-        let end = run_end(bytes, closing, marker);
-        spans.push(position..end);
-        position = end;
-    }
-    spans
-}
-
-fn run_end(bytes: &[u8], start: usize, marker: u8) -> usize {
-    let mut end = start;
-    while bytes.get(end) == Some(&marker) {
-        end = end.saturating_add(1);
-    }
-    end
-}
-
-fn matching_run(bytes: &[u8], start: usize, marker: u8, length: usize) -> Option<usize> {
-    let mut position = start;
-    while position < bytes.len() {
-        if bytes[position] != marker {
-            position = position.saturating_add(1);
-            continue;
-        }
-        let end = run_end(bytes, position, marker);
-        if end.saturating_sub(position) >= length {
-            return Some(position);
-        }
-        position = end;
-    }
-    None
 }
 
 /// Markdown inline links, images, reference links and link definitions.

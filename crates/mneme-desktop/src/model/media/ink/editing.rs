@@ -495,7 +495,8 @@ impl Session {
                 "note content changed independently; embed the saved target explicitly".to_owned(),
             ));
         }
-        let updated = replace_embeds(source, &old, &new).ok_or_else(|| {
+        let format = mneme_notes::Format::of_path(&controller.state().path);
+        let updated = replace_embeds(source, format, &old, &new).ok_or_else(|| {
             crate::model::UiError::Conflict(
                 "the note has no editable ink embed; exact citations were not redirected"
                     .to_owned(),
