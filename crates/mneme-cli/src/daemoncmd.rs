@@ -1,0 +1,140 @@
+//! Persistent multi-client daemon (`mnemed`, issue #174).
+//!
+//! One process keeps one hot [`coordinator::Coordinator`] per workspace root:
+//! warm read results keyed by `(revision, eligibility generation, scope,
+//! request)`, a shared verified-record cache, concurrent readers over SQLite
+//! WAL, and one serialized writer so concurrent clients never contend for the
+//! SQLite write lock. Every cached read is re-checked under the workspace
+//! eligibility guard before it is served, and any revision or erasure-barrier
+//! advance clears the warm state and is broadcast to subscribers before a read
+//! at the new state is answered.
+//!
+//! Transports: a private Unix socket (default), an optional bearer-token
+//! loopback Streamable HTTP MCP endpoint, and a thin stdio MCP proxy. The
+//! module is self-contained (it names no `crate::` item) so that the `mneme`
+//! binary (`mneme daemon …`) and the standalone `mnemed` binary compile the
+//! same source.
+
+#[path = "daemoncmd/coordinator.rs"]
+mod coordinator;
+#[path = "daemoncmd/events.rs"]
+mod events;
+#[path = "daemoncmd/http.rs"]
+mod http;
+#[path = "daemoncmd/mcp.rs"]
+mod mcp;
+#[path = "daemoncmd/protocol.rs"]
+mod protocol;
+#[path = "daemoncmd/proxy.rs"]
+mod proxy;
+#[path = "daemoncmd/recall.rs"]
+mod recall;
+#[path = "daemoncmd/server.rs"]
+mod server;
+#[path = "daemoncmd/wire.rs"]
+mod wire;
+
+/// Daemon subcommands shared by `mneme daemon` and `mnemed`.
+#[derive(clap::Subcommand)]
+pub(crate) enum Command {
+    /// Serve the workspace named by a session over a private Unix socket and,
+    /// optionally, an authenticated loopback Streamable HTTP MCP endpoint.
+    Serve(ServeArgs),
+    /// Print the running daemon's revision, generation and cache counters.
+    Status(StatusArgs),
+    /// Forward stdio JSON-RPC MCP to the running daemon within one scope.
+    Proxy(ProxyArgs),
+}
+
+/// Options for `daemon serve`.
+#[derive(clap::Args)]
+pub(crate) struct ServeArgs {
+    /// Operator-authored session document: principal, workspace and scope grant.
+    #[arg(long)]
+    session: std::path::PathBuf,
+    /// Unix socket path; defaults to `$XDG_RUNTIME_DIR/mneme/mnemed.sock`.
+    #[arg(long)]
+    socket: Option<std::path::PathBuf>,
+    /// Loopback address for the Streamable HTTP MCP endpoint (`127.0.0.1:<port>`).
+    #[arg(long)]
+    http: Option<std::net::SocketAddr>,
+    /// Bearer token file for HTTP; a fresh `0600` token file is written when absent.
+    #[arg(long, requires = "http")]
+    token_file: Option<std::path::PathBuf>,
+    /// Scope the HTTP endpoint may serve; repeatable and required with `--http`.
+    #[arg(long = "http-scope", requires = "http")]
+    http_scopes: Vec<String>,
+}
+
+/// Options for `daemon status`.
+#[derive(clap::Args)]
+pub(crate) struct StatusArgs {
+    /// Unix socket path; defaults to `$XDG_RUNTIME_DIR/mneme/mnemed.sock`.
+    #[arg(long)]
+    socket: Option<std::path::PathBuf>,
+}
+
+/// Options for `daemon proxy`.
+#[derive(clap::Args)]
+pub(crate) struct ProxyArgs {
+    /// Unix socket path; defaults to `$XDG_RUNTIME_DIR/mneme/mnemed.sock`.
+    #[arg(long)]
+    socket: Option<std::path::PathBuf>,
+    /// The one scope this proxy session is bound to.
+    #[arg(long)]
+    scope: String,
+    /// Serve in-process when no daemon is listening (requires `--session`).
+    #[arg(long, requires = "session")]
+    fallback_embedded: bool,
+    /// Session document for the embedded fallback.
+    #[arg(long)]
+    session: Option<std::path::PathBuf>,
+}
+
+/// A daemon failure reported to the operator.
+#[derive(Debug)]
+pub(crate) struct DaemonError(String);
+
+impl DaemonError {
+    fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Execute one daemon subcommand.
+pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, DaemonError> {
+    match command {
+        Command::Serve(args) => server::serve(&args),
+        Command::Status(args) => proxy::status(&args),
+        Command::Proxy(args) => proxy::run(&args),
+    }
+}
+
+/// The explicit socket, or the per-user runtime default.
+fn socket_path(explicit: Option<&std::path::Path>) -> Result<std::path::PathBuf, DaemonError> {
+    if let Some(path) = explicit {
+        return Ok(path.to_path_buf());
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| DaemonError::new("--socket is required when XDG_RUNTIME_DIR is unset"))?;
+    Ok(std::path::PathBuf::from(runtime)
+        .join("mneme")
+        .join("mnemed.sock"))
+}
+
+/// Parse one `class:local` scope label.
+fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, DaemonError> {
+    let (class, local) = text
+        .split_once(':')
+        .ok_or_else(|| DaemonError::new("scope must be class:local"))?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| DaemonError::new(format!("unknown scope class {class}")))?;
+    mneme_core::ScopeId::new(class, local).map_err(DaemonError::new)
+}

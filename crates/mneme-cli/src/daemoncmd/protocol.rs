@@ -1,0 +1,232 @@
+//! Newline-delimited JSON frames on the daemon's Unix socket.
+//!
+//! A connection carries one request frame and one response frame; a
+//! subscription answers with an acknowledgement and then streams event
+//! frames. A frame is one line of JSON of at most [`MAX_FRAME_BYTES`], read
+//! and written under the fixed overall deadline of [`super::wire`]. Wire integers are
+//! fixed-width `u32`/`u64`. Every document is parsed with duplicate object
+//! members refused at every depth, so a repeated `scope` can never be read two
+//! ways by two layers.
+
+use serde::de::Error as _;
+
+/// Wire protocol version carried by every frame.
+const VERSION: u32 = 1;
+
+/// Largest frame accepted or sent, excluding its newline.
+const MAX_FRAME_BYTES: u32 = 4 * 1024 * 1024;
+
+const READ_CHUNK_BYTES: usize = 16 * 1024;
+
+fn max_frame_bytes() -> usize {
+    MAX_FRAME_BYTES as usize
+}
+
+/// What a request frame asks the daemon to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Operation {
+    /// Answer one JSON-RPC MCP message within the requested scope.
+    Mcp,
+    /// Report revision, generation and cache counters.
+    Status,
+    /// Stream invalidation events until the peer leaves or falls behind.
+    Subscribe,
+}
+
+/// One decoded request frame.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    v: u32,
+    pub(super) op: Operation,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
+    #[serde(default)]
+    pub(super) body: Option<serde_json::Value>,
+}
+
+/// Decode one request frame, refusing duplicate members and other versions.
+pub(super) fn parse_request(text: &str) -> Result<Request, String> {
+    let value = parse_unique(text)?;
+    let request: Request =
+        serde_json::from_value(value).map_err(|error| format!("malformed request: {error}"))?;
+    if request.v != VERSION {
+        return Err(format!(
+            "unsupported protocol version; this daemon speaks {VERSION}"
+        ));
+    }
+    Ok(request)
+}
+
+/// Encode one request frame.
+pub(super) fn request_frame(
+    op: Operation,
+    scope: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let mut frame = serde_json::json!({ "v": VERSION, "op": op });
+    if let Some(object) = frame.as_object_mut() {
+        if let Some(scope) = scope {
+            object.insert("scope".to_owned(), serde_json::Value::from(scope));
+        }
+        if let Some(body) = body {
+            object.insert("body".to_owned(), body.clone());
+        }
+    }
+    frame
+}
+
+/// A successful response carrying `value` under `member`.
+pub(super) fn accepted(member: &str, value: serde_json::Value) -> serde_json::Value {
+    let mut frame = serde_json::Map::new();
+    frame.insert("v".to_owned(), serde_json::Value::from(VERSION));
+    frame.insert("ok".to_owned(), serde_json::Value::Bool(true));
+    frame.insert(member.to_owned(), value);
+    serde_json::Value::Object(frame)
+}
+
+/// A refused request; the message never names vault content.
+pub(super) fn refusal(message: &str) -> serde_json::Value {
+    serde_json::json!({ "v": VERSION, "ok": false, "error": message })
+}
+
+/// Buffered reader of newline-terminated frames.
+#[derive(Default)]
+pub(super) struct FrameReader {
+    pending: Vec<u8>,
+}
+
+impl FrameReader {
+    /// The next frame, `None` when the peer closed cleanly between frames.
+    pub(super) fn next<S: super::wire::Timed>(
+        &mut self,
+        stream: &mut S,
+    ) -> Result<Option<String>, String> {
+        loop {
+            if let Some(line) = self.take_line()? {
+                return Ok(Some(line));
+            }
+            let mut chunk = [0_u8; READ_CHUNK_BYTES];
+            let read = super::wire::read_some(stream, &mut chunk)?;
+            if read == 0 {
+                if self.pending.is_empty() {
+                    return Ok(None);
+                }
+                return Err("peer closed the connection mid-frame".to_owned());
+            }
+            self.pending.extend_from_slice(&chunk[..read]);
+        }
+    }
+
+    fn take_line(&mut self) -> Result<Option<String>, String> {
+        let limit = max_frame_bytes();
+        let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') else {
+            if self.pending.len() > limit {
+                return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
+            }
+            return Ok(None);
+        };
+        if end > limit {
+            return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
+        }
+        let mut line: Vec<u8> = self.pending.drain(..=end).collect();
+        line.pop();
+        String::from_utf8(line)
+            .map(Some)
+            .map_err(|_| "frame is not UTF-8".to_owned())
+    }
+}
+
+/// Write one frame and its newline.
+pub(super) fn write_frame<S: super::wire::Timed>(
+    stream: &mut S,
+    frame: &serde_json::Value,
+) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(frame).map_err(|error| format!("encode: {error}"))?;
+    if bytes.len() > max_frame_bytes() {
+        return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
+    }
+    bytes.push(b'\n');
+    super::wire::write_all(stream, &bytes)
+}
+
+/// Parse one JSON document, refusing a duplicate object member at any depth.
+pub(super) fn parse_unique(text: &str) -> Result<serde_json::Value, String> {
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let Unique(value) = serde::Deserialize::deserialize(&mut deserializer)
+        .map_err(|error| format!("invalid JSON: {error}"))?;
+    deserializer
+        .end()
+        .map_err(|error| format!("invalid JSON: {error}"))?;
+    Ok(value)
+}
+
+/// A JSON value whose objects carry each member name at most once.
+struct Unique(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueVisitor).map(Unique)
+    }
+}
+
+struct UniqueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
+    type Value = serde_json::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value without duplicate object members")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Bool(value))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::from(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::from(value))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+        serde_json::Number::from_f64(value)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| E::custom("non-finite number"))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::from(value))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::String(value))
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(serde_json::Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Unique(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(serde_json::Value::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(name) = map.next_key::<String>()? {
+            let Unique(value) = map.next_value()?;
+            if object.contains_key(&name) {
+                return Err(A::Error::custom(format!("duplicate member {name:?}")));
+            }
+            object.insert(name, value);
+        }
+        Ok(serde_json::Value::Object(object))
+    }
+}

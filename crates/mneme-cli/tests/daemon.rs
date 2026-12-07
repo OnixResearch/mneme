@@ -1,0 +1,910 @@
+//! Persistent multi-client daemon (`mnemed`, issue #174) end to end.
+//!
+//! Every test drives the real `mnemed` and `mneme` binaries against a fresh
+//! workspace: concurrent Unix-socket clients, the authenticated loopback
+//! Streamable HTTP MCP endpoint, erasure-barrier invalidation with its live
+//! event, and the thin stdio proxy with its embedded fallback.
+
+use std::io::{BufRead as _, Read as _, Write as _};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const AT: &str = "1970-01-01T00:00:00.000002Z";
+const CEDAR: &str = "project:cedar";
+const CLIENTS: u8 = 16;
+const WRITES_PER_CLIENT: u8 = 4;
+const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn fail(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
+    message.into().into()
+}
+
+fn scope() -> TestResult<mneme_core::ScopeId> {
+    Ok(mneme_core::ScopeId::new(
+        mneme_core::ScopeClass::Project,
+        "cedar",
+    )?)
+}
+
+fn symbol(name: &str) -> mneme_core::Symbol {
+    mneme_core::Symbol::from(name)
+}
+
+/// One tagged `mneme.agent-command` document.
+fn command(operation: &str, payload: mneme_core::Value) -> serde_json::Value {
+    mneme_core::encode_document(&mneme_core::Value::symbol_dictionary([
+        (
+            symbol("format"),
+            mneme_core::Value::string("mneme.agent-command"),
+        ),
+        (symbol("version"), mneme_core::Value::integer(1)),
+        (
+            symbol("request-id"),
+            mneme_core::Value::string(format!("daemon-{operation}")),
+        ),
+        (symbol("operation"), mneme_core::Value::symbol(operation)),
+        (symbol("payload"), payload),
+    ]))
+}
+
+/// Record the shared fixture batch, with evidence pinned to its source revision.
+fn record_fixture(base: mneme_core::WorkspaceRevisionId) -> TestResult<serde_json::Value> {
+    let source = mneme_core::fixtures::source_revision();
+    let pinned = mneme_core::Reference::Pinned {
+        target: source.record_id,
+        revision: source.revision_id,
+        kind: mneme_core::RecordKind::SourceRevision,
+    }
+    .to_value();
+    let records = mneme_core::fixtures::fixture_batch()
+        .into_iter()
+        .map(|mut record| {
+            if record.kind == mneme_core::RecordKind::Evidence {
+                record.payload.insert(symbol("source"), pinned.clone());
+            }
+            record.to_value()
+        })
+        .collect();
+    let source_blob = mneme_core::Value::symbol_dictionary([
+        (
+            symbol("bytes"),
+            mneme_core::Value::bytes(mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec()),
+        ),
+        (
+            symbol("media-type"),
+            mneme_core::Value::string("text/asciidoc"),
+        ),
+    ]);
+    Ok(command(
+        "record",
+        mneme_core::Value::symbol_dictionary([
+            (symbol("scope"), scope()?.to_value()),
+            (symbol("base-revision"), base.to_value()),
+            (symbol("idempotency-key"), mneme_core::Value::string("seed")),
+            (symbol("records"), mneme_core::Value::sequence(records)),
+            (
+                symbol("sources"),
+                mneme_core::Value::sequence(vec![source_blob]),
+            ),
+        ]),
+    ))
+}
+
+/// Forget the fixture's source revision: an erasure barrier.
+fn forget_source(base: mneme_core::WorkspaceRevisionId) -> TestResult<serde_json::Value> {
+    Ok(command(
+        "forget",
+        mneme_core::Value::symbol_dictionary([
+            (symbol("scope"), scope()?.to_value()),
+            (symbol("base-revision"), base.to_value()),
+            (
+                symbol("idempotency-key"),
+                mneme_core::Value::string("erase"),
+            ),
+            (
+                symbol("selector"),
+                mneme_core::Value::symbol_dictionary([
+                    (symbol("kind"), mneme_core::Value::symbol("source")),
+                    (
+                        symbol("target"),
+                        mneme_core::fixtures::source_revision_id().to_value(),
+                    ),
+                ]),
+            ),
+        ]),
+    ))
+}
+
+/// One distinct checkpoint record per client and iteration.
+fn checkpoint(
+    base: mneme_core::WorkspaceRevisionId,
+    writer: WriterId,
+) -> TestResult<serde_json::Value> {
+    let mut record = [0xc1_u8; 16];
+    record[1] = writer.client;
+    record[2] = writer.iteration;
+    let mut revision = [0xc2_u8; 16];
+    revision[1] = writer.client;
+    revision[2] = writer.iteration;
+    let envelope = mneme_memory::build_checkpoint(
+        mneme_core::RecordId::from_bytes(record),
+        mneme_core::RevisionId::from_bytes(revision),
+        &scope()?,
+        mneme_memory::CheckpointOptions {
+            goal: "exercise the daemon writer queue",
+            state: "waiting",
+            episodes: &[],
+            verified_outcomes: &[],
+            revision: base,
+            note: None,
+        },
+    )
+    .into_envelope(mneme_core::RecordedTime::new(
+        mneme_core::Timestamp::from_nanos(5_000),
+        5,
+    ));
+    let key = format!("checkpoint-{}-{}", writer.client, writer.iteration);
+    Ok(command(
+        "record",
+        mneme_core::Value::symbol_dictionary([
+            (symbol("scope"), scope()?.to_value()),
+            (symbol("base-revision"), base.to_value()),
+            (symbol("idempotency-key"), mneme_core::Value::string(key)),
+            (
+                symbol("records"),
+                mneme_core::Value::sequence(vec![envelope.to_value()]),
+            ),
+            (symbol("sources"), mneme_core::Value::sequence(Vec::new())),
+        ]),
+    ))
+}
+
+/// Which client and iteration one write belongs to.
+#[derive(Clone, Copy)]
+struct WriterId {
+    client: u8,
+    iteration: u8,
+}
+
+/// One typed recall request.
+struct Recall<'a> {
+    id: &'a str,
+    scope: &'a str,
+    revision: Option<mneme_core::WorkspaceRevisionId>,
+}
+
+/// Typed `mneme_recall` arguments.
+fn recall_arguments(request: &Recall<'_>) -> serde_json::Value {
+    let mut arguments = serde_json::json!({
+        "contract_version": 1,
+        "request_id": request.id,
+        "scope": request.scope,
+        "query": "SQLite",
+        "at": AT,
+        "temporal": "current",
+        "modes": ["lexical"],
+    });
+    if let (Some(object), Some(revision)) = (arguments.as_object_mut(), request.revision) {
+        object.insert("revision".to_owned(), revision.to_hex().into());
+    }
+    arguments
+}
+
+fn tool_call(id: u64, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    })
+}
+
+/// The text a `tools/call` answer carries and whether it reports an error.
+fn tool_output(frame: &serde_json::Value) -> TestResult<(bool, String)> {
+    let result = &frame["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| fail(format!("no tool text in {frame}")))?;
+    let is_error = result["isError"]
+        .as_bool()
+        .ok_or_else(|| fail(format!("no isError in {frame}")))?;
+    Ok((is_error, text.to_owned()))
+}
+
+/// One member of a tagged result dictionary.
+fn field<'a>(value: &'a mneme_core::Value, name: &str) -> Option<&'a mneme_core::Value> {
+    value.as_dictionary()?.get(&mneme_core::Value::symbol(name))
+}
+
+fn error_code(text: &str) -> TestResult<Option<String>> {
+    let value = mneme_core::decode_document(text).map_err(|error| fail(format!("{error:?}")))?;
+    Ok(field(&value, "error")
+        .and_then(|error| field(error, "code"))
+        .and_then(mneme_core::Value::as_symbol)
+        .map(|code| code.as_str().to_owned()))
+}
+
+fn request_id(text: &str) -> TestResult<Option<String>> {
+    let value = mneme_core::decode_document(text).map_err(|error| fail(format!("{error:?}")))?;
+    Ok(field(&value, "request-id")
+        .and_then(mneme_core::Value::as_string)
+        .map(str::to_owned))
+}
+
+/// A fresh workspace with a session granting `project:cedar` and `project:oak`.
+struct Vault {
+    _temp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    session: std::path::PathBuf,
+    socket: std::path::PathBuf,
+}
+
+impl Vault {
+    fn new() -> TestResult<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        mneme_store::Workspace::create(
+            &root,
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
+            },
+        )?;
+        let session = temp.path().join("session.json");
+        std::fs::write(
+            &session,
+            serde_json::to_vec(&serde_json::json!({
+                "principal": "daemon-agent",
+                "workspace_root": root,
+                "scopes": [CEDAR, "project:oak"],
+            }))?,
+        )?;
+        let socket = temp.path().join("run").join("mnemed.sock");
+        Ok(Self {
+            _temp: temp,
+            root,
+            session,
+            socket,
+        })
+    }
+
+    fn revision(&self) -> TestResult<mneme_core::WorkspaceRevisionId> {
+        let workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
+        Ok(workspace.current_revision()?)
+    }
+
+    /// Execute one command out of band, directly on the engine.
+    fn direct(&self, document: &serde_json::Value) -> TestResult<mneme_api::CallResponse> {
+        let command = mneme_api::decode(&document.to_string())?;
+        let session = mneme_api::LocalSession::load(&self.session)?;
+        Ok(mneme_api::ApiService::new(session).execute(&command))
+    }
+
+    /// Record the fixture batch; the revision it produced.
+    fn seed(&self) -> TestResult<mneme_core::WorkspaceRevisionId> {
+        let response = self.direct(&record_fixture(self.revision()?)?)?;
+        assert!(response.ok, "seed failed: {:?}", response.value);
+        self.revision()
+    }
+
+    fn socket_arg(&self) -> TestResult<&str> {
+        self.socket
+            .to_str()
+            .ok_or_else(|| fail("socket path is not UTF-8"))
+    }
+
+    fn session_arg(&self) -> TestResult<&str> {
+        self.session
+            .to_str()
+            .ok_or_else(|| fail("session path is not UTF-8"))
+    }
+}
+
+/// The daemon's loopback HTTP endpoint and its bearer token.
+struct Endpoint {
+    address: String,
+    token: String,
+}
+
+/// A running `mnemed serve`, killed when dropped.
+struct Daemon {
+    child: std::process::Child,
+    announce: serde_json::Value,
+}
+
+impl Daemon {
+    fn start(vault: &Vault, extra: &[&str]) -> TestResult<Self> {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mnemed"))
+            .args(["serve", "--session", vault.session_arg()?])
+            .args(["--socket", vault.socket_arg()?])
+            .args(extra)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| fail("no daemon stdout"))?;
+        let mut line = String::new();
+        std::io::BufReader::new(stdout).read_line(&mut line)?;
+        let announce: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|error| fail(format!("daemon did not start ({error}): {line:?}")))?;
+        assert_eq!(announce["ready"], true, "{announce}");
+        Ok(Self { child, announce })
+    }
+
+    fn endpoint(&self) -> TestResult<Endpoint> {
+        let address = self.announce["http"]
+            .as_str()
+            .ok_or_else(|| fail("no HTTP endpoint announced"))?;
+        let token = std::fs::read_to_string(self.token_file()?)?;
+        Ok(Endpoint {
+            address: address.to_owned(),
+            token: token.trim().to_owned(),
+        })
+    }
+
+    fn token_file(&self) -> TestResult<std::path::PathBuf> {
+        self.announce["tokenFile"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| fail("no token file announced"))
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if self.child.kill().is_ok()
+            && let Err(error) = self.child.wait()
+        {
+            eprintln!("mnemed did not exit: {error}");
+        }
+    }
+}
+
+/// Send one frame over the daemon socket and read its one reply.
+fn exchange(socket: &std::path::Path, frame: &serde_json::Value) -> TestResult<serde_json::Value> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    writeln!(stream, "{frame}")?;
+    let mut line = String::new();
+    std::io::BufReader::new(stream).read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// One MCP message answered inside `scope` over the Unix socket.
+fn socket_mcp(
+    socket: &std::path::Path,
+    scope: &str,
+    message: &serde_json::Value,
+) -> TestResult<serde_json::Value> {
+    let reply = exchange(
+        socket,
+        &serde_json::json!({ "v": 1, "op": "mcp", "scope": scope, "body": message }),
+    )?;
+    if reply["ok"] != true {
+        return Err(fail(format!("daemon refused: {reply}")));
+    }
+    Ok(reply["body"].clone())
+}
+
+fn daemon_status(socket: &std::path::Path) -> TestResult<serde_json::Value> {
+    let reply = exchange(socket, &serde_json::json!({ "v": 1, "op": "status" }))?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    Ok(reply["status"].clone())
+}
+
+fn counter(status: &serde_json::Value, name: &str) -> TestResult<u64> {
+    status[name]
+        .as_u64()
+        .ok_or_else(|| fail(format!("no {name} in {status}")))
+}
+
+fn status_revision(status: &serde_json::Value) -> TestResult<mneme_core::WorkspaceRevisionId> {
+    let text = status["state"]["revision"]
+        .as_str()
+        .ok_or_else(|| fail(format!("no revision in {status}")))?;
+    Ok(mneme_core::WorkspaceRevisionId::from_hex(text)?)
+}
+
+/// Assert one recall answer succeeded, carries the fixture, and is addressed
+/// to `expected` request identity.
+fn assert_recalled(frame: &serde_json::Value, expected: &str) -> TestResult {
+    let (is_error, text) = tool_output(frame)?;
+    assert!(!is_error, "recall failed: {text}");
+    assert!(text.contains("SQLite"), "recall lost the fixture: {text}");
+    assert!(!text.contains("locked"), "SQLite lock error: {text}");
+    assert_eq!(request_id(&text)?.as_deref(), Some(expected));
+    Ok(())
+}
+
+/// Commit one checkpoint, retrying only when another client moved the base.
+fn write_through_daemon(socket: &std::path::Path, writer: WriterId) -> TestResult {
+    for attempt in 0..512_u32 {
+        let base = status_revision(&daemon_status(socket)?)?;
+        let document = checkpoint(base, writer)?;
+        let id = u64::from(attempt) + 1_000;
+        let frame = socket_mcp(
+            socket,
+            CEDAR,
+            &tool_call(
+                id,
+                "mneme_command",
+                serde_json::json!({ "document": document }),
+            ),
+        )?;
+        let (is_error, text) = tool_output(&frame)?;
+        assert!(!text.contains("locked"), "SQLite lock error: {text}");
+        assert!(!text.contains("busy"), "SQLite busy error: {text}");
+        if !is_error {
+            return Ok(());
+        }
+        if error_code(&text)?.as_deref() != Some("conflict") {
+            return Err(fail(format!("write failed: {text}")));
+        }
+    }
+    Err(fail("write never found a current base"))
+}
+
+fn client_session(socket: &std::path::Path, client: u8) -> TestResult {
+    for iteration in 0..WRITES_PER_CLIENT {
+        let request = format!("client-{client}-read-{iteration}");
+        let frame = socket_mcp(
+            socket,
+            CEDAR,
+            &tool_call(
+                1,
+                "mneme_recall",
+                recall_arguments(&Recall {
+                    id: &request,
+                    scope: CEDAR,
+                    revision: None,
+                }),
+            ),
+        )?;
+        assert_recalled(&frame, &request)?;
+        write_through_daemon(socket, WriterId { client, iteration })?;
+    }
+    Ok(())
+}
+
+fn join_all(handles: Vec<std::thread::JoinHandle<TestResult>>) -> TestResult {
+    for handle in handles {
+        handle.join().map_err(|_| fail("client thread stopped"))??;
+    }
+    Ok(())
+}
+
+#[test]
+fn sixteen_clients_share_warm_reads_and_one_serialized_writer() -> TestResult {
+    let vault = Vault::new()?;
+    vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let before = daemon_status(&vault.socket)?;
+    let handles = (0..CLIENTS)
+        .map(|client| {
+            let socket = vault.socket.clone();
+            std::thread::spawn(move || client_session(&socket, client))
+        })
+        .collect();
+    join_all(handles)?;
+    let written = daemon_status(&vault.socket)?;
+    let committed =
+        counter(&written["state"], "sequence")? - counter(&before["state"], "sequence")?;
+    assert_eq!(committed, u64::from(CLIENTS) * u64::from(WRITES_PER_CLIENT));
+
+    // One read warms the unchanged revision; sixteen concurrent clients then
+    // all read it warm, each answered under its own request identity.
+    let warm = tool_call(
+        2,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "warm",
+            scope: CEDAR,
+            revision: None,
+        }),
+    );
+    assert_recalled(&socket_mcp(&vault.socket, CEDAR, &warm)?, "warm")?;
+    let warmed = daemon_status(&vault.socket)?;
+    let handles = (0..CLIENTS)
+        .map(|client| {
+            let socket = vault.socket.clone();
+            std::thread::spawn(move || -> TestResult {
+                let request = format!("warm-{client}");
+                let call = tool_call(
+                    3,
+                    "mneme_recall",
+                    recall_arguments(&Recall {
+                        id: &request,
+                        scope: CEDAR,
+                        revision: None,
+                    }),
+                );
+                assert_recalled(&socket_mcp(&socket, CEDAR, &call)?, &request)
+            })
+        })
+        .collect();
+    join_all(handles)?;
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(
+        counter(&after, "warmHits")? - counter(&warmed, "warmHits")?,
+        u64::from(CLIENTS)
+    );
+    assert_eq!(
+        counter(&after, "coldReads")?,
+        counter(&warmed, "coldReads")?
+    );
+    assert_eq!(after["state"], written["state"]);
+    Ok(())
+}
+
+/// One HTTP/1.1 request on the daemon's loopback endpoint.
+struct HttpCall<'a> {
+    method: &'a str,
+    path: &'a str,
+    token: Option<&'a str>,
+    body: &'a str,
+}
+
+fn http_request(call: &HttpCall<'_>) -> String {
+    let authorization = call
+        .token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
+    format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        call.method,
+        call.path,
+        call.body.len(),
+        call.body
+    )
+}
+
+fn http(address: &str, call: &HttpCall<'_>) -> TestResult<(u16, String)> {
+    let mut stream = std::net::TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.write_all(http_request(call).as_bytes())?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let status = response
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| fail(format!("no status line in {response:?}")))?;
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+fn http_mcp(endpoint: &Endpoint, message: &serde_json::Value) -> TestResult<serde_json::Value> {
+    let body = message.to_string();
+    let call = HttpCall {
+        method: "POST",
+        path: "/mcp",
+        token: Some(&endpoint.token),
+        body: &body,
+    };
+    let (status, body) = http(&endpoint.address, &call)?;
+    assert_eq!(status, 200, "{body}");
+    Ok(serde_json::from_str(&body)?)
+}
+
+fn assert_refused_tool(frame: &serde_json::Value) -> TestResult {
+    let (is_error, text) = tool_output(frame)?;
+    assert!(is_error, "cross-scope call was served: {text}");
+    assert_eq!(error_code(&text)?.as_deref(), Some("denied"), "{text}");
+    assert!(!text.contains("SQLite"), "refusal leaked content: {text}");
+    Ok(())
+}
+
+fn assert_unauthenticated_refused(endpoint: &Endpoint) -> TestResult {
+    let initialize =
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string();
+    let wrong = format!("{}x", endpoint.token);
+    for (method, path, presented) in [
+        ("POST", "/mcp", None),
+        ("POST", "/mcp", Some(wrong.as_str())),
+        ("GET", "/health", None),
+        ("GET", "/events", None),
+    ] {
+        let call = HttpCall {
+            method,
+            path,
+            token: presented,
+            body: &initialize,
+        };
+        let (status, body) = http(&endpoint.address, &call)?;
+        assert_eq!(status, 401, "{method} {path}: {body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn http_mcp_requires_the_bearer_token_and_stays_in_scope() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let vault = Vault::new()?;
+    vault.seed()?;
+    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
+    let daemon = Daemon::start(&vault, &http_args)?;
+    let endpoint = daemon.endpoint()?;
+    let mode = std::fs::metadata(daemon.token_file()?)?
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_unauthenticated_refused(&endpoint)?;
+
+    let health = HttpCall {
+        method: "GET",
+        path: "/health",
+        token: Some(&endpoint.token),
+        body: "",
+    };
+    let (status, body) = http(&endpoint.address, &health)?;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!({ "status": "ok" })
+    );
+
+    let initialize = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+    let initialized = http_mcp(&endpoint, &initialize)?;
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "mnemed");
+    let listed = http_mcp(
+        &endpoint,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )?;
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .ok_or_else(|| fail(format!("no tools in {listed}")))?;
+    assert!(tools.iter().any(|tool| tool["name"] == "mneme_recall"));
+
+    let recall = tool_call(
+        3,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "http-recall",
+            scope: CEDAR,
+            revision: None,
+        }),
+    );
+    assert_recalled(&http_mcp(&endpoint, &recall)?, "http-recall")?;
+    // `project:oak` is granted by the session but not bound to HTTP;
+    // `project:birch` is granted nowhere. Neither is reachable.
+    for (id, scope) in [(4, "project:oak"), (5, "project:birch")] {
+        let call = tool_call(
+            id,
+            "mneme_recall",
+            recall_arguments(&Recall {
+                id: "cross",
+                scope,
+                revision: None,
+            }),
+        );
+        assert_refused_tool(&http_mcp(&endpoint, &call)?)?;
+    }
+    let oak_document = recall_document("project:oak")?;
+    let command = tool_call(
+        6,
+        "mneme_command",
+        serde_json::json!({ "document": oak_document }),
+    );
+    assert_refused_tool(&http_mcp(&endpoint, &command)?)?;
+    Ok(())
+}
+
+/// A full recall command document in `scope`.
+fn recall_document(scope: &str) -> TestResult<serde_json::Value> {
+    let (class, local) = scope.split_once(':').ok_or_else(|| fail("scope"))?;
+    let class = mneme_core::ScopeClass::parse(class).ok_or_else(|| fail("scope class"))?;
+    let scope = mneme_core::ScopeId::new(class, local)?;
+    Ok(command(
+        "recall",
+        mneme_core::Value::symbol_dictionary([
+            (symbol("scope"), scope.to_value()),
+            (symbol("query"), mneme_core::Value::string("SQLite")),
+            (symbol("at"), mneme_core::Value::string(AT)),
+            (symbol("temporal"), mneme_core::Value::symbol("current")),
+            (
+                symbol("modes"),
+                mneme_core::Value::sequence(vec![mneme_core::Value::symbol("lexical")]),
+            ),
+        ]),
+    ))
+}
+
+/// A server-sent event stream on the daemon's `/events`.
+struct EventStream {
+    lines: std::io::Lines<std::io::BufReader<std::net::TcpStream>>,
+}
+
+impl EventStream {
+    fn open(endpoint: &Endpoint) -> TestResult<Self> {
+        let mut stream = std::net::TcpStream::connect(&endpoint.address)?;
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        let call = HttpCall {
+            method: "GET",
+            path: "/events",
+            token: Some(&endpoint.token),
+            body: "",
+        };
+        stream.write_all(http_request(&call).as_bytes())?;
+        let mut lines = std::io::BufReader::new(stream).lines();
+        let status = lines.next().ok_or_else(|| fail("no status line"))??;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        Ok(Self { lines })
+    }
+
+    /// The data of the next event named `name`.
+    fn next(&mut self, name: &str) -> TestResult<serde_json::Value> {
+        let marker = format!("event: {name}");
+        loop {
+            let line = self
+                .lines
+                .next()
+                .ok_or_else(|| fail("event stream ended"))??;
+            if line == marker {
+                let data = self
+                    .lines
+                    .next()
+                    .ok_or_else(|| fail("event without data"))??;
+                let data = data
+                    .strip_prefix("data: ")
+                    .ok_or_else(|| fail(data.clone()))?;
+                return Ok(serde_json::from_str(data)?);
+            }
+        }
+    }
+}
+
+#[test]
+fn erasure_barrier_invalidates_warm_reads_and_notifies_before_serving() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let daemon = Daemon::start(&vault, &["--http", "127.0.0.1:0", "--http-scope", CEDAR])?;
+    let endpoint = daemon.endpoint()?;
+    let mut events = EventStream::open(&endpoint)?;
+    let ready = events.next("ready")?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "pinned",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    assert_recalled(&http_mcp(&endpoint, &pinned)?, "pinned")?;
+    let cold = daemon_status(&vault.socket)?;
+    assert_recalled(&http_mcp(&endpoint, &pinned)?, "pinned")?;
+    let warm = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&warm, "warmHits")?, counter(&cold, "warmHits")? + 1);
+
+    // Erase out of band, behind the daemon's back: the next read must notice
+    // the barrier authoritatively rather than serve its warm answer.
+    let forgotten = vault.direct(&forget_source(recorded)?)?;
+    assert!(forgotten.ok, "forget failed: {:?}", forgotten.value);
+    let (is_error, text) = tool_output(&http_mcp(&endpoint, &pinned)?)?;
+    assert!(is_error, "a forgotten revision was served: {text}");
+    assert!(
+        !text.contains("SQLite"),
+        "forgotten content was served: {text}"
+    );
+
+    let invalidated = events.next("invalidate")?;
+    assert_eq!(invalidated["barrier"], true, "{invalidated}");
+    let before = counter(&ready["state"], "generation")?;
+    assert!(counter(&invalidated["state"], "generation")? > before);
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
+    assert_eq!(
+        after["state"]["generation"],
+        invalidated["state"]["generation"]
+    );
+    Ok(())
+}
+
+/// Run `mneme daemon proxy` over `input` lines; its stdout replies.
+fn run_proxy(args: &[&str], input: &[serde_json::Value]) -> TestResult<Vec<serde_json::Value>> {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["daemon", "proxy"])
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(|| fail("no proxy stdin"))?;
+    for message in input {
+        writeln!(stdin, "{message}")?;
+    }
+    drop(stdin);
+    let output = child.wait_with_output()?;
+    assert!(output.status.success(), "proxy failed: {:?}", output.status);
+    let mut replies = Vec::new();
+    for line in String::from_utf8(output.stdout)?.lines() {
+        replies.push(serde_json::from_str(line)?);
+    }
+    Ok(replies)
+}
+
+#[test]
+fn stdio_proxy_forwards_to_the_running_daemon_within_its_scope() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let daemon = Daemon::start(&vault, &[])?;
+    let socket = vault.socket_arg()?;
+    let recall = tool_call(
+        7,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "proxy",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let direct = socket_mcp(&vault.socket, CEDAR, &recall)?;
+    let initialize = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+    let notification =
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let widened = tool_call(
+        8,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "wide",
+            scope: "project:oak",
+            revision: None,
+        }),
+    );
+    let replies = run_proxy(
+        &["--socket", socket, "--scope", CEDAR],
+        &[initialize, recall.clone(), notification, widened],
+    )?;
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mnemed");
+    assert_eq!(replies[1], direct);
+    assert_recalled(&replies[1], "proxy")?;
+    assert_refused_tool(&replies[2])?;
+
+    let ungranted = run_proxy(
+        &["--socket", socket, "--scope", "project:birch"],
+        std::slice::from_ref(&recall),
+    )?;
+    assert_eq!(ungranted[0]["id"], 7);
+    assert_eq!(
+        ungranted[0]["error"]["message"],
+        "scope is not granted to this session"
+    );
+
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["daemon", "status", "--socket", socket])
+        .output()?;
+    assert!(status.status.success());
+    let reported: serde_json::Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(status_revision(&reported)?, recorded);
+
+    // With no daemon listening, the embedded fallback answers identically.
+    drop(daemon);
+    let session = vault.session_arg()?;
+    let fallback = [
+        "--socket",
+        socket,
+        "--scope",
+        CEDAR,
+        "--fallback-embedded",
+        "--session",
+        session,
+    ];
+    let embedded = run_proxy(&fallback, &[recall])?;
+    assert_eq!(embedded, vec![direct]);
+    Ok(())
+}

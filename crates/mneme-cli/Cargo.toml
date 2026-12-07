@@ -9,6 +9,10 @@ rust-version.workspace = true
 name = "mneme"
 path = "src/main.rs"
 
+[[bin]]
+name = "mnemed"
+path = "src/bin/mnemed.rs"
+
 [dependencies]
 mneme-core.workspace = true
 mneme-store.workspace = true
