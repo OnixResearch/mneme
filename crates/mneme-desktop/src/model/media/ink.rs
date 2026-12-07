@@ -80,26 +80,53 @@ pub fn replace_embeds(
 /// Append `text`, a piece of one line outside code, with each ink embed of
 /// `old` in it pointed at `new`: an AsciiDoc `image::old[` or `image:old[`,
 /// or a Markdown `![label](old)` whose `!` no backslash escapes.
+///
+/// The label is what lies between the last `![` before the target and the
+/// `](` that ends right before it, and holds no other `](`. One forward pass
+/// remembers the last `![` and the last two `](` it has read, so each
+/// candidate is judged without searching the text before it again.
 fn replace_in(text: &str, old: &str, new: &str, output: &mut String) {
+    let bytes = text.as_bytes();
     let mut copied = 0;
+    // Every two-byte pair starting before `scanned` has been read.
+    let mut scanned = 0_usize;
+    let mut image: Option<usize> = None;
+    // The latest `](` read, and the one before it.
+    let mut closes: (Option<usize>, Option<usize>) = (None, None);
     for (at, _) in text.match_indices(old) {
-        let before = &text[..at];
-        let after = &text[at + old.len()..];
+        // Read every pair that ends by `at`.
+        while scanned.saturating_add(2) <= at {
+            match bytes.get(scanned..scanned.saturating_add(2)) {
+                Some(b"![") => image = Some(scanned),
+                Some(b"](") => closes = (Some(scanned), closes.0),
+                _ => {}
+            }
+            scanned = scanned.saturating_add(1);
+        }
+        let before = text.get(..at).unwrap_or_default();
+        let end = at.saturating_add(old.len());
+        let after = text.get(end..).unwrap_or_default();
         let is_asciidoc =
             (before.ends_with("image::") || before.ends_with("image:")) && after.starts_with('[');
+        // Before ends with `](`, so the latest `](` is that one and any other
+        // inside the label is the one before it.
         let is_markdown = before.ends_with("](")
             && after.starts_with(')')
-            && before.rfind("![").is_some_and(|start| {
-                let label = &before[start + 2..before.len() - 2];
-                !label.contains("](") && !before[..start].ends_with('\\')
+            && image.is_some_and(|start| {
+                let has_plain_label = closes.1.is_none_or(|close| close < start.saturating_add(2));
+                let is_escaped = start
+                    .checked_sub(1)
+                    .and_then(|previous| bytes.get(previous))
+                    == Some(&b'\\');
+                has_plain_label && !is_escaped
             });
         if is_asciidoc || is_markdown {
-            output.push_str(&text[copied..at]);
+            output.push_str(text.get(copied..at).unwrap_or_default());
             output.push_str(new);
-            copied = at + old.len();
+            copied = end;
         }
     }
-    output.push_str(&text[copied..]);
+    output.push_str(text.get(copied..).unwrap_or_default());
 }
 
 /// The revision a drafted ink original takes, and the one it replaces.

@@ -27,9 +27,10 @@ pub struct Heading {
 
 /// The headings of a source in `format`, in source order.
 pub fn headings(source: &str, format: crate::Format) -> Vec<Heading> {
-    let mut found = Vec::with_capacity(source.matches('\n').count().min(HEADING_LIMIT));
+    let lines = crate::lines::of(source);
+    let mut found = Vec::with_capacity(lines.clone().count().min(HEADING_LIMIT));
     let mut state = crate::editing::highlight::LineState::of_source(format, source);
-    for (line, text) in source.lines().enumerate() {
+    for (line, text) in lines.map(crate::lines::without_ending).enumerate() {
         let (spans, next) = crate::editing::highlight::scan(state, text);
         state = next;
         let is_heading = spans.first().is_some_and(|span| {
@@ -101,7 +102,9 @@ pub fn find(source: &str, format: crate::Format, wanted: &str) -> Option<Heading
 /// between parts belong to none.
 #[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
 pub fn parts(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
-    let lines: Vec<&str> = source.lines().collect();
+    let lines: Vec<&str> = crate::lines::of(source)
+        .map(crate::lines::without_ending)
+        .collect();
     let mut found = Vec::with_capacity(lines.len().min(PART_LIMIT));
     let mut start = 0;
     while start < lines.len() {
@@ -253,7 +256,14 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
         let line = lines[index];
         let is_in_fence = scanner.is_in_fence();
         let kind = scanner.line(line);
-        if is_in_fence {
+        // A line that ends the fence's container is no longer its code: it
+        // is text or opens a fence of its own, and is read below as such.
+        if is_in_fence
+            && matches!(
+                kind,
+                crate::fence::Line::Code { .. } | crate::fence::Line::Close
+            )
+        {
             index += 1;
             continue;
         }
@@ -479,8 +489,14 @@ mod tests {
             vec!["- item|  ```|  # not a heading||  ```", "after"]
         );
         assert_eq!(
+            split("> quote\n> ```\n> # code\n>\n> ```\n", markdown),
+            vec!["> quote|> ```|> # code|>|> ```"]
+        );
+        // A blank line without `>` ends the quote and the fence inside it,
+        // so the next quoted run opens a part of its own.
+        assert_eq!(
             split("> quote\n> ```\n> # code\n\n> ```\n", markdown),
-            vec!["> quote|> ```|> # code||> ```"]
+            vec!["> quote|> ```|> # code", "> ```"]
         );
     }
 
@@ -522,6 +538,31 @@ mod tests {
             insert("```\na\n\nb\n```\nafter\n", 1),
             ("```\na\n\nb\n```\n\nNEW\n\nafter\n".to_owned(), 6),
             "never inside fenced code"
+        );
+    }
+
+    #[test]
+    fn bare_carriage_returns_end_lines_for_headings_and_parts() {
+        let source = "---\ra: b\r---\r# Real\rtext\r";
+        assert_eq!(
+            named(&headings(source, crate::Format::Markdown)),
+            vec![(1, "Real", 3)]
+        );
+        assert_eq!(
+            parts(source, crate::Format::Markdown),
+            vec![0..3, 3..4, 4..5]
+        );
+    }
+
+    #[test]
+    fn a_line_that_ends_a_fence_container_starts_its_own_part() {
+        assert_eq!(
+            split("> ~~~\n> code\n# Real\nafter\n", crate::Format::Markdown),
+            vec!["> ~~~|> code", "# Real", "after"]
+        );
+        assert_eq!(
+            split("- ~~~\n  code\n```\nfenced\n```\n", crate::Format::Markdown),
+            vec!["- ~~~|  code", "```|fenced|```"]
         );
     }
 }

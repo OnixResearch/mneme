@@ -256,6 +256,7 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
     let mut highlighter = editing::SourceHighlighter::new(&editing::source_settings(
         &state,
         mneme_notes::Format::AsciiDoc,
+        &state.editor,
     ));
     let verbatim = vec![mneme_notes::editing::highlight::Category::Verbatim];
     assert_eq!(
@@ -280,6 +281,7 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
     highlighter.update(&editing::source_settings(
         &state,
         mneme_notes::Format::Markdown,
+        &state.editor,
     ));
     assert_eq!(highlighter.current_line(), 0);
     assert_eq!(
@@ -293,6 +295,43 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
         vec![
             mneme_notes::editing::highlight::Category::Emphasis,
             mneme_notes::editing::highlight::Category::Strong
+        ]
+    );
+}
+
+#[test]
+fn the_source_highlighter_opens_front_matter_only_when_it_closes() {
+    use iced::advanced::text::Highlighter as _;
+    use mneme_notes::editing::highlight::Category;
+    let (_temp, state) = demo_state();
+    let first_categories = |text: &str| {
+        let content = iced::widget::text_editor::Content::with_text(text);
+        let mut highlighter = editing::SourceHighlighter::new(&editing::source_settings(
+            &state,
+            mneme_notes::Format::Markdown,
+            &content,
+        ));
+        text.lines()
+            .map(|line| {
+                highlighter
+                    .highlight_line(line)
+                    .map(|(_, category)| category)
+                    .next()
+            })
+            .collect::<Vec<_>>()
+    };
+    // Without a closer the outline and the preview read the heading as body.
+    assert_eq!(
+        first_categories("---\n# Heading\nbody"),
+        vec![Some(Category::Delimiter), Some(Category::Title), None]
+    );
+    assert_eq!(
+        first_categories("---\n# Heading\n---\nbody"),
+        vec![
+            Some(Category::Delimiter),
+            Some(Category::Attribute),
+            Some(Category::Delimiter),
+            None
         ]
     );
 }

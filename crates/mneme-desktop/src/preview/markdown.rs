@@ -17,14 +17,20 @@ const CONSTRUCT_LIMIT: usize = super::LINK_LABEL_LIMIT;
 /// Parse Markdown into raw blocks, retaining definitions for note finalization.
 pub(super) fn parse(source: &str) -> super::RawParse {
     // Front matter is hidden only when it closes, as every reader of the note
-    // finds it; its lines never reach the fence scanner.
-    let header_lines = mneme_notes::frontmatter::split(source)
+    // finds it; its lines never reach the fence scanner. Lines end at `\n`,
+    // `\r\n` or a bare `\r`, as every reader of the note splits them.
+    let header_end = mneme_notes::frontmatter::split(source)
         .0
-        .map_or(0, |header| header.lines().count());
-    let mut reader = Reader::new(source.lines().count());
-    for (index, line) in source.lines().enumerate() {
+        .map_or(0, str::len);
+    let lines = mneme_notes::lines::of(source);
+    let mut reader = Reader::new(lines.clone().count());
+    let mut start = 0_usize;
+    for (index, line) in lines.enumerate() {
+        let is_body = start >= header_end;
+        start = start.saturating_add(line.len());
+        let line = mneme_notes::lines::without_ending(line);
         reader.steps = reader.steps.saturating_add(line.len());
-        if index >= header_lines {
+        if is_body {
             reader.line(index, line);
         }
     }
@@ -1264,5 +1270,20 @@ mod tests {
         assert_eq!(parse("---\na: b\n---\n").blocks, Vec::new());
         assert_eq!(parse("---\nnotes: |\n  ---\n---\n").blocks, Vec::new());
         assert!(!parse("---\nshown\n").blocks.is_empty());
+    }
+
+    #[test]
+    fn bare_carriage_returns_end_header_and_body_lines() {
+        let heading = super::super::Block::Heading {
+            level: 1,
+            text: "Real".to_owned(),
+        };
+        for source in ["---\ra: b\r---\r# Real", "---\r\na: b\r\n---\r\n# Real\r\n"] {
+            assert_eq!(parse(source).blocks, vec![heading.clone()], "{source:?}");
+        }
+        assert_eq!(
+            code_blocks("```\rcode\r```\rafter\r"),
+            vec![(None, lines(&["code"]))]
+        );
     }
 }

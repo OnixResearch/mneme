@@ -3,6 +3,8 @@
 //! It still finds where the front matter ends, so the first tags are kept and
 //! no front-matter value is read as prose, and once prose fills the list it
 //! looks no further, so inline code after the last tag kept costs nothing.
+//! A flow list stops reading items at the one that fills the list, so a huge
+//! item after it on the same line is never copied.
 //!
 //! Peak resident memory (`VmHWM`) is process-wide and never falls, so a peak
 //! one note shape reaches would hide what another allocates. The test runs
@@ -20,9 +22,11 @@ const SHAPE: &str = "MNEME_TAG_SCAN_SHAPE";
 /// The test a child process runs.
 const CHILD: &str = "one_list_shape_is_scanned_in_bounded_memory";
 /// The note shapes a child process measures: a front matter flow list, a
-/// front matter block list, and prose that fills the list before a long line
-/// of backtick runs.
-const SHAPES: [&str; 3] = ["flow", "block", "suffix"];
+/// front matter block list, prose that fills the list before a long line of
+/// backtick runs, and a flow line that fills the list before one huge item.
+const SHAPES: [&str; 4] = ["flow", "block", "suffix", "saturated"];
+/// The bytes of the item after the full list in the `saturated` shape.
+const HUGE_ITEM: usize = 10 * 1024 * 1024;
 
 /// This process's peak resident set size, in KiB.
 fn peak_resident_kib() -> Result<u64, String> {
@@ -77,6 +81,23 @@ fn suffix_note(runs: usize) -> String {
     source
 }
 
+/// A note whose front matter flow list holds `NOTE_TAG_LIMIT` short tags and
+/// then, on the same line, one alphabetic item of [`HUGE_ITEM`] bytes, which
+/// would be a tag were the list not full. The source is built at its exact
+/// size so no freed allocation hides what extraction adds to the peak.
+fn saturated_note() -> String {
+    let names: Vec<String> = (0..NOTE_TAG_LIMIT)
+        .map(|index| format!("t{index}"))
+        .collect();
+    let head = format!("---\ntags: [{}, ", names.join(", "));
+    let tail = "]\n---\nbody #prose\n";
+    let mut source = String::with_capacity(head.len() + HUGE_ITEM + tail.len());
+    source.push_str(&head);
+    source.extend(std::iter::repeat_n('a', HUGE_ITEM));
+    source.push_str(tail);
+    source
+}
+
 /// Run in a child process by [`each_list_shape_is_scanned_in_bounded_memory`]:
 /// extract the tags of the note shape `MNEME_TAG_SCAN_SHAPE` names.
 #[test]
@@ -85,14 +106,22 @@ fn one_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
     const LISTED: usize = 2_000_000;
     // Holding every listed tag, or a range per backtick run, would take well
     // over 16 MiB; a bounded scan holds NOTE_TAG_LIMIT tags whatever the note
-    // holds.
+    // holds. Copying the huge item after a full list would take 10 MiB; a
+    // scan that stops at the full list copies none of it.
     const ALLOWED_GROWTH_KIB: u64 = 16 * 1024;
+    const SATURATED_GROWTH_KIB: u64 = 2 * 1024;
     let shape = std::env::var(SHAPE).map_err(|error| format!("{SHAPE}: {error}"))?;
     let source = match shape.as_str() {
         "flow" => note(LISTED, true)?,
         "block" => note(LISTED, false)?,
         "suffix" => suffix_note(LISTED),
+        "saturated" => saturated_note(),
         other => return Err(format!("{SHAPE} must be one of {SHAPES:?}, not {other:?}")),
+    };
+    let allowed = if shape == "saturated" {
+        SATURATED_GROWTH_KIB
+    } else {
+        ALLOWED_GROWTH_KIB
     };
     let expected: Vec<String> = (0..NOTE_TAG_LIMIT)
         .map(|index| format!("t{index}"))
@@ -104,8 +133,8 @@ fn one_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
 
     assert_eq!(tags, expected, "shape: {shape}");
     assert!(
-        grown <= ALLOWED_GROWTH_KIB,
-        "extracting tags grew peak memory by {grown} KiB for {LISTED} listed items (shape: {shape})"
+        grown <= allowed,
+        "extracting tags grew peak memory by {grown} KiB, over {allowed} KiB (shape: {shape})"
     );
     Ok(())
 }

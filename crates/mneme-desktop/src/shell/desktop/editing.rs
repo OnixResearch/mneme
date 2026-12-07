@@ -738,8 +738,7 @@ pub(super) fn spelling_target_at_caret(state: &State) -> Option<SpellTarget> {
     }
     let dictionary = state.dictionary.as_ref()?;
     let cursor = state.editor.cursor().position;
-    let mut scanner =
-        mneme_notes::editing::highlight::LineState::start(super::open_note_format(state));
+    let mut scanner = first_line_state(super::open_note_format(state), &state.editor);
     for index in 0..cursor.line {
         if let Some(line) = state.editor.line(index) {
             let (_, next) = mneme_notes::editing::highlight::scan(scanner, &line.text);
@@ -1986,6 +1985,10 @@ pub(super) fn autosave_line(state: &State) -> iced::Element<'_, Message> {
 #[derive(Clone)]
 pub(super) struct SourceSettings {
     format: mneme_notes::Format,
+    /// The state the edited text's first line starts in: it may open front
+    /// matter only when the header closes, as the outline and the preview
+    /// read it.
+    first: mneme_notes::editing::highlight::LineState,
     dictionary: Option<std::sync::Arc<mneme_notes::editing::Dictionary>>,
     words: std::sync::Arc<Vec<String>>,
     is_spellcheck_enabled: bool,
@@ -1994,6 +1997,7 @@ pub(super) struct SourceSettings {
 impl PartialEq for SourceSettings {
     fn eq(&self, other: &Self) -> bool {
         self.format == other.format
+            && self.first == other.first
             && self.is_spellcheck_enabled == other.is_spellcheck_enabled
             && match (&self.dictionary, &other.dictionary) {
                 (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
@@ -2004,12 +2008,43 @@ impl PartialEq for SourceSettings {
     }
 }
 
-pub(super) fn source_settings(state: &State, format: mneme_notes::Format) -> SourceSettings {
+/// The highlighter settings for `content`, the text of the source or part
+/// editor.
+pub(super) fn source_settings(
+    state: &State,
+    format: mneme_notes::Format,
+    content: &iced::widget::text_editor::Content,
+) -> SourceSettings {
     SourceSettings {
         format,
+        first: first_line_state(format, content),
         dictionary: state.dictionary.clone(),
         words: state.spelling_words.clone(),
         is_spellcheck_enabled: state.spelling.is_enabled,
+    }
+}
+
+/// The highlight state the first line of `content`, a note in `format`,
+/// starts in: a `---` first line opens front matter only when a later line
+/// closes it with the delimiters [`mneme_notes::frontmatter`] accepts. Only
+/// text whose first line is `---` is read further, up to its closer.
+fn first_line_state(
+    format: mneme_notes::Format,
+    content: &iced::widget::text_editor::Content,
+) -> mneme_notes::editing::highlight::LineState {
+    let closes = format == mneme_notes::Format::Markdown
+        && content
+            .line(0)
+            .is_some_and(|first| mneme_notes::frontmatter::is_opener(&first.text))
+        && (1..content.line_count()).any(|index| {
+            content
+                .line(index)
+                .is_some_and(|line| mneme_notes::frontmatter::is_closer(&line.text))
+        });
+    if closes {
+        mneme_notes::editing::highlight::LineState::start(format)
+    } else {
+        mneme_notes::editing::highlight::LineState::without_front_matter(format)
     }
 }
 
@@ -2066,9 +2101,7 @@ impl iced::advanced::text::Highlighter for SourceHighlighter {
     fn new(settings: &Self::Settings) -> Self {
         SourceHighlighter {
             settings: settings.clone(),
-            starts: vec![mneme_notes::editing::highlight::LineState::start(
-                settings.format,
-            )],
+            starts: vec![settings.first.clone()],
             current: 0,
         }
     }
@@ -2087,9 +2120,11 @@ impl iced::advanced::text::Highlighter for SourceHighlighter {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let state = self.starts.get(self.current).copied().unwrap_or_else(|| {
-            mneme_notes::editing::highlight::LineState::start(self.settings.format)
-        });
+        let state = self
+            .starts
+            .get(self.current)
+            .cloned()
+            .unwrap_or_else(|| self.settings.first.clone());
         let (spans, next) = match (
             self.settings.is_spellcheck_enabled,
             self.settings.dictionary.as_deref(),

@@ -23,15 +23,15 @@
 //! whitespace is content. Each line is read without exactly its line ending
 //! (`\n`, `\r\n` or `\r`), and the work spent on a line is linear in its
 //! length. Every rule in this crate and the desktop that asks whether a
-//! Markdown line is fenced code asks [`Scanner`].
+//! Markdown line is fenced code asks [`Scanner`]. Containers nest to any
+//! depth: every open container is tracked, so a fence nine quotes deep is
+//! never mistaken for one eight deep.
 
 /// Columns one tab advances to the next multiple of.
 const TAB_STOP: usize = 4;
 /// The most columns a fence, quote marker or list marker may be indented
 /// past its container's content.
 const MAX_INDENT: usize = 3;
-/// Containers a scanner tracks; a deeper one takes the innermost place.
-const NESTING_LIMIT: usize = 8;
 /// The most digits an ordered list marker holds.
 const MARKER_DIGITS: usize = 9;
 
@@ -62,12 +62,14 @@ impl Line<'_> {
 ///
 /// Feed every line of a source in order to [`Scanner::line`]. Front matter is
 /// the caller's to skip; see [`crate::frontmatter`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// Cloning a scanner shares its open containers until one of the copies
+/// opens or closes one, so keeping the state of every line costs no more
+/// than the containers each line changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Scanner {
-    /// The open containers, outermost first; places from `depth` on are
-    /// unused and kept at their default.
-    containers: [Container; NESTING_LIMIT],
-    depth: usize,
+    /// The open containers, outermost first.
+    containers: std::sync::Arc<Containers>,
     /// The fenced code block open in the innermost container.
     fence: Option<Fence>,
     /// Whether the previous line left a paragraph open, which a line that
@@ -75,11 +77,52 @@ pub struct Scanner {
     is_paragraph: bool,
 }
 
+/// Every open container, outermost first, and where the block quotes among
+/// them are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Containers {
+    open: Vec<Container>,
+    /// The places in `open` of its block quotes, in increasing order.
+    quotes: Vec<usize>,
+}
+
+impl Containers {
+    /// Open a container inside the innermost one.
+    fn push(&mut self, container: Container) {
+        if container == Container::Quote {
+            self.quotes.push(self.open.len());
+        }
+        self.open.push(container);
+    }
+
+    /// Close every container from place `depth` inward.
+    fn truncate(&mut self, depth: usize) {
+        self.open.truncate(depth);
+        let quotes = self.quotes.partition_point(|quote| *quote < depth);
+        self.quotes.truncate(quotes);
+    }
+
+    /// The containers outside place `depth`.
+    fn prefix(&self, depth: usize) -> Containers {
+        let quotes = self.quotes.partition_point(|quote| *quote < depth);
+        Containers {
+            open: self.open.get(..depth).unwrap_or_default().to_vec(),
+            quotes: self.quotes.get(..quotes).unwrap_or_default().to_vec(),
+        }
+    }
+
+    /// The place of the first block quote at or after place `from`, or the
+    /// depth when none is.
+    fn quote_from(&self, from: usize) -> usize {
+        let first = self.quotes.partition_point(|quote| *quote < from);
+        self.quotes.get(first).copied().unwrap_or(self.open.len())
+    }
+}
+
 /// One open container.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Container {
     /// A block quote.
-    #[default]
     Quote,
     /// A list item whose content starts this many columns past the content of
     /// the container around it.
@@ -97,7 +140,7 @@ struct Fence {
 
 impl Scanner {
     /// Whether the next line starts inside fenced code.
-    pub fn is_in_fence(self) -> bool {
+    pub fn is_in_fence(&self) -> bool {
         self.fence.is_some()
     }
 
@@ -110,8 +153,9 @@ impl Scanner {
     fn classify<'a>(&mut self, line: &'a str) -> (Line<'a>, usize) {
         let mut cursor = Cursor::new(crate::lines::without_ending(line));
         let matched = self.matched(&mut cursor);
+        let depth = self.containers.open.len();
         let kind = match self.fence {
-            Some(fence) if matched == self.depth => {
+            Some(fence) if matched == depth => {
                 let (closes, work) = fence.closes(cursor.clone());
                 cursor.work = work;
                 if closes {
@@ -122,7 +166,7 @@ impl Scanner {
                     fence.code(&mut cursor)
                 }
             }
-            None if matched < self.depth
+            None if matched < depth
                 && self.is_paragraph
                 && !cursor.is_blank()
                 && !cursor.clone().starts_block() =>
@@ -140,12 +184,17 @@ impl Scanner {
     }
 
     /// How many of the open containers the line at `cursor` continues,
-    /// consuming their markers and indentation.
+    /// consuming their markers and indentation. Once only blanks are left,
+    /// every list item continues and no quote does, so the first quote from
+    /// there on is found without visiting the items before it.
     fn matched(&self, cursor: &mut Cursor<'_>) -> usize {
-        for (index, container) in self.containers.iter().take(self.depth).enumerate() {
+        let containers = &*self.containers;
+        for (index, container) in containers.open.iter().enumerate() {
+            if cursor.is_blank() {
+                return containers.quote_from(index);
+            }
             let continues = match *container {
                 Container::Quote => cursor.quote_marker(),
-                Container::Item(_) if cursor.is_blank() => true,
                 Container::Item(width) if cursor.indentation() >= width => {
                     cursor.skip_columns(width);
                     true
@@ -156,7 +205,7 @@ impl Scanner {
                 return index;
             }
         }
-        self.depth
+        containers.open.len()
     }
 
     /// Open the containers and fence the rest of the line at `cursor` starts,
@@ -220,19 +269,20 @@ impl Scanner {
 
     /// Open a container inside the innermost one.
     fn push(&mut self, container: Container) {
-        let place = self.depth.min(NESTING_LIMIT.saturating_sub(1));
-        if let Some(slot) = self.containers.get_mut(place) {
-            *slot = container;
-            self.depth = place.saturating_add(1);
-        }
+        std::sync::Arc::make_mut(&mut self.containers).push(container);
     }
 
-    /// Close every container from place `depth` inward.
+    /// Close every container from place `depth` inward. Containers shared
+    /// with another copy of the state are not cloned to be dropped: only
+    /// those kept are copied.
     fn close_from(&mut self, depth: usize) {
-        for slot in self.containers.iter_mut().skip(depth) {
-            *slot = Container::default();
+        if depth >= self.containers.open.len() {
+            return;
         }
-        self.depth = self.depth.min(depth);
+        match std::sync::Arc::get_mut(&mut self.containers) {
+            Some(containers) => containers.truncate(depth),
+            None => self.containers = std::sync::Arc::new(self.containers.prefix(depth)),
+        }
     }
 }
 
@@ -277,6 +327,11 @@ struct Cursor<'a> {
     column: usize,
     /// The thematic break suffix of the line, once found.
     rule: Option<Option<Rule>>,
+    /// The run of spaces and tabs last measured: the byte it was measured
+    /// from, and the byte and column after it. Columns count from the start
+    /// of the line, so the end is the same from any byte inside the run, and
+    /// one run is walked once however many containers ask about it.
+    blank: Option<(usize, usize, usize)>,
     /// Bytes examined so far.
     work: usize,
 }
@@ -289,6 +344,7 @@ impl<'a> Cursor<'a> {
             byte_column: 0,
             column: 0,
             rule: None,
+            blank: None,
             work: 0,
         }
     }
@@ -300,6 +356,11 @@ impl<'a> Cursor<'a> {
 
     /// The byte and column after the spaces and tabs at the next byte.
     fn blank_end(&mut self) -> (usize, usize) {
+        if let Some((from, byte, column)) = self.blank
+            && (from..=byte).contains(&self.byte)
+        {
+            return (byte, column);
+        }
         let mut byte = self.byte;
         let mut column = self.byte_column;
         while let Some(blank) = self
@@ -313,6 +374,7 @@ impl<'a> Cursor<'a> {
             byte = byte.saturating_add(1);
             self.work = self.work.saturating_add(1);
         }
+        self.blank = Some((self.byte, byte, column));
         (byte, column)
     }
 
@@ -760,5 +822,55 @@ mod tests {
                 line.len()
             );
         }
+    }
+
+    #[test]
+    fn containers_nest_past_eight_without_losing_a_level() {
+        let nine = "> ".repeat(9);
+        let eight = "> ".repeat(8);
+        let source = format!("{nine}~~~\n{eight}~~~\n{eight}[[Old]]\n");
+        assert_eq!(
+            kinds(&source),
+            vec!["open", "open", "code"],
+            "the eight-deep run opens a fence of its own"
+        );
+        let items = "- ".repeat(12);
+        let indent = "  ".repeat(12);
+        let listed = format!(
+            "{items}~~~\n{indent}code\n{}~~~\n{indent}~~~\n",
+            "  ".repeat(11)
+        );
+        assert_eq!(
+            kinds(&listed),
+            vec!["open", "code", "open", "close"],
+            "a line short of the twelfth item's column ends it and its fence"
+        );
+    }
+
+    #[test]
+    fn deep_containers_cost_linear_work_on_every_later_line() {
+        let count = 4_000_usize;
+        let mut scanner = Scanner::default();
+        let opener = format!("{}text", "1. ".repeat(count));
+        let indented = format!("{}more", "   ".repeat(count));
+        let quoted = format!("{}> deep", "   ".repeat(count));
+        for line in [
+            opener.as_str(),
+            indented.as_str(),
+            "",
+            "",
+            quoted.as_str(),
+            "",
+        ] {
+            let (kind, work) = scanner.classify(line);
+            assert_eq!(kind, Line::Text, "{:?}", line.get(..8));
+            assert!(
+                work <= line.len().saturating_add(1).saturating_mul(16),
+                "{work} bytes examined for a {}-byte line",
+                line.len()
+            );
+        }
+        // The blank line closed the quote and kept every item.
+        assert_eq!(scanner.containers.open.len(), count);
     }
 }

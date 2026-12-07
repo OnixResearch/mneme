@@ -11,13 +11,13 @@
 //! state starts fresh after it.
 
 /// Whether `line` is a `---` delimiter that can open front matter.
-pub(crate) fn is_opener(line: &str) -> bool {
+pub fn is_opener(line: &str) -> bool {
     delimiter(line) == "---"
 }
 
 /// Whether `line` is a `---` or `...` delimiter that closes open front
 /// matter.
-pub(crate) fn is_closer(line: &str) -> bool {
+pub fn is_closer(line: &str) -> bool {
     matches!(delimiter(line), "---" | "...")
 }
 

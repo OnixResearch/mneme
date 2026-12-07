@@ -500,3 +500,40 @@ fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
         "front matter does not reverse the body's fence state"
     );
 }
+
+#[test]
+fn a_fence_nine_containers_deep_is_not_closed_by_one_eight_deep() {
+    let nine = "> ".repeat(9);
+    let eight = "> ".repeat(8);
+    assert_eq!(
+        markdown_embeds(&format!("{nine}~~~\n{eight}~~~\n{eight}![code](OLD)\n")),
+        None,
+        "the eight-deep run opens a fence of its own"
+    );
+}
+
+#[test]
+fn a_lone_underscore_continues_an_inline_code_span() {
+    assert_eq!(
+        markdown_embeds("start ``open\n_\n![code](OLD)\nend``\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("start ``open\n___\n![prose](OLD)\nend``\n"),
+        Some(with_targets("start ``open\n___\n![prose](NEW)\nend``\n")),
+        "three underscores are a thematic break that ends the paragraph"
+    );
+}
+
+#[test]
+fn only_image_targets_with_a_plain_unescaped_label_are_embeds() {
+    let links = "[a](OLD) ".repeat(50);
+    assert_eq!(
+        markdown_embeds(&format!(
+            "{links}![c](OLD) [d](OLD) ![e [x](y) f](OLD) \\![g](OLD) ![h](OLD)\n"
+        )),
+        Some(with_targets(&format!(
+            "{links}![c](NEW) [d](OLD) ![e [x](y) f](OLD) \\![g](OLD) ![h](NEW)\n"
+        )))
+    );
+}

@@ -3,24 +3,29 @@
 //! A line ends at `\n`, at `\r\n` or at a `\r` that no `\n` follows, so a
 //! note saved with any of the three conventions splits into the same lines,
 //! and the lines of a source concatenate back to it byte for byte. Every
-//! reader in this crate that classifies the lines of a whole note walks them
-//! with [`of`].
+//! reader of a whole note, in this crate and in the desktop, that classifies
+//! its lines walks them with [`of`].
 
 /// The lines of `source`, each ending with its own line ending; the last line
 /// has none when `source` does not end with one.
-pub(crate) fn of(source: &str) -> Lines<'_> {
+pub fn of(source: &str) -> Lines<'_> {
     Lines { rest: source }
 }
 
 /// `line` without exactly its line ending: `\n`, `\r\n` or `\r`.
-pub(crate) fn without_ending(line: &str) -> &str {
+pub fn without_ending(line: &str) -> &str {
     let line = line.strip_suffix('\n').unwrap_or(line);
     line.strip_suffix('\r').unwrap_or(line)
 }
 
+/// The line ending `line` ends with: `\n`, `\r\n`, `\r` or nothing.
+pub fn ending(line: &str) -> &str {
+    line.get(without_ending(line).len()..).unwrap_or_default()
+}
+
 /// The lines of a source; see [`of`].
 #[derive(Clone, Debug)]
-pub(crate) struct Lines<'a> {
+pub struct Lines<'a> {
     rest: &'a str,
 }
 

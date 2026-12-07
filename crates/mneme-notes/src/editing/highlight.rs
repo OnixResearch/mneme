@@ -48,7 +48,7 @@ pub enum Category {
 
 impl LineState {
     /// The state the first line of a source in `format` starts in: outside
-    /// every block.
+    /// every block, with a Markdown first line free to open front matter.
     pub fn start(format: crate::Format) -> LineState {
         LineState {
             format,
@@ -58,13 +58,23 @@ impl LineState {
         }
     }
 
+    /// The state the first line of a source in `format` starts in when the
+    /// source has no front matter that closes: a `---` first line is then
+    /// body, as every other reader of the note reads it.
+    pub fn without_front_matter(format: crate::Format) -> LineState {
+        LineState {
+            is_first_line: false,
+            ..LineState::start(format)
+        }
+    }
+
     /// The state the first line of `source` in `format` starts in, which
     /// opens front matter only when the header closes, as every other reader
     /// of the note requires.
     pub(crate) fn of_source(format: crate::Format, source: &str) -> LineState {
-        LineState {
-            is_first_line: crate::frontmatter::end(source).is_some(),
-            ..LineState::start(format)
+        match crate::frontmatter::end(source) {
+            Some(_) => LineState::start(format),
+            None => LineState::without_front_matter(format),
         }
     }
 
@@ -98,7 +108,10 @@ pub struct Span {
 }
 
 /// The format of the source and the delimited block a line starts inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// Cloning a state shares its Markdown containers, so an editor can keep the
+/// state of every line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LineState {
     format: crate::Format,
     /// An open AsciiDoc delimited block or Markdown front matter.
@@ -190,7 +203,7 @@ fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
             state.after(Some(front_matter)),
         );
     }
-    let mut markdown = state.markdown;
+    let mut markdown = state.markdown.clone();
     let spans = match markdown.line(line) {
         crate::fence::Line::Open { .. } | crate::fence::Line::Close => {
             whole_line(line, Category::Delimiter)
@@ -616,7 +629,7 @@ mod tests {
         source
             .lines()
             .map(|line| {
-                let (spans, next) = scan(state, line);
+                let (spans, next) = scan(state.clone(), line);
                 state = next;
                 spans
                     .iter()

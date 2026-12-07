@@ -77,6 +77,192 @@ fn of_items(items: &str, tags: &mut Tags) -> bool {
         .any(|item| tags.add(item.trim().trim_matches(['"', '\''])))
 }
 
+/// The tags of a comma-separated YAML value, each item read as
+/// [`scalar`] reads it; whether the list of tags is now full.
+fn of_yaml_items(items: &str, tags: &mut Tags) -> bool {
+    items.split(',').any(|item| match scalar(item) {
+        Some(text) => tags.add(&text),
+        None => tags.is_full(),
+    })
+}
+
+/// The text of one YAML scalar written on one line: a double-quoted one
+/// with its escapes decoded, a single-quoted one with `''` standing for `'`,
+/// or a plain one without stray quotes around it. `None` for a double-quoted
+/// scalar holding an escape YAML does not define.
+fn scalar(item: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let item = item.trim();
+    let quoted = |quote: char| {
+        item.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .filter(|_| item.len() >= 2)
+    };
+    if let Some(inner) = quoted('"') {
+        let mut text = String::with_capacity(inner.len());
+        let mut escape: Option<Escape> = None;
+        for character in inner.chars() {
+            match escape {
+                Some(open) => match open.read(character) {
+                    Step::Open(next) => escape = Some(next),
+                    Step::Done(decoded) => {
+                        escape = None;
+                        text.push(decoded);
+                    }
+                    Step::Invalid => return None,
+                },
+                None if character == '\\' => escape = Some(Escape::Backslash),
+                None => text.push(character),
+            }
+        }
+        return escape.is_none().then_some(std::borrow::Cow::Owned(text));
+    }
+    if let Some(inner) = quoted('\'') {
+        return Some(std::borrow::Cow::Owned(inner.replace("''", "'")));
+    }
+    Some(std::borrow::Cow::Borrowed(item.trim_matches(['"', '\''])))
+}
+
+/// A YAML double-quoted escape being read: just after its backslash, or with
+/// `left` hex digits of a `\x`, `\u` or `\U` escape still to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escape {
+    Backslash,
+    Hex { left: u8, value: u32 },
+}
+
+/// What one character read inside an escape does.
+enum Step {
+    /// The escape goes on.
+    Open(Escape),
+    /// The escape is complete and stands for this character.
+    Done(char),
+    /// YAML defines no such escape.
+    Invalid,
+}
+
+impl Escape {
+    /// Read `character` inside this escape.
+    fn read(self, character: char) -> Step {
+        match self {
+            Escape::Backslash => {
+                let hex = |left| Step::Open(Escape::Hex { left, value: 0 });
+                match character {
+                    'x' => hex(2),
+                    'u' => hex(4),
+                    'U' => hex(8),
+                    other => single_escape(other).map_or(Step::Invalid, Step::Done),
+                }
+            }
+            Escape::Hex { left, value } => {
+                let Some(digit) = character.to_digit(16) else {
+                    return Step::Invalid;
+                };
+                let value = value.saturating_mul(16).saturating_add(digit);
+                match left.saturating_sub(1) {
+                    0 => char::from_u32(value).map_or(Step::Invalid, Step::Done),
+                    left => Step::Open(Escape::Hex { left, value }),
+                }
+            }
+        }
+    }
+}
+
+/// The character a one-character YAML escape after a backslash stands for.
+fn single_escape(code: char) -> Option<char> {
+    Some(match code {
+        '0' => '\0',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        't' | '\t' => '\t',
+        'n' => '\n',
+        'v' => '\u{b}',
+        'f' => '\u{c}',
+        'r' => '\r',
+        'e' => '\u{1b}',
+        ' ' => ' ',
+        '"' => '"',
+        '/' => '/',
+        '\\' => '\\',
+        'N' => '\u{85}',
+        '_' => '\u{a0}',
+        'L' => '\u{2028}',
+        'P' => '\u{2029}',
+        _ => return None,
+    })
+}
+
+/// The quote of a quoted YAML scalar still open at the end of `text`, one
+/// front matter line without its ending, which starts inside a scalar quoted
+/// with `quote` when one is given.
+///
+/// A quote opens a scalar only where one may start: at the start of the
+/// line, after a `- ` or `? ` indicator, after a `:` followed by a blank, or
+/// in a flow collection after its `[`, `{` or a `,`. Elsewhere a quote is a
+/// character of a plain scalar, as in `it's`. Inside double quotes a
+/// backslash escapes the next character, and inside single quotes `''` is a
+/// quote; a `#` after a blank outside quotes starts a comment.
+fn open_quote(text: &str, quote: Option<char>) -> Option<char> {
+    let mut quote = quote;
+    let mut may_start = quote.is_none();
+    let mut flow = 0_usize;
+    let mut is_escaped = false;
+    let mut is_after_blank = true;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if let Some(open) = quote {
+            if is_escaped {
+                is_escaped = false;
+            } else if open == '"' && character == '\\' {
+                is_escaped = true;
+            } else if character == open && open == '\'' && characters.peek() == Some(&'\'') {
+                characters.next();
+            } else if character == open {
+                quote = None;
+                may_start = false;
+            }
+            is_after_blank = false;
+            continue;
+        }
+        let is_blank_next = characters
+            .peek()
+            .is_none_or(|next| matches!(next, ' ' | '\t'));
+        match character {
+            ' ' | '\t' => {
+                is_after_blank = true;
+                continue;
+            }
+            '#' if is_after_blank => return None,
+            '"' | '\'' if may_start => quote = Some(character),
+            '-' | '?' if may_start && is_blank_next => {}
+            ':' if is_blank_next => may_start = true,
+            '[' | '{' if may_start => flow = flow.saturating_add(1),
+            ',' if flow > 0 => may_start = true,
+            ']' | '}' if flow > 0 => {
+                flow = flow.saturating_sub(1);
+                may_start = false;
+            }
+            _ => may_start = false,
+        }
+        is_after_blank = false;
+    }
+    quote
+}
+
+/// The value a front matter line gives, after any `- ` item indicators and
+/// up to one `key:`.
+fn value_of(trimmed: &str) -> &str {
+    let mut rest = trimmed;
+    while let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("-\t")) {
+        rest = item.trim_start();
+    }
+    rest.split_once(':').map_or(rest, |(_, value)| value).trim()
+}
+
+/// Whether a trimmed front matter line is an item of a block list.
+fn is_item(trimmed: &str) -> bool {
+    trimmed == "-" || trimmed.starts_with("- ") || trimmed.starts_with("-\t")
+}
+
 /// `line` up to a YAML comment: a `#` outside quotes at its start or after a
 /// space or tab.
 fn without_comment(line: &str) -> &str {
@@ -119,7 +305,7 @@ fn indent(line: &str) -> usize {
 /// Where a front matter line is.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Place {
-    /// In the top-level mapping, between values.
+    /// In the mapping, between values.
     #[default]
     Outside,
     /// In the block list of `- item` lines under `tags:`.
@@ -127,27 +313,35 @@ enum Place {
     /// In the flow list under `tags:`, whose closing `]` is still to come.
     Flow,
     /// In a block scalar: blank lines and lines indented deeper than
-    /// `parent` columns are its text. It is a value of the top-level
-    /// mapping, or an item of the `tags` block list.
+    /// `parent` columns are its text. It is an item of the `tags` block list
+    /// or any other value.
     Scalar { parent: usize, is_item: bool },
+    /// In a scalar quoted with `quote` that an earlier line left open: every
+    /// line up to its closing quote is its text, whatever it holds. It is an
+    /// item of the `tags` block list or any other value.
+    Quoted { quote: char, is_item: bool },
 }
 
 /// The state of a front matter header as its lines stream past: where the
-/// line is and the flow list item being read.
+/// line is, the flow list item being read, and the indentation of the root
+/// mapping's keys.
 #[derive(Default)]
 struct Header {
     place: Place,
     flow: Flow,
+    /// The columns the first key is indented, which every key of the root
+    /// mapping shares.
+    root: Option<usize>,
 }
 
 impl Header {
     /// Read one front matter line.
     ///
-    /// Only a `tags:` or `tag:` key at column zero, a key of the top-level
-    /// mapping, names the tags; a key indented under another or inside a
-    /// block scalar is that value's text. A block list keeps going across
-    /// blank lines, comment lines and empty `-` items, and a flow list across
-    /// lines until its `]`.
+    /// Only a `tags:` or `tag:` key of the root mapping, indented as its
+    /// first key is, names the tags; a key indented under another, inside a
+    /// block scalar or inside a quoted scalar that spans lines is that
+    /// value's text. A block list keeps going across blank lines, comment
+    /// lines and empty `-` items, and a flow list across lines until its `]`.
     fn line(&mut self, line: &str, tags: &mut Tags) {
         let content = crate::lines::without_ending(line);
         match self.place {
@@ -155,6 +349,14 @@ impl Header {
                 if self.flow.text(content, tags) {
                     self.place = Place::Outside;
                 }
+                return;
+            }
+            Place::Quoted { quote, is_item } => {
+                self.place = match open_quote(content, Some(quote)) {
+                    Some(quote) => Place::Quoted { quote, is_item },
+                    None if is_item => Place::Block,
+                    None => Place::Outside,
+                };
                 return;
             }
             Place::Scalar { parent, is_item } => {
@@ -171,6 +373,7 @@ impl Header {
         }
         let text = without_comment(content);
         let trimmed = text.trim();
+        let quote = open_quote(content, None);
         if self.place == Place::Block {
             if trimmed.is_empty() || trimmed == "-" {
                 return;
@@ -180,53 +383,77 @@ impl Header {
                 .or_else(|| trimmed.strip_prefix("-\t"))
             {
                 let item = item.trim();
-                if is_block_scalar(item) {
-                    self.place = Place::Scalar {
+                self.place = match quote {
+                    Some(quote) => Place::Quoted {
+                        quote,
+                        is_item: true,
+                    },
+                    None if is_block_scalar(item) => Place::Scalar {
                         parent: indent(content),
                         is_item: true,
-                    };
-                } else {
-                    tags.add(item.trim_matches(['"', '\'']));
-                }
+                    },
+                    None => {
+                        if let Some(item) = scalar(item) {
+                            tags.add(&item);
+                        }
+                        Place::Block
+                    }
+                };
                 return;
             }
             self.place = Place::Outside;
         }
-        if indent(content) > 0 {
+        if trimmed.is_empty() {
             return;
         }
-        let Some((key, value)) = text.split_once(':') else {
-            return;
+        let depth = indent(content);
+        let key = if is_item(trimmed) {
+            None
+        } else {
+            text.split_once(':')
         };
-        let value = value.trim();
-        if is_block_scalar(value) {
-            self.place = Place::Scalar {
-                parent: 0,
-                is_item: false,
-            };
-            return;
-        }
-        let key = key.trim_end();
-        if !key.eq_ignore_ascii_case("tags") && !key.eq_ignore_ascii_case("tag") {
-            return;
-        }
-        if value.is_empty() {
-            self.place = Place::Block;
-            return;
-        }
+        // The first key sets the root mapping's indentation.
+        let root = key.map(|_| *self.root.get_or_insert(depth));
+        let tags_value = key
+            .filter(|(name, _)| {
+                root == Some(depth)
+                    && (name.trim().eq_ignore_ascii_case("tags")
+                        || name.trim().eq_ignore_ascii_case("tag"))
+            })
+            .map(|(_, value)| value.trim());
         // The flow list reads its own comments and quotes, so it starts from
         // the raw line.
         let raw = content
             .split_once(':')
             .map_or("", |(_, raw)| raw.trim_start_matches([' ', '\t']));
-        if raw.starts_with('[') {
+        if tags_value.is_some() && raw.starts_with('[') {
             self.flow = Flow::default();
             if !self.flow.text(raw, tags) {
                 self.place = Place::Flow;
             }
             return;
         }
-        of_items(value, tags);
+        if let Some(quote) = quote {
+            self.place = Place::Quoted {
+                quote,
+                is_item: false,
+            };
+            return;
+        }
+        if is_block_scalar(value_of(trimmed)) {
+            self.place = Place::Scalar {
+                parent: depth,
+                is_item: false,
+            };
+            return;
+        }
+        match tags_value {
+            Some("") => self.place = Place::Block,
+            Some(value) => {
+                of_yaml_items(value, tags);
+            }
+            None => {}
+        }
     }
 }
 
@@ -234,11 +461,12 @@ impl Header {
 ///
 /// An item ends at a `,` or the list's `]` outside quotes and nested
 /// collections. A quoted item is read without its quotes, with `''` in single
-/// quotes and a backslash escape in double quotes standing for the character
-/// after them; text after its closing quote, a nested `[…]` or `{…}`, or a
-/// break inside the item, which YAML folds to a space, leaves no tag. Only
-/// characters a tag may hold are kept, so an item that cannot be a tag
-/// stops growing.
+/// quotes standing for `'` and a YAML escape in double quotes decoded, so
+/// `"a\u0062"` is `ab`; an escape YAML does not define, text after its
+/// closing quote, a nested `[…]` or `{…}`, or a break inside the item, which
+/// YAML folds to a space, leaves no tag. Only characters a tag may hold are
+/// kept, so an item that cannot be a tag stops growing, and once the item
+/// that fills the list of tags ends, nothing more of the list is read.
 #[derive(Default)]
 struct Flow {
     /// Whether the list's opening `[` has passed.
@@ -246,8 +474,11 @@ struct Flow {
     item: String,
     /// The quote character of an open quoted item.
     quote: Option<char>,
-    /// Whether a backslash in double quotes escapes the next character.
-    is_escaped: bool,
+    /// The escape being read in double quotes.
+    escape: Option<Escape>,
+    /// Whether a backslash ended the previous line inside double quotes, so
+    /// the blanks this line starts with are not text.
+    skips_blanks: bool,
     /// Brackets and braces open inside the list.
     nesting: usize,
     /// Whether the item's closing quote has passed.
@@ -260,18 +491,36 @@ struct Flow {
 
 impl Flow {
     /// Read `text`, one line of the list from its opening `[` or a later
-    /// whole line; whether the list's closing `]` was in it. A `#` at the
+    /// whole line; whether the list's closing `]` was in it or the list of
+    /// tags is full, so the rest of the list need not be read. A `#` at the
     /// start of a line or after a blank starts a comment.
     fn text(&mut self, text: &str, tags: &mut Tags) -> bool {
         let mut is_after_blank = true;
         let mut characters = text.chars().peekable();
         while let Some(character) = characters.next() {
-            match self.quote {
-                Some(_) if self.is_escaped => {
-                    self.is_escaped = false;
-                    self.push(character);
+            if self.quote.is_some() && self.skips_blanks {
+                if matches!(character, ' ' | '\t') {
+                    continue;
                 }
-                Some('"') if character == '\\' => self.is_escaped = true,
+                self.skips_blanks = false;
+            }
+            if let Some(escape) = self.escape {
+                match escape.read(character) {
+                    Step::Open(next) => self.escape = Some(next),
+                    Step::Done(decoded) => {
+                        self.escape = None;
+                        self.push(decoded);
+                    }
+                    Step::Invalid => {
+                        self.escape = None;
+                        self.is_spoiled = true;
+                    }
+                }
+                is_after_blank = false;
+                continue;
+            }
+            match self.quote {
+                Some('"') if character == '\\' => self.escape = Some(Escape::Backslash),
                 Some('\'') if character == '\'' && characters.peek() == Some(&'\'') => {
                     characters.next();
                     self.push('\'');
@@ -298,7 +547,11 @@ impl Flow {
                         self.finish(tags);
                         return true;
                     }
-                    ',' if self.nesting == 0 => self.finish(tags),
+                    ',' if self.nesting == 0 => {
+                        if self.finish(tags) {
+                            return true;
+                        }
+                    }
                     ' ' | '\t' => self.blank(),
                     _ => {
                         if self.is_closed {
@@ -310,8 +563,14 @@ impl Flow {
             }
             is_after_blank = matches!(character, ' ' | '\t');
         }
-        // A line break inside an item folds into a space.
-        self.blank();
+        match self.escape.take() {
+            // An escaped line break joins the lines without a space.
+            Some(Escape::Backslash) => self.skips_blanks = true,
+            // A hex escape cut by the line break is not YAML.
+            Some(Escape::Hex { .. }) => self.is_spoiled = true,
+            // A line break inside an item folds into a space.
+            None => self.blank(),
+        }
         false
     }
 
@@ -336,17 +595,19 @@ impl Flow {
         }
     }
 
-    /// End the item, keeping its tag.
-    fn finish(&mut self, tags: &mut Tags) {
+    /// End the item, keeping its tag; whether the list of tags is now full.
+    fn finish(&mut self, tags: &mut Tags) -> bool {
         if !self.is_spoiled && self.quote.is_none() {
             tags.add(&self.item);
         }
         self.item.clear();
         self.quote = None;
-        self.is_escaped = false;
+        self.escape = None;
+        self.skips_blanks = false;
         self.is_closed = false;
         self.is_blank_after = false;
         self.is_spoiled = false;
+        tags.is_full()
     }
 }
 
@@ -377,20 +638,28 @@ fn of_front_matter(source: &str) -> Option<(Tags, usize)> {
 }
 
 /// The `#tag` words of Markdown prose outside fenced and inline code, stopping
-/// at the tag that fills the list.
+/// at the tag that fills the list. Each paragraph's lines are found one at a
+/// time as the scan reaches them, so nothing after that tag is read, not even
+/// the rest of its paragraph, unless inline code before it looks ahead for
+/// its closer.
 fn of_prose(body: &str, tags: &mut Tags) {
-    for stretch in super::prose::body_stretches(body, crate::Format::Markdown) {
-        if stretch.role != super::prose::Role::Text {
+    let mut stretches = super::prose::body_stretches(body, crate::Format::Markdown);
+    while let Some(first) = stretches.open() {
+        if first.role != super::prose::Role::Text {
             continue;
         }
-        let mut code = super::prose::CodeSpans::new(stretch.text);
+        let mut code = super::prose::CodeSpans::growing(body, first, stretches);
         let mut start = 0_usize;
-        for line in crate::lines::of(stretch.text) {
+        while let Some(line) = code.line(start) {
             if of_line(crate::lines::without_ending(line), start, &mut code, tags) {
                 return;
             }
             start = start.saturating_add(line.len());
         }
+        let Some(rest) = code.into_rest() else {
+            return;
+        };
+        stretches = rest;
     }
 }
 
@@ -637,5 +906,70 @@ mod tests {
             of_source(source, crate::Format::Markdown),
             vec!["shown", "also"]
         );
+    }
+
+    #[test]
+    fn a_quoted_scalar_spanning_lines_hides_the_keys_inside_it() {
+        let double = "---\nnotes: \"line one\ntags: phantom\nline three\"\ntags: [real]\n---\n";
+        assert_eq!(of_source(double, crate::Format::Markdown), vec!["real"]);
+        let single = "---\nnotes: 'it''s\ntags: phantom\n'\ntags: [real]\n---\n";
+        assert_eq!(of_source(single, crate::Format::Markdown), vec!["real"]);
+        let escaped = "---\nnotes: \"a \\\"\ntags: [phantom]\\\\\"\ntags: [real]\n---\n";
+        assert_eq!(of_source(escaped, crate::Format::Markdown), vec!["real"]);
+        let item = "---\naliases:\n  - \"one\ntags: [phantom]\"\ntags:\n  - \"two\n  three\"\n  - real\n---\n";
+        assert_eq!(of_source(item, crate::Format::Markdown), vec!["real"]);
+        let flow = "---\naliases: [\"a\ntags: phantom\", b]\ntags: [real]\n---\n";
+        assert_eq!(of_source(flow, crate::Format::Markdown), vec!["real"]);
+        // A quote inside a plain scalar opens nothing.
+        let plain = "---\ntitle: it's \"mine\ntags: [real]\n---\n";
+        assert_eq!(of_source(plain, crate::Format::Markdown), vec!["real"]);
+        let nested = "---\nmeta:\n  notes: |\n    say \"hi\n  x: 1\ntags: [real]\n---\n";
+        assert_eq!(of_source(nested, crate::Format::Markdown), vec!["real"]);
+    }
+
+    #[test]
+    fn the_root_mapping_may_be_indented() {
+        let flow = "---\n  title: T\n  tags: [real]\n  meta:\n    tags: [phantom]\n---\n";
+        assert_eq!(of_source(flow, crate::Format::Markdown), vec!["real"]);
+        let block = "---\n  tags:\n    - a\n    - b\n  other: x\n---\n";
+        assert_eq!(of_source(block, crate::Format::Markdown), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn double_quoted_items_decode_yaml_escapes() {
+        let flow = "---\ntags: [\"a\\u0062\", keep, \"\\x63d\", \"e\\U00000066\", \"bad\\q\", \"g\\th\", 'i''j']\n---\n";
+        assert_eq!(
+            of_source(flow, crate::Format::Markdown),
+            vec!["ab", "keep", "cd", "ef"]
+        );
+        let block = "---\ntags:\n  - \"x\\u0079\"\n  - \"bad\\q\"\n---\n";
+        assert_eq!(of_source(block, crate::Format::Markdown), vec!["xy"]);
+        let value = "---\ntag: \"a\\u0062\"\n---\n";
+        assert_eq!(of_source(value, crate::Format::Markdown), vec!["ab"]);
+        let broken = "---\ntags: [\"multi\\\n    line\", solo]\n---\n";
+        assert_eq!(
+            of_source(broken, crate::Format::Markdown),
+            vec!["multiline", "solo"],
+            "an escaped line break joins the lines without their indentation"
+        );
+    }
+
+    #[test]
+    fn a_flow_list_that_fills_the_tags_reads_no_further_item() {
+        let names: Vec<String> = (0..NOTE_TAG_LIMIT)
+            .map(|index| format!("t{index}"))
+            .collect();
+        let source = format!(
+            "---\ntags: [{}, late, also]\n---\nbody #prose\n",
+            names.join(", ")
+        );
+        assert_eq!(of_source(&source, crate::Format::Markdown), names);
+        let mut flow = Flow::default();
+        let mut tags = Tags::default();
+        // The list goes on past this line, so only stopping at the full list
+        // leaves the unread item uncopied.
+        let line = format!("[{}, unread", names.join(", "));
+        assert!(flow.text(&line, &mut tags), "the full list stops the read");
+        assert_eq!(flow.item, "", "the item after the last tag is never copied");
     }
 }

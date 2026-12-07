@@ -82,7 +82,7 @@ fn categories(source: &str) -> Vec<Option<highlight::Category>> {
     source
         .lines()
         .map(|line| {
-            let (spans, next) = highlight::scan(state, line);
+            let (spans, next) = highlight::scan(state.clone(), line);
             state = next;
             spans.first().map(|span| span.category)
         })
@@ -258,6 +258,41 @@ fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
         .map(|reference| reference.id)
         .collect();
     assert_eq!(references, vec!["abc123"]);
+}
+
+#[test]
+fn a_fence_nine_containers_deep_is_not_closed_by_one_eight_deep() {
+    let nine = "> ".repeat(9);
+    let eight = "> ".repeat(8);
+    let source = format!("{nine}~~~\n{eight}~~~\n{eight}[[Old]] #hidden\n");
+    assert_eq!(rename(&source, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(&source, Format::Markdown),
+        Vec::<String>::new()
+    );
+    let after = format!("{source}\n[[Old]]\n");
+    assert_eq!(
+        rename(&after, Format::Markdown),
+        Some(format!("{source}\n[[New]]\n")),
+        "a line outside every container ends both fences"
+    );
+}
+
+#[test]
+fn a_lone_underscore_does_not_end_an_inline_code_span() {
+    let source = "start ``open\n_\n[[Old]] #hidden\nend``\n";
+    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(
+        tags::of_source(source, Format::Markdown),
+        Vec::<String>::new()
+    );
+    let ruled = "start ``open\n___\n[[Old]] #shown\nend``\n";
+    assert_eq!(
+        rename(ruled, Format::Markdown),
+        Some(ruled.replacen("[[Old]]", "[[New]]", 1)),
+        "three underscores are a thematic break that ends the paragraph"
+    );
+    assert_eq!(tags::of_source(ruled, Format::Markdown), vec!["shown"]);
 }
 
 #[test]
