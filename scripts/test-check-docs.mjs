@@ -529,6 +529,40 @@ test('a document of many sibling blocks never overflows the call stack', async (
   succeeds(f.run());
 });
 
+test('a `!` that opens no image stays text before a footnote reference, whose definition is checked', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  const notes = (target) => `Important![^source]\n\n[^source]: [Citation](${target})\n`;
+  await f.write('docs/notes.md', notes('a.md'));
+  succeeds(f.run());
+
+  await f.write('docs/notes.md', notes('missing-citation.md'));
+  fails(f.run(), /docs\/notes\.md: missing local link missing-citation\.md$/m);
+});
+
+test('a heading renders a defined footnote reference as its first-reference number', async (t) => {
+  const f = await fixture(t);
+  // `[^later]` is defined first but referenced second, so it is number 2;
+  // `[^missing]` has no definition and stays literal.
+  await f.write('docs/notes.md', [
+    '[^later]: Later.',
+    '',
+    '## Overview[^source]',
+    '',
+    '## Details[^later] and[^source]',
+    '',
+    '## Gap[^missing]',
+    '',
+    '[^source]: Source.',
+    '',
+  ].join('\n'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['overview1', 'details2-and1', 'gapmissing']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['overviewsource', 'detailslater-andsource', 'gap']));
+  missingAnchors(f.run(), 'docs/notes.md', ['overviewsource', 'detailslater-andsource', 'gap']);
+});
+
 test('a leading byte-order mark never hides the first heading', async (t) => {
   const f = await fixture(t);
   await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');

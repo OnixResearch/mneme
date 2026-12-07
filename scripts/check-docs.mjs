@@ -523,7 +523,10 @@ function addBracket(state, node, index, image) {
   if (below) below.bracketAfter = true;
   // `linkBelow` is the nearest `[` (not `![`) opener under this one.
   const linkBelow = below && !below.image ? below : below?.linkBelow ?? null;
-  state.brackets = { node, index, image, active: true, bracketAfter: false, prev: below, linkBelow, previousDelimiter: state.delimiters };
+  state.brackets = {
+    node, nodeIndex: state.nodes.length - 1, index, image, active: true, bracketAfter: false, prev: below, linkBelow,
+    previousDelimiter: state.delimiters,
+  };
 }
 
 // `]`: close the innermost bracket as an inline link, a full, collapsed or
@@ -570,9 +573,17 @@ function closeBracket(state, references) {
   if (!matched) {
     state.pos = afterClose;
     // cmark-gfm: an unmatched `[^…]` with text after the caret is a footnote
-    // reference; it resolves later, when every definition is known.
-    if (!opener.image && subject[opener.index + 1] === '^' && afterClose - opener.index > 3) {
-      state.footnotes.push(normalizeLabel(`[${subject.slice(opener.index + 2, afterClose - 1)}]`));
+    // reference, even after a `!` that opened no image (the `!` stays text).
+    // It replaces everything from its `[`, and resolves later, when every
+    // definition is known: to its number, or else back to its source text.
+    if (subject[opener.index + 1] === '^' && afterClose - opener.index > 3) {
+      const label = normalizeLabel(`[${subject.slice(opener.index + 2, afterClose - 1)}]`);
+      state.footnotes.push(label);
+      processEmphasis(state, opener.previousDelimiter);
+      state.nodes.length = opener.nodeIndex;
+      if (opener.image) pushText(state, '!');
+      pushText(state, subject.slice(opener.index, afterClose), 'footnote').label = label;
+      return;
     }
     pushText(state, ']');
     return;
@@ -610,13 +621,14 @@ function handleDelimiters(state, char) {
   state.delimiters = node.delimiter;
 }
 
-// The plain text GitHub renders for a block's inline content; the
-// destinations of its inline links and images are appended to `destinations`
-// and the normalized labels of its footnote references to `footnotes` (never
-// spread into a call, whose argument count is bounded). Code spans keep their
-// contents, links and images their label, autolinks their address; raw HTML
-// and the delimiters of emphasis, strong emphasis and strikethrough render no
-// text.
+// The plain text GitHub renders for a block's inline content, as parts: text,
+// and footnote reference nodes `{ text, label }` that `renderInline` resolves
+// once every footnote is numbered. The destinations of its inline links and
+// images are appended to `destinations` and the normalized labels of its
+// footnote references to `footnotes` (never spread into a call, whose
+// argument count is bounded). Code spans keep their contents, links and
+// images their label, autolinks their address; raw HTML and the delimiters of
+// emphasis, strong emphasis and strikethrough render no text.
 function parseInline(subject, references, destinations, footnotes) {
   const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations, footnotes };
   const ticks = backtickRuns(subject);
@@ -681,8 +693,24 @@ function parseInline(subject, references, destinations, footnotes) {
     }
   }
   processEmphasis(state, null);
-  return state.nodes.map((node) => (node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text)).join('');
+  const parts = [];
+  let text = '';
+  for (const node of state.nodes) {
+    if (node.kind === 'footnote') {
+      parts.push(text, node);
+      text = '';
+    } else {
+      text += node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text;
+    }
+  }
+  parts.push(text);
+  return parts;
 }
+
+// GitHub renders a defined footnote reference as its number and an undefined
+// one as its source text.
+const renderInline = (parts, numbers) => parts
+  .map((part) => (typeof part === 'string' ? part : numbers.get(part.label) ?? part.text)).join('');
 
 const CODE_INDENT = 4;
 const isSpaceOrTab = (char) => char === ' ' || char === '\t';
@@ -1198,10 +1226,12 @@ function markdownDocument(text) {
   // GitHub renders a footnote definition only when a `[^label]` somewhere in
   // the source refers to it, even one inside an unrendered definition or the
   // definition itself; the first definition of a label wins. Rendered
-  // definitions move to the end of the document, ordered by first reference.
-  // So every block is parsed in source order, recording its links and
-  // heading text under its nearest footnote definition (or the body), and
-  // only the body and the rendered definitions contribute links and anchors.
+  // definitions are numbered from 1 in first-reference order, a reference
+  // renders as its definition's number, and they move to the end of the
+  // document in that order. So every block is parsed in source order,
+  // recording its links and heading parts under its nearest footnote
+  // definition (or the body), and only the body and the rendered definitions
+  // contribute links and anchors.
   const body = [];
   const groups = new Map();
   const definitionsByLabel = new Map();
@@ -1227,16 +1257,15 @@ function markdownDocument(text) {
     }
     if (node.type !== 'heading' && node.type !== 'paragraph') continue;
     const links = [];
-    const text = parseInline(node.content.trim(), blocks.references, links, footnoteReferences);
-    entries.push({ links, heading: node.type === 'heading' ? text : null });
+    const parts = parseInline(node.content.trim(), blocks.references, links, footnoteReferences);
+    entries.push({ links, heading: node.type === 'heading' ? parts : null });
   }
-  const firstReference = new Map();
-  for (const label of footnoteReferences) if (!firstReference.has(label)) firstReference.set(label, firstReference.size);
+  const numbers = new Map();
+  for (const label of footnoteReferences) {
+    if (definitionsByLabel.has(label) && !numbers.has(label)) numbers.set(label, numbers.size + 1);
+  }
   const rendered = [body];
-  const definitions = [];
-  for (const [label, node] of definitionsByLabel) if (firstReference.has(label)) definitions.push([firstReference.get(label), node]);
-  definitions.sort((left, right) => left[0] - right[0]);
-  for (const [, node] of definitions) rendered.push(groups.get(node));
+  for (const label of numbers.keys()) rendered.push(groups.get(definitionsByLabel.get(label)));
   const links = [];
   // github-slugger's Slugger: a repeated slug takes the next `-N` suffix not
   // already issued in the document, so headings `A`, `A-1`, `A` become `a`,
@@ -1247,7 +1276,7 @@ function markdownDocument(text) {
     for (const entry of entries) {
       for (const link of entry.links) links.push(link);
       if (entry.heading === null) continue;
-      const base = slug(entry.heading);
+      const base = slug(renderInline(entry.heading, numbers));
       let id = base;
       while (occurrences.has(id)) {
         occurrences.set(base, occurrences.get(base) + 1);
