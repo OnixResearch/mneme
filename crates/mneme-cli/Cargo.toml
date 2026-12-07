@@ -4,10 +4,17 @@ description = "Mneme command-line interface"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# `mneme` stays the binary `cargo run -p mneme-cli` runs now that the package
+# also builds `mnemed`.
+default-run = "mneme"
 
 [[bin]]
 name = "mneme"
 path = "src/main.rs"
+
+[[bin]]
+name = "mnemed"
+path = "src/bin/mnemed.rs"
 
 [dependencies]
 mneme-core.workspace = true
@@ -33,7 +40,7 @@ iroh.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-rustix = { workspace = true, features = ["fs", "net"] }
+rustix = { workspace = true, features = ["event", "fs", "net"] }
 rodio.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

@@ -20,6 +20,7 @@ mod capturecmd;
 mod checkcmd;
 mod codecmd;
 mod consolidatecmd;
+mod daemoncmd;
 mod datalogcmd;
 mod dictationcmd;
 mod directioncmd;
@@ -142,6 +143,11 @@ enum Command {
     Sync {
         #[command(subcommand)]
         command: synccmd::Command,
+    },
+    /// Persistent multi-client daemon (`mnemed`): warm caches, Unix socket, HTTP MCP, stdio proxy.
+    Daemon {
+        #[command(subcommand)]
+        command: daemoncmd::Command,
     },
     /// Shared local agent memory API and stdio MCP.
     Agent {
@@ -1118,6 +1124,9 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Exchange { command } => exchangecmd::run(command),
         Command::Sync { command } => synccmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
+        Command::Daemon { command } => {
+            daemoncmd::run(command).map_err(|error| CliError::Message(error.to_string()))
+        }
         Command::Miner { command } => minercmd::run(command, std::env::var_os),
         Command::Implementation { command } => implementationcmd::run(command),
         Command::Code { command } => codecmd::run(command),
