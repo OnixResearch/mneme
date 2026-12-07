@@ -3,6 +3,11 @@
 
 use std::io::{Read as _, Write as _};
 
+/// The relay probe's RFC 6455 key and accept derivation, compiled into this
+/// test so the mock relay answers each request's own key.
+#[path = "../src/synccmd/websocket.rs"]
+mod websocket;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Note text that must never appear in a doctor report.
@@ -50,13 +55,15 @@ fn init_workspace(root: &std::path::Path) -> Result<String, Box<dyn std::error::
 
 /// A workspace holding a committed note whose text carries [`SECRET`].
 fn init_secret_workspace(root: &std::path::Path) -> TestResult {
-    init_workspace(root)?;
+    let revision = init_workspace(root)?;
+    assert!(!revision.is_empty(), "init reported no revision");
     let docs = root.join("working/docs");
     std::fs::create_dir_all(&docs)?;
     let note = format!(
         "= Vault note\n\n{}\n\n{SECRET}\n",
         mneme_core::fixtures::ASSERTED_SENTENCE
     );
+    assert!(note.contains(SECRET), "the note must carry the secret");
     std::fs::write(docs.join("vault-note.adoc"), note)?;
     succeed(&[
         "document",
@@ -128,26 +135,122 @@ fn answer_stall(stream: std::net::TcpStream, held: &mut Vec<std::net::TcpStream>
 /// with `Access-Control-Allow-Origin: *`. A WebSocket upgrade gets the same
 /// `200`, as from a proxy whose relay upstream is broken.
 fn answer_ping_only(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
-    respond(stream, false);
+    respond(stream, None);
 }
 
 /// Answer `/ping` like [`answer_ping_only`] and accept the relay's WebSocket
-/// upgrade with `101 Switching Protocols` the way an Iroh relay does.
+/// upgrade with `101 Switching Protocols` the way an Iroh relay does, the
+/// accept derived from the request's own key.
 fn answer_relay(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
-    respond(stream, true);
+    respond(stream, Some(UpgradeAnswer::SOUND));
+}
+
+/// Accept the upgrade selecting a relay protocol version nobody offered.
+fn answer_unsupported_version(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        protocol: "iroh-relay-v99",
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade with an accept value derived from another key, as a
+/// cached or replayed answer would carry.
+fn answer_wrong_accept(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        stale_key: Some("c29tZSBvdGhlciBub25jZQ=="),
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade without an `Upgrade` header.
+fn answer_without_upgrade(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        has_upgrade_header: false,
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade without a `Connection` header.
+fn answer_without_connection(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        has_connection_header: false,
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
 }
 
 /// The `/ping` answer of an Iroh relay.
 const PING_OK: &str = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-/// An Iroh relay's answer to a WebSocket upgrade carrying the RFC 6455
-/// example key.
-const RELAY_UPGRADE: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n\r\n";
+
+/// The shape of a mock relay's `101` answer to a WebSocket upgrade.
+#[derive(Clone, Copy)]
+struct UpgradeAnswer {
+    /// The `Sec-WebSocket-Protocol` it selects.
+    protocol: &'static str,
+    /// A key to derive `Sec-WebSocket-Accept` from instead of the request's.
+    stale_key: Option<&'static str>,
+    /// Whether it sends `Upgrade: websocket`.
+    has_upgrade_header: bool,
+    /// Whether it sends a `Connection` header listing `Upgrade`.
+    has_connection_header: bool,
+}
+
+impl UpgradeAnswer {
+    /// The answer an Iroh relay sends.
+    const SOUND: Self = Self {
+        protocol: "iroh-relay-v2",
+        stale_key: None,
+        has_upgrade_header: true,
+        has_connection_header: true,
+    };
+}
+
+/// The `Sec-WebSocket-Key` of an upgrade `request`, or `""` when it has
+/// none.
+fn request_key(request: &str) -> &str {
+    request
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("sec-websocket-key"))
+        .map(|(_, value)| value.trim())
+        .unwrap_or_default()
+}
+
+/// The `101` answer to an upgrade `request` shaped by `answer`. The accept
+/// value is derived from the request's own `Sec-WebSocket-Key` unless the
+/// answer is stale, and `Connection` lists `upgrade` among other tokens, as
+/// RFC 6455 allows.
+fn upgrade_answer(request: &str, answer: UpgradeAnswer) -> String {
+    let key = request_key(request);
+    // The probe's key is a fresh 16-byte nonce: 24 base64 characters.
+    assert_eq!(key.len(), 24, "the relay probe sent no 16-byte nonce key");
+    assert_ne!(Some(key), answer.stale_key, "the probe reused a fixed key");
+    let accept = websocket::accept_for(answer.stale_key.unwrap_or(key));
+    let mut head = String::from("HTTP/1.1 101 Switching Protocols\r\n");
+    if answer.has_upgrade_header {
+        head.push_str("Upgrade: websocket\r\n");
+    }
+    if answer.has_connection_header {
+        head.push_str("Connection: keep-alive, Upgrade\r\n");
+    }
+    head.push_str(&format!(
+        "Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+        answer.protocol
+    ));
+    head
+}
 
 /// A loopback listener that counts the TCP connections it accepts and
 /// answers each with its [`Answer`].
 struct Listener {
     url: String,
     accepted: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The accept loop, kept so its handle is not discarded. It runs until
+    /// the test process exits.
+    _accept_loop: std::thread::JoinHandle<()>,
 }
 
 impl Listener {
@@ -156,14 +259,18 @@ impl Listener {
         let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         let accepted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let counter = std::sync::Arc::clone(&accepted);
-        std::thread::spawn(move || {
+        let accept_loop = std::thread::spawn(move || {
             let mut held = Vec::with_capacity(MAX_HELD);
             for stream in listener.incoming().flatten() {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 answer(stream, &mut held);
             }
         });
-        Ok(Self { url, accepted })
+        Ok(Self {
+            url,
+            accepted,
+            _accept_loop: accept_loop,
+        })
     }
 
     fn accepted(&self) -> u64 {
@@ -173,18 +280,17 @@ impl Listener {
     }
 }
 
-/// Answer one request: a relay WebSocket upgrade with [`RELAY_UPGRADE`]
-/// when `accepts_upgrade`, anything else with [`PING_OK`].
-fn respond(mut stream: std::net::TcpStream, accepts_upgrade: bool) {
+/// Answer one request: a relay WebSocket upgrade with [`upgrade_answer`]
+/// when `upgrade` shapes one, anything else with [`PING_OK`].
+fn respond(mut stream: std::net::TcpStream, upgrade: Option<UpgradeAnswer>) {
     let Some(request) = request_head(&mut stream) else {
         return;
     };
-    let is_upgrade = String::from_utf8_lossy(&request)
-        .to_ascii_lowercase()
-        .contains("upgrade: websocket");
-    let response = match (accepts_upgrade, is_upgrade) {
-        (true, true) => RELAY_UPGRADE,
-        (true, false) | (false, true) | (false, false) => PING_OK,
+    let request = String::from_utf8_lossy(&request);
+    let is_upgrade = request.to_ascii_lowercase().contains("upgrade: websocket");
+    let response = match upgrade {
+        Some(answer) if is_upgrade => upgrade_answer(&request, answer),
+        Some(_) | None => PING_OK.to_owned(),
     };
     if stream.write_all(response.as_bytes()).is_err() {
         // The client hung up; it has its answer or does not want it.
@@ -207,10 +313,14 @@ fn request_head(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     Some(request)
 }
 
+/// Most files [`file_listing`] lists; a vault fixture holds a few dozen.
+const MAX_LISTED_FILES: usize = 4096;
+
 /// Every file below `root`, relative, with its length.
 fn file_listing(
     root: &std::path::Path,
 ) -> Result<std::collections::BTreeMap<String, u64>, Box<dyn std::error::Error>> {
+    assert!(root.is_dir(), "a listing starts at a directory");
     let mut files = std::collections::BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -220,11 +330,18 @@ fn file_listing(
             if entry.file_type()?.is_dir() {
                 pending.push(path);
             } else {
+                if files.len() >= MAX_LISTED_FILES {
+                    return Err(format!("more than {MAX_LISTED_FILES} files to list").into());
+                }
                 let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
                 files.insert(relative, entry.metadata()?.len());
             }
         }
     }
+    assert!(
+        files.keys().all(|name| !name.starts_with('/')),
+        "listed names are relative to the root"
+    );
     Ok(files)
 }
 
@@ -458,6 +575,79 @@ fn only_a_relay_whose_transport_answers_is_selected() -> TestResult {
 }
 
 #[test]
+fn the_handshake_values_match_the_rfc_6455_example() {
+    // RFC 6455 §1.3 and §4.1: the sample nonce, its key, and its accept.
+    assert_eq!(
+        websocket::encode_key(*b"the sample nonce"),
+        "dGhlIHNhbXBsZSBub25jZQ=="
+    );
+    assert_eq!(
+        websocket::accept_for("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+}
+
+/// List a relay answering the upgrade with `flawed`, then a sound relay,
+/// and require the flawed one to fail transport verification for a reason
+/// naming `defect` and the selection to fail over to the sound one.
+fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let flawed = Listener::spawn(flawed)?;
+    let sound = Listener::spawn(answer_relay)?;
+    let report = succeed(&[
+        "sync",
+        "doctor",
+        path_str(&root)?,
+        "--relay-mode",
+        "private-only",
+        "--relay-url",
+        &flawed.url,
+        "--relay-url",
+        &sound.url,
+        "--probe-timeout-ms",
+        "1500",
+        "--json",
+    ])?;
+    let probes = &report["relay"]["relayUrls"];
+    assert_eq!(probes[0]["httpPingOk"], true);
+    assert_eq!(probes[0]["relayTransportVerified"], false);
+    let reason = probes[0]["relayTransport"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(reason.contains(defect), "{reason}");
+    assert_eq!(probes[0]["selected"], false);
+    assert_eq!(probes[1]["relayTransportVerified"], true);
+    assert_eq!(probes[1]["selected"], true);
+    assert_eq!(
+        trimmed(&report["relay"]["selectedRelay"]),
+        Some(sound.url.as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unoffered_relay_protocol_version_fails_over() -> TestResult {
+    assert_fails_over(answer_unsupported_version, "iroh-relay protocol")
+}
+
+#[test]
+fn an_accept_for_another_key_fails_over() -> TestResult {
+    assert_fails_over(answer_wrong_accept, "Sec-WebSocket-Accept")
+}
+
+#[test]
+fn an_upgrade_answer_without_upgrade_header_fails_over() -> TestResult {
+    assert_fails_over(answer_without_upgrade, "Upgrade: websocket")
+}
+
+#[test]
+fn an_upgrade_answer_without_connection_header_fails_over() -> TestResult {
+    assert_fails_over(answer_without_connection, "Connection: upgrade")
+}
+
+#[test]
 fn a_stalled_http_answer_keeps_the_tcp_result() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("vault");
@@ -576,8 +766,9 @@ fn private_preferred_reports_its_public_fallback() -> TestResult {
     assert_eq!(report["relay"]["selection"], "public_fallback");
     assert_eq!(report["relay"]["selectedRelay"], serde_json::Value::Null);
     assert_eq!(report["relay"]["relayPolicy"], "public_permitted");
-    // Only the listed relay was probed, and no endpoint was bound.
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
+    // No endpoint was bound, but the listed relay was probed, and a listed
+    // address may itself be a public relay: the contact is not `none`.
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
     Ok(())
 }
 
@@ -742,20 +933,22 @@ impl PeerPair {
         init_secret_workspace(&source)?;
         let source_id = node_id(&source)?;
         let dest_id = node_id(&dest)?;
-        for (root, peer, label) in [(&source, &dest_id, "dest"), (&dest, &source_id, "source")] {
-            succeed(&[
-                "sync",
-                "peer",
-                "allow",
-                path_str(root)?,
-                "--peer",
-                peer,
-                "--label",
-                label,
-                "--scope",
-                "project:cedar",
-            ])?;
-        }
+        assert_eq!(source_id.len(), 64, "a node id is 64 hex digits");
+        assert_ne!(source_id, dest_id, "the peers need distinct identities");
+        allow_peer(
+            &source,
+            PeerGrant {
+                peer: &dest_id,
+                label: "dest",
+            },
+        )?;
+        allow_peer(
+            &dest,
+            PeerGrant {
+                peer: &source_id,
+                label: "source",
+            },
+        )?;
         Ok(Self {
             dir,
             source,
@@ -763,6 +956,29 @@ impl PeerPair {
             source_id,
         })
     }
+}
+
+/// A peer a device lets sync `project:cedar`, and the label it records.
+struct PeerGrant<'a> {
+    peer: &'a str,
+    label: &'a str,
+}
+
+/// Let the device at `root` sync `project:cedar` with `grant.peer`.
+fn allow_peer(root: &std::path::Path, grant: PeerGrant<'_>) -> TestResult {
+    succeed(&[
+        "sync",
+        "peer",
+        "allow",
+        path_str(root)?,
+        "--peer",
+        grant.peer,
+        "--label",
+        grant.label,
+        "--scope",
+        "project:cedar",
+    ])?;
+    Ok(())
 }
 
 fn stop(child: &mut std::process::Child) {
@@ -791,6 +1007,11 @@ fn spawn_serve(
     ready_file: &std::path::Path,
     extra: &[&str],
 ) -> Result<std::process::Child, Box<dyn std::error::Error>> {
+    assert!(source.is_dir(), "serve needs an initialised source");
+    assert!(
+        !ready_file.exists(),
+        "a stale ready file would be read first"
+    );
     let mut args = vec![
         "sync",
         "serve",
@@ -811,31 +1032,47 @@ fn spawn_serve(
         .spawn()?)
 }
 
-/// A private-only pull from the served peer at `addr` through `peer_relay`.
-fn private_only_pull<'a>(
+/// Where a private-only pull goes: the destination vault, the served
+/// peer's id and direct address, the listed private relay, and the peer
+/// relay the route names.
+#[derive(Clone, Copy)]
+struct PullRoute<'a> {
     dest: &'a str,
     peer: &'a str,
     addr: &'a str,
     private: &'a str,
     peer_relay: &'a str,
-) -> Vec<&'a str> {
+}
+
+/// A private-only pull along `route`.
+fn private_only_pull(route: PullRoute<'_>) -> Vec<&str> {
     vec![
         "sync",
         "pull",
-        dest,
+        route.dest,
         "--peer",
-        peer,
+        route.peer,
         "--scope",
         "project:cedar",
         "--peer-addr",
-        addr,
+        route.addr,
         "--relay-mode",
         "private-only",
         "--relay-url",
-        private,
+        route.private,
         "--peer-relay",
-        peer_relay,
+        route.peer_relay,
     ]
+}
+
+/// The three listening relays of the private-only pull test: the listed
+/// private relay, an unlisted one standing in for a public relay, and the
+/// control the private-preferred pull may dial.
+#[derive(Clone, Copy)]
+struct TestRelays<'a> {
+    private: &'a str,
+    public: &'a str,
+    control: &'a str,
 }
 
 /// The pull, refused and permitted, against a private-only server, then a
@@ -845,28 +1082,33 @@ fn private_only_pull<'a>(
 fn private_only_pulls(
     pair: &PeerPair,
     ready_file: &std::path::Path,
-    private: &str,
-    public: &str,
-    control: &str,
+    relays: TestRelays<'_>,
 ) -> Result<(String, serde_json::Value), Box<dyn std::error::Error>> {
+    assert_ne!(
+        relays.private, relays.public,
+        "the unlisted relay is distinct"
+    );
+    assert_ne!(
+        relays.private, relays.control,
+        "the control relay is distinct"
+    );
     let ready = wait_ready(ready_file).ok_or("serve never became ready")?;
-    let addr = ready["addrs"][0].as_str().ok_or("ready addr")?;
-    let dest = path_str(&pair.dest)?;
-    let refused = refuse(&private_only_pull(
-        dest,
-        &pair.source_id,
-        addr,
-        private,
-        public,
-    ))?;
-    let permitted = succeed(&private_only_pull(
-        dest,
-        &pair.source_id,
-        addr,
-        private,
-        private,
-    ))?;
-    let mut preferred = private_only_pull(dest, &pair.source_id, addr, private, control);
+    let route = PullRoute {
+        dest: path_str(&pair.dest)?,
+        peer: &pair.source_id,
+        addr: ready["addrs"][0].as_str().ok_or("ready addr")?,
+        private: relays.private,
+        peer_relay: relays.public,
+    };
+    let refused = refuse(&private_only_pull(route))?;
+    let permitted = succeed(&private_only_pull(PullRoute {
+        peer_relay: relays.private,
+        ..route
+    }))?;
+    let mut preferred = private_only_pull(PullRoute {
+        peer_relay: relays.control,
+        ..route
+    });
     if let Some(mode) = preferred.iter_mut().find(|arg| **arg == "private-only") {
         *mode = "private-preferred";
     }
@@ -886,7 +1128,12 @@ fn private_only_serve_and_pull_never_contact_an_unlisted_relay() -> TestResult {
         &ready_file,
         &["--relay-mode", "private-only", "--relay-url", &private.url],
     )?;
-    let pulled = private_only_pulls(&pair, &ready_file, &private.url, &public.url, &control.url);
+    let relays = TestRelays {
+        private: &private.url,
+        public: &public.url,
+        control: &control.url,
+    };
+    let pulled = private_only_pulls(&pair, &ready_file, relays);
     stop(&mut serve);
     let (refused, permitted) = pulled?;
     assert!(
@@ -934,6 +1181,21 @@ fn private_only_bootstrap_is_refused_before_any_listed_relay_is_contacted() -> T
     Ok(())
 }
 
+/// The two numeric bounds an admission policy records.
+#[derive(Clone, Copy)]
+struct PolicyBounds {
+    max_peers: u64,
+    rate_kib_per_sec: u64,
+}
+
+impl PolicyBounds {
+    /// Four peers per endpoint at 512 KiB/s.
+    const TYPICAL: Self = Self {
+        max_peers: 4,
+        rate_kib_per_sec: 512,
+    };
+}
+
 struct AdmissionFixture {
     _dir: tempfile::TempDir,
     root: std::path::PathBuf,
@@ -965,12 +1227,12 @@ impl AdmissionFixture {
         })
     }
 
-    fn write_policy(&self, max_peers: u64, rate: u64) -> TestResult {
+    fn write_policy(&self, bounds: PolicyBounds) -> TestResult {
         let policy = serde_json::json!({
             "enrolledEndpoints": [self.enrolled, self.banned, self.device],
             "bannedEndpoints": [self.banned],
-            "maxPeersPerEndpoint": max_peers,
-            "rateLimitKibPerSec": rate,
+            "maxPeersPerEndpoint": bounds.max_peers,
+            "rateLimitKibPerSec": bounds.rate_kib_per_sec,
         });
         std::fs::write(&self.policy, serde_json::to_vec(&policy)?)?;
         Ok(())
@@ -1002,7 +1264,7 @@ impl AdmissionFixture {
 #[test]
 fn key_admission_admits_enrolled_and_refuses_banned_or_unknown_endpoints() -> TestResult {
     let fixture = AdmissionFixture::new()?;
-    fixture.write_policy(4, 512)?;
+    fixture.write_policy(PolicyBounds::TYPICAL)?;
     assert_eq!(fixture.decision(&fixture.enrolled)?, "admitted");
     assert_eq!(fixture.decision(&fixture.banned)?, "banned");
     assert_eq!(fixture.decision(&fixture.stranger)?, "not_enrolled");
@@ -1028,11 +1290,17 @@ fn key_admission_bounds_are_enforced() -> TestResult {
         (0, 512, "maxPeersPerEndpoint"),
         (65, 512, "maxPeersPerEndpoint"),
     ] {
-        fixture.write_policy(max_peers, rate)?;
+        fixture.write_policy(PolicyBounds {
+            max_peers,
+            rate_kib_per_sec: rate,
+        })?;
         let stderr = refuse(&fixture.args(&fixture.enrolled)?)?;
         assert!(stderr.contains(message), "{max_peers}/{rate}: {stderr}");
     }
-    fixture.write_policy(64, 4_194_303)?;
+    fixture.write_policy(PolicyBounds {
+        max_peers: 64,
+        rate_kib_per_sec: 4_194_303,
+    })?;
     assert_eq!(fixture.decision(&fixture.enrolled)?, "admitted");
     let empty = serde_json::json!({
         "enrolledEndpoints": [],
@@ -1063,7 +1331,7 @@ fn admission_policy_reads_are_bounded_and_never_echo_entries() -> TestResult {
     std::fs::write(&fixture.policy, vec![b' '; 256 * 1024 + 1])?;
     let oversized = refuse(&fixture.args(&fixture.enrolled)?)?;
     assert!(oversized.contains("262144-byte limit"), "{oversized}");
-    fixture.write_policy(4, 512)?;
+    fixture.write_policy(PolicyBounds::TYPICAL)?;
     let link = fixture.policy.with_extension("link.json");
     std::os::unix::fs::symlink(&fixture.policy, &link)?;
     let mut args = fixture.args(&fixture.enrolled)?;

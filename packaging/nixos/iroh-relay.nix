@@ -34,6 +34,12 @@
 # `mneme sync doctor --admission-policy` reads to say whether a given peer
 # would be admitted. `maxPeersPerEndpoint` is recorded there for that check;
 # `iroh-relay` itself has no per-endpoint connection cap.
+#
+# Every endpoint id must be the 64-hex-digit encoding of a point on
+# Edwards25519, as `mneme sync identity` prints it: evaluation checks the
+# form, and building the admission file checks the point, so the relay is
+# never given an id `mneme sync doctor` would refuse. The serialized policy
+# must also fit the 256 KiB doctor reads.
 {
   config,
   lib,
@@ -331,14 +337,66 @@ let
   };
   configFile = (pkgs.formats.toml { }).generate "mneme-iroh-relay.toml" relayConfig;
 
-  admissionPolicy = pkgs.writeText "mneme-iroh-relay-admission.json" (
-    builtins.toJSON {
-      enrolledEndpoints = enrolled;
-      bannedEndpoints = banned;
-      maxPeersPerEndpoint = cfg.maxPeersPerEndpoint;
-      rateLimitKibPerSec = cfg.rateLimitKibPerSec;
-    }
-  );
+  # The most bytes `mneme sync doctor --admission-policy` reads.
+  maxAdmissionPolicyBytes = 262144;
+  admissionPolicyJson = builtins.toJSON {
+    enrolledEndpoints = enrolled;
+    bannedEndpoints = banned;
+    maxPeersPerEndpoint = cfg.maxPeersPerEndpoint;
+    rateLimitKibPerSec = cfg.rateLimitKibPerSec;
+  };
+
+  # Refuses, by field and index, any endpoint id that does not decompress to
+  # an Edwards25519 point the way curve25519-dalek's
+  # `CompressedEdwardsY::decompress` (behind `iroh::PublicKey`, which
+  # `mneme sync doctor` parses ids with) does: y is the low 255 bits, and
+  # (y² - 1) / (d·y² + 1) must be a square mod p = 2²⁵⁵ - 19. It also
+  # refuses x = 0 with the sign bit set, which RFC 8032 §5.1.3 forbids; those
+  # two encodings are small-order points no device key can be.
+  endpointIdCheck = pkgs.writeText "mneme-check-endpoint-ids.py" ''
+    import json
+    import sys
+
+    P = 2**255 - 19
+    D = -121665 * pow(121666, P - 2, P) % P
+
+
+    def is_point(text):
+        encoded = bytes.fromhex(text)
+        y = int.from_bytes(encoded, "little") & ((1 << 255) - 1)
+        negative = encoded[31] >> 7
+        u = (y * y - 1) % P
+        v = (D * y * y + 1) % P
+        x2 = u * pow(v, P - 2, P) % P
+        if x2 == 0:
+            return negative == 0
+        return pow(x2, (P - 1) // 2, P) == 1
+
+
+    source, target, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    with open(source, "rb") as handle:
+        raw = handle.read()
+    if len(raw) > limit:
+        sys.exit(f"admission policy is larger than the {limit}-byte limit")
+    policy = json.loads(raw)
+    for field in ("enrolledEndpoints", "bannedEndpoints"):
+        for index, text in enumerate(policy[field]):
+            if len(text) != 64 or not is_point(text):
+                sys.exit(f"services.mneme.irohRelay: {field}[{index}] is not an Ed25519 endpoint id")
+    with open(target, "wb") as handle:
+        handle.write(raw)
+  '';
+
+  admissionPolicy =
+    pkgs.runCommand "mneme-iroh-relay-admission.json"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        policy = admissionPolicyJson;
+        passAsFile = [ "policy" ];
+      }
+      ''
+        python3 ${endpointIdCheck} "$policyPath" "$out" ${toString maxAdmissionPolicyBytes}
+      '';
 
   # systemd command lines are not shell: quote and escape each argument.
   relayCommand = utils.escapeSystemdExecArgs [
@@ -444,6 +502,10 @@ in
       {
         assertion = lib.all isEndpointId (cfg.enrolledEndpoints ++ cfg.bannedEndpoints);
         message = "services.mneme.irohRelay: every endpoint id must be 64 hex digits.";
+      }
+      {
+        assertion = builtins.stringLength admissionPolicyJson <= maxAdmissionPolicyBytes;
+        message = "services.mneme.irohRelay: the admission policy exceeds the ${toString maxAdmissionPolicyBytes} bytes `mneme sync doctor` reads; enroll or ban fewer endpoints.";
       }
       {
         assertion = overlap == [ ];

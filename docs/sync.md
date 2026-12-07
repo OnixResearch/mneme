@@ -74,11 +74,11 @@ path to an optional `--peer`, the discovery mode, the workspace head and the
 sync state, as text or with `--json`.
 
 - **It never modifies the vault or the device identity.** The identity key is
-  read with one read-only open of at most 256 bytes; a device without one
-  reports `identity.ready: false` and none is created. The workspace is opened
-  read-only. A live `--peer` probe binds a sync node, whose engine stages blobs
-  in an ephemeral temporary directory outside the vault; nothing under the
-  vault or its sync state is written.
+  read with one read-only open that accepts at most 256 bytes; a device
+  without one reports `identity.ready: false` and none is created. The
+  workspace is opened read-only. A live `--peer` probe binds a sync node,
+  whose engine stages blobs in an ephemeral temporary directory outside the
+  vault; nothing under the vault or its sync state is written.
 - **It reads no note text or record payload.** The head revision, sequence,
   eligibility generation and manifest digest come from ledger metadata and
   describe one revision: the digest is kept only when the status read before
@@ -97,11 +97,17 @@ sync state, as text or with `--json`.
     `Access-Control-Allow-Origin: *`, as an Iroh relay does. This is HTTP
     health only.
   - `relayTransportVerified` (`relayTransport`): the relay's WebSocket
-    endpoint, `<relay>/relay`, accepts an `iroh-relay` protocol upgrade with
-    `101 Switching Protocols` and the derived `Sec-WebSocket-Accept`. The
-    probe presents no key and stops at the upgrade, so it uses no identity
-    and a key-admitted relay answers it too; the QUIC relay path is not
-    probed.
+    endpoint, `<relay>/relay`, accepts an RFC 6455 upgrade offering
+    `iroh-relay-v2` and `iroh-relay-v1`, sent with a `Sec-WebSocket-Key`
+    from a fresh random nonce. The answer must carry all of: `101 Switching
+    Protocols`; `Upgrade: websocket`; a `Connection` header whose token list
+    includes `upgrade` (both without regard to case); the
+    `Sec-WebSocket-Accept` derived from this request's key; and a
+    `Sec-WebSocket-Protocol` of exactly `iroh-relay-v2` or `iroh-relay-v1`.
+    A cached or replayed answer, or one selecting a version Iroh cannot
+    speak, fails, and selection moves on to the next listed relay. The probe
+    presents no key and stops at the upgrade, so it uses no identity and a
+    key-admitted relay answers it too; the QUIC relay path is not probed.
 
   A relay is `usable`, and may be selected, only when both `httpPingOk` and
   `relayTransportVerified` hold, so a healthy `/ping` in front of a broken
@@ -121,11 +127,13 @@ sync state, as text or with `--json`.
 - **Public relay contact.** `relay.relayPolicy` is the configuration
   (`public_permitted` or `public_forbidden`). `relay.observedPublicRelayContact`
   is what the doctor observed of its own network use. `none` only when that
-  use was completely observed: no Iroh endpoint was bound, and the only
-  traffic was the relay probes, which go to the listed URLs alone with no
-  proxy and no redirect. Once a `--peer` probe binds an endpoint, Iroh's
-  egress is opaque (a failed handshake leaves no connection to inspect, and
-  net reports and relay dials are not reported), so the result is `observed`
+  use was nothing at all: no relay was probed and no Iroh endpoint was bound.
+  Relay probes go only to the listed URLs, with no proxy and no redirect,
+  but a listed address or host name may itself be a public relay service
+  and a probe cannot establish who operates it, so any relay probe makes the
+  result `unknown`. Once a `--peer` probe binds an endpoint, Iroh's egress
+  is opaque (a failed handshake leaves no connection to inspect, and net
+  reports and relay dials are not reported), so the result is `observed`
   when its home relay or a connection path used a relay outside the private
   list and `unknown` otherwise, never `none`.
 
@@ -162,9 +170,11 @@ close every way the commands can hand Iroh a relay URL outside the
   not announced over gossip; peers pull by explicit route. The refusal comes
   before any relay is probed.
 
-So relay URLs reach Iroh only from the private list, and `mneme sync` can
-neither discover nor dial another relay origin or path, use mDNS or the DHT,
-or join gossip. The enforcement is in these commands: the pinned engine and
+So only configured base URLs are forwarded for relay transport: relay URLs
+reach Iroh only from the private list, `mneme sync` discovers no other relay
+through mDNS, the DHT or gossip, and relay traffic goes to no other origin
+or path. The two auxiliary engine probes described below are the explicit
+exceptions. The enforcement is in these commands: the pinned engine and
 Iroh 1.5 have no outbound relay allowlist of their own, and Iroh's relay
 client connects to any relay a remote address names. A refusal at
 relay-connection creation inside the engine, which would also cover addresses
@@ -173,11 +183,14 @@ added to a sync node outside these commands, is tracked for Wave 3.
 Private-only does not mean the endpoint contacts nothing but the listed URL.
 The pinned engine, `mneme-core@50aa72f`, hands the selected relay to Iroh
 with `RelayUrl::into()` (`mneme-sync/src/protocol.rs:49–54`), which turns on
-two auxiliary probes against the configured relay's host: QUIC address
-discovery on UDP port 7842, and a captive-portal check,
-`GET http://<relay-host>/generate_204`, on the default HTTP port regardless
-of the configured scheme and port. They reach only the configured relay host,
-carry no note data, and the self-hosted relay module
+two auxiliary probes against the configured relay's host, both explicit
+exceptions to the configured-URL rule above: QUIC address discovery on UDP
+port 7842, and a captive-portal check, `GET http://<relay-host>/generate_204`,
+on HTTP port 80 regardless of the configured scheme, port and path, so for
+`https://relay.example:8443/private/` it reaches
+`http://relay.example/generate_204`, a different origin outside the
+configured path. Neither carries relay traffic or note data, and the
+self-hosted relay module
 (`packaging/nixos/iroh-relay.nix`) leaves the relay's QUIC discovery listener
 off. Its admission policy, `/etc/mneme/iroh-relay-admission.json`, is
 installed as a root-owned regular file, so `--admission-policy` reads it

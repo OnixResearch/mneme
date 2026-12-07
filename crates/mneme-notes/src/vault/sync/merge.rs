@@ -2,7 +2,7 @@
 //!
 //! Two devices that changed one note both still hold the revision they
 //! started from, recognisable by its content digest in the Merkle history.
-//! [`three_way_merge`] aligns each device's text against that ancestor with
+//! [`three_way`] aligns each device's text against that ancestor with
 //! a Myers shortest edit script and merges the two scripts the way `diff3`
 //! does: a region only one side changed takes that side's lines, a region
 //! both sides changed identically takes the shared lines, and a region both
@@ -21,14 +21,14 @@
 //!
 //! Lines keep their terminators, so `\n` and `\r\n` endings and the presence
 //! or absence of a final newline survive every merge byte for byte. Each
-//! input is bounded by [`MergeLimits`]; text over a bound is refused rather
+//! input is bounded by [`Limits`]; text over a bound is refused rather
 //! than aligned, and an alignment that would exceed the work budget is
 //! refused as well, before the work or its memory is spent. Nothing here
 //! reads a file or a clock.
 
-/// Bounds on the inputs [`three_way_merge`] aligns.
+/// Bounds on the inputs [`three_way`] aligns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MergeLimits {
+pub struct Limits {
     /// Most bytes in any one of the three texts.
     pub max_bytes: u64,
     /// Most lines in any one of the three texts, and at most
@@ -38,15 +38,18 @@ pub struct MergeLimits {
     /// side. The alignment keeps a table of `(edits + 1)²` positions.
     pub max_edits: u64,
     /// Most units of alignment work comparing one revision with the
-    /// ancestor. Each diagonal an edit round visits costs one unit, charged
-    /// for the whole round before its vector is allocated, and each line
-    /// comparison costs one unit, charged before it is made. Interning lines
-    /// to `u32` identities makes a comparison one integer test. The bound
-    /// caps both the time and the table memory of an alignment.
+    /// ancestor. One budget covers the whole alignment of a side: each line
+    /// comparison, in the common prefix and suffix scans as well as in the
+    /// edit search, costs one unit charged before it is made, and each
+    /// diagonal an edit round visits costs one unit, charged for the whole
+    /// round before its vector is allocated. Interning lines to `u32`
+    /// identities makes a comparison one integer test. The bound caps both
+    /// the time and the table memory of an alignment; a zero budget refuses
+    /// any pair of non-empty texts.
     pub max_steps: u64,
 }
 
-impl MergeLimits {
+impl Limits {
     /// Eight MiB, one hundred thousand lines, two thousand edited lines a
     /// side and sixteen million work units: the alignment table stays under
     /// seventeen MiB and a pathological alignment is refused in well under a
@@ -61,7 +64,7 @@ impl MergeLimits {
 
 /// The ancestor and the two revisions to merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MergeInput<'text> {
+pub struct Input<'text> {
     /// The shared ancestor text both revisions descend from.
     pub base: &'text str,
     /// This device's revision.
@@ -69,12 +72,12 @@ pub struct MergeInput<'text> {
     /// The other device's revision.
     pub theirs: &'text str,
     /// Bounds the three texts must fit.
-    pub limits: MergeLimits,
+    pub limits: Limits,
 }
 
 /// Which input a refusal names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeSide {
+pub enum Side {
     /// The shared ancestor.
     Base,
     /// This device's revision.
@@ -85,40 +88,40 @@ pub enum MergeSide {
 
 /// Why a merge was not attempted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeRefusal {
-    /// A text has more bytes than [`MergeLimits::max_bytes`].
+pub enum Refusal {
+    /// A text has more bytes than [`Limits::max_bytes`].
     TooManyBytes {
         /// The oversized input.
-        side: MergeSide,
+        side: Side,
         /// Its length in bytes.
         bytes: u64,
         /// The bound it exceeds.
-        limit: u64,
+        max_bytes: u64,
     },
-    /// A text has more lines than [`MergeLimits::max_lines`].
+    /// A text has more lines than [`Limits::max_lines`].
     TooManyLines {
         /// The oversized input.
-        side: MergeSide,
+        side: Side,
         /// Its line count.
         lines: u64,
         /// The bound it exceeds.
-        limit: u64,
+        max_lines: u64,
     },
     /// A side differs from the ancestor by more than
-    /// [`MergeLimits::max_edits`] inserted and removed lines.
+    /// [`Limits::max_edits`] inserted and removed lines.
     TooManyEdits {
         /// The side whose edit script is too long.
-        side: MergeSide,
+        side: Side,
         /// The bound it exceeds.
-        limit: u64,
+        max_edits: u64,
     },
     /// A side's alignment needed more diagonal steps than
-    /// [`MergeLimits::max_steps`].
+    /// [`Limits::max_steps`].
     TooManySteps {
         /// The side whose alignment exceeded the budget.
-        side: MergeSide,
+        side: Side,
         /// The bound it exceeds.
-        limit: u64,
+        max_steps: u64,
     },
 }
 
@@ -138,9 +141,9 @@ pub struct ConflictHunk {
     pub base_line_end: u64,
 }
 
-/// The result of [`three_way_merge`].
+/// The result of [`three_way`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MergeOutcome {
+pub enum Outcome {
     /// Every changed region merged without review.
     Clean {
         /// The merged text.
@@ -157,26 +160,28 @@ pub enum MergeOutcome {
         conflicts: Vec<ConflictHunk>,
     },
     /// An input exceeded its bound; nothing was aligned.
-    Refused(MergeRefusal),
+    Refused(Refusal),
 }
 
 /// Merge `ours` and `theirs` over their shared ancestor `base`.
-pub fn three_way_merge(input: MergeInput<'_>) -> MergeOutcome {
+pub fn three_way(input: Input<'_>) -> Outcome {
     if let Some(refusal) = oversized(input) {
-        return MergeOutcome::Refused(refusal);
+        return Outcome::Refused(refusal);
     }
     let base = lines_of(input.base);
     let ours = lines_of(input.ours);
     let theirs = lines_of(input.theirs);
     let [base_ids, ours_ids, theirs_ids] = intern([&base, &ours, &theirs]);
-    let ours_map = match align(&base_ids, &ours_ids, MergeSide::Ours, input.limits) {
+    let ours_map = match matching(&base_ids, &ours_ids, Side::Ours, input.limits) {
         Ok(map) => map,
-        Err(outcome) => return outcome,
+        Err(refusal) => return Outcome::Refused(refusal),
     };
-    let theirs_map = match align(&base_ids, &theirs_ids, MergeSide::Theirs, input.limits) {
+    let theirs_map = match matching(&base_ids, &theirs_ids, Side::Theirs, input.limits) {
         Ok(map) => map,
-        Err(outcome) => return outcome,
+        Err(refusal) => return Outcome::Refused(refusal),
     };
+    debug_assert_eq!(ours_map.len(), base.len());
+    debug_assert_eq!(theirs_map.len(), base.len());
     let texts = Texts {
         base: &base,
         ours: &ours,
@@ -192,45 +197,60 @@ pub fn three_way_merge(input: MergeInput<'_>) -> MergeOutcome {
 /// The first bound one of the three texts exceeds. Every text's bytes are
 /// checked before any text's lines are counted, so a refusal never allocates
 /// a line index.
-fn oversized(input: MergeInput<'_>) -> Option<MergeRefusal> {
+fn oversized(input: Input<'_>) -> Option<Refusal> {
     let sides = [
-        (MergeSide::Base, input.base),
-        (MergeSide::Ours, input.ours),
-        (MergeSide::Theirs, input.theirs),
+        (Side::Base, input.base),
+        (Side::Ours, input.ours),
+        (Side::Theirs, input.theirs),
     ];
-    for (side, text) in sides {
-        let bytes = widen(text.len());
-        if bytes > input.limits.max_bytes {
-            return Some(MergeRefusal::TooManyBytes {
-                side,
-                bytes,
-                limit: input.limits.max_bytes,
-            });
-        }
+    sides
+        .into_iter()
+        .find_map(|(side, text)| byte_refusal(side, text, input.limits))
+        .or_else(|| {
+            sides
+                .into_iter()
+                .find_map(|(side, text)| line_refusal(side, text, input.limits))
+        })
+}
+
+/// The byte-bound refusal for `text`, when it exceeds [`Limits::max_bytes`].
+fn byte_refusal(side: Side, text: &str, limits: Limits) -> Option<Refusal> {
+    let bytes = widen(text.len());
+    if bytes > limits.max_bytes {
+        return Some(Refusal::TooManyBytes {
+            side,
+            bytes,
+            max_bytes: limits.max_bytes,
+        });
     }
-    for (side, text) in sides {
-        let lines = line_count(text);
-        let limit = input.limits.max_lines.min(IDENTITY_LINE_LIMIT);
-        if lines > limit {
-            return Some(MergeRefusal::TooManyLines { side, lines, limit });
-        }
+    None
+}
+
+/// The line-bound refusal for `text`, when it exceeds [`Limits::max_lines`]
+/// or [`IDENTITY_LINE_LIMIT`].
+fn line_refusal(side: Side, text: &str, limits: Limits) -> Option<Refusal> {
+    let lines = line_count(text);
+    let max_lines = limits.max_lines.min(u64::from(IDENTITY_LINE_LIMIT));
+    if lines > max_lines {
+        return Some(Refusal::TooManyLines {
+            side,
+            lines,
+            max_lines,
+        });
     }
     None
 }
 
 /// The most lines one text may hold, chosen so the three texts together can
-/// always be named by the `u32` identities the alignment compares.
-const IDENTITY_LINE_LIMIT: u64 = u32::MAX as u64 / 4;
+/// always be named by the `u32` identities the alignment compares: a quarter
+/// of the `u32` space each.
+const IDENTITY_LINE_LIMIT: u32 = u32::MAX / 4;
 
 /// Lines in `text`, split as [`lines_of`] splits them, without allocating.
 fn line_count(text: &str) -> u64 {
-    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
-    let count = if text.is_empty() || text.ends_with('\n') {
-        newlines
-    } else {
-        newlines + 1
-    };
-    widen(count)
+    let newlines = widen(text.bytes().filter(|byte| *byte == b'\n').count());
+    let has_unterminated_tail = !text.is_empty() && !text.ends_with('\n');
+    newlines.saturating_add(u64::from(has_unterminated_tail))
 }
 
 /// The lines of `text`, each with its terminator; a final line without one
@@ -239,94 +259,96 @@ fn lines_of(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
-/// A length or index as `u64`: `usize` is at most 64 bits on every target
-/// Rust supports, so the widening never loses a bit.
+/// A host count as `u64`. Every target Rust supports has a pointer width of
+/// at most 64 bits, so copying the little-endian bytes widens exactly.
 fn widen(count: usize) -> u64 {
-    count as u64
+    let mut widened = [0_u8; std::mem::size_of::<u64>()];
+    for (slot, byte) in widened.iter_mut().zip(count.to_le_bytes()) {
+        *slot = byte;
+    }
+    u64::from_le_bytes(widened)
 }
 
 /// Identify each distinct line across the three texts with a `u32`, so the
-/// alignment compares small identities instead of whole lines. The line
-/// bounds keep the total below `u32::MAX`, so the narrowing never loses a
-/// bit.
+/// alignment compares small identities instead of whole lines. [`oversized`]
+/// bounds each text by [`IDENTITY_LINE_LIMIT`], so the three together never
+/// reach `u32::MAX` and the identity counter never saturates.
 fn intern<'text>(texts: [&[&'text str]; 3]) -> [Vec<u32>; 3] {
-    let mut ids: std::collections::HashMap<&'text str, u32> = std::collections::HashMap::new();
+    // At most one identity per line of the three texts.
+    let mut ids: std::collections::HashMap<&'text str, u32> =
+        std::collections::HashMap::with_capacity(
+            texts
+                .iter()
+                .map(|lines| lines.len())
+                .fold(0_usize, usize::saturating_add),
+        );
     let mut interned: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut next_id: u32 = 0;
     for (lines, slot) in texts.into_iter().zip(interned.iter_mut()) {
         slot.reserve(lines.len());
         for line in lines {
-            let next = ids.len() as u32;
-            slot.push(*ids.entry(*line).or_insert(next));
+            if let Some(id) = ids.get(*line) {
+                slot.push(*id);
+                continue;
+            }
+            ids.insert(*line, next_id);
+            slot.push(next_id);
+            next_id = next_id.saturating_add(1);
         }
+        debug_assert_eq!(slot.len(), lines.len());
     }
+    debug_assert!(next_id < IDENTITY_LINE_LIMIT.saturating_mul(3));
     interned
 }
 
-/// Why an alignment stopped before reaching the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DiffRefusal {
-    /// More than [`MergeLimits::max_edits`] inserted and removed lines.
-    Edits,
-    /// More than [`MergeLimits::max_steps`] units of alignment work.
-    Steps,
+/// One side's remaining alignment work and the bound it started from.
+#[derive(Clone, Copy)]
+struct WorkBudget {
+    /// Units of alignment work still available.
+    remaining_steps: u64,
+    /// The [`Limits::max_steps`] bound the budget started from.
+    max_steps: u64,
+    /// The side a refusal names.
+    side: Side,
 }
 
-/// Align one revision with the ancestor, naming the side in a refusal.
-fn align(
-    base: &[u32],
-    other: &[u32],
-    side: MergeSide,
-    limits: MergeLimits,
-) -> Result<Vec<Option<usize>>, MergeOutcome> {
-    matching(base, other, limits).map_err(|refusal| {
-        let reason = match refusal {
-            DiffRefusal::Edits => MergeRefusal::TooManyEdits {
-                side,
-                limit: limits.max_edits,
-            },
-            DiffRefusal::Steps => MergeRefusal::TooManySteps {
-                side,
-                limit: limits.max_steps,
-            },
-        };
-        MergeOutcome::Refused(reason)
-    })
-}
+impl WorkBudget {
+    /// The whole work budget of one side's alignment.
+    fn new(limits: Limits, side: Side) -> Self {
+        Self {
+            remaining_steps: limits.max_steps,
+            max_steps: limits.max_steps,
+            side,
+        }
+    }
 
-/// For each ancestor line, the line of `other` the shortest edit script
-/// keeps it as, or `None` when `other` removed it.
-fn matching(
-    base: &[u32],
-    other: &[u32],
-    limits: MergeLimits,
-) -> Result<Vec<Option<usize>>, DiffRefusal> {
-    let prefix = base
-        .iter()
-        .zip(other)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let suffix = base[prefix..]
-        .iter()
-        .rev()
-        .zip(other[prefix..].iter().rev())
-        .take_while(|(left, right)| left == right)
-        .count();
-    let middle = Grid {
-        base: &base[prefix..base.len() - suffix],
-        other: &other[prefix..other.len() - suffix],
-    };
-    let mut map: Vec<Option<usize>> = vec![None; base.len()];
-    for (index, slot) in map.iter_mut().enumerate().take(prefix) {
-        *slot = Some(index);
+    /// Refuse before `units` of work would exhaust the budget.
+    fn charge(self, units: u64) -> Result<Self, Refusal> {
+        let remaining_steps = self
+            .remaining_steps
+            .checked_sub(units)
+            .ok_or_else(|| self.steps_refusal())?;
+        Ok(Self {
+            remaining_steps,
+            ..self
+        })
     }
-    for offset in 0..suffix {
-        let base_index = base.len() - suffix + offset;
-        map[base_index] = Some(other.len() - suffix + offset);
+
+    /// The budget left after `spent` comparisons, which never exceed it.
+    fn debit(self, spent: u64) -> Self {
+        Self {
+            remaining_steps: self.remaining_steps.saturating_sub(spent),
+            ..self
+        }
     }
-    for kept in middle.myers(limits)? {
-        map[prefix + kept.x] = Some(prefix + kept.y);
+
+    /// The refusal this budget's bound produces.
+    fn steps_refusal(self) -> Refusal {
+        Refusal::TooManySteps {
+            side: self.side,
+            max_steps: self.max_steps,
+        }
     }
-    Ok(map)
 }
 
 /// The furthest-reaching positions of one Myers round: entry `k + d` holds
@@ -334,11 +356,13 @@ fn matching(
 type Round = Vec<u32>;
 
 /// The edit graph from `base` (across) to `other` (down), over interned
-/// line identities.
+/// line identities, with the bounds and side its refusals name.
 #[derive(Clone, Copy)]
 struct Grid<'lines> {
     base: &'lines [u32],
     other: &'lines [u32],
+    limits: Limits,
+    side: Side,
 }
 
 /// A point of the edit graph: `x` lines of `base` and `y` lines of `other`
@@ -350,62 +374,96 @@ struct Point {
 }
 
 impl Grid<'_> {
+    /// The refusal an over-long edit script produces.
+    fn edits_refusal(self) -> Refusal {
+        Refusal::TooManyEdits {
+            side: self.side,
+            max_edits: self.limits.max_edits,
+        }
+    }
+
+    /// How many leading `pairs` hold equal lines. Each comparison is charged
+    /// one unit of `budget` before it is made, so an exhausted budget stops
+    /// the scan with [`Refusal::TooManySteps`] instead of comparing.
+    fn common_run<'ids>(
+        self,
+        pairs: impl Iterator<Item = (&'ids u32, &'ids u32)>,
+        budget: WorkBudget,
+    ) -> Result<(usize, WorkBudget), Refusal> {
+        let mut run: usize = 0;
+        let mut budget = budget;
+        for (left, right) in pairs {
+            budget = budget.charge(1)?;
+            if left != right {
+                break;
+            }
+            run = run.checked_add(1).ok_or_else(|| budget.steps_refusal())?;
+        }
+        Ok((run, budget))
+    }
+
     /// The kept line pairs of a shortest edit script from `base` to
     /// `other`, in order. When either side is empty there is nothing to
     /// align: the script removes or inserts every line, and only the edit
-    /// bound applies.
-    fn myers(self, limits: MergeLimits) -> Result<Vec<Point>, DiffRefusal> {
+    /// bound applies. `budget` is what the prefix and suffix scans left of
+    /// the side's work budget.
+    fn myers(self, budget: WorkBudget) -> Result<Vec<Point>, Refusal> {
         if self.base.len().min(self.other.len()) == 0 {
             let edits = self
                 .base
                 .len()
                 .checked_add(self.other.len())
-                .and_then(|edits| u64::try_from(edits).ok())
-                .ok_or(DiffRefusal::Edits)?;
-            return if edits > limits.max_edits {
-                Err(DiffRefusal::Edits)
+                .ok_or_else(|| self.edits_refusal())?;
+            let edit_count = u64::try_from(edits).map_err(|_| self.edits_refusal())?;
+            return if edit_count > self.limits.max_edits {
+                Err(self.edits_refusal())
             } else {
                 Ok(Vec::new())
             };
         }
-        let rounds = self.forward_rounds(limits)?;
-        self.backtrack(&rounds).ok_or(DiffRefusal::Edits)
+        let rounds = self.forward_rounds(budget)?;
+        self.backtrack(&rounds).ok_or_else(|| self.edits_refusal())
     }
 
     /// The Myers rounds up to the one that reaches the end. Before a round
     /// is allocated its diagonals are charged against the work budget, and
-    /// the round's comparisons are charged as they are made, so
-    /// [`MergeLimits::max_steps`] bounds every round, comparison and table
-    /// entry.
-    fn forward_rounds(self, limits: MergeLimits) -> Result<Vec<Round>, DiffRefusal> {
+    /// the round's comparisons are charged as they are made, so the
+    /// remaining budget of [`Limits::max_steps`] bounds every round,
+    /// comparison and table entry.
+    fn forward_rounds(self, budget: WorkBudget) -> Result<Vec<Round>, Refusal> {
         let total = self
             .base
             .len()
             .checked_add(self.other.len())
-            .ok_or(DiffRefusal::Edits)?;
+            .ok_or_else(|| self.edits_refusal())?;
+        // Round `edits` visits `edits + 1` diagonals, so one round per edit
+        // count is the whole sweep.
+        let rounds_bound = total.saturating_add(1);
         let mut rounds: Vec<Round> = Vec::new();
-        let mut steps_left = limits.max_steps;
+        let mut budget = budget;
         for edits in 0..=total {
-            let edit_count = u64::try_from(edits).map_err(|_| DiffRefusal::Edits)?;
-            if edit_count > limits.max_edits {
-                return Err(DiffRefusal::Edits);
+            debug_assert_eq!(rounds.len(), edits);
+            let edit_count = u64::try_from(edits).map_err(|_| self.edits_refusal())?;
+            if edit_count > self.limits.max_edits {
+                return Err(self.edits_refusal());
             }
-            // Round `edits` visits `edits + 1` diagonals.
-            steps_left = steps_left
-                .checked_sub(edit_count.saturating_add(1))
-                .ok_or(DiffRefusal::Steps)?;
-            let (round, steps, exhausted) = self.next_round(rounds.last(), edits, steps_left)?;
-            if exhausted {
-                return Err(DiffRefusal::Steps);
+            budget = budget.charge(edit_count.saturating_add(1))?;
+            let (round, spent, is_exhausted) = self.next_round(rounds.last(), edits, budget)?;
+            if is_exhausted {
+                return Err(budget.steps_refusal());
             }
-            steps_left = steps_left.saturating_sub(steps);
-            let finished = self.reaches_end(&round, edits);
+            budget = budget.debit(spent);
+            let is_finished = self.reaches_end(&round, edits);
+            if rounds.len() >= rounds_bound {
+                return Err(self.edits_refusal());
+            }
             rounds.push(round);
-            if finished {
+            debug_assert!(rounds.len() <= rounds_bound);
+            if is_finished {
                 return Ok(rounds);
             }
         }
-        Err(DiffRefusal::Edits)
+        Err(self.edits_refusal())
     }
 
     /// One round's furthest positions and the comparisons it spent. The
@@ -415,17 +473,17 @@ impl Grid<'_> {
         self,
         previous: Option<&Round>,
         edits: usize,
-        steps_left: u64,
-    ) -> Result<(Round, u64, bool), DiffRefusal> {
-        let span = isize::try_from(edits).map_err(|_| DiffRefusal::Edits)?;
-        let capacity = edits
+        budget: WorkBudget,
+    ) -> Result<(Round, u64, bool), Refusal> {
+        let span = isize::try_from(edits).map_err(|_| self.edits_refusal())?;
+        let slot_count = edits
             .checked_mul(2)
             .and_then(|slots| slots.checked_add(1))
-            .ok_or(DiffRefusal::Edits)?;
-        let mut round = Vec::with_capacity(capacity);
+            .ok_or_else(|| self.edits_refusal())?;
+        let mut round = Vec::with_capacity(slot_count);
         let mut steps = 0u64;
         for k in (-span..=span).step_by(2) {
-            let mut x = start_of(previous, edits, k).ok_or(DiffRefusal::Edits)?;
+            let mut x = start_of(previous, edits, k).ok_or_else(|| self.edits_refusal())?;
             let mut y = isize::try_from(x)
                 .ok()
                 .and_then(|position| position.checked_sub(k))
@@ -434,23 +492,25 @@ impl Grid<'_> {
                 if x >= self.base.len() || row >= self.other.len() {
                     break;
                 }
-                if steps >= steps_left {
+                if steps >= budget.remaining_steps {
                     return Ok((round, steps, true));
                 }
-                steps += 1;
+                steps = steps.saturating_add(1);
                 if self.base[x] != self.other[row] {
                     break;
                 }
-                x += 1;
-                y = Some(row + 1);
+                x = x.saturating_add(1);
+                y = Some(row.saturating_add(1));
             }
-            round.push(u32::try_from(x).map_err(|_| DiffRefusal::Edits)?);
+            round.push(u32::try_from(x).map_err(|_| self.edits_refusal())?);
             if k < span {
                 // Odd diagonals of this round are never read; keep the slot
                 // so entry `k + d` stays addressable.
                 round.push(0);
             }
         }
+        debug_assert_eq!(round.len(), slot_count);
+        debug_assert!(steps <= budget.remaining_steps);
         Ok((round, steps, false))
     }
 
@@ -474,7 +534,8 @@ impl Grid<'_> {
 
     /// Walk the rounds back from the end, collecting the diagonal runs.
     fn backtrack(self, rounds: &[Round]) -> Option<Vec<Point>> {
-        let mut kept = Vec::new();
+        debug_assert!(!rounds.is_empty());
+        let mut kept: Vec<Point> = Vec::with_capacity(self.base.len().min(self.other.len()));
         let mut at = Point {
             x: self.base.len(),
             y: self.other.len(),
@@ -483,13 +544,14 @@ impl Grid<'_> {
             let start = if edits == 0 {
                 Point { x: 0, y: 0 }
             } else {
-                step_origin(rounds.get(edits - 1)?, edits, at)?
+                step_origin(rounds.get(edits.checked_sub(1)?)?, edits, at)?
             };
+            debug_assert!(start.x <= at.x);
+            debug_assert!(start.y <= at.y);
             while at.x > start.x && at.y > start.y {
-                at = Point {
-                    x: at.x - 1,
-                    y: at.y - 1,
-                };
+                let x = at.x.checked_sub(1)?;
+                let y = at.y.checked_sub(1)?;
+                at = Point { x, y };
                 kept.push(at);
             }
             at = start;
@@ -497,6 +559,52 @@ impl Grid<'_> {
         kept.reverse();
         Some(kept)
     }
+}
+
+/// For each ancestor line, the line of `other` the shortest edit script
+/// keeps it as, or `None` when `other` removed it.
+fn matching(
+    base: &[u32],
+    other: &[u32],
+    side: Side,
+    limits: Limits,
+) -> Result<Vec<Option<usize>>, Refusal> {
+    let grid = Grid {
+        base,
+        other,
+        limits,
+        side,
+    };
+    let budget = WorkBudget::new(limits, side);
+    let (prefix, budget) = grid.common_run(base.iter().zip(other), budget)?;
+    debug_assert!(prefix <= base.len().min(other.len()));
+    let (suffix, budget) = grid.common_run(
+        base[prefix..]
+            .iter()
+            .rev()
+            .zip(other[prefix..].iter().rev()),
+        budget,
+    )?;
+    debug_assert!(prefix.saturating_add(suffix) <= base.len().min(other.len()));
+    let trailing_base = base.len().saturating_sub(suffix);
+    let trailing_other = other.len().saturating_sub(suffix);
+    let middle = Grid {
+        base: &base[prefix..trailing_base],
+        other: &other[prefix..trailing_other],
+        limits,
+        side,
+    };
+    let mut map: Vec<Option<usize>> = vec![None; base.len()];
+    for (index, slot) in map.iter_mut().enumerate().take(prefix) {
+        *slot = Some(index);
+    }
+    for (slot, offset) in map[trailing_base..].iter_mut().zip(0..suffix) {
+        *slot = Some(trailing_other.saturating_add(offset));
+    }
+    for point in middle.myers(budget)? {
+        map[prefix.saturating_add(point.x)] = Some(prefix.saturating_add(point.y));
+    }
+    Ok(map)
 }
 
 /// The position on diagonal `k` reached by round `edits`, from the previous
@@ -532,8 +640,8 @@ fn step_origin(previous: &Round, edits: usize, end: Point) -> Option<Point> {
         let index = usize::try_from(diagonal.checked_add(span - 1)?).ok()?;
         usize::try_from(*previous.get(index)?).ok()
     };
-    let down = k == -span || (k != span && read(k - 1)? < read(k + 1)?);
-    let origin_k = if down { k + 1 } else { k - 1 };
+    let is_down = k == -span || (k != span && read(k - 1)? < read(k + 1)?);
+    let origin_k = if is_down { k + 1 } else { k - 1 };
     let x = read(origin_k)?;
     let y = usize::try_from(isize::try_from(x).ok()?.checked_sub(origin_k)?).ok()?;
     Some(Point { x, y })
@@ -572,13 +680,15 @@ impl Unit {
 /// The change ranges of one alignment. Kept ancestor lines separate them,
 /// so one side's ranges never overlap or touch.
 fn units(map: &[Option<usize>], side_len: usize) -> Vec<Unit> {
-    let mut units = Vec::new();
+    let mut units: Vec<Unit> = Vec::with_capacity(map.len().saturating_add(1));
     let mut base = 0usize;
     let mut side = 0usize;
     for (index, mapped) in map.iter().enumerate() {
         let Some(position) = *mapped else {
             continue;
         };
+        debug_assert!(base <= index);
+        debug_assert!(side <= position);
         if index > base || position > side {
             units.push(Unit {
                 base_start: base,
@@ -587,8 +697,8 @@ fn units(map: &[Option<usize>], side_len: usize) -> Vec<Unit> {
                 side_end: position,
             });
         }
-        base = index + 1;
-        side = position + 1;
+        base = index.saturating_add(1);
+        side = position.saturating_add(1);
     }
     if base < map.len() || side < side_len {
         units.push(Unit {
@@ -605,19 +715,21 @@ fn units(map: &[Option<usize>], side_len: usize) -> Vec<Unit> {
 fn shared(texts: &Texts<'_, '_>, ours: &[Unit], theirs: &[Unit]) -> (Vec<bool>, Vec<bool>) {
     let mut ours_shared = vec![false; ours.len()];
     let mut theirs_shared = vec![false; theirs.len()];
+    debug_assert_eq!(ours_shared.len(), ours.len());
+    debug_assert_eq!(theirs_shared.len(), theirs.len());
     let mut at = 0usize;
     for (index, unit) in ours.iter().enumerate() {
         while at < theirs.len() && theirs[at].base_start < unit.base_start {
-            at += 1;
+            at = at.saturating_add(1);
         }
         let Some(other) = theirs.get(at) else {
             break;
         };
-        let same = other.base_start == unit.base_start
+        let is_same = other.base_start == unit.base_start
             && other.base_end == unit.base_end
             && texts.ours[unit.side_start..unit.side_end]
                 == texts.theirs[other.side_start..other.side_end];
-        if same {
+        if is_same {
             ours_shared[index] = true;
             theirs_shared[at] = true;
         }
@@ -631,15 +743,17 @@ fn ordered(unit: Unit, other: Unit) -> bool {
     (unit.base_start, !unit.insertion()) <= (other.base_start, !other.insertion())
 }
 
-/// Whether `unit` joins a conflict group spanning `lo..hi`. Non-empty
-/// ranges join when they intersect; an insertion joins only when its offset
-/// is strictly inside the group; insertions at one offset join each other.
-fn joins(lo: usize, hi: usize, unit: Unit) -> bool {
-    if unit.insertion() {
-        (lo == hi && unit.base_start == hi) || (lo < unit.base_start && unit.base_start < hi)
-    } else {
-        unit.base_start < hi
+/// Whether `unit` joins a conflict group spanning `span`. Non-empty ranges
+/// join when they intersect; an insertion joins only when its offset is
+/// strictly inside the group; insertions at one offset join each other.
+fn joins(span: std::ops::Range<usize>, unit: Unit) -> bool {
+    if !unit.insertion() {
+        return unit.base_start < span.end;
     }
+    if span.is_empty() {
+        return unit.base_start == span.start;
+    }
+    span.start < unit.base_start && unit.base_start < span.end
 }
 
 /// One connected component of the sweep: a lone change, or a conflict
@@ -659,16 +773,18 @@ fn groups(
     ours_shared: &[bool],
     theirs_shared: &[bool],
 ) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
+    let mut groups: Vec<Group> = Vec::with_capacity(ours.len().saturating_add(theirs.len()));
     let (mut oi, mut ti) = (0usize, 0usize);
     loop {
+        debug_assert!(oi <= ours.len());
+        debug_assert!(ti <= theirs.len());
         while oi < ours.len() && ours_shared[oi] {
-            oi += 1;
+            oi = oi.saturating_add(1);
         }
         while ti < theirs.len() && theirs_shared[ti] {
-            ti += 1;
+            ti = ti.saturating_add(1);
         }
-        let (unit, from_theirs, index) = match (ours.get(oi), theirs.get(ti)) {
+        let (unit, is_theirs, index) = match (ours.get(oi), theirs.get(ti)) {
             (Some(unit), Some(other)) => {
                 if ordered(*unit, *other) {
                     (*unit, false, oi)
@@ -680,15 +796,15 @@ fn groups(
             (None, Some(other)) => (*other, true, ti),
             (None, None) => break,
         };
-        if from_theirs {
-            ti += 1;
+        if is_theirs {
+            ti = ti.saturating_add(1);
         } else {
-            oi += 1;
+            oi = oi.saturating_add(1);
         }
         match groups.last_mut() {
-            Some(group) if joins(group.lo, group.hi, unit) => {
+            Some(group) if joins(group.lo..group.hi, unit) => {
                 group.hi = group.hi.max(unit.base_end);
-                if from_theirs {
+                if is_theirs {
                     group.theirs.push(index);
                 } else {
                     group.ours.push(index);
@@ -701,7 +817,7 @@ fn groups(
                     ours: Vec::new(),
                     theirs: Vec::new(),
                 };
-                if from_theirs {
+                if is_theirs {
                     group.theirs.push(index);
                 } else {
                     group.ours.push(index);
@@ -714,19 +830,19 @@ fn groups(
 }
 
 /// Mark the units in a conflict cluster, for exclusion from the clean merge.
-fn conflict_marks(groups: &[Group], ours_len: usize, theirs_len: usize) -> (Vec<bool>, Vec<bool>) {
-    let mut ours = vec![false; ours_len];
-    let mut theirs = vec![false; theirs_len];
+fn conflict_marks(groups: &[Group], ours: &[Unit], theirs: &[Unit]) -> (Vec<bool>, Vec<bool>) {
+    let mut ours_marked = vec![false; ours.len()];
+    let mut theirs_marked = vec![false; theirs.len()];
     for group in groups {
-        let conflict = !group.ours.is_empty() && !group.theirs.is_empty();
+        let is_conflict = !group.ours.is_empty() && !group.theirs.is_empty();
         for index in &group.ours {
-            ours[*index] = conflict;
+            ours_marked[*index] = is_conflict;
         }
         for index in &group.theirs {
-            theirs[*index] = conflict;
+            theirs_marked[*index] = is_conflict;
         }
     }
-    (ours, theirs)
+    (ours_marked, theirs_marked)
 }
 
 /// One conflict cluster: the ancestor span both sides changed differently
@@ -745,17 +861,19 @@ fn cluster_range(
     chosen: &[usize],
     span: &std::ops::Range<usize>,
 ) -> std::ops::Range<usize> {
-    match (chosen.first(), chosen.last()) {
-        (Some(first), Some(last)) => {
-            let (Some(first), Some(last)) = (units.get(*first), units.get(*last)) else {
-                return span.clone();
-            };
-            let start = first.side_start - (first.base_start - span.start);
-            let end = last.side_end + (span.end - last.base_end);
-            start..end
-        }
-        (Some(_), None) | (None, Some(_)) | (None, None) => span.clone(),
-    }
+    let (Some(first), Some(last)) = (chosen.first(), chosen.last()) else {
+        return span.clone();
+    };
+    let (Some(first), Some(last)) = (units.get(*first), units.get(*last)) else {
+        return span.clone();
+    };
+    let start = first
+        .side_start
+        .saturating_sub(first.base_start.saturating_sub(span.start));
+    let end = last
+        .side_end
+        .saturating_add(span.end.saturating_sub(last.base_end));
+    start..end
 }
 
 /// The conflict clusters of one merge, in ancestor order.
@@ -776,39 +894,41 @@ fn clusters(ours: &[Unit], theirs: &[Unit], groups: &[Group]) -> Vec<Cluster> {
 
 /// Merge the aligned sides: clean regions between conflict clusters, each
 /// cluster written with markers.
-fn render(texts: &Texts<'_, '_>, alignment: &Alignment) -> MergeOutcome {
+fn render(texts: &Texts<'_, '_>, alignment: &Alignment) -> Outcome {
     let ours = units(&alignment.ours, texts.ours.len());
     let theirs = units(&alignment.theirs, texts.theirs.len());
     let (ours_shared, theirs_shared) = shared(texts, &ours, &theirs);
     let groups = groups(&ours, &theirs, &ours_shared, &theirs_shared);
     let clusters = clusters(&ours, &theirs, &groups);
-    let (ours_conflict, theirs_conflict) = conflict_marks(&groups, ours.len(), theirs.len());
-    let ours_clean = clean_units(&ours, &ours_conflict);
-    let theirs_clean = clean_units(&theirs, &theirs_conflict);
+    let (ours_marked, theirs_marked) = conflict_marks(&groups, &ours, &theirs);
+    let ours_clean = clean_units(&ours, &ours_marked);
+    let theirs_clean = clean_units(&theirs, &theirs_marked);
     let ending = line_ending(texts);
     let mut merged = String::new();
-    let mut conflicts = Vec::new();
+    let mut conflicts: Vec<ConflictHunk> = Vec::with_capacity(clusters.len());
     let mut hunks = 0u64;
     let mut at = 0usize;
     for cluster in &clusters {
+        debug_assert!(at <= cluster.base.start);
         let (text, applied) = clean_part(texts, &ours_clean, &theirs_clean, at..cluster.base.start);
         merged.push_str(&text);
-        hunks += applied;
+        hunks = hunks.saturating_add(applied);
         let (preview, hunk) = render_cluster(texts, cluster, ending);
         merged.push_str(&preview);
         conflicts.push(hunk);
         at = cluster.base.end;
     }
+    debug_assert!(at <= texts.base.len());
     let (text, applied) = clean_part(texts, &ours_clean, &theirs_clean, at..texts.base.len());
     merged.push_str(&text);
-    hunks += applied;
+    hunks = hunks.saturating_add(applied);
     if conflicts.is_empty() {
-        MergeOutcome::Clean {
+        Outcome::Clean {
             merged,
             hunks_applied: hunks,
         }
     } else {
-        MergeOutcome::Conflict {
+        Outcome::Conflict {
             merged_preview: merged,
             conflicts,
         }
@@ -816,65 +936,87 @@ fn render(texts: &Texts<'_, '_>, alignment: &Alignment) -> MergeOutcome {
 }
 
 /// The clean units of one side: every unit outside a conflict cluster.
-fn clean_units(units: &[Unit], conflict: &[bool]) -> Vec<Unit> {
+fn clean_units(units: &[Unit], marked: &[bool]) -> Vec<Unit> {
     units
         .iter()
-        .zip(conflict)
-        .filter(|(_, conflict)| !**conflict)
+        .zip(marked)
+        .filter(|(_, marked)| !**marked)
         .map(|(unit, _)| *unit)
         .collect()
 }
 
-/// One `take_insertions` call's text and where each side's cursor lands.
+/// Where the unit sweep stands: the next unit of each side and the ancestor
+/// line both are positioned before.
+#[derive(Clone, Copy)]
+struct Cursors {
+    ours: usize,
+    theirs: usize,
+    at: usize,
+}
+
+/// One `take_insertions` call's text, hunk count and advanced cursors.
 struct Taken {
     text: String,
     hunks: u64,
-    ours: usize,
-    theirs: usize,
+    cursors: Cursors,
 }
 
-/// The insertions either side makes at ancestor offset `at`, shared
+/// The insertions either side makes at the cursor's ancestor offset, shared
 /// insertions once.
 fn take_insertions(
     texts: &Texts<'_, '_>,
     ours: &[Unit],
     theirs: &[Unit],
-    ours_at: usize,
-    theirs_at: usize,
-    at: usize,
+    cursors: Cursors,
 ) -> Taken {
+    debug_assert!(cursors.ours <= ours.len());
+    debug_assert!(cursors.theirs <= theirs.len());
     let ours_unit = ours
-        .get(ours_at)
+        .get(cursors.ours)
         .copied()
-        .filter(|unit| unit.base_start == at && unit.insertion());
+        .filter(|unit| unit.base_start == cursors.at && unit.insertion());
     let theirs_unit = theirs
-        .get(theirs_at)
+        .get(cursors.theirs)
         .copied()
-        .filter(|unit| unit.base_start == at && unit.insertion());
+        .filter(|unit| unit.base_start == cursors.at && unit.insertion());
     match (ours_unit, theirs_unit) {
-        (Some(unit), Some(_)) => Taken {
-            text: line_text(texts.ours, unit),
-            hunks: 1,
-            ours: ours_at + 1,
-            theirs: theirs_at + 1,
-        },
+        (Some(unit), Some(other)) => {
+            // Only identical insertions stay out of a conflict cluster, so
+            // the two texts are the same and one copy is written.
+            debug_assert_eq!(
+                texts.ours[unit.side_start..unit.side_end],
+                texts.theirs[other.side_start..other.side_end]
+            );
+            Taken {
+                text: line_text(texts.ours, unit),
+                hunks: 1,
+                cursors: Cursors {
+                    ours: cursors.ours.saturating_add(1),
+                    theirs: cursors.theirs.saturating_add(1),
+                    at: cursors.at,
+                },
+            }
+        }
         (Some(unit), None) => Taken {
             text: line_text(texts.ours, unit),
             hunks: 1,
-            ours: ours_at + 1,
-            theirs: theirs_at,
+            cursors: Cursors {
+                ours: cursors.ours.saturating_add(1),
+                ..cursors
+            },
         },
         (None, Some(unit)) => Taken {
             text: line_text(texts.theirs, unit),
             hunks: 1,
-            ours: ours_at,
-            theirs: theirs_at + 1,
+            cursors: Cursors {
+                theirs: cursors.theirs.saturating_add(1),
+                ..cursors
+            },
         },
         (None, None) => Taken {
             text: String::new(),
             hunks: 0,
-            ours: ours_at,
-            theirs: theirs_at,
+            cursors,
         },
     }
 }
@@ -894,54 +1036,68 @@ fn clean_part(
     theirs: &[Unit],
     span: std::ops::Range<usize>,
 ) -> (String, u64) {
+    debug_assert!(span.start <= span.end);
     let mut out = String::new();
     let mut hunks = 0u64;
-    let mut ours_at = ours.partition_point(|unit| unit.base_start < span.start);
-    let mut theirs_at = theirs.partition_point(|unit| unit.base_start < span.start);
-    let mut at = span.start;
-    while at < span.end {
-        let taken = take_insertions(texts, ours, theirs, ours_at, theirs_at, at);
+    let mut cursors = Cursors {
+        ours: ours.partition_point(|unit| unit.base_start < span.start),
+        theirs: theirs.partition_point(|unit| unit.base_start < span.start),
+        at: span.start,
+    };
+    while cursors.at < span.end {
+        let taken = take_insertions(texts, ours, theirs, cursors);
         out.push_str(&taken.text);
-        hunks += taken.hunks;
-        ours_at = taken.ours;
-        theirs_at = taken.theirs;
+        hunks = hunks.saturating_add(taken.hunks);
+        cursors = taken.cursors;
         let ours_unit = ours
-            .get(ours_at)
+            .get(cursors.ours)
             .copied()
-            .filter(|unit| unit.base_start == at);
+            .filter(|unit| unit.base_start == cursors.at);
         let theirs_unit = theirs
-            .get(theirs_at)
+            .get(cursors.theirs)
             .copied()
-            .filter(|unit| unit.base_start == at);
+            .filter(|unit| unit.base_start == cursors.at);
         match (ours_unit, theirs_unit) {
             (Some(unit), Some(_)) => {
                 out.push_str(&line_text(texts.ours, unit));
-                hunks += 1;
-                at = unit.base_end;
-                ours_at += 1;
-                theirs_at += 1;
+                hunks = hunks.saturating_add(1);
+                cursors = Cursors {
+                    ours: cursors.ours.saturating_add(1),
+                    theirs: cursors.theirs.saturating_add(1),
+                    at: unit.base_end,
+                };
             }
             (Some(unit), None) => {
                 out.push_str(&line_text(texts.ours, unit));
-                hunks += 1;
-                at = unit.base_end;
-                ours_at += 1;
+                hunks = hunks.saturating_add(1);
+                cursors = Cursors {
+                    ours: cursors.ours.saturating_add(1),
+                    at: unit.base_end,
+                    ..cursors
+                };
             }
             (None, Some(unit)) => {
                 out.push_str(&line_text(texts.theirs, unit));
-                hunks += 1;
-                at = unit.base_end;
-                theirs_at += 1;
+                hunks = hunks.saturating_add(1);
+                cursors = Cursors {
+                    theirs: cursors.theirs.saturating_add(1),
+                    at: unit.base_end,
+                    ..cursors
+                };
             }
             (None, None) => {
-                out.push_str(texts.base[at]);
-                at += 1;
+                out.push_str(texts.base[cursors.at]);
+                cursors = Cursors {
+                    at: cursors.at.saturating_add(1),
+                    ..cursors
+                };
             }
         }
     }
-    let taken = take_insertions(texts, ours, theirs, ours_at, theirs_at, at);
+    let taken = take_insertions(texts, ours, theirs, cursors);
     out.push_str(&taken.text);
-    hunks += taken.hunks;
+    hunks = hunks.saturating_add(taken.hunks);
+    debug_assert!(cursors.at >= span.end);
     (out, hunks)
 }
 

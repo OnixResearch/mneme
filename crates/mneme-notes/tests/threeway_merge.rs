@@ -1,16 +1,19 @@
 //! Three-way merge of note text over a shared ancestor.
 
-fn merge(base: &str, ours: &str, theirs: &str) -> mneme_notes::vault::sync::merge::MergeOutcome {
-    mneme_notes::vault::sync::merge::three_way_merge(mneme_notes::vault::sync::merge::MergeInput {
-        base,
-        ours,
-        theirs,
-        limits: mneme_notes::vault::sync::merge::MergeLimits::DEFAULT,
-    })
+/// The three texts of one merge, named so a call cannot swap them.
+#[derive(Clone, Copy)]
+struct Sides<'text> {
+    base: &'text str,
+    ours: &'text str,
+    theirs: &'text str,
 }
 
-fn clean(merged: &str, hunks_applied: u64) -> mneme_notes::vault::sync::merge::MergeOutcome {
-    mneme_notes::vault::sync::merge::MergeOutcome::Clean {
+fn merge(sides: Sides<'_>) -> mneme_notes::vault::sync::merge::Outcome {
+    merge_within(sides, mneme_notes::vault::sync::merge::Limits::DEFAULT)
+}
+
+fn clean(merged: &str, hunks_applied: u64) -> mneme_notes::vault::sync::merge::Outcome {
+    mneme_notes::vault::sync::merge::Outcome::Clean {
         merged: merged.to_owned(),
         hunks_applied,
     }
@@ -21,26 +24,26 @@ fn owned(lines: &[&str]) -> Vec<String> {
 }
 
 fn conflicts_of(
-    outcome: mneme_notes::vault::sync::merge::MergeOutcome,
+    outcome: mneme_notes::vault::sync::merge::Outcome,
 ) -> Result<Vec<mneme_notes::vault::sync::merge::ConflictHunk>, String> {
     match outcome {
-        mneme_notes::vault::sync::merge::MergeOutcome::Conflict { conflicts, .. } => Ok(conflicts),
+        mneme_notes::vault::sync::merge::Outcome::Conflict { conflicts, .. } => Ok(conflicts),
         other => Err(format!("expected a conflict, got {other:?}")),
     }
 }
 
-fn preview_of(outcome: mneme_notes::vault::sync::merge::MergeOutcome) -> Result<String, String> {
+fn preview_of(outcome: mneme_notes::vault::sync::merge::Outcome) -> Result<String, String> {
     match outcome {
-        mneme_notes::vault::sync::merge::MergeOutcome::Conflict { merged_preview, .. } => {
+        mneme_notes::vault::sync::merge::Outcome::Conflict { merged_preview, .. } => {
             Ok(merged_preview)
         }
         other => Err(format!("expected a conflict, got {other:?}")),
     }
 }
 
-fn merged_of(outcome: mneme_notes::vault::sync::merge::MergeOutcome) -> Result<String, String> {
+fn merged_of(outcome: mneme_notes::vault::sync::merge::Outcome) -> Result<String, String> {
     match outcome {
-        mneme_notes::vault::sync::merge::MergeOutcome::Clean { merged, .. } => Ok(merged),
+        mneme_notes::vault::sync::merge::Outcome::Clean { merged, .. } => Ok(merged),
         other => Err(format!("expected a clean merge, got {other:?}")),
     }
 }
@@ -50,11 +53,46 @@ const BASE: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
 #[test]
 fn unchanged_sides_take_the_other_side() {
     let edited = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\n";
-    assert_eq!(merge(BASE, BASE, edited), clean(edited, 2));
-    assert_eq!(merge(BASE, edited, BASE), clean(edited, 2));
-    assert_eq!(merge(BASE, edited, edited), clean(edited, 2));
-    assert_eq!(merge(BASE, BASE, BASE), clean(BASE, 0));
-    assert_eq!(merge("", "", ""), clean("", 0));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: BASE,
+            theirs: edited
+        }),
+        clean(edited, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: edited,
+            theirs: BASE
+        }),
+        clean(edited, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: edited,
+            theirs: edited
+        }),
+        clean(edited, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: BASE,
+            theirs: BASE
+        }),
+        clean(BASE, 0)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: "",
+            ours: "",
+            theirs: ""
+        }),
+        clean("", 0)
+    );
 }
 
 #[test]
@@ -62,8 +100,22 @@ fn disjoint_edits_at_top_middle_and_bottom_merge() {
     let ours = "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n";
     let theirs = "one\ntwo\nthree\nFOUR\nfive\nsix\nSEVEN\n";
     let merged = "ONE\ntwo\nthree\nFOUR\nfive\nsix\nSEVEN\n";
-    assert_eq!(merge(BASE, ours, theirs), clean(merged, 3));
-    assert_eq!(merge(BASE, theirs, ours), clean(merged, 3));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }),
+        clean(merged, 3)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: theirs,
+            theirs: ours
+        }),
+        clean(merged, 3)
+    );
 }
 
 #[test]
@@ -71,13 +123,27 @@ fn insertions_and_deletions_on_separate_lines_merge() {
     let ours = "zero\none\ntwo\nthree\nfour\nfive\nsix\nseven\n";
     let theirs = "one\ntwo\nthree\nfive\nsix\nseven\n";
     let merged = "zero\none\ntwo\nthree\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, ours, theirs), clean(merged, 2));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }),
+        clean(merged, 2)
+    );
 }
 
 #[test]
 fn identical_edits_converge_without_conflict() {
     let both = "one\ntwo\n3\nfour\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, both, both), clean(both, 1));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: both,
+            theirs: both
+        }),
+        clean(both, 1)
+    );
 }
 
 #[test]
@@ -94,8 +160,12 @@ fn overlapping_edits_keep_every_slice_for_review() {
     let preview = "one\ntwo\n<<<<<<< ours\nTHREE\n||||||| base\nthree\n=======\n\
                    three-ish\nextra\n>>>>>>> theirs\nfour\nfive\nsix\nseven\n";
     assert_eq!(
-        merge(BASE, ours, theirs),
-        mneme_notes::vault::sync::merge::MergeOutcome::Conflict {
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }),
+        mneme_notes::vault::sync::merge::Outcome::Conflict {
             merged_preview: preview.to_owned(),
             conflicts: vec![expected],
         }
@@ -107,8 +177,22 @@ fn adjacent_edits_to_different_lines_merge_cleanly() {
     let ours = "one\nTWO\nthree\nfour\nfive\nsix\nseven\n";
     let theirs = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n";
     let merged = "one\nTWO\nTHREE\nfour\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, ours, theirs), clean(merged, 2));
-    assert_eq!(merge(BASE, theirs, ours), clean(merged, 2));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }),
+        clean(merged, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: theirs,
+            theirs: ours
+        }),
+        clean(merged, 2)
+    );
 }
 
 #[test]
@@ -122,7 +206,14 @@ fn edits_to_one_base_line_conflict() -> Result<(), String> {
         base_line_start: 2,
         base_line_end: 3,
     };
-    assert_eq!(conflicts_of(merge(BASE, ours, theirs))?, vec![hunk]);
+    assert_eq!(
+        conflicts_of(merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }))?,
+        vec![hunk]
+    );
     Ok(())
 }
 
@@ -140,8 +231,12 @@ fn clean_edits_around_one_conflict_stay_out_of_the_hunk() {
     let preview = "one\n<<<<<<< ours\nOURS-two\n||||||| base\ntwo\n=======\n\
                    THEIRS-two\n>>>>>>> theirs\nthree\nTHEIRS-four\nfive\nOURS-six\nseven\n";
     assert_eq!(
-        merge(BASE, ours, theirs),
-        mneme_notes::vault::sync::merge::MergeOutcome::Conflict {
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs
+        }),
+        mneme_notes::vault::sync::merge::Outcome::Conflict {
             merged_preview: preview.to_owned(),
             conflicts: vec![hunk],
         }
@@ -153,25 +248,64 @@ fn insertions_at_a_replacement_boundary_merge_cleanly() {
     let ours = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n";
     let start = "one\ntwo\nnew\nthree\nfour\nfive\nsix\nseven\n";
     let before = "one\ntwo\nnew\nTHREE\nfour\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, ours, start), clean(before, 2));
-    assert_eq!(merge(BASE, start, ours), clean(before, 2));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs: start
+        }),
+        clean(before, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: start,
+            theirs: ours
+        }),
+        clean(before, 2)
+    );
     let end = "one\ntwo\nthree\nnew\nfour\nfive\nsix\nseven\n";
     let after = "one\ntwo\nTHREE\nnew\nfour\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, ours, end), clean(after, 2));
-    assert_eq!(merge(BASE, end, ours), clean(after, 2));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours,
+            theirs: end
+        }),
+        clean(after, 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: end,
+            theirs: ours
+        }),
+        clean(after, 2)
+    );
 }
 
 #[test]
 fn identical_insertions_at_one_point_merge_once() {
     let inserted = "one\ntwo\nsame\nthree\nfour\nfive\nsix\nseven\n";
-    assert_eq!(merge(BASE, inserted, inserted), clean(inserted, 1));
+    assert_eq!(
+        merge(Sides {
+            base: BASE,
+            ours: inserted,
+            theirs: inserted
+        }),
+        clean(inserted, 1)
+    );
 }
 
 #[test]
 fn insertions_at_one_place_conflict_with_an_empty_base_region() -> Result<(), String> {
     let ours = "one\ntwo\nmine\nthree\nfour\nfive\nsix\nseven\n";
     let theirs = "one\ntwo\nyours\nthree\nfour\nfive\nsix\nseven\n";
-    let conflicts = conflicts_of(merge(BASE, ours, theirs))?;
+    let conflicts = conflicts_of(merge(Sides {
+        base: BASE,
+        ours,
+        theirs,
+    }))?;
     let hunk = mneme_notes::vault::sync::merge::ConflictHunk {
         base_lines: Vec::new(),
         ours_lines: owned(&["mine\n"]),
@@ -188,8 +322,15 @@ fn crlf_endings_survive_merges_and_conflict_markers() -> Result<(), String> {
     let base = "a\r\nb\r\nc\r\nd\r\n";
     let ours = "A\r\nb\r\nc\r\nd\r\n";
     let theirs = "a\r\nb\r\nc\r\nD\r\n";
-    assert_eq!(merge(base, ours, theirs), clean("A\r\nb\r\nc\r\nD\r\n", 2));
-    let outcome = merge(base, "a\r\nX\r\nc\r\nd\r\n", "a\r\nY\r\nc\r\nd\r\n");
+    assert_eq!(
+        merge(Sides { base, ours, theirs }),
+        clean("A\r\nb\r\nc\r\nD\r\n", 2)
+    );
+    let outcome = merge(Sides {
+        base,
+        ours: "a\r\nX\r\nc\r\nd\r\n",
+        theirs: "a\r\nY\r\nc\r\nd\r\n",
+    });
     let preview = "a\r\n<<<<<<< ours\r\nX\r\n||||||| base\r\nb\r\n=======\r\nY\r\n\
                    >>>>>>> theirs\r\nc\r\nd\r\n";
     assert_eq!(preview_of(outcome)?, preview);
@@ -199,13 +340,35 @@ fn crlf_endings_survive_merges_and_conflict_markers() -> Result<(), String> {
 #[test]
 fn final_newline_presence_is_kept_exactly() -> Result<(), String> {
     let base = "a\nb\nc";
-    assert_eq!(merge(base, "A\nb\nc", "a\nb\nc\n"), clean("A\nb\nc\n", 2));
-    assert_eq!(merge(base, "A\nb\nc", base), clean("A\nb\nc", 1));
     assert_eq!(
-        merge("a\nb\nc\n", "a\nb\nc", "A\nb\nc\n"),
+        merge(Sides {
+            base,
+            ours: "A\nb\nc",
+            theirs: "a\nb\nc\n"
+        }),
+        clean("A\nb\nc\n", 2)
+    );
+    assert_eq!(
+        merge(Sides {
+            base,
+            ours: "A\nb\nc",
+            theirs: base
+        }),
+        clean("A\nb\nc", 1)
+    );
+    assert_eq!(
+        merge(Sides {
+            base: "a\nb\nc\n",
+            ours: "a\nb\nc",
+            theirs: "A\nb\nc\n"
+        }),
         clean("A\nb\nc", 2)
     );
-    let outcome = merge(base, "a\nb\nX", "a\nb\nY");
+    let outcome = merge(Sides {
+        base,
+        ours: "a\nb\nX",
+        theirs: "a\nb\nY",
+    });
     let preview = "a\nb\n<<<<<<< ours\nX\n||||||| base\nc\n=======\nY\n>>>>>>> theirs\n";
     assert_eq!(preview_of(outcome)?, preview);
     Ok(())
@@ -213,48 +376,46 @@ fn final_newline_presence_is_kept_exactly() -> Result<(), String> {
 
 #[test]
 fn oversized_inputs_are_refused_before_alignment() {
-    let lines = mneme_notes::vault::sync::merge::MergeLimits {
+    let lines = mneme_notes::vault::sync::merge::Limits {
         max_lines: 3,
-        ..mneme_notes::vault::sync::merge::MergeLimits::DEFAULT
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
     };
-    let refused = mneme_notes::vault::sync::merge::three_way_merge(
-        mneme_notes::vault::sync::merge::MergeInput {
+    let refused =
+        mneme_notes::vault::sync::merge::three_way(mneme_notes::vault::sync::merge::Input {
             base: "a\nb\n",
             ours: "a\nb\n",
             theirs: "a\nb\nc\nd\n",
             limits: lines,
-        },
-    );
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyLines {
-        side: mneme_notes::vault::sync::merge::MergeSide::Theirs,
+        });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyLines {
+        side: mneme_notes::vault::sync::merge::Side::Theirs,
         lines: 4,
-        limit: 3,
+        max_lines: 3,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 
-    let bytes = mneme_notes::vault::sync::merge::MergeLimits {
+    let bytes = mneme_notes::vault::sync::merge::Limits {
         max_bytes: 4,
-        ..mneme_notes::vault::sync::merge::MergeLimits::DEFAULT
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
     };
-    let refused = mneme_notes::vault::sync::merge::three_way_merge(
-        mneme_notes::vault::sync::merge::MergeInput {
+    let refused =
+        mneme_notes::vault::sync::merge::three_way(mneme_notes::vault::sync::merge::Input {
             base: "a\nb\nc\n",
             ours: "",
             theirs: "",
             limits: bytes,
-        },
-    );
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyBytes {
-        side: mneme_notes::vault::sync::merge::MergeSide::Base,
+        });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyBytes {
+        side: mneme_notes::vault::sync::merge::Side::Base,
         bytes: 6,
-        limit: 4,
+        max_bytes: 4,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 }
 
@@ -262,69 +423,80 @@ fn oversized_inputs_are_refused_before_alignment() {
 fn long_edit_scripts_are_refused() {
     let base: String = (0..50).map(|line| format!("base {line}\n")).collect();
     let ours: String = (0..50).map(|line| format!("ours {line}\n")).collect();
-    let limits = mneme_notes::vault::sync::merge::MergeLimits {
+    let limits = mneme_notes::vault::sync::merge::Limits {
         max_edits: 20,
-        ..mneme_notes::vault::sync::merge::MergeLimits::DEFAULT
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
     };
-    let refused = mneme_notes::vault::sync::merge::three_way_merge(
-        mneme_notes::vault::sync::merge::MergeInput {
+    let refused =
+        mneme_notes::vault::sync::merge::three_way(mneme_notes::vault::sync::merge::Input {
             base: &base,
             ours: &ours,
             theirs: &base,
             limits,
-        },
-    );
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyEdits {
-        side: mneme_notes::vault::sync::merge::MergeSide::Ours,
-        limit: 20,
+        });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyEdits {
+        side: mneme_notes::vault::sync::merge::Side::Ours,
+        max_edits: 20,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
     let mut huge = String::new();
     for line in 0..120_000 {
         huge.push_str(&format!("{line}\n"));
     }
-    let refused = merge(&huge, &huge, "");
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyLines {
-        side: mneme_notes::vault::sync::merge::MergeSide::Base,
+    let refused = merge(Sides {
+        base: &huge,
+        ours: &huge,
+        theirs: "",
+    });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyLines {
+        side: mneme_notes::vault::sync::merge::Side::Base,
         lines: 120_000,
-        limit: 100_000,
+        max_lines: 100_000,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 }
 
 #[test]
 fn newline_dense_text_is_refused_before_a_line_index() {
     let dense = "\n".repeat(150_000);
-    let refused = merge(&dense, "", "");
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyLines {
-        side: mneme_notes::vault::sync::merge::MergeSide::Base,
+    let refused = merge(Sides {
+        base: &dense,
+        ours: "",
+        theirs: "",
+    });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyLines {
+        side: mneme_notes::vault::sync::merge::Side::Base,
         lines: 150_000,
-        limit: 100_000,
+        max_lines: 100_000,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 }
 
 #[test]
 fn text_over_the_byte_ceiling_is_refused_first() {
     let huge = "a".repeat(8 * 1024 * 1024 + 1);
-    let refused = merge(&huge, "", "");
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManyBytes {
-        side: mneme_notes::vault::sync::merge::MergeSide::Base,
+    let refused = merge(Sides {
+        base: &huge,
+        ours: "",
+        theirs: "",
+    });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManyBytes {
+        side: mneme_notes::vault::sync::merge::Side::Base,
         bytes: 8 * 1024 * 1024 + 1,
-        limit: 8 * 1024 * 1024,
+        max_bytes: 8 * 1024 * 1024,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 }
 
@@ -336,7 +508,14 @@ fn long_equal_prefixes_merge_without_quadratic_scanning() -> Result<(), String> 
     }
     let mut ours = base.clone();
     ours.push_str("tail\n");
-    assert_eq!(merged_of(merge(&base, &ours, &base))?, ours);
+    assert_eq!(
+        merged_of(merge(Sides {
+            base: &base,
+            ours: &ours,
+            theirs: &base
+        }))?,
+        ours
+    );
     Ok(())
 }
 
@@ -352,14 +531,18 @@ fn dense_repeated_lines_exhaust_the_step_budget() {
         base.push_str(text);
         ours.push_str(if line % 98 == 0 { "b\n" } else { text });
     }
-    let refused = merge(&base, &ours, &base);
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManySteps {
-        side: mneme_notes::vault::sync::merge::MergeSide::Ours,
-        limit: mneme_notes::vault::sync::merge::MergeLimits::DEFAULT.max_steps,
+    let refused = merge(Sides {
+        base: &base,
+        ours: &ours,
+        theirs: &base,
+    });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManySteps {
+        side: mneme_notes::vault::sync::merge::Side::Ours,
+        max_steps: mneme_notes::vault::sync::merge::Limits::DEFAULT.max_steps,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
 }
 
@@ -371,38 +554,119 @@ fn a_zero_step_budget_refuses_wholly_different_texts_before_any_round() {
     // large `max_edits` is.
     let base: String = (0..50_000).map(|line| format!("base {line}\n")).collect();
     let ours: String = (0..50_000).map(|line| format!("ours {line}\n")).collect();
-    let limits = mneme_notes::vault::sync::merge::MergeLimits {
+    let limits = mneme_notes::vault::sync::merge::Limits {
         max_edits: 200_000,
         max_steps: 0,
-        ..mneme_notes::vault::sync::merge::MergeLimits::DEFAULT
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
     };
-    let refused = mneme_notes::vault::sync::merge::three_way_merge(
-        mneme_notes::vault::sync::merge::MergeInput {
+    let refused =
+        mneme_notes::vault::sync::merge::three_way(mneme_notes::vault::sync::merge::Input {
             base: &base,
             ours: &ours,
             theirs: &base,
             limits,
-        },
-    );
-    let expected = mneme_notes::vault::sync::merge::MergeRefusal::TooManySteps {
-        side: mneme_notes::vault::sync::merge::MergeSide::Ours,
-        limit: 0,
+        });
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManySteps {
+        side: mneme_notes::vault::sync::merge::Side::Ours,
+        max_steps: 0,
     };
     assert_eq!(
         refused,
-        mneme_notes::vault::sync::merge::MergeOutcome::Refused(expected)
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
-    // A side that only appends needs no search, so it still merges.
-    let appended = format!("{base}tail\n");
-    let merged = mneme_notes::vault::sync::merge::three_way_merge(
-        mneme_notes::vault::sync::merge::MergeInput {
-            base: &base,
-            ours: &appended,
-            theirs: &base,
-            limits,
-        },
+}
+
+/// Merge with `limits` instead of the defaults.
+fn merge_within(
+    sides: Sides<'_>,
+    limits: mneme_notes::vault::sync::merge::Limits,
+) -> mneme_notes::vault::sync::merge::Outcome {
+    mneme_notes::vault::sync::merge::three_way(mneme_notes::vault::sync::merge::Input {
+        base: sides.base,
+        ours: sides.ours,
+        theirs: sides.theirs,
+        limits,
+    })
+}
+
+#[test]
+fn a_zero_step_budget_refuses_identical_texts_before_the_prefix_scan() {
+    // Fifty thousand identical lines in all three inputs: the common prefix
+    // covers everything and the edit search would have nothing left to do.
+    // The prefix comparisons are work too, so a zero budget refuses them.
+    let text: String = (0..50_000).map(|line| format!("line {line}\n")).collect();
+    let limits = mneme_notes::vault::sync::merge::Limits {
+        max_steps: 0,
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
+    };
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManySteps {
+        side: mneme_notes::vault::sync::merge::Side::Ours,
+        max_steps: 0,
+    };
+    assert_eq!(
+        merge_within(
+            Sides {
+                base: &text,
+                ours: &text,
+                theirs: &text
+            },
+            limits
+        ),
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
     );
-    assert_eq!(merged_of(merged).as_deref(), Ok(appended.as_str()));
+}
+
+#[test]
+fn the_step_budget_runs_out_during_a_long_common_suffix() {
+    // The first line differs, so the prefix scan costs one comparison; the
+    // thousand shared lines after it are the suffix scan's to compare, and
+    // the budget runs out halfway through them.
+    let tail: String = (0..1_000).map(|line| format!("line {line}\n")).collect();
+    let base = format!("base\n{tail}");
+    let ours = format!("ours\n{tail}");
+    let limits = mneme_notes::vault::sync::merge::Limits {
+        max_steps: 500,
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
+    };
+    let expected = mneme_notes::vault::sync::merge::Refusal::TooManySteps {
+        side: mneme_notes::vault::sync::merge::Side::Ours,
+        max_steps: 500,
+    };
+    assert_eq!(
+        merge_within(
+            Sides {
+                base: &base,
+                ours: &ours,
+                theirs: &base
+            },
+            limits
+        ),
+        mneme_notes::vault::sync::merge::Outcome::Refused(expected)
+    );
+}
+
+#[test]
+fn a_budget_covering_the_suffix_scan_merges_the_same_texts() {
+    // One prefix comparison, a thousand suffix comparisons, then a one-line
+    // replacement for the edit search: well inside two thousand units.
+    let tail: String = (0..1_000).map(|line| format!("line {line}\n")).collect();
+    let base = format!("base\n{tail}");
+    let ours = format!("ours\n{tail}");
+    let limits = mneme_notes::vault::sync::merge::Limits {
+        max_steps: 2_000,
+        ..mneme_notes::vault::sync::merge::Limits::DEFAULT
+    };
+    assert_eq!(
+        merged_of(merge_within(
+            Sides {
+                base: &base,
+                ours: &ours,
+                theirs: &base
+            },
+            limits
+        )),
+        Ok(ours)
+    );
 }
 
 /// SplitMix64: a fixed seed gives the same trials on every run.
@@ -424,7 +688,9 @@ impl Seeded {
         for (byte, drawn) in bytes.iter_mut().zip(self.next().to_le_bytes()) {
             *byte = drawn;
         }
-        usize::from_le_bytes(bytes) % bound.max(1)
+        usize::from_le_bytes(bytes)
+            .checked_rem(bound)
+            .unwrap_or_default()
     }
 }
 
@@ -439,8 +705,9 @@ struct Edit {
 impl Edit {
     fn random(rng: &mut Seeded, base_len: usize, tag: &str) -> Self {
         loop {
-            let start = rng.below(base_len + 1);
-            let end = start + rng.below((base_len - start).min(3) + 1);
+            let start = rng.below(base_len.saturating_add(1));
+            let span = base_len.saturating_sub(start).min(3);
+            let end = start.saturating_add(rng.below(span.saturating_add(1)));
             let count = rng.below(4);
             if start == end && count == 0 {
                 continue;
@@ -545,17 +812,25 @@ fn check_trial(trial: &Trial) -> Result<(), String> {
     let base = trial.base.concat();
     let ours = trial.edited(&[&trial.ours]);
     let theirs = trial.edited(&[&trial.theirs]);
-    let forward = merge(&base, &ours, &theirs);
-    let backward = merge(&base, &theirs, &ours);
-    let identical = trial.ours.same_as(&trial.theirs);
-    let conflict = trial.ours.conflicts_with(&trial.theirs);
-    if identical || !conflict {
-        let expected = if identical {
+    let forward = merge(Sides {
+        base: &base,
+        ours: &ours,
+        theirs: &theirs,
+    });
+    let backward = merge(Sides {
+        base: &base,
+        ours: &theirs,
+        theirs: &ours,
+    });
+    let is_identical = trial.ours.same_as(&trial.theirs);
+    let is_conflict = trial.ours.conflicts_with(&trial.theirs);
+    if is_identical || !is_conflict {
+        let expected = if is_identical {
             ours.clone()
         } else {
             trial.edited(&[&trial.ours, &trial.theirs])
         };
-        let hunks = if identical { 1 } else { 2 };
+        let hunks = if is_identical { 1 } else { 2 };
         assert_eq!(
             forward,
             clean(&expected, hunks),
@@ -578,12 +853,12 @@ fn check_trial(trial: &Trial) -> Result<(), String> {
         swapped(&conflicts),
         "conflicts mirror when sides swap"
     );
-    let low = trial.ours.start.min(trial.theirs.start);
-    let high = trial.ours.end.max(trial.theirs.end);
-    let covering = conflicts
+    let low = u64::try_from(trial.ours.start.min(trial.theirs.start)).map_err(|e| e.to_string())?;
+    let high = u64::try_from(trial.ours.end.max(trial.theirs.end)).map_err(|e| e.to_string())?;
+    let is_covered = conflicts
         .iter()
-        .any(|hunk| hunk.base_line_start <= low as u64 && hunk.base_line_end >= high as u64);
-    assert!(covering, "a conflict covers both edits: {conflicts:?}");
+        .any(|hunk| hunk.base_line_start <= low && hunk.base_line_end >= high);
+    assert!(is_covered, "a conflict covers both edits: {conflicts:?}");
     for line in trial.untouched() {
         let kept = preview
             .split_inclusive('\n')
@@ -616,9 +891,38 @@ fn seeded_random_texts_with_repeated_lines_round_trip() -> Result<(), String> {
     for _ in 0..300 {
         let base = text(&mut rng);
         let other = text(&mut rng);
-        assert_eq!(merged_of(merge(&base, &base, &other))?, other);
-        assert_eq!(merge(&base, &other, &base), merge(&base, &base, &other));
-        assert_eq!(merge(&base, &other, &other), merge(&base, &base, &other));
+        assert_eq!(
+            merged_of(merge(Sides {
+                base: &base,
+                ours: &base,
+                theirs: &other
+            }))?,
+            other
+        );
+        assert_eq!(
+            merge(Sides {
+                base: &base,
+                ours: &other,
+                theirs: &base
+            }),
+            merge(Sides {
+                base: &base,
+                ours: &base,
+                theirs: &other
+            })
+        );
+        assert_eq!(
+            merge(Sides {
+                base: &base,
+                ours: &other,
+                theirs: &other
+            }),
+            merge(Sides {
+                base: &base,
+                ours: &base,
+                theirs: &other
+            })
+        );
     }
     Ok(())
 }

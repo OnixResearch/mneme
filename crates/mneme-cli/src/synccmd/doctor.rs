@@ -21,7 +21,7 @@ const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v2";
 const PROBE_IDENTITY: &str = "ephemeral-diagnostic";
 
 #[derive(clap::Args)]
-pub(crate) struct DoctorArgs {
+pub(crate) struct Args {
     /// Workspace root directory (opened read-only).
     root: std::path::PathBuf,
     /// Scope whose sync metadata to report (`class:local`).
@@ -38,7 +38,7 @@ pub(crate) struct DoctorArgs {
     #[arg(long = "no-relay", conflicts_with = "relay_mode")]
     no_relay: bool,
     #[command(flatten)]
-    relay: super::relay::RelayArgs,
+    relay: super::relay::Options,
     /// Peer Ed25519 NodeId to check admission for and dial.
     #[arg(long)]
     peer: Option<String>,
@@ -60,41 +60,16 @@ pub(crate) struct DoctorArgs {
     json: bool,
 }
 
-pub(crate) fn run_doctor(args: DoctorArgs) -> Result<std::process::ExitCode, crate::CliError> {
+pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = super::sync_paths(&args.root, args.state_dir.clone());
     let node_id = super::load_existing_endpoint_id(&paths.identity_path())?;
-    let policy = args
-        .admission_policy
-        .as_deref()
-        .map(super::admission::KeyAdmissionPolicy::load)
-        .transpose()
-        .map_err(crate::CliError::Message)?;
+    let policy = load_policy(&args)?;
     let timeout = std::time::Duration::from_millis(args.probe_timeout_ms);
     let rt = super::runtime()?;
-    let plan = rt
-        .block_on(super::route::TransportPlan::resolve(
-            super::route::TransportRequest {
-                discovery: args.discovery,
-                no_relay: args.no_relay,
-                relay: &args.relay,
-                peer_relays: &args.peer_relays,
-                bootstrap: &[],
-                probe_timeout: timeout,
-            },
-        ))?
-        .map_err(crate::CliError::Message)?;
+    let plan = resolve_plan(&rt, &args, timeout)?;
     let local = local_report(&args, &paths)?;
     let peer = rt.block_on(peer_report(&args, &paths, &plan, policy.as_ref(), timeout))??;
-    let report = serde_json::json!({
-        "schema": DOCTOR_SCHEMA,
-        "identity": identity_json(node_id, policy.as_ref()),
-        "probeIdentity": PROBE_IDENTITY,
-        "discovery": super::route::discovery_name(plan.discovery),
-        "relay": relay_json(&plan, peer.observed),
-        "path": peer.json,
-        "workspace": local.workspace,
-        "sync": local.sync,
-    });
+    let report = report_json(node_id, policy.as_ref(), &plan, peer, local);
     if args.json {
         crate::print_json(&report)?;
     } else {
@@ -103,11 +78,62 @@ pub(crate) fn run_doctor(args: DoctorArgs) -> Result<std::process::ExitCode, cra
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// The admission policy `--admission-policy` names, or `None` without it.
+fn load_policy(args: &Args) -> Result<Option<super::admission::KeyPolicy>, crate::CliError> {
+    args.admission_policy
+        .as_deref()
+        .map(super::admission::KeyPolicy::load)
+        .transpose()
+        .map_err(crate::CliError::Message)
+}
+
+/// The transport plan the doctor diagnoses: the same request serve and pull
+/// make, with this command's relay policy and probe deadline.
+fn resolve_plan(
+    rt: &super::SyncRuntime,
+    args: &Args,
+    timeout: std::time::Duration,
+) -> Result<super::route::TransportPlan, crate::CliError> {
+    rt.block_on(super::route::TransportPlan::resolve(
+        super::route::TransportRequest {
+            discovery: args.discovery,
+            no_relay: args.no_relay,
+            relay: &args.relay,
+            peer_relays: &args.peer_relays,
+            bootstrap: &[],
+            probe_timeout: timeout,
+            fill_nonce: getrandom::fill,
+        },
+    ))?
+    .map_err(crate::CliError::Message)
+}
+
+/// The whole report: identity and admission, the relay probes, the peer path
+/// and the local workspace, from one transport plan.
+fn report_json(
+    node_id: Option<iroh::EndpointId>,
+    policy: Option<&super::admission::KeyPolicy>,
+    plan: &super::route::TransportPlan,
+    peer: PeerReport,
+    local: LocalReport,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema": DOCTOR_SCHEMA,
+        "identity": identity_json(node_id, policy),
+        "probeIdentity": PROBE_IDENTITY,
+        "discovery": super::route::discovery_name(plan.discovery),
+        "relay": relay_json(plan, peer.observed),
+        "path": peer.json,
+        "workspace": local.workspace,
+        "sync": local.sync,
+    })
+}
+
 /// The device identity and, given a relay policy, what the relay does with
 /// the device's own key. The key itself is never used to probe.
 fn identity_json(
     node_id: Option<iroh::EndpointId>,
-    policy: Option<&super::admission::KeyAdmissionPolicy>,
+    policy: Option<&super::admission::KeyPolicy>,
 ) -> serde_json::Value {
     let relay_admission = node_id
         .zip(policy)
@@ -127,7 +153,7 @@ struct LocalReport {
 /// Head and sync state from metadata only. Every head field comes from one
 /// pinned revision.
 fn local_report(
-    args: &DoctorArgs,
+    args: &Args,
     paths: &mneme_sync::SyncPaths,
 ) -> Result<LocalReport, crate::CliError> {
     let workspace = super::open_read_only(&args.root)?;
@@ -143,22 +169,39 @@ fn local_report(
     let capabilities = u64::try_from(counts.capabilities)
         .map_err(|error| crate::CliError::Message(format!("capability count: {error}")))?;
     Ok(LocalReport {
-        workspace: serde_json::json!({
-            "revision": head.status.revision.to_hex(),
-            "headRevisionDigest": head.digest.to_hex(),
-            "sequence": head.status.sequence,
-            "eligibilityGeneration": head.status.eligibility_generation,
-        }),
-        sync: serde_json::json!({
-            "vaultId": vault_id,
-            "allowlistCount": counts.allowlist,
-            "capabilityCount": capabilities,
-            "revocationCount": counts.revocations,
-            "receipts": state.receipts.iter().map(receipt_json).collect::<Vec<_>>(),
-            "remoteHeadStatus": "unknown",
-            "remoteHeadSource": "not_queried",
-            "scope": scope,
-        }),
+        workspace: workspace_json(&head),
+        sync: sync_json(&vault_id, &counts, &state, capabilities, scope),
+    })
+}
+
+/// The workspace head fields, all from one pinned revision.
+fn workspace_json(head: &super::WorkspaceHead) -> serde_json::Value {
+    serde_json::json!({
+        "revision": head.status.revision.to_hex(),
+        "headRevisionDigest": head.digest.to_hex(),
+        "sequence": head.status.sequence,
+        "eligibilityGeneration": head.status.eligibility_generation,
+    })
+}
+
+/// The sync state fields: counts, receipts, and the scope metadata when one
+/// was named.
+fn sync_json(
+    vault_id: &str,
+    counts: &super::SyncCounts,
+    state: &mneme_sync::SyncState,
+    capability_count: u64,
+    scope: Option<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "vaultId": vault_id,
+        "allowlistCount": counts.allowlist,
+        "capabilityCount": capability_count,
+        "revocationCount": counts.revocations,
+        "receipts": state.receipts.iter().map(receipt_json).collect::<Vec<_>>(),
+        "remoteHeadStatus": "unknown",
+        "remoteHeadSource": "not_queried",
+        "scope": scope,
     })
 }
 
@@ -187,10 +230,19 @@ fn scope_metadata(
         .iter()
         .filter(|receipt| crate::parse_scope_id(&receipt.scope).ok().as_ref() == Some(&scope_id))
         .collect();
+    debug_assert!(
+        receipts.len() <= state.receipts.len(),
+        "receipts are filtered from the sync state"
+    );
     let latest = receipts
         .iter()
         .max_by_key(|receipt| receipt.local_sequence)
         .map(|receipt| receipt_json(receipt));
+    debug_assert_eq!(
+        latest.is_some(),
+        !receipts.is_empty(),
+        "a latest receipt exists exactly when one matched"
+    );
     Ok(serde_json::json!({
         "scope": scope_id.to_string(),
         "source": "metadata_only",
@@ -203,11 +255,11 @@ fn scope_metadata(
 }
 
 fn relay_json(plan: &super::route::TransportPlan, observed: Observation) -> serde_json::Value {
-    let public_permitted =
+    let is_public_permitted =
         !plan.is_private_only() && plan.selection.engine != mneme_sync::RelayPreference::Disabled;
     serde_json::json!({
         "mode": plan.mode,
-        "relayPolicy": if public_permitted { "public_permitted" } else { "public_forbidden" },
+        "relayPolicy": if is_public_permitted { "public_permitted" } else { "public_forbidden" },
         "relayUrls": plan
             .probes
             .iter()
@@ -219,7 +271,7 @@ fn relay_json(plan: &super::route::TransportPlan, observed: Observation) -> serd
     })
 }
 
-fn selected_relay(selection: &super::relay::RelaySelection) -> Option<String> {
+fn selected_relay(selection: &super::relay::Selection) -> Option<String> {
     match &selection.engine {
         mneme_sync::RelayPreference::Custom(url) => Some(url.to_string()),
         mneme_sync::RelayPreference::Default | mneme_sync::RelayPreference::Disabled => None,
@@ -231,8 +283,8 @@ fn selected_relay(selection: &super::relay::RelaySelection) -> Option<String> {
 /// (the WebSocket relay endpoint accepted the relay protocol upgrade).
 /// `selected` says whether the endpoint was given this relay.
 fn probe_json(
-    probe: &super::relay::RelayProbe,
-    selection: &super::relay::RelaySelection,
+    probe: &super::relay::Probe,
+    selection: &super::relay::Selection,
 ) -> serde_json::Value {
     let is_selected = match &selection.engine {
         mneme_sync::RelayPreference::Custom(url) => *url == probe.url,
@@ -266,23 +318,27 @@ fn outcome_json(probe: &str, outcome: &super::relay::ProbeOutcome) -> serde_json
     }
 }
 
-/// Whether the doctor contacted a relay outside the private list. `None`
-/// is claimed only when the doctor's network use was completely observed:
-/// it bound no Iroh endpoint, so its only network use was the relay probes,
-/// which this process sent to the listed private relay URLs alone, with no
-/// proxy and no redirect. Once a probe endpoint is bound, Iroh's egress is
-/// opaque (net reports, relay dials for a peer, a failed handshake leaves
-/// no connection to inspect), so silence is `Unknown`, never `None`.
+/// Whether the doctor contacted a public relay. `None` is claimed only when
+/// the doctor used no network at all: it probed no relay and bound no Iroh
+/// endpoint. A relay probe goes only to a listed URL, but a listed IP
+/// address or host name may itself be a public relay service, and the probe
+/// cannot establish who operates it, so any probe makes the answer
+/// `Unknown`. Once a probe endpoint is bound, Iroh's egress is opaque too
+/// (net reports, relay dials for a peer, a failed handshake leaves no
+/// connection to inspect), so silence there is `Unknown` as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The doctor claims exactly these three contact observations; the report's
+// `observedPublicRelayContact` values are this closed vocabulary.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Observation {
     /// The probe endpoint's home relay or a connection path used a relay
     /// outside the private list.
     Observed,
-    /// No Iroh endpoint was bound; no relay outside the private list was
-    /// contacted.
+    /// No relay was probed and no Iroh endpoint was bound: the doctor made
+    /// no network contact of any kind.
     None,
-    /// A probe endpoint ran and showed no relay outside the private list,
-    /// which does not prove it contacted none.
+    /// Relays were probed or a probe endpoint ran, and nothing showed a
+    /// public relay, which does not prove none was contacted.
     Unknown,
 }
 
@@ -302,31 +358,45 @@ struct PeerReport {
 }
 
 async fn peer_report(
-    args: &DoctorArgs,
+    args: &Args,
     paths: &mneme_sync::SyncPaths,
     plan: &super::route::TransportPlan,
-    policy: Option<&super::admission::KeyAdmissionPolicy>,
+    policy: Option<&super::admission::KeyPolicy>,
     timeout: std::time::Duration,
 ) -> Result<PeerReport, crate::CliError> {
     let Some(peer_text) = args.peer.as_deref() else {
-        let local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
+        let is_local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
             && plan.discovery != super::DiscoveryArg::MdnsDht;
-        let status = if local_only {
+        let status = if is_local_only {
             "offline_local_only"
         } else {
             "not_probed"
         };
+        let observed = if plan.probes.is_empty() {
+            Observation::None
+        } else {
+            Observation::Unknown
+        };
         return Ok(PeerReport {
             json: serde_json::json!({ "status": status }),
-            observed: Observation::None,
+            observed,
         });
     };
     let peer = mneme_sync::parse_endpoint_id(peer_text).map_err(super::sync_error)?;
     let addrs = super::parse_sync_peer_addrs(peer, &args.peer_addrs)?;
+    debug_assert!(
+        addrs.len() <= args.peer_addrs.len(),
+        "each --peer-addr yields at most one address"
+    );
     let admission = admission_json(paths, peer, policy)?;
     let route = plan.peer_route(peer, &addrs);
     let route_json = route_json(plan, route.as_ref());
     let dial = dial_peer(plan, peer, route, timeout).await;
+    debug_assert_eq!(
+        dial.rtt_micros.is_some(),
+        dial.reason.is_none(),
+        "a dial reports a round trip or a reason, never both"
+    );
     let mut json = serde_json::json!({
         "peer": peer.to_string(),
         "status": dial.status,
@@ -353,8 +423,8 @@ fn route_json(
     plan: &super::route::TransportPlan,
     route: Option<&iroh::EndpointAddr>,
 ) -> serde_json::Value {
-    let discovery = plan.discovery != super::DiscoveryArg::Offline;
-    let source = match (route.is_some(), discovery) {
+    let is_discovery = plan.discovery != super::DiscoveryArg::Offline;
+    let source = match (route.is_some(), is_discovery) {
         (true, true) => "explicit+discovery",
         (true, false) => "explicit",
         (false, true) => "discovery",
@@ -372,7 +442,7 @@ fn route_json(
 fn admission_json(
     paths: &mneme_sync::SyncPaths,
     peer: iroh::EndpointId,
-    policy: Option<&super::admission::KeyAdmissionPolicy>,
+    policy: Option<&super::admission::KeyPolicy>,
 ) -> Result<serde_json::Value, crate::CliError> {
     let allowlist =
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(super::sync_error)?;
@@ -410,11 +480,16 @@ async fn dial_peer(
     timeout: std::time::Duration,
 ) -> Dial {
     let started = crate::clock::monotonic_now();
-    let deadline = tokio::time::Instant::from_std(started.checked_add(timeout).unwrap_or(started));
-    let connect_by = tokio::time::Instant::from_std(
-        started
-            .checked_add(timeout.saturating_mul(3) / 4)
-            .unwrap_or(started),
+    debug_assert!(!timeout.is_zero(), "clap admits at least one millisecond");
+    let deadline_std = started.checked_add(timeout).unwrap_or(started);
+    let connect_by_std = started
+        .checked_add(timeout.saturating_mul(3) / 4)
+        .unwrap_or(deadline_std);
+    let deadline = tokio::time::Instant::from_std(deadline_std);
+    let connect_by = tokio::time::Instant::from_std(connect_by_std);
+    debug_assert!(
+        connect_by <= deadline,
+        "connecting stays inside the one deadline"
     );
     let node = match tokio::time::timeout_at(connect_by, bind_probe_node(plan)).await {
         Ok(Ok(node)) => node,
@@ -504,11 +579,7 @@ fn observe(
 ) -> Observation {
     let mut seen: Vec<iroh::RelayUrl> = endpoint.addr().relay_urls().cloned().collect();
     if let Some(connection) = connection {
-        for path in connection.paths().iter() {
-            if let iroh::TransportAddr::Relay(url) = path.remote_addr() {
-                seen.push(url.clone());
-            }
-        }
+        seen.extend(connection_relays(connection));
     }
     let private = |url: &iroh::RelayUrl| {
         plan.preference
@@ -520,6 +591,21 @@ fn observe(
     } else {
         Observation::Unknown
     }
+}
+
+/// The relay addresses the open paths of `connection` are using.
+fn connection_relays(connection: &iroh::endpoint::Connection) -> Vec<iroh::RelayUrl> {
+    connection
+        .paths()
+        .iter()
+        .filter_map(|path| {
+            if let iroh::TransportAddr::Relay(url) = path.remote_addr() {
+                Some(url.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn failed(reason: String, observed: Observation) -> Dial {

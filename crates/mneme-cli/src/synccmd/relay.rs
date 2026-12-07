@@ -2,22 +2,24 @@
 //! a candidate private relay is judged usable, and which relay URLs a peer
 //! route may name.
 //!
-//! [`RelayPreference::PrivateOnly`] is fail-closed: the endpoint is given
+//! [`Preference::PrivateOnly`] is fail-closed: the endpoint is given
 //! only a listed private relay that passed both relay probes, a peer route
 //! may name only a listed private relay (matched by scheme, host, port and
 //! base path, and always forwarded as the configured URL), and when no listed
 //! relay passes, relays are disabled instead of falling back to the public n0
 //! relays or keeping a failed relay.
 //!
-//! What the pinned engine (`mneme-core@50aa72f`) still does with an allowed
-//! relay: `mneme-sync/src/protocol.rs:49–54` turns the URL into an Iroh relay
-//! map with `RelayUrl::into()`, which enables Iroh's QUIC address discovery
-//! against the relay host on UDP 7842 and lets Iroh's network report send a
-//! captive-portal `GET http://<relay-host>/generate_204`. Those auxiliary
-//! probes go to the configured relay's host only, on those fixed ports; no
-//! unlisted relay origin or path, no mDNS or DHT, and no gossip is contacted.
-//! Turning them off at endpoint construction is tracked in Wave 3
-//! `mneme-core`.
+//! Only configured base URLs are forwarded for relay transport: the endpoint
+//! and every peer route carry the listed URL itself, never one derived from
+//! it. The pinned engine (`mneme-core@50aa72f`) adds two auxiliary probes to
+//! the configured relay's host that are explicit exceptions to that rule:
+//! `mneme-sync/src/protocol.rs:49–54` turns the URL into an Iroh relay map
+//! with `RelayUrl::into()`, which enables Iroh's QUIC address discovery
+//! against that host on UDP port 7842, and Iroh's network report sends a
+//! captive-portal `GET http://<relay-host>/generate_204` on HTTP port 80,
+//! whatever the configured scheme, port and path. Neither carries relay
+//! traffic; mDNS, the DHT and gossip are not used. Turning both off at
+//! endpoint construction is tracked in Wave 3 `mneme-core`.
 
 /// The public relay domain Iroh's default relays live under. A private relay
 /// list naming one of them is refused.
@@ -34,22 +36,15 @@ const RELAY_PING_PATH: &str = "ping";
 /// The path an Iroh relay accepts its WebSocket relay protocol on
 /// (`iroh-relay`'s `RELAY_RELATIVE_PATH`).
 const RELAY_TRANSPORT_PATH: &str = "relay";
-/// The relay protocol versions the transport probe offers.
-const RELAY_PROTOCOLS: &str = "iroh-relay-v2,iroh-relay-v1";
-/// The prefix of the relay protocol a relay must accept.
-const RELAY_PROTOCOL_PREFIX: &str = "iroh-relay-v";
-/// The WebSocket key RFC 6455 §1.3 uses as its example. The probe never
-/// speaks WebSocket after the handshake, so a fixed key is enough.
-const WEBSOCKET_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
-/// The `Sec-WebSocket-Accept` a server derives from [`WEBSOCKET_KEY`]
-/// (RFC 6455 §1.3).
-const WEBSOCKET_ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+/// The relay protocol versions the transport probe offers, most preferred
+/// first; a relay must select exactly one of them.
+const OFFERED_RELAY_PROTOCOLS: [&str; 2] = ["iroh-relay-v2", "iroh-relay-v1"];
 
 /// `--relay-mode` choices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 // Every accepted relay mode selects one relay preference.
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
-pub(crate) enum RelayModeArg {
+pub(crate) enum ModeArg {
     /// Iroh's default public n0 relays.
     DefaultPublic,
     /// The listed private relays first; the n0 relays when none answers.
@@ -60,10 +55,10 @@ pub(crate) enum RelayModeArg {
 
 /// Relay options shared by `sync serve`, `sync pull` and `sync doctor`.
 #[derive(clap::Args, Clone, Debug, Default)]
-pub(crate) struct RelayArgs {
+pub(crate) struct Options {
     /// Relay policy, overriding the relays the discovery mode implies.
     #[arg(long = "relay-mode", value_enum)]
-    pub(crate) relay_mode: Option<RelayModeArg>,
+    pub(crate) relay_mode: Option<ModeArg>,
     /// Private relay URL (`https://host[:port][/path]` or `http://host[:port][/path]`);
     /// repeat (at most 8) to list fallbacks in order.
     #[arg(long = "relay-url", value_name = "URL", requires = "relay_mode")]
@@ -72,7 +67,10 @@ pub(crate) struct RelayArgs {
 
 /// Which relays an endpoint may use.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RelayPreference {
+// Every accepted preference is one `--relay-mode` choice, and `select`
+// decides each policy explicitly.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub(crate) enum Preference {
     /// Iroh's default public n0 relays.
     DefaultPublic,
     /// The private relays in order, then the n0 relays when none answers.
@@ -81,41 +79,50 @@ pub(crate) enum RelayPreference {
     PrivateOnly { relay_urls: Vec<iroh::RelayUrl> },
 }
 
-impl RelayPreference {
+impl Preference {
     /// The preference `args` name, or `None` when no `--relay-mode` was given.
-    pub(crate) fn from_args(args: &RelayArgs) -> Result<Option<Self>, String> {
+    pub(crate) fn from_args(args: &Options) -> Result<Option<Self>, String> {
         let Some(mode) = args.relay_mode else {
             return Ok(None);
         };
         if args.relay_urls.len() > MAX_RELAY_URLS {
             return Err(format!("at most {MAX_RELAY_URLS} --relay-url values"));
         }
+        debug_assert!(
+            args.relay_urls.len() <= MAX_RELAY_URLS,
+            "the probe fan-out is capped above"
+        );
         let relay_urls = args
             .relay_urls
             .iter()
             .enumerate()
-            .map(|(index, text)| private_relay_url(index, text))
+            .map(|(index, text)| private_url(index, text))
             .collect::<Result<Vec<_>, _>>()?;
+        debug_assert_eq!(
+            relay_urls.len(),
+            args.relay_urls.len(),
+            "every --relay-url yields one URL"
+        );
         match mode {
-            RelayModeArg::DefaultPublic if relay_urls.is_empty() => Ok(Some(Self::DefaultPublic)),
-            RelayModeArg::DefaultPublic => {
+            ModeArg::DefaultPublic if relay_urls.is_empty() => Ok(Some(Self::DefaultPublic)),
+            ModeArg::DefaultPublic => {
                 Err("--relay-mode default-public takes no --relay-url".to_owned())
             }
             _ if relay_urls.is_empty() => Err(format!(
                 "--relay-mode {} needs at least one --relay-url",
                 mode_name(mode)
             )),
-            RelayModeArg::PrivatePreferred => Ok(Some(Self::PrivatePreferred { relay_urls })),
-            RelayModeArg::PrivateOnly => Ok(Some(Self::PrivateOnly { relay_urls })),
+            ModeArg::PrivatePreferred => Ok(Some(Self::PrivatePreferred { relay_urls })),
+            ModeArg::PrivateOnly => Ok(Some(Self::PrivateOnly { relay_urls })),
         }
     }
 
     /// The mode name as `--relay-mode` spells it.
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::DefaultPublic => mode_name(RelayModeArg::DefaultPublic),
-            Self::PrivatePreferred { .. } => mode_name(RelayModeArg::PrivatePreferred),
-            Self::PrivateOnly { .. } => mode_name(RelayModeArg::PrivateOnly),
+            Self::DefaultPublic => mode_name(ModeArg::DefaultPublic),
+            Self::PrivatePreferred { .. } => mode_name(ModeArg::PrivatePreferred),
+            Self::PrivateOnly { .. } => mode_name(ModeArg::PrivateOnly),
         }
     }
 
@@ -138,18 +145,18 @@ impl RelayPreference {
     /// the HTTP ping and the relay transport probe is chosen; a bare TCP or
     /// ping answer is not enough. Private-only with no such relay disables
     /// relays, so nothing is sent to a relay that failed.
-    pub(crate) fn select(&self, probes: &[RelayProbe]) -> RelaySelection {
+    pub(crate) fn select(&self, probes: &[Probe]) -> Selection {
         let usable = probes.iter().find(|probe| probe.is_usable());
         match (self, usable) {
-            (Self::DefaultPublic, _) => RelaySelection::public(SelectionStatus::PublicDefault),
+            (Self::DefaultPublic, _) => Selection::public(SelectionStatus::PublicDefault),
             (Self::PrivatePreferred { .. }, Some(probe))
             | (Self::PrivateOnly { .. }, Some(probe)) => {
-                RelaySelection::private(&probe.url, SelectionStatus::Private)
+                Selection::private(&probe.url, SelectionStatus::Private)
             }
             (Self::PrivatePreferred { .. }, None) => {
-                RelaySelection::public(SelectionStatus::PublicFallback)
+                Selection::public(SelectionStatus::PublicFallback)
             }
-            (Self::PrivateOnly { .. }, None) => RelaySelection {
+            (Self::PrivateOnly { .. }, None) => Selection {
                 engine: mneme_sync::RelayPreference::Disabled,
                 status: SelectionStatus::FailClosedBlocked,
             },
@@ -165,11 +172,19 @@ impl RelayPreference {
         if texts.len() > MAX_PEER_RELAYS {
             return Err(format!("at most {MAX_PEER_RELAYS} --peer-relay values"));
         }
-        texts
+        debug_assert!(
+            texts.len() <= MAX_PEER_RELAYS,
+            "the peer route length is capped above"
+        );
+        let relays = texts
             .iter()
             .enumerate()
             .map(|(index, text)| {
-                let url = relay_url("--peer-relay", index, text)?;
+                let url = parse_url(&UrlArg {
+                    option: "--peer-relay",
+                    index,
+                    text,
+                })?;
                 match (self.configured(&url), self.is_private_only()) {
                     (Some(configured), _) => Ok(configured.clone()),
                     (None, false) => Ok(url),
@@ -181,7 +196,13 @@ impl RelayPreference {
                     )),
                 }
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        debug_assert_eq!(
+            relays.len(),
+            texts.len(),
+            "every --peer-relay yields one URL"
+        );
+        Ok(relays)
     }
 
     /// The listed private relay `url` names, compared by [`DialTarget`].
@@ -198,11 +219,11 @@ impl RelayPreference {
     }
 }
 
-fn mode_name(mode: RelayModeArg) -> &'static str {
+fn mode_name(mode: ModeArg) -> &'static str {
     match mode {
-        RelayModeArg::DefaultPublic => "default-public",
-        RelayModeArg::PrivatePreferred => "private-preferred",
-        RelayModeArg::PrivateOnly => "private-only",
+        ModeArg::DefaultPublic => "default-public",
+        ModeArg::PrivatePreferred => "private-preferred",
+        ModeArg::PrivateOnly => "private-only",
     }
 }
 
@@ -224,7 +245,7 @@ impl DialTarget {
     fn of(url: &iroh::RelayUrl) -> Self {
         Self {
             scheme: url.scheme().to_ascii_lowercase(),
-            host: relay_host(url)
+            host: host_of(url)
                 .unwrap_or_default()
                 .trim_end_matches('.')
                 .to_ascii_lowercase(),
@@ -234,14 +255,34 @@ impl DialTarget {
     }
 }
 
+/// One relay URL argument: the option that carried it, its zero-based
+/// position there, and its text.
+struct UrlArg<'a> {
+    option: &'static str,
+    index: usize,
+    text: &'a str,
+}
+
+impl UrlArg<'_> {
+    /// The position as error messages spell it (`--relay-url #2`).
+    fn position(&self) -> String {
+        option_position(self.option, self.index)
+    }
+}
+
 /// A `--relay-url`: a valid relay URL that is not one of Iroh's public relays.
-fn private_relay_url(index: usize, text: &str) -> Result<iroh::RelayUrl, String> {
-    let url = relay_url("--relay-url", index, text)?;
+fn private_url(index: usize, text: &str) -> Result<iroh::RelayUrl, String> {
+    let arg = UrlArg {
+        option: "--relay-url",
+        index,
+        text,
+    };
+    let url = parse_url(&arg)?;
     let domain = DialTarget::of(&url).host;
     if domain == PUBLIC_RELAY_DOMAIN || domain.ends_with(&format!(".{PUBLIC_RELAY_DOMAIN}")) {
         return Err(format!(
             "{} names a public n0 relay, not a private one",
-            option_position("--relay-url", index)
+            arg.position()
         ));
     }
     Ok(url)
@@ -250,14 +291,15 @@ fn private_relay_url(index: usize, text: &str) -> Result<iroh::RelayUrl, String>
 /// A relay URL: `http` or `https`, a host, and no credentials, query or
 /// fragment. Errors name the option and the rejected component and never
 /// repeat the URL, which may carry a password or token.
-fn relay_url(option: &str, index: usize, text: &str) -> Result<iroh::RelayUrl, String> {
-    let position = option_position(option, index);
-    let url: iroh::RelayUrl = text
+fn parse_url(arg: &UrlArg<'_>) -> Result<iroh::RelayUrl, String> {
+    let position = arg.position();
+    let url: iroh::RelayUrl = arg
+        .text
         .parse()
         .map_err(|_| format!("{position} is not a valid URL"))?;
     let rejected = if !matches!(url.scheme(), "http" | "https") {
         Some("scheme (use http or https)")
-    } else if relay_host(&url).is_none() {
+    } else if host_of(&url).is_none() {
         Some("host (none given)")
     } else if !url.username().is_empty() || url.password().is_some() {
         Some("credentials (not allowed)")
@@ -270,7 +312,11 @@ fn relay_url(option: &str, index: usize, text: &str) -> Result<iroh::RelayUrl, S
     };
     match rejected {
         Some(component) => Err(format!("{position} rejected: {component}")),
-        None => Ok(url),
+        None => {
+            debug_assert!(matches!(url.scheme(), "http" | "https"));
+            debug_assert!(host_of(&url).is_some());
+            Ok(url)
+        }
     }
 }
 
@@ -279,7 +325,7 @@ fn option_position(option: &str, index: usize) -> String {
 }
 
 /// The host to resolve, without the brackets of an IPv6 literal.
-fn relay_host(url: &iroh::RelayUrl) -> Option<String> {
+fn host_of(url: &iroh::RelayUrl) -> Option<String> {
     let host = url.host_str()?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     (!host.is_empty()).then(|| host.to_owned())
@@ -287,6 +333,9 @@ fn relay_host(url: &iroh::RelayUrl) -> Option<String> {
 
 /// How a relay selection came about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The doctor reports exactly these selection values; they are the report's
+// own closed vocabulary.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum SelectionStatus {
     /// Relays are off; only direct paths are used.
     Disabled,
@@ -316,12 +365,12 @@ impl SelectionStatus {
 
 /// The engine relay setting a preference resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RelaySelection {
+pub(crate) struct Selection {
     pub(crate) engine: mneme_sync::RelayPreference,
     pub(crate) status: SelectionStatus,
 }
 
-impl RelaySelection {
+impl Selection {
     fn public(status: SelectionStatus) -> Self {
         Self {
             engine: mneme_sync::RelayPreference::Default,
@@ -339,6 +388,9 @@ impl RelaySelection {
 
 /// The result of one probe step.
 #[derive(Clone, Debug, PartialEq, Eq)]
+// A probe step either answers in time or records why it did not; nothing
+// else is a probe outcome.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum ProbeOutcome {
     /// The step succeeded in `rtt_micros`.
     Reachable { rtt_micros: u64 },
@@ -358,14 +410,14 @@ impl ProbeOutcome {
 /// relay endpoint accepts the relay protocol upgrade (relay transport).
 /// Selection needs both HTTP steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RelayProbe {
+pub(crate) struct Probe {
     pub(crate) url: iroh::RelayUrl,
     pub(crate) tcp_connect: ProbeOutcome,
     pub(crate) http_ping: ProbeOutcome,
     pub(crate) relay_transport: ProbeOutcome,
 }
 
-impl RelayProbe {
+impl Probe {
     /// Whether the relay passed both the HTTP ping and the relay transport
     /// probe. A healthy `/ping` in front of a broken relay upstream is not
     /// enough.
@@ -428,9 +480,9 @@ impl Outcomes {
     }
 
     /// The probe, with every step that did not finish reported as timed out.
-    fn into_probe(self, url: &iroh::RelayUrl) -> RelayProbe {
+    fn into_probe(self, url: &iroh::RelayUrl) -> Probe {
         let timed_out = || unanswered("timed out");
-        RelayProbe {
+        Probe {
             url: url.clone(),
             tcp_connect: self.tcp_connect.unwrap_or_else(timed_out),
             http_ping: self.http_ping.unwrap_or_else(timed_out),
@@ -443,16 +495,23 @@ impl Outcomes {
 /// step in its own task. One absolute deadline, `timeout`, covers them all,
 /// and each step's outcome is kept as soon as it finishes: a listener that
 /// accepts TCP but never answers HTTP reports TCP reachable and both HTTP
-/// steps timed out.
+/// steps timed out. `fill_nonce` draws each transport probe's own
+/// `Sec-WebSocket-Key`, so no two relays see the same nonce.
 pub(crate) async fn probe_relays(
     urls: &[iroh::RelayUrl],
     timeout: std::time::Duration,
-) -> Vec<RelayProbe> {
+    mut fill_nonce: impl FnMut(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Vec<Probe> {
     let urls = urls.get(..MAX_RELAY_URLS).unwrap_or(urls);
+    debug_assert!(urls.len() <= MAX_RELAY_URLS, "the probe fan-out is capped");
     let client = probe_client(timeout);
+    let keys = urls
+        .iter()
+        .map(|_| fresh_websocket_key(&mut fill_nonce))
+        .collect::<Vec<_>>();
     let mut set = tokio::task::JoinSet::new();
-    for (index, url) in urls.iter().enumerate() {
-        spawn_steps(&mut set, &client, index, url);
+    for ((index, url), key) in urls.iter().enumerate().zip(keys) {
+        spawn_steps(&mut set, &client, index, url, key);
     }
     let mut outcomes = vec![Outcomes::PENDING; urls.len()];
     let collect = async {
@@ -467,19 +526,24 @@ pub(crate) async fn probe_relays(
     if tokio::time::timeout(timeout, collect).await.is_err() {
         set.abort_all();
     }
-    urls.iter()
+    let probes: Vec<Probe> = urls
+        .iter()
         .zip(outcomes)
         .map(|(url, outcomes)| outcomes.into_probe(url))
-        .collect()
+        .collect();
+    debug_assert_eq!(probes.len(), urls.len(), "each relay yields one probe");
+    probes
 }
 
 /// Spawn the three steps of probing the relay at `index`, each in its own
-/// task that reports only its own outcome.
+/// task that reports only its own outcome. `key` is this relay's own
+/// `Sec-WebSocket-Key`, or why no nonce could be drawn for it.
 fn spawn_steps(
     set: &mut tokio::task::JoinSet<(usize, Outcomes)>,
     client: &Result<reqwest::Client, String>,
     index: usize,
     url: &iroh::RelayUrl,
+    key: Result<String, ProbeOutcome>,
 ) {
     let tcp_url = url.clone();
     set.spawn(async move { (index, Outcomes::tcp(probe_tcp(&tcp_url).await)) });
@@ -490,7 +554,7 @@ fn spawn_steps(
     });
     let (transport_client, transport_url) = (client.clone(), url.clone());
     set.spawn(async move {
-        let outcome = probe_transport(transport_client.as_ref(), &transport_url).await;
+        let outcome = probe_transport(transport_client.as_ref(), &transport_url, key).await;
         (index, Outcomes::transport(outcome))
     });
 }
@@ -500,7 +564,7 @@ fn spawn_steps(
 /// request, as Iroh's relay client does), no proxy, no redirects, bounded
 /// by `timeout`.
 fn probe_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
-    let tls = iroh::tls::CaTlsConfig::default()
+    let tls = iroh::tls::CaTlsConfig::embedded()
         .client_config(iroh::tls::default_provider())
         .map_err(|error| format!("tls config: {error}"))?;
     reqwest::Client::builder()
@@ -529,14 +593,20 @@ async fn probe_http_ping(
         Ok(target) => target,
         Err(_) => return unanswered("no ping URL"),
     };
+    debug_assert!(
+        matches!(url.scheme(), "http" | "https"),
+        "a relay URL is http or https"
+    );
     let started = crate::clock::monotonic_now();
     let response = match client.get(target).send().await {
         Ok(response) => response,
         Err(error) => return http_failure("relay ping", &error),
     };
-    let rtt = crate::clock::monotonic_now().saturating_duration_since(started);
+    let finished = crate::clock::monotonic_now();
+    debug_assert!(finished >= started, "the monotonic clock never runs back");
+    let rtt = finished.saturating_duration_since(started);
     let status = response.status();
-    let cors = response
+    let has_cors = response
         .headers()
         .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
         .and_then(|value| value.to_str().ok())
@@ -544,7 +614,7 @@ async fn probe_http_ping(
     if status != reqwest::StatusCode::OK {
         return unanswered(&format!("relay ping answered HTTP {}", status.as_u16()));
     }
-    if !cors {
+    if !has_cors {
         return unanswered("relay ping answer lacks the relay's CORS header");
     }
     ProbeOutcome::Reachable {
@@ -553,19 +623,35 @@ async fn probe_http_ping(
 }
 
 /// Ask the relay's WebSocket endpoint, `<relay>/relay`, to upgrade to the
-/// Iroh relay protocol the way Iroh's relay client does, and require `101
-/// Switching Protocols` with the `Sec-WebSocket-Accept` derived from the
-/// request key and an `iroh-relay-v*` protocol. This verifies that the
-/// relay transport endpoint, not only the `/ping` health route, answers
-/// through whatever proxy fronts it. The probe presents no endpoint key and
-/// stops at the upgrade, before the relay's authenticated handshake, so it
-/// uses no identity and a key-admitted relay answers it too. The QUIC relay
-/// path is not probed.
+/// Iroh relay protocol the way Iroh's relay client does, with a
+/// `Sec-WebSocket-Key` from a fresh random nonce, and require a complete RFC
+/// 6455 acceptance (see [`upgrade_refusal`]). This verifies that the relay
+/// transport endpoint, not only the `/ping` health route, answers this
+/// request through whatever proxy fronts it. The probe presents no endpoint
+/// key and stops at the upgrade, before the relay's authenticated handshake,
+/// so it uses no identity and a key-admitted relay answers it too. The QUIC
+/// relay path is not probed.
 async fn probe_transport(
     client: Result<&reqwest::Client, &String>,
     url: &iroh::RelayUrl,
+    key: Result<String, ProbeOutcome>,
 ) -> ProbeOutcome {
-    let request = match transport_request(client, url) {
+    let key = match key {
+        Ok(key) => key,
+        Err(outcome) => return outcome,
+    };
+    debug_assert_eq!(
+        key.len(),
+        24,
+        "a 16-byte nonce encodes as 24 base64 characters"
+    );
+    let expected_accept = super::websocket::accept_for(&key);
+    debug_assert_eq!(
+        expected_accept.len(),
+        28,
+        "a SHA-1 accept encodes as 28 base64 characters"
+    );
+    let request = match transport_request(client, url, &key) {
         Ok(request) => request,
         Err(outcome) => return outcome,
     };
@@ -575,7 +661,7 @@ async fn probe_transport(
         Err(error) => return http_failure("relay upgrade", &error),
     };
     let rtt = crate::clock::monotonic_now().saturating_duration_since(started);
-    match upgrade_refusal(&response) {
+    match upgrade_refusal(&response, &expected_accept) {
         Some(reason) => unanswered(&reason),
         None => ProbeOutcome::Reachable {
             rtt_micros: micros(rtt),
@@ -583,10 +669,22 @@ async fn probe_transport(
     }
 }
 
-/// The upgrade request Iroh's relay client sends to `<relay>/relay`.
+/// A `Sec-WebSocket-Key` from sixteen bytes drawn by `fill_nonce`, so a
+/// cached or replayed answer cannot carry the matching accept value.
+fn fresh_websocket_key(
+    fill_nonce: &mut impl FnMut(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<String, ProbeOutcome> {
+    let mut nonce = [0_u8; 16];
+    fill_nonce(&mut nonce).map_err(|_| unanswered("no random nonce for the relay upgrade"))?;
+    Ok(super::websocket::encode_key(nonce))
+}
+
+/// The upgrade request Iroh's relay client sends to `<relay>/relay`,
+/// carrying `key`.
 fn transport_request(
     client: Result<&reqwest::Client, &String>,
     url: &iroh::RelayUrl,
+    key: &str,
 ) -> Result<reqwest::RequestBuilder, ProbeOutcome> {
     let client = client.map_err(|reason| unanswered(reason))?;
     let target = url
@@ -597,30 +695,72 @@ fn transport_request(
         .header(reqwest::header::CONNECTION, "Upgrade")
         .header(reqwest::header::UPGRADE, "websocket")
         .header(reqwest::header::SEC_WEBSOCKET_VERSION, "13")
-        .header(reqwest::header::SEC_WEBSOCKET_KEY, WEBSOCKET_KEY)
-        .header(reqwest::header::SEC_WEBSOCKET_PROTOCOL, RELAY_PROTOCOLS))
+        .header(reqwest::header::SEC_WEBSOCKET_KEY, key)
+        .header(
+            reqwest::header::SEC_WEBSOCKET_PROTOCOL,
+            OFFERED_RELAY_PROTOCOLS.join(","),
+        ))
 }
 
-/// Why `response` is not an Iroh relay accepting the upgrade, or `None`
-/// when it is: `101`, the accept derived from [`WEBSOCKET_KEY`], and an
-/// `iroh-relay-v*` protocol.
-fn upgrade_refusal(response: &reqwest::Response) -> Option<String> {
+/// Why `response` is not an Iroh relay accepting this upgrade, or `None`
+/// when it is. All of RFC 6455 §4.2.2's acceptance is required: status `101
+/// Switching Protocols`, `Upgrade: websocket`, a `Connection` header whose
+/// token list includes `upgrade` (both compared without regard to case), a
+/// `Sec-WebSocket-Accept` equal to `expected_accept`, the value derived from
+/// this request's key, and a `Sec-WebSocket-Protocol` naming exactly one of
+/// [`OFFERED_RELAY_PROTOCOLS`].
+fn upgrade_refusal(response: &reqwest::Response, expected_accept: &str) -> Option<String> {
     let status = response.status();
     if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
         return Some(format!("relay upgrade answered HTTP {}", status.as_u16()));
     }
-    let header = |name: reqwest::header::HeaderName| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
-    if header(reqwest::header::SEC_WEBSOCKET_ACCEPT) != Some(WEBSOCKET_ACCEPT) {
+    handshake_refusal(response.headers(), expected_accept)
+        .or_else(|| protocol_refusal(response.headers()))
+}
+
+/// Why the RFC 6455 §4.2.2 handshake headers do not accept this request's
+/// upgrade, or `None` when they do.
+fn handshake_refusal(
+    headers: &reqwest::header::HeaderMap,
+    expected_accept: &str,
+) -> Option<String> {
+    let header =
+        |name: reqwest::header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
+    let is_websocket = header(reqwest::header::UPGRADE)
+        .is_some_and(|upgrade| upgrade.trim().eq_ignore_ascii_case("websocket"));
+    if !is_websocket {
+        return Some("relay upgrade answer lacks Upgrade: websocket".to_owned());
+    }
+    if !has_connection_upgrade(headers) {
+        return Some("relay upgrade answer lacks Connection: upgrade".to_owned());
+    }
+    if header(reqwest::header::SEC_WEBSOCKET_ACCEPT) != Some(expected_accept) {
         return Some("relay upgrade answer has the wrong Sec-WebSocket-Accept".to_owned());
     }
-    let protocol = header(reqwest::header::SEC_WEBSOCKET_PROTOCOL);
-    (!protocol.is_some_and(|protocol| protocol.starts_with(RELAY_PROTOCOL_PREFIX)))
-        .then(|| "relay upgrade answer names no iroh-relay protocol".to_owned())
+    None
+}
+
+/// Why the upgrade answer selects no protocol the probe offered, or `None`
+/// when it names exactly one of [`OFFERED_RELAY_PROTOCOLS`].
+fn protocol_refusal(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let protocol = headers
+        .get(reqwest::header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok());
+    let is_offered_protocol =
+        protocol.is_some_and(|protocol| OFFERED_RELAY_PROTOCOLS.contains(&protocol));
+    (!is_offered_protocol)
+        .then(|| "relay upgrade answer selects no offered iroh-relay protocol".to_owned())
+}
+
+/// Whether some `Connection` header's comma-separated token list holds
+/// `upgrade`, compared without regard to case.
+fn has_connection_upgrade(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all(reqwest::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|tokens| tokens.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
 }
 
 /// A transport failure of the `step` request, classified without echoing
@@ -641,7 +781,7 @@ fn http_failure(step: &str, error: &reqwest::Error) -> ProbeOutcome {
 /// Open and drop one TCP connection to the relay's host and port. This is a
 /// diagnostic: it never makes a relay usable on its own.
 async fn probe_tcp(url: &iroh::RelayUrl) -> ProbeOutcome {
-    let Some(host) = relay_host(url) else {
+    let Some(host) = host_of(url) else {
         return unanswered("no host");
     };
     let Some(port) = url.port_or_known_default() else {
@@ -651,6 +791,12 @@ async fn probe_tcp(url: &iroh::RelayUrl) -> ProbeOutcome {
         Ok(addrs) => addrs,
         Err(error) => return unanswered(&format!("resolve: {error}")),
     };
+    connect_any(addrs).await
+}
+
+/// Connect to each resolved address in turn, timing the first connection
+/// that is accepted; the last refusal is the reason when none is.
+async fn connect_any(addrs: impl Iterator<Item = std::net::SocketAddr>) -> ProbeOutcome {
     let mut last = "no address".to_owned();
     for addr in addrs {
         let started = crate::clock::monotonic_now();

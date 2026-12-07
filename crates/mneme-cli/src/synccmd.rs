@@ -7,6 +7,7 @@ mod doctor;
 mod relay;
 mod route;
 mod staging;
+mod websocket;
 
 /// Bound on each private-relay probe `sync serve` and `sync pull` make when
 /// choosing among `--relay-url`s.
@@ -110,7 +111,7 @@ pub(crate) enum Command {
     /// Pull a scope from an authorized peer, verify over Iroh/Mneme, and ingest locally.
     Pull(PullArgs),
     /// Diagnose identity, relay policy, peer path, and sync state without reading note text.
-    Doctor(doctor::DoctorArgs),
+    Doctor(doctor::Args),
 }
 
 #[derive(Subcommand)]
@@ -293,7 +294,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Status { root, state_dir } => run_status(&root, state_dir),
         Command::Serve(args) => run_serve(args),
         Command::Pull(args) => run_pull(args),
-        Command::Doctor(args) => doctor::run_doctor(args),
+        Command::Doctor(args) => doctor::run(args),
     }
 }
 
@@ -322,7 +323,7 @@ pub(crate) struct ServeArgs {
     )]
     no_relay: bool,
     #[command(flatten)]
-    relay: relay::RelayArgs,
+    relay: relay::Options,
     /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
     /// `--relay-mode private-only`).
     #[arg(long, value_enum)]
@@ -380,7 +381,7 @@ pub(crate) struct PullArgs {
     )]
     no_relay: bool,
     #[command(flatten)]
-    relay: relay::RelayArgs,
+    relay: relay::Options,
     /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
     /// `--relay-mode private-only`).
     #[arg(long, value_enum)]
@@ -603,9 +604,18 @@ fn load_existing_endpoint_id(
             "larger than {MAX_IDENTITY_FILE_BYTES} bytes"
         )));
     }
+    debug_assert!(
+        length_bytes <= MAX_IDENTITY_FILE_BYTES,
+        "a larger identity file is refused above"
+    );
     let text = std::str::from_utf8(&bytes).map_err(|_| failure(&"not 64 hex characters"))?;
     let secret = mneme_core::decode_hex_32(&text.trim().to_ascii_lowercase())
         .map_err(|_| failure(&"not 64 hex characters"))?;
+    debug_assert_eq!(
+        text.trim().len(),
+        64,
+        "a decoded identity is 64 hex characters"
+    );
     Ok(Some(iroh::SecretKey::from_bytes(&secret).public()))
 }
 
@@ -1112,10 +1122,10 @@ fn workspace_head(workspace: &mneme_store::Workspace) -> Result<WorkspaceHead, c
         let before = workspace.status().map_err(store_message)?;
         let digest = workspace.head_revision_digest().map_err(store_message)?;
         let after = workspace.status().map_err(store_message)?;
-        let same_revision = before.revision == after.revision;
-        let same_sequence = before.sequence == after.sequence;
-        let same_generation = before.eligibility_generation == after.eligibility_generation;
-        if same_revision && same_sequence && same_generation {
+        let is_same_revision = before.revision == after.revision;
+        let is_same_sequence = before.sequence == after.sequence;
+        let is_same_generation = before.eligibility_generation == after.eligibility_generation;
+        if is_same_revision && is_same_sequence && is_same_generation {
             return Ok(WorkspaceHead {
                 status: after,
                 digest,
@@ -1329,8 +1339,13 @@ fn prepare_serve(args: ServeArgs, rt: &SyncRuntime) -> Result<ServeInputs, crate
             peer_relays: &[],
             bootstrap: &bootstrap,
             probe_timeout: RELAY_PROBE_TIMEOUT,
+            fill_nonce: getrandom::fill,
         },
     )?;
+    debug_assert!(
+        plan.peer_relays.is_empty(),
+        "serve names no --peer-relay and carries no peer route"
+    );
     let paths = sync_paths(&args.root, args.state_dir);
     let security = open_serve_security(&paths, args.identity)?;
     let trusted_roots = trusted_root_set(&args.trusted_roots)?;
@@ -1338,6 +1353,11 @@ fn prepare_serve(args: ServeArgs, rt: &SyncRuntime) -> Result<ServeInputs, crate
     let served = open_serve_workspace(&args.root, &paths, scope)?;
     let (discovery, relay) = plan.engine_modes();
     let gossip = (!plan.is_private_only()).then_some(bootstrap);
+    debug_assert_eq!(
+        gossip.is_some(),
+        !plan.is_private_only(),
+        "the gossip topic is joined only outside private-only"
+    );
     Ok(ServeInputs {
         node: serve_node(security, trusted_roots, discovery, relay),
         served,
@@ -1552,8 +1572,17 @@ impl PullTransport {
                 peer_relays: &args.peer_relays,
                 bootstrap: &[],
                 probe_timeout: RELAY_PROBE_TIMEOUT,
+                fill_nonce: getrandom::fill,
             },
         )?;
+        debug_assert!(
+            plan.peer_relays.len() <= args.peer_relays.len(),
+            "a blocked --peer-relay leaves the route"
+        );
+        debug_assert!(
+            target.peer_addrs.len() <= args.peer_addrs.len(),
+            "each --peer-addr yields at most one address"
+        );
         target.route = plan.peer_route(target.peer, &target.peer_addrs);
         let (discovery, relay) = plan.engine_modes();
         Ok(Self {
