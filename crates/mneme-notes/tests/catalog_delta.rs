@@ -1,13 +1,17 @@
 //! An index updated from catalog deltas equals a full build of the later
 //! catalog after every commit of seeded random note histories: create, edit
-//! links, tags, aliases, tasks and blocks, rename into conflicting titles,
-//! archive, restore, delete, toggle drafts, lose a source, and forget, where a
-//! moved erasure generation must refuse the delta.
-#![allow(clippy::expect_used)] // the test fails loudly on a malformed fixture
+//! links, tags, aliases, tasks, blocks and media embeds, change recognized
+//! text, rename into conflicting titles, archive, restore, delete, toggle
+//! drafts, lose a source, and forget, where a moved erasure generation must
+//! refuse the delta.
 
-use mneme_notes::ports::{Catalog, CatalogDelta, CatalogKey, CatalogNote, NoteText};
+use mneme_notes::ports::{
+    Catalog, CatalogDelta, CatalogKey, CatalogNote, NoteText, RecognizedText,
+};
 use mneme_notes::vault::NoteIndex;
 use mneme_notes::vault::delta::DeltaRefusal;
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A small deterministic generator (SplitMix64), so every failure replays from
 /// its seed.
@@ -23,7 +27,7 @@ impl Seeded {
     }
 
     fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound
+        self.next() % bound.max(1)
     }
 
     fn chance(&mut self, percent: u64) -> bool {
@@ -31,8 +35,10 @@ impl Seeded {
     }
 
     fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
-        let position = usize::try_from(self.below(choices.len() as u64)).expect("index");
-        choices[position]
+        let count = choices.len() as u64;
+        // The remainder is below the slice length, so it fits a usize.
+        let position = self.below(count) as usize;
+        choices.get(position).copied().unwrap_or_default()
     }
 }
 
@@ -42,25 +48,58 @@ const TITLES: [&str; 6] = ["Garden", "Kitchen", "Herbs", "Plan", "Journal", "Gar
 const ALIASES: [&str; 4] = ["Herb notes", "Garden", "Plot", "Kitchen garden"];
 const TAGS: [&str; 4] = ["#soil", "#water", "#Soil", "#seeds"];
 const FOLDERS: [&str; 4] = ["", "notes/", "templates/", "deep/er/"];
+/// Captures notes embed; each has one recognized text the adapter selects.
+const CAPTURES: u64 = 3;
 
-fn scope() -> mneme_core::ScopeId {
-    mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default").expect("scope")
+fn scope() -> Result<mneme_core::ScopeId, Box<dyn std::error::Error>> {
+    Ok(mneme_core::ScopeId::new(
+        mneme_core::ScopeClass::User,
+        "default",
+    )?)
 }
 
-fn key(revision: u64, generation: u64) -> CatalogKey {
+fn key(revision: u64, generation: u64) -> Result<CatalogKey, Box<dyn std::error::Error>> {
     let mut bytes = [0_u8; 16];
     bytes[..8].copy_from_slice(&revision.to_le_bytes());
-    CatalogKey {
+    Ok(CatalogKey {
         revision: mneme_core::WorkspaceRevisionId::from_bytes(bytes),
         generation,
-        scope: scope(),
-    }
+        scope: scope()?,
+    })
 }
 
 fn document(number: u64) -> mneme_core::RecordId {
     let mut bytes = [0xA5_u8; 16];
     bytes[8..].copy_from_slice(&number.to_be_bytes());
     mneme_core::RecordId::from_bytes(bytes)
+}
+
+fn pin(tag: u8, number: u64) -> mneme_core::SourcePin {
+    let mut record = [tag; 16];
+    record[8..].copy_from_slice(&number.to_be_bytes());
+    mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes(record),
+        mneme_core::RevisionId::from_bytes([tag; 16]),
+    )
+}
+
+/// The capture `number` as a note embeds it.
+fn capture(number: u64) -> mneme_core::SourcePin {
+    pin(0xC0, number)
+}
+
+/// The recognized text selected for capture `number`.
+fn recognized_text(number: u64) -> mneme_core::SourcePin {
+    pin(0xD0, number)
+}
+
+fn embed(number: u64) -> String {
+    let capture = capture(number);
+    format!(
+        "![clip](mneme-audio:{}/{})\n",
+        capture.source().to_hex(),
+        capture.revision().to_hex()
+    )
 }
 
 fn path(random: &mut Seeded, title: &str, number: u64) -> String {
@@ -75,7 +114,8 @@ fn path(random: &mut Seeded, title: &str, number: u64) -> String {
 }
 
 /// A source with whatever the index derives: links, tags, aliases, tasks,
-/// block ids and references, mentions and the occasional merge conflict.
+/// block ids and references, media embeds, mentions and the occasional merge
+/// conflict.
 fn source(random: &mut Seeded, title: &str, path: &str) -> String {
     let markdown = mneme_notes::Format::of_path(path) == mneme_notes::Format::Markdown;
     let mut text = String::new();
@@ -92,7 +132,7 @@ fn source(random: &mut Seeded, title: &str, path: &str) -> String {
         text.push_str(&format!("= {title}\n\n"));
     }
     for line in 0..random.below(6) {
-        match random.below(9) {
+        match random.below(10) {
             0 => text.push_str(&format!("See [[{}]].\n", random.pick(&TITLES))),
             1 => text.push_str(&format!("Also [[{}]] here.\n", random.pick(&ALIASES))),
             2 => text.push_str(&format!("Tagged {} today.\n", random.pick(&TAGS))),
@@ -112,6 +152,7 @@ fn source(random: &mut Seeded, title: &str, path: &str) -> String {
                 "The {} mentioned plainly.\n",
                 random.pick(&TITLES).to_lowercase()
             )),
+            8 => text.push_str(&embed(random.below(CAPTURES))),
             _ => text.push_str("<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\n"),
         }
     }
@@ -126,23 +167,37 @@ fn text(random: &mut Seeded, title: &str, path: &str) -> NoteText {
     }
 }
 
-fn created(random: &mut Seeded, number: u64) -> CatalogNote {
-    let title = random.pick(&TITLES).to_owned();
-    let path = path(random, &title, number);
-    CatalogNote {
-        document: document(number),
-        text: text(random, &title, &path),
-        has_draft: random.chance(10),
-        title,
-        path: if random.chance(5) { None } else { Some(path) },
-        recognized: Vec::new(),
-    }
+/// The recognized text the adapter reads for the captures `text` embeds, at
+/// the capture's current reading.
+fn recognized(text: &NoteText, readings: &[u64; 3]) -> Vec<RecognizedText> {
+    let NoteText::Text(source) = text else {
+        return Vec::new();
+    };
+    mneme_notes::linking::media::references(source)
+        .into_iter()
+        .filter_map(|reference| {
+            (0..CAPTURES).find(|number| capture(*number).source() == reference.source)
+        })
+        .map(|number| RecognizedText {
+            media: capture(number),
+            text: recognized_text(number),
+            content: NoteText::Text(format!(
+                "spoken words {number} take {}",
+                readings.get(number as usize).copied().unwrap_or_default()
+            )),
+            is_corrected: false,
+            is_alignment_invalidated: false,
+            segments: Vec::new(),
+        })
+        .collect()
 }
 
 /// The notes of one scope, as the adapter reads them at one revision.
 struct History {
     random: Seeded,
     notes: std::collections::BTreeMap<mneme_core::RecordId, CatalogNote>,
+    /// The current reading of each capture's recognized text.
+    readings: [u64; 3],
     created: u64,
     revision: u64,
     generation: u64,
@@ -159,21 +214,22 @@ impl History {
         History {
             random: Seeded(seed),
             notes: std::collections::BTreeMap::new(),
+            readings: [0; 3],
             created: 0,
             revision: 0,
             generation: 1,
         }
     }
 
-    fn key(&self) -> CatalogKey {
+    fn key(&self) -> Result<CatalogKey, Box<dyn std::error::Error>> {
         key(self.revision, self.generation)
     }
 
-    fn catalog(&self) -> Catalog {
-        Catalog {
-            key: self.key(),
+    fn catalog(&self) -> Result<Catalog, Box<dyn std::error::Error>> {
+        Ok(Catalog {
+            key: self.key()?,
             notes: self.notes.values().cloned().collect(),
-        }
+        })
     }
 
     fn existing(&mut self) -> Option<mneme_core::RecordId> {
@@ -181,20 +237,48 @@ impl History {
         if count == 0 {
             return None;
         }
-        let position = usize::try_from(self.random.below(count)).expect("index");
+        let position = self.random.below(count) as usize;
         self.notes.keys().nth(position).copied()
+    }
+
+    fn created(&mut self) -> CatalogNote {
+        self.created = self.created.saturating_add(1);
+        let number = self.created;
+        let random = &mut self.random;
+        let title = random.pick(&TITLES).to_owned();
+        let path = path(random, &title, number);
+        let text = text(random, &title, &path);
+        CatalogNote {
+            document: document(number),
+            recognized: recognized(&text, &self.readings),
+            text,
+            has_draft: random.chance(10),
+            title,
+            path: if random.chance(5) { None } else { Some(path) },
+        }
+    }
+
+    /// A capture is recognized again: every note embedding it reads the new
+    /// text.
+    fn recognize_again(&mut self) {
+        let number = self.random.below(CAPTURES);
+        if let Some(reading) = self.readings.get_mut(number as usize) {
+            *reading = reading.saturating_add(1);
+        }
+        let readings = self.readings;
+        for note in self.notes.values_mut() {
+            note.recognized = recognized(&note.text, &readings);
+        }
     }
 
     /// Apply one random operation; forgetting moves the erasure generation.
     fn operate(&mut self) -> Step {
         let Some(target) = self.existing().filter(|_| self.random.chance(85)) else {
-            self.created = self.created.saturating_add(1);
-            let note = created(&mut self.random, self.created);
+            let note = self.created();
             self.notes.insert(note.document, note);
             return Step::Committed;
         };
-        let random = &mut self.random;
-        let operation = random.below(9);
+        let operation = self.random.below(10);
         if operation == 0 {
             self.notes.remove(&target);
             self.generation = self.generation.saturating_add(1);
@@ -204,7 +288,15 @@ impl History {
             self.notes.remove(&target);
             return Step::Committed;
         }
-        let note = self.notes.get_mut(&target).expect("existing note");
+        if operation == 9 {
+            self.recognize_again();
+            return Step::Committed;
+        }
+        let readings = self.readings;
+        let random = &mut self.random;
+        let Some(note) = self.notes.get_mut(&target) else {
+            return Step::Committed;
+        };
         match operation {
             2 | 3 => {
                 let path = note.path.clone().unwrap_or_default();
@@ -233,6 +325,7 @@ impl History {
                 note.has_draft = !note.has_draft;
             }
         }
+        note.recognized = recognized(&note.text, &readings);
         Step::Committed
     }
 }
@@ -241,9 +334,10 @@ impl History {
 /// derives it from the changed records. Some unchanged notes are re-read on
 /// purpose, as a commit touching a note without changing it would.
 fn delta(
+    from: CatalogKey,
     before: &std::collections::BTreeMap<mneme_core::RecordId, CatalogNote>,
     history: &mut History,
-) -> CatalogDelta {
+) -> Result<CatalogDelta, Box<dyn std::error::Error>> {
     let mut upserted = Vec::new();
     let mut drafts = Vec::new();
     for (document, note) in &history.notes {
@@ -270,17 +364,18 @@ fn delta(
         .filter(|document| !history.notes.contains_key(*document))
         .copied()
         .collect();
-    CatalogDelta {
-        key: history.key(),
+    Ok(CatalogDelta {
+        from,
+        key: history.key()?,
         upserted,
         removed,
         drafts,
-    }
+    })
 }
 
 /// Every public answer the vault reads from an index, compared one by one so
 /// a failure names the query that diverged.
-fn assert_same_answers(updated: &NoteIndex, rebuilt: &NoteIndex, context: &str) {
+fn assert_same_answers(updated: &NoteIndex, rebuilt: &NoteIndex, context: &str) -> Outcome {
     let documents: Vec<mneme_core::RecordId> = rebuilt.notes().map(|note| note.document).collect();
     assert_eq!(
         updated.notes().collect::<Vec<_>>(),
@@ -298,6 +393,21 @@ fn assert_same_answers(updated: &NoteIndex, rebuilt: &NoteIndex, context: &str) 
         rebuilt.unmerged(),
         "{context}: unmerged"
     );
+    assert_eq!(updated.drafted(), rebuilt.drafted(), "{context}: drafts");
+    assert_eq!(
+        updated.media_dependents(),
+        rebuilt.media_dependents(),
+        "{context}: media dependents"
+    );
+    for number in 0..CAPTURES {
+        for record in [capture(number).source(), recognized_text(number).source()] {
+            assert_eq!(
+                updated.media_dependents_of(record),
+                rebuilt.media_dependents_of(record),
+                "{context}: dependents of {record}"
+            );
+        }
+    }
     for target in TITLES.iter().chain(ALIASES.iter()) {
         assert_eq!(
             updated.resolve(target),
@@ -322,7 +432,7 @@ fn assert_same_answers(updated: &NoteIndex, rebuilt: &NoteIndex, context: &str) 
             "{context}: aliases"
         );
     }
-    for query in ["garden", "water", "blk1"] {
+    for query in ["garden", "water", "blk1", "spoken"] {
         assert_eq!(
             mneme_notes::search::run(updated, query, 25),
             mneme_notes::search::run(rebuilt, query, 25),
@@ -330,15 +440,16 @@ fn assert_same_answers(updated: &NoteIndex, rebuilt: &NoteIndex, context: &str) 
         );
     }
     assert_eq!(updated, rebuilt, "{context}: whole index");
+    Ok(())
 }
 
 #[test]
-fn deltas_over_random_histories_equal_a_full_rebuild_after_every_commit() {
+fn deltas_over_random_histories_equal_a_full_rebuild_after_every_commit() -> Outcome {
     let mut forgets = 0_u32;
     let mut applied = 0_u32;
     for seed in 0..300_u64 {
         let mut history = History::new(seed);
-        let mut index = NoteIndex::build(history.catalog());
+        let mut index = NoteIndex::build(history.catalog()?);
         for step in 0..24_u32 {
             let before = history.notes.clone();
             let mut forgot = false;
@@ -346,13 +457,13 @@ fn deltas_over_random_histories_equal_a_full_rebuild_after_every_commit() {
                 forgot |= matches!(history.operate(), Step::Forgot);
             }
             history.revision = history.revision.saturating_add(1);
-            let delta = delta(&before, &mut history);
-            let rebuilt = NoteIndex::build(history.catalog());
+            let delta = delta(index.key().clone(), &before, &mut history)?;
+            let rebuilt = NoteIndex::build(history.catalog()?);
             let context = format!("seed {seed} step {step}");
             match index.apply_delta(delta) {
                 Ok(updated) => {
                     assert!(!forgot, "{context}: a delta crossed an erasure barrier");
-                    assert_same_answers(&updated, &rebuilt, &context);
+                    assert_same_answers(&updated, &rebuilt, &context)?;
                     applied = applied.saturating_add(1);
                     index = updated;
                 }
@@ -367,44 +478,69 @@ fn deltas_over_random_histories_equal_a_full_rebuild_after_every_commit() {
     }
     assert!(applied > 5_000, "{applied} deltas applied");
     assert!(forgets > 100, "{forgets} erasure barriers crossed");
+    Ok(())
 }
 
 #[test]
-fn a_delta_never_serves_a_forgotten_note_or_another_scope() {
+fn a_delta_never_serves_a_forgotten_note_another_scope_or_another_base() -> Outcome {
     let mut history = History::new(7);
     for _ in 0..6 {
         history.operate();
     }
-    let index = NoteIndex::build(history.catalog());
-    let forgotten = *history.notes.keys().next().expect("a note");
-    let mut moved = history.key();
+    let index = NoteIndex::build(history.catalog()?);
+    let Some(forgotten) = history.notes.keys().next().copied() else {
+        return Err("the history holds no note".into());
+    };
+    let mut moved = history.key()?;
     moved.generation = moved.generation.saturating_add(1);
+    let indexed = index.key().generation;
     let barrier = CatalogDelta {
+        from: index.key().clone(),
         key: moved,
         upserted: Vec::new(),
         removed: vec![forgotten],
         drafts: Vec::new(),
     };
     assert_eq!(
-        index.clone().apply_delta(barrier),
+        index.apply_delta(barrier),
         Err(DeltaRefusal::Barrier {
-            indexed: 1,
-            delta: 2
+            indexed,
+            delta: indexed.saturating_add(1),
         })
     );
-    let mut elsewhere = history.key();
-    elsewhere.scope =
-        mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "other").expect("scope");
+    let mut elsewhere = history.key()?;
+    elsewhere.scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "other")?;
     let other = CatalogDelta {
+        from: index.key().clone(),
         key: elsewhere,
         upserted: Vec::new(),
         removed: Vec::new(),
         drafts: Vec::new(),
     };
-    assert_eq!(index.clone().apply_delta(other), Err(DeltaRefusal::Scope));
-    let note = history.notes.get(&forgotten).expect("note").clone();
+    assert_eq!(index.apply_delta(other), Err(DeltaRefusal::Scope));
+    // A delta derived from another revision would relabel this index as the
+    // later one without the changes in between.
+    let stale = key(41, indexed)?;
+    let wrong_base = CatalogDelta {
+        from: stale.clone(),
+        key: key(42, indexed)?,
+        upserted: Vec::new(),
+        removed: vec![forgotten],
+        drafts: Vec::new(),
+    };
+    assert_eq!(
+        index.apply_delta(wrong_base),
+        Err(DeltaRefusal::Base {
+            indexed: index.key().revision,
+            delta: stale.revision,
+        })
+    );
+    let Some(note) = history.notes.get(&forgotten).cloned() else {
+        return Err("the note vanished".into());
+    };
     let repeated = CatalogDelta {
-        key: history.key(),
+        from: index.key().clone(),
+        key: history.key()?,
         upserted: vec![note],
         removed: vec![forgotten],
         drafts: Vec::new(),
@@ -413,22 +549,26 @@ fn a_delta_never_serves_a_forgotten_note_or_another_scope() {
         index.apply_delta(repeated),
         Err(DeltaRefusal::Repeated(forgotten))
     );
+    Ok(())
 }
 
-#[test]
-fn the_note_bound_holds_across_deltas_and_a_truncated_index_is_rebuilt() {
-    let limit = mneme_notes::vault::INDEX_NOTE_LIMIT as u64;
-    let note = |number: u64| CatalogNote {
+fn numbered(number: u64) -> CatalogNote {
+    CatalogNote {
         document: document(number),
         title: format!("n{number:06}"),
         path: Some(format!("n{number:06}.adoc")),
         text: NoteText::Text("x".to_owned()),
         has_draft: false,
         recognized: Vec::new(),
-    };
-    let full: Vec<CatalogNote> = (1..=limit).map(note).collect();
+    }
+}
+
+#[test]
+fn the_note_bound_holds_across_deltas_and_a_truncated_index_is_rebuilt() -> Outcome {
+    let limit = mneme_notes::vault::INDEX_NOTE_LIMIT as u64;
+    let full: Vec<CatalogNote> = (1..=limit).map(numbered).collect();
     let index = NoteIndex::build(Catalog {
-        key: key(1, 1),
+        key: key(1, 1)?,
         notes: full.clone(),
     });
     assert!(!index.is_truncated());
@@ -436,22 +576,23 @@ fn the_note_bound_holds_across_deltas_and_a_truncated_index_is_rebuilt() {
     let first = CatalogNote {
         title: "a first".to_owned(),
         path: Some("a-first.adoc".to_owned()),
-        ..note(0)
+        ..numbered(0)
     };
-    let mut grown = full;
+    let mut grown = full.clone();
     grown.push(first.clone());
     let rebuilt = NoteIndex::build(Catalog {
-        key: key(2, 1),
+        key: key(2, 1)?,
         notes: grown,
     });
     let updated = index
         .apply_delta(CatalogDelta {
-            key: key(2, 1),
+            from: key(1, 1)?,
+            key: key(2, 1)?,
             upserted: vec![first],
             removed: Vec::new(),
             drafts: Vec::new(),
         })
-        .expect("delta");
+        .map_err(|refusal| refusal.to_string())?;
     assert!(updated.is_truncated());
     assert_eq!(updated.total(), rebuilt.total());
     assert!(
@@ -460,11 +601,114 @@ fn the_note_bound_holds_across_deltas_and_a_truncated_index_is_rebuilt() {
     );
     assert_eq!(
         updated.apply_delta(CatalogDelta {
-            key: key(3, 1),
+            from: key(2, 1)?,
+            key: key(3, 1)?,
             upserted: Vec::new(),
             removed: vec![document(0)],
             drafts: Vec::new(),
         }),
         Err(DeltaRefusal::Truncated)
     );
+    // 100,001 -> 100,000: the omitted note leaves. The index never held it,
+    // so only a rebuild can say the scope is complete again.
+    let Some(omitted) = full.last().map(|note| note.document) else {
+        return Err("no notes were built".into());
+    };
+    assert!(updated.note(omitted).is_none());
+    assert_eq!(
+        updated.apply_delta(CatalogDelta {
+            from: key(2, 1)?,
+            key: key(3, 1)?,
+            upserted: Vec::new(),
+            removed: vec![omitted],
+            drafts: Vec::new(),
+        }),
+        Err(DeltaRefusal::Truncated)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bounded_index_omits_beyond_its_bound_and_refuses_membership_deltas() -> Outcome {
+    let notes: Vec<CatalogNote> = (1..=3).map(numbered).collect();
+    let index = NoteIndex::build_with_limit(
+        Catalog {
+            key: key(1, 1)?,
+            notes: notes.clone(),
+        },
+        2,
+    );
+    assert!(index.is_truncated());
+    assert_eq!(index.total(), 3);
+    assert!(index.note(document(3)).is_none());
+    assert_eq!(
+        index.apply_delta(CatalogDelta {
+            from: key(1, 1)?,
+            key: key(2, 1)?,
+            upserted: Vec::new(),
+            removed: vec![document(3)],
+            drafts: Vec::new(),
+        }),
+        Err(DeltaRefusal::Truncated)
+    );
+    // A delta that only moves draft flags keeps the bound and the total.
+    let drafted = index
+        .apply_delta(CatalogDelta {
+            from: key(1, 1)?,
+            key: key(2, 1)?,
+            upserted: Vec::new(),
+            removed: Vec::new(),
+            drafts: vec![(document(1), true)],
+        })
+        .map_err(|refusal| refusal.to_string())?;
+    assert_eq!(drafted.total(), 3);
+    assert!(drafted.drafted().contains(&document(1)));
+    Ok(())
+}
+
+#[test]
+fn media_dependents_name_only_the_notes_reading_a_record() -> Outcome {
+    let readings = [0; 3];
+    let with_media = |number: u64, embeds: &[u64]| {
+        let source: String = embeds.iter().map(|capture| embed(*capture)).collect();
+        let text = NoteText::Text(format!("= Note {number}\n\n{source}"));
+        CatalogNote {
+            document: document(number),
+            title: format!("Note {number}"),
+            path: Some(format!("note-{number}.adoc")),
+            recognized: recognized(&text, &readings),
+            text,
+            has_draft: false,
+        }
+    };
+    let oversized = CatalogNote {
+        text: NoteText::Text("y".repeat(mneme_notes::vault::INDEX_SOURCE_LIMIT + 1)),
+        ..numbered(9)
+    };
+    let index = NoteIndex::build(Catalog {
+        key: key(1, 1)?,
+        notes: vec![
+            with_media(1, &[0]),
+            with_media(2, &[0, 1]),
+            with_media(3, &[]),
+            numbered(4),
+            oversized,
+        ],
+    });
+    let set = |documents: &[u64]| -> std::collections::BTreeSet<mneme_core::RecordId> {
+        documents.iter().map(|number| document(*number)).collect()
+    };
+    // The oversized note's references are unknown, so every media record may
+    // change it; notes without media never depend on one.
+    assert_eq!(
+        index.media_dependents_of(capture(0).source()),
+        set(&[1, 2, 9])
+    );
+    assert_eq!(
+        index.media_dependents_of(recognized_text(1).source()),
+        set(&[2, 9])
+    );
+    assert_eq!(index.media_dependents_of(capture(2).source()), set(&[9]));
+    assert_eq!(index.media_dependents(), set(&[1, 2, 9]));
+    Ok(())
 }

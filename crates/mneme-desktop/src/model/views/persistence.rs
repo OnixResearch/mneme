@@ -428,6 +428,36 @@ impl DraftStore {
             .map(|(draft, _diagnostic)| draft)
     }
 
+    /// The documents the draft root holds an artifact for: a legacy
+    /// `<id>.json`, `<id>.json.tmp` or `<id>.json.corrupt` file or an `<id>`
+    /// session directory, with `<id>` in the canonical form [`DraftStore::load`]
+    /// reads. The root is resolved through the same checked path as every
+    /// draft read, and any other name is ignored, so a document missing from
+    /// the set has no draft. `None` when the root cannot be listed or holds
+    /// more than `bound` entries; the caller then checks each document.
+    pub(crate) fn drafted_documents(
+        &self,
+        bound: usize,
+    ) -> Option<std::collections::BTreeSet<mneme_core::RecordId>> {
+        let root = match self.safe_directory(&self.root, false) {
+            Ok(Some(root)) => root,
+            Ok(None) => return Some(std::collections::BTreeSet::new()),
+            Err(_) => return None,
+        };
+        let entries = std::fs::read_dir(root).ok()?;
+        let mut documents = std::collections::BTreeSet::new();
+        for (listed, entry) in entries.enumerate() {
+            if listed >= bound {
+                return None;
+            }
+            let name = entry.ok()?.file_name();
+            if let Some(document) = name.to_str().and_then(artifact_document) {
+                documents.insert(document);
+            }
+        }
+        Some(documents)
+    }
+
     /// Inspect draft artifacts without mutating or unlinking any candidate.
     pub fn load_reporting(
         &self,
@@ -1906,6 +1936,18 @@ fn write_flushed(path: &std::path::Path, bytes: &[u8]) -> Result<(), super::supe
         .map_err(super::super::io_error)?;
     file.write_all(bytes).map_err(super::super::io_error)?;
     file.sync_all().map_err(super::super::io_error)
+}
+
+/// The document one draft-root entry belongs to, when its name is a legacy
+/// artifact (`<id>.json`, `<id>.json.tmp`, `<id>.json.corrupt`) or a session
+/// directory (`<id>`) of a canonically spelled document identity.
+fn artifact_document(name: &str) -> Option<mneme_core::RecordId> {
+    let stem = [".json.corrupt", ".json.tmp", ".json"]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    let document = mneme_core::RecordId::from_hex(stem).ok()?;
+    (document.to_hex() == stem).then_some(document)
 }
 
 /// The registered name of the UI draft store.
