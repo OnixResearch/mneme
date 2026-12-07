@@ -296,14 +296,51 @@ fn value_of(trimmed: &str) -> &str {
 
 /// `text` around its first mapping value indicator: a `:` that a space, a
 /// tab or the end of `text` follows, so `a:b` is a plain scalar, not a key.
+/// A quoted key is read to its closing quote first, so a `: ` inside it is
+/// its text, and the `:` after it needs no blank after it, as in `"a":b`;
+/// a line whose quoted scalar does not close on it holds no key.
 fn split_mapping(text: &str) -> Option<(&str, &str)> {
+    let key = text.trim_start_matches([' ', '\t']);
+    let quoted = quoted_length(key)?;
+    let start = text.len().saturating_sub(key.len()).saturating_add(quoted);
     let at = text.match_indices(':').map(|(at, _)| at).find(|at| {
-        matches!(
-            text.as_bytes().get(at.saturating_add(1)),
-            None | Some(b' ' | b'\t')
-        )
+        *at >= start
+            && is_value_indicator(
+                (quoted > 0).then(|| text.get(start..*at)).flatten(),
+                text.as_bytes().get(at.saturating_add(1)),
+            )
     })?;
     Some((text.get(..at)?, text.get(at.saturating_add(1)..)?))
+}
+
+/// Whether a `:` is a mapping value indicator: `next`, the byte after it, is
+/// a blank or there is none, or `gap`, the text between a quoted key and it,
+/// holds only blanks.
+fn is_value_indicator(gap: Option<&str>, next: Option<&u8>) -> bool {
+    gap.is_some_and(|gap| gap.trim_matches([' ', '\t']).is_empty())
+        || matches!(next, None | Some(b' ' | b'\t'))
+}
+
+/// The bytes of the quoted scalar `text` starts with, through its closing
+/// quote: inside double quotes a backslash escapes the next character, and
+/// inside single quotes `''` is a quote. `Some(0)` when `text` starts with no
+/// quote, `None` when its quote does not close.
+fn quoted_length(text: &str) -> Option<usize> {
+    let Some(quote @ (b'"' | b'\'')) = text.bytes().next() else {
+        return Some(0);
+    };
+    let mut bytes = text.bytes().enumerate().skip(1).peekable();
+    while let Some((index, byte)) = bytes.next() {
+        if quote == b'"' && byte == b'\\' {
+            let _escaped = bytes.next();
+        } else if byte == quote {
+            if quote == b'\'' && bytes.next_if(|(_, next)| *next == quote).is_some() {
+                continue;
+            }
+            return Some(index.saturating_add(1));
+        }
+    }
+    None
 }
 
 /// Whether a trimmed front matter line is an item of a block list.
@@ -1307,6 +1344,25 @@ mod tests {
             of_source(items, crate::Format::Markdown),
             vec!["two", "three"]
         );
+    }
+
+    #[test]
+    fn a_quoted_key_holding_a_colon_is_read_through_its_closing_quote() {
+        for source in [
+            "---\n\"a:b: [c]\": |\n  [unfinished\ntags: [real]\n---",
+            "---\n'a:b: [c]': |\n  [unfinished\ntags: [real]\n---",
+            "---\n\"a\\\": [c]\": |\n  [unfinished\ntags: [real]\n---",
+            "---\n'it''s: [c]': |\n  [unfinished\ntags: [real]\n---",
+            // The `:` after a quoted key needs no blank after it.
+            "---\n\"a: [c]\":|\n  [unfinished\ntags: [real]\n---",
+            "---\n'a: [c]' : |\n  [unfinished\ntags: [real]\n---",
+        ] {
+            assert_eq!(
+                of_source(source, crate::Format::Markdown),
+                vec!["real"],
+                "{source:?}"
+            );
+        }
     }
 
     #[test]
