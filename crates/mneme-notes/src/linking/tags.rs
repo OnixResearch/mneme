@@ -350,16 +350,26 @@ fn is_item(trimmed: &str) -> bool {
 }
 
 /// `line` up to a YAML comment: a `#` outside quotes at its start or after a
-/// space or tab. A token starts at the start of `line` or after a blank or a
-/// `[`, `{`, `,` or `:` indicator; a `-` or `?` indicator needs a blank after
-/// it, so `-'x'` is a plain scalar. Only at a token start does a quote open a
-/// scalar, so the `'` of a word `it's` opens none, and an anchor or tag
-/// there is skipped whole, so no `'` or `#` inside `!x'y`, `!-'y` or `&a:b'c`
-/// opens a quote or a comment. Inside double quotes a backslash escapes the
-/// next character; inside single quotes `''` is a quote.
+/// space or tab.
+///
+/// A node may start at the start of `line`, after a node's anchor or tag, after
+/// a `- ` or `? ` indicator where a node may start, after a `:` followed by a
+/// blank or, in a flow collection, after a quoted scalar or nested
+/// collection, and in a flow collection after its `[`, `{` or a `,`. Blanks
+/// keep that place, but the first character of a plain scalar ends it, so the
+/// blanks inside `a !<x` start no node. Only where a node may start does a
+/// quote open a scalar, so the `'` of a word `it's` opens none, and does a
+/// `&` or `!` begin an anchor or tag, which is skipped whole, so no `'` or
+/// `#` inside `!x'y`, `!-'y` or `&a:b'c` opens a quote or a comment. Inside
+/// double quotes a backslash escapes the next character; inside single
+/// quotes `''` is a quote.
 fn without_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
-    let mut previous: Option<char> = None;
+    let mut at_node_start = true;
+    let mut is_after_blank = true;
+    // Whether the node before is quoted or a flow collection, so a `:` in a
+    // flow collection needs no blank after it.
+    let mut is_after_json = false;
     let mut flow = 0_usize;
     let mut characters = line.chars().peekable();
     while let Some(character) = characters.next() {
@@ -369,14 +379,20 @@ fn without_comment(line: &str) -> &str {
             } else if character == open && !(open == '\'' && characters.next_if_eq(&'\'').is_some())
             {
                 quote = None;
+                is_after_json = true;
             }
-            previous = Some(character);
+            is_after_blank = false;
             continue;
         }
-        let is_token_start =
-            previous.is_none_or(|before| matches!(before, ' ' | '\t' | '[' | '{' | ',' | ':'));
+        let is_blank_next = characters
+            .peek()
+            .is_none_or(|next| matches!(next, ' ' | '\t'));
         match character {
-            '#' if previous.is_none_or(|before| matches!(before, ' ' | '\t')) => {
+            ' ' | '\t' => {
+                is_after_blank = true;
+                continue;
+            }
+            '#' if is_after_blank => {
                 // The comment is this `#` and every character after it.
                 let comment = characters
                     .map(char::len_utf8)
@@ -385,13 +401,21 @@ fn without_comment(line: &str) -> &str {
                     .get(..line.len().saturating_sub(comment))
                     .unwrap_or(line);
             }
-            '"' | '\'' if is_token_start => quote = Some(character),
-            '&' | '!' if is_token_start => skip_property(character, &mut characters, flow > 0),
-            '[' | '{' if is_token_start => flow = flow.saturating_add(1),
-            ']' | '}' => flow = flow.saturating_sub(1),
-            _ => {}
+            '"' | '\'' if at_node_start => quote = Some(character),
+            // A node's properties leave the node after them to start.
+            '&' | '!' if at_node_start => skip_property(character, &mut characters, flow > 0),
+            '-' | '?' if at_node_start && is_blank_next => {}
+            ':' if is_blank_next || (flow > 0 && is_after_json) => at_node_start = true,
+            '[' | '{' if at_node_start => flow = flow.saturating_add(1),
+            ',' if flow > 0 => at_node_start = true,
+            ']' | '}' if flow > 0 => {
+                flow = flow.saturating_sub(1);
+                at_node_start = false;
+            }
+            _ => at_node_start = false,
         }
-        previous = Some(character);
+        is_after_json = matches!(character, ']' | '}');
+        is_after_blank = false;
     }
     line
 }
@@ -1395,6 +1419,8 @@ mod tests {
             "---\n&a:b'c 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
             "---\nk: it's # [\ntags: [real]\n---",
             "---\nk: it's # \"a: [c]\ntags: [real]\n---",
+            // A `!` inside a plain key begins no tag.
+            "---\na !<x: | # notexxxx\n  [openxxx\ntags: [real]\n---",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),
