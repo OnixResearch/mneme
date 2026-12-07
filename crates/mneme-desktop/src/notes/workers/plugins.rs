@@ -12,9 +12,10 @@
 //! - `read_note(name_ptr, name_len, out_ptr, out_cap) -> len` copies up to
 //!   `out_cap` bytes of one committed note's source, written as a JSON
 //!   string, and returns its whole length, when the plugin is granted
-//!   `notes.read` and the name resolves to exactly one note of the vault's
-//!   index. Otherwise it returns -1 and copies nothing, so a plugin cannot
-//!   tell a missing note from one it may not read.
+//!   `notes.read`, the window still holds the index the call was handed
+//!   (see [`Lease`]) and the name resolves to exactly one note of it.
+//!   Otherwise it returns -1 and copies nothing, so a plugin cannot tell a
+//!   missing note from one it may not read.
 //!
 //! The module exports its `memory` and `mneme_run: () -> i32`, which returns 0
 //! after calling `output` once. There is no other import, so a plugin has no
@@ -296,6 +297,43 @@ struct Host {
     input: Vec<u8>,
     output: Option<Vec<u8>>,
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    lease: Lease,
+}
+
+/// The window's hold on the note index a call was handed.
+///
+/// The window counts every note index it drops because the workspace
+/// withheld it or its view was superseded. A call records the count when it
+/// is dispatched, and `read_note` copies note text into the plugin only
+/// while the count is still that one: once the window drops the index, a
+/// call still running reads nothing more from it. The default lease is
+/// never revoked.
+#[derive(Clone, Debug, Default)]
+pub struct Lease {
+    drops: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    at: u64,
+}
+
+impl Lease {
+    /// A lease on the index the window holds now, revoked by the next drop
+    /// `drops` counts.
+    pub fn of(drops: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> Lease {
+        Lease {
+            drops: std::sync::Arc::clone(drops),
+            at: drops.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    /// Count one more drop of the window's index, revoking every lease taken
+    /// before it.
+    pub fn revoke_all(drops: &std::sync::atomic::AtomicU64) {
+        drops.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Whether the window still holds the index this lease was taken on.
+    pub fn is_held(&self) -> bool {
+        self.drops.load(std::sync::atomic::Ordering::Acquire) == self.at
+    }
 }
 
 /// One call to a plugin.
@@ -308,6 +346,8 @@ pub struct Request {
     /// What `read_note` may read; withheld unless the plugin is granted
     /// `notes.read`.
     pub index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    /// How long `read_note` may read `index`.
+    pub lease: Lease,
     pub limits: Limits,
 }
 
@@ -321,6 +361,7 @@ pub fn run(
         call,
         input,
         index,
+        lease,
         limits,
     } = request;
     match standing {
@@ -355,6 +396,7 @@ pub fn run(
         input: input.into_bytes(),
         output: None,
         index: readable,
+        lease,
     };
     let output = std::thread::Builder::new()
         .name("mneme-plugin".to_owned())
@@ -495,6 +537,12 @@ fn host_read_note(
     else {
         return REFUSED;
     };
+    // The window may have dropped the index since the call was dispatched;
+    // no note text it held reaches the plugin after that.
+    if !caller.data().lease.is_held() {
+        caller.data_mut().index = None;
+        return REFUSED;
+    }
     match serde_json::to_vec(source) {
         Ok(literal) => copy_out(&mut caller, &literal, out_ptr, out_cap),
         Err(_) => REFUSED,
@@ -872,6 +920,15 @@ mod tests {
         standing: &mneme_notes::vault::plugins::Standing,
         notes: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
     ) -> Result<mneme_notes::vault::plugins::Answer, super::Stop> {
+        leased_command(installed, standing, notes, super::Lease::default())
+    }
+
+    fn leased_command(
+        installed: &super::Installed,
+        standing: &mneme_notes::vault::plugins::Standing,
+        notes: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+        lease: super::Lease,
+    ) -> Result<mneme_notes::vault::plugins::Answer, super::Stop> {
         super::run(
             installed,
             standing,
@@ -879,6 +936,7 @@ mod tests {
                 call: mneme_notes::vault::plugins::Call::Command,
                 input: super::command_input("go", None),
                 index: notes,
+                lease,
                 limits: SMALL,
             },
         )
@@ -952,6 +1010,33 @@ mod tests {
             proposed.first().map(|edit| edit.title.as_str()),
             Some("Garden")
         );
+    }
+
+    #[test]
+    fn a_call_reads_no_note_once_the_window_drops_its_index() {
+        let root = tempfile::tempdir().expect("plugins");
+        let installed = super::load(&install(root.path(), "reader", READER)).expect("load");
+        let garden = index(&[("Garden", "# Garden\nTomatoes")]);
+        let reading = granted(&[
+            mneme_notes::vault::plugins::Capability::NotesRead,
+            mneme_notes::vault::plugins::Capability::ProposalsWrite,
+            mneme_notes::vault::plugins::Capability::PaletteCommand,
+        ]);
+        let drops = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let held = leased_command(
+            &installed,
+            &reading,
+            Some(std::sync::Arc::clone(&garden)),
+            super::Lease::of(&drops),
+        )
+        .expect("answer");
+        assert_eq!(held.edits.len(), 1, "a held lease reads the note");
+        // Dispatched before the drop, run after it: the read is refused.
+        let lease = super::Lease::of(&drops);
+        super::Lease::revoke_all(&drops);
+        let revoked = leased_command(&installed, &reading, Some(garden), lease).expect("answer");
+        assert_eq!(revoked.message.as_deref(), Some("refused"));
+        assert!(revoked.edits.is_empty());
     }
 
     #[test]

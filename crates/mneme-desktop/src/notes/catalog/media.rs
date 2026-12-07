@@ -16,7 +16,10 @@
 /// - `lineage`: each source a candidate text's status is read through, its
 ///   exact `derived-from` lineage to the root with unresolved pins
 ///   included, with the texts reading it, since the engine reports a text
-///   whose lineage does not resolve as erased.
+///   whose lineage does not resolve as erased. A run names the revision it
+///   output, but the engine selects, and reads the status of, the current
+///   revision of that text (a correction, say), whose lineage may reach
+///   ancestors the output revision's does not; both lineages are indexed.
 ///
 /// `through` and `lineage` are read from a recognized-text view. A segment
 /// added without one, located on media other than its capture, leaves the
@@ -51,7 +54,8 @@ pub(super) struct MediaReaders {
 impl MediaReaders {
     /// Every run and segment `view` holds, with the location chains of the
     /// segments and the lineage of the texts when `view` is the view
-    /// recognized text is read through.
+    /// recognized text is read through: of each run's output revision and of
+    /// the current revision of its text, the one the engine selects.
     pub(super) fn of_view(view: &mneme_memory::View, has_chains: bool) -> MediaReaders {
         let mut media = MediaReaders {
             chains_known: has_chains,
@@ -65,6 +69,14 @@ impl MediaReaders {
                 media.add_run(&run);
                 if has_chains {
                     media.add_lineage(view, run.output);
+                    if let Ok(current) = view.current_source_revision(run.output.source())
+                        && current != run.output.revision()
+                    {
+                        media.add_lineage(
+                            view,
+                            mneme_core::SourcePin::new(run.output.source(), current),
+                        );
+                    }
                 }
             }
         }

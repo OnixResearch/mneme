@@ -88,6 +88,15 @@ fn a_withheld_index_refresh_clears_the_installed_index_and_reads_derived_from_it
     assert!(state.links.is_none());
 }
 
+#[test]
+fn a_refused_oversized_history_is_withheld_rather_than_kept() {
+    let refused = mneme_desktop::model::UiError::Store(mneme_store::Failure::HistoryLimitExceeded);
+    assert!(matches!(
+        reads::NotesFailure::from(refused),
+        reads::NotesFailure::Withheld(_)
+    ));
+}
+
 /// A plugin whose command reads the note `note` and answers with its source
 /// as the message.
 fn echo_wat(note: &str) -> String {
@@ -113,8 +122,9 @@ fn echo_wat(note: &str) -> String {
     )
 }
 
-#[test]
-fn a_plugin_answer_read_from_a_withheld_index_never_reaches_the_screen() {
+/// A window with the `echo` plugin granted, its settings and workspace
+/// directories, and the source of the note Alpha it echoes.
+fn echo_state() -> (tempfile::TempDir, tempfile::TempDir, State, String) {
     let settings = tempfile::tempdir().expect("settings");
     let (temp, _) = demo_state();
     let mut state = State::new(Config {
@@ -140,6 +150,12 @@ fn a_plugin_answer_read_from_a_withheld_index_never_reaches_the_screen() {
         .state()
         .source
         .clone();
+    (settings, temp, state, source)
+}
+
+#[test]
+fn a_plugin_answer_read_from_a_withheld_index_never_reaches_the_screen() {
+    let (_settings, _temp, mut state, source) = echo_state();
     // An answer read from the installed index shows the note's text.
     plugins::run_command_now(&mut state, "echo", "append");
     assert!(state.message.contains(&source), "{}", state.message);
@@ -166,6 +182,49 @@ fn a_plugin_answer_read_from_a_withheld_index_never_reaches_the_screen() {
     );
     assert!(state.message.contains("dropped"), "{}", state.message);
     assert!(state.plugins.pending.is_empty());
+}
+
+#[test]
+fn a_plugin_call_running_after_its_index_is_withheld_reads_no_note() {
+    let (_settings, _temp, mut state, source) = echo_state();
+    // The call is handed the installed index; the workspace withholds the
+    // index before the call reads any note.
+    let dispatched = plugins::command_dispatched_now(&mut state, "echo", "append")
+        .expect("the command was dispatched");
+    state.work.dispatch = LoadDispatch::Background;
+    withhold_index(&mut state);
+    assert!(state.index.is_none());
+    let late = dispatched.run();
+    // The echo plugin gives up when `read_note` refuses: the host copied
+    // none of Alpha's text into it.
+    assert!(
+        matches!(
+            &late.result,
+            Err(mneme_desktop::notes::workers::plugins::Stop::Silent(reason)) if reason.contains("returned 1")
+        ),
+        "the plugin read a note of the withheld index: {:?}",
+        late.result
+    );
+    let _ = update(
+        &mut state,
+        Message::Plugin(plugins::Action::Answered(Box::new(late))),
+    );
+    assert!(!state.message.contains(&source), "{}", state.message);
+}
+
+#[test]
+fn a_plugin_answer_shown_before_its_index_is_withheld_leaves_the_screen() {
+    let (_settings, _temp, mut state, source) = echo_state();
+    plugins::run_command_now(&mut state, "echo", "append");
+    assert!(state.message.contains(&source), "{}", state.message);
+    state.work.dispatch = LoadDispatch::Background;
+    withhold_index(&mut state);
+    assert!(
+        !state.message.contains(&source),
+        "the answer read from the withheld index stayed on screen: {}",
+        state.message
+    );
+    assert!(state.message.contains("cleared"), "{}", state.message);
 }
 
 /// Advance the erasure generation of the shell's workspace from outside it.

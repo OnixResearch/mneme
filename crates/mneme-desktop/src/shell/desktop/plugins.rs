@@ -32,10 +32,17 @@ pub(super) struct Hosting {
     /// The index whose sources the waiting edits were last compared with.
     pub(super) index_seen: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
     /// How many times the window dropped its note index because the
-    /// workspace withheld it or its view was superseded. Every call records
-    /// the number at dispatch, and an answer dispatched before the latest
-    /// drop is discarded: it may hold note text read from the dropped index.
-    pub(super) withholdings: u64,
+    /// workspace withheld it or its view was superseded, shared with every
+    /// running call through its [`Lease`]: a call reads no note once the
+    /// count moves past the one it was dispatched at, and its answer is
+    /// discarded, since it may hold note text read from the dropped index.
+    ///
+    /// [`Lease`]: mneme_desktop::notes::workers::plugins::Lease
+    pub(super) withholdings: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The status line the last command answer wrote. It may quote note
+    /// text read from the index, so dropping the index clears it while it
+    /// is still shown.
+    pub(super) said: Option<String>,
     pub(super) import: Option<ImportForm>,
     pub(super) review: Option<ImportReview>,
     pub(super) message: String,
@@ -98,15 +105,15 @@ pub(super) struct Answered {
     plugin: String,
     digest: String,
     call: mneme_notes::vault::plugins::Call,
-    /// [`Hosting::withholdings`] when the call was dispatched.
-    withholdings: u64,
+    /// The call's hold on the index it was handed, taken at dispatch.
+    lease: mneme_desktop::notes::workers::plugins::Lease,
     /// The view a layout call laid out, by definition.
     definition: Option<String>,
     /// The request the call answered.
     request: String,
     /// Picked files an import did not pass to the plugin, with the reason.
     omitted: Vec<String>,
-    result:
+    pub(super) result:
         Result<mneme_notes::vault::plugins::Answer, mneme_desktop::notes::workers::plugins::Stop>,
 }
 
@@ -327,18 +334,28 @@ fn command_call(
     Some((installed, standing, request))
 }
 
+/// A call handed the window's note index, on a lease the next drop of the
+/// index revokes.
+fn index_request(
+    state: &State,
+    call: mneme_notes::vault::plugins::Call,
+    input: String,
+) -> mneme_desktop::notes::workers::plugins::Request {
+    mneme_desktop::notes::workers::plugins::Request {
+        call,
+        input,
+        index: state.index.clone(),
+        lease: mneme_desktop::notes::workers::plugins::Lease::of(&state.plugins.withholdings),
+        limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
+    }
+}
+
 fn run_command(state: &mut State, plugin: &str, command: &str) -> iced::Task<Message> {
     let Some((installed, standing, input)) = command_call(state, plugin, command) else {
         return iced::Task::none();
     };
-    let request = mneme_desktop::notes::workers::plugins::Request {
-        call: mneme_notes::vault::plugins::Call::Command,
-        input,
-        index: state.index.clone(),
-        limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
-    };
-    let withholdings = state.plugins.withholdings;
-    spawn(installed, standing, request, None, withholdings)
+    let request = index_request(state, mneme_notes::vault::plugins::Call::Command, input);
+    spawn(installed, standing, request, None)
 }
 
 /// Run the palette command `command` of `plugin` on this thread and apply its
@@ -358,27 +375,74 @@ pub(super) fn command_answer_now(
     plugin: &str,
     command: &str,
 ) -> Option<Answered> {
+    command_dispatched_now(state, plugin, command).map(Dispatched::run)
+}
+
+/// A palette command dispatched as the background task is, not yet run.
+#[cfg(test)]
+pub(super) struct Dispatched {
+    installed: mneme_desktop::notes::workers::plugins::Installed,
+    standing: mneme_notes::vault::plugins::Standing,
+    request: mneme_desktop::notes::workers::plugins::Request,
+}
+
+#[cfg(test)]
+impl Dispatched {
+    /// Run the call on this thread and return its answer as the background
+    /// task returns it.
+    pub(super) fn run(self) -> Answered {
+        let Dispatched {
+            installed,
+            standing,
+            request,
+        } = self;
+        let answered = answered_to(&installed, &request);
+        answered(mneme_desktop::notes::workers::plugins::run(
+            &installed, &standing, request,
+        ))
+    }
+}
+
+/// Dispatch the palette command `command` of `plugin` as the window does,
+/// handing it the installed index on a lease, without running it.
+#[cfg(test)]
+pub(super) fn command_dispatched_now(
+    state: &mut State,
+    plugin: &str,
+    command: &str,
+) -> Option<Dispatched> {
     let (installed, standing, input) = command_call(state, plugin, command)?;
-    let result = mneme_desktop::notes::workers::plugins::run(
-        &installed,
-        &standing,
-        mneme_desktop::notes::workers::plugins::Request {
-            call: mneme_notes::vault::plugins::Call::Command,
-            input: input.clone(),
-            index: state.index.clone(),
-            limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
-        },
-    );
-    Some(Answered {
-        plugin: installed.manifest.name.clone(),
-        digest: installed.digest.clone(),
-        call: mneme_notes::vault::plugins::Call::Command,
-        withholdings: state.plugins.withholdings,
+    let request = index_request(state, mneme_notes::vault::plugins::Call::Command, input);
+    Some(Dispatched {
+        installed,
+        standing,
+        request,
+    })
+}
+
+/// What turns the result of `request` on `installed` into its answer.
+fn answered_to(
+    installed: &mneme_desktop::notes::workers::plugins::Installed,
+    request: &mneme_desktop::notes::workers::plugins::Request,
+) -> impl FnOnce(
+    Result<mneme_notes::vault::plugins::Answer, mneme_desktop::notes::workers::plugins::Stop>,
+) -> Answered
++ use<> {
+    let plugin = installed.manifest.name.clone();
+    let digest = installed.digest.clone();
+    let call = request.call;
+    let lease = request.lease.clone();
+    let answered_request = request.input.clone();
+    move |result| Answered {
+        plugin,
+        digest,
+        call,
+        lease,
         definition: None,
-        request: input,
+        request: answered_request,
         omitted: Vec::new(),
         result,
-    })
+    }
 }
 
 /// Run one call off the UI thread and come back with its answer.
@@ -387,24 +451,14 @@ fn spawn(
     standing: mneme_notes::vault::plugins::Standing,
     request: mneme_desktop::notes::workers::plugins::Request,
     definition: Option<String>,
-    withholdings: u64,
 ) -> iced::Task<Message> {
-    let plugin = installed.manifest.name.clone();
-    let digest = installed.digest.clone();
-    let call = request.call;
-    let answered_request = request.input.clone();
+    let answered = answered_to(&installed, &request);
     iced::Task::perform(
         async move { mneme_desktop::notes::workers::plugins::run(&installed, &standing, request) },
         move |result| {
             Message::Plugin(Action::Answered(Box::new(Answered {
-                plugin,
-                digest,
-                call,
-                withholdings,
                 definition,
-                request: answered_request,
-                omitted: Vec::new(),
-                result,
+                ..answered(result)
             })))
         },
     )
@@ -412,12 +466,22 @@ fn spawn(
 
 /// Revoke every plugin read of the dropped note index: forget the index
 /// the waiting edits were compared with, drop the views laid out from it,
-/// and count the drop so an answer dispatched before it is discarded.
+/// clear a command answer still shown, and count the drop, so a call still
+/// running reads no more of it and its answer is discarded.
 pub(super) fn withhold(state: &mut State) {
-    state.plugins.withholdings = state.plugins.withholdings.wrapping_add(1);
+    mneme_desktop::notes::workers::plugins::Lease::revoke_all(&state.plugins.withholdings);
     state.plugins.index_seen = None;
     state.plugins.layouts.clear();
     state.plugins.views_seen = None;
+    if state
+        .plugins
+        .said
+        .take()
+        .is_some_and(|said| said == state.message)
+    {
+        state.message =
+            "a plugin's answer was cleared: the note index it read was withdrawn".to_owned();
+    }
 }
 
 fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
@@ -426,13 +490,14 @@ fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
         || answered.plugin.clone(),
         |installed| installed.manifest.title.clone(),
     );
+    let call = answered.call;
     // An import reads only the picked files; a command or layout was handed
     // the note index, which may have been dropped while it ran.
-    let is_index_read = !matches!(answered.call, mneme_notes::vault::plugins::Call::Import);
-    if is_index_read && answered.withholdings != state.plugins.withholdings {
+    let is_index_read = !matches!(call, mneme_notes::vault::plugins::Call::Import);
+    if is_index_read && !answered.lease.is_held() {
         // A layout's view was dropped with the index; only a command the
         // reader started is told why its answer is gone.
-        if matches!(answered.call, mneme_notes::vault::plugins::Call::Command) {
+        if matches!(call, mneme_notes::vault::plugins::Call::Command) {
             state.message = format!(
                 "{title}'s answer was dropped: the note index it read was withdrawn while it ran"
             );
@@ -441,14 +506,11 @@ fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
     }
     let is_current = current.as_ref().is_some_and(|installed| {
         installed.digest == answered.digest
-            && standing_of(state, installed).is_allowed(answered.call.capability())
+            && standing_of(state, installed).is_allowed(call.capability())
     });
     let dropped = format!("{title} changed or was revoked while it ran; its answer was dropped");
-    match (answered.call, answered.result) {
+    let task = match (call, answered.result) {
         (mneme_notes::vault::plugins::Call::Layout, result) => {
-            let Some(definition) = answered.definition else {
-                return iced::Task::none();
-            };
             let laying = match result {
                 Ok(answer) if is_current => Laying::Shown(mneme_desktop::preview::parse_in(
                     mneme_notes::Format::Markdown,
@@ -457,16 +519,8 @@ fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
                 Ok(_) => Laying::Failed(dropped),
                 Err(stop) => Laying::Failed(format!("{title}: {stop}")),
             };
-            if state
-                .plugins
-                .layouts
-                .get(&definition)
-                .is_some_and(|(request, _)| *request == answered.request)
-            {
-                state
-                    .plugins
-                    .layouts
-                    .insert(definition, (answered.request, laying));
+            if let Some(definition) = answered.definition {
+                laid_out(state, definition, answered.request, laying);
             }
             iced::Task::none()
         }
@@ -482,25 +536,52 @@ fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
             command_answered(state, current, &title, answer)
         }
         (mneme_notes::vault::plugins::Call::Import, Ok(answer)) => {
-            state.message = format!(
-                "{title} would create {}; review {} before anything is written",
-                counted(answer.created.len(), "note", "notes"),
-                if answer.created.len() == 1 {
-                    "it"
-                } else {
-                    "them"
-                }
-            );
-            state.plugins.review = Some(ImportReview {
-                title,
-                created: answer.created,
-                omitted: answered.omitted,
-                message: answer.message,
-            });
-            state.plugins.is_panel_open = true;
-            iced::Task::none()
+            import_answered(state, title, answer, answered.omitted)
         }
+    };
+    if matches!(call, mneme_notes::vault::plugins::Call::Command) {
+        state.plugins.said = Some(state.message.clone());
     }
+    task
+}
+
+/// Show the layout `laying` of the view `definition`, unless the view was
+/// since laid out from another request.
+fn laid_out(state: &mut State, definition: String, request: String, laying: Laying) {
+    if state
+        .plugins
+        .layouts
+        .get(&definition)
+        .is_some_and(|(seen, _)| *seen == request)
+    {
+        state.plugins.layouts.insert(definition, (request, laying));
+    }
+}
+
+/// Put the notes an import would create before the reader.
+fn import_answered(
+    state: &mut State,
+    title: String,
+    answer: mneme_notes::vault::plugins::Answer,
+    omitted: Vec<String>,
+) -> iced::Task<Message> {
+    state.message = format!(
+        "{title} would create {}; review {} before anything is written",
+        counted(answer.created.len(), "note", "notes"),
+        if answer.created.len() == 1 {
+            "it"
+        } else {
+            "them"
+        }
+    );
+    state.plugins.review = Some(ImportReview {
+        title,
+        created: answer.created,
+        omitted,
+        message: answer.message,
+    });
+    state.plugins.is_panel_open = true;
+    iced::Task::none()
 }
 
 fn command_answered(
@@ -631,7 +712,8 @@ fn submit_import(state: &mut State) -> iced::Task<Message> {
     );
     let plugin = installed.manifest.name.clone();
     let digest = installed.digest.clone();
-    let withholdings = state.plugins.withholdings;
+    // An import is handed no index: its lease guards nothing.
+    let lease = mneme_desktop::notes::workers::plugins::Lease::default();
     iced::Task::perform(
         async move {
             let (files, omitted) = picked(&paths);
@@ -643,6 +725,7 @@ fn submit_import(state: &mut State) -> iced::Task<Message> {
                     call: mneme_notes::vault::plugins::Call::Import,
                     input: request.clone(),
                     index: None,
+                    lease: mneme_desktop::notes::workers::plugins::Lease::default(),
                     limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
                 },
             );
@@ -653,7 +736,7 @@ fn submit_import(state: &mut State) -> iced::Task<Message> {
                 plugin,
                 digest,
                 call: mneme_notes::vault::plugins::Call::Import,
-                withholdings,
+                lease,
                 definition: None,
                 request,
                 omitted,
@@ -806,20 +889,8 @@ fn lay_out(
         .plugins
         .layouts
         .insert(definition.clone(), (request.clone(), Laying::Running));
-    let call = mneme_desktop::notes::workers::plugins::Request {
-        call: mneme_notes::vault::plugins::Call::Layout,
-        input: request,
-        index: state.index.clone(),
-        limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
-    };
-    let withholdings = state.plugins.withholdings;
-    Some(spawn(
-        installed,
-        standing,
-        call,
-        Some(definition),
-        withholdings,
-    ))
+    let call = index_request(state, mneme_notes::vault::plugins::Call::Layout, request);
+    Some(spawn(installed, standing, call, Some(definition)))
 }
 
 /// Drop the waiting edits whose text a newly read index already holds: the

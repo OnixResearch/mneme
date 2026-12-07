@@ -112,31 +112,24 @@ impl DocumentBounds {
                 super::CONTEXT_RECORD_BOUND
             ));
         }
-        let mut placed = std::collections::BTreeMap::new();
-        let mut reads = std::collections::BTreeMap::new();
-        for record in &changes.added {
-            if record.kind != mneme_core::RecordKind::Document {
-                continue;
-            }
-            let Ok(view) = mneme_doc::DocumentView::parse(record.clone()) else {
-                return Err("a changed document is not readable".to_owned());
-            };
-            if !view.includes.is_empty() {
-                return Err("a changed document includes other sources".to_owned());
-            }
-            if !view.source_is_pinned {
-                if !matches!(points.current_revision(view.source.source), Ok(Ok(Some(_)))) {
-                    return Err("a changed document's source is missing".to_owned());
-                }
-                reads.insert(record.record_id, view.source.source);
-            }
-            placed.insert(record.record_id, view.path);
-        }
+        let (placed, reads) = added_documents(changes, points)?;
         let mut next = self.clone();
         next.records = records;
         next.unpinned_after(changes, reads)?;
         next.pins = ContextPins::after(&self.pins, changes, points)?;
-        let mut moved: std::collections::BTreeMap<mneme_core::RecordId, Option<String>> = changes
+        next.paths_after(changes, placed)?;
+        Ok(next)
+    }
+
+    /// Move the logical paths past `changes`, given the path each added
+    /// document now has; why a full read refuses the later revision when
+    /// two current documents share one path.
+    fn paths_after(
+        &mut self,
+        changes: &mneme_store::RevisionDelta,
+        placed: Placed,
+    ) -> Result<(), String> {
+        let mut moved: Placed = changes
             .removed
             .iter()
             .filter(|record| record.kind == mneme_core::RecordKind::Document)
@@ -145,10 +138,10 @@ impl DocumentBounds {
         moved.extend(placed);
         moved.retain(|document, path| self.path_of.get(document) != path.as_ref());
         if moved.is_empty() {
-            return Ok(next);
+            return Ok(());
         }
-        let paths = std::sync::Arc::make_mut(&mut next.paths);
-        let path_of = std::sync::Arc::make_mut(&mut next.path_of);
+        let paths = std::sync::Arc::make_mut(&mut self.paths);
+        let path_of = std::sync::Arc::make_mut(&mut self.path_of);
         for document in moved.keys() {
             if let Some(old) = path_of.remove(document) {
                 paths.remove(&old);
@@ -163,7 +156,7 @@ impl DocumentBounds {
             }
             path_of.insert(document, path);
         }
-        Ok(next)
+        Ok(())
     }
 
     /// Move the unpinned sources past `changes`, given the unpinned source
@@ -223,6 +216,43 @@ impl DocumentBounds {
         }
         Ok(())
     }
+}
+
+/// The logical path of each document, `None` for a document without one.
+type Placed = std::collections::BTreeMap<mneme_core::RecordId, Option<String>>;
+
+/// The source each document reads unpinned.
+type Unpinned = std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordId>;
+
+/// The path of each document `changes` adds, and the source each added
+/// document reads unpinned; why a full read must decide the later revision
+/// when an added document cannot be read, includes other sources, or reads
+/// a missing source unpinned.
+fn added_documents(
+    changes: &mneme_store::RevisionDelta,
+    points: &mut super::points::PointReads<'_>,
+) -> Result<(Placed, Unpinned), String> {
+    let mut placed = std::collections::BTreeMap::new();
+    let mut reads = std::collections::BTreeMap::new();
+    for record in &changes.added {
+        if record.kind != mneme_core::RecordKind::Document {
+            continue;
+        }
+        let Ok(view) = mneme_doc::DocumentView::parse(record.clone()) else {
+            return Err("a changed document is not readable".to_owned());
+        };
+        if !view.includes.is_empty() {
+            return Err("a changed document includes other sources".to_owned());
+        }
+        if !view.source_is_pinned {
+            if !matches!(points.current_revision(view.source.source), Ok(Ok(Some(_)))) {
+                return Err("a changed document's source is missing".to_owned());
+            }
+            reads.insert(record.record_id, view.source.source);
+        }
+        placed.insert(record.record_id, view.path);
+    }
+    Ok((placed, reads))
 }
 
 /// The revision of one visited source pin. A pin of its record's current
@@ -319,41 +349,17 @@ impl ContextPins {
     /// changed or forgotten source record is walked again. A record's
     /// history is loaded when a visited pin names it at a revision other
     /// than its current one; its size is read again for every changed
-    /// record and every record whose visited pins changed.
+    /// record and every record whose visited pins changed. The aggregate
+    /// history bound is enforced as the histories are read, before each
+    /// further one is requested (see [`ContextPins::history_sizes`] and the
+    /// running total of [`super::points::PointReads`]), so a delta never
+    /// loads history far past what a full read admits.
     fn after(
         pins: &std::sync::Arc<ContextPins>,
         changes: &mneme_store::RevisionDelta,
         points: &mut super::points::PointReads<'_>,
     ) -> Result<std::sync::Arc<ContextPins>, String> {
-        let changed = || {
-            changes
-                .removed
-                .iter()
-                .map(|record| (record.record_id, record.kind))
-                .chain(
-                    changes
-                        .added
-                        .iter()
-                        .map(|record| (record.record_id, record.kind)),
-                )
-        };
-        let mut documents: std::collections::BTreeSet<mneme_core::RecordId> = changed()
-            .filter(|(_, kind)| *kind == mneme_core::RecordKind::Document)
-            .map(|(record, _)| record)
-            .collect();
-        let mut sources: std::collections::BTreeSet<mneme_core::RecordId> = changed()
-            .filter(|(_, kind)| *kind == mneme_core::RecordKind::SourceRevision)
-            .map(|(record, _)| record)
-            .collect();
-        // A forgotten identity is listed by no read, document or source.
-        documents.extend(changes.forgotten_identities.iter().copied());
-        sources.extend(changes.forgotten_identities.iter().copied());
-        sources.extend(
-            changes
-                .forgotten_revisions
-                .iter()
-                .map(|(record, _)| *record),
-        );
+        let (documents, sources) = changed_records(changes);
         if documents.is_empty() && sources.is_empty() {
             return Ok(std::sync::Arc::clone(pins));
         }
@@ -368,10 +374,39 @@ impl ContextPins {
             walk.extend(pins.readers.get(source).into_iter().flatten().copied());
         }
         let mut records = sources;
+        let walked = pins.walked_again(walk, points, &mut records)?;
+        let mut next = (!walked.is_empty()).then(|| (**pins).clone());
+        if let Some(next) = next.as_mut() {
+            for (document, visited) in walked {
+                next.set(document, visited);
+            }
+        }
+        let sizes = pins.history_sizes(next.as_ref(), records, points)?;
+        if !sizes.is_empty() {
+            let next = next.get_or_insert_with(|| (**pins).clone());
+            for (record, size) in sizes {
+                next.set_history(record, size);
+            }
+        }
+        match next {
+            Some(next) => next.within_bounds().map(std::sync::Arc::new),
+            None => Ok(std::sync::Arc::clone(pins)),
+        }
+    }
+
+    /// Walk each of `documents` again by point reads; the documents whose
+    /// visited pins changed, with their new pins, adding every record their
+    /// pins name before or after to `records`.
+    fn walked_again(
+        &self,
+        documents: std::collections::BTreeSet<mneme_core::RecordId>,
+        points: &mut super::points::PointReads<'_>,
+        records: &mut std::collections::BTreeSet<mneme_core::RecordId>,
+    ) -> Result<Walked, String> {
         let mut walked = Vec::new();
-        for document in walk {
+        for document in documents {
             let visited = walk_at(points, document)?;
-            let before = pins.of_document.get(&document);
+            let before = self.of_document.get(&document);
             if before == visited.as_ref() {
                 continue;
             }
@@ -379,57 +414,58 @@ impl ContextPins {
             records.extend(visited.iter().flatten().map(|(record, _)| *record));
             walked.push((document, visited));
         }
-        let mut next = (!walked.is_empty()).then(|| (**pins).clone());
-        if let Some(next) = next.as_mut() {
-            for (document, visited) in walked {
-                next.set(document, visited);
-            }
-        }
+        Ok(walked)
+    }
+
+    /// The history size of each of `records` whose size changed, read under
+    /// the pins `next` (or these pins when no walk changed).
+    ///
+    /// The running total starts from the history of every record not read
+    /// again, which the later revision keeps, and grows by each size read,
+    /// so it never exceeds the later revision's total. It is checked before
+    /// each history is requested: once it reaches the bound a full read
+    /// refuses, the delta is refused without loading another history.
+    fn history_sizes(
+        &self,
+        next: Option<&ContextPins>,
+        records: std::collections::BTreeSet<mneme_core::RecordId>,
+        points: &mut super::points::PointReads<'_>,
+    ) -> Result<Vec<(mneme_core::RecordId, usize)>, String> {
+        let current = next.unwrap_or(self);
+        let mut total = records.iter().fold(self.history, |total, record| {
+            total.saturating_sub(self.histories.get(record).copied().unwrap_or_default())
+        });
         let mut sizes = Vec::new();
         for record in records {
-            let current = next.as_ref().unwrap_or(&**pins);
             let size = if current.reads_history_of(record) {
-                match points.current_revision(record) {
-                    Ok(Ok(Some(_))) => match points.history_size(record) {
-                        Ok(Ok(size)) => size,
-                        Ok(Err(reason)) => return Err(reason),
-                        Err(error) => return Err(error.to_string()),
-                    },
-                    Ok(Ok(None)) => 0,
-                    Ok(Err(reason)) => return Err(reason),
-                    Err(error) => return Err(error.to_string()),
+                if total >= super::CONTEXT_RECORD_BOUND {
+                    return Err(history_refusal(total));
                 }
+                history_size(points, record)?
             } else {
                 0
             };
-            if pins.histories.get(&record).copied().unwrap_or_default() != size {
+            total = total.saturating_add(size);
+            if self.histories.get(&record).copied().unwrap_or_default() != size {
                 sizes.push((record, size));
             }
         }
-        if !sizes.is_empty() {
-            let next = next.get_or_insert_with(|| (**pins).clone());
-            for (record, size) in sizes {
-                next.set_history(record, size);
-            }
-        }
-        let Some(next) = next else {
-            return Ok(std::sync::Arc::clone(pins));
-        };
-        if next.visits.len() > super::CONTEXT_RECORD_BOUND {
+        Ok(sizes)
+    }
+
+    /// These pins, or why a full read refuses a revision visiting them.
+    fn within_bounds(self) -> Result<ContextPins, String> {
+        if self.visits.len() > super::CONTEXT_RECORD_BOUND {
             return Err(format!(
                 "a document read visits {} source pins, beyond the {}-pin bound of one document read",
-                next.visits.len(),
+                self.visits.len(),
                 super::CONTEXT_RECORD_BOUND
             ));
         }
-        if next.history >= super::CONTEXT_RECORD_BOUND {
-            return Err(format!(
-                "a document read loads {} retained source revisions, at the {}-revision history bound of one document read",
-                next.history,
-                super::CONTEXT_RECORD_BOUND
-            ));
+        if self.history >= super::CONTEXT_RECORD_BOUND {
+            return Err(history_refusal(self.history));
         }
-        Ok(std::sync::Arc::new(next))
+        Ok(self)
     }
 
     /// Replace the pins `document`'s walk visits.
@@ -483,6 +519,76 @@ impl ContextPins {
             .take_while(|((visited, _), _)| *visited == record)
             .any(|((_, revision), _)| matches!(revision, Revision::At(_)))
     }
+}
+
+/// The documents walked again whose visited pins changed, with their pins
+/// now, `None` for a document no longer current.
+type Walked = Vec<(
+    mneme_core::RecordId,
+    Option<std::collections::BTreeSet<Pin>>,
+)>;
+
+/// The documents and the source records `changes` touches, a forgotten
+/// identity among both, since no read lists it as either.
+fn changed_records(
+    changes: &mneme_store::RevisionDelta,
+) -> (
+    std::collections::BTreeSet<mneme_core::RecordId>,
+    std::collections::BTreeSet<mneme_core::RecordId>,
+) {
+    let mut documents = std::collections::BTreeSet::new();
+    let mut sources = std::collections::BTreeSet::new();
+    let removed = changes
+        .removed
+        .iter()
+        .map(|record| (record.record_id, record.kind));
+    let added = changes
+        .added
+        .iter()
+        .map(|record| (record.record_id, record.kind));
+    for (record, kind) in removed.chain(added) {
+        if kind == mneme_core::RecordKind::Document {
+            documents.insert(record);
+        } else if kind == mneme_core::RecordKind::SourceRevision {
+            sources.insert(record);
+        }
+    }
+    documents.extend(changes.forgotten_identities.iter().copied());
+    sources.extend(changes.forgotten_identities.iter().copied());
+    sources.extend(
+        changes
+            .forgotten_revisions
+            .iter()
+            .map(|(record, _)| *record),
+    );
+    (documents, sources)
+}
+
+/// The retained revisions a full read loads for `record`: none when it is
+/// no current source record.
+fn history_size(
+    points: &mut super::points::PointReads<'_>,
+    record: mneme_core::RecordId,
+) -> Result<usize, String> {
+    match points.current_revision(record) {
+        Ok(Ok(Some(_))) => match points.history_size(record) {
+            Ok(Ok(size)) => Ok(size),
+            Ok(Err(reason)) => Err(reason),
+            Err(error) => Err(error.to_string()),
+        },
+        Ok(Ok(None)) => Ok(0),
+        Ok(Err(reason)) => Err(reason),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Why a full read refuses a revision whose document context loads
+/// `history` retained source revisions.
+fn history_refusal(history: usize) -> String {
+    format!(
+        "a document read loads {history} retained source revisions, at the {}-revision history bound of one document read",
+        super::CONTEXT_RECORD_BOUND
+    )
 }
 
 /// Walk `root` through `view` as a full read does, adding the pins it visits

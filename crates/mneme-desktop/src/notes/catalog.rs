@@ -425,8 +425,9 @@ fn is_moved_failure(failure: &mneme_store::Failure) -> bool {
 /// restore, a moved erasure barrier, a suppression, a cryptographic erasure,
 /// a missing retention participant, a denied scope), cannot vouch for it (a
 /// missing, corrupt or mismatched blob or ledger), a full document read
-/// refuses the committed state, or the workspace kept moving under every
-/// attempt. Every holder of an earlier index, the vault's cache and the
+/// refuses the committed state (a retained history beyond the engine's
+/// bound included), or the workspace kept moving under every attempt.
+/// Every holder of an earlier index, the vault's cache and the
 /// shell's installed index alike, drops it on such a failure; any other
 /// failure (I/O, a malformed draft) leaves the last served index current.
 pub fn withholds_index(error: &crate::model::UiError) -> bool {
@@ -462,6 +463,7 @@ pub fn withholds_index(error: &crate::model::UiError) -> bool {
             | mneme_store::Failure::MissingSource { .. }
             | mneme_store::Failure::SourceLengthMismatch { .. }
             | mneme_store::Failure::Integrity { .. }
+            | mneme_store::Failure::HistoryLimitExceeded
     )
 }
 
@@ -803,16 +805,10 @@ impl super::Vault {
             Err(reason) => return self.rebuild(workspace, state, drafts, reason),
         };
         let suppressions = workspace.active_suppressions()?;
-        let mut found = Vec::with_capacity(affected.len());
-        for document in &affected {
-            match points.document(*document, &self.scope)? {
-                points::Point::Present(note) => found.push(*note),
-                points::Point::Absent => {}
-                points::Point::Unknown(reason) => {
-                    return self.rebuild(workspace, state, drafts, reason);
-                }
-            }
-        }
+        let found = match read_affected(&mut points, &affected, &self.scope)? {
+            Ok(found) => found,
+            Err(reason) => return self.rebuild(workspace, state, drafts, reason),
+        };
         let sources = points.sources(&found, &suppressions);
         let view = if sources.iter().any(references_media) {
             match recognition_at(workspace, state)? {
@@ -841,21 +837,7 @@ impl super::Vault {
         });
         let reread: std::collections::BTreeSet<mneme_core::RecordId> =
             upserted.iter().map(|note| note.document).collect();
-        // On an index that omitted notes, any note named here may have been
-        // one of the omitted ones, so it is passed on and the delta refused.
-        let removed: Vec<mneme_core::RecordId> = affected
-            .iter()
-            .filter(|document| {
-                !reread.contains(*document)
-                    && (index.note(**document).is_some() || index.is_truncated())
-            })
-            .copied()
-            .collect();
-        let dropped = removed
-            .iter()
-            .filter(|document| index.note(**document).is_some())
-            .copied()
-            .collect();
+        let (removed, dropped) = removed_notes(index, &affected, &reread);
         let delta = mneme_notes::ports::CatalogDelta {
             from: index.key().clone(),
             key: state.key(&self.scope),
@@ -884,6 +866,49 @@ impl super::Vault {
             },
         ))
     }
+}
+
+/// Read each affected document of `scope` by point reads: the notes found,
+/// or why the whole catalog must be read again.
+fn read_affected(
+    points: &mut points::PointReads<'_>,
+    affected: &std::collections::BTreeSet<mneme_core::RecordId>,
+    scope: &mneme_core::ScopeId,
+) -> Result<Result<Vec<points::PointNote>, String>, crate::model::UiError> {
+    let mut found = Vec::with_capacity(affected.len());
+    for document in affected {
+        match points.document(*document, scope)? {
+            points::Point::Present(note) => found.push(*note),
+            points::Point::Absent => {}
+            points::Point::Unknown(reason) => return Ok(Err(reason)),
+        }
+    }
+    Ok(Ok(found))
+}
+
+/// The affected notes not read again that a delta removes from `index`,
+/// and those of them the index held. On an index that omitted notes, any
+/// such note may have been one of the omitted ones, so it is passed on and
+/// the delta refused.
+fn removed_notes(
+    index: &mneme_notes::vault::NoteIndex,
+    affected: &std::collections::BTreeSet<mneme_core::RecordId>,
+    reread: &std::collections::BTreeSet<mneme_core::RecordId>,
+) -> (Vec<mneme_core::RecordId>, Vec<mneme_core::RecordId>) {
+    let removed: Vec<mneme_core::RecordId> = affected
+        .iter()
+        .filter(|document| {
+            !reread.contains(*document)
+                && (index.note(**document).is_some() || index.is_truncated())
+        })
+        .copied()
+        .collect();
+    let dropped = removed
+        .iter()
+        .filter(|document| index.note(**document).is_some())
+        .copied()
+        .collect();
+    (removed, dropped)
 }
 
 /// The source readers after a delta: each reread note reads the sources it
@@ -972,45 +997,22 @@ fn affected_documents(
                 .iter()
                 .map(|record| (record.record_id, record.kind)),
         );
-    let index = &cached.index;
     let before = &*cached.media;
-    let chains_known = before.chains_known && media.chains_known;
-    let mut affected = std::collections::BTreeSet::new();
-    let mut captures = std::collections::BTreeSet::new();
-    let mut is_any_media = false;
+    let mut reached = Reached::default();
     for (record, kind) in changed {
         match kind {
             mneme_core::RecordKind::Document => {
-                affected.insert(record);
+                reached.affected.insert(record);
             }
             mneme_core::RecordKind::RetentionDirective => {
                 return Err("a retention directive changed".to_owned());
             }
             mneme_core::RecordKind::SourceRevision => {
-                if !cached.sources.incomplete.is_empty() {
-                    return Err(
-                        "a source changed while a note's source ancestry exceeds its bound"
-                            .to_owned(),
-                    );
-                }
-                if before.is_lineage_cut || media.is_lineage_cut {
-                    return Err(
-                        "a source changed while a recognized text's lineage exceeds its bound"
-                            .to_owned(),
-                    );
-                }
-                affected.extend(cached.sources.readers(record));
-                affected.extend(index.media_dependents_of(record));
-                captures.extend(before.captures_reached(record));
-                captures.extend(media.captures_reached(record));
-                let is_unknown = !before.knows(record) && !media.knows(record);
-                if !chains_known && is_unknown && may_locate_segment(added.get(&record).copied()) {
-                    is_any_media = true;
-                }
+                reached.source(record, added.get(&record).copied(), cached, media)?;
             }
             mneme_core::RecordKind::RecognitionRun | mneme_core::RecordKind::RecognitionSegment => {
-                captures.extend(before.captures_reached(record));
-                captures.extend(media.captures_reached(record));
+                reached.captures.extend(before.captures_reached(record));
+                reached.captures.extend(media.captures_reached(record));
             }
             mneme_core::RecordKind::Entity
             | mneme_core::RecordKind::Relation
@@ -1026,13 +1028,73 @@ fn affected_documents(
             | mneme_core::RecordKind::Comment => {}
         }
     }
-    for capture in captures {
-        affected.extend(index.media_dependents_of(capture));
+    Ok(reached.notes(&cached.index))
+}
+
+/// What the changed records reach: the notes they affect directly, the
+/// captures whose embedding notes they affect, and whether they may affect
+/// every note that reads media.
+#[derive(Default)]
+struct Reached {
+    affected: std::collections::BTreeSet<mneme_core::RecordId>,
+    captures: std::collections::BTreeSet<mneme_core::RecordId>,
+    is_any_media: bool,
+}
+
+impl Reached {
+    /// Add what a change to source record `record`, `added` as it is now
+    /// when it is still current, reaches through the maps before the change
+    /// (`cached`) and after it (`media`); why a full read must decide when
+    /// some ancestry or lineage the change may reach is unknown.
+    fn source(
+        &mut self,
+        record: mneme_core::RecordId,
+        added: Option<&mneme_core::RecordEnvelope>,
+        cached: &CachedIndex,
+        media: &media::MediaReaders,
+    ) -> Result<(), String> {
+        let before = &*cached.media;
+        if !cached.sources.incomplete.is_empty() {
+            return Err(
+                "a source changed while a note's source ancestry exceeds its bound".to_owned(),
+            );
+        }
+        if before.is_lineage_cut || media.is_lineage_cut {
+            return Err(
+                "a source changed while a recognized text's lineage exceeds its bound".to_owned(),
+            );
+        }
+        self.affected.extend(cached.sources.readers(record));
+        self.affected
+            .extend(cached.index.media_dependents_of(record));
+        self.captures.extend(before.captures_reached(record));
+        self.captures.extend(media.captures_reached(record));
+        let are_chains_known = before.chains_known && media.chains_known;
+        let is_unknown = !before.knows(record) && !media.knows(record);
+        if !are_chains_known && is_unknown && may_locate_segment(added) {
+            self.is_any_media = true;
+        }
+        Ok(())
     }
-    if is_any_media {
-        affected.extend(index.media_dependents());
+
+    /// The notes of `index` the changes reach.
+    fn notes(
+        self,
+        index: &mneme_notes::vault::NoteIndex,
+    ) -> std::collections::BTreeSet<mneme_core::RecordId> {
+        let Reached {
+            mut affected,
+            captures,
+            is_any_media,
+        } = self;
+        for capture in captures {
+            affected.extend(index.media_dependents_of(capture));
+        }
+        if is_any_media {
+            affected.extend(index.media_dependents());
+        }
+        affected
     }
-    Ok(affected)
 }
 
 /// Whether a changed source no map names may be a processed derivative a

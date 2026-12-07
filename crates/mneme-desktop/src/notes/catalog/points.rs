@@ -39,6 +39,12 @@ enum Lookup {
 /// The same reads walk the source pins of any document, of any scope, for
 /// the aggregate bounds of a full read (see [`super::bounds`]): the pins a
 /// walk visits, and the size of each retained history it loads.
+///
+/// Every history these reads load is one a full read of the same revision
+/// loads too, so the retained revisions they hold in all are a lower bound
+/// of the full read's history. Once that total reaches the bound a full
+/// read refuses, no further history is requested: the delta is refused and
+/// decided by a full read, instead of materializing history past the bound.
 pub(super) struct PointReads<'w> {
     workspace: &'w mneme_store::Workspace,
     revision: mneme_core::WorkspaceRevisionId,
@@ -55,6 +61,8 @@ pub(super) struct PointReads<'w> {
     >,
     /// The retained revisions of each record whose history was loaded.
     histories: std::collections::BTreeMap<mneme_core::RecordId, usize>,
+    /// The retained revisions loaded in all.
+    loaded: usize,
 }
 
 /// A source revision one walk visited, by exact pin.
@@ -77,6 +85,7 @@ impl<'w> PointReads<'w> {
             current: std::collections::BTreeMap::new(),
             history: std::collections::BTreeMap::new(),
             histories: std::collections::BTreeMap::new(),
+            loaded: 0,
         }
     }
 
@@ -140,7 +149,9 @@ impl<'w> PointReads<'w> {
             Ok(_) => return Ok(Err("a source whose history is read is missing".to_owned())),
             Err(reason) => return Ok(Err(reason)),
         };
-        self.load_history(&current)?;
+        if let Err(reason) = self.load_history(&current)? {
+            return Ok(Err(reason));
+        }
         Ok(Ok(self.histories.get(&record).copied().unwrap_or_default()))
     }
 
@@ -254,7 +265,9 @@ impl<'w> PointReads<'w> {
             let pinned = if current.revision_id == revision {
                 Some(current)
             } else {
-                self.load_history(&current)?;
+                if let Err(reason) = self.load_history(&current)? {
+                    return Ok(Err(reason));
+                }
                 self.history.get(&(source, revision)).cloned()
             };
             if let Some(parent) = pinned
@@ -268,13 +281,21 @@ impl<'w> PointReads<'w> {
     }
 
     /// Load the retained history of one source record, once, and count its
-    /// retained revisions.
+    /// retained revisions; why a full read must decide the revision when the
+    /// histories loaded so far already reach the bound of one document read.
     fn load_history(
         &mut self,
         current: &mneme_core::RecordEnvelope,
-    ) -> Result<(), crate::model::UiError> {
+    ) -> Result<Result<(), String>, crate::model::UiError> {
         if self.histories.contains_key(&current.record_id) {
-            return Ok(());
+            return Ok(Ok(()));
+        }
+        if self.loaded >= super::CONTEXT_RECORD_BOUND {
+            return Ok(Err(format!(
+                "the point reads loaded {} retained source revisions, at the {}-revision history bound of one document read",
+                self.loaded,
+                super::CONTEXT_RECORD_BOUND
+            )));
         }
         let snapshot = self.snapshot(vec![current.clone()]);
         let loaded = self.workspace.record_histories_of(
@@ -288,7 +309,8 @@ impl<'w> PointReads<'w> {
                 .insert((record.record_id, record.revision_id), record);
         }
         self.histories.insert(current.record_id, revisions.len());
-        Ok(())
+        self.loaded = self.loaded.saturating_add(revisions.len());
+        Ok(Ok(()))
     }
 
     /// A snapshot of the read revision holding `records`.

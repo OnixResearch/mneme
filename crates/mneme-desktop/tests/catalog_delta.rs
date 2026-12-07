@@ -357,6 +357,52 @@ fn recognize_from(
     words: &str,
     start: u64,
 ) -> Fallible<Recognized> {
+    let (digest, clock) = audio_of(root, capture)?;
+    let text = mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes(random_identity()?),
+        mneme_core::RevisionId::from_bytes(random_identity()?),
+    );
+    let last = u64::try_from(words.len())?.saturating_sub(1);
+    let recognized = Recognized {
+        capture,
+        digest,
+        clock,
+        text,
+        run: mneme_core::RecordId::from_bytes(random_identity()?),
+        segment: mneme_core::RecordId::from_bytes(random_identity()?),
+        segment_revision: mneme_core::RevisionId::from_bytes(random_identity()?),
+        span: mneme_core::SourceSpan::new(0, last)?,
+    };
+    let (text_record, text_blob) = mneme_memory::build_recognized_source(
+        text.source(),
+        text.revision(),
+        scope,
+        mneme_memory::SourceOptions {
+            bytes: words.as_bytes(),
+            media_type: "text/plain; charset=utf-8",
+            entity: None,
+            path_hint: None,
+        },
+        from,
+    )?;
+    let records = vec![
+        text_record,
+        run_record(scope, &recognized, words)?,
+        segment_record(scope, &recognized, recognized.segment_revision, start)?,
+    ];
+    if from == capture {
+        commit_memory(root, scope, records, vec![text_blob])?;
+    } else {
+        commit_with_blobs(root, scope, records, vec![text_blob])?;
+    }
+    Ok(recognized)
+}
+
+/// The digest of capture `capture`'s audio, with its clock and length.
+fn audio_of(
+    root: &std::path::Path,
+    capture: mneme_core::SourcePin,
+) -> Fallible<(mneme_core::ContentDigest, (mneme_core::TimeBase, u64))> {
     let workspace = mneme_store::Workspace::open(root, config())?;
     let original = workspace
         .current_record(capture.source())?
@@ -371,99 +417,55 @@ fn recognize_from(
     else {
         return Err("the capture is not audio".into());
     };
-    let clock = (time_base, duration_ticks);
-    let digest = match original.content {
-        mneme_core::SourceContent::Retained(retained) => retained.digest(),
-        mneme_core::SourceContent::Unavailable { reason } => return Err(reason.into()),
-    };
-    let text = mneme_core::SourcePin::new(
-        mneme_core::RecordId::from_bytes(random_identity()?),
-        mneme_core::RevisionId::from_bytes(random_identity()?),
-    );
-    let run = mneme_core::RecordId::from_bytes(random_identity()?);
-    let segment = mneme_core::RecordId::from_bytes(random_identity()?);
-    let segment_revision = mneme_core::RevisionId::from_bytes(random_identity()?);
-    let last = u64::try_from(words.len())?.saturating_sub(1);
-    let span = mneme_core::SourceSpan::new(0, last)?;
-    let (text_record, text_blob) = mneme_memory::build_recognized_source(
-        text.source(),
-        text.revision(),
-        scope,
-        mneme_memory::SourceOptions {
-            bytes: words.as_bytes(),
-            media_type: "text/plain; charset=utf-8",
-            entity: None,
-            path_hint: None,
-        },
-        from,
-    )?;
-    let run_record = mneme_memory::build_recognition_run(
-        run,
+    match original.content {
+        mneme_core::SourceContent::Retained(retained) => {
+            Ok((retained.digest(), (time_base, duration_ticks)))
+        }
+        mneme_core::SourceContent::Unavailable { reason } => Err(reason.into()),
+    }
+}
+
+/// The run of `recognized`, which output `words`.
+fn run_record(
+    scope: &mneme_core::ScopeId,
+    recognized: &Recognized,
+    words: &str,
+) -> Fallible<mneme_store::RecordDraft> {
+    Ok(mneme_memory::build_recognition_run(
+        recognized.run,
         mneme_core::RevisionId::from_bytes(random_identity()?),
         scope,
         mneme_memory::RecognitionRunOptions {
             page: None,
-            input: capture,
-            input_digest: digest,
-            output: text,
+            input: recognized.capture,
+            input_digest: recognized.digest,
+            output: recognized.text,
             output_digest: mneme_core::ContentDigest::of_source_bytes(words.as_bytes()),
             model: "fixture-recognizer@sha256:01",
             runtime: "fixture-runtime",
             adapter: "fixture-adapter",
             preprocessing: "none",
             configuration: "fixture",
-            segments: &[segment],
+            segments: &[recognized.segment],
             coverage: mneme_core::RecognitionCoverage::new(1, 1)?,
             status: mneme_core::RecognitionStatus::Complete,
             scores: &[],
             alternatives: &[],
             covers: mneme_core::CapturePart::Whole,
         },
-    )?;
-    let location = audio_at(clock, start);
-    let segment_record = mneme_memory::build_recognition_segment(
-        segment,
-        segment_revision,
-        scope,
-        mneme_memory::RecognitionSegmentOptions {
-            run: Some(run),
-            text_source: text,
-            span,
-            media_source: capture,
-            media_digest: digest,
-            location: &location,
-            block: None,
-        },
-    )?;
-    let records = vec![text_record, run_record, segment_record];
-    if from == capture {
-        commit_memory(root, scope, records, vec![text_blob])?;
-    } else {
-        commit_with_blobs(root, scope, records, vec![text_blob])?;
-    }
-    Ok(Recognized {
-        capture,
-        digest,
-        clock,
-        text,
-        run,
-        segment,
-        segment_revision,
-        span,
-    })
+    )?)
 }
 
-/// Move the segment of `recognized` to `start`, as a new revision of the
-/// segment record.
-fn move_segment(
-    root: &std::path::Path,
+/// Revision `revision` of the segment of `recognized`, located `start`
+/// thousandths of the way through its capture.
+fn segment_record(
     scope: &mneme_core::ScopeId,
-    recognized: &mut Recognized,
+    recognized: &Recognized,
+    revision: mneme_core::RevisionId,
     start: u64,
-) -> Outcome {
+) -> Fallible<mneme_store::RecordDraft> {
     let location = audio_at(recognized.clock, start);
-    let revision = mneme_core::RevisionId::from_bytes(random_identity()?);
-    let mut moved = mneme_memory::build_recognition_segment(
+    Ok(mneme_memory::build_recognition_segment(
         recognized.segment,
         revision,
         scope,
@@ -476,7 +478,19 @@ fn move_segment(
             location: &location,
             block: None,
         },
-    )?;
+    )?)
+}
+
+/// Move the segment of `recognized` to `start`, as a new revision of the
+/// segment record.
+fn move_segment(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    recognized: &mut Recognized,
+    start: u64,
+) -> Outcome {
+    let revision = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let mut moved = segment_record(scope, recognized, revision, start)?;
     moved.predecessor = Some(recognized.segment_revision);
     commit_memory(root, scope, vec![moved], Vec::new())?;
     recognized.segment_revision = revision;
@@ -607,18 +621,12 @@ fn a_change_to_an_ancestor_of_recognized_text_rereads_its_embedding_notes() -> O
     )?;
     // The recognized text derives from a source no run, segment or note
     // names: only the text's lineage reaches it.
-    let ancestor_options = |bytes: &'static [u8]| mneme_memory::SourceOptions {
-        bytes,
-        media_type: "text/plain; charset=utf-8",
-        entity: None,
-        path_hint: None,
-    };
     let first = mneme_core::RevisionId::from_bytes(random_identity()?);
     let (first_record, first_blob) = mneme_memory::build_source(
         mneme_core::RecordId::from_bytes(random_identity()?),
         first,
         &cedar,
-        ancestor_options(b"first words"),
+        plain_text(b"first words"),
     )?;
     let ancestor = mneme_core::SourcePin::new(first_record.record_id, first);
     commit_memory(root, &cedar, vec![first_record], vec![first_blob])?;
@@ -631,9 +639,90 @@ fn a_change_to_an_ancestor_of_recognized_text_rereads_its_embedding_notes() -> O
         ancestor.source(),
         mneme_core::RevisionId::from_bytes(random_identity()?),
         &cedar,
-        ancestor_options(b"earlier words"),
+        plain_text(b"earlier words"),
     )?;
     later.predecessor = Some(first);
+    commit_memory(root, &cedar, vec![later], vec![later_blob])?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(reread.contains(&reader), "{reread:?}");
+    Ok(())
+}
+
+/// A new source in `scope` reading `bytes`, committed through the engine.
+fn commit_plain_source(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    bytes: &'static [u8],
+) -> Fallible<mneme_core::SourcePin> {
+    let revision = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let (record, blob) = mneme_memory::build_source(
+        mneme_core::RecordId::from_bytes(random_identity()?),
+        revision,
+        scope,
+        plain_text(bytes),
+    )?;
+    let pin = mneme_core::SourcePin::new(record.record_id, revision);
+    commit_memory(root, scope, vec![record], vec![blob])?;
+    Ok(pin)
+}
+
+fn plain_text(bytes: &'static [u8]) -> mneme_memory::SourceOptions<'static> {
+    mneme_memory::SourceOptions {
+        bytes,
+        media_type: "text/plain; charset=utf-8",
+        entity: None,
+        path_hint: None,
+    }
+}
+
+#[test]
+fn a_change_to_an_ancestor_of_the_selected_text_revision_rereads_its_embedding_notes() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let root = temp.path();
+    let vault = vault(root, cedar.clone());
+    let clip = import_audio(&vault, "Clip")?;
+    let reader = vault.create_note("Reader", mneme_notes::Format::AsciiDoc)?;
+    save(
+        &vault,
+        reader,
+        &format!("= Reader\n\n{}", embed(clip.capture)),
+    )?;
+    let recognized = recognize(root, &cedar, clip.capture, "first words", 0)?;
+    let ancestor = commit_plain_source(root, &cedar, b"other words")?;
+    refresh(&vault)?;
+    // A later revision of the run's text derives from a source the run's
+    // own output revision never reaches. The engine selects that later
+    // revision, and reads its status through its lineage.
+    let current = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let (mut text, text_blob) = mneme_memory::build_recognized_source(
+        recognized.text.source(),
+        current,
+        &cedar,
+        plain_text(b"later words"),
+        ancestor,
+    )?;
+    text.predecessor = Some(recognized.text.revision());
+    commit_with_blobs(root, &cedar, vec![text], vec![text_blob])?;
+    refresh(&vault)?;
+    let (selected, _) = selection(root, &cedar, clip.capture)?;
+    assert_eq!(
+        selected,
+        vec![mneme_core::SourcePin::new(
+            recognized.text.source(),
+            current
+        )],
+        "the run's output revision is not the selected one"
+    );
+    // Only the selected revision's lineage reaches the ancestor: a change
+    // to it must still read the note embedding the clip again.
+    let (mut later, later_blob) = mneme_memory::build_source(
+        ancestor.source(),
+        mneme_core::RevisionId::from_bytes(random_identity()?),
+        &cedar,
+        plain_text(b"changed words"),
+    )?;
+    later.predecessor = Some(ancestor.revision());
     commit_memory(root, &cedar, vec![later], vec![later_blob])?;
     let reread = reread_by(&refresh(&vault)?.1)?;
     assert!(reread.contains(&reader), "{reread:?}");
@@ -1201,6 +1290,97 @@ impl History {
         self.check(Operation::MoveSegment)
     }
 
+    /// Create a hypothesis note in the ideas scope, then promote it into the
+    /// vault's scope.
+    fn promote_one(&mut self) -> Outcome {
+        self.created = self.created.saturating_add(1);
+        let idea = self.ideas.create_note(
+            &format!("Idea {}", self.created),
+            mneme_notes::Format::AsciiDoc,
+        )?;
+        // The hypothesis commit changes no note of the vault's scope.
+        self.check(Operation::Promote)?;
+        promote(&self.root, idea, &self.cedar)?;
+        self.check(Operation::Promote)
+    }
+
+    fn create_one(&mut self) -> Outcome {
+        self.created = self.created.saturating_add(1);
+        let title = format!("Note {}", self.created);
+        let format = if self.random.chance(50) {
+            mneme_notes::Format::Markdown
+        } else {
+            mneme_notes::Format::AsciiDoc
+        };
+        let note = self.vault.create_note(&title, format)?;
+        self.notes.push(note);
+        self.check(Operation::Create)
+    }
+
+    fn edit_one(&mut self, note: mneme_core::RecordId) -> Outcome {
+        let title = self
+            .vault
+            .index()?
+            .note(note)
+            .map(|note| note.title.clone());
+        let source = self.source(&title.unwrap_or_default());
+        let mut controller = self.vault.open_note(note)?;
+        controller.set_draft(&source)?;
+        // A source equal to the committed one leaves nothing to save.
+        if controller.state().draft.is_some() {
+            controller.save_draft()?;
+        }
+        self.check(Operation::Edit)
+    }
+
+    fn rename_one(&mut self, note: mneme_core::RecordId) -> Outcome {
+        self.created = self.created.saturating_add(1);
+        let index = self.vault.index()?;
+        let extension = index
+            .note(note)
+            .and_then(|summary| summary.path.rsplit_once('.').map(|(_, ext)| ext.to_owned()))
+            .unwrap_or_else(|| "adoc".to_owned());
+        let title = format!("Note {}", self.created);
+        let path = format!("renamed-{}.{extension}", self.created);
+        self.vault.rename_note(
+            note,
+            mneme_desktop::notes::creation::RenameRequest {
+                title: &title,
+                path: &path,
+            },
+        )?;
+        self.check(Operation::Rename)
+    }
+
+    fn archive_one(&mut self, note: mneme_core::RecordId) -> Outcome {
+        let is_archived = self.vault.index()?.note(note).is_some_and(|summary| {
+            summary
+                .path
+                .starts_with(mneme_notes::linking::ARCHIVE_PREFIX)
+        });
+        if is_archived {
+            self.vault.restore_note(note)?;
+        } else {
+            self.vault.archive_note(note)?;
+        }
+        self.check(Operation::Archive)
+    }
+
+    fn forget_one(&mut self, note: mneme_core::RecordId) -> Outcome {
+        self.notes.retain(|known| *known != note);
+        let forgotten: Vec<mneme_core::SourcePin> = self
+            .clips
+            .iter()
+            .filter(|(document, _)| *document == note)
+            .map(|(_, capture)| *capture)
+            .collect();
+        self.clips.retain(|(document, _)| *document != note);
+        self.recognized
+            .retain(|recognized| !forgotten.contains(&recognized.capture));
+        self.vault.delete_note(note)?;
+        self.check(Operation::Forget)
+    }
+
     /// Apply one random operation, comparing after every commit it makes.
     /// Every failure propagates: none of these operations may be refused.
     fn operate(&mut self, operation: Operation) -> Outcome {
@@ -1209,17 +1389,7 @@ impl History {
             Operation::Recognize => return self.recognize_one(),
             Operation::Choose => return self.choose_one(),
             Operation::MoveSegment => return self.move_one(),
-            Operation::Promote => {
-                self.created = self.created.saturating_add(1);
-                let idea = self.ideas.create_note(
-                    &format!("Idea {}", self.created),
-                    mneme_notes::Format::AsciiDoc,
-                )?;
-                // The hypothesis commit changes no note of the vault's scope.
-                self.check(Operation::Promote)?;
-                promote(&self.root, idea, &self.cedar)?;
-                return self.check(Operation::Promote);
-            }
+            Operation::Promote => return self.promote_one(),
             Operation::Create
             | Operation::Edit
             | Operation::Rename
@@ -1230,80 +1400,11 @@ impl History {
         }
         let target = self.random.choose(&self.notes);
         match (operation, target) {
-            (Operation::Create, _) | (_, None) => {
-                self.created = self.created.saturating_add(1);
-                let title = format!("Note {}", self.created);
-                let format = if self.random.chance(50) {
-                    mneme_notes::Format::Markdown
-                } else {
-                    mneme_notes::Format::AsciiDoc
-                };
-                let note = self.vault.create_note(&title, format)?;
-                self.notes.push(note);
-                self.check(Operation::Create)
-            }
-            (Operation::Edit, Some(note)) => {
-                let title = self
-                    .vault
-                    .index()?
-                    .note(note)
-                    .map(|note| note.title.clone());
-                let source = self.source(&title.unwrap_or_default());
-                let mut controller = self.vault.open_note(note)?;
-                controller.set_draft(&source)?;
-                // A source equal to the committed one leaves nothing to save.
-                if controller.state().draft.is_some() {
-                    controller.save_draft()?;
-                }
-                self.check(Operation::Edit)
-            }
-            (Operation::Rename, Some(note)) => {
-                self.created = self.created.saturating_add(1);
-                let index = self.vault.index()?;
-                let extension = index
-                    .note(note)
-                    .and_then(|summary| {
-                        summary.path.rsplit_once('.').map(|(_, ext)| ext.to_owned())
-                    })
-                    .unwrap_or_else(|| "adoc".to_owned());
-                let title = format!("Note {}", self.created);
-                let path = format!("renamed-{}.{extension}", self.created);
-                self.vault.rename_note(
-                    note,
-                    mneme_desktop::notes::creation::RenameRequest {
-                        title: &title,
-                        path: &path,
-                    },
-                )?;
-                self.check(Operation::Rename)
-            }
-            (Operation::Archive, Some(note)) => {
-                let is_archived = self.vault.index()?.note(note).is_some_and(|summary| {
-                    summary
-                        .path
-                        .starts_with(mneme_notes::linking::ARCHIVE_PREFIX)
-                });
-                if is_archived {
-                    self.vault.restore_note(note)?;
-                } else {
-                    self.vault.archive_note(note)?;
-                }
-                self.check(Operation::Archive)
-            }
-            (Operation::Forget, Some(note)) => {
-                self.notes.retain(|known| *known != note);
-                let forgotten: Vec<mneme_core::SourcePin> = self
-                    .clips
-                    .iter()
-                    .filter(|(document, _)| *document == note)
-                    .map(|(_, capture)| *capture)
-                    .collect();
-                self.clips.retain(|(document, _)| *document != note);
-                self.recognized
-                    .retain(|recognized| !forgotten.contains(&recognized.capture));
-                self.vault.delete_note(note)?;
-                self.check(Operation::Forget)
-            }
+            (Operation::Create, _) | (_, None) => self.create_one(),
+            (Operation::Edit, Some(note)) => self.edit_one(note),
+            (Operation::Rename, Some(note)) => self.rename_one(note),
+            (Operation::Archive, Some(note)) => self.archive_one(note),
+            (Operation::Forget, Some(note)) => self.forget_one(note),
             (Operation::Share, Some(note)) => {
                 self.created = self.created.saturating_add(1);
                 share_source(&self.root, &self.cedar, note, self.created)?;
