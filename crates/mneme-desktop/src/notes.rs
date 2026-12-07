@@ -136,8 +136,10 @@ pub struct Vault {
     /// of reading and parsing every note again. The slot holds a shared
     /// value: a read clones the pointer and releases the lock, and a refresh
     /// replaces it only with a newer index, so concurrent readers keep the
-    /// served base while another refresh runs.
-    index_cache: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<CachedIndex>>>>,
+    /// served base while another refresh runs. The slot also numbers draft
+    /// observations, so of two reads of one revision the one that sampled
+    /// the draft store later wins.
+    index_cache: std::sync::Arc<std::sync::Mutex<IndexSlot>>,
 }
 
 /// How [`Vault::refresh_index`] produced the index it returned.
@@ -527,6 +529,7 @@ impl Vault {
         let suppressions = workspace.active_suppressions()?;
         let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
         self.catalog_from(&mut workspace, &reads, &suppressions, &drafts)
+            .map(|(catalog, _)| catalog)
     }
 
     /// Index every authorized note of the current revision. The index this
@@ -556,10 +559,18 @@ impl Vault {
     /// again, so a forgotten note never survives in the cache.
     ///
     /// The result is checked against the workspace under the engine's
-    /// eligibility guard right before it is cached and returned: when a
-    /// commit or barrier moved the workspace during the read, everything the
-    /// attempt read is discarded and the read starts again from fresh reads,
-    /// up to a bound, after which the read is refused as a conflict.
+    /// eligibility guard, on a handle opened under the guard so it reads the
+    /// restore marker as it stands then, right before it is cached, and
+    /// checked once more on another fresh handle after it is cached and
+    /// before it is returned: when a commit, barrier, restore or custody
+    /// change moved the workspace during the read or its publication,
+    /// everything the attempt read is withdrawn and discarded and the read
+    /// starts again from fresh reads, up to a bound, after which the read is
+    /// refused as a conflict.
+    ///
+    /// Every failure [`withholds_index`] names discards the cached index too,
+    /// so nothing this vault served before is served again until a read
+    /// succeeds.
     pub fn refresh_index(
         &self,
     ) -> Result<(mneme_notes::vault::NoteIndex, IndexRefresh), crate::model::UiError> {
@@ -570,26 +581,29 @@ impl Vault {
                 Ok(Attempt::Moved(reason)) => moved = reason,
                 Err(error) if is_moved(&error) => moved = error.to_string(),
                 Err(error) => {
-                    if is_restore_denial(&error) {
+                    if withholds_index(&error) {
                         self.forget_cached_index();
                     }
                     return Err(error);
                 }
             }
         }
+        self.forget_cached_index();
         Err(crate::model::UiError::Conflict(format!(
             "the workspace kept changing while the note index was read ({moved}); read it again"
         )))
     }
 
-    /// Read every authorized note of `reads` into one catalog.
+    /// Read every authorized note of `reads` into one catalog, with the
+    /// recognized-text view it was read through when a note references media.
     fn catalog_from(
         &self,
         workspace: &mut mneme_store::Workspace,
         reads: &mneme_doc::DocumentReads,
         suppressions: &[mneme_store::RetentionSuppression],
         drafts: &crate::model::views::persistence::DraftStore,
-    ) -> Result<mneme_notes::ports::Catalog, crate::model::UiError> {
+    ) -> Result<(mneme_notes::ports::Catalog, Option<mneme_memory::View>), crate::model::UiError>
+    {
         let sources = reads.list_sources_in(&self.scope);
         let view = sources
             .iter()
@@ -597,10 +611,13 @@ impl Vault {
             .then(|| crate::model::media::recognition_view(workspace, reads))
             .transpose()?;
         let notes = catalog_entries(sources, suppressions, drafts, view.as_ref(), &self.scope);
-        Ok(mneme_notes::ports::Catalog {
-            key: catalog_key(reads, &self.scope),
-            notes,
-        })
+        Ok((
+            mneme_notes::ports::Catalog {
+                key: catalog_key(reads, &self.scope),
+                notes,
+            },
+            view,
+        ))
     }
 
     /// Read the inbox of this vault's scope: the proposals waiting for a
@@ -1931,10 +1948,22 @@ const DRAFT_INVENTORY_BOUND: usize = 16_384;
 /// Source revisions followed through one note's derivation ancestry.
 const SOURCE_ANCESTRY_BOUND: usize = 256;
 
+/// Records one document read holds at most. A full read refuses a revision
+/// holding more (`mneme_doc`'s document context bound), so a delta refuses
+/// it too and the full read reports it.
+const CONTEXT_RECORD_BOUND: usize = 1_000_000;
+
+/// Processed derivatives followed from a segment's media toward its capture,
+/// as the engine maps a segment's location onto its capture.
+const MEDIA_TRANSFORM_STEPS: usize = 64;
+
 #[cfg(test)]
 thread_local! {
     /// Whole-workspace reads index refreshes made on this thread.
     static WHOLE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Work a test lands between a publication's check and its caching.
+    static BEFORE_CACHING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
 }
 
 /// Record one whole-workspace read made by an index refresh, so a test can
@@ -1944,21 +1973,44 @@ fn count_whole_read() {
     WHOLE_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
 }
 
+/// Run the work a test landed between a publication's check and its caching.
+fn before_caching() {
+    #[cfg(test)]
+    if let Some(work) = BEFORE_CACHING.with(|hook| hook.borrow_mut().take()) {
+        work();
+    }
+}
+
+/// The index a vault and its clones served last, and the number of the last
+/// draft observation a read made.
+#[derive(Default)]
+struct IndexSlot {
+    cached: Option<std::sync::Arc<CachedIndex>>,
+    observations: u64,
+}
+
 /// One served note index with the committed and custody state it was
 /// authorized under and the sources each of its notes was read from.
 struct CachedIndex {
     index: mneme_notes::vault::NoteIndex,
     /// The committed sequence of the indexed revision.
     sequence: u64,
+    /// The number of the draft observation the index's draft flags come
+    /// from: of two indexes of one revision, the later observation wins.
+    observed: u64,
     custody: Custody,
     sources: std::sync::Arc<SourceReaders>,
+    media: std::sync::Arc<MediaReaders>,
+    bounds: DocumentBounds,
 }
 
 impl CachedIndex {
-    /// Publication order: a later erasure generation, then a later commit.
-    /// An index read earlier never replaces one read later.
-    fn order(&self) -> (u64, u64) {
-        (self.custody.generation, self.sequence)
+    /// Publication order: a later erasure generation, then a later commit,
+    /// then a later draft observation. An index read earlier never replaces
+    /// one read later, including one whose draft flags were sampled later at
+    /// the same revision.
+    fn order(&self) -> (u64, u64, u64) {
+        (self.custody.generation, self.sequence, self.observed)
     }
 }
 
@@ -2019,6 +2071,11 @@ impl ReadState {
 /// The source records each indexed note's bytes were read through, its own
 /// source and that source's derivation ancestry, and the notes reading each
 /// source, so a changed source schedules every note that reads it.
+///
+/// Ancestry is followed by exact `(record, revision)` pin to a bound. A note
+/// whose ancestry was not followed to its end is recorded as incomplete: the
+/// sources it reads are then unknown, so no source change may be applied as
+/// a delta while any indexed note is incomplete.
 #[derive(Clone, Debug, Default)]
 struct SourceReaders {
     of_note: std::collections::BTreeMap<
@@ -2029,6 +2086,7 @@ struct SourceReaders {
         mneme_core::RecordId,
         std::collections::BTreeSet<mneme_core::RecordId>,
     >,
+    incomplete: std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 impl SourceReaders {
@@ -2055,6 +2113,7 @@ impl SourceReaders {
     }
 
     fn remove(&mut self, note: mneme_core::RecordId) {
+        self.incomplete.remove(&note);
         let Some(sources) = self.of_note.remove(&note) else {
             return;
         };
@@ -2076,32 +2135,492 @@ impl SourceReaders {
         let mut readers = SourceReaders::default();
         for note in &catalog.notes {
             if let Ok(view) = reads.document(note.document) {
-                readers.set(note.document, ancestry_in(reads.view(), view.source));
+                let ancestry = ancestry_in(reads.view(), view.source);
+                readers.set(note.document, ancestry.sources);
+                if !ancestry.is_complete {
+                    readers.incomplete.insert(note.document);
+                }
             }
         }
         readers
     }
 }
 
+/// The source records one note's bytes are read through.
+struct Ancestry {
+    sources: std::collections::BTreeSet<mneme_core::RecordId>,
+    /// The ancestry was followed to its end, not cut at the bound.
+    is_complete: bool,
+}
+
 /// The source records `pin` is read through: its source and every source it
-/// was derived from, as far as `view` holds them.
-fn ancestry_in(
-    view: &mneme_memory::View,
-    pin: mneme_doc::SourcePin,
-) -> std::collections::BTreeSet<mneme_core::RecordId> {
+/// was derived from, as far as `view` holds them. The walk visits each exact
+/// `(record, revision)` pin once, so a record pinned at two revisions is
+/// followed through both, and stops at the bound with the ancestry marked
+/// incomplete rather than returning part of it as the whole.
+fn ancestry_in(view: &mneme_memory::View, pin: mneme_doc::SourcePin) -> Ancestry {
     let mut sources = std::collections::BTreeSet::new();
+    let mut visited = std::collections::BTreeSet::new();
     let mut next = Some((pin.source, pin.revision));
     while let Some((source, revision)) = next {
-        if !sources.insert(source) || sources.len() > SOURCE_ANCESTRY_BOUND {
-            break;
+        if !visited.insert((source, revision)) {
+            return Ancestry {
+                sources,
+                is_complete: true,
+            };
         }
+        if visited.len() > SOURCE_ANCESTRY_BOUND {
+            return Ancestry {
+                sources,
+                is_complete: false,
+            };
+        }
+        sources.insert(source);
         next = view
             .source_at(source, revision)
             .ok()
             .and_then(|parsed| parsed.derived_from)
             .map(|parent| (parent.source(), parent.revision()));
     }
-    sources
+    Ancestry {
+        sources,
+        is_complete: true,
+    }
+}
+
+/// The recognition records that reach each capture's selected text, kept
+/// apart from the notes reading sources, so a change to any candidate
+/// output of a capture, selected or an alternative, schedules every note
+/// embedding that capture, under the selection before the change and after.
+///
+/// - `runs`: each recognition run, with the text it outputs and the capture
+///   it reads;
+/// - `outputs`: each text any run outputs, with the runs naming it, so the
+///   captures a text is a candidate of are known whether or not it is
+///   selected;
+/// - `segments`: each recognition segment, with the text it aligns;
+/// - `through`: each source a segment's location is mapped through on its
+///   way to the capture, with those captures.
+///
+/// `through` is read from a recognized-text view. A segment added without
+/// one, located on media other than its capture, leaves it unknown
+/// (`chains_known` false) until the next such view.
+#[derive(Clone, Debug, Default)]
+struct MediaReaders {
+    runs: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        (mneme_core::RecordId, mneme_core::RecordId),
+    >,
+    outputs: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeSet<mneme_core::RecordId>,
+    >,
+    segments: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordId>,
+    through: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeSet<mneme_core::RecordId>,
+    >,
+    chains_known: bool,
+}
+
+impl MediaReaders {
+    /// Every run and segment `view` holds, with the location chains of the
+    /// segments when `view` is the view recognized text is read through.
+    fn of_view(view: &mneme_memory::View, has_chains: bool) -> MediaReaders {
+        let mut media = MediaReaders {
+            chains_known: has_chains,
+            ..MediaReaders::default()
+        };
+        let records = &view.snapshot().records;
+        for record in records {
+            if record.kind == mneme_core::RecordKind::RecognitionRun
+                && let Ok(run) = mneme_memory::RecognitionRunView::parse(record.clone())
+            {
+                media.add_run(&run);
+            }
+        }
+        for record in records {
+            if record.kind != mneme_core::RecordKind::RecognitionSegment {
+                continue;
+            }
+            let Ok(segment) = mneme_memory::RecognitionSegmentView::parse(record.clone()) else {
+                continue;
+            };
+            media
+                .segments
+                .insert(segment.record.record_id, segment.text_source.source());
+            if has_chains {
+                let captures = media.captures_of_text(segment.text_source.source());
+                for source in location_chain(view, segment.media_source) {
+                    media
+                        .through
+                        .entry(source)
+                        .or_default()
+                        .extend(captures.iter().copied());
+                }
+            }
+        }
+        media
+    }
+
+    fn add_run(&mut self, run: &mneme_memory::RecognitionRunView) {
+        let record = run.record.record_id;
+        self.runs
+            .insert(record, (run.output.source(), run.input.source()));
+        self.outputs
+            .entry(run.output.source())
+            .or_default()
+            .insert(record);
+    }
+
+    fn remove_run(&mut self, record: mneme_core::RecordId) {
+        let Some((output, _)) = self.runs.remove(&record) else {
+            return;
+        };
+        if let Some(runs) = self.outputs.get_mut(&output) {
+            runs.remove(&record);
+            if runs.is_empty() {
+                self.outputs.remove(&output);
+            }
+        }
+    }
+
+    /// The captures `text` is a candidate output of, through any run.
+    fn captures_of_text(
+        &self,
+        text: mneme_core::RecordId,
+    ) -> std::collections::BTreeSet<mneme_core::RecordId> {
+        self.outputs
+            .get(&text)
+            .into_iter()
+            .flatten()
+            .filter_map(|run| self.runs.get(run).map(|(_, capture)| *capture))
+            .collect()
+    }
+
+    /// The captures whose selection a change to `record` may change: as a
+    /// candidate text, a run, a segment, or a source a segment is located
+    /// through.
+    fn captures_reached(
+        &self,
+        record: mneme_core::RecordId,
+    ) -> std::collections::BTreeSet<mneme_core::RecordId> {
+        let mut captures = self.captures_of_text(record);
+        if let Some((output, capture)) = self.runs.get(&record) {
+            captures.insert(*capture);
+            captures.extend(self.captures_of_text(*output));
+        }
+        if let Some(text) = self.segments.get(&record) {
+            captures.extend(self.captures_of_text(*text));
+        }
+        captures.extend(self.through.get(&record).into_iter().flatten().copied());
+        captures
+    }
+
+    /// Whether any map names `record`.
+    fn knows(&self, record: mneme_core::RecordId) -> bool {
+        self.runs.contains_key(&record)
+            || self.outputs.contains_key(&record)
+            || self.segments.contains_key(&record)
+            || self.through.contains_key(&record)
+    }
+
+    /// The maps after `changes`, read from the changed records alone and
+    /// shared unchanged when no run or segment changed. A run or segment
+    /// that cannot be read is skipped, as the engine skips it when it
+    /// selects recognized text. The location chains of the segments added
+    /// are not followed here: a segment located on media other than its
+    /// capture leaves the chains unknown.
+    fn after(
+        media: &std::sync::Arc<MediaReaders>,
+        changes: &mneme_store::RevisionDelta,
+    ) -> std::sync::Arc<MediaReaders> {
+        let is_recognition = |kind: mneme_core::RecordKind| {
+            matches!(
+                kind,
+                mneme_core::RecordKind::RecognitionRun | mneme_core::RecordKind::RecognitionSegment
+            )
+        };
+        let changed = changes
+            .removed
+            .iter()
+            .map(|record| record.kind)
+            .chain(changes.added.iter().map(|record| record.kind))
+            .any(is_recognition);
+        if !changed {
+            return std::sync::Arc::clone(media);
+        }
+        let mut next = (**media).clone();
+        for record in &changes.removed {
+            if record.kind == mneme_core::RecordKind::RecognitionRun {
+                next.remove_run(record.record_id);
+            } else if record.kind == mneme_core::RecordKind::RecognitionSegment {
+                next.segments.remove(&record.record_id);
+            }
+        }
+        for record in changes
+            .added
+            .iter()
+            .filter(|record| record.kind == mneme_core::RecordKind::RecognitionRun)
+        {
+            if let Ok(run) = mneme_memory::RecognitionRunView::parse(record.clone()) {
+                next.add_run(&run);
+            }
+        }
+        for record in changes
+            .added
+            .iter()
+            .filter(|record| record.kind == mneme_core::RecordKind::RecognitionSegment)
+        {
+            let Ok(segment) = mneme_memory::RecognitionSegmentView::parse(record.clone()) else {
+                continue;
+            };
+            let text = segment.text_source.source();
+            next.segments.insert(record.record_id, text);
+            if !next
+                .captures_of_text(text)
+                .contains(&segment.media_source.source())
+            {
+                next.chains_known = false;
+            }
+        }
+        std::sync::Arc::new(next)
+    }
+}
+
+/// The sources a segment located on `media` is mapped through toward its
+/// capture, as [`mneme_memory::View::location_on_capture`] walks them: the
+/// media itself, then each processed derivative's origin, up to the first
+/// step the view cannot read, which is kept too since a change to it may
+/// make the walk go on.
+fn location_chain(
+    view: &mneme_memory::View,
+    media: mneme_core::SourcePin,
+) -> std::collections::BTreeSet<mneme_core::RecordId> {
+    let mut chain = std::collections::BTreeSet::new();
+    let mut pin = media;
+    for _ in 0..=MEDIA_TRANSFORM_STEPS {
+        chain.insert(pin.source());
+        match view
+            .source_at(pin.source(), pin.revision())
+            .ok()
+            .and_then(|step| step.derived_from)
+        {
+            Some(parent) => pin = parent,
+            None => break,
+        }
+    }
+    chain
+}
+
+/// What a full document read of a revision refuses, kept so a delta refuses
+/// the same revisions and the full read reports them: a revision holding
+/// more records than one document context admits, two current documents of
+/// any scope sharing one logical path, an unreadable changed document, or a
+/// document of any scope whose unpinned source is missing.
+#[derive(Clone, Debug)]
+struct DocumentBounds {
+    /// The records the revision holds, as a snapshot lists them.
+    records: usize,
+    /// Every current document's logical path, across all scopes.
+    paths: std::sync::Arc<std::collections::BTreeMap<String, mneme_core::RecordId>>,
+    /// The logical path of every current document that has one.
+    path_of: std::sync::Arc<std::collections::BTreeMap<mneme_core::RecordId, String>>,
+    /// The source record every current document reading its source's
+    /// current revision (an unpinned source) names, across all scopes.
+    unpinned:
+        std::sync::Arc<std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordId>>,
+    /// The documents reading each source unpinned.
+    unpinned_readers: std::sync::Arc<
+        std::collections::BTreeMap<
+            mneme_core::RecordId,
+            std::collections::BTreeSet<mneme_core::RecordId>,
+        >,
+    >,
+}
+
+impl DocumentBounds {
+    fn of_reads(reads: &mneme_doc::DocumentReads) -> DocumentBounds {
+        let mut paths = std::collections::BTreeMap::new();
+        let mut path_of = std::collections::BTreeMap::new();
+        for document in reads.list_documents() {
+            if let Some(path) = document.path {
+                paths.insert(path.clone(), document.document_id);
+                path_of.insert(document.document_id, path);
+            }
+        }
+        let unpinned: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordId> =
+            reads
+                .snapshot()
+                .records
+                .iter()
+                .filter(|record| record.kind == mneme_core::RecordKind::Document)
+                .filter_map(|record| mneme_doc::DocumentView::parse(record.clone()).ok())
+                .filter(|view| !view.source_is_pinned)
+                .map(|view| (view.record.record_id, view.source.source))
+                .collect();
+        let mut unpinned_readers: std::collections::BTreeMap<
+            mneme_core::RecordId,
+            std::collections::BTreeSet<mneme_core::RecordId>,
+        > = std::collections::BTreeMap::new();
+        for (document, source) in &unpinned {
+            unpinned_readers
+                .entry(*source)
+                .or_default()
+                .insert(*document);
+        }
+        DocumentBounds {
+            records: reads.snapshot().records.len(),
+            paths: std::sync::Arc::new(paths),
+            path_of: std::sync::Arc::new(path_of),
+            unpinned: std::sync::Arc::new(unpinned),
+            unpinned_readers: std::sync::Arc::new(unpinned_readers),
+        }
+    }
+
+    /// The bounds after `changes`, or why a full read must decide the later
+    /// revision. Only the changed records are read: the record count moves
+    /// by the records the delta adds and removes, and the path and source
+    /// maps by the changed documents, each copied only when it changes. A
+    /// source record leaving the workspace is looked up among the documents
+    /// reading it unpinned.
+    fn after(
+        &self,
+        changes: &mneme_store::RevisionDelta,
+        workspace: &mneme_store::Workspace,
+    ) -> Result<DocumentBounds, String> {
+        let is_forgotten = |record: &mneme_store::ManifestRecord| {
+            changes.forgotten_identities.contains(&record.record_id)
+                || changes
+                    .forgotten_revisions
+                    .contains(&(record.record_id, record.revision_id))
+        };
+        let removed = changes
+            .removed
+            .iter()
+            .filter(|record| !is_forgotten(record))
+            .count();
+        let records = self
+            .records
+            .checked_sub(removed)
+            .and_then(|kept| kept.checked_add(changes.added.len()))
+            .ok_or_else(|| {
+                "the revision delta does not match the indexed record count".to_owned()
+            })?;
+        if records > CONTEXT_RECORD_BOUND {
+            return Err(format!(
+                "the revision holds {records} records, beyond the {CONTEXT_RECORD_BOUND}-record bound of one document read"
+            ));
+        }
+        let mut placed = std::collections::BTreeMap::new();
+        let mut reads = std::collections::BTreeMap::new();
+        for record in &changes.added {
+            if record.kind != mneme_core::RecordKind::Document {
+                continue;
+            }
+            let Ok(view) = mneme_doc::DocumentView::parse(record.clone()) else {
+                return Err("a changed document is not readable".to_owned());
+            };
+            if !view.source_is_pinned {
+                let source = workspace.current_record(view.source.source);
+                if !matches!(&source, Ok(Some(source)) if source.kind == mneme_core::RecordKind::SourceRevision)
+                {
+                    return Err("a changed document's source is missing".to_owned());
+                }
+                reads.insert(record.record_id, view.source.source);
+            }
+            placed.insert(record.record_id, view.path);
+        }
+        let mut next = self.clone();
+        next.records = records;
+        next.unpinned_after(changes, reads)?;
+        let mut moved: std::collections::BTreeMap<mneme_core::RecordId, Option<String>> = changes
+            .removed
+            .iter()
+            .filter(|record| record.kind == mneme_core::RecordKind::Document)
+            .map(|record| (record.record_id, None))
+            .collect();
+        moved.extend(placed);
+        moved.retain(|document, path| self.path_of.get(document) != path.as_ref());
+        if moved.is_empty() {
+            return Ok(next);
+        }
+        let paths = std::sync::Arc::make_mut(&mut next.paths);
+        let path_of = std::sync::Arc::make_mut(&mut next.path_of);
+        for document in moved.keys() {
+            if let Some(old) = path_of.remove(document) {
+                paths.remove(&old);
+            }
+        }
+        for (document, path) in moved {
+            let Some(path) = path else {
+                continue;
+            };
+            if paths.insert(path.clone(), document).is_some() {
+                return Err("two committed documents share one logical path".to_owned());
+            }
+            path_of.insert(document, path);
+        }
+        Ok(next)
+    }
+
+    /// Move the unpinned sources past `changes`, given the unpinned source
+    /// each changed document now reads; why a full read refuses the later
+    /// revision when a source record left the workspace while a document
+    /// still reads it unpinned.
+    fn unpinned_after(
+        &mut self,
+        changes: &mneme_store::RevisionDelta,
+        reads: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordId>,
+    ) -> Result<(), String> {
+        let mut moved: std::collections::BTreeMap<
+            mneme_core::RecordId,
+            Option<mneme_core::RecordId>,
+        > = changes
+            .removed
+            .iter()
+            .filter(|record| record.kind == mneme_core::RecordKind::Document)
+            .map(|record| (record.record_id, None))
+            .collect();
+        moved.extend(
+            reads
+                .into_iter()
+                .map(|(document, source)| (document, Some(source))),
+        );
+        moved.retain(|document, source| self.unpinned.get(document) != source.as_ref());
+        if !moved.is_empty() {
+            let unpinned = std::sync::Arc::make_mut(&mut self.unpinned);
+            let readers = std::sync::Arc::make_mut(&mut self.unpinned_readers);
+            for (document, source) in moved {
+                if let Some(old) = unpinned.remove(&document)
+                    && let Some(documents) = readers.get_mut(&old)
+                {
+                    documents.remove(&document);
+                    if documents.is_empty() {
+                        readers.remove(&old);
+                    }
+                }
+                if let Some(source) = source {
+                    unpinned.insert(document, source);
+                    readers.entry(source).or_default().insert(document);
+                }
+            }
+        }
+        let added: std::collections::BTreeSet<mneme_core::RecordId> = changes
+            .added
+            .iter()
+            .map(|record| record.record_id)
+            .collect();
+        let is_read_after_leaving = changes.removed.iter().any(|record| {
+            record.kind == mneme_core::RecordKind::SourceRevision
+                && !added.contains(&record.record_id)
+                && self.unpinned_readers.contains_key(&record.record_id)
+        });
+        if is_read_after_leaving {
+            return Err("a document's unpinned source left the workspace".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// One refresh attempt's outcome.
@@ -2151,12 +2670,48 @@ fn is_moved_failure(failure: &mneme_store::Failure) -> bool {
     )
 }
 
-/// Whether an error is the engine refusing to serve content at all, as a
-/// workspace whose restore is pending does.
-fn is_restore_denial(error: &crate::model::UiError) -> bool {
+/// Whether a failed note index read means no index served before may be
+/// used any more: the engine refuses to serve the vault's content (a pending
+/// restore, a moved erasure barrier, a suppression, a cryptographic erasure,
+/// a missing retention participant, a denied scope), cannot vouch for it (a
+/// missing, corrupt or mismatched blob or ledger), a full document read
+/// refuses the committed state, or the workspace kept moving under every
+/// attempt. Every holder of an earlier index, the vault's cache and the
+/// shell's installed index alike, drops it on such a failure; any other
+/// failure (I/O, a malformed draft) leaves the last served index current.
+pub fn withholds_index(error: &crate::model::UiError) -> bool {
+    let failure = match error {
+        crate::model::UiError::Denied | crate::model::UiError::Conflict(_) => return true,
+        crate::model::UiError::Store(failure)
+        | crate::model::UiError::Document(mneme_doc::DocumentError::Store(failure))
+        | crate::model::UiError::Engine(mneme_memory::EvidenceError::Store(failure))
+        | crate::model::UiError::Document(mneme_doc::DocumentError::Engine(
+            mneme_memory::EvidenceError::Store(failure),
+        )) => failure,
+        crate::model::UiError::Document(
+            mneme_doc::DocumentError::Conflict(_)
+            | mneme_doc::DocumentError::Invalid(_)
+            | mneme_doc::DocumentError::Missing(_),
+        ) => return true,
+        crate::model::UiError::Engine(_)
+        | crate::model::UiError::Document(_)
+        | crate::model::UiError::State(_)
+        | crate::model::UiError::Io(_)
+        | crate::model::UiError::Json(_) => return false,
+    };
     matches!(
-        error,
-        crate::model::UiError::Store(mneme_store::Failure::MissingRetentionState { .. })
+        failure,
+        mneme_store::Failure::BarrierAdvanced { .. }
+            | mneme_store::Failure::RetentionSuppressed { .. }
+            | mneme_store::Failure::MissingRetentionState { .. }
+            | mneme_store::Failure::MissingRetentionParticipant { .. }
+            | mneme_store::Failure::CryptographicallyErased { .. }
+            | mneme_store::Failure::ScopeMismatch { .. }
+            | mneme_store::Failure::MissingBlob { .. }
+            | mneme_store::Failure::CorruptBlob { .. }
+            | mneme_store::Failure::MissingSource { .. }
+            | mneme_store::Failure::SourceLengthMismatch { .. }
+            | mneme_store::Failure::Integrity { .. }
     )
 }
 
@@ -2167,84 +2722,161 @@ impl Vault {
         self.index_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached
             .clone()
     }
 
     fn forget_cached_index(&self) {
-        *self
+        self.index_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached = None;
+    }
+
+    /// Number one observation of the draft store, taken right before a read
+    /// samples it; later observations number higher.
+    fn observe_drafts(&self) -> u64 {
+        let mut slot = self
             .index_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.observations = slot.observations.saturating_add(1);
+        slot.observations
+    }
+
+    /// Cache `cached` unless the slot holds an index read later.
+    fn cache_index(&self, cached: &std::sync::Arc<CachedIndex>) {
+        let mut slot = self
+            .index_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot
+            .cached
+            .as_ref()
+            .is_none_or(|existing| existing.order() < cached.order())
+        {
+            slot.cached = Some(std::sync::Arc::clone(cached));
+        }
+    }
+
+    /// Withdraw `cached` from the slot when it is still the one cached.
+    fn withdraw_index(&self, cached: &std::sync::Arc<CachedIndex>) {
+        let mut slot = self
+            .index_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot
+            .cached
+            .as_ref()
+            .is_some_and(|existing| std::sync::Arc::ptr_eq(existing, cached))
+        {
+            slot.cached = None;
+        }
     }
 
     /// One attempt: read, then check and publish.
     fn refresh_once(&self) -> Result<Attempt, crate::model::UiError> {
-        let read = {
-            let mut workspace = self.open_workspace_handle()?;
-            let state = ReadState::read(&workspace, &self.scope)?;
-            let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
-            match self.cached_index() {
-                None => self.rebuild(
-                    &mut workspace,
-                    &state,
-                    &drafts,
-                    "no index was cached".to_owned(),
-                )?,
-                Some(cached) => self.advance(&mut workspace, &state, &drafts, &cached)?,
-            }
+        let mut workspace = self.open_workspace_handle()?;
+        let state = ReadState::read(&workspace, &self.scope)?;
+        let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
+        let read = match self.cached_index() {
+            None => self.rebuild(
+                &mut workspace,
+                &state,
+                &drafts,
+                "no index was cached".to_owned(),
+            )?,
+            Some(cached) => self.advance(&mut workspace, &state, &drafts, &cached)?,
         };
         match read {
-            Read::Candidate(cached, refresh) => self.publish(*cached, refresh),
+            Read::Candidate(cached, refresh) => self.publish(&workspace, *cached, refresh),
             Read::Moved(reason) => Ok(Attempt::Moved(reason)),
         }
     }
 
     /// Check a read index against the workspace and cache it.
     ///
-    /// A fresh handle reads the restore marker as it stands now. Under the
-    /// eligibility guard no erasure barrier can land, and the head revision,
-    /// read through the restore gate, and the custody state must still be the
-    /// ones the index was read under. The index replaces the cached one only
-    /// when it is not older, so a slower concurrent read never overwrites a
-    /// newer index.
+    /// The eligibility guard is taken first, on the handle the index was read
+    /// through: no barrier commit, which takes the exclusive workspace lock,
+    /// can land while it is held. Only then is the checking handle opened, so
+    /// the restore marker it reads at open is the one standing under the
+    /// guard, not one read before it. Through that handle the head revision,
+    /// read through the restore gate, and the live custody state (erasure
+    /// generation, active-suppression digest and the scope's key-puncture
+    /// barriers) must still be the ones the index was read under.
+    ///
+    /// Not every writer that changes what may be served takes the lock the
+    /// guard opposes: marking a restore pending (`Workspace::open_restored`)
+    /// and merging portable retention (`merge_portable_retention`, from
+    /// portable ingest) commit their SQLite transactions without it, and a
+    /// key puncture records its barrier without it. So after the index is
+    /// cached, one more handle is opened, which reads the restore marker
+    /// anew, and the state is read again before the index is returned: when
+    /// any of it moved, the index is withdrawn from the cache and discarded,
+    /// or the engine's denial is returned. The index is served only as of a
+    /// moment no such writer had landed; a writer landing later changes a
+    /// token the next read compares, so the cached index is not reused.
+    /// Closing the window entirely needs those writers to take the
+    /// workspace's exclusive lock, which belongs to the engine.
+    ///
+    /// The index replaces the cached one only when it is newer, so a slower
+    /// concurrent read never overwrites a newer index or newer draft flags.
     fn publish(
         &self,
+        reader: &mneme_store::Workspace,
         cached: CachedIndex,
         refresh: IndexRefresh,
     ) -> Result<Attempt, crate::model::UiError> {
-        let workspace = self.open_workspace_handle()?;
-        let _guard = match workspace.eligibility_guard(cached.custody.generation) {
+        let _guard = match reader.eligibility_guard(cached.custody.generation) {
             Ok(guard) => guard,
             Err(failure) if is_moved_failure(&failure) => {
                 return Ok(Attempt::Moved(failure.to_string()));
             }
             Err(failure) => return Err(failure.into()),
         };
-        let current = ReadState::read(&workspace, &self.scope)?;
+        let checked = self.open_workspace_handle()?;
+        if let Some(moved) = self.moved_since(&checked, &cached)? {
+            return Ok(Attempt::Moved(moved));
+        }
+        before_caching();
+        let cached = std::sync::Arc::new(cached);
+        self.cache_index(&cached);
+        let rechecked = self
+            .open_workspace_handle()
+            .and_then(|handle| self.moved_since(&handle, &cached));
+        match rechecked {
+            Ok(None) => Ok(Attempt::Served(cached.index.clone(), refresh)),
+            Ok(Some(moved)) => {
+                self.withdraw_index(&cached);
+                Ok(Attempt::Moved(moved))
+            }
+            Err(error) => {
+                self.withdraw_index(&cached);
+                Err(error)
+            }
+        }
+    }
+
+    /// Why `cached` no longer describes the workspace `handle` reads, if it
+    /// moved: the head revision through the restore gate, which returns the
+    /// engine's denial when a restore is pending, and the custody state.
+    fn moved_since(
+        &self,
+        handle: &mneme_store::Workspace,
+        cached: &CachedIndex,
+    ) -> Result<Option<String>, crate::model::UiError> {
+        let current = ReadState::read(handle, &self.scope)?;
         if current.revision != cached.index.key().revision {
-            return Ok(Attempt::Moved(
+            return Ok(Some(
                 "a commit landed while the note index was read".to_owned(),
             ));
         }
         if current.custody != cached.custody {
-            return Ok(Attempt::Moved(
+            return Ok(Some(
                 "the retention state changed while the note index was read".to_owned(),
             ));
         }
-        let cached = std::sync::Arc::new(cached);
-        {
-            let mut slot = self
-                .index_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if slot
-                .as_ref()
-                .is_none_or(|existing| existing.order() <= cached.order())
-            {
-                *slot = Some(std::sync::Arc::clone(&cached));
-            }
-        }
-        Ok(Attempt::Served(cached.index.clone(), refresh))
+        Ok(None)
     }
 
     /// Read every authorized note of the current revision again.
@@ -2265,14 +2897,22 @@ impl Vault {
             ));
         }
         let suppressions = workspace.active_suppressions()?;
-        let catalog = self.catalog_from(workspace, &reads, &suppressions, drafts)?;
+        let observed = self.observe_drafts();
+        let (catalog, recognition) = self.catalog_from(workspace, &reads, &suppressions, drafts)?;
         let sources = SourceReaders::of_reads(&reads, &catalog);
+        let media = match &recognition {
+            Some(view) => MediaReaders::of_view(view, true),
+            None => MediaReaders::of_view(reads.view(), false),
+        };
         Ok(candidate(
             CachedIndex {
                 index: mneme_notes::vault::NoteIndex::build(catalog),
                 sequence: state.sequence,
+                observed,
                 custody: state.custody.clone(),
                 sources: std::sync::Arc::new(sources),
+                media: std::sync::Arc::new(media),
+                bounds: DocumentBounds::of_reads(&reads),
             },
             IndexRefresh::Rebuilt(reason),
         ))
@@ -2348,6 +2988,7 @@ impl Vault {
         drafts: &crate::model::views::persistence::DraftStore,
         cached: &CachedIndex,
     ) -> Result<Read, crate::model::UiError> {
+        let observed = self.observe_drafts();
         let flags = draft_changes(&cached.index, &std::collections::BTreeSet::new(), drafts);
         let index = if flags.is_empty() {
             cached.index.clone()
@@ -2369,8 +3010,11 @@ impl Vault {
             CachedIndex {
                 index,
                 sequence: state.sequence,
+                observed,
                 custody: state.custody.clone(),
                 sources: std::sync::Arc::clone(&cached.sources),
+                media: std::sync::Arc::clone(&cached.media),
+                bounds: cached.bounds.clone(),
             },
             IndexRefresh::Cached,
         ))
@@ -2386,7 +3030,14 @@ impl Vault {
         cached: &CachedIndex,
         changes: &mneme_store::RevisionDelta,
     ) -> Result<Read, crate::model::UiError> {
-        let affected = match affected_documents(changes, cached) {
+        // What a full read refuses, the delta refuses too, and the full read
+        // reports it: the error, not only the index, matches a cold read.
+        let bounds = match cached.bounds.after(changes, workspace) {
+            Ok(bounds) => bounds,
+            Err(reason) => return self.rebuild(workspace, state, drafts, reason),
+        };
+        let media = MediaReaders::after(&cached.media, changes);
+        let affected = match affected_documents(changes, cached, &media) {
             Ok(affected) => affected,
             Err(reason) => return self.rebuild(workspace, state, drafts, reason),
         };
@@ -2413,6 +3064,14 @@ impl Vault {
         } else {
             None
         };
+        // A view read for recognized text holds every run and segment, so
+        // the media maps are read from it whole; otherwise they follow the
+        // changed records, or are read from the view a full read loads.
+        let media = match &view {
+            Some(view) => std::sync::Arc::new(MediaReaders::of_view(view, true)),
+            None => media,
+        };
+        let observed = self.observe_drafts();
         let upserted = catalog_entries(sources, &suppressions, drafts, view.as_ref(), &self.scope);
         let reread: std::collections::BTreeSet<mneme_core::RecordId> =
             upserted.iter().map(|note| note.document).collect();
@@ -2448,8 +3107,11 @@ impl Vault {
             CachedIndex {
                 index: updated,
                 sequence: state.sequence,
+                observed,
                 custody: state.custody.clone(),
                 sources,
+                media,
+                bounds,
             },
             IndexRefresh::Updated {
                 reread: reread.into_iter().collect(),
@@ -2482,10 +3144,11 @@ fn readers_after(
         }
     }
     let is_unchanged = next.iter().all(|(note, sources)| {
-        readers
-            .of_note
-            .get(note)
-            .map_or(sources.is_empty(), |known| known == sources)
+        !readers.incomplete.contains(note)
+            && readers
+                .of_note
+                .get(note)
+                .map_or(sources.is_empty(), |known| known == sources)
     });
     if is_unchanged {
         return std::sync::Arc::clone(readers);
@@ -2503,19 +3166,26 @@ fn readers_after(
 /// - A changed source schedules every note reading it or deriving from it,
 ///   from the reverse map, so one changed note never hides another note
 ///   reading the same source; and every note reading it as media.
-/// - A recognition run or segment schedules the notes reading its capture or
-///   text as media.
-/// - A changed source no note reads, recognized or corrected text that may be
-///   an unselected alternative, a derived source a segment may be located
-///   on, and a removed run or segment, may change which recognized text a
-///   capture selects, so they schedule every note that reads media.
+/// - A changed recognition run, segment, candidate text (selected or an
+///   alternative) or source a segment is located through schedules the
+///   notes embedding every capture it reaches, through the media maps both
+///   before and after the change: a correction that makes an alternative
+///   preferred, a new competing run, a moved segment and a removed run all
+///   reach the captures whose selection they may change, and nothing else.
+/// - While the location chains of some segment are unknown, a changed
+///   derived source, or a source leaving that no map names, may be one a
+///   segment is located through, so it schedules every note that reads
+///   media.
 /// - Every other kind of record is never read into a catalog entry.
 ///
 /// A changed retention directive may change which sources are retained
-/// without touching a document, so it refuses the delta.
+/// without touching a document, so it refuses the delta; so does a changed
+/// source while some note's ancestry was cut at its bound, since the sources
+/// that note reads are then unknown.
 fn affected_documents(
     changes: &mneme_store::RevisionDelta,
     cached: &CachedIndex,
+    media: &MediaReaders,
 ) -> Result<std::collections::BTreeSet<mneme_core::RecordId>, String> {
     let added: std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope> =
         changes
@@ -2534,7 +3204,10 @@ fn affected_documents(
                 .map(|record| (record.record_id, record.kind)),
         );
     let index = &cached.index;
+    let before = &*cached.media;
+    let chains_known = before.chains_known && media.chains_known;
     let mut affected = std::collections::BTreeSet::new();
+    let mut captures = std::collections::BTreeSet::new();
     let mut is_any_media = false;
     for (record, kind) in changed {
         match kind {
@@ -2545,31 +3218,24 @@ fn affected_documents(
                 return Err("a retention directive changed".to_owned());
             }
             mneme_core::RecordKind::SourceRevision => {
-                let readers = cached.sources.readers(record);
-                if readers.is_empty() && may_change_selection(added.get(&record).copied()) {
+                if !cached.sources.incomplete.is_empty() {
+                    return Err(
+                        "a source changed while a note's source ancestry exceeds its bound"
+                            .to_owned(),
+                    );
+                }
+                affected.extend(cached.sources.readers(record));
+                affected.extend(index.media_dependents_of(record));
+                captures.extend(before.captures_reached(record));
+                captures.extend(media.captures_reached(record));
+                let is_unknown = !before.knows(record) && !media.knows(record);
+                if !chains_known && is_unknown && may_locate_segment(added.get(&record).copied()) {
                     is_any_media = true;
                 }
-                affected.extend(readers);
-                affected.extend(index.media_dependents_of(record));
             }
-            mneme_core::RecordKind::RecognitionRun => {
-                match added
-                    .get(&record)
-                    .and_then(|run| mneme_memory::RecognitionRunView::parse((*run).clone()).ok())
-                {
-                    Some(run) => affected.extend(index.media_dependents_of(run.input.source())),
-                    None => is_any_media = true,
-                }
-            }
-            mneme_core::RecordKind::RecognitionSegment => {
-                match added.get(&record).and_then(|segment| {
-                    mneme_memory::RecognitionSegmentView::parse((*segment).clone()).ok()
-                }) {
-                    Some(segment) => {
-                        affected.extend(index.media_dependents_of(segment.text_source.source()));
-                    }
-                    None => is_any_media = true,
-                }
+            mneme_core::RecordKind::RecognitionRun | mneme_core::RecordKind::RecognitionSegment => {
+                captures.extend(before.captures_reached(record));
+                captures.extend(media.captures_reached(record));
             }
             mneme_core::RecordKind::Entity
             | mneme_core::RecordKind::Relation
@@ -2585,17 +3251,19 @@ fn affected_documents(
             | mneme_core::RecordKind::Comment => {}
         }
     }
+    for capture in captures {
+        affected.extend(index.media_dependents_of(capture));
+    }
     if is_any_media {
         affected.extend(index.media_dependents());
     }
     Ok(affected)
 }
 
-/// Whether a changed source no indexed note reads may still change which
-/// recognized text a capture selects. Authored, imported and captured
-/// sources reach a note only as its own source or as a capture it embeds,
-/// both of which the dependents name; a removed source is unknown.
-fn may_change_selection(added: Option<&mneme_core::RecordEnvelope>) -> bool {
+/// Whether a changed source no map names may be a processed derivative a
+/// segment is located through: a derived source, or a source whose current
+/// revision left the workspace, whose acquisition is unknown.
+fn may_locate_segment(added: Option<&mneme_core::RecordEnvelope>) -> bool {
     let Some(source) =
         added.and_then(|record| mneme_memory::SourceView::parse(record.clone()).ok())
     else {
@@ -2604,10 +3272,10 @@ fn may_change_selection(added: Option<&mneme_core::RecordEnvelope>) -> bool {
     match source.acquisition {
         mneme_core::Acquisition::Authored
         | mneme_core::Acquisition::Imported
-        | mneme_core::Acquisition::Captured => false,
-        mneme_core::Acquisition::MachineRecognized
-        | mneme_core::Acquisition::Corrected
-        | mneme_core::Acquisition::Derived => true,
+        | mneme_core::Acquisition::Captured
+        | mneme_core::Acquisition::MachineRecognized
+        | mneme_core::Acquisition::Corrected => false,
+        mneme_core::Acquisition::Derived => true,
     }
 }
 
@@ -3996,17 +4664,52 @@ mod tests {
     /// was read under.
     fn recache(vault: &Vault, index: mneme_notes::vault::NoteIndex) -> Outcome {
         let current = cached(vault)?;
-        *vault
+        replace_cached(
+            vault,
+            CachedIndex {
+                index,
+                ..copy_of(&current)
+            },
+        );
+        Ok(())
+    }
+
+    /// Every part of `cached`, shared.
+    fn copy_of(cached: &CachedIndex) -> CachedIndex {
+        CachedIndex {
+            index: cached.index.clone(),
+            sequence: cached.sequence,
+            observed: cached.observed,
+            custody: cached.custody.clone(),
+            sources: std::sync::Arc::clone(&cached.sources),
+            media: std::sync::Arc::clone(&cached.media),
+            bounds: cached.bounds.clone(),
+        }
+    }
+
+    /// Put `cached` in the vault's slot, whatever it holds.
+    fn replace_cached(vault: &Vault, cached: CachedIndex) -> std::sync::Arc<CachedIndex> {
+        let cached = std::sync::Arc::new(cached);
+        vault
             .index_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(std::sync::Arc::new(CachedIndex {
-                index,
-                sequence: current.sequence,
-                custody: current.custody.clone(),
-                sources: std::sync::Arc::clone(&current.sources),
-            }));
-        Ok(())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cached = Some(std::sync::Arc::clone(&cached));
+        cached
+    }
+
+    /// Read a candidate index of the current revision without publishing it.
+    fn read_candidate(
+        vault: &Vault,
+    ) -> Result<(mneme_store::Workspace, Box<CachedIndex>, IndexRefresh), Box<dyn std::error::Error>>
+    {
+        let mut workspace = vault.open_workspace_handle()?;
+        let state = ReadState::read(&workspace, vault.scope())?;
+        let drafts = crate::model::views::persistence::DraftStore::new(vault.root());
+        match vault.rebuild(&mut workspace, &state, &drafts, "test read".to_owned())? {
+            Read::Candidate(candidate, refresh) => Ok((workspace, candidate, refresh)),
+            Read::Moved(reason) => Err(reason.into()),
+        }
     }
 
     /// Commit a new revision of `document` in `to`, as promoting a
@@ -4131,21 +4834,13 @@ mod tests {
         vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
         vault.refresh_index()?;
         let before = cached(&vault)?;
-        let read = {
-            let mut workspace = vault.open_workspace_handle()?;
-            let state = ReadState::read(&workspace, vault.scope())?;
-            let drafts = crate::model::views::persistence::DraftStore::new(vault.root());
-            vault.rebuild(&mut workspace, &state, &drafts, "test read".to_owned())?
-        };
-        let Read::Candidate(candidate, refresh) = read else {
-            return Err("the read moved before the barrier".into());
-        };
+        let (reader, candidate, refresh) = read_candidate(&vault)?;
         // The barrier lands after the read and before its publication.
         vault
             .open_workspace_handle()?
             .advance_eligibility_barrier()?;
         assert!(matches!(
-            vault.publish(*candidate, refresh)?,
+            vault.publish(&reader, *candidate, refresh)?,
             Attempt::Moved(_)
         ));
         assert!(std::sync::Arc::ptr_eq(&before, &cached(&vault)?));
@@ -4158,6 +4853,194 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_marked_after_the_publication_check_is_withdrawn_and_denied() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
+        vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
+        vault.refresh_index()?;
+        let (reader, candidate, refresh) = read_candidate(&vault)?;
+        // The restore marker is set after the handle under the guard read
+        // it and checked the index: `open_restored` takes no workspace lock.
+        let marked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let root = temp.path().to_path_buf();
+        let landed = std::rc::Rc::clone(&marked);
+        BEFORE_CACHING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let restored = mneme_store::Workspace::open_restored(
+                    &root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                );
+                landed.set(restored.is_ok());
+            }));
+        });
+        let published = vault.publish(&reader, *candidate, refresh);
+        assert!(marked.get(), "the restore was not marked");
+        let Err(error) = published else {
+            return Err("an index was served after a restore became pending".into());
+        };
+        assert!(withholds_index(&error), "{error}");
+        assert!(
+            vault.cached_index().is_none(),
+            "the index cached before the recheck stayed cached"
+        );
+        assert!(vault.refresh_index().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_retention_merged_after_the_publication_check_is_never_served() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
+        let note = vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
+        vault.refresh_index()?;
+        let generation = vault.open_workspace_handle()?.eligibility_generation()?;
+        let (reader, candidate, refresh) = read_candidate(&vault)?;
+        // Portable ingest merges a stronger suppression of the note after
+        // the check: the merge commits without the exclusive lock the
+        // eligibility guard opposes.
+        let root = temp.path().to_path_buf();
+        let vault_scope = scope();
+        let delta = mneme_store::portability::PortableDelta {
+            scope: vault_scope.clone(),
+            remote_revision: reader.current_revision()?,
+            remote_sequence: reader.current_sequence()?,
+            revisions: Vec::new(),
+            blobs: Vec::new(),
+            retention: Some(mneme_store::portability::PortableRetentionState {
+                generation: generation.max(1),
+                suppressions: vec![mneme_store::portability::PortableSuppression {
+                    target: note,
+                    revision: None,
+                    target_kind: "document".to_owned(),
+                    mode: mneme_store::SuppressionMode::Withdrawn,
+                    content_digest: None,
+                    generation: generation.max(1),
+                }],
+                prunings: Vec::new(),
+                key_punctures: Vec::new(),
+            }),
+        };
+        BEFORE_CACHING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                if let Ok(mut workspace) = mneme_store::Workspace::open(
+                    &root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                ) {
+                    drop(mneme_store::portability::ingest_delta(
+                        &delta,
+                        &mut workspace,
+                    ));
+                }
+            }));
+        });
+        let published = vault.publish(&reader, *candidate, refresh)?;
+        let after = vault.open_workspace_handle()?;
+        assert!(
+            after.eligibility_generation()? > generation,
+            "the portable retention merge did not land"
+        );
+        assert!(
+            matches!(published, Attempt::Moved(_)),
+            "an index read before the merge was served"
+        );
+        assert!(
+            vault.cached_index().is_none(),
+            "the index read before the merge stayed cached"
+        );
+        let (_, refresh) = vault.refresh_index()?;
+        assert!(matches!(refresh, IndexRefresh::Rebuilt(_)), "{refresh:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_delta_beyond_the_document_record_bound_is_decided_by_a_full_read() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
+        vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
+        vault.refresh_index()?;
+        let current = cached(&vault)?;
+        // The indexed revision held exactly as many records as one document
+        // read admits; any commit adding a record goes beyond it.
+        let mut bounds = current.bounds.clone();
+        bounds.records = CONTEXT_RECORD_BOUND;
+        replace_cached(
+            &vault,
+            CachedIndex {
+                bounds,
+                ..copy_of(&current)
+            },
+        );
+        vault.create_note("Second", mneme_notes::Format::AsciiDoc)?;
+        let (index, refresh) = vault.refresh_index()?;
+        assert!(
+            matches!(&refresh, IndexRefresh::Rebuilt(reason) if reason.contains("record bound")),
+            "{refresh:?}"
+        );
+        assert_eq!(
+            index,
+            mneme_notes::vault::NoteIndex::build(vault.catalog()?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_source_change_while_an_ancestry_is_cut_at_its_bound_reads_every_note() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
+        let first = vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
+        let second = vault.create_note("Second", mneme_notes::Format::AsciiDoc)?;
+        vault.refresh_index()?;
+        let current = cached(&vault)?;
+        // The second note's ancestry was cut at its bound: which sources it
+        // reads is unknown, so a changed source cannot be mapped to notes.
+        let mut sources = (*current.sources).clone();
+        sources.incomplete.insert(second);
+        replace_cached(
+            &vault,
+            CachedIndex {
+                sources: std::sync::Arc::new(sources),
+                ..copy_of(&current)
+            },
+        );
+        let mut controller = vault.open_note(first)?;
+        controller.set_draft("= First\n\nnew words\n")?;
+        controller.save_draft()?;
+        let (_, refresh) = vault.refresh_index()?;
+        assert!(
+            matches!(&refresh, IndexRefresh::Rebuilt(reason) if reason.contains("ancestry")),
+            "{refresh:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_slower_read_never_replaces_newer_draft_flags_of_the_same_revision() -> Outcome {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
+        vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
+        vault.refresh_index()?;
+        let current = cached(&vault)?;
+        // A clone sampled the draft store after the read below starts.
+        let later = replace_cached(
+            &vault,
+            CachedIndex {
+                observed: current.observed.saturating_add(1_000),
+                ..copy_of(&current)
+            },
+        );
+        let (_, refresh) = vault.clone().refresh_index()?;
+        assert_eq!(refresh, IndexRefresh::Cached);
+        assert!(std::sync::Arc::ptr_eq(&later, &cached(&vault)?));
+        Ok(())
+    }
+
+    #[test]
     fn an_older_read_never_replaces_a_newer_cached_index() -> Outcome {
         let temp = tempfile::tempdir()?;
         let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
@@ -4165,17 +5048,13 @@ mod tests {
         let (served, _) = vault.refresh_index()?;
         let current = cached(&vault)?;
         // A concurrent clone already cached the index of a later commit.
-        let later = std::sync::Arc::new(CachedIndex {
-            index: current.index.clone(),
-            sequence: current.sequence.saturating_add(1),
-            custody: current.custody.clone(),
-            sources: std::sync::Arc::clone(&current.sources),
-        });
-        *vault
-            .index_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(std::sync::Arc::clone(&later));
+        let later = replace_cached(
+            &vault,
+            CachedIndex {
+                sequence: current.sequence.saturating_add(1),
+                ..copy_of(&current)
+            },
+        );
         let (index, _) = vault.clone().refresh_index()?;
         assert_eq!(index, served);
         assert!(std::sync::Arc::ptr_eq(&later, &cached(&vault)?));

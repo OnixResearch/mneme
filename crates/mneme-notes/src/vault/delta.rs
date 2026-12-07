@@ -441,18 +441,31 @@ impl super::NoteIndex {
 
     /// Replace the block ids the note at `position` holds in the owner lists,
     /// keeping each list in listing order as a full build orders it.
+    ///
+    /// The old and new ids are counted once each and compared as two sorted
+    /// maps, so the work is `O(B log B)` in the note's markers and only the
+    /// owner lists of ids whose count changed are touched.
     fn replace_block_owners(&mut self, position: usize, old: &super::Entry, new: &super::Entry) {
         let before = block_ids(old);
         let after = block_ids(new);
         if before == after {
             return;
         }
+        let changed: Vec<(&String, usize)> = before
+            .keys()
+            .filter(|id| !after.contains_key(*id))
+            .map(|id| (id, 0))
+            .chain(
+                after
+                    .iter()
+                    .filter(|(id, count)| before.get(*id) != Some(*count))
+                    .map(|(id, count)| (id, *count)),
+            )
+            .collect();
         let document = new.summary.document;
         let positions = std::sync::Arc::clone(&self.positions);
         let owners = std::sync::Arc::make_mut(&mut self.block_owners);
-        let ids: std::collections::BTreeSet<&String> = before.iter().chain(after.iter()).collect();
-        for id in ids {
-            let count = after.iter().filter(|held| *held == id).count();
+        for (id, count) in changed {
             let list = owners.entry(id.clone()).or_default();
             list.retain(|owner| *owner != document);
             let at = list.partition_point(|owner| {
@@ -514,16 +527,18 @@ fn same_names(old: &super::Entry, new: &super::Entry) -> bool {
     old.title_key == new.title_key && old.path == new.path && old.aliases == new.aliases
 }
 
-/// The block ids one entry holds, in ASCII lowercase, one per marker.
-fn block_ids(entry: &super::Entry) -> Vec<String> {
+/// The block ids one entry holds, in ASCII lowercase, with the number of
+/// markers naming each.
+fn block_ids(entry: &super::Entry) -> std::collections::BTreeMap<String, usize> {
+    let mut ids = std::collections::BTreeMap::new();
     let super::Body::Indexed { markers, .. } = &entry.body else {
-        return Vec::new();
+        return ids;
     };
-    markers
-        .found
-        .iter()
-        .map(|marker| marker.id.to_ascii_lowercase())
-        .collect()
+    for marker in &markers.found {
+        let count: &mut usize = ids.entry(marker.id.to_ascii_lowercase()).or_default();
+        *count = count.saturating_add(1);
+    }
+    ids
 }
 
 /// The notes a delta upserts or removes, each named once.

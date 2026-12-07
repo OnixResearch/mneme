@@ -563,6 +563,57 @@ fn numbered(number: u64) -> CatalogNote {
     }
 }
 
+/// An AsciiDoc note naming `ids` as block ids, one paragraph each.
+fn marked(number: u64, ids: impl Iterator<Item = String>) -> CatalogNote {
+    let mut text = format!("= n{number:06}\n\n");
+    for id in ids {
+        text.push_str(&format!("[#{id}]\nA block.\n\n"));
+    }
+    CatalogNote {
+        text: NoteText::Text(text),
+        ..numbered(number)
+    }
+}
+
+#[test]
+fn editing_one_marker_of_a_note_at_the_marker_limit_matches_a_rebuild() -> Outcome {
+    let limit = mneme_notes::linking::blocks::MARKER_LIMIT;
+    let ids = |renamed: Option<usize>| {
+        (0..limit).map(move |position| match renamed {
+            Some(changed) if changed == position => "renamed-block".to_owned(),
+            _ => format!("b{position}"),
+        })
+    };
+    // Another note shares some ids, so their owner lists hold two notes.
+    let sharing = marked(2, (0..8).map(|position| format!("b{position}")));
+    let index = NoteIndex::build(Catalog {
+        key: key(1, 1)?,
+        notes: vec![marked(1, ids(None)), sharing.clone()],
+    });
+    assert_eq!(
+        index
+            .markers(document(1))
+            .map(|markers| markers.found.len()),
+        Some(limit)
+    );
+    let edited = marked(1, ids(Some(3)));
+    let updated = index
+        .apply_delta(CatalogDelta {
+            from: key(1, 1)?,
+            key: key(2, 1)?,
+            upserted: vec![edited.clone()],
+            removed: Vec::new(),
+            drafts: Vec::new(),
+        })
+        .map_err(|refusal| refusal.to_string())?;
+    let rebuilt = NoteIndex::build(Catalog {
+        key: key(2, 1)?,
+        notes: vec![edited, sharing],
+    });
+    assert_eq!(updated, rebuilt);
+    Ok(())
+}
+
 #[test]
 fn the_note_bound_holds_across_deltas_and_a_truncated_index_is_rebuilt() -> Outcome {
     let limit = mneme_notes::vault::INDEX_NOTE_LIMIT as u64;

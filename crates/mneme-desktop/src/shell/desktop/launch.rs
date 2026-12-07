@@ -216,7 +216,7 @@ pub(super) fn canvas_directory(config: &Config) -> Option<std::path::PathBuf> {
 /// The workspace the window opened at startup and its first note index.
 struct Opened {
     vault: mneme_desktop::notes::Vault,
-    index: Result<mneme_notes::vault::NoteIndex, String>,
+    index: Result<mneme_notes::vault::NoteIndex, super::reads::NotesFailure>,
     synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
     prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 }
@@ -335,7 +335,7 @@ fn read_initial_state(
             .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
             .map_err(|error| error.to_string())
     });
-    let index = vault.index().map_err(|error| error.to_string());
+    let index = vault.index().map_err(super::reads::NotesFailure::from);
     Opened {
         vault,
         index,

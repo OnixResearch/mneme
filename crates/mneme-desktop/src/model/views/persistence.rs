@@ -431,31 +431,72 @@ impl DraftStore {
     /// The documents the draft root holds an artifact for: a legacy
     /// `<id>.json`, `<id>.json.tmp` or `<id>.json.corrupt` file or an `<id>`
     /// session directory, with `<id>` in the canonical form [`DraftStore::load`]
-    /// reads. The root is resolved through the same checked path as every
-    /// draft read, and any other name is ignored, so a document missing from
-    /// the set has no draft. `None` when the root cannot be listed or holds
-    /// more than `bound` entries; the caller then checks each document.
+    /// reads. Any other name is ignored, so a document missing from the set
+    /// has no draft. `None` when the root cannot be listed or holds more than
+    /// `bound` entries; the caller then checks each document.
+    ///
+    /// The root is opened one component at a time from the canonical
+    /// workspace root, each as a directory that is not a symbolic link, and
+    /// the entries are read from that open handle. No path is checked and
+    /// then opened again by name, so a directory replaced while it is listed
+    /// cannot redirect the listing.
     pub(crate) fn drafted_documents(
         &self,
         bound: usize,
     ) -> Option<std::collections::BTreeSet<mneme_core::RecordId>> {
-        let root = match self.safe_directory(&self.root, false) {
-            Ok(Some(root)) => root,
-            Ok(None) => return Some(std::collections::BTreeSet::new()),
-            Err(_) => return None,
+        let root = match self.open_draft_root() {
+            DraftRoot::Open(root) => root,
+            DraftRoot::Absent => return Some(std::collections::BTreeSet::new()),
+            DraftRoot::Unsafe => return None,
         };
-        let entries = std::fs::read_dir(root).ok()?;
+        let entries = rustix::fs::Dir::new(root).ok()?;
         let mut documents = std::collections::BTreeSet::new();
-        for (listed, entry) in entries.enumerate() {
+        let listed = entries.filter(|entry| match entry {
+            Ok(entry) => !matches!(entry.file_name().to_bytes(), b"." | b".."),
+            Err(_) => true,
+        });
+        for (listed, entry) in listed.enumerate() {
             if listed >= bound {
                 return None;
             }
-            let name = entry.ok()?.file_name();
-            if let Some(document) = name.to_str().and_then(artifact_document) {
+            let entry = entry.ok()?;
+            if let Some(document) = entry.file_name().to_str().ok().and_then(artifact_document) {
                 documents.insert(document);
             }
         }
         Some(documents)
+    }
+
+    /// Open the draft root as a directory handle, walking from the canonical
+    /// workspace root with every component opened relative to its parent's
+    /// handle and refused when it is a symbolic link or not a directory.
+    fn open_draft_root(&self) -> DraftRoot {
+        let flags = rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC;
+        let Ok(workspace) = self.workspace_root.canonicalize() else {
+            return DraftRoot::Unsafe;
+        };
+        let Ok(relative) = self.root.strip_prefix(&self.workspace_root) else {
+            return DraftRoot::Unsafe;
+        };
+        let Ok(mut directory) = rustix::fs::open(&workspace, flags, rustix::fs::Mode::empty())
+        else {
+            return DraftRoot::Unsafe;
+        };
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return DraftRoot::Unsafe;
+            };
+            directory = match rustix::fs::openat(&directory, name, flags, rustix::fs::Mode::empty())
+            {
+                Ok(child) => child,
+                Err(rustix::io::Errno::NOENT) => return DraftRoot::Absent,
+                Err(_) => return DraftRoot::Unsafe,
+            };
+        }
+        DraftRoot::Open(directory)
     }
 
     /// Inspect draft artifacts without mutating or unlinking any candidate.
@@ -1948,6 +1989,16 @@ fn artifact_document(name: &str) -> Option<mneme_core::RecordId> {
         .unwrap_or(name);
     let document = mneme_core::RecordId::from_hex(stem).ok()?;
     (document.to_hex() == stem).then_some(document)
+}
+
+/// The draft root as one walk from the workspace root opened it.
+enum DraftRoot {
+    /// The open directory handle the root's entries are read from.
+    Open(rustix::fd::OwnedFd),
+    /// No draft was ever written: a component of the root does not exist.
+    Absent,
+    /// A component is a symbolic link, not a directory, or unreadable.
+    Unsafe,
 }
 
 /// The registered name of the UI draft store.

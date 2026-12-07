@@ -1,10 +1,12 @@
 //! The vault keeps the note index it served last and updates it from the
 //! records later commits changed: an unchanged revision reuses it, note
 //! commits read only the notes they touched, and a forget or a missing cache
-//! reads every note again. After every step the served index equals a full
-//! build of a fresh catalog read, including over seeded random histories of
-//! a real workspace. A workspace whose restore is pending serves nothing,
-//! not even the cached index.
+//! reads every note again. After every commit the served index equals a full
+//! build of a fresh catalog read, and a refused read fails with the error a
+//! fresh read fails with, including over seeded random histories of a real
+//! workspace with competing recognized texts, chosen alternatives and moved
+//! segments. A workspace whose restore is pending serves nothing, not even
+//! the cached index.
 
 use mneme_desktop::notes::IndexRefresh;
 
@@ -35,18 +37,45 @@ fn vault(root: &std::path::Path, scope: mneme_core::ScopeId) -> mneme_desktop::n
     mneme_desktop::notes::Vault::open(root, "ui-test", scope)
 }
 
-/// Refresh the vault's index and check it against a full build of a fresh
-/// catalog read at the same revision.
+/// Refresh the vault's index and check it against a fresh catalog read at
+/// the same revision: a full build of it when it succeeds, its error when it
+/// fails.
+fn compare(
+    vault: &mneme_desktop::notes::Vault,
+) -> Fallible<Result<(mneme_notes::vault::NoteIndex, IndexRefresh), String>> {
+    let warm = vault.refresh_index();
+    let cold = vault.catalog().map(mneme_notes::vault::NoteIndex::build);
+    match (warm, cold) {
+        (Ok((index, refresh)), Ok(rebuilt)) => {
+            assert!(
+                index == rebuilt,
+                "{refresh:?} served an index that differs from a rebuild"
+            );
+            Ok(Ok((index, refresh)))
+        }
+        (Err(warm), Err(cold)) => {
+            assert_eq!(
+                warm.to_string(),
+                cold.to_string(),
+                "the refresh failed differently from a fresh read"
+            );
+            Ok(Err(warm.to_string()))
+        }
+        (Ok((_, refresh)), Err(cold)) => {
+            Err(format!("{refresh:?} served an index a fresh read refuses: {cold}").into())
+        }
+        (Err(warm), Ok(_)) => {
+            Err(format!("the refresh failed where a fresh read did not: {warm}").into())
+        }
+    }
+}
+
+/// Refresh the vault's index, which must succeed, and check it against a
+/// full build of a fresh catalog read at the same revision.
 fn refresh(
     vault: &mneme_desktop::notes::Vault,
 ) -> Fallible<(mneme_notes::vault::NoteIndex, IndexRefresh)> {
-    let (index, refresh) = vault.refresh_index()?;
-    let rebuilt = mneme_notes::vault::NoteIndex::build(vault.catalog()?);
-    assert!(
-        index == rebuilt,
-        "{refresh:?} served an index that differs from a rebuild"
-    );
-    Ok((index, refresh))
+    compare(vault)?.map_err(Into::into)
 }
 
 fn save(
@@ -106,25 +135,50 @@ fn share_source(
     from: mneme_core::RecordId,
     number: u64,
 ) -> Fallible<mneme_core::RecordId> {
+    document_reading(
+        root,
+        scope,
+        from,
+        &format!("Shared {number}"),
+        &format!("shared-{number}.adoc"),
+    )
+}
+
+/// A new document titled `title` at `path` reading the current source of
+/// note `from`, committed straight through the store.
+fn document_reading(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    from: mneme_core::RecordId,
+    title: &str,
+    path: &str,
+) -> Fallible<mneme_core::RecordId> {
     let workspace = mneme_store::Workspace::open(root, config())?;
     let current = workspace
         .current_record(from)?
         .ok_or("the shared note is missing")?;
     drop(workspace);
     let view = mneme_doc::DocumentView::parse(current.clone())?;
-    let mut payload = current.payload;
-    payload.insert(
-        "title",
-        mneme_core::Value::string(format!("Shared {number}")),
-    );
-    payload.insert(
-        "path",
-        mneme_core::Value::string(format!("shared-{number}.adoc")),
-    );
+    document_of_source(root, scope, &current, view.source.source, title, path)
+}
+
+/// A new document titled `title` at `path` whose source is the current
+/// revision of `source`, shaped like `template`.
+fn document_of_source(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    template: &mneme_core::RecordEnvelope,
+    source: mneme_core::RecordId,
+    title: &str,
+    path: &str,
+) -> Fallible<mneme_core::RecordId> {
+    let mut payload = template.payload.clone();
+    payload.insert("title", mneme_core::Value::string(title.to_owned()));
+    payload.insert("path", mneme_core::Value::string(path.to_owned()));
     payload.insert(
         "source-revision",
         mneme_core::Reference::Local {
-            target: view.source.source,
+            target: source,
             kind: mneme_core::RecordKind::SourceRevision,
         }
         .to_value(),
@@ -134,7 +188,7 @@ fn share_source(
         root,
         scope,
         vec![mneme_store::RecordDraft {
-            schema_version: current.schema_version,
+            schema_version: template.schema_version,
             kind: mneme_core::RecordKind::Document,
             record_id: document,
             revision_id: mneme_core::RevisionId::from_bytes(random_identity()?),
@@ -174,11 +228,11 @@ fn promote(
 }
 
 /// A quarter second of 8 kHz mono 16-bit silence with one click, as WAV.
-fn wav() -> Vec<u8> {
+fn wav() -> Fallible<Vec<u8>> {
     let samples: Vec<i16> = (0..2_000_i16)
         .map(|sample| if sample == 1_000 { 4_000 } else { 0 })
         .collect();
-    let data_bytes = u32::try_from(samples.len() * 2).unwrap_or(u32::MAX);
+    let data_bytes = u32::try_from(samples.len() * 2)?;
     let mut bytes = Vec::with_capacity(44 + samples.len() * 2);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
@@ -195,7 +249,7 @@ fn wav() -> Vec<u8> {
     for sample in samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
-    bytes
+    Ok(bytes)
 }
 
 fn import_audio(
@@ -203,7 +257,7 @@ fn import_audio(
     title: &str,
 ) -> Fallible<mneme_desktop::model::media::intake::ImportedAudio> {
     Ok(vault.import_audio(
-        &wav(),
+        &wav()?,
         title,
         &mneme_desktop::model::media::intake::AudioOrigin::File {
             name: format!("{title}.wav"),
@@ -216,6 +270,333 @@ fn embed(capture: mneme_core::SourcePin) -> String {
     let target =
         mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Audio, capture);
     format!("![clip]({target})\n")
+}
+
+/// One recognized text a run read from a capture, and its one segment.
+#[derive(Clone, Copy, Debug)]
+struct Recognized {
+    capture: mneme_core::SourcePin,
+    digest: mneme_core::ContentDigest,
+    /// The capture's audio clock and length in ticks.
+    clock: (mneme_core::TimeBase, u64),
+    text: mneme_core::SourcePin,
+    run: mneme_core::RecordId,
+    segment: mneme_core::RecordId,
+    segment_revision: mneme_core::RevisionId,
+    span: mneme_core::SourceSpan,
+}
+
+/// Commit memory records and source bytes in `scope` through the engine.
+fn commit_memory(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    records: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+) -> Outcome {
+    let mut workspace = mneme_store::Workspace::open(root, config())?;
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+        mneme_memory::Batch {
+            actor: "ui-test".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: hex(&random_identity()?),
+            records,
+            source_blobs,
+            publications: Vec::new(),
+        },
+    )?;
+    Ok(())
+}
+
+/// An eighth of the capture's audio starting `start` thousandths of the way
+/// through it, on its own clock.
+fn audio_at(
+    (time_base, duration): (mneme_core::TimeBase, u64),
+    start: u64,
+) -> mneme_core::MediaLocation {
+    let start_tick = duration.saturating_mul(start.min(800)) / 1_000;
+    mneme_core::MediaLocation::Audio {
+        start_tick,
+        end_tick: start_tick.saturating_add(duration / 8).min(duration),
+        time_base,
+        channel: 0,
+    }
+}
+
+/// A complete machine recognition of `capture` reading `words`, aligned by
+/// one segment `start` thousandths of the way through it, committed as a
+/// competing output of the capture.
+fn recognize(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    capture: mneme_core::SourcePin,
+    words: &str,
+    start: u64,
+) -> Fallible<Recognized> {
+    let workspace = mneme_store::Workspace::open(root, config())?;
+    let original = workspace
+        .current_record(capture.source())?
+        .ok_or("the capture is missing")?;
+    drop(workspace);
+    let original = mneme_memory::SourceView::parse(original)?;
+    let Some(mneme_core::MediaExtent::Audio {
+        duration_ticks,
+        time_base,
+        ..
+    }) = original.media_extent
+    else {
+        return Err("the capture is not audio".into());
+    };
+    let clock = (time_base, duration_ticks);
+    let digest = match original.content {
+        mneme_core::SourceContent::Retained(retained) => retained.digest(),
+        mneme_core::SourceContent::Unavailable { reason } => return Err(reason.into()),
+    };
+    let text = mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes(random_identity()?),
+        mneme_core::RevisionId::from_bytes(random_identity()?),
+    );
+    let run = mneme_core::RecordId::from_bytes(random_identity()?);
+    let segment = mneme_core::RecordId::from_bytes(random_identity()?);
+    let segment_revision = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let last = u64::try_from(words.len())?.saturating_sub(1);
+    let span = mneme_core::SourceSpan::new(0, last)?;
+    let (text_record, text_blob) = mneme_memory::build_recognized_source(
+        text.source(),
+        text.revision(),
+        scope,
+        mneme_memory::SourceOptions {
+            bytes: words.as_bytes(),
+            media_type: "text/plain; charset=utf-8",
+            entity: None,
+            path_hint: None,
+        },
+        capture,
+    )?;
+    let run_record = mneme_memory::build_recognition_run(
+        run,
+        mneme_core::RevisionId::from_bytes(random_identity()?),
+        scope,
+        mneme_memory::RecognitionRunOptions {
+            page: None,
+            input: capture,
+            input_digest: digest,
+            output: text,
+            output_digest: mneme_core::ContentDigest::of_source_bytes(words.as_bytes()),
+            model: "fixture-recognizer@sha256:01",
+            runtime: "fixture-runtime",
+            adapter: "fixture-adapter",
+            preprocessing: "none",
+            configuration: "fixture",
+            segments: &[segment],
+            coverage: mneme_core::RecognitionCoverage::new(1, 1)?,
+            status: mneme_core::RecognitionStatus::Complete,
+            scores: &[],
+            alternatives: &[],
+            covers: mneme_core::CapturePart::Whole,
+        },
+    )?;
+    let location = audio_at(clock, start);
+    let segment_record = mneme_memory::build_recognition_segment(
+        segment,
+        segment_revision,
+        scope,
+        mneme_memory::RecognitionSegmentOptions {
+            run: Some(run),
+            text_source: text,
+            span,
+            media_source: capture,
+            media_digest: digest,
+            location: &location,
+            block: None,
+        },
+    )?;
+    commit_memory(
+        root,
+        scope,
+        vec![text_record, run_record, segment_record],
+        vec![text_blob],
+    )?;
+    Ok(Recognized {
+        capture,
+        digest,
+        clock,
+        text,
+        run,
+        segment,
+        segment_revision,
+        span,
+    })
+}
+
+/// Move the segment of `recognized` to `start`, as a new revision of the
+/// segment record.
+fn move_segment(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    recognized: &mut Recognized,
+    start: u64,
+) -> Outcome {
+    let location = audio_at(recognized.clock, start);
+    let revision = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let mut moved = mneme_memory::build_recognition_segment(
+        recognized.segment,
+        revision,
+        scope,
+        mneme_memory::RecognitionSegmentOptions {
+            run: Some(recognized.run),
+            text_source: recognized.text,
+            span: recognized.span,
+            media_source: recognized.capture,
+            media_digest: recognized.digest,
+            location: &location,
+            block: None,
+        },
+    )?;
+    moved.predecessor = Some(recognized.segment_revision);
+    commit_memory(root, scope, vec![moved], Vec::new())?;
+    recognized.segment_revision = revision;
+    Ok(())
+}
+
+/// The texts `capture` presents in `scope`, and its alternatives.
+fn selection(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    capture: mneme_core::SourcePin,
+) -> Fallible<(Vec<mneme_core::SourcePin>, Vec<mneme_core::SourcePin>)> {
+    let mut workspace = mneme_store::Workspace::open(root, config())?;
+    let selection = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
+        .view()?
+        .capture_texts(capture, scope);
+    Ok((
+        selection.selected.iter().map(|text| text.pin).collect(),
+        selection.alternatives.iter().map(|text| text.pin).collect(),
+    ))
+}
+
+/// The notes a refresh read again.
+fn reread_by(refresh: &IndexRefresh) -> Fallible<Vec<mneme_core::RecordId>> {
+    match refresh {
+        IndexRefresh::Updated { reread, .. } => Ok(reread.clone()),
+        IndexRefresh::Cached | IndexRefresh::Rebuilt(_) => {
+            Err(format!("the commit was not applied as a delta: {refresh:?}").into())
+        }
+    }
+}
+
+#[test]
+fn recognition_changes_reread_the_notes_embedding_the_capture_and_no_others() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let root = temp.path();
+    let vault = vault(root, cedar.clone());
+    let clip = import_audio(&vault, "Clip")?;
+    let reader = vault.create_note("Reader", mneme_notes::Format::AsciiDoc)?;
+    save(
+        &vault,
+        reader,
+        &format!("= Reader\n\n{}", embed(clip.capture)),
+    )?;
+    let other = import_audio(&vault, "Other clip")?;
+    let bystander = vault.create_note("Bystander", mneme_notes::Format::AsciiDoc)?;
+    save(
+        &vault,
+        bystander,
+        &format!("= Bystander\n\n{}", embed(other.capture)),
+    )?;
+    refresh(&vault)?;
+    let embedding_clip = |reread: &[mneme_core::RecordId]| {
+        reread.contains(&reader) && reread.contains(&clip.document)
+    };
+
+    // A first recognition, then a competing one that is preferred over it.
+    let first = recognize(root, &cedar, clip.capture, "first words", 0)?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(embedding_clip(&reread), "{reread:?}");
+    assert!(!reread.contains(&bystander), "{reread:?}");
+    let mut second = recognize(root, &cedar, clip.capture, "second words", 300)?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(embedding_clip(&reread), "{reread:?}");
+    assert!(!reread.contains(&bystander), "{reread:?}");
+    let (selected, alternatives) = selection(root, &cedar, clip.capture)?;
+    assert_eq!(selected, vec![second.text]);
+    assert_eq!(alternatives, vec![first.text]);
+
+    // An ordinary note reads the unselected text as its own source.
+    let template = mneme_store::Workspace::open(root, config())?
+        .current_record(reader)?
+        .ok_or("the reader is missing")?;
+    let quoting = document_of_source(
+        root,
+        &cedar,
+        &template,
+        first.text.source(),
+        "Quoting",
+        "quoting.adoc",
+    )?;
+    assert_eq!(refresh(&vault)?.1, updated(vec![quoting]));
+
+    // Moving the selected text's segment changes where it lies on the clip.
+    move_segment(root, &cedar, &mut second, 600)?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(embedding_clip(&reread), "{reread:?}");
+    assert!(!reread.contains(&bystander), "{reread:?}");
+
+    // Choosing the alternative corrects it, making it the preferred text:
+    // every note embedding the clip is read again, not only the note
+    // reading the text, and nothing embedding another capture.
+    vault.choose_recognized_text(clip.capture, first.text, &selected)?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(embedding_clip(&reread), "{reread:?}");
+    assert!(reread.contains(&quoting), "{reread:?}");
+    assert!(!reread.contains(&bystander), "{reread:?}");
+    let (selected, _) = selection(root, &cedar, clip.capture)?;
+    assert_eq!(
+        selected
+            .iter()
+            .map(|text| text.source())
+            .collect::<Vec<_>>(),
+        vec![first.text.source()]
+    );
+
+    // A recognition of the other capture reads only its embedding notes.
+    recognize(root, &cedar, other.capture, "unrelated words", 0)?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(reread.contains(&bystander), "{reread:?}");
+    assert!(!reread.contains(&reader), "{reread:?}");
+    Ok(())
+}
+
+#[test]
+fn a_delta_refuses_what_a_full_read_refuses_with_the_same_error() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let vault = vault(temp.path(), cedar.clone());
+    let alpha = vault.create_note("Alpha", mneme_notes::Format::AsciiDoc)?;
+    let (index, _) = refresh(&vault)?;
+    let path = index
+        .note(alpha)
+        .map(|note| note.path.clone())
+        .ok_or("alpha is not indexed")?;
+    // A peer commits a second document at Alpha's logical path, in another
+    // scope: a full read of the revision refuses it.
+    document_reading(
+        temp.path(),
+        &mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch")?,
+        alpha,
+        "Impostor",
+        &path,
+    )?;
+    let Err(error) = compare(&vault)? else {
+        return Err("a warm index was served for a revision a full read refuses".into());
+    };
+    assert!(error.contains("share one logical path"), "{error}");
+    let Err(cold) = self::vault(temp.path(), cedar).refresh_index() else {
+        return Err("a fresh vault served the refused revision".into());
+    };
+    assert_eq!(cold.to_string(), error);
+    assert!(mneme_desktop::notes::withholds_index(&cold));
+    Ok(())
 }
 
 #[test]
@@ -474,19 +855,40 @@ enum Operation {
     Promote,
     Draft,
     Capture,
+    /// A competing recognition of a capture.
+    Recognize,
+    /// Choosing an alternative recognized text over the selected one.
+    Choose,
+    /// Moving a recognized text's segment on its capture.
+    MoveSegment,
+}
+
+/// What the comparisons after every commit of the histories found.
+#[derive(Default)]
+struct Tally {
+    /// Commits made by each operation.
+    applied: std::collections::BTreeMap<Operation, u32>,
+    deltas: u32,
+    unexpected: Vec<String>,
 }
 
 /// A seeded random history driven through a real workspace and vault.
 struct History {
     random: Seeded,
+    seed: u64,
     root: std::path::PathBuf,
     cedar: mneme_core::ScopeId,
     vault: mneme_desktop::notes::Vault,
     ideas: mneme_desktop::notes::Vault,
     /// Notes the vault created and still lists.
     notes: Vec<mneme_core::RecordId>,
-    captures: Vec<mneme_core::SourcePin>,
+    /// Captured clips still listed: the note each was imported as, and the
+    /// capture.
+    clips: Vec<(mneme_core::RecordId, mneme_core::SourcePin)>,
+    /// Recognized texts of listed clips.
+    recognized: Vec<Recognized>,
     created: u64,
+    tally: Tally,
 }
 
 impl History {
@@ -505,7 +907,7 @@ impl History {
                 2 => text.push_str(&format!("A marked line ^blk{}\n", self.random.below(3))),
                 3 => text.push_str(&format!("Quoted ((blk{}))\n", self.random.below(3))),
                 4 => {
-                    if let Some(capture) = self.random.choose(&self.captures) {
+                    if let Some((_, capture)) = self.random.choose(&self.clips) {
                         text.push_str(&embed(capture));
                     }
                 }
@@ -515,10 +917,107 @@ impl History {
         text
     }
 
-    /// Apply one random operation; `false` when it committed nothing.
-    fn operate(&mut self, operation: Operation) -> Fallible<bool> {
+    /// Compare the vault's refreshed index, or its error, with a fresh read
+    /// right after one commit of `operation`. Only a forget may read every
+    /// note again, and no read may fail.
+    fn check(&mut self, operation: Operation) -> Outcome {
+        let count = self.tally.applied.entry(operation).or_default();
+        *count = count.saturating_add(1);
+        let at = format!("seed {} commit {count} of {operation:?}", self.seed);
+        match compare(&self.vault)? {
+            Ok((_, IndexRefresh::Updated { .. })) => {
+                self.tally.deltas = self.tally.deltas.saturating_add(1);
+            }
+            Ok((_, IndexRefresh::Cached)) => {}
+            Ok((_, IndexRefresh::Rebuilt(reason))) => {
+                if operation != Operation::Forget {
+                    self.tally.unexpected.push(format!("{at}: {reason}"));
+                }
+            }
+            Err(error) => self.tally.unexpected.push(format!("{at} failed: {error}")),
+        }
+        Ok(())
+    }
+
+    /// A competing recognition of a random listed clip, or a new clip when
+    /// there is none.
+    fn recognize_one(&mut self) -> Outcome {
+        let Some((_, capture)) = self.random.choose(&self.clips) else {
+            return self.capture_one();
+        };
+        let words = format!("heard {} words", self.random.below(1_000));
+        let start = self.random.below(800);
+        let recognized = recognize(&self.root, &self.cedar, capture, &words, start)?;
+        self.recognized.push(recognized);
+        self.check(Operation::Recognize)
+    }
+
+    fn capture_one(&mut self) -> Outcome {
+        self.created = self.created.saturating_add(1);
+        let clip = import_audio(&self.vault, &format!("Clip {}", self.created))?;
+        self.clips.push((clip.document, clip.capture));
+        self.notes.push(clip.document);
+        self.check(Operation::Capture)
+    }
+
+    /// Choose an alternative recognized text of a random clip that has one.
+    fn choose_one(&mut self) -> Outcome {
+        let mut choices = Vec::new();
+        for (_, capture) in &self.clips {
+            let (selected, alternatives) = selection(&self.root, &self.cedar, *capture)?;
+            for alternative in alternatives {
+                choices.push((*capture, alternative, selected.clone()));
+            }
+        }
+        let position = usize::try_from(self.random.below(choices.len() as u64))?;
+        let Some((capture, alternative, selected)) = choices.into_iter().nth(position) else {
+            return self.recognize_one();
+        };
+        self.vault
+            .choose_recognized_text(capture, alternative, &selected)?;
+        self.check(Operation::Choose)
+    }
+
+    /// Move the segment of a random recognized text.
+    fn move_one(&mut self) -> Outcome {
+        let position = usize::try_from(self.random.below(self.recognized.len() as u64))?;
+        let start = self.random.below(800);
+        let Some(recognized) = self.recognized.get_mut(position) else {
+            return self.recognize_one();
+        };
+        move_segment(&self.root, &self.cedar, recognized, start)?;
+        self.check(Operation::MoveSegment)
+    }
+
+    /// Apply one random operation, comparing after every commit it makes.
+    /// Every failure propagates: none of these operations may be refused.
+    fn operate(&mut self, operation: Operation) -> Outcome {
+        match operation {
+            Operation::Capture => return self.capture_one(),
+            Operation::Recognize => return self.recognize_one(),
+            Operation::Choose => return self.choose_one(),
+            Operation::MoveSegment => return self.move_one(),
+            Operation::Promote => {
+                self.created = self.created.saturating_add(1);
+                let idea = self.ideas.create_note(
+                    &format!("Idea {}", self.created),
+                    mneme_notes::Format::AsciiDoc,
+                )?;
+                // The hypothesis commit changes no note of the vault's scope.
+                self.check(Operation::Promote)?;
+                promote(&self.root, idea, &self.cedar)?;
+                return self.check(Operation::Promote);
+            }
+            Operation::Create
+            | Operation::Edit
+            | Operation::Rename
+            | Operation::Archive
+            | Operation::Forget
+            | Operation::Share
+            | Operation::Draft => {}
+        }
         let target = self.random.choose(&self.notes);
-        let done = match (operation, target) {
+        match (operation, target) {
             (Operation::Create, _) | (_, None) => {
                 self.created = self.created.saturating_add(1);
                 let title = format!("Note {}", self.created);
@@ -529,7 +1028,7 @@ impl History {
                 };
                 let note = self.vault.create_note(&title, format)?;
                 self.notes.push(note);
-                true
+                self.check(Operation::Create)
             }
             (Operation::Edit, Some(note)) => {
                 let title = self
@@ -538,7 +1037,13 @@ impl History {
                     .note(note)
                     .map(|note| note.title.clone());
                 let source = self.source(&title.unwrap_or_default());
-                save(&self.vault, note, &source).is_ok()
+                let mut controller = self.vault.open_note(note)?;
+                controller.set_draft(&source)?;
+                // A source equal to the committed one leaves nothing to save.
+                if controller.state().draft.is_some() {
+                    controller.save_draft()?;
+                }
+                self.check(Operation::Edit)
             }
             (Operation::Rename, Some(note)) => {
                 self.created = self.created.saturating_add(1);
@@ -551,15 +1056,14 @@ impl History {
                     .unwrap_or_else(|| "adoc".to_owned());
                 let title = format!("Note {}", self.created);
                 let path = format!("renamed-{}.{extension}", self.created);
-                self.vault
-                    .rename_note(
-                        note,
-                        mneme_desktop::notes::creation::RenameRequest {
-                            title: &title,
-                            path: &path,
-                        },
-                    )
-                    .is_ok()
+                self.vault.rename_note(
+                    note,
+                    mneme_desktop::notes::creation::RenameRequest {
+                        title: &title,
+                        path: &path,
+                    },
+                )?;
+                self.check(Operation::Rename)
             }
             (Operation::Archive, Some(note)) => {
                 let is_archived = self.vault.index()?.note(note).is_some_and(|summary| {
@@ -568,46 +1072,52 @@ impl History {
                         .starts_with(mneme_notes::linking::ARCHIVE_PREFIX)
                 });
                 if is_archived {
-                    self.vault.restore_note(note).is_ok()
+                    self.vault.restore_note(note)?;
                 } else {
-                    self.vault.archive_note(note).is_ok()
+                    self.vault.archive_note(note)?;
                 }
+                self.check(Operation::Archive)
             }
             (Operation::Forget, Some(note)) => {
                 self.notes.retain(|known| *known != note);
-                self.vault.delete_note(note).is_ok()
+                let forgotten: Vec<mneme_core::SourcePin> = self
+                    .clips
+                    .iter()
+                    .filter(|(document, _)| *document == note)
+                    .map(|(_, capture)| *capture)
+                    .collect();
+                self.clips.retain(|(document, _)| *document != note);
+                self.recognized
+                    .retain(|recognized| !forgotten.contains(&recognized.capture));
+                self.vault.delete_note(note)?;
+                self.check(Operation::Forget)
             }
             (Operation::Share, Some(note)) => {
                 self.created = self.created.saturating_add(1);
-                share_source(&self.root, &self.cedar, note, self.created).is_ok()
-            }
-            (Operation::Promote, _) => {
-                self.created = self.created.saturating_add(1);
-                let idea = self.ideas.create_note(
-                    &format!("Idea {}", self.created),
-                    mneme_notes::Format::AsciiDoc,
-                )?;
-                promote(&self.root, idea, &self.cedar).is_ok()
+                share_source(&self.root, &self.cedar, note, self.created)?;
+                self.check(Operation::Share)
             }
             (Operation::Draft, Some(note)) => {
                 let mut controller = self.vault.open_note(note)?;
-                controller.set_draft("= Drafted\n\nunsaved words\n").is_ok()
+                controller.set_draft("= Drafted\n\nunsaved words\n")?;
+                // No commit: the draft flag alone changes.
+                self.check(Operation::Draft)
             }
-            (Operation::Capture, _) => {
-                self.created = self.created.saturating_add(1);
-                let clip = import_audio(&self.vault, &format!("Clip {}", self.created))?;
-                self.captures.push(clip.capture);
-                self.notes.push(clip.document);
-                true
-            }
-        };
-        Ok(done)
+            (
+                Operation::Promote
+                | Operation::Capture
+                | Operation::Recognize
+                | Operation::Choose
+                | Operation::MoveSegment,
+                Some(_),
+            ) => Ok(()),
+        }
     }
 }
 
 #[test]
 fn random_histories_of_a_real_workspace_equal_a_full_rebuild_after_every_commit() -> Outcome {
-    const OPERATIONS: [Operation; 12] = [
+    const OPERATIONS: [Operation; 16] = [
         Operation::Create,
         Operation::Edit,
         Operation::Edit,
@@ -619,16 +1129,19 @@ fn random_histories_of_a_real_workspace_equal_a_full_rebuild_after_every_commit(
         Operation::Promote,
         Operation::Draft,
         Operation::Capture,
+        Operation::Recognize,
+        Operation::Recognize,
+        Operation::Choose,
+        Operation::MoveSegment,
         Operation::Edit,
     ];
-    let mut applied: std::collections::BTreeMap<Operation, u32> = std::collections::BTreeMap::new();
-    let mut deltas = 0_u32;
-    let mut unexpected = Vec::new();
+    let mut tally = Tally::default();
     for seed in 0..4_u64 {
         let temp = workspace()?;
         let cedar = scope()?;
         let mut history = History {
             random: Seeded(seed),
+            seed,
             root: temp.path().to_path_buf(),
             vault: vault(temp.path(), cedar.clone()),
             ideas: vault(
@@ -637,42 +1150,36 @@ fn random_histories_of_a_real_workspace_equal_a_full_rebuild_after_every_commit(
             ),
             cedar,
             notes: Vec::new(),
-            captures: Vec::new(),
+            clips: Vec::new(),
+            recognized: Vec::new(),
             created: 0,
+            tally,
         };
         refresh(&history.vault)?;
-        for step in 0..36_u32 {
+        for _ in 0..40_u32 {
             let operation = history
                 .random
                 .choose(&OPERATIONS)
                 .unwrap_or(Operation::Create);
-            if !history.operate(operation)? {
-                continue;
-            }
-            let count = applied.entry(operation).or_default();
-            *count = count.saturating_add(1);
-            let (_, refresh) = refresh(&history.vault)?;
-            match refresh {
-                IndexRefresh::Updated { .. } => deltas = deltas.saturating_add(1),
-                IndexRefresh::Cached => {}
-                IndexRefresh::Rebuilt(reason) => {
-                    if operation != Operation::Forget {
-                        unexpected.push(format!("seed {seed} step {step} {operation:?}: {reason}"));
-                    }
-                }
-            }
+            history.operate(operation)?;
         }
+        tally = history.tally;
     }
     assert!(
-        unexpected.is_empty(),
-        "commits other than a forget read every note again: {unexpected:#?}"
+        tally.unexpected.is_empty(),
+        "a refresh failed, or a commit other than a forget read every note again: {:#?}",
+        tally.unexpected
     );
     for operation in OPERATIONS {
         assert!(
-            applied.get(&operation).is_some_and(|count| *count > 0),
-            "{operation:?} never ran: {applied:?}"
+            tally
+                .applied
+                .get(&operation)
+                .is_some_and(|count| *count > 0),
+            "{operation:?} never ran: {:?}",
+            tally.applied
         );
     }
-    assert!(deltas > 60, "{deltas} deltas applied");
+    assert!(tally.deltas > 60, "{} deltas applied", tally.deltas);
     Ok(())
 }

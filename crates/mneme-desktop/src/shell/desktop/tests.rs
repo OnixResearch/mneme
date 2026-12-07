@@ -3074,6 +3074,84 @@ fn a_background_deletion_reloads_the_list_after_opening_the_next_note() {
 }
 
 #[test]
+fn a_withheld_index_refresh_clears_the_installed_index_and_reads_derived_from_it() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let installed = state.index.clone().expect("an index is installed");
+    assert!(!state.notes.is_empty());
+    state.work.dispatch = LoadDispatch::Background;
+    // A mention scan was handed the installed index and is still running.
+    let _mentions = reads::begin_read(&mut state, reads::ReadKind::Mentions, Some(alpha));
+    let mentions = state.work.reads.generation(reads::ReadKind::Mentions);
+    // The workspace is replaced by a restore whose suppression ledger is not
+    // applied yet: the engine refuses to serve anything until it is.
+    let root = state.vault.as_ref().expect("vault").root().to_path_buf();
+    mneme_store::Workspace::open_restored(
+        &root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("mark the restore pending");
+    let _notes = reads::begin_read(&mut state, reads::ReadKind::Notes, None);
+    let generation = state.work.reads.generation(reads::ReadKind::Notes);
+    deliver_read(&mut state, reads::ReadKind::Notes, generation, None);
+    assert!(
+        state.index.is_none(),
+        "a denied refresh left the old index installed"
+    );
+    assert!(state.notes.is_empty(), "the old listing stayed on screen");
+    assert_eq!(state.notes_total, 0);
+    assert!(
+        state.links.is_none(),
+        "links derived from the old index stayed"
+    );
+    assert!(state.search.is_none());
+    assert!(
+        state.notes_message.contains("suppression ledger"),
+        "the engine's denial is shown: {}",
+        state.notes_message
+    );
+    // The scan that was handed the old index finishes after the denial: its
+    // result is stale and never reaches the screen.
+    assert_ne!(
+        state.work.reads.generation(reads::ReadKind::Mentions),
+        mentions,
+        "the read derived from the old index was not invalidated"
+    );
+    let result = reads::run_read(reads::ReadRequest {
+        kind: reads::ReadKind::Mentions,
+        generation: mentions,
+        vault: state.vault.clone().expect("vault"),
+        controller: state.controller.clone(),
+        target: Some(alpha),
+        images: Vec::new(),
+        image_pixel_budget: 0,
+        index: Some(installed),
+        history_action: None,
+    });
+    let _ = update(
+        &mut state,
+        Message::ReadFinished {
+            result: Delivery::new(result),
+        },
+    );
+    assert!(state.index.is_none());
+    assert!(state.links.is_none());
+    // No later read is handed an index: a new mention scan has none to scan.
+    state.work.dispatch = LoadDispatch::Inline;
+    let _again = reads::begin_read(&mut state, reads::ReadKind::Mentions, Some(alpha));
+    assert!(
+        state.links_message.contains("unavailable"),
+        "{}",
+        state.links_message
+    );
+    assert!(state.links.is_none());
+}
+
+#[test]
 fn folders_and_tags_narrow_the_sidebar() {
     let (_temp, mut state, plan, seeds) = heading_state();
     navigate(
@@ -3105,7 +3183,7 @@ fn folders_and_tags_narrow_the_sidebar() {
         .set_draft("# Plan\n\n#garden work\n")
         .expect("draft");
     controller.save_draft().expect("save");
-    let _ = reads::apply_notes(&mut state, vault.index().map_err(|error| error.to_string()));
+    let _ = reads::apply_notes(&mut state, vault.index().map_err(reads::NotesFailure::from));
     assert_eq!(
         names(&state),
         vec!["dir:garden", "Seeds", "Alpha", "Beta", "Plan"]

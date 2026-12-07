@@ -1558,7 +1558,7 @@ fn capture_selection_from(
 fn adopt_vault(
     state: &mut State,
     vault: crate::notes::Vault,
-    index: Result<mneme_notes::vault::NoteIndex, String>,
+    index: Result<mneme_notes::vault::NoteIndex, reads::NotesFailure>,
 ) -> (
     Option<String>,
     iced::Task<Message>,
