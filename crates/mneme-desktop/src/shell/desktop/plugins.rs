@@ -33,12 +33,14 @@ pub(super) struct Hosting {
     pub(super) index_seen: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
     /// How many times the window dropped its note index because the
     /// workspace withheld it or its view was superseded, shared with every
-    /// running call through its [`Lease`]: a call reads no note once the
-    /// count moves past the one it was dispatched at, and its answer is
-    /// discarded, since it may hold note text read from the dropped index.
+    /// running call through its [`Lease`]: a call is handed no request or
+    /// note from the index once the count moves past the one it was
+    /// dispatched at, counting a drop waits for a copy in flight, and the
+    /// call's answer is discarded, since it may hold note text read from the
+    /// dropped index.
     ///
     /// [`Lease`]: mneme_desktop::notes::workers::plugins::Lease
-    pub(super) withholdings: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(super) withholdings: std::sync::Arc<std::sync::RwLock<u64>>,
     /// The status line the last command answer wrote. It may quote note
     /// text read from the index, so dropping the index clears it while it
     /// is still shown.
