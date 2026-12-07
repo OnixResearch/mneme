@@ -1544,13 +1544,18 @@ struct StagedFile {
 ///
 /// The directory is created `create_new` and opened `O_NOFOLLOW`; every later
 /// operation on it or on the file inside uses the held descriptors. Dropping
-/// it unlinks the staged file, but only once this stage created that file
-/// exclusively, and removes the (then empty) directory.
+/// it removes only what this stage created and still names: the staged file
+/// is unlinked only while the entry is the inode this stage created
+/// exclusively, and the directory is removed only while its path still names
+/// the directory this stage created. A replaced entry or directory belongs to
+/// whoever replaced it and is left in place.
 struct NamedStage {
     directory: std::fs::File,
     path: std::path::PathBuf,
-    /// Whether this stage created [`STAGE_FILE`] (`O_EXCL`) and so owns it.
-    has_payload: bool,
+    /// The staging directory this stage created, read through its held handle.
+    created_directory: rustix::fs::Stat,
+    /// The [`STAGE_FILE`] inode this stage created (`O_EXCL`), once it exists.
+    created_payload: Option<rustix::fs::Stat>,
 }
 
 /// The one file a fallback stage holds inside its private directory.
@@ -1558,12 +1563,27 @@ const STAGE_FILE: &str = "payload";
 
 impl Drop for NamedStage {
     fn drop(&mut self) {
-        if self.has_payload {
-            let _unlinked =
-                rustix::fs::unlinkat(&self.directory, STAGE_FILE, rustix::fs::AtFlags::empty());
+        // Unlink relative to the held directory handle, and only while the
+        // entry is still the inode this stage created: a replacement written
+        // into the stage is not this export's to delete.
+        if let Some(created) = self.created_payload.as_ref() {
+            let current = rustix::fs::statat(
+                &self.directory,
+                STAGE_FILE,
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            );
+            if current.is_ok_and(|entry| same_inode(created, &entry)) {
+                let _unlinked =
+                    rustix::fs::unlinkat(&self.directory, STAGE_FILE, rustix::fs::AtFlags::empty());
+            }
         }
-        let _removed =
-            rustix::fs::unlinkat(rustix::fs::CWD, &self.path, rustix::fs::AtFlags::REMOVEDIR);
+        // Remove the directory only while its path still names the directory
+        // this stage created; a directory substituted under the name is left.
+        let current = rustix::fs::lstat(&self.path);
+        if current.is_ok_and(|entry| same_inode(&self.created_directory, &entry)) {
+            let _removed =
+                rustix::fs::unlinkat(rustix::fs::CWD, &self.path, rustix::fs::AtFlags::REMOVEDIR);
+        }
     }
 }
 
@@ -1676,7 +1696,8 @@ fn stage_named_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile
 /// The directory is created `create_new` and verified through its held
 /// descriptor (a directory with no group or other permission bits); the file
 /// is created `O_EXCL|O_NOFOLLOW` and verified the same way. Every error after
-/// the directory exists drops the stage, which removes both.
+/// the directory is verified drops the stage, which removes what it created; a
+/// name that fails verification is not provably this stage's and is left.
 fn create_named_stage(
     path: &std::path::Path,
 ) -> Result<(NamedStage, std::fs::File), crate::CliError> {
@@ -1699,13 +1720,7 @@ fn create_named_stage(
                 )));
             }
         }
-        match open_named_stage(&candidate) {
-            Ok(staged) => return Ok(staged),
-            Err(error) => {
-                let _removed = std::fs::remove_dir(&candidate);
-                return Err(error);
-            }
-        }
+        return open_named_stage(&candidate);
     }
     Err(crate::CliError::Message(format!(
         "{}: could not stage a private temporary directory",
@@ -1730,14 +1745,12 @@ fn open_named_stage(
     )
     .map(std::fs::File::from)
     .map_err(failure)?;
-    let mut stage = NamedStage {
-        directory,
-        path: entry.to_path_buf(),
-        has_payload: false,
-    };
-    let directory_meta = rustix::fs::fstat(&stage.directory).map_err(failure)?;
+    let directory_meta = rustix::fs::fstat(&directory).map_err(failure)?;
+    // `mkdirat` created the name as a `0700` directory of our effective owner;
+    // anything else under it was substituted and is not this stage's to own.
     if !rustix::fs::FileType::from_raw_mode(directory_meta.st_mode).is_dir()
         || directory_meta.st_mode & 0o077 != 0
+        || directory_meta.st_uid != rustix::process::geteuid().as_raw()
     {
         return Err(crate::CliError::Message(format!(
             "{}: staging directory is not private",
@@ -1745,6 +1758,13 @@ fn open_named_stage(
         )));
     }
     debug_assert_eq!(directory_meta.st_mode & 0o077, 0);
+    // Verified as the created directory: from here drop owns its removal.
+    let mut stage = NamedStage {
+        directory,
+        path: entry.to_path_buf(),
+        created_directory: directory_meta,
+        created_payload: None,
+    };
     let file = rustix::fs::openat(
         &stage.directory,
         STAGE_FILE,
@@ -1757,9 +1777,11 @@ fn open_named_stage(
     )
     .map(std::fs::File::from)
     .map_err(failure)?;
-    // Created exclusively by this call: from here the stage owns the entry.
-    stage.has_payload = true;
     let file_meta = rustix::fs::fstat(&file).map_err(failure)?;
+    // Created exclusively by this call: from here the stage owns this inode,
+    // and drop removes the entry only while it still names it.
+    stage.created_payload = Some(file_meta);
+    debug_assert!(stage.created_payload.is_some());
     // The file is created by this call, so it carries our effective owner; a
     // staging directory that does not share that owner was substituted under
     // the created name and is refused.
@@ -2022,7 +2044,8 @@ mod tests {
     }
 
     /// The named fallback publishes the held inode, never the staging name: a
-    /// replaced entry is refused before the link, and nothing is published.
+    /// replaced entry is refused before the link, nothing is published, and
+    /// the replacement is not this export's to delete, so it survives.
     #[test]
     fn named_stage_never_publishes_a_replaced_entry() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -2032,7 +2055,8 @@ mod tests {
         let staged =
             super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
         let stage = staged.named.as_ref().ok_or("named stage")?;
-        let entry = stage.path.join(super::STAGE_FILE);
+        let directory = stage.path.clone();
+        let entry = directory.join(super::STAGE_FILE);
         assert_eq!(std::fs::read(&entry)?, b"tuple\n");
         std::fs::remove_file(&entry)?;
         std::fs::write(&entry, b"replacement\n")?;
@@ -2044,12 +2068,46 @@ mod tests {
             ),
         }
         assert!(!path.exists(), "a refused publication left output");
-        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
         assert_eq!(
-            entries.len(),
-            0,
-            "a refused publication left a staging name"
+            std::fs::read(&entry)?,
+            b"replacement\n",
+            "a refused publication deleted a replacement it does not own"
         );
+        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
+        let names = entries
+            .iter()
+            .map(std::fs::DirEntry::path)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [directory],
+            "only the stage holding the replacement remains"
+        );
+        Ok(())
+    }
+
+    /// A staging directory substituted under the stage's name after creation
+    /// is not the stage's to remove: dropping the stage leaves it in place.
+    #[test]
+    fn named_stage_drop_leaves_a_replaced_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        let path = output.join("verdicts.jsonl");
+        let staged =
+            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let directory = staged.named.as_ref().ok_or("named stage")?.path.clone();
+        let moved = temp.path().join("moved-stage");
+        std::fs::rename(&directory, &moved)?;
+        std::fs::create_dir(&directory)?;
+        drop(staged);
+        assert!(
+            directory.is_dir(),
+            "drop removed a directory substituted under the stage name"
+        );
+        // The created payload is still unlinked through the held handle.
+        let moved_entries = std::fs::read_dir(&moved)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(moved_entries.len(), 0, "the created payload was left");
         Ok(())
     }
 
