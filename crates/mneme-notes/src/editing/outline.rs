@@ -28,7 +28,7 @@ pub struct Heading {
 /// The headings of a source in `format`, in source order.
 pub fn headings(source: &str, format: crate::Format) -> Vec<Heading> {
     let mut found = Vec::with_capacity(source.matches('\n').count().min(HEADING_LIMIT));
-    let mut state = crate::editing::highlight::LineState::start(format);
+    let mut state = crate::editing::highlight::LineState::of_source(format, source);
     for (line, text) in source.lines().enumerate() {
         let (spans, next) = crate::editing::highlight::scan(state, text);
         state = next;
@@ -229,8 +229,10 @@ fn is_indented(line: &str) -> bool {
 /// hold.
 fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     let line = lines[start];
-    if start == 0 && line.trim_end() == "---" {
-        return closing(lines, 1, |line| matches!(line.trim(), "---" | "..."));
+    if start == 0
+        && let Some(header) = crate::frontmatter::line_count(lines)
+    {
+        return header;
     }
     let is_list = is_markdown_list_item(line);
     let mut scanner = crate::fence::Scanner::default();
@@ -249,7 +251,7 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     let mut index = start + 1;
     while index < lines.len() {
         let line = lines[index];
-        let is_in_fence = scanner.fence().is_some();
+        let is_in_fence = scanner.is_in_fence();
         let kind = scanner.line(line);
         if is_in_fence {
             index += 1;
@@ -283,7 +285,7 @@ fn is_quoted(line: &str) -> bool {
 
 /// An AsciiDoc block delimiter: four or more of one delimiter character, `--`
 /// for an open block or `|===` for a table.
-fn is_asciidoc_delimiter(line: &str) -> bool {
+pub(crate) fn is_asciidoc_delimiter(line: &str) -> bool {
     let trimmed = line.trim_end();
     if trimmed == "--" || trimmed == "|===" {
         return true;

@@ -131,9 +131,9 @@ fn device_stem(stem: &str) -> Option<&str> {
 }
 
 /// Whether a note in `format` holds an unfinished git merge: a `<<<<<<<` line,
-/// then a `=======` line, then a `>>>>>>>` line, each on a text line as
-/// [`crate::linking::text_lines`] classifies it, so markers shown as an example
-/// in Markdown fenced code or an AsciiDoc listing are not a merge.
+/// then a `=======` line, then a `>>>>>>>` line, each on a line that is text
+/// to every reader of the note rather than code, so markers shown as an
+/// example in Markdown fenced code or an AsciiDoc listing are not a merge.
 pub fn has_merge_markers(text: &str, format: crate::Format) -> bool {
     let mut stage: u8 = 0;
     for (line, is_text) in crate::linking::text_lines(text, format) {

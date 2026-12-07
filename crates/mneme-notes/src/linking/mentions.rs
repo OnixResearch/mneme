@@ -62,20 +62,32 @@ pub(crate) fn scan_source(input: ScanInput<'_>) -> Vec<Occurrence> {
         limit,
         found: Vec::with_capacity(limit.min(MENTION_LIMIT)),
     };
-    let mut blocks = super::Blocks::new(format);
-    let mut offset = 0_usize;
     let mut line_number = 1_usize;
-    for line in source.split_inclusive('\n') {
-        let content = line.trim_end_matches(['\n', '\r']);
-        if blocks.is_text(line) {
-            let excluded = exclusions(content, format);
-            scan = scan.line(content, offset, line_number, &excluded);
+    for stretch in super::prose::stretches(source, format) {
+        let mut code = super::prose::CodeSpans::new(stretch.text);
+        let mut offset = 0_usize;
+        for line in crate::lines::of(stretch.text) {
+            if stretch.role != super::prose::Role::Code {
+                let content = crate::lines::without_ending(line);
+                let inline = code
+                    .within(offset..offset.saturating_add(content.len()))
+                    .into_iter()
+                    .map(|span| span.start.saturating_sub(offset)..span.end.saturating_sub(offset))
+                    .collect();
+                let excluded = exclusions(content, format, inline);
+                scan = scan.line(
+                    content,
+                    stretch.start.saturating_add(offset),
+                    line_number,
+                    &excluded,
+                );
+                if scan.found.len() >= limit {
+                    return scan.found;
+                }
+            }
+            offset = offset.saturating_add(line.len());
+            line_number = line_number.saturating_add(1);
         }
-        if scan.found.len() >= limit {
-            break;
-        }
-        offset = offset.saturating_add(line.len());
-        line_number = line_number.saturating_add(1);
     }
     scan.found
 }
@@ -262,9 +274,15 @@ fn excerpt(line: &str, start: usize, end: usize) -> String {
     excerpt
 }
 
-/// Source ranges that cannot contain unlinked prose occurrences.
-fn exclusions(line: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
-    let mut spans = super::code_spans(line);
+/// Source ranges of `line` that cannot contain unlinked prose occurrences:
+/// its parts of the inline code spans of its paragraph, `inline`, and its
+/// passthroughs and links.
+fn exclusions(
+    line: &str,
+    format: crate::Format,
+    inline: Vec<std::ops::Range<usize>>,
+) -> Vec<std::ops::Range<usize>> {
+    let mut spans = inline;
     if format == crate::Format::AsciiDoc {
         spans.extend(super::delimited_spans(line, b'+'));
     }

@@ -10,6 +10,7 @@ pub mod blocks;
 pub mod comments;
 pub mod media;
 pub mod mentions;
+pub(crate) mod prose;
 pub mod rewrite;
 pub mod tags;
 pub mod web;
@@ -201,8 +202,9 @@ pub fn is_archived_path(path: &str) -> bool {
 /// Inline monospace spans are never link sources, and a target repeated with
 /// the same label is reported once. In AsciiDoc, inline anchors use
 /// `[[id,text]]`, so a comma without an alias pipe is an anchor and skipped,
-/// and listing, literal and comment blocks are not link sources. In Markdown a
-/// comma belongs to the target and fenced code is not a link source.
+/// and listing, literal and comment blocks and comment lines are not link
+/// sources. In Markdown a comma belongs to the target and fenced code is not
+/// a link source.
 pub fn wiki_links(source: &str, format: crate::Format) -> Vec<WikiLink> {
     let spans = link_spans(source, format);
     let mut links = Vec::with_capacity(spans.len());
@@ -218,82 +220,60 @@ pub fn wiki_links(source: &str, format: crate::Format) -> Vec<WikiLink> {
     links
 }
 
-/// Which lines of a source are text that links, tags and embeds come from.
-///
-/// Markdown fenced code opens and closes as [`crate::fence::Scanner`] decides,
-/// on the line as written. AsciiDoc listing (`----`), literal (`....`) and
-/// comment (`////`) blocks run from a line of four or more of one delimiter
-/// character, without trailing blanks, to the next line of exactly the same
-/// delimiter, so another block's delimiter inside one is its content and a
-/// comment line such as `//// note` is not a delimiter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Blocks {
-    Markdown(crate::fence::Scanner),
-    /// The character and length of the open AsciiDoc block's delimiter.
-    AsciiDoc(Option<(u8, usize)>),
-}
-
-impl Blocks {
-    /// Outside every block of a source in `format`.
-    pub(crate) fn new(format: crate::Format) -> Blocks {
-        match format {
-            crate::Format::Markdown => Blocks::Markdown(crate::fence::Scanner::default()),
-            crate::Format::AsciiDoc => Blocks::AsciiDoc(None),
-        }
-    }
-
-    /// Whether the next `line` of the source is text rather than code, a
-    /// comment block or one of their delimiters.
-    pub(crate) fn is_text(&mut self, line: &str) -> bool {
-        match self {
-            Blocks::Markdown(scanner) => !scanner.line(line).is_code(),
-            Blocks::AsciiDoc(open) => {
-                let delimiter = asciidoc_delimiter(line.trim_end());
-                match *open {
-                    Some(opening) => {
-                        if delimiter == Some(opening) {
-                            *open = None;
-                        }
-                        false
-                    }
-                    None => {
-                        *open = delimiter;
-                        delimiter.is_none()
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The character and length of an AsciiDoc listing, literal or comment block
-/// delimiter: a whole line of four or more `-`, `.` or `/`.
-fn asciidoc_delimiter(line: &str) -> Option<(u8, usize)> {
-    let character = *line
-        .as_bytes()
-        .first()
-        .filter(|byte| matches!(byte, b'-' | b'.' | b'/'))?;
-    (line.len() >= 4 && line.bytes().all(|byte| byte == character))
-        .then_some((character, line.len()))
-}
-
 /// Every line of `source`, with its line break, and whether it is text that
 /// links, tags and embeds come from rather than Markdown fenced code, an
-/// AsciiDoc listing, literal or comment block, or one of their delimiters.
-pub fn text_lines(source: &str, format: crate::Format) -> impl Iterator<Item = (&str, bool)> {
-    let mut blocks = Blocks::new(format);
-    source
-        .split_inclusive('\n')
-        .map(move |line| (line, blocks.is_text(line)))
+/// AsciiDoc listing, literal or comment block or comment line, or one of
+/// their delimiters. Lines end as [`crate::lines`] ends them, and Markdown
+/// front matter is text whose lines never reach the fence scanner.
+pub(crate) fn text_lines(
+    source: &str,
+    format: crate::Format,
+) -> impl Iterator<Item = (&str, bool)> {
+    prose::classify(source, format).map(|line| (line.line, line.role != prose::Role::Code))
 }
 
-/// The byte ranges of the inline code spans of one line, backticks included.
+/// `source` rebuilt with its code copied unchanged and every other piece
+/// passed to `rewrite`, which appends what it makes of the piece to the
+/// output.
 ///
-/// As in CommonMark, a run of backticks opens a span that the next run of
-/// exactly as many backticks closes, so ``` ``a ` b`` ``` is one span; a run
-/// that no later run matches is literal text.
-pub fn code_spans(line: &str) -> Vec<std::ops::Range<usize>> {
-    delimited_spans(line, b'`')
+/// Code is what every reader of a note in `format` takes it to be: Markdown
+/// fenced code, AsciiDoc listing, literal and comment blocks and comment
+/// lines, and inline code spans, which pair backtick runs of equal length
+/// across the lines of a paragraph and never open at an escaped backtick.
+/// A piece never crosses a line ending, so `rewrite` sees each line's text
+/// outside code in order, with the line ending in its last piece.
+pub fn map_prose(
+    source: &str,
+    format: crate::Format,
+    mut rewrite: impl FnMut(&str, &mut String),
+) -> String {
+    let mut output = String::with_capacity(source.len());
+    for stretch in prose::stretches(source, format) {
+        if stretch.role == prose::Role::Code {
+            output.push_str(stretch.text);
+            continue;
+        }
+        let mut code = prose::CodeSpans::new(stretch.text);
+        let mut start = 0_usize;
+        for line in crate::lines::of(stretch.text) {
+            let end = start.saturating_add(line.len());
+            let mut copied = start;
+            for span in code.within(start..end) {
+                rewrite(
+                    stretch.text.get(copied..span.start).unwrap_or_default(),
+                    &mut output,
+                );
+                output.push_str(stretch.text.get(span.clone()).unwrap_or_default());
+                copied = span.end;
+            }
+            rewrite(
+                stretch.text.get(copied..end).unwrap_or_default(),
+                &mut output,
+            );
+            start = end;
+        }
+    }
+    output
 }
 
 /// The byte ranges from each run of `marker` to the next run of exactly as
@@ -346,16 +326,20 @@ pub(crate) fn delimited_spans(line: &str, marker: u8) -> Vec<std::ops::Range<usi
 ///
 /// On a line, a candidate runs from a `[[` outside inline monospace to the
 /// first `]]` after it; one that contains a backtick or a line break is not
-/// a candidate, and an unclosed `[[` ends the line.
+/// a candidate, and an unclosed `[[` ends the line. Inline monospace is found
+/// across the lines of each paragraph, as [`prose::CodeSpans`] finds it.
 pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
     // Every candidate starts at a `[[`.
     let mut spans = Vec::with_capacity(source.matches("[[").count());
-    let mut offset = 0_usize;
-    for (line, is_text) in text_lines(source, format) {
-        let start = offset;
-        offset = offset.saturating_add(line.len());
-        if is_text {
-            let content = line.trim_end_matches(['\n', '\r']);
+    for stretch in prose::stretches(source, format) {
+        if stretch.role == prose::Role::Code {
+            continue;
+        }
+        let mut code = prose::CodeSpans::new(stretch.text);
+        let mut offset = 0_usize;
+        for line in crate::lines::of(stretch.text) {
+            let content = crate::lines::without_ending(line);
+            let start = stretch.start.saturating_add(offset);
             // An AsciiDoc `[[id]]` that runs into the text it starts is that
             // block's anchor, not a link.
             let anchor = match format {
@@ -365,29 +349,34 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
                 crate::Format::Markdown => None,
             };
             spans.extend(
-                line_spans(content, start)
+                line_spans(content, offset, &mut code)
                     .into_iter()
+                    .map(|span| {
+                        stretch.start.saturating_add(span.start)
+                            ..stretch.start.saturating_add(span.end)
+                    })
                     .filter(|span| Some(span) != anchor.as_ref()),
             );
+            offset = offset.saturating_add(line.len());
         }
     }
     spans
 }
 
-/// The link candidates of one line that starts at byte `start` of its source.
-fn line_spans(line: &str, start: usize) -> Vec<std::ops::Range<usize>> {
+/// The link candidates of one line that starts at byte `start` of the
+/// paragraph whose inline code `code` finds, as ranges of that paragraph.
+fn line_spans(
+    line: &str,
+    start: usize,
+    code: &mut prose::CodeSpans<'_>,
+) -> Vec<std::ops::Range<usize>> {
     // A link takes at least five bytes: `[[`, one target character, `]]`.
     let mut spans = Vec::with_capacity(line.len() / 5);
-    let code = code_spans(line);
-    let mut next_code = 0_usize;
     let mut search = 0_usize;
     while let Some(found) = line.get(search..).and_then(|rest| rest.find("[[")) {
         let index = search.saturating_add(found);
-        while code.get(next_code).is_some_and(|span| span.end <= index) {
-            next_code = next_code.saturating_add(1);
-        }
-        if let Some(span) = code.get(next_code).filter(|span| span.start <= index) {
-            search = span.end;
+        if let Some(span) = code.at(start.saturating_add(index)) {
+            search = span.end.saturating_sub(start);
             continue;
         }
         let inner = index.saturating_add(2);
@@ -516,14 +505,35 @@ mod tests {
 
     #[test]
     fn code_spans_pair_backtick_runs_of_equal_length() {
-        assert_eq!(code_spans("a `b` c"), vec![2..5]);
-        assert_eq!(code_spans("``a ` b`` c"), vec![0..9]);
-        assert_eq!(code_spans("```x`` y```"), vec![0..11]);
-        assert_eq!(code_spans("`` a ` b"), Vec::<std::ops::Range<usize>>::new());
-        assert_eq!(code_spans("`a` ``b`` `c"), vec![0..3, 4..9]);
         assert_eq!(
             wiki_links("``[[Hidden]]`` ` [[Shown]]", crate::Format::Markdown),
             vec![link("Shown", "Shown")]
+        );
+        assert_eq!(
+            wiki_links(
+                "a ``x\n[[Hidden]]\ny`` [[Shown]]\n\n``\n[[Next]]",
+                crate::Format::Markdown
+            ),
+            vec![link("Shown", "Shown"), link("Next", "Next")],
+            "a span crosses lines but not a blank line"
+        );
+        assert_eq!(
+            wiki_links("\\` [[Shown]] `[[Hidden]]`", crate::Format::Markdown),
+            vec![link("Shown", "Shown")],
+            "an escaped backtick opens no span"
+        );
+    }
+
+    #[test]
+    fn asciidoc_comment_lines_are_not_link_sources() {
+        let source = "// [[Commented]] image::x[]\n//// note [[AlsoCommented]]\n[[Real]]\n";
+        assert_eq!(
+            wiki_links(source, crate::Format::AsciiDoc),
+            vec![link("Real", "Real")]
+        );
+        assert_eq!(
+            wiki_links("[[Real]] // not a comment line\n", crate::Format::AsciiDoc),
+            vec![link("Real", "Real")]
         );
     }
 

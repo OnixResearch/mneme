@@ -336,18 +336,10 @@ fn unquote(value: &str) -> String {
         .to_owned()
 }
 /// The lines of the front matter block, without its fences, when the note
-/// starts with one that closes.
+/// starts with one that closes, as [`crate::frontmatter`] finds it.
 fn front_matter_range(lines: &[&str]) -> Option<std::ops::Range<usize>> {
-    if lines.first().map(|line| line.trim_end()) != Some("---") {
-        return None;
-    }
-    let close = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, line)| matches!(line.trim_end(), "---" | "..."))
-        .map(|(index, _)| index)?;
-    Some(1..close)
+    let count = crate::frontmatter::line_count(lines)?;
+    Some(1..count.saturating_sub(1))
 }
 
 /// The `name: value` split of a front matter line that starts a field.

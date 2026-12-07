@@ -213,6 +213,149 @@ fn a_rename_rewrites_prose_links_and_leaves_every_code_block_byte_identical() {
     );
 }
 
+/// `source` with every wiki link to `Old` pointed at `New`, or `None` when
+/// no link changed.
+fn rename(source: &str, format: Format) -> Option<String> {
+    rewrite::retarget(source, format, &|name: &str| name == "Old", "New")
+}
+
+#[test]
+fn containers_nest_in_order_and_end_their_fences() {
+    // A quote inside a list item: the second line continues both, so its
+    // link is code.
+    let nested = "- > ~~~\n  > [[Old]]\n  > ~~~\n[[Old]]\n";
+    assert_eq!(
+        rename(nested, Format::Markdown),
+        Some(nested.replacen("\n[[Old]]\n", "\n[[New]]\n", 1))
+    );
+    // A line without `>` ends the quote and the fence inside it.
+    let ended = "> ~~~\n> [[Old]]\n[[Old]]\n";
+    assert_eq!(
+        rename(ended, Format::Markdown),
+        Some("> ~~~\n> [[Old]]\n[[New]]\n".to_owned())
+    );
+}
+
+#[test]
+fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
+    let multiline = "Text ``open\n[[Old]] #hidden ((abc123))\nclose`` [[Old]]\n";
+    assert_eq!(
+        rename(multiline, Format::Markdown),
+        Some(multiline.replacen("`` [[Old]]", "`` [[New]]", 1))
+    );
+    assert_eq!(
+        tags::of_source(multiline, Format::Markdown),
+        Vec::<String>::new()
+    );
+    assert_eq!(blocks::references(multiline, Format::Markdown), Vec::new());
+    let escaped = "\\` [[Old]] `[[Old]]` ((abc123))\n";
+    assert_eq!(
+        rename(escaped, Format::Markdown),
+        Some("\\` [[New]] `[[Old]]` ((abc123))\n".to_owned())
+    );
+    let references: Vec<String> = blocks::references(escaped, Format::Markdown)
+        .into_iter()
+        .map(|reference| reference.id)
+        .collect();
+    assert_eq!(references, vec!["abc123"]);
+}
+
+#[test]
+fn uuid_references_skip_multi_backtick_spans_and_fence_info() {
+    for source in [
+        "``a ((beds)) b``\n",
+        "- ~~~ ((beds))\n  code\n  ~~~\n",
+        "---\nnote: ((beds))\n---\nbody\n",
+    ] {
+        assert_eq!(
+            blocks::references(source, Format::Markdown),
+            Vec::new(),
+            "{source:?}"
+        );
+    }
+    let markers = blocks::markers("- ~~~ ^beds\n  code\n  ~~~\n", Format::Markdown);
+    assert_eq!(markers.found, Vec::new(), "fence info names no block");
+    assert_eq!(
+        blocks::name("- ~~~\n  code\n  ~~~\n", Format::Markdown, 0, "beds"),
+        None,
+        "an id on a fence opener would be its info string"
+    );
+}
+
+#[test]
+fn front_matter_never_reaches_the_body_fence_scanner() {
+    let source = "---\nnotes: |\n  ~~~\n---\n~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]] #real\n";
+    assert_eq!(
+        rename(source, Format::Markdown),
+        Some(source.replacen("~~~\n[[Old]] #real", "~~~\n[[New]] #real", 1))
+    );
+    assert_eq!(tags::of_source(source, Format::Markdown), vec!["real"]);
+    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    use highlight::Category::{Attribute, Delimiter, Verbatim};
+    assert_eq!(
+        categories(source)[..7],
+        [
+            Some(Delimiter),
+            Some(Attribute),
+            Some(Attribute),
+            Some(Delimiter),
+            Some(Delimiter),
+            Some(Verbatim),
+            Some(Delimiter)
+        ]
+    );
+    // An indented `---` inside the header is not its closer.
+    let indented = "---\nnotes: |\n  ---\n  ```\n---\n# Real\n";
+    let headings: Vec<String> = outline::headings(indented, Format::Markdown)
+        .into_iter()
+        .map(|heading| heading.text)
+        .collect();
+    assert_eq!(headings, vec!["Real"]);
+}
+
+#[test]
+fn bare_carriage_returns_end_lines_for_every_reader() {
+    let source = "Prose [[Old]]\r~~~\r[[Old]] #hidden ((abc123))\r~~~\r#real\r";
+    assert_eq!(
+        rename(source, Format::Markdown),
+        Some(source.replacen("Prose [[Old]]", "Prose [[New]]", 1))
+    );
+    assert_eq!(tags::of_source(source, Format::Markdown), vec!["real"]);
+    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+}
+
+#[test]
+fn asciidoc_comment_lines_are_not_rewritten() {
+    let source = "// [[Old]] in a comment\n[[Old]] in prose\n//// note [[Old]]\n";
+    assert_eq!(
+        rename(source, Format::AsciiDoc),
+        Some("// [[Old]] in a comment\n[[New]] in prose\n//// note [[Old]]\n".to_owned())
+    );
+}
+
+#[test]
+fn naming_an_asciidoc_item_places_its_anchor_on_a_character_boundary() {
+    for (source, expected) in [
+        ("é:: definition\n", "[[fresh]]é:: definition\n"),
+        ("  日本:: term\n", "  [[fresh]]日本:: term\n"),
+        ("1. Item\n", "1. [[fresh]]Item\n"),
+        ("* Item\n", "* [[fresh]]Item\n"),
+    ] {
+        let named = blocks::name(source, Format::AsciiDoc, 0, "fresh");
+        assert_eq!(
+            named.as_ref().and_then(|named| named.source.as_deref()),
+            Some(expected),
+            "{source:?}"
+        );
+        let again = blocks::name(expected, Format::AsciiDoc, 0, "other");
+        assert_eq!(
+            again.map(|named| named.id),
+            Some("fresh".to_owned()),
+            "{expected:?} reads its anchor back"
+        );
+    }
+}
+
 fn id(byte: u8) -> mneme_core::RecordId {
     mneme_core::RecordId::from_bytes([byte; 16])
 }

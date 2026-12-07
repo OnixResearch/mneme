@@ -457,3 +457,46 @@ fn an_asciidoc_block_closes_only_at_its_own_delimiter() {
         Some(with_targets("//// explanation\nimage::NEW[prose]\n"))
     );
 }
+
+#[test]
+fn asciidoc_comment_lines_keep_their_embeds() {
+    assert_eq!(
+        asciidoc_embeds("// image::OLD[comment]\nimage::OLD[prose]\n"),
+        Some(with_targets("// image::OLD[comment]\nimage::NEW[prose]\n"))
+    );
+}
+
+#[test]
+fn fences_follow_their_containers_in_order() {
+    // A quote inside a list item: the indented quoted line is code.
+    assert_eq!(
+        markdown_embeds("- > ~~~\n  > ![code](OLD)\n  > ~~~\n![prose](OLD)\n"),
+        Some(with_targets(
+            "- > ~~~\n  > ![code](OLD)\n  > ~~~\n![prose](NEW)\n"
+        ))
+    );
+    // An unquoted line ends the quote and its fence.
+    assert_eq!(
+        markdown_embeds("> ~~~\n> ![code](OLD)\n![prose](OLD)\n"),
+        Some(with_targets("> ~~~\n> ![code](OLD)\n![prose](NEW)\n"))
+    );
+}
+
+#[test]
+fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
+    assert_eq!(
+        markdown_embeds("a ``open\n![code](OLD)\nclose`` ![prose](OLD)\n"),
+        Some(with_targets(
+            "a ``open\n![code](OLD)\nclose`` ![prose](NEW)\n"
+        ))
+    );
+    assert_eq!(
+        markdown_embeds("\\` ![prose](OLD) `![code](OLD)`\n"),
+        Some(with_targets("\\` ![prose](NEW) `![code](OLD)`\n"))
+    );
+    assert_eq!(
+        markdown_embeds("---\nnotes: |\n  ~~~\n---\n~~~\n![code](OLD)\n~~~\n"),
+        None,
+        "front matter does not reverse the body's fence state"
+    );
+}

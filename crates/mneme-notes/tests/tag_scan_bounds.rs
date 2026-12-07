@@ -1,10 +1,11 @@
 //! Tag extraction keeps at most `NOTE_TAG_LIMIT` tags in memory however many a
 //! note lists, so one hostile note cannot make the vault index allocate per tag.
 //! It still finds where the front matter ends, so the first tags are kept and
-//! no front-matter value is read as prose.
+//! no front-matter value is read as prose, and once prose fills the list it
+//! looks no further, so inline code after the last tag kept costs nothing.
 //!
 //! Peak resident memory (`VmHWM`) is process-wide and never falls, so a peak
-//! one list shape reaches would hide what another allocates. The test runs
+//! one note shape reaches would hide what another allocates. The test runs
 //! each shape in a fresh child process of this binary, measured from that
 //! process's own baseline.
 #![cfg(target_os = "linux")]
@@ -14,10 +15,14 @@ use std::fmt::Write as _;
 use mneme_notes::Format;
 use mneme_notes::linking::tags::{NOTE_TAG_LIMIT, of_source};
 
-/// The environment variable naming the list shape a child process measures.
+/// The environment variable naming the note shape a child process measures.
 const SHAPE: &str = "MNEME_TAG_SCAN_SHAPE";
 /// The test a child process runs.
 const CHILD: &str = "one_list_shape_is_scanned_in_bounded_memory";
+/// The note shapes a child process measures: a front matter flow list, a
+/// front matter block list, and prose that fills the list before a long line
+/// of backtick runs.
+const SHAPES: [&str; 3] = ["flow", "block", "suffix"];
 
 /// This process's peak resident set size, in KiB.
 fn peak_resident_kib() -> Result<u64, String> {
@@ -57,33 +62,50 @@ fn note(listed: usize, is_flow: bool) -> Result<String, String> {
     Ok(source)
 }
 
+/// A note whose first prose line holds `NOTE_TAG_LIMIT` tags, then `runs`
+/// backtick runs of three lengths that pair with one another, then one more
+/// tag. Pairing every run up front would allocate per run.
+fn suffix_note(runs: usize) -> String {
+    let mut source = String::with_capacity(32 * 1024 * 1024);
+    for index in 0..NOTE_TAG_LIMIT {
+        source.push_str(&format!("#t{index} "));
+    }
+    for _ in 0..runs / 3 {
+        source.push_str("` `` ``` ");
+    }
+    source.push_str("#late\n");
+    source
+}
+
 /// Run in a child process by [`each_list_shape_is_scanned_in_bounded_memory`]:
-/// extract the tags of the shape `MNEME_TAG_SCAN_SHAPE` names.
+/// extract the tags of the note shape `MNEME_TAG_SCAN_SHAPE` names.
 #[test]
 #[ignore = "run in a fresh process by each_list_shape_is_scanned_in_bounded_memory"]
 fn one_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
     const LISTED: usize = 2_000_000;
-    // Holding every listed tag would take well over 100 MiB; a bounded scan
-    // holds NOTE_TAG_LIMIT tags whatever the note lists.
+    // Holding every listed tag, or a range per backtick run, would take well
+    // over 16 MiB; a bounded scan holds NOTE_TAG_LIMIT tags whatever the note
+    // holds.
     const ALLOWED_GROWTH_KIB: u64 = 16 * 1024;
-    let is_flow = match std::env::var(SHAPE).as_deref() {
-        Ok("flow") => true,
-        Ok("block") => false,
-        other => return Err(format!("{SHAPE} must be flow or block, not {other:?}")),
+    let shape = std::env::var(SHAPE).map_err(|error| format!("{SHAPE}: {error}"))?;
+    let source = match shape.as_str() {
+        "flow" => note(LISTED, true)?,
+        "block" => note(LISTED, false)?,
+        "suffix" => suffix_note(LISTED),
+        other => return Err(format!("{SHAPE} must be one of {SHAPES:?}, not {other:?}")),
     };
     let expected: Vec<String> = (0..NOTE_TAG_LIMIT)
         .map(|index| format!("t{index}"))
         .collect();
-    let source = note(LISTED, is_flow)?;
 
     let before = peak_resident_kib()?;
     let tags = of_source(&source, Format::Markdown);
     let grown = peak_resident_kib()?.saturating_sub(before);
 
-    assert_eq!(tags, expected, "flow list: {is_flow}");
+    assert_eq!(tags, expected, "shape: {shape}");
     assert!(
         grown <= ALLOWED_GROWTH_KIB,
-        "extracting tags grew peak memory by {grown} KiB for {LISTED} listed tags (flow list: {is_flow})"
+        "extracting tags grew peak memory by {grown} KiB for {LISTED} listed items (shape: {shape})"
     );
     Ok(())
 }
@@ -91,7 +113,7 @@ fn one_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
 #[test]
 fn each_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
     let binary = std::env::current_exe().map_err(|error| error.to_string())?;
-    for shape in ["flow", "block"] {
+    for shape in SHAPES {
         let output = std::process::Command::new(&binary)
             .args([
                 CHILD,
@@ -106,9 +128,13 @@ fn each_list_shape_is_scanned_in_bounded_memory() -> Result<(), String> {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "the {shape} list child failed ({}):\n{stdout}\n{stderr}",
+            output.status.success(),
+            "the {shape} child failed ({}):\n{stdout}\n{stderr}",
             output.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "the {shape} child ran no measurement:\n{stdout}\n{stderr}"
         );
     }
     Ok(())

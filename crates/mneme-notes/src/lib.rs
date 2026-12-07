@@ -18,7 +18,9 @@
 pub mod direction;
 pub mod editing;
 pub mod fence;
+pub mod frontmatter;
 pub mod ink;
+mod lines;
 pub mod linking;
 pub mod listing;
 pub mod ports;

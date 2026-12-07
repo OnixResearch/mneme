@@ -16,10 +16,17 @@ const CONSTRUCT_LIMIT: usize = super::LINK_LABEL_LIMIT;
 
 /// Parse Markdown into raw blocks, retaining definitions for note finalization.
 pub(super) fn parse(source: &str) -> super::RawParse {
+    // Front matter is hidden only when it closes, as every reader of the note
+    // finds it; its lines never reach the fence scanner.
+    let header_lines = mneme_notes::frontmatter::split(source)
+        .0
+        .map_or(0, |header| header.lines().count());
     let mut reader = Reader::new(source.lines().count());
     for (index, line) in source.lines().enumerate() {
         reader.steps = reader.steps.saturating_add(line.len());
-        reader.line(index, line);
+        if index >= header_lines {
+            reader.line(index, line);
+        }
     }
     reader.finish()
 }
@@ -43,7 +50,6 @@ struct PendingItem {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Region {
     Body,
-    FrontMatter,
     Comment,
 }
 
@@ -81,21 +87,24 @@ impl Reader {
 
     fn line(&mut self, index: usize, line: &str) {
         let trimmed = line.trim();
-        if self.fenced_line(line) || self.hidden_line(index, trimmed) {
+        // Inside fenced code the scanner reads every line; a line that ends
+        // the fence's container is then read afresh below as what it is.
+        let fenced = self.fence.is_some().then(|| self.markdown.line(line));
+        if fenced.is_some_and(|kind| self.fenced_line(kind)) || self.hidden_line(trimmed) {
             return;
         }
         if self.display_math.is_some() || trimmed.starts_with("$$") {
             self.math_line(trimmed);
             return;
         }
-        let kind = self.markdown.line(line);
+        let kind = fenced.unwrap_or_else(|| self.markdown.line(line));
         if trimmed.is_empty() {
             self.flush();
             return;
         }
         if let mneme_notes::fence::Line::Open { info, .. } = kind {
             self.flush();
-            self.fence = Some(fence_open(line.get(info..).unwrap_or_default()));
+            self.fence = Some(fence_open(info));
             return;
         }
         if let Some((level, text)) = heading(trimmed) {
@@ -153,41 +162,33 @@ impl Reader {
         }
     }
 
-    /// Collect a line inside fenced code, without its container prefix or the
-    /// opening fence's indentation, closing the block at its own fence.
-    fn fenced_line(&mut self, line: &str) -> bool {
+    /// Collect a line inside fenced code, `kind` as the scanner read it,
+    /// without its container prefix or the opening fence's indentation, and
+    /// close the block at its own fence or where its container ends. Whether
+    /// the line was the block's.
+    fn fenced_line(&mut self, kind: mneme_notes::fence::Line<'_>) -> bool {
         let Some(fence) = self.fence.as_mut() else {
             return false;
         };
-        if let mneme_notes::fence::Line::Code { code } = self.markdown.line(line) {
-            fence
-                .lines
-                .push(line.get(code..).unwrap_or_default().to_owned());
+        if let mneme_notes::fence::Line::Code { padding, text } = kind {
+            let mut code = " ".repeat(usize::from(padding));
+            code.push_str(text);
+            fence.lines.push(code);
             return true;
         }
         if let Some(fence) = self.fence.take() {
             self.blocks.push(fenced_block(fence, &mut self.steps));
         }
-        true
+        kind == mneme_notes::fence::Line::Close
     }
 
-    /// Skip front matter on the first line and HTML comments.
-    fn hidden_line(&mut self, index: usize, trimmed: &str) -> bool {
+    /// Skip HTML comments.
+    fn hidden_line(&mut self, trimmed: &str) -> bool {
         match self.region {
-            Region::FrontMatter => {
-                if trimmed == "---" || trimmed == "..." {
-                    self.region = Region::Body;
-                }
-                true
-            }
             Region::Comment => {
                 if trimmed.contains("-->") {
                     self.region = Region::Body;
                 }
-                true
-            }
-            Region::Body if index == 0 && trimmed == "---" => {
-                self.region = Region::FrontMatter;
                 true
             }
             Region::Body if trimmed.starts_with("<!--") => {
@@ -1238,5 +1239,30 @@ mod tests {
             vec![(Some("rust".to_owned()), lines(&["let x = 1;"]))]
         );
         assert_eq!(code_blocks("\t```\ncode\n"), Vec::new());
+        assert_eq!(
+            code_blocks("  ```\n\tcode\n  ```\n"),
+            vec![(None, lines(&["  code"]))],
+            "a tab across the removed indent keeps its other columns"
+        );
+    }
+
+    #[test]
+    fn a_line_that_ends_a_fence_container_is_read_afresh() {
+        let blocks = parse("> ```\n> code\nafter\n").blocks;
+        assert_eq!(
+            code_blocks("> ```\n> code\nafter\n"),
+            vec![(None, lines(&["code"]))]
+        );
+        assert!(
+            matches!(blocks.last(), Some(super::super::Block::Paragraph(_))),
+            "{blocks:?}"
+        );
+    }
+
+    #[test]
+    fn only_front_matter_that_closes_is_hidden() {
+        assert_eq!(parse("---\na: b\n---\n").blocks, Vec::new());
+        assert_eq!(parse("---\nnotes: |\n  ---\n---\n").blocks, Vec::new());
+        assert!(!parse("---\nshown\n").blocks.is_empty());
     }
 }

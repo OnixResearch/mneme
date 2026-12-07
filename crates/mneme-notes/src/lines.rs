@@ -1,0 +1,67 @@
+//! The lines of a source, each with exactly its line ending.
+//!
+//! A line ends at `\n`, at `\r\n` or at a `\r` that no `\n` follows, so a
+//! note saved with any of the three conventions splits into the same lines,
+//! and the lines of a source concatenate back to it byte for byte. Every
+//! reader in this crate that classifies the lines of a whole note walks them
+//! with [`of`].
+
+/// The lines of `source`, each ending with its own line ending; the last line
+/// has none when `source` does not end with one.
+pub(crate) fn of(source: &str) -> Lines<'_> {
+    Lines { rest: source }
+}
+
+/// `line` without exactly its line ending: `\n`, `\r\n` or `\r`.
+pub(crate) fn without_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// The lines of a source; see [`of`].
+#[derive(Clone, Debug)]
+pub(crate) struct Lines<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.rest.is_empty() {
+            return None;
+        }
+        let bytes = self.rest.as_bytes();
+        let end = match bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
+            Some(at)
+                if bytes.get(at) == Some(&b'\r')
+                    && bytes.get(at.saturating_add(1)) == Some(&b'\n') =>
+            {
+                at.saturating_add(2)
+            }
+            Some(at) => at.saturating_add(1),
+            None => bytes.len(),
+        };
+        // Every ending is ASCII, so `end` is a character boundary.
+        let (line, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{of, without_ending};
+
+    #[test]
+    fn every_ending_ends_a_line_and_the_lines_rebuild_the_source() {
+        let source = "a\nb\r\nc\rd\r\r\ne";
+        let lines: Vec<&str> = of(source).collect();
+        assert_eq!(lines, vec!["a\n", "b\r\n", "c\r", "d\r", "\r\n", "e"]);
+        assert_eq!(lines.concat(), source);
+        let bare: Vec<&str> = lines.iter().map(|line| without_ending(line)).collect();
+        assert_eq!(bare, vec!["a", "b", "c", "d", "", "e"]);
+        assert_eq!(of("").count(), 0);
+        assert_eq!(of("\n").collect::<Vec<_>>(), vec!["\n"]);
+    }
+}

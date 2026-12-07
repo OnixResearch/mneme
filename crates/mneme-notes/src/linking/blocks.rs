@@ -134,7 +134,8 @@ enum Placement {
     LineEnd(usize),
     /// A `[#id]` line above the line.
     Above(usize),
-    /// `[[id]]` right after the AsciiDoc list marker of the line.
+    /// `[[id]]` where the text of the AsciiDoc list item on the line starts:
+    /// after its marker, or before its description list term.
     AfterMarker(usize),
 }
 
@@ -303,26 +304,44 @@ pub fn name(source: &str, format: crate::Format, line: usize, fresh: &str) -> Op
 /// line's text, after any list marker, and runs straight into the text.
 /// Such an anchor names the block; it is not a wiki link.
 pub(crate) fn inline_anchor(line: &str) -> Option<std::ops::Range<usize>> {
-    let indent = line.len().saturating_sub(line.trim_start().len());
-    let trimmed = line.trim_start();
-    let markers = trimmed
-        .bytes()
-        .take_while(|byte| matches!(byte, b'*' | b'.' | b'-'))
-        .count();
-    let is_marked = trimmed
-        .get(markers..)
-        .is_some_and(|rest| markers > 0 && rest.starts_with(' '));
-    let start = indent.saturating_add(if is_marked {
-        markers.saturating_add(1)
-    } else {
-        0
-    });
+    let start = item_text(line);
     let inner = line.get(start..)?.strip_prefix("[[")?;
     let close = inner.find("]]")?;
     let id = inner.get(..close)?;
     let next = inner.get(close.saturating_add(2)..)?.chars().next()?;
     let open = start.saturating_add(2);
     (is_id(id) && !next.is_whitespace()).then(|| open..open.saturating_add(close))
+}
+
+/// The byte where the text of an AsciiDoc line starts: after its
+/// indentation and, on a list item, after its `*`, `.` or `-` marker or its
+/// `1.` number and the space after it. A description list term, such as
+/// `term:: text`, starts the text of its line. Every marker is ASCII, so the
+/// byte is a character boundary.
+fn item_text(line: &str) -> usize {
+    let trimmed = line.trim_start();
+    let indent = line.len().saturating_sub(trimmed.len());
+    let bytes = trimmed.as_bytes();
+    let markers = bytes
+        .iter()
+        .take_while(|byte| matches!(byte, b'*' | b'.' | b'-'))
+        .count();
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let marker = if markers > 0 && bytes.get(markers) == Some(&b' ') {
+        markers.saturating_add(1)
+    } else if digits > 0
+        && trimmed
+            .get(digits..)
+            .is_some_and(|rest| rest.starts_with(". "))
+    {
+        digits.saturating_add(2)
+    } else {
+        0
+    };
+    indent.saturating_add(marker)
 }
 
 /// A Markdown line's trailing block id and whether the line holds nothing
@@ -346,9 +365,12 @@ fn logseq_id(text: &str) -> Option<&str> {
 /// Every Markdown id with the line it is on and the lines of its block.
 fn markdown_ids(lines: &[&str]) -> Vec<(String, usize, std::ops::Range<usize>)> {
     let code = crate::editing::outline::lists::code_lines(lines);
+    // A list item's marker line that opens a fence is an item, but the rest
+    // of it is the fence's info string, which names no block.
+    let prose = crate::editing::outline::lists::prose_lines(lines);
     let mut found = Vec::with_capacity(lines.len().min(MARKER_LIMIT));
     for (index, text) in lines.iter().enumerate() {
-        if code.get(index).copied().unwrap_or(true) {
+        if !prose.get(index).copied().unwrap_or(false) {
             continue;
         }
         let block = match (trailing_marker(text), logseq_id(text)) {
@@ -434,7 +456,7 @@ fn preceding_block(lines: &[&str], code: &[bool], index: usize) -> Option<std::o
 /// Which AsciiDoc lines are text rather than listing, literal or comment
 /// blocks.
 fn asciidoc_text_lines(lines: &[&str]) -> Vec<bool> {
-    let mut blocks = super::Blocks::new(crate::Format::AsciiDoc);
+    let mut blocks = super::prose::Blocks::new(crate::Format::AsciiDoc);
     lines.iter().map(|text| blocks.is_text(text)).collect()
 }
 
@@ -509,7 +531,14 @@ fn markdown_target(lines: &[&str], line: usize) -> Option<(std::ops::Range<usize
         return None;
     }
     if let Some(item) = crate::editing::outline::lists::innermost(lines, &code, line) {
-        return Some((item.lines, Placement::LineEnd(item.line)));
+        // An id at the end of a marker line that opens a fence would be the
+        // fence's info string, not a marker.
+        let prose = crate::editing::outline::lists::prose_lines(lines);
+        return prose
+            .get(item.line)
+            .copied()
+            .unwrap_or(false)
+            .then_some((item.lines, Placement::LineEnd(item.line)));
     }
     let text = lines.get(line)?;
     if trailing_marker(text).is_some_and(|(_, is_alone)| is_alone) {
@@ -593,16 +622,7 @@ fn placed(lines: &[&str], placement: Placement, id: &str) -> (String, Option<usi
         }
         Placement::AfterMarker(line) => {
             if let Some(text) = rebuilt.get_mut(line) {
-                let indent = text.len().saturating_sub(text.trim_start().len());
-                let markers = text.get(indent..).map_or(0, |rest| {
-                    rest.bytes()
-                        .take_while(|byte| matches!(byte, b'*' | b'.' | b'-'))
-                        .count()
-                });
-                let at = indent
-                    .saturating_add(markers)
-                    .saturating_add(1)
-                    .min(text.len());
+                let at = item_text(text).min(text.len());
                 text.insert_str(at, &format!("[[{id}]]"));
             }
             None
@@ -611,44 +631,48 @@ fn placed(lines: &[&str], placement: Placement, id: &str) -> (String, Option<usi
     (rebuilt.join("\n"), inserted)
 }
 
-/// The `((id))` references of a Markdown source outside code.
+/// The `((id))` references of a Markdown source outside front matter,
+/// fenced code, fence info strings and inline code, which is found across
+/// the lines of a paragraph as links find it.
 fn uuid_references(source: &str) -> Vec<Reference> {
-    let lines: Vec<&str> = source.split('\n').collect();
-    let code = crate::editing::outline::lists::code_lines(&lines);
     let mut found = Vec::with_capacity(source.matches("((").count().min(REFERENCE_LIMIT));
-    for (index, line) in lines.iter().enumerate() {
-        if found.len() >= REFERENCE_LIMIT {
-            break;
-        }
-        if code.get(index).copied().unwrap_or(true) || !line.contains("((") {
+    for stretch in super::prose::stretches(source, crate::Format::Markdown) {
+        if stretch.role != super::prose::Role::Text || !stretch.text.contains("((") {
             continue;
         }
-        let mut is_in_code = false;
-        let mut resume_at = 0_usize;
-        for (at, character) in line.char_indices() {
-            if at < resume_at {
-                continue;
+        let mut code = super::prose::CodeSpans::new(stretch.text);
+        let mut start = 0_usize;
+        for line in crate::lines::of(stretch.text) {
+            let content = crate::lines::without_ending(line);
+            let mut search = 0_usize;
+            while let Some(at) = content
+                .get(search..)
+                .and_then(|rest| rest.find("(("))
+                .map(|offset| search.saturating_add(offset))
+            {
+                if found.len() >= REFERENCE_LIMIT {
+                    return found;
+                }
+                if let Some(span) = code.at(start.saturating_add(at)) {
+                    search = span.end.saturating_sub(start);
+                    continue;
+                }
+                let inner = content.get(at.saturating_add(2)..).unwrap_or_default();
+                let Some(close) = inner.find("))") else {
+                    break;
+                };
+                let id = inner.get(..close).unwrap_or_default();
+                if is_id(id) {
+                    found.push(Reference {
+                        note: String::new(),
+                        id: id.to_owned(),
+                        kind: ReferenceKind::Uuid,
+                        text: format!("(({id}))"),
+                    });
+                }
+                search = at.saturating_add(close).saturating_add(4);
             }
-            if character == '`' {
-                is_in_code = !is_in_code;
-                continue;
-            }
-            let Some(inner) = line.get(at..).and_then(|rest| rest.strip_prefix("((")) else {
-                continue;
-            };
-            let Some(close) = inner.find("))").filter(|_| !is_in_code) else {
-                continue;
-            };
-            let id = inner.get(..close).unwrap_or_default();
-            if is_id(id) {
-                found.push(Reference {
-                    note: String::new(),
-                    id: id.to_owned(),
-                    kind: ReferenceKind::Uuid,
-                    text: format!("(({id}))"),
-                });
-            }
-            resume_at = at.saturating_add(close).saturating_add(4);
+            start = start.saturating_add(line.len());
         }
     }
     found

@@ -7,9 +7,10 @@
 //! and passthrough (`++++`) blocks are verbatim, and comment blocks (`////`)
 //! are comments, until the same delimiter closes them. In Markdown, fenced code
 //! is verbatim from the fence [`crate::fence::Scanner`] opens to the one that
-//! closes it, and front matter between `---` lines on the first line is an
-//! attribute block. Every marker the scanner looks for is ASCII, so every
-//! range starts and ends on a character boundary.
+//! closes it, and front matter, opened and closed by the delimiters
+//! [`crate::frontmatter`] accepts, is an attribute block. Every marker the
+//! scanner looks for is ASCII, so every range starts and ends on a character
+//! boundary.
 
 /// What a highlighted range is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,6 +55,16 @@ impl LineState {
             open: None,
             markdown: crate::fence::Scanner::default(),
             is_first_line: true,
+        }
+    }
+
+    /// The state the first line of `source` in `format` starts in, which
+    /// opens front matter only when the header closes, as every other reader
+    /// of the note requires.
+    pub(crate) fn of_source(format: crate::Format, source: &str) -> LineState {
+        LineState {
+            is_first_line: crate::frontmatter::end(source).is_some(),
+            ..LineState::start(format)
         }
     }
 
@@ -160,7 +171,7 @@ fn asciidoc_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
 /// Highlight one Markdown line that starts in `state`.
 fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
     if let Some(front_matter) = state.open {
-        if matches!(line.trim(), "---" | "...") {
+        if crate::frontmatter::is_closer(line) {
             return (whole_line(line, Category::Delimiter), state.after(None));
         }
         return (
@@ -168,7 +179,7 @@ fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
             state.after(Some(front_matter)),
         );
     }
-    if state.is_first_line && line.trim_end() == "---" {
+    if state.is_first_line && crate::frontmatter::is_opener(line) {
         let front_matter = Fence {
             character: b'-',
             length: 3,

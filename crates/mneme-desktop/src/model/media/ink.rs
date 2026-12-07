@@ -61,49 +61,45 @@ pub fn encode(document: &mneme_notes::ink::Document) -> Result<Vec<u8>, String> 
 
 /// Update ink embeds only. A bare target, ordinary hyperlink, quoted citation,
 /// or target inside code remains pinned to its exact original revision. Code
-/// is what the notes core says it is in `format`: Markdown fenced code, or an
-/// AsciiDoc listing, literal or comment block, and inline code spans matched
-/// by backtick run length as [`mneme_notes::linking::code_spans`] matches them.
+/// is what [`mneme_notes::linking::map_prose`] says it is in `format`:
+/// Markdown fenced code, AsciiDoc listing, literal and comment blocks and
+/// comment lines, and inline code spans across the lines of a paragraph, so
+/// this only ever sees text outside code, one line's piece at a time.
 pub fn replace_embeds(
     source: &str,
     format: mneme_notes::Format,
     old: &str,
     new: &str,
 ) -> Option<String> {
-    let mut output = String::with_capacity(source.len());
-    for (line, is_text) in mneme_notes::linking::text_lines(source, format) {
-        if is_text {
-            let code = mneme_notes::linking::code_spans(line);
-            let is_code = |at: usize| code.iter().any(|span| span.contains(&at));
-            let mut line_copied = 0;
-            for (at, _) in line.match_indices(old) {
-                let before = &line[..at];
-                let after = &line[at + old.len()..];
-                let is_asciidoc = (before.ends_with("image::") || before.ends_with("image:"))
-                    && after.starts_with('[')
-                    && !is_code(at);
-                let is_markdown = before.ends_with("](")
-                    && after.starts_with(')')
-                    && before.rfind("![").is_some_and(|start| {
-                        let label = &before[start + 2..before.len() - 2];
-                        !label.contains("](")
-                            && !label.contains('`')
-                            && !before[..start].ends_with('\\')
-                            && !is_code(start)
-                            && !is_code(at)
-                    });
-                if is_asciidoc || is_markdown {
-                    output.push_str(&line[line_copied..at]);
-                    output.push_str(new);
-                    line_copied = at + old.len();
-                }
-            }
-            output.push_str(&line[line_copied..]);
-        } else {
-            output.push_str(line);
+    let output = mneme_notes::linking::map_prose(source, format, |text, output| {
+        replace_in(text, old, new, output);
+    });
+    (output != source).then_some(output)
+}
+
+/// Append `text`, a piece of one line outside code, with each ink embed of
+/// `old` in it pointed at `new`: an AsciiDoc `image::old[` or `image:old[`,
+/// or a Markdown `![label](old)` whose `!` no backslash escapes.
+fn replace_in(text: &str, old: &str, new: &str, output: &mut String) {
+    let mut copied = 0;
+    for (at, _) in text.match_indices(old) {
+        let before = &text[..at];
+        let after = &text[at + old.len()..];
+        let is_asciidoc =
+            (before.ends_with("image::") || before.ends_with("image:")) && after.starts_with('[');
+        let is_markdown = before.ends_with("](")
+            && after.starts_with(')')
+            && before.rfind("![").is_some_and(|start| {
+                let label = &before[start + 2..before.len() - 2];
+                !label.contains("](") && !before[..start].ends_with('\\')
+            });
+        if is_asciidoc || is_markdown {
+            output.push_str(&text[copied..at]);
+            output.push_str(new);
+            copied = at + old.len();
         }
     }
-    (output != source).then_some(output)
+    output.push_str(&text[copied..]);
 }
 
 /// The revision a drafted ink original takes, and the one it replaces.
