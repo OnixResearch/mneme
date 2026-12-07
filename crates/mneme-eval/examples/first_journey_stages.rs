@@ -2,10 +2,10 @@
 //! See docs/benchmarks.md, section "Flat-curve scaling gate (#169)".
 //!
 //! This is the process boundary: it reads the command line and names the
-//! running executable, and passes both into `mneme_eval::scaling_stages`.
+//! running executable, and passes both into `mneme_eval::scalingstages`.
 #![forbid(unsafe_code)]
 
-use mneme_eval::scaling_stages;
+use mneme_eval::scalingstages;
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 type Flags = std::collections::BTreeMap<String, std::ffi::OsString>;
@@ -86,13 +86,13 @@ fn execute(arguments: &[std::ffi::OsString]) -> Result<bool> {
 
 fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--notes", "--seed", "--json"])?;
-    let options = scaling_stages::SeedOptions {
+    let options = scalingstages::SeedOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         notes: number(&flags, "--notes", None)?,
         seed: number(&flags, "--seed", Some(DEFAULT_SEED))?,
         executable: std::env::current_exe()?,
     };
-    let receipt = scaling_stages::seed_vault(&options)?;
+    let receipt = scalingstages::seed_vault(&options)?;
     write_json(path(&flags, "--json").as_deref(), &receipt)?;
     Ok(true)
 }
@@ -102,13 +102,13 @@ fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
 /// `gate` decides the rule.
 fn measure(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--warmup", "--samples", "--json"])?;
-    let options = scaling_stages::MeasureOptions {
+    let options = scalingstages::MeasureOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         warmup: number(&flags, "--warmup", Some(DEFAULT_WARMUP))?,
         samples: number(&flags, "--samples", Some(DEFAULT_SAMPLES))?,
         executable: std::env::current_exe()?,
     };
-    let report = scaling_stages::measure_vault(&options)?;
+    let report = scalingstages::measure_vault(&options)?;
     let output = path(&flags, "--json");
     match output.as_deref() {
         Some(output) => {
@@ -122,7 +122,7 @@ fn measure(arguments: &[std::ffi::OsString]) -> Result<bool> {
 
 /// Read one tier's report; a missing flag or an unreadable file is part of
 /// the verdict, not an early exit.
-fn tier_report(flags: &Flags, flag: &str) -> Option<Result<scaling_stages::MeasureReport, String>> {
+fn tier_report(flags: &Flags, flag: &str) -> Option<Result<scalingstages::MeasureReport, String>> {
     let path = path(flags, flag)?;
     Some(
         std::fs::read(&path)
@@ -135,12 +135,12 @@ fn tier_report(flags: &Flags, flag: &str) -> Option<Result<scaling_stages::Measu
 }
 
 fn input(
-    report: Option<&Result<scaling_stages::MeasureReport, String>>,
-) -> scaling_stages::TierInput<'_> {
+    report: Option<&Result<scalingstages::MeasureReport, String>>,
+) -> scalingstages::TierInput<'_> {
     match report {
-        None => scaling_stages::TierInput::Missing,
-        Some(Err(error)) => scaling_stages::TierInput::Unreadable(error),
-        Some(Ok(report)) => scaling_stages::TierInput::Report(report),
+        None => scalingstages::TierInput::Missing,
+        Some(Err(error)) => scalingstages::TierInput::Unreadable(error),
+        Some(Ok(report)) => scalingstages::TierInput::Report(report),
     }
 }
 
@@ -156,7 +156,7 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
         tier_report(&flags, "--tier-100k"),
     ];
     let [baseline, middle, scaled] = &reports;
-    let verdict = scaling_stages::FROZEN_RULE.evaluate([
+    let verdict = scalingstages::FROZEN_RULE.evaluate([
         input(baseline.as_ref()),
         input(middle.as_ref()),
         input(scaled.as_ref()),
@@ -171,7 +171,7 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
     Ok(verdict.passed)
 }
 
-fn print_outcome(label: &str, outcome: &scaling_stages::RuleOutcome) {
+fn print_outcome(label: &str, outcome: &scalingstages::RuleOutcome) {
     let value = |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
     println!(
         "{label} {:<12} {:<17} notes {:>6} observed {:>12} limit {:>12} {:?}: {}",
@@ -185,7 +185,7 @@ fn print_outcome(label: &str, outcome: &scaling_stages::RuleOutcome) {
     );
 }
 
-fn print_summary(report: &scaling_stages::MeasureReport) {
+fn print_summary(report: &scalingstages::MeasureReport) {
     let load = |centis: Option<u64>| {
         centis.map_or("-".to_owned(), |centis| {
             format!("{}.{:02}", centis / 100, centis % 100)
@@ -214,8 +214,8 @@ fn print_summary(report: &scaling_stages::MeasureReport) {
         println!(
             "{:<17} p50 {:>11} ms  p95 {:>11} ms  admitted {admitted}/{}",
             operation.operation,
-            scaling_stages::display_ms(operation.p50_ns),
-            scaling_stages::display_ms(operation.p95_ns),
+            scalingstages::display_ms(operation.p50_ns),
+            scalingstages::display_ms(operation.p95_ns),
             operation.calls.len(),
         );
         if let Some(diagnostic) = &operation.diagnostic {
@@ -230,7 +230,7 @@ fn print_summary(report: &scaling_stages::MeasureReport) {
                         "{}×{} {}",
                         stage.stage,
                         stage.calls,
-                        scaling_stages::display_ms(stage.elapsed_ns)
+                        scalingstages::display_ms(stage.elapsed_ns)
                     )
                 })
                 .collect();
@@ -242,7 +242,7 @@ fn print_summary(report: &scaling_stages::MeasureReport) {
             );
         }
     }
-    for outcome in scaling_stages::FROZEN_RULE.tier_checks(report) {
+    for outcome in scalingstages::FROZEN_RULE.tier_checks(report) {
         print_outcome("tier diagnostic", &outcome);
     }
     println!("the gate needs all three tiers: run `first-journey-stages gate`");

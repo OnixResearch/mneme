@@ -391,7 +391,7 @@ binary. The #17 retained-workload engine gate remains separate.
 ## Flat-curve scaling gate (#169)
 
 The tracked driver `crates/mneme-eval/examples/first_journey_stages.rs` (logic
-and tests in `crates/mneme-eval/src/scaling_stages.rs` and
+and tests in `crates/mneme-eval/src/scalingstages.rs` and
 `crates/mneme-eval/tests/first_journey_stages.rs`) is the tracked successor
 to the scratch stage harness above; unlike it, it does not patch the engine.
 It seeds a synthetic folder vault of any size up to the 100,000-note index
@@ -432,15 +432,18 @@ committed revision read from its ledger.
 Before it opens the vault or times anything, `measure` checks that the binding
 is canonical, that `--warmup` plus `--samples` does not exceed the history set
 (targets step through the set with a stride coprime to its size, so none
-repeats), and that the vault's committed revision, read from its ledger
-without recovery, still equals `vault_starting_revision`. A vault that an
-earlier `measure` edited is refused. The report records the binding and its
-SHA-256. It then runs `--warmup` plus `--samples` calls of each operation:
+repeats), and that the vault's committed revision still equals
+`vault_starting_revision`. The revision is read with
+`Workspace::open_read_only`, so the check runs no recovery, WAL setup or
+migration and refuses a stale vault without writing to its ledger. A vault
+that an earlier `measure` edited is refused. The report records the binding
+and its SHA-256. It then runs `--warmup` plus `--samples` calls of each
+operation:
 
 | Operation | Timed call |
 | --- | --- |
 | `startup_recovery` | `Vault::ensure_folder` on the seeded folder, including startup recovery |
-| `open_note` | `Vault::open_note` of a distinct history-set note |
+| `open_note` | `Vault::open_note` of the next history-set note in the deterministic target sequence |
 | `save` | `WorkspaceController::apply(SaveDraft)` of a one-line edit, on the controller `open_note` returned, to `committed` and `published` |
 | `refresh` | `WorkspaceController::apply(Refresh)` on the same controller after that save |
 | `history_page` | `Vault::history_page` of the first page of that note |
@@ -449,10 +452,22 @@ Each result is checked after its clock stops: the open source equals the
 working file, the save published the edited bytes, refresh and history see
 the saved revision. Every call records its duration in integer nanoseconds,
 the one-minute load read just before it (integer hundredths, rounded down),
-its target note and `snapshot_builds`. The pinned engine has no hook that
-counts snapshot materializations inside a call, so `snapshot_builds` is
-`unknown_pending_engine_hook`, never `0`. The p50 and p95 are nearest-rank
-over the measured calls.
+its target note and `snapshot_builds`. Call `i` of `open_note`, `save`,
+`refresh` and `history_page` targets the same note: history member
+`i × stride mod members`, where the stride is the first value from 397 up
+that is coprime to the history set's size. The sequence depends only on the
+note count and the number of calls, not on the generator seed. The p50 and
+p95 are nearest-rank over the measured calls.
+
+Two engine-hook items are pending the Wave 2 mneme-core#169 stage hooks.
+The pinned engine has no hook for either:
+
+- **Timed snapshot counts.** No hook counts the snapshot materializations
+  inside a timed call, so `snapshot_builds` is `unknown_pending_engine_hook`,
+  never `0`.
+- **Engine-internal stage events.** No hook records stage events inside the
+  timed endpoints, so the stage breakdowns below are diagnostics taken after
+  the timed calls, not the median call's own breakdown.
 
 Stage breakdowns are diagnostics, taken after every timed call has finished,
 for the median call of each operation; each names its method and lists what
@@ -480,12 +495,16 @@ The report's `host.build` binds the executable to its source.
 `crates/mneme-eval/build.rs`. `build_source_rev` and `build_source_dirty` are
 the git HEAD and whether tracked files differed from it when the build script
 last ran; the script reruns on any change under `crates/` and to
-`Cargo.toml`, `Cargo.lock`, HEAD, the branch ref or the index. The report
-also records the file system type, the platform and the timestamp.
+`Cargo.toml`, `Cargo.lock`, HEAD, the branch ref or the index. A build without
+git, such as a Nix sandbox build, records both as `unknown`. The report also
+records `host.host_id`, the SHA-256 of a tool-specific prefix and the host's
+`/etc/machine-id` (so reports from one host match without publishing the
+machine id), the file system type, the platform and the timestamp. The
+current report version is 3.
 
 ### Frozen scaling rule
 
-The rule is `FROZEN_RULE` in `scaling_stages.rs`, fixed before any
+The rule is `FROZEN_RULE` in `scalingstages.rs`, fixed before any
 100,000-note measurement. `measure` prints the checks its own tier answers as
 diagnostics and exits zero whenever the measurement ran; only `gate` decides
 the rule. `gate` takes one report per tier and exits zero only if every check
@@ -494,11 +513,12 @@ passing 100,000-note tier cannot mask a failing or absent 10,000-note one.
 
 | Check | Threshold |
 | --- | --- |
-| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest; all five operations exactly once, with their endpoints; `warmup + samples` calls each, with contiguous sample indices and the warmups first; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
+| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest; `executable_sha256`, `cargo_lock_blake3` and any `host_id` exactly 64 lowercase hex digits; `compiled_engine_rev` and `build_source_rev` each a full lowercase git revision or `unknown`; all five operations exactly once, with their endpoints; `warmup + samples` calls each, no more than the tier's history set, with contiguous sample indices and the warmups first; no target on `startup_recovery`, and on every other call exactly the note the deterministic sequence derived from the tier's note count names at that position; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
 | Comparable tiers | the same `executable_sha256`, engine, build source, lockfile and platform, and the same warmup, samples, admission load, generator seed and seed schema in all three reports |
-| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)` |
+| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)`, with all three tiers, the 1,000-note baseline included, on one identified `host_id` and on ZFS; within the limit across hosts, from an unidentified host or off ZFS is `diagnostic`, not a pass |
 | Save tail | save `p95_ns <= 50,000,000` (50 ms) at 10,000 and at 100,000 notes, measured on ZFS; within the limit on another or an unknown file system is `diagnostic`, not a pass |
 | Admission | one-minute load `< 4.00` before every call of all three tiers, warmups included |
+| Provenance, each tier | a known engine revision and a known, clean build source (`build_source_dirty` is `false`); an unknown or dirty source is `diagnostic`, not a pass |
 
 Every comparison is on integers (nanoseconds and hundredths of a load); only
 printed values are rounded.
@@ -572,8 +592,9 @@ The receipts are in `first-journey-profile/gate-169` under the local
 receipts and the binary. They are local files, not published artifacts.
 
 The 1,000- and 10,000-note tiers have not been measured again with the
-corrected driver: the host's one-minute load stayed above the 4.00 admission
-limit (4.23 and 7.10 when checked), so no admitted run was possible.
+corrected driver. The corrected runs were not attempted because both
+preflight readings of the one-minute load, 4.23 and 7.10, exceeded the 4.00
+admission limit. Those two readings say nothing about the load between them.
 
 ### 100,000-note tier: unmeasured at `50aa72f2`
 

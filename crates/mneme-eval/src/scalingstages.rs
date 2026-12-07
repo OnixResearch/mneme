@@ -6,8 +6,9 @@
 //! committed revision differs from that receipt, then times the five
 //! first-journey operations through the desktop's `Vault` and the
 //! `WorkspaceController` that `Vault::open_note` returned. [`ScalingRule`]
-//! validates one report of each of the three tiers from their raw calls and
-//! returns one combined verdict. The command and the frozen thresholds are
+//! validates one report of each of the three tiers from their raw calls,
+//! including the exact deterministic target note of every call, and returns
+//! one combined verdict. The command and the frozen thresholds are
 //! documented in `docs/benchmarks.md` (section "Flat-curve scaling gate
 //! (#169)").
 //!
@@ -28,7 +29,7 @@
 /// The measurement report format name.
 pub const REPORT_FORMAT: &str = "mneme.first-journey-stages";
 /// The measurement report format version.
-pub const REPORT_VERSION: u32 = 2;
+pub const REPORT_VERSION: u32 = 3;
 /// The seed run receipt format name.
 pub const SEED_FORMAT: &str = "mneme.first-journey-seed";
 /// The format name of the seed binding written beside a seeded vault.
@@ -70,6 +71,12 @@ const SCOPE_NAME: &str = "first-journey";
 const ENGINE_SOURCE: &str = "git+https://github.com/OnixResearch/mneme-core.git?rev=";
 const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
 const SEED_BINDING_SUFFIX: &str = ".first-journey-seed.json";
+/// What `build.rs` and [`compiled_source`] record when a value is not known.
+const UNKNOWN: &str = "unknown";
+/// The domain separating this tool's host identity from other digests of the
+/// machine id.
+const HOST_ID_DOMAIN: &str = "mneme.first-journey-host\0";
+const MACHINE_ID_FILE: &str = "/etc/machine-id";
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
@@ -202,6 +209,10 @@ pub struct BuildIdentity {
 #[serde(deny_unknown_fields)]
 pub struct HostMetadata {
     pub timestamp_unix_s: u64,
+    /// SHA-256 of this tool's domain and the host's `/etc/machine-id`, so
+    /// reports from one benchmark host can be matched without publishing the
+    /// machine id; `None` when the host has none.
+    pub host_id: Option<String>,
     pub load1_centis: Option<u64>,
     pub filesystem: Option<String>,
     pub platform: String,
@@ -357,11 +368,30 @@ pub fn note_path(index: u64) -> String {
     format!("area-{:02}/{}.md", index % AREAS, note_stem(index))
 }
 
-/// The source of one synthetic note after `revision` history edits.
+/// Everything the source of one synthetic note depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoteSpec {
+    /// The generator seed of the vault.
+    pub seed: u64,
+    /// The note's index in the vault.
+    pub index: u64,
+    /// The vault's note count, which bounds the note's wiki-links.
+    pub notes: u64,
+    /// How many history edits the source carries.
+    pub revision: u64,
+}
+
+/// The source of one synthetic note after `spec.revision` history edits.
 ///
-/// The text depends only on its arguments: front matter with tags, a title,
+/// The text depends only on `spec`: front matter with tags, a title,
 /// headings, prose paragraphs and wiki-links to other notes of the vault.
-pub fn note_source(seed: u64, index: u64, notes: u64, revision: u64) -> String {
+pub fn note_source(spec: NoteSpec) -> String {
+    let NoteSpec {
+        seed,
+        index,
+        notes,
+        revision,
+    } = spec;
     let mut rng = SplitMix64::new(seed, index);
     let title = format!("{} {} {index}", capitalized(rng.word()), rng.word());
     let tags = [rng.word(), rng.word()];
@@ -399,7 +429,7 @@ fn capitalized(word: &str) -> String {
 }
 
 /// Every how many notes one note belongs to the history set.
-pub fn history_every(notes: u64) -> u64 {
+fn history_every(notes: u64) -> u64 {
     (notes / HISTORY_SET_SIZE).max(1)
 }
 
@@ -417,18 +447,27 @@ fn gcd(mut left: u64, mut right: u64) -> u64 {
 
 /// The stride over a history set of `members` notes: the first value from
 /// [`TARGET_STRIDE`] up that is coprime to `members`, so the targets visit
-/// every member once before any repeats.
-pub fn target_stride(members: u64) -> u64 {
+/// every member once before any repeats. An empty set has no stride.
+pub fn target_stride(members: u64) -> Option<u64> {
+    if members == 0 {
+        return None;
+    }
     let mut stride = TARGET_STRIDE;
     while gcd(stride, members) != 1 {
         stride += 1;
     }
-    stride
+    Some(stride)
 }
 
 /// The distinct history-set notes `measure` targets, in call order.
+///
+/// The sequence depends only on the vault's note count and the number of
+/// calls; the generator seed decides the notes' text, not which notes are
+/// targeted. [`ScalingRule::validate`] derives the same sequence to check
+/// every recorded target.
 pub fn target_indices(notes: u64, count: u64) -> Result<Vec<u64>> {
     let members = history_notes(notes);
+    let stride = target_stride(members).ok_or("a vault without notes has no target notes")?;
     if count > members {
         return Err(format!(
             "--warmup plus --samples asks for {count} target notes, but the {notes}-note vault \
@@ -436,12 +475,10 @@ pub fn target_indices(notes: u64, count: u64) -> Result<Vec<u64>> {
         )
         .into());
     }
-    let stride = target_stride(members);
     let mut seen = std::collections::BTreeSet::new();
     let mut targets = Vec::with_capacity(usize::try_from(count)?);
     for step in 0..count {
-        let member =
-            u64::try_from(u128::from(step) * u128::from(stride) % u128::from(members.max(1)))?;
+        let member = u64::try_from(u128::from(step) * u128::from(stride) % u128::from(members))?;
         if !seen.insert(member) {
             return Err("deterministic target notes repeat".into());
         }
@@ -466,9 +503,11 @@ fn ensure_vault(folder: &std::path::Path) -> Result<mneme_desktop::notes::Vault>
 }
 
 /// The committed revision of a folder vault, read from its ledger without
-/// recovery, publication or any other write.
+/// recovery, publication or any other write: the ledger is opened strictly
+/// read-only, so neither WAL setup nor a migration runs before a stale or
+/// outdated vault is refused.
 pub fn committed_revision(folder: &std::path::Path) -> Result<String> {
-    let workspace = mneme_store::Workspace::open(
+    let workspace = mneme_store::Workspace::open_read_only(
         folder.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY),
         mneme_store::WorkspaceConfig::default(),
     )?;
@@ -589,7 +628,12 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
             write_note(
                 &options.vault,
                 index,
-                &note_source(options.seed, index, options.notes, 0),
+                &note_source(NoteSpec {
+                    seed: options.seed,
+                    index,
+                    notes: options.notes,
+                    revision: 0,
+                }),
             )?;
         }
         Ok(())
@@ -610,7 +654,12 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
                 write_note(
                     &options.vault,
                     index,
-                    &note_source(options.seed, index, options.notes, edit),
+                    &note_source(NoteSpec {
+                        seed: options.seed,
+                        index,
+                        notes: options.notes,
+                        revision: edit,
+                    }),
                 )?;
             }
             let report = vault.sync_folder(&scan)?;
@@ -1188,10 +1237,12 @@ pub fn measure_vault(options: &MeasureOptions) -> Result<MeasureReport> {
         operations,
         unmeasured: vec![
             "snapshot materializations inside timed calls: the pinned engine exposes no counting \
-             hook (snapshot_builds is unknown_pending_engine_hook)"
+             hook (snapshot_builds is unknown_pending_engine_hook until the Wave 2 \
+             mneme-core#169 stage hooks)"
                 .to_owned(),
-            "stage breakdowns are diagnostics taken after every timed call, not inside the timed \
-             calls; each lists its omissions"
+            "engine-internal stage events inside the timed calls: stage breakdowns are \
+             diagnostics taken after every timed call, each listing its omissions, until the \
+             Wave 2 mneme-core#169 stage hooks"
                 .to_owned(),
             "kernel page cache state (no global cache drop)".to_owned(),
             "host CPU and I/O contention beyond the sampled one-minute load".to_owned(),
@@ -1376,12 +1427,37 @@ impl HostMetadata {
         let nanos = mneme_store::Clock::now(&mneme_store::SystemClock).nanos();
         Ok(HostMetadata {
             timestamp_unix_s: nanos.max(0).unsigned_abs() / NANOS_PER_SECOND,
+            host_id: host_id(),
             load1_centis: load1_centis(),
             filesystem: filesystem_type(vault),
             platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             build: BuildIdentity::of_executable(executable)?,
         })
     }
+}
+
+/// This tool's identity of the host: SHA-256 of [`HOST_ID_DOMAIN`] and the
+/// trimmed `/etc/machine-id`, or `None` when the host has no machine id.
+fn host_id() -> Option<String> {
+    let machine = std::fs::read_to_string(MACHINE_ID_FILE).ok()?;
+    let machine = machine.trim();
+    if machine.is_empty() {
+        return None;
+    }
+    Some(sha256_hex(format!("{HOST_ID_DOMAIN}{machine}").as_bytes()))
+}
+
+/// Whether `text` is exactly `digits` lowercase hexadecimal digits.
+fn is_lower_hex(text: &str, digits: usize) -> bool {
+    text.len() == digits
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether `text` is a full git object name: SHA-1 or SHA-256, lowercase.
+fn is_git_revision(text: &str) -> bool {
+    is_lower_hex(text, 40) || is_lower_hex(text, 64)
 }
 
 /// The mneme-core revision the build's lockfile pins.
@@ -1435,8 +1511,9 @@ pub struct ScalingRule {
     pub max_p50_multiple: u64,
     pub save_p95_limit_ns: u64,
     pub save_p95_tiers: [u64; 2],
-    /// The file system a save-tail result must come from to qualify.
-    pub save_p95_filesystem: &'static str,
+    /// The file system every tier must be measured on for a save tail or a
+    /// p50 ratio to qualify.
+    pub qualifying_filesystem: &'static str,
     /// Every timed call must start below this one-minute load, in hundredths.
     pub max_load1_centis: u64,
 }
@@ -1447,7 +1524,7 @@ pub const FROZEN_RULE: ScalingRule = ScalingRule {
     max_p50_multiple: 2,
     save_p95_limit_ns: 50_000_000,
     save_p95_tiers: [10_000, 100_000],
-    save_p95_filesystem: "zfs",
+    qualifying_filesystem: "zfs",
     max_load1_centis: 400,
 };
 
@@ -1459,7 +1536,8 @@ pub enum RuleStatus {
     Pass,
     Fail,
     /// Within the threshold, but not a qualifying result (for example a save
-    /// tail measured off ZFS). The gate does not pass on it.
+    /// tail measured off ZFS, a p50 ratio across hosts, or a build of unknown
+    /// or dirty source). The gate does not pass on it.
     Diagnostic,
 }
 
@@ -1550,10 +1628,93 @@ fn comparison_fields(report: &MeasureReport) -> [(&'static str, String); 13] {
     ]
 }
 
+/// The SHA-256 and BLAKE3 fields that are not 64 lowercase hex digits.
+fn digest_problems(host: &HostMetadata) -> impl Iterator<Item = String> {
+    let build = &host.build;
+    [
+        ("executable_sha256", Some(&build.executable_sha256)),
+        ("cargo_lock_blake3", Some(&build.cargo_lock_blake3)),
+        ("host_id", host.host_id.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| value.map(|value| (field, value)))
+    .filter(|(_, value)| !is_lower_hex(value, 64))
+    .map(|(field, value)| format!("{field} {value:?} is not 64 lowercase hex digits"))
+}
+
+/// The revision fields that are neither a full git revision nor unknown, and
+/// a cleanliness reading recorded without a source revision.
+fn revision_problems(build: &BuildIdentity) -> impl Iterator<Item = String> {
+    let malformed = [
+        ("compiled_engine_rev", &build.compiled_engine_rev),
+        ("build_source_rev", &build.build_source_rev),
+    ]
+    .into_iter()
+    .filter(|(_, value)| *value != UNKNOWN && !is_git_revision(value))
+    .map(|(field, value)| {
+        format!("{field} {value:?} is neither a full lowercase git revision nor {UNKNOWN:?}")
+    });
+    let orphaned = (build.build_source_rev == UNKNOWN && build.build_source_dirty.is_some())
+        .then(|| "build_source_dirty is recorded without a build source revision".to_owned());
+    malformed.chain(orphaned)
+}
+
+/// Every malformed identity field of one report's host metadata.
+fn identity_problems(host: &HostMetadata) -> impl Iterator<Item = String> {
+    digest_problems(host).chain(revision_problems(&host.build))
+}
+
+/// Why `build` is not pinned to known, clean source; empty when it is.
+fn provenance_gaps(build: &BuildIdentity) -> Vec<&'static str> {
+    let dirty = match build.build_source_dirty {
+        Some(false) => None,
+        Some(true) => Some("tracked sources differed from the build source revision"),
+        None => Some("whether tracked sources were clean is unknown"),
+    };
+    [
+        (build.compiled_engine_rev == UNKNOWN).then_some("the compiled engine revision is unknown"),
+        (build.build_source_rev == UNKNOWN).then_some("the build source revision is unknown"),
+        dirty,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Why one tier's report does not come from a qualifying environment: an
+/// identified host and the qualifying file system.
+fn tier_environment(notes: u64, report: Option<&MeasureReport>, filesystem: &str) -> Vec<String> {
+    let Some(host) = report.map(|report| &report.host) else {
+        return vec![format!("the {notes}-note tier has no valid report")];
+    };
+    let measured_on = host
+        .filesystem
+        .as_deref()
+        .unwrap_or("an unknown file system");
+    let unidentified =
+        (host.host_id.is_none()).then(|| format!("the {notes}-note host is unidentified"));
+    let elsewhere = (measured_on != filesystem)
+        .then(|| format!("the {notes}-note tier ran on {measured_on}, not {filesystem}"));
+    unidentified.into_iter().chain(elsewhere).collect()
+}
+
+/// Why the valid tiers' identified hosts differ, if they do.
+fn mixed_hosts(valid: &[Option<&MeasureReport>; 3]) -> Option<String> {
+    let hosts: std::collections::BTreeSet<&str> = valid
+        .iter()
+        .flatten()
+        .filter_map(|report| report.host.host_id.as_deref())
+        .collect();
+    (hosts.len() > 1).then(|| format!("the tiers ran on {} different hosts", hosts.len()))
+}
+
 impl ScalingRule {
     /// Every reason `report` is not a well-formed `notes`-note tier: its
-    /// format, its operations and their raw calls, and every summary field,
-    /// which must equal the value derived from those calls.
+    /// format, the syntax of its identity fields, its operations and their
+    /// raw calls, the target note of every call, which must be the one the
+    /// driver's deterministic sequence names for `notes` notes at that
+    /// position, and every summary field, which must equal the value derived
+    /// from those calls.
     pub fn validate(
         &self,
         report: &MeasureReport,
@@ -1583,10 +1744,19 @@ impl ScalingRule {
                 report.admission_load1_centis, self.max_load1_centis
             ));
         }
+        problems.extend(identity_problems(&report.host));
         let total = report.warmup.checked_add(report.samples);
         if report.samples == 0 || total.is_none() {
             problems.push("the sampling protocol has no measured calls".to_owned());
         }
+        let targets = match total.map(|total| target_indices(notes, total)) {
+            Some(Ok(indices)) => Some(indices.into_iter().map(note_path).collect::<Vec<_>>()),
+            Some(Err(error)) => {
+                problems.push(format!("the protocol's targets: {error}"));
+                None
+            }
+            None => None,
+        };
         for name in OPERATIONS {
             let count = report
                 .operations
@@ -1599,7 +1769,7 @@ impl ScalingRule {
         }
         let mut admitted = true;
         for operation in &report.operations {
-            problems.extend(self.operation_problems(report, operation, total));
+            problems.extend(self.operation_problems(report, operation, targets.as_deref()));
             admitted &= operation
                 .calls
                 .iter()
@@ -1622,7 +1792,7 @@ impl ScalingRule {
         &self,
         report: &MeasureReport,
         operation: &OperationReport,
-        total: Option<u64>,
+        targets: Option<&[String]>,
     ) -> Vec<String> {
         let name = operation.operation.as_str();
         let Some(endpoint) = endpoint(name) else {
@@ -1632,6 +1802,7 @@ impl ScalingRule {
         if operation.endpoint != endpoint {
             problems.push(format!("{name} endpoint is {}", operation.endpoint));
         }
+        let total = report.warmup.checked_add(report.samples);
         if total != u64::try_from(operation.calls.len()).ok() {
             problems.push(format!(
                 "{name} has {} calls; the protocol needs {} warmup and {} measured",
@@ -1640,6 +1811,8 @@ impl ScalingRule {
                 report.samples
             ));
         }
+        let is_startup = name == "startup_recovery";
+        let mut expected = targets.map(|targets| targets.iter());
         for (position, call) in (0u64..).zip(&operation.calls) {
             if call.sample != position || call.warmup != (position < report.warmup) {
                 problems.push(format!(
@@ -1648,8 +1821,22 @@ impl ScalingRule {
                 ));
                 break;
             }
-            if call.target.is_some() == (name == "startup_recovery") {
-                problems.push(format!("{name} call {position} has the wrong target"));
+            // Startup targets no note; every other call must target the note
+            // the deterministic sequence names at its position. Without a
+            // derivable sequence the protocol problem is already recorded.
+            let wanted = if is_startup {
+                Some(None)
+            } else {
+                expected.as_mut().map(Iterator::next)
+            };
+            if let Some(wanted) = wanted
+                && call.target.as_ref() != wanted
+            {
+                problems.push(format!(
+                    "{name} call {position} targets {:?}, but the deterministic sequence for {} \
+                     notes names {wanted:?}",
+                    call.target, report.notes
+                ));
                 break;
             }
         }
@@ -1673,22 +1860,44 @@ impl ScalingRule {
     }
 
     /// The checks one valid tier answers on its own: its save tail, where the
-    /// rule sets one, and its admission. `measure` prints these as per-tier
-    /// diagnostics; only [`ScalingRule::evaluate`] decides the gate.
+    /// rule sets one, its admission and its build provenance. `measure`
+    /// prints these as per-tier diagnostics; only [`ScalingRule::evaluate`]
+    /// decides the gate.
     pub fn tier_checks(&self, report: &MeasureReport) -> Vec<RuleOutcome> {
-        let mut outcomes = Vec::with_capacity(2);
+        let mut outcomes = Vec::with_capacity(3);
         if self.save_p95_tiers.contains(&report.notes) {
             outcomes.push(self.save_tail(report));
         }
         outcomes.push(self.admission(report));
+        outcomes.push(Self::provenance(report));
         outcomes
+    }
+
+    /// Whether the build is pinned to known, clean source. A report of an
+    /// unknown or dirty source is a diagnostic: it says what ran, not which
+    /// committed source it ran.
+    fn provenance(report: &MeasureReport) -> RuleOutcome {
+        let build = &report.host.build;
+        let gaps = provenance_gaps(build);
+        let (status, detail) = if gaps.is_empty() {
+            (
+                RuleStatus::Pass,
+                format!(
+                    "built from clean source {} against engine {}",
+                    build.build_source_rev, build.compiled_engine_rev
+                ),
+            )
+        } else {
+            (RuleStatus::Diagnostic, gaps.join("; "))
+        };
+        outcome("provenance", None, Some(report.notes), status, detail)
     }
 
     fn save_tail(&self, report: &MeasureReport) -> RuleOutcome {
         let p95 = report.operation("save").map(|save| save.p95_ns);
         let filesystem = report.host.filesystem.as_deref();
         let within = p95.is_some_and(|p95| p95 <= self.save_p95_limit_ns);
-        let qualifies = filesystem == Some(self.save_p95_filesystem);
+        let qualifies = filesystem == Some(self.qualifying_filesystem);
         let (status, detail) = match (within, qualifies) {
             (false, _) => (RuleStatus::Fail, "save p95 exceeds the limit".to_owned()),
             (true, true) => (RuleStatus::Pass, "save p95 within the limit".to_owned()),
@@ -1697,7 +1906,7 @@ impl ScalingRule {
                 format!(
                     "within the limit on {}, but only a {} result qualifies",
                     filesystem.unwrap_or("an unknown file system"),
-                    self.save_p95_filesystem
+                    self.qualifying_filesystem
                 ),
             ),
         };
@@ -1748,6 +1957,7 @@ impl ScalingRule {
         operation: &str,
         baseline: Option<&MeasureReport>,
         scaled: Option<&MeasureReport>,
+        environment: Option<&str>,
     ) -> RuleOutcome {
         let [base_notes, _, scaled_notes] = self.tiers;
         let p50 = |report: Option<&MeasureReport>| {
@@ -1765,10 +1975,21 @@ impl ScalingRule {
             );
         };
         let limit = u128::from(base) * u128::from(self.max_p50_multiple);
-        let (status, verb) = if u128::from(current) <= limit {
-            (RuleStatus::Pass, "within")
-        } else {
-            (RuleStatus::Fail, "exceeds")
+        let is_within = u128::from(current) <= limit;
+        let verb = if is_within { "within" } else { "exceeds" };
+        let mut detail = format!(
+            "p50 {current} ns {verb} {} x the {base_notes}-note p50 of {base} ns",
+            self.max_p50_multiple
+        );
+        let status = match (is_within, environment) {
+            (false, _) => RuleStatus::Fail,
+            (true, None) => RuleStatus::Pass,
+            (true, Some(reason)) => {
+                detail.push_str(&format!(
+                    ", but the tiers do not share one environment: {reason}"
+                ));
+                RuleStatus::Diagnostic
+            }
         };
         RuleOutcome {
             observed: Some(current),
@@ -1778,12 +1999,48 @@ impl ScalingRule {
                 Some(operation),
                 Some(scaled_notes),
                 status,
-                format!(
-                    "p50 {current} ns {verb} {} x the {base_notes}-note p50 of {base} ns",
-                    self.max_p50_multiple
-                ),
+                detail,
             )
         }
+    }
+
+    /// Why the three tiers do not share one qualifying benchmark host and
+    /// storage, or `None` when they do: every tier must name the same known
+    /// `host_id` and be measured on [`ScalingRule::qualifying_filesystem`].
+    fn environment(&self, valid: &[Option<&MeasureReport>; 3]) -> Option<String> {
+        let tiers = self.tiers.iter().zip(valid);
+        let reasons: Vec<String> = tiers
+            .flat_map(|(notes, report)| {
+                tier_environment(*notes, *report, self.qualifying_filesystem)
+            })
+            .chain(mixed_hosts(valid))
+            .collect();
+        if reasons.is_empty() {
+            None
+        } else {
+            Some(reasons.join("; "))
+        }
+    }
+
+    /// The checks of a tier without a valid report, each failing.
+    fn missing_tier(&self, notes: u64) -> Vec<RuleOutcome> {
+        let detail = "no valid report for this tier";
+        let tail = self.save_p95_tiers.contains(&notes).then(|| {
+            outcome(
+                "save_p95",
+                Some("save"),
+                Some(notes),
+                RuleStatus::Fail,
+                detail.to_owned(),
+            )
+        });
+        tail.into_iter()
+            .chain(
+                ["admission", "provenance"].map(|rule| {
+                    outcome(rule, None, Some(notes), RuleStatus::Fail, detail.to_owned())
+                }),
+            )
+            .collect()
     }
 
     fn comparability(&self, valid: &[Option<&MeasureReport>; 3]) -> RuleOutcome {
@@ -1832,11 +2089,13 @@ impl ScalingRule {
     /// Each tier must be present and valid ([`ScalingRule::validate`]); the
     /// three must share one build and one sampling protocol; every
     /// operation's p50 must stay within the multiple of the baseline at the
-    /// scaled tier; the save tail must stay within its limit, on ZFS, at both
-    /// save-tail tiers; and every call of every tier must be admitted. The
-    /// gate passes only if every check passes.
+    /// scaled tier, with all three tiers on one identified host and on ZFS;
+    /// the save tail must stay within its limit, on ZFS, at both save-tail
+    /// tiers; every call of every tier must be admitted; and every tier's
+    /// build must come from known, clean source. The gate passes only if
+    /// every check passes.
     pub fn evaluate(&self, inputs: [TierInput<'_>; 3]) -> GateVerdict {
-        let mut outcomes = Vec::with_capacity(16);
+        let mut outcomes = Vec::with_capacity(19);
         let mut valid: [Option<&MeasureReport>; 3] = [None; 3];
         for ((notes, input), slot) in self.tiers.iter().zip(inputs).zip(valid.iter_mut()) {
             let (status, detail) = match input {
@@ -1858,31 +2117,15 @@ impl ScalingRule {
             outcomes.push(outcome("report_valid", None, Some(*notes), status, detail));
         }
         outcomes.push(self.comparability(&valid));
+        let environment = self.environment(&valid);
         let [baseline, _, scaled] = valid;
         for operation in OPERATIONS {
-            outcomes.push(self.p50_ratio(operation, baseline, scaled));
+            outcomes.push(self.p50_ratio(operation, baseline, scaled, environment.as_deref()));
         }
         for (notes, report) in self.tiers.iter().zip(valid) {
             match report {
                 Some(report) => outcomes.extend(self.tier_checks(report)),
-                None => {
-                    if self.save_p95_tiers.contains(notes) {
-                        outcomes.push(outcome(
-                            "save_p95",
-                            Some("save"),
-                            Some(*notes),
-                            RuleStatus::Fail,
-                            "no valid report for this tier".to_owned(),
-                        ));
-                    }
-                    outcomes.push(outcome(
-                        "admission",
-                        None,
-                        Some(*notes),
-                        RuleStatus::Fail,
-                        "no valid report for this tier".to_owned(),
-                    ));
-                }
+                None => outcomes.extend(self.missing_tier(*notes)),
             }
         }
         let passed = outcomes
