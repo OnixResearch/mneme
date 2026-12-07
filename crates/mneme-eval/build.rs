@@ -17,8 +17,15 @@
 //!   a source Cargo would compile but the revision does not hold (such as a
 //!   new `ratcore/build.rs`, even one `.git/info/exclude` lists) reads as
 //!   dirty. Only ignored build and tool output is exempt: a directory named
-//!   in [`ARTIFACT_DIRECTORIES`] or a `nix build` result link, outside every
-//!   directory Cargo discovers targets in and holding no `Cargo.toml`.
+//!   in `provenance::ARTIFACT_DIRECTORIES` or a `nix build` result link,
+//!   outside every directory Cargo discovers targets in and holding no
+//!   `Cargo.toml`.
+//!
+//!   For both trees a modified tracked file is found from its bytes, not from
+//!   the index: every file HEAD's tree records is hashed on disk as a git
+//!   blob and must carry the object name the tree gives it, so a file marked
+//!   `assume-unchanged` or `skip-worktree`, which `git status` passes over,
+//!   still reads as dirty (see `build/provenance.rs`).
 //! - `MNEME_BUILD_RATS_PIN`: the rats revision `flake.nix` pins.
 //! - `MNEME_BUILD_SOURCE_ORIGIN`: `git` when the revisions were read from the
 //!   checkouts' own repositories, `build_input` when a builder supplied them
@@ -45,137 +52,25 @@
 //! compiles none without a watched change to the manifests that name its
 //! packages.
 
+#[path = "build/provenance.rs"]
+mod provenance;
+
 const UNKNOWN: &str = "unknown";
 const APP_REV_INPUT: &str = "MNEME_APP_REV";
 const RATS_REV_INPUT: &str = "MNEME_RATS_REV";
 const RATS_PIN_BLOCK: &str = "ratsSrc = builtins.fetchTree {";
 const REV_FIELD: &str = "rev = \"";
 const ENGINE_SOURCE: &str = "git+https://github.com/OnixResearch/mneme-core.git?rev=";
-/// The app's pathspec for `vendor/`, which its `.gitignore` excludes and
-/// whose `vendor/rats` tree has its own reading.
-const APP_STATUS_EXCLUDE: &str = ":(exclude)vendor";
-/// Ignored directories that hold build or tool output rather than sources.
-const ARTIFACT_DIRECTORIES: [&str; 6] = [
-    "target",
-    "node_modules",
-    ".direnv",
-    ".lake",
-    ".mneme-loop",
-    ".pi",
-];
-/// The name of the link `nix build` leaves; further outputs add a `-` suffix.
-const NIX_RESULT_LINK: &str = "result";
-/// Directories Cargo discovers targets in: an ignored entry beneath one of
-/// them may be compiled whatever its name.
-const TARGET_SOURCE_DIRECTORIES: [&str; 4] = ["src", "examples", "tests", "benches"];
-
+/// The app's `vendor/` directory, which its `.gitignore` excludes and whose
+/// `vendor/rats` tree has its own reading.
+const APP_EXCLUDED: &str = "vendor";
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-
-/// The revision and working-tree cleanliness of one source tree; `dirty` is
-/// `None` when nothing confirmed the tree's bytes against `rev`.
-struct Tree {
-    rev: Option<String>,
-    dirty: Option<bool>,
-}
 
 /// Where the revisions came from, and the two trees.
 struct Sources {
     origin: &'static str,
-    app: Tree,
-    rats: Tree,
-}
-
-fn git(repository: &std::path::Path, arguments: &[&str]) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(arguments)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|text| text.trim().to_owned())
-}
-
-/// Whether `text` is a full git object name: SHA-1 or SHA-256, lowercase.
-fn is_revision(text: &str) -> bool {
-    matches!(text.len(), 40 | 64)
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// Whether `root` is the top level of its own git repository. A copy without
-/// its own `.git`, as Nix vendors `vendor/rats`, would otherwise be read as
-/// part of an enclosing repository.
-fn is_own_repository(root: &std::path::Path) -> bool {
-    let top = git(root, &["rev-parse", "--show-toplevel"])
-        .and_then(|top| std::path::Path::new(&top).canonicalize().ok());
-    top.is_some() && top == root.canonicalize().ok()
-}
-
-/// The HEAD of the repository at `root` and whether its working tree, apart
-/// from the `excluded` pathspecs, differs from it.
-fn git_tree(root: &std::path::Path, excluded: &[&str]) -> Tree {
-    if !is_own_repository(root) {
-        return Tree {
-            rev: None,
-            dirty: None,
-        };
-    }
-    let rev = git(root, &["rev-parse", "HEAD"]).filter(|rev| is_revision(rev));
-    let dirty = rev.as_ref().and_then(|_| is_dirty(root, excluded));
-    Tree { rev, dirty }
-}
-
-/// Whether `git status` lists anything outside the `excluded` pathspecs other
-/// than ignored build or tool output. Ignored files count: Cargo compiles a
-/// file whatever git's ignore rules say, so an ignored `ratcore/build.rs`
-/// (listed in `.git/info/exclude`, say) is a source the revision does not hold.
-fn is_dirty(root: &std::path::Path, excluded: &[&str]) -> Option<bool> {
-    let mut status = vec!["status", "--porcelain", "-z", "--untracked-files=normal"];
-    status.extend(["--ignored=matching", "--", "."]);
-    status.extend_from_slice(excluded);
-    let status = git(root, &status)?;
-    let is_dirty = status
-        .split('\0')
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            entry
-                .strip_prefix("!! ")
-                .is_none_or(|path| !is_artifact(root, path))
-        });
-    Some(is_dirty)
-}
-
-/// Whether the ignored `path` git reports is build or tool output: a
-/// directory named in [`ARTIFACT_DIRECTORIES`] or a `nix build` result link,
-/// beneath no directory Cargo discovers targets in, and holding no
-/// `Cargo.toml` a workspace member glob could pick up.
-fn is_artifact(root: &std::path::Path, path: &str) -> bool {
-    let (entry, is_directory) = match path.strip_suffix('/') {
-        Some(directory) => (directory, true),
-        None => (path, false),
-    };
-    let mut components = entry.split('/').rev();
-    let name = components.next().unwrap_or_default();
-    let is_in_target_sources = components.any(|parent| TARGET_SOURCE_DIRECTORIES.contains(&parent));
-    let on_disk = root.join(entry);
-    let is_output = if is_directory {
-        ARTIFACT_DIRECTORIES.contains(&name)
-    } else {
-        let is_result_name = name == NIX_RESULT_LINK
-            || name
-                .strip_prefix(NIX_RESULT_LINK)
-                .is_some_and(|suffix| suffix.starts_with('-'));
-        is_result_name
-            && std::fs::symlink_metadata(&on_disk)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    };
-    is_output && !is_in_target_sources && !on_disk.join("Cargo.toml").exists()
+    app: provenance::Tree,
+    rats: provenance::Tree,
 }
 
 /// The revision a builder supplied in `name`, if it supplied one.
@@ -183,7 +78,7 @@ fn is_artifact(root: &std::path::Path, path: &str) -> bool {
 fn build_input(name: &str) -> Result<Option<String>> {
     println!("cargo::rerun-if-env-changed={name}");
     match std::env::var(name) {
-        Ok(value) if is_revision(&value) => Ok(Some(value)),
+        Ok(value) if provenance::is_revision(&value) => Ok(Some(value)),
         Ok(value) => Err(format!("{name}={value:?} is not a full lowercase git revision").into()),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(format!("{name}: {error}").into()),
@@ -193,11 +88,18 @@ fn build_input(name: &str) -> Result<Option<String>> {
 /// A supplied revision as a tree: clean where git confirms it, refused where
 /// git contradicts it, and of unknown cleanliness where there is no git to
 /// check the source bytes against it.
-fn supplied_tree(root: &std::path::Path, excluded: &[&str], rev: String) -> Result<Tree> {
-    debug_assert!(is_revision(&rev), "only full revisions are supplied");
-    let observed = git_tree(root, excluded);
+fn supplied_tree(
+    root: &std::path::Path,
+    excluded: &[&str],
+    rev: String,
+) -> Result<provenance::Tree> {
+    debug_assert!(
+        provenance::is_revision(&rev),
+        "only full revisions are supplied"
+    );
+    let observed = provenance::git_tree(root, excluded);
     let Some(observed_rev) = observed.rev else {
-        return Ok(Tree {
+        return Ok(provenance::Tree {
             rev: Some(rev),
             dirty: None,
         });
@@ -211,7 +113,7 @@ fn supplied_tree(root: &std::path::Path, excluded: &[&str], rev: String) -> Resu
         .into());
     }
     debug_assert_eq!(observed.dirty, Some(false), "git confirmed a clean tree");
-    Ok(Tree {
+    Ok(provenance::Tree {
         rev: Some(rev),
         dirty: Some(false),
     })
@@ -220,7 +122,7 @@ fn supplied_tree(root: &std::path::Path, excluded: &[&str], rev: String) -> Resu
 fn sources(app: &std::path::Path, rats: &std::path::Path) -> Result<Sources> {
     match (build_input(APP_REV_INPUT)?, build_input(RATS_REV_INPUT)?) {
         (Some(app_rev), Some(rats_rev)) => {
-            let app = supplied_tree(app, &[APP_STATUS_EXCLUDE], app_rev)?;
+            let app = supplied_tree(app, &[APP_EXCLUDED], app_rev)?;
             let rats = supplied_tree(rats, &[], rats_rev)?;
             let is_confirmed = app.dirty.is_some() && rats.dirty.is_some();
             let origin = if is_confirmed {
@@ -231,7 +133,8 @@ fn sources(app: &std::path::Path, rats: &std::path::Path) -> Result<Sources> {
             Ok(Sources { origin, app, rats })
         }
         (None, None) => {
-            let (app, rats) = (git_tree(app, &[APP_STATUS_EXCLUDE]), git_tree(rats, &[]));
+            let app = provenance::git_tree(app, &[APP_EXCLUDED]);
+            let rats = provenance::git_tree(rats, &[]);
             let has_git = app.rev.is_some() || rats.rev.is_some();
             let origin = if has_git { "git" } else { UNKNOWN };
             Ok(Sources { origin, app, rats })
@@ -248,7 +151,7 @@ fn flake_rats_pin(flake: &str) -> Option<&str> {
     let block = block.get(..block.find("};")?)?;
     let start = block.find(REV_FIELD)?.checked_add(REV_FIELD.len())?;
     let rev = block.get(start..)?.split('"').next()?;
-    is_revision(rev).then_some(rev)
+    provenance::is_revision(rev).then_some(rev)
 }
 
 /// The mneme-core revision the lockfile pins.
@@ -257,13 +160,15 @@ fn engine_revision(lock: &str) -> Option<&str> {
         let start = line.find(ENGINE_SOURCE)?.checked_add(ENGINE_SOURCE.len())?;
         let rest = line.get(start..)?;
         let hash = rest.get(rest.find('#')?.checked_add(1)?..)?;
-        hash.split('"').next().filter(|rev| is_revision(rev))
+        hash.split('"')
+            .next()
+            .filter(|rev| provenance::is_revision(rev))
     })
 }
 
 /// Rerun when a repository's HEAD, branch ref, index or `info/exclude` moves.
 fn watch_repository(root: &std::path::Path) {
-    if !is_own_repository(root) {
+    if !provenance::is_own_repository(root) {
         return;
     }
     let mut watched = vec![
@@ -272,9 +177,9 @@ fn watch_repository(root: &std::path::Path) {
         "packed-refs".to_owned(),
         "info/exclude".to_owned(),
     ];
-    watched.extend(git(root, &["symbolic-ref", "-q", "HEAD"]));
+    watched.extend(provenance::git(root, &["symbolic-ref", "-q", "HEAD"]));
     for name in watched {
-        if let Some(path) = git(root, &["rev-parse", "--git-path", &name]) {
+        if let Some(path) = provenance::git(root, &["rev-parse", "--git-path", &name]) {
             let path = root.join(path);
             if path.exists() {
                 println!("cargo::rerun-if-changed={}", path.display());
@@ -291,7 +196,7 @@ fn watch_repository(root: &std::path::Path) {
 /// out of Cargo's recursive scan, and a symlinked entry is skipped because the
 /// scan would follow it (its presence is what the status reads).
 fn watch_rats(rats: &std::path::Path) {
-    if !is_own_repository(rats) {
+    if !provenance::is_own_repository(rats) {
         println!("cargo::rerun-if-changed={}", rats.display());
         return;
     }
@@ -309,7 +214,7 @@ fn watch_rats(rats: &std::path::Path) {
 /// The top-level entries of the repository at `root` holding a tracked file
 /// or an untracked one its ignore rules do not exclude.
 fn top_level_entries(root: &std::path::Path) -> std::collections::BTreeSet<String> {
-    let tracked = git(root, &["ls-files", "-z"]).unwrap_or_default();
+    let tracked = provenance::git(root, &["ls-files", "-z"]).unwrap_or_default();
     let untracked = [
         "ls-files",
         "-z",
@@ -317,7 +222,7 @@ fn top_level_entries(root: &std::path::Path) -> std::collections::BTreeSet<Strin
         "--exclude-standard",
         "--directory",
     ];
-    let untracked = git(root, &untracked).unwrap_or_default();
+    let untracked = provenance::git(root, &untracked).unwrap_or_default();
     tracked
         .split('\0')
         .chain(untracked.split('\0'))
@@ -335,7 +240,7 @@ fn watch_sources(workspace: &std::path::Path, rats: &std::path::Path) {
     watch_rats(rats);
 }
 
-fn emit_tree(prefix: &str, tree: &Tree) {
+fn emit_tree(prefix: &str, tree: &provenance::Tree) {
     let dirty = match tree.dirty {
         Some(true) => "true",
         Some(false) => "false",

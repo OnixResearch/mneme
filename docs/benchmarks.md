@@ -512,6 +512,16 @@ is compiled into that binary by `crates/mneme-eval/build.rs`:
   `.pi/` directory, or a `nix build` `result` link, that sits beneath no
   `src/`, `examples/`, `tests/` or `benches/` directory and holds no
   `Cargo.toml`. The app's reading alone does not cover them.
+
+  For both trees a modified tracked file is found from its bytes, not from
+  git's index: the script (`crates/mneme-eval/build/provenance.rs`) hashes
+  every file HEAD's tree records (outside the app's `vendor/`) as a git
+  blob, the bytes of a regular file or the target of a symlink, and
+  requires the object name `git ls-tree` gives it. A
+  tracked file marked `assume-unchanged` or `skip-worktree`, which
+  `git status` passes over, a missing one, or one whose kind changed reads as
+  dirty. A tree holding a submodule, or a SHA-256 repository, reads as
+  `unknown`.
 - `rats_pinned_rev`: the rats revision `flake.nix` pins.
 - `source_origin`: `git` when the revisions were read from the checkouts' own
   repositories, `build_input` when the builder supplied them and each
@@ -548,10 +558,12 @@ tool-specific prefix and the file system type and source (for ZFS, the
 dataset) of both mounts, so tiers on one storage layout match without
 publishing a dataset name; the platform; and the timestamp. `seed` captures
 them after the import, once the ledger exists. The current report version
-is 6, the first whose driver scans for a mount beneath the vault root or its
-ledger when it records `host.storage_split`. The gate refuses version 5 and
-earlier reports: their split bit misses a child mount such as a dataset at
-`.mneme/blobs`, so three of them from one driver would match each other on
+is 6, the first report version that guarantees the nested-mount scan: its
+`host.storage_split` accounts for a mount beneath the vault root or its
+ledger. The gate refuses version 5 and earlier reports: a version 5 report
+does not guarantee that scan (some drivers that emitted it ran it, earlier
+ones did not), so its split bit can miss a child mount such as a dataset at
+`.mneme/blobs`, and three of them from one driver could match each other on
 storage they never checked.
 
 ### Frozen scaling rule

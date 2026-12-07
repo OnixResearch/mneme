@@ -4,10 +4,11 @@
 /// The measurement report format name.
 pub const REPORT_FORMAT: &str = "mneme.first-journey-stages";
 
-/// The measurement report format version. Version 6 is the first whose driver
-/// scans for a mount beneath the vault root or its ledger when recording
-/// `host.storage_split`; the gate refuses earlier versions, whose split bit a
-/// child mount such as a dataset at `.mneme/blobs` does not set.
+/// The measurement report format version. Version 6 is the first report
+/// version that guarantees the nested-mount scan: its `host.storage_split`
+/// accounts for a mount beneath the vault root or its ledger. The gate refuses
+/// earlier versions, whose split bit need not reflect a child mount such as a
+/// dataset at `.mneme/blobs`.
 pub const REPORT_VERSION: u32 = 6;
 
 /// The five first-journey operations, in report order.

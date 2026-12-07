@@ -1748,3 +1748,94 @@ fn the_gate_requires_one_build_and_protocol() -> Result {
         "reports of different sampling protocols are not compared",
     )
 }
+
+/// The source-tree reading `build.rs` compiles into the provenance fields.
+#[path = "../build/provenance.rs"]
+mod provenance;
+
+/// Run `git` in the scratch repository at `root`, with no user configuration.
+fn scratch_git(root: &std::path::Path, arguments: &[&str]) -> Result<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=mneme", "-c", "user.email=mneme@invalid"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()?;
+    require(
+        output.status.success(),
+        "git runs in the scratch repository",
+    )?;
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// A changed tracked file reads as dirty from its bytes even where the index
+/// hides the change from `git status`: marked `assume-unchanged` or
+/// `skip-worktree`, or a symlink given another target.
+#[test]
+fn a_tracked_file_the_index_hides_still_reads_as_dirty() -> Result {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let library = root.join("ratcore/src/lib.rs");
+    let link = root.join("ratcore/lib.rs");
+    let original = "pub fn answer() -> u8 {\n    42\n}\n";
+    let edited = "pub fn answer() -> u8 {\n    41\n}\n";
+    std::fs::create_dir_all(root.join("ratcore/src"))?;
+    std::fs::write(&library, original)?;
+    std::os::unix::fs::symlink("src/lib.rs", &link)?;
+    scratch_git(root, &["init", "--quiet", "--object-format=sha1"])?;
+    scratch_git(root, &["add", "."])?;
+    scratch_git(root, &["commit", "--quiet", "--no-verify", "-m", "pin"])?;
+    let head = scratch_git(root, &["rev-parse", "HEAD"])?;
+    let read = || provenance::git_tree(root, &[]);
+    let clean = read();
+    require(
+        clean.rev.as_deref() == Some(head.trim()) && clean.dirty == Some(false),
+        "every on-disk blob hashes to the object name HEAD records",
+    )?;
+
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        scratch_git(root, &["update-index", flag, "ratcore/src/lib.rs"])?;
+        std::fs::write(&library, edited)?;
+        require(
+            scratch_git(root, &["status", "--porcelain"])?.is_empty(),
+            "the index hides the edit from git status",
+        )?;
+        require(read().dirty == Some(true), "the edited bytes read as dirty")?;
+        std::fs::write(&library, original)?;
+        require(
+            read().dirty == Some(false),
+            "the restored bytes read as clean",
+        )?;
+        let unflag = flag.replacen("--", "--no-", 1);
+        scratch_git(root, &["update-index", &unflag, "ratcore/src/lib.rs"])?;
+    }
+
+    scratch_git(
+        root,
+        &["update-index", "--assume-unchanged", "ratcore/lib.rs"],
+    )?;
+    std::fs::remove_file(&link)?;
+    std::os::unix::fs::symlink("src/main.rs", &link)?;
+    require(
+        scratch_git(root, &["status", "--porcelain"])?.is_empty(),
+        "the index hides the retargeted link from git status",
+    )?;
+    require(
+        read().dirty == Some(true),
+        "a retargeted symlink reads as dirty",
+    )?;
+    std::fs::remove_file(&link)?;
+    std::fs::write(&link, "src/lib.rs")?;
+    require(
+        read().dirty == Some(true),
+        "a regular file standing in for a symlink reads as dirty",
+    )
+}
