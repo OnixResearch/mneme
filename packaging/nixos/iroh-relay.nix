@@ -53,17 +53,216 @@ let
   overlap = lib.intersectLists enrolled banned;
   allowlist = lib.subtractLists banned enrolled;
 
-  # A socket address `iroh-relay` accepts: an IPv4 address or a bracketed
-  # IPv6 address, then a port.
-  addrParts =
-    addr: builtins.match "([[][0-9a-fA-F:.]+[]]|[0-9]{1,3}([.][0-9]{1,3}){3}):([1-9][0-9]{0,4})" addr;
+  # `iroh-relay` listens on an IPv4 `a.b.c.d:port` or a bracketed IPv6
+  # `[addr]:port`. These helpers parse and canonicalise such addresses; they
+  # return `null` instead of throwing so assertions can reject any input.
+
+  # Leading zeros are ambiguous (`lib.toInt` reads them as octal) and are not
+  # valid JSON, so strip them before parsing a decimal integer.
+  decimalValue =
+    text:
+    let
+      digits = builtins.head (builtins.match "0*(.*)" text);
+    in
+    if digits == "" then 0 else builtins.fromJSON digits;
+
+  # Dotted quad -> [ a b c d ] with every octet 0..=255, or null.
+  ipv4Octets =
+    text:
+    let
+      parts = lib.splitString "." text;
+      decodable = lib.all (part: builtins.match "[0-9]{1,3}" part != null) parts;
+      octets = map decimalValue parts;
+    in
+    if lib.length parts != 4 || !decodable then
+      null
+    else if lib.all (octet: octet <= 255) octets then
+      octets
+    else
+      null;
+
+  hexAlphabet = "0123456789abcdef";
+  hexByte =
+    value:
+    let
+      high = builtins.div value 16;
+    in
+    "${builtins.substring high 1 hexAlphabet}${builtins.substring (value - high * 16) 1 hexAlphabet}";
+  hex16 =
+    value:
+    let
+      high = builtins.div value 256;
+    in
+    "${hexByte high}${hexByte (value - high * 256)}";
+
+  # A `[0-9a-fA-F]{1,4}` group -> lowercase hex without leading zeros.
+  canonicalGroup =
+    text:
+    let
+      digits = builtins.match "0*(.+)" (lib.toLower text);
+    in
+    if digits == null then null else builtins.head digits;
+
+  isHexGroup = text: builtins.match "[0-9a-fA-F]{1,4}" text != null;
+
+  # One colon-separated IPv6 token: a hex group, or a dotted quad that stands
+  # for the address's last 32 bits.
+  ipv6Token =
+    token:
+    if builtins.match "[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+" token != null then
+      let
+        octets = ipv4Octets token;
+      in
+      if octets == null then
+        null
+      else
+        {
+          groups = [
+            (canonicalGroup (hex16 (builtins.elemAt octets 0 * 256 + builtins.elemAt octets 1)))
+            (canonicalGroup (hex16 (builtins.elemAt octets 2 * 256 + builtins.elemAt octets 3)))
+          ];
+          dotted = true;
+        }
+    else if isHexGroup token then
+      {
+        groups = [ (canonicalGroup token) ];
+        dotted = false;
+      }
+    else
+      null;
+
+  # Groups on one side of `::`. A dotted tail belongs to the end of the whole
+  # address, so `dottedAllowed` is false on the left of a compression.
+  ipv6Side =
+    text: dottedAllowed:
+    if text == "" then
+      [ ]
+    else
+      let
+        parsed = map ipv6Token (lib.splitString ":" text);
+        dotted = lib.filter (token: token != null && token.dotted) parsed;
+      in
+      if lib.any (token: token == null) parsed then
+        null
+      else if
+        dotted != [ ] && (!dottedAllowed || lib.length dotted != 1 || !(lib.last parsed).dotted)
+      then
+        null
+      else
+        lib.concatMap (token: token.groups) parsed;
+
+  # IPv6 text -> its eight canonical groups (`::` fills with "0"), or null.
+  ipv6Groups =
+    text:
+    let
+      halves = lib.splitString "::" text;
+    in
+    if lib.length halves > 2 then
+      null
+    else if lib.length halves == 1 then
+      let
+        groups = ipv6Side text true;
+      in
+      if groups == null || lib.length groups != 8 then null else groups
+    else
+      let
+        left = ipv6Side (builtins.head halves) false;
+        right = ipv6Side (builtins.elemAt halves 1) true;
+        missing = 8 - lib.length left - lib.length right;
+      in
+      if left == null || right == null then
+        null
+      else if missing < 1 then
+        null
+      else
+        left ++ lib.genList (_: "0") missing ++ right;
+
+  # Parsed host: canonical text plus whether it is the unspecified address,
+  # which receives every address on its port.
+  ipv4Host =
+    text:
+    let
+      octets = ipv4Octets text;
+    in
+    if octets == null then
+      null
+    else
+      {
+        host = lib.concatMapStringsSep "." toString octets;
+        wildcard = lib.all (octet: octet == 0) octets;
+      };
+
+  ipv6Host =
+    text:
+    let
+      groups = ipv6Groups text;
+    in
+    if groups == null then
+      null
+    else
+      {
+        host = "[${lib.concatStringsSep ":" groups}]";
+        wildcard = lib.all (group: group == "0") groups;
+      };
+
+  # Socket address -> { host, port, wildcard } or null. The host is canonical
+  # (IPv4 octets without leading zeros, IPv6 expanded and lowercased), so
+  # different spellings of one address compare equal.
+  socketOf =
+    addr:
+    let
+      bracketed = builtins.match "[[](.*)[]]:([0-9]{1,5})" addr;
+      plain = builtins.match "([0-9.]+):([0-9]{1,5})" addr;
+      host =
+        if bracketed != null then
+          ipv6Host (builtins.elemAt bracketed 0)
+        else if plain != null then
+          ipv4Host (builtins.elemAt plain 0)
+        else
+          null;
+      portText =
+        if bracketed != null then
+          builtins.elemAt bracketed 1
+        else if plain != null then
+          builtins.elemAt plain 1
+        else
+          "0";
+      port = decimalValue portText;
+    in
+    if host == null || port < 1 || port > 65535 then
+      null
+    else
+      {
+        inherit (host) host wildcard;
+        inherit port;
+      };
+
   portOf =
     addr:
     let
-      parts = addrParts addr;
+      socket = socketOf addr;
     in
-    if parts == null then 0 else lib.toInt (lib.last parts);
-  isListenAddr = addr: portOf addr >= 1024 && portOf addr <= 65535;
+    if socket == null then 0 else socket.port;
+  isListenAddr =
+    addr:
+    let
+      socket = socketOf addr;
+    in
+    socket != null && socket.port >= 1024 && socket.port <= 65535;
+
+  # Two listen addresses conflict when they share a port and either is a
+  # wildcard (it receives the other's traffic) or they name the same host;
+  # `0.0.0.0` and `[::]` overlap as dual-stack wildcards.
+  conflicting =
+    a: b:
+    let
+      socketA = socketOf a;
+      socketB = socketOf b;
+    in
+    socketA != null
+    && socketB != null
+    && socketA.port == socketB.port
+    && (socketA.wildcard || socketB.wildcard || socketA.host == socketB.host);
 
   tls = cfg.tlsCertFile != null && cfg.tlsKeyFile != null;
   rateBytes = cfg.rateLimitKibPerSec * 1024;
@@ -131,7 +330,9 @@ in
       default = "[::]:8080";
       description = ''
         With TLS, the plain-HTTP socket address for the relay's captive-portal
-        check; unused without TLS. Unprivileged port, distinct from `listenAddr`.
+        check; unused without TLS. Unprivileged port, distinct from
+        `listenAddr`: a wildcard address (`0.0.0.0`, `[::]`) overlaps every
+        address on its port.
       '';
     };
 
@@ -227,7 +428,8 @@ in
         message = "services.mneme.irohRelay: listenAddr must be IP:PORT with a port from 1024 to 65535.";
       }
       {
-        assertion = !tls || (isListenAddr cfg.httpListenAddr && cfg.httpListenAddr != cfg.listenAddr);
+        assertion =
+          !tls || (isListenAddr cfg.httpListenAddr && !(conflicting cfg.listenAddr cfg.httpListenAddr));
         message = "services.mneme.irohRelay: httpListenAddr must be a distinct IP:PORT with a port from 1024 to 65535.";
       }
     ];

@@ -7,33 +7,53 @@
 //! does: a region only one side changed takes that side's lines, a region
 //! both sides changed identically takes the shared lines, and a region both
 //! sides changed differently becomes a [`ConflictHunk`] for review in the
-//! Inbox. Edits to different lines need at least one unchanged line between
-//! them to merge without review; adjacent edits are a conflict, as in git.
+//! Inbox.
+//!
+//! Change ranges are half-open over ancestor line offsets. Two replacements
+//! conflict only when their ranges intersect, so edits to adjacent but
+//! different lines merge without review. An insertion, an empty range at one
+//! offset, conflicts with a replacement only when its offset lies strictly
+//! inside the replacement's range; an offset equal to either end is adjacent
+//! and merges. Two insertions at one offset conflict only when their lines
+//! differ; identical insertions merge once. When an insertion and a
+//! replacement start at the same offset the insertion comes first, so the
+//! merge is deterministic and commutes with swapping the sides.
 //!
 //! Lines keep their terminators, so `\n` and `\r\n` endings and the presence
 //! or absence of a final newline survive every merge byte for byte. Each
 //! input is bounded by [`MergeLimits`]; text over a bound is refused rather
-//! than aligned. Nothing here reads a file or a clock.
+//! than aligned, and an alignment that would exceed the comparison budget is
+//! refused as well. Nothing here reads a file or a clock.
+
+use std::collections::HashMap;
 
 /// Bounds on the inputs [`three_way_merge`] aligns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MergeLimits {
     /// Most bytes in any one of the three texts.
     pub max_bytes: u64,
-    /// Most lines in any one of the three texts.
+    /// Most lines in any one of the three texts, and at most
+    /// `u32::MAX / 4` so all three texts fit the `u32` line identities.
     pub max_lines: u64,
     /// Most inserted plus removed lines between the ancestor and either
     /// side. The alignment keeps a table of `(edits + 1)²` positions.
     pub max_edits: u64,
+    /// Most diagonal snake steps comparing one revision with the ancestor.
+    /// Interning lines to `u32` identities makes each step one comparison;
+    /// the bound keeps an adversarial alignment from running unbounded.
+    pub max_steps: u64,
 }
 
 impl MergeLimits {
-    /// Eight MiB, one hundred thousand lines and two thousand edited lines a
-    /// side: the alignment table stays under seventeen MiB.
+    /// Eight MiB, one hundred thousand lines, two thousand edited lines a
+    /// side and sixteen million comparison steps: the alignment table stays
+    /// under seventeen MiB and a pathological alignment is refused in well
+    /// under a second.
     pub const DEFAULT: Self = Self {
         max_bytes: 8 * 1024 * 1024,
         max_lines: 100_000,
         max_edits: 2_000,
+        max_steps: 16 * 1024 * 1024,
     };
 }
 
@@ -90,6 +110,14 @@ pub enum MergeRefusal {
         /// The bound it exceeds.
         limit: u64,
     },
+    /// A side's alignment needed more diagonal steps than
+    /// [`MergeLimits::max_steps`].
+    TooManySteps {
+        /// The side whose alignment exceeded the budget.
+        side: MergeSide,
+        /// The bound it exceeds.
+        limit: u64,
+    },
 }
 
 /// A region both sides changed differently. Each line keeps its terminator.
@@ -132,32 +160,20 @@ pub enum MergeOutcome {
 
 /// Merge `ours` and `theirs` over their shared ancestor `base`.
 pub fn three_way_merge(input: MergeInput<'_>) -> MergeOutcome {
+    if let Some(refusal) = oversized(input) {
+        return MergeOutcome::Refused(refusal);
+    }
     let base = lines_of(input.base);
     let ours = lines_of(input.ours);
     let theirs = lines_of(input.theirs);
-    let sides = [
-        (MergeSide::Base, input.base, &base),
-        (MergeSide::Ours, input.ours, &ours),
-        (MergeSide::Theirs, input.theirs, &theirs),
-    ];
-    for (side, text, lines) in sides {
-        if let Some(refusal) = oversized(side, text, lines, input.limits) {
-            return MergeOutcome::Refused(refusal);
-        }
-    }
-    let ours_grid = Grid {
-        base: &base,
-        other: &ours,
+    let [base_ids, ours_ids, theirs_ids] = intern([&base, &ours, &theirs]);
+    let ours_map = match align(&base_ids, &ours_ids, MergeSide::Ours, input.limits) {
+        Ok(map) => map,
+        Err(outcome) => return outcome,
     };
-    let Some(ours_map) = matching(ours_grid, input.limits.max_edits) else {
-        return too_many_edits(MergeSide::Ours, input.limits);
-    };
-    let theirs_grid = Grid {
-        base: &base,
-        other: &theirs,
-    };
-    let Some(theirs_map) = matching(theirs_grid, input.limits.max_edits) else {
-        return too_many_edits(MergeSide::Theirs, input.limits);
+    let theirs_map = match align(&base_ids, &theirs_ids, MergeSide::Theirs, input.limits) {
+        Ok(map) => map,
+        Err(outcome) => return outcome,
     };
     let texts = Texts {
         base: &base,
@@ -168,15 +184,51 @@ pub fn three_way_merge(input: MergeInput<'_>) -> MergeOutcome {
         ours: ours_map,
         theirs: theirs_map,
     };
-    let chunks = chunks(&texts, &alignment);
-    render(&texts, &chunks, line_ending(&texts))
+    render(&texts, &alignment)
 }
 
-fn too_many_edits(side: MergeSide, limits: MergeLimits) -> MergeOutcome {
-    MergeOutcome::Refused(MergeRefusal::TooManyEdits {
-        side,
-        limit: limits.max_edits,
-    })
+/// The first bound one of the three texts exceeds. Every text's bytes are
+/// checked before any text's lines are counted, so a refusal never allocates
+/// a line index.
+fn oversized(input: MergeInput<'_>) -> Option<MergeRefusal> {
+    let sides = [
+        (MergeSide::Base, input.base),
+        (MergeSide::Ours, input.ours),
+        (MergeSide::Theirs, input.theirs),
+    ];
+    for (side, text) in sides {
+        let bytes = widen(text.len());
+        if bytes > input.limits.max_bytes {
+            return Some(MergeRefusal::TooManyBytes {
+                side,
+                bytes,
+                limit: input.limits.max_bytes,
+            });
+        }
+    }
+    for (side, text) in sides {
+        let lines = line_count(text);
+        let limit = input.limits.max_lines.min(IDENTITY_LINE_LIMIT);
+        if lines > limit {
+            return Some(MergeRefusal::TooManyLines { side, lines, limit });
+        }
+    }
+    None
+}
+
+/// The most lines one text may hold, chosen so the three texts together can
+/// always be named by the `u32` identities the alignment compares.
+const IDENTITY_LINE_LIMIT: u64 = u32::MAX as u64 / 4;
+
+/// Lines in `text`, split as [`lines_of`] splits them, without allocating.
+fn line_count(text: &str) -> u64 {
+    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
+    let count = if text.is_empty() || text.ends_with('\n') {
+        newlines
+    } else {
+        newlines + 1
+    };
+    widen(count)
 }
 
 /// The lines of `text`, each with its terminator; a final line without one
@@ -185,42 +237,67 @@ fn lines_of(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
-fn oversized(
-    side: MergeSide,
-    text: &str,
-    lines: &[&str],
-    limits: MergeLimits,
-) -> Option<MergeRefusal> {
-    let bytes = widen(text.len());
-    if bytes > limits.max_bytes {
-        return Some(MergeRefusal::TooManyBytes {
-            side,
-            bytes,
-            limit: limits.max_bytes,
-        });
-    }
-    let count = widen(lines.len());
-    if count > limits.max_lines || u32::try_from(lines.len()).is_err() {
-        return Some(MergeRefusal::TooManyLines {
-            side,
-            lines: count,
-            limit: limits.max_lines,
-        });
-    }
-    None
-}
-
 /// A length or index as `u64`: `usize` is at most 64 bits on every target
 /// Rust supports, so the widening never loses a bit.
 fn widen(count: usize) -> u64 {
     count as u64
 }
 
+/// Identify each distinct line across the three texts with a `u32`, so the
+/// alignment compares small identities instead of whole lines. The line
+/// bounds keep the total below `u32::MAX`, so the narrowing never loses a
+/// bit.
+fn intern<'text>(texts: [&[&'text str]; 3]) -> [Vec<u32>; 3] {
+    let mut ids: HashMap<&'text str, u32> = HashMap::new();
+    let mut interned: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (lines, slot) in texts.into_iter().zip(interned.iter_mut()) {
+        slot.reserve(lines.len());
+        for line in lines {
+            let next = ids.len() as u32;
+            slot.push(*ids.entry(*line).or_insert(next));
+        }
+    }
+    interned
+}
+
+/// Why an alignment stopped before reaching the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffRefusal {
+    /// More than [`MergeLimits::max_edits`] inserted and removed lines.
+    Edits,
+    /// More than [`MergeLimits::max_steps`] diagonal comparison steps.
+    Steps,
+}
+
+/// Align one revision with the ancestor, naming the side in a refusal.
+fn align(
+    base: &[u32],
+    other: &[u32],
+    side: MergeSide,
+    limits: MergeLimits,
+) -> Result<Vec<Option<usize>>, MergeOutcome> {
+    matching(base, other, limits).map_err(|refusal| {
+        let reason = match refusal {
+            DiffRefusal::Edits => MergeRefusal::TooManyEdits {
+                side,
+                limit: limits.max_edits,
+            },
+            DiffRefusal::Steps => MergeRefusal::TooManySteps {
+                side,
+                limit: limits.max_steps,
+            },
+        };
+        MergeOutcome::Refused(reason)
+    })
+}
+
 /// For each ancestor line, the line of `other` the shortest edit script
-/// keeps it as, or `None` when `other` removed it. `None` overall when the
-/// script is longer than `max_edits`.
-fn matching(grid: Grid<'_, '_>, max_edits: u64) -> Option<Vec<Option<usize>>> {
-    let (base, other) = (grid.base, grid.other);
+/// keeps it as, or `None` when `other` removed it.
+fn matching(
+    base: &[u32],
+    other: &[u32],
+    limits: MergeLimits,
+) -> Result<Vec<Option<usize>>, DiffRefusal> {
     let prefix = base
         .iter()
         .zip(other)
@@ -244,21 +321,22 @@ fn matching(grid: Grid<'_, '_>, max_edits: u64) -> Option<Vec<Option<usize>>> {
         let base_index = base.len() - suffix + offset;
         map[base_index] = Some(other.len() - suffix + offset);
     }
-    for kept in middle.myers(max_edits)? {
+    for kept in middle.myers(limits)? {
         map[prefix + kept.x] = Some(prefix + kept.y);
     }
-    Some(map)
+    Ok(map)
 }
 
 /// The furthest-reaching positions of one Myers round: entry `k + d` holds
 /// the base index reached on diagonal `k` after `d` edits.
 type Round = Vec<u32>;
 
-/// The edit graph from `base` (across) to `other` (down).
+/// The edit graph from `base` (across) to `other` (down), over interned
+/// line identities.
 #[derive(Clone, Copy)]
-struct Grid<'lines, 'text> {
-    base: &'lines [&'text str],
-    other: &'lines [&'text str],
+struct Grid<'lines> {
+    base: &'lines [u32],
+    other: &'lines [u32],
 }
 
 /// A point of the edit graph: `x` lines of `base` and `y` lines of `other`
@@ -269,54 +347,84 @@ struct Point {
     y: usize,
 }
 
-impl Grid<'_, '_> {
+impl Grid<'_> {
     /// The kept line pairs of a shortest edit script from `base` to
-    /// `other`, in order, or `None` when it needs more than `max_edits`.
-    fn myers(self, max_edits: u64) -> Option<Vec<Point>> {
-        let rounds = self.forward_rounds(max_edits)?;
-        self.backtrack(&rounds)
+    /// `other`, in order.
+    fn myers(self, limits: MergeLimits) -> Result<Vec<Point>, DiffRefusal> {
+        let rounds = self.forward_rounds(limits)?;
+        self.backtrack(&rounds).ok_or(DiffRefusal::Edits)
     }
 
-    fn forward_rounds(self, max_edits: u64) -> Option<Vec<Round>> {
-        let total = self.base.len().checked_add(self.other.len())?;
+    fn forward_rounds(self, limits: MergeLimits) -> Result<Vec<Round>, DiffRefusal> {
+        let total = self
+            .base
+            .len()
+            .checked_add(self.other.len())
+            .ok_or(DiffRefusal::Edits)?;
         let mut rounds: Vec<Round> = Vec::new();
+        let mut steps_left = limits.max_steps;
         for edits in 0..=total {
-            if u64::try_from(edits).ok()? > max_edits {
-                return None;
+            if u64::try_from(edits).map_err(|_| DiffRefusal::Edits)? > limits.max_edits {
+                return Err(DiffRefusal::Edits);
             }
-            let round = self.next_round(rounds.last(), edits)?;
+            let (round, steps, exhausted) = self.next_round(rounds.last(), edits, steps_left)?;
+            steps_left -= steps;
             let finished = self.reaches_end(&round, edits);
             rounds.push(round);
+            if exhausted {
+                return Err(DiffRefusal::Steps);
+            }
             if finished {
-                return Some(rounds);
+                return Ok(rounds);
             }
         }
-        None
+        Err(DiffRefusal::Edits)
     }
 
-    fn next_round(self, previous: Option<&Round>, edits: usize) -> Option<Round> {
-        let span = isize::try_from(edits).ok()?;
-        let mut round = Vec::with_capacity(edits.checked_mul(2)?.checked_add(1)?);
+    /// One round's furthest positions and the snake steps it spent. The
+    /// last flag reports that the step budget ran out before the round
+    /// finished.
+    fn next_round(
+        self,
+        previous: Option<&Round>,
+        edits: usize,
+        steps_left: u64,
+    ) -> Result<(Round, u64, bool), DiffRefusal> {
+        let span = isize::try_from(edits).map_err(|_| DiffRefusal::Edits)?;
+        let capacity = edits
+            .checked_mul(2)
+            .and_then(|slots| slots.checked_add(1))
+            .ok_or(DiffRefusal::Edits)?;
+        let mut round = Vec::with_capacity(capacity);
+        let mut steps = 0u64;
         for k in (-span..=span).step_by(2) {
-            let mut x = start_of(previous, edits, k)?;
-            let mut y = usize::try_from(isize::try_from(x).ok()?.checked_sub(k)?).ok();
+            let mut x = start_of(previous, edits, k).ok_or(DiffRefusal::Edits)?;
+            let mut y = isize::try_from(x)
+                .ok()
+                .and_then(|position| position.checked_sub(k))
+                .and_then(|row| usize::try_from(row).ok());
             while let Some(row) = y {
-                if x < self.base.len() && row < self.other.len() && self.base[x] == self.other[row]
-                {
-                    x += 1;
-                    y = Some(row + 1);
-                } else {
+                if x >= self.base.len() || row >= self.other.len() {
                     break;
                 }
+                if self.base[x] != self.other[row] {
+                    break;
+                }
+                if steps >= steps_left {
+                    return Ok((round, steps, true));
+                }
+                steps += 1;
+                x += 1;
+                y = Some(row + 1);
             }
-            round.push(u32::try_from(x).ok()?);
+            round.push(u32::try_from(x).map_err(|_| DiffRefusal::Edits)?);
             if k < span {
                 // Odd diagonals of this round are never read; keep the slot
                 // so entry `k + d` stays addressable.
                 round.push(0);
             }
         }
-        Some(round)
+        Ok((round, steps, false))
     }
 
     fn reaches_end(self, round: &Round, edits: usize) -> bool {
@@ -416,54 +524,398 @@ struct Alignment {
     theirs: Vec<Option<usize>>,
 }
 
-/// Ranges of one aligned region in the ancestor and both sides.
+/// One side's change against the ancestor: ancestor lines
+/// `base_start..base_end` replaced by side lines `side_start..side_end`. An
+/// empty ancestor range is an insertion at that offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unit {
+    base_start: usize,
+    base_end: usize,
+    side_start: usize,
+    side_end: usize,
+}
+
+impl Unit {
+    /// An insertion: an empty ancestor range at one offset.
+    fn insertion(self) -> bool {
+        self.base_start == self.base_end
+    }
+}
+
+/// The change ranges of one alignment. Kept ancestor lines separate them,
+/// so one side's ranges never overlap or touch.
+fn units(map: &[Option<usize>], side_len: usize) -> Vec<Unit> {
+    let mut units = Vec::new();
+    let mut base = 0usize;
+    let mut side = 0usize;
+    for (index, mapped) in map.iter().enumerate() {
+        let Some(position) = *mapped else {
+            continue;
+        };
+        if index > base || position > side {
+            units.push(Unit {
+                base_start: base,
+                base_end: index,
+                side_start: side,
+                side_end: position,
+            });
+        }
+        base = index + 1;
+        side = position + 1;
+    }
+    if base < map.len() || side < side_len {
+        units.push(Unit {
+            base_start: base,
+            base_end: map.len(),
+            side_start: side,
+            side_end: side_len,
+        });
+    }
+    units
+}
+
+/// Which units the two sides made identically: those merge once.
+fn shared(texts: &Texts<'_, '_>, ours: &[Unit], theirs: &[Unit]) -> (Vec<bool>, Vec<bool>) {
+    let mut ours_shared = vec![false; ours.len()];
+    let mut theirs_shared = vec![false; theirs.len()];
+    let mut at = 0usize;
+    for (index, unit) in ours.iter().enumerate() {
+        while at < theirs.len() && theirs[at].base_start < unit.base_start {
+            at += 1;
+        }
+        let Some(other) = theirs.get(at) else {
+            break;
+        };
+        let same = other.base_start == unit.base_start
+            && other.base_end == unit.base_end
+            && texts.ours[unit.side_start..unit.side_end]
+                == texts.theirs[other.side_start..other.side_end];
+        if same {
+            ours_shared[index] = true;
+            theirs_shared[at] = true;
+        }
+    }
+    (ours_shared, theirs_shared)
+}
+
+/// Unit order for the sweep: by ancestor offset, an insertion before a
+/// replacement that starts at the same offset.
+fn ordered(unit: Unit, other: Unit) -> bool {
+    (unit.base_start, !unit.insertion()) <= (other.base_start, !other.insertion())
+}
+
+/// Whether `unit` joins a conflict group spanning `lo..hi`. Non-empty
+/// ranges join when they intersect; an insertion joins only when its offset
+/// is strictly inside the group; insertions at one offset join each other.
+fn joins(lo: usize, hi: usize, unit: Unit) -> bool {
+    if unit.insertion() {
+        (lo == hi && unit.base_start == hi) || (lo < unit.base_start && unit.base_start < hi)
+    } else {
+        unit.base_start < hi
+    }
+}
+
+/// One connected component of the sweep: a lone change, or a conflict
+/// cluster when both sides contributed.
+struct Group {
+    lo: usize,
+    hi: usize,
+    ours: Vec<usize>,
+    theirs: Vec<usize>,
+}
+
+/// Group the units that overlap or touch as the conflict rules require.
+/// Shared identical changes stay out, so they never form a group.
+fn groups(
+    ours: &[Unit],
+    theirs: &[Unit],
+    ours_shared: &[bool],
+    theirs_shared: &[bool],
+) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let (mut oi, mut ti) = (0usize, 0usize);
+    loop {
+        while oi < ours.len() && ours_shared[oi] {
+            oi += 1;
+        }
+        while ti < theirs.len() && theirs_shared[ti] {
+            ti += 1;
+        }
+        let (unit, from_theirs, index) = match (ours.get(oi), theirs.get(ti)) {
+            (Some(unit), Some(other)) => {
+                if ordered(*unit, *other) {
+                    (*unit, false, oi)
+                } else {
+                    (*other, true, ti)
+                }
+            }
+            (Some(unit), None) => (*unit, false, oi),
+            (None, Some(other)) => (*other, true, ti),
+            (None, None) => break,
+        };
+        if from_theirs {
+            ti += 1;
+        } else {
+            oi += 1;
+        }
+        match groups.last_mut() {
+            Some(group) if joins(group.lo, group.hi, unit) => {
+                group.hi = group.hi.max(unit.base_end);
+                if from_theirs {
+                    group.theirs.push(index);
+                } else {
+                    group.ours.push(index);
+                }
+            }
+            _ => {
+                let mut group = Group {
+                    lo: unit.base_start,
+                    hi: unit.base_end,
+                    ours: Vec::new(),
+                    theirs: Vec::new(),
+                };
+                if from_theirs {
+                    group.theirs.push(index);
+                } else {
+                    group.ours.push(index);
+                }
+                groups.push(group);
+            }
+        }
+    }
+    groups
+}
+
+/// Mark the units in a conflict cluster, for exclusion from the clean merge.
+fn conflict_marks(groups: &[Group], ours_len: usize, theirs_len: usize) -> (Vec<bool>, Vec<bool>) {
+    let mut ours = vec![false; ours_len];
+    let mut theirs = vec![false; theirs_len];
+    for group in groups {
+        let conflict = !group.ours.is_empty() && !group.theirs.is_empty();
+        for index in &group.ours {
+            ours[*index] = conflict;
+        }
+        for index in &group.theirs {
+            theirs[*index] = conflict;
+        }
+    }
+    (ours, theirs)
+}
+
+/// One conflict cluster: the ancestor span both sides changed differently
+/// and the side text replacing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Chunk {
+struct Cluster {
     base: std::ops::Range<usize>,
     ours: std::ops::Range<usize>,
     theirs: std::ops::Range<usize>,
-    stable: bool,
 }
 
-/// Split the three texts into regions both sides kept unchanged (stable)
-/// and regions between them where either side changed something.
-fn chunks(texts: &Texts<'_, '_>, alignment: &Alignment) -> Vec<Chunk> {
-    let (ours_map, theirs_map) = (&alignment.ours, &alignment.theirs);
-    let mut chunks = Vec::new();
-    let (mut base, mut ours, mut theirs) = (0, 0, 0);
-    loop {
-        let run = (0..)
-            .take_while(|offset: &usize| {
-                let at = base + offset;
-                at < texts.base.len()
-                    && ours_map[at] == Some(ours + offset)
-                    && theirs_map[at] == Some(theirs + offset)
-            })
-            .count();
-        if run > 0 {
-            chunks.push(Chunk {
-                base: base..base + run,
-                ours: ours..ours + run,
-                theirs: theirs..theirs + run,
-                stable: true,
-            });
-            (base, ours, theirs) = (base + run, ours + run, theirs + run);
-            continue;
+/// The side text of `chosen` units over the ancestor `span`: narrow `span`
+/// by the kept lines before the first change and after the last.
+fn cluster_range(
+    units: &[Unit],
+    chosen: &[usize],
+    span: &std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
+    match (chosen.first(), chosen.last()) {
+        (Some(first), Some(last)) => {
+            let (Some(first), Some(last)) = (units.get(*first), units.get(*last)) else {
+                return span.clone();
+            };
+            let start = first.side_start - (first.base_start - span.start);
+            let end = last.side_end + (span.end - last.base_end);
+            start..end
         }
-        let next = (base..texts.base.len())
-            .find_map(|at| Some((at, ours_map[at]?, theirs_map[at]?)))
-            .unwrap_or((texts.base.len(), texts.ours.len(), texts.theirs.len()));
-        if next == (base, ours, theirs) {
-            return chunks;
-        }
-        chunks.push(Chunk {
-            base: base..next.0,
-            ours: ours..next.1,
-            theirs: theirs..next.2,
-            stable: false,
-        });
-        (base, ours, theirs) = next;
+        _ => span.clone(),
     }
+}
+
+/// The conflict clusters of one merge, in ancestor order.
+fn clusters(ours: &[Unit], theirs: &[Unit], groups: &[Group]) -> Vec<Cluster> {
+    groups
+        .iter()
+        .filter(|group| !group.ours.is_empty() && !group.theirs.is_empty())
+        .map(|group| {
+            let span = group.lo..group.hi;
+            Cluster {
+                ours: cluster_range(ours, &group.ours, &span),
+                theirs: cluster_range(theirs, &group.theirs, &span),
+                base: span,
+            }
+        })
+        .collect()
+}
+
+/// Merge the aligned sides: clean regions between conflict clusters, each
+/// cluster written with markers.
+fn render(texts: &Texts<'_, '_>, alignment: &Alignment) -> MergeOutcome {
+    let ours = units(&alignment.ours, texts.ours.len());
+    let theirs = units(&alignment.theirs, texts.theirs.len());
+    let (ours_shared, theirs_shared) = shared(texts, &ours, &theirs);
+    let groups = groups(&ours, &theirs, &ours_shared, &theirs_shared);
+    let clusters = clusters(&ours, &theirs, &groups);
+    let (ours_conflict, theirs_conflict) = conflict_marks(&groups, ours.len(), theirs.len());
+    let ours_clean = clean_units(&ours, &ours_conflict);
+    let theirs_clean = clean_units(&theirs, &theirs_conflict);
+    let ending = line_ending(texts);
+    let mut merged = String::new();
+    let mut conflicts = Vec::new();
+    let mut hunks = 0u64;
+    let mut at = 0usize;
+    for cluster in &clusters {
+        let (text, applied) = clean_part(texts, &ours_clean, &theirs_clean, at..cluster.base.start);
+        merged.push_str(&text);
+        hunks += applied;
+        let (preview, hunk) = render_cluster(texts, cluster, ending);
+        merged.push_str(&preview);
+        conflicts.push(hunk);
+        at = cluster.base.end;
+    }
+    let (text, applied) = clean_part(texts, &ours_clean, &theirs_clean, at..texts.base.len());
+    merged.push_str(&text);
+    hunks += applied;
+    if conflicts.is_empty() {
+        MergeOutcome::Clean {
+            merged,
+            hunks_applied: hunks,
+        }
+    } else {
+        MergeOutcome::Conflict {
+            merged_preview: merged,
+            conflicts,
+        }
+    }
+}
+
+/// The clean units of one side: every unit outside a conflict cluster.
+fn clean_units(units: &[Unit], conflict: &[bool]) -> Vec<Unit> {
+    units
+        .iter()
+        .zip(conflict)
+        .filter(|(_, conflict)| !**conflict)
+        .map(|(unit, _)| *unit)
+        .collect()
+}
+
+/// One `take_insertions` call's text and where each side's cursor lands.
+struct Taken {
+    text: String,
+    hunks: u64,
+    ours: usize,
+    theirs: usize,
+}
+
+/// The insertions either side makes at ancestor offset `at`, shared
+/// insertions once.
+fn take_insertions(
+    texts: &Texts<'_, '_>,
+    ours: &[Unit],
+    theirs: &[Unit],
+    ours_at: usize,
+    theirs_at: usize,
+    at: usize,
+) -> Taken {
+    let ours_unit = ours
+        .get(ours_at)
+        .copied()
+        .filter(|unit| unit.base_start == at && unit.insertion());
+    let theirs_unit = theirs
+        .get(theirs_at)
+        .copied()
+        .filter(|unit| unit.base_start == at && unit.insertion());
+    match (ours_unit, theirs_unit) {
+        (Some(unit), Some(_)) => Taken {
+            text: line_text(texts.ours, unit),
+            hunks: 1,
+            ours: ours_at + 1,
+            theirs: theirs_at + 1,
+        },
+        (Some(unit), None) => Taken {
+            text: line_text(texts.ours, unit),
+            hunks: 1,
+            ours: ours_at + 1,
+            theirs: theirs_at,
+        },
+        (None, Some(unit)) => Taken {
+            text: line_text(texts.theirs, unit),
+            hunks: 1,
+            ours: ours_at,
+            theirs: theirs_at + 1,
+        },
+        (None, None) => Taken {
+            text: String::new(),
+            hunks: 0,
+            ours: ours_at,
+            theirs: theirs_at,
+        },
+    }
+}
+
+/// The lines of `unit` from the side's text, concatenated.
+fn line_text(lines: &[&str], unit: Unit) -> String {
+    lines[unit.side_start..unit.side_end].concat()
+}
+
+/// The clean text of ancestor span `span`: shared changes once, one-sided
+/// changes from that side, and every unchanged ancestor line. Insertions at
+/// the span's end are included so a following conflict hunk starts after
+/// them.
+fn clean_part(
+    texts: &Texts<'_, '_>,
+    ours: &[Unit],
+    theirs: &[Unit],
+    span: std::ops::Range<usize>,
+) -> (String, u64) {
+    let mut out = String::new();
+    let mut hunks = 0u64;
+    let mut ours_at = ours.partition_point(|unit| unit.base_start < span.start);
+    let mut theirs_at = theirs.partition_point(|unit| unit.base_start < span.start);
+    let mut at = span.start;
+    while at < span.end {
+        let taken = take_insertions(texts, ours, theirs, ours_at, theirs_at, at);
+        out.push_str(&taken.text);
+        hunks += taken.hunks;
+        ours_at = taken.ours;
+        theirs_at = taken.theirs;
+        let ours_unit = ours
+            .get(ours_at)
+            .copied()
+            .filter(|unit| unit.base_start == at);
+        let theirs_unit = theirs
+            .get(theirs_at)
+            .copied()
+            .filter(|unit| unit.base_start == at);
+        match (ours_unit, theirs_unit) {
+            (Some(unit), Some(_)) => {
+                out.push_str(&line_text(texts.ours, unit));
+                hunks += 1;
+                at = unit.base_end;
+                ours_at += 1;
+                theirs_at += 1;
+            }
+            (Some(unit), None) => {
+                out.push_str(&line_text(texts.ours, unit));
+                hunks += 1;
+                at = unit.base_end;
+                ours_at += 1;
+            }
+            (None, Some(unit)) => {
+                out.push_str(&line_text(texts.theirs, unit));
+                hunks += 1;
+                at = unit.base_end;
+                theirs_at += 1;
+            }
+            (None, None) => {
+                out.push_str(texts.base[at]);
+                at += 1;
+            }
+        }
+    }
+    let taken = take_insertions(texts, ours, theirs, ours_at, theirs_at, at);
+    out.push_str(&taken.text);
+    hunks += taken.hunks;
+    (out, hunks)
 }
 
 /// The terminator conflict markers use: the first one in the ancestor, then
@@ -479,91 +931,55 @@ fn line_ending(texts: &Texts<'_, '_>) -> &'static str {
     }
 }
 
-/// How one changed region resolves.
-enum Resolution<'lines, 'text> {
-    Take(&'lines [&'text str]),
-    Conflict,
+/// A conflict cluster's marked-up preview and reviewed hunk.
+fn render_cluster(
+    texts: &Texts<'_, '_>,
+    cluster: &Cluster,
+    ending: &str,
+) -> (String, ConflictHunk) {
+    let base = &texts.base[cluster.base.clone()];
+    let ours = &texts.ours[cluster.ours.clone()];
+    let theirs = &texts.theirs[cluster.theirs.clone()];
+    let preview = write_markers([base, ours, theirs], ending);
+    let hunk = ConflictHunk {
+        base_lines: owned(base),
+        ours_lines: owned(ours),
+        theirs_lines: owned(theirs),
+        base_line_start: widen(cluster.base.start),
+        base_line_end: widen(cluster.base.end),
+    };
+    (preview, hunk)
 }
 
-fn resolve<'lines, 'text>(
-    [base, ours, theirs]: [&'lines [&'text str]; 3],
-) -> Resolution<'lines, 'text> {
-    if ours == base {
-        Resolution::Take(theirs)
-    } else if theirs == base || ours == theirs {
-        Resolution::Take(ours)
-    } else {
-        Resolution::Conflict
-    }
+fn owned(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|line| (*line).to_owned()).collect()
 }
 
-fn render(texts: &Texts<'_, '_>, chunks: &[Chunk], ending: &str) -> MergeOutcome {
-    let mut merged = String::new();
-    let mut conflicts = Vec::new();
-    let mut hunks_applied: u64 = 0;
-    for chunk in chunks {
-        let base = &texts.base[chunk.base.clone()];
-        let ours = &texts.ours[chunk.ours.clone()];
-        let theirs = &texts.theirs[chunk.theirs.clone()];
-        if chunk.stable {
-            merged.extend(base.iter().copied());
-            continue;
-        }
-        match resolve([base, ours, theirs]) {
-            Resolution::Take(lines) => {
-                merged.extend(lines.iter().copied());
-                hunks_applied = hunks_applied.saturating_add(1);
-            }
-            Resolution::Conflict => {
-                write_markers(&mut merged, [base, ours, theirs], ending);
-                conflicts.push(conflict_hunk(chunk, [base, ours, theirs]));
-            }
-        }
-    }
-    if conflicts.is_empty() {
-        MergeOutcome::Clean {
-            merged,
-            hunks_applied,
-        }
-    } else {
-        MergeOutcome::Conflict {
-            merged_preview: merged,
-            conflicts,
-        }
-    }
-}
-
-fn write_markers(out: &mut String, [base, ours, theirs]: [&[&str]; 3], ending: &str) {
+/// The marked-up text of one conflict: each side's lines between markers,
+/// starting on a line of its own.
+fn write_markers([base, ours, theirs]: [&[&str]; 3], ending: &str) -> String {
     let sections = [
         ("<<<<<<< ours", ours),
         ("||||||| base", base),
         ("=======", theirs),
     ];
+    let mut out = String::new();
     for (marker, lines) in sections {
-        terminate(out, ending);
+        out = terminate(out, ending);
         out.push_str(marker);
         out.push_str(ending);
         out.extend(lines.iter().copied());
     }
-    terminate(out, ending);
+    let mut out = terminate(out, ending);
     out.push_str(">>>>>>> theirs");
     out.push_str(ending);
+    out
 }
 
 /// End the last line of `out` so a marker starts a line of its own.
-fn terminate(out: &mut String, ending: &str) {
+fn terminate(mut out: String, ending: &str) -> String {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push_str(ending);
     }
-}
-
-fn conflict_hunk(chunk: &Chunk, [base, ours, theirs]: [&[&str]; 3]) -> ConflictHunk {
-    let owned = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
-    ConflictHunk {
-        base_lines: owned(base),
-        ours_lines: owned(ours),
-        theirs_lines: owned(theirs),
-        base_line_start: widen(chunk.base.start),
-        base_line_end: widen(chunk.base.end),
-    }
+    out
 }

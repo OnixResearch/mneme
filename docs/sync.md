@@ -67,6 +67,77 @@ other sync commands and inspect or back up both copies before restoring the
 intended state to `DEST/sync`. Do not delete the stage as temporary download
 data: it may contain the only copy of your identity, policy, and pull receipts.
 
+## Diagnosing peer sync and relays
+
+`mneme sync doctor ROOT` reports the device identity, the relay policy, the
+path to an optional `--peer`, the discovery mode, the workspace head and the
+sync state, as text or with `--json`.
+
+- **It writes nothing.** The identity key is read with one read-only open; a
+  device without one reports `identity.ready: false` and none is created. The
+  workspace is opened read-only.
+- **It reads no note text or record payload.** The head revision, sequence,
+  eligibility generation and manifest digest come from ledger metadata and
+  describe one revision: the digest is kept only when the status read before
+  and after it agree. `--scope` reports scope metadata only (whether the scope
+  is encrypted at rest, and the receipts of pulls into it). The pinned engine
+  has no per-scope record fingerprint that avoids reading record envelopes, so
+  `recordFingerprint` is `null`. `remoteHeadStatus` is `unknown`: the doctor
+  queries no remote head, and receipts are history.
+- **Relay probes.** Each `--relay-url` (at most 8) gets `GET /ping`, which an
+  Iroh relay answers `200 OK` with `Access-Control-Allow-Origin: *`
+  (`relayProbe`). A relay is selected only when that probe passes; whether its
+  port accepts TCP (`tcpConnect`) is reported but never selects it. One
+  deadline, `--probe-timeout-ms`, covers all relay probes.
+- **Peer probe.** The doctor binds a sync node exactly as `sync pull` would
+  (same discovery, relays and explicit route from `--peer-addr` and
+  `--peer-relay`) but with a fresh ephemeral key, reported as `probeIdentity:
+  ephemeral-diagnostic`, so a running device keeps its relay registration. A
+  key-admitted relay does not enroll that key, so a relayed path through one
+  cannot be probed; `identity.relayAdmission` reports what the relay does with
+  the device's own key under `--admission-policy`. `path.route.source` says
+  whether the peer is found by explicit route, discovery, both or neither. One
+  deadline covers binding, connecting and closing.
+- **Public relay contact.** `relay.relayPolicy` is the configuration
+  (`public_permitted` or `public_forbidden`). `relay.observedPublicRelayContact`
+  is what the probe endpoint showed: `observed` when its home relay or a
+  connection path used a relay outside the private list, `none` when the
+  endpoint ran with no such relay configured and none in use, and `unknown`
+  when no probe ran or when the endpoint's relay map held the public relays,
+  whose latency probes it does not report.
+
+Rejected relay URLs are named by option, position and component (scheme,
+host, credentials, query or fragment), never repeated, so a password or token
+in one does not reach the terminal. `--admission-policy` reads a regular file
+of at most 256 KiB without following a symbolic link and names a malformed
+endpoint by field and index.
+
+### Private-only relays
+
+With `--relay-mode private-only`, `sync serve`, `sync pull` and `sync doctor`
+close every way the commands can hand Iroh a relay URL outside the
+`--relay-url` list, and check this before contacting any relay or peer:
+
+- The endpoint's relay map holds one listed relay: the only one given, or the
+  first of several that passes the relay probe. When none passes, the relay
+  path stays blocked on the first listed relay; the public n0 relays are never
+  used, and an n0 relay cannot be listed.
+- `--discovery mdns` and `--discovery mdns-dht` are refused, and discovery
+  defaults to `offline`. mDNS and DHT records carry the peer's own home relay,
+  and Iroh dials whatever relay a peer address names.
+- A `--peer-relay` must match a listed relay by scheme, host and port.
+- `sync serve` does not join the vault's gossip topic and refuses
+  `--bootstrap`, because gossip peer data also carries relay URLs. Heads are
+  not announced over gossip; peers pull by explicit route.
+
+So relay URLs reach Iroh only from the private list, and `mneme sync` can
+neither discover nor dial another relay. The enforcement is in these
+commands: the pinned engine and Iroh 1.5 have no outbound relay allowlist of
+their own, and Iroh's relay client connects to any relay a remote address
+names. A refusal at relay-connection creation inside the engine, which would
+also cover addresses added to a sync node outside these commands, is tracked
+for Wave 3.
+
 ## Scoped vault backup and restore
 
 A file sync is not a backup: it carries the notes, but not the history,

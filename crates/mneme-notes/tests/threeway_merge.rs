@@ -103,19 +103,68 @@ fn overlapping_edits_keep_every_slice_for_review() {
 }
 
 #[test]
-fn adjacent_edits_conflict_as_in_git() -> Result<(), String> {
+fn adjacent_edits_to_different_lines_merge_cleanly() {
     let ours = "one\nTWO\nthree\nfour\nfive\nsix\nseven\n";
     let theirs = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n";
-    let conflicts = conflicts_of(merge(BASE, ours, theirs))?;
+    let merged = "one\nTWO\nTHREE\nfour\nfive\nsix\nseven\n";
+    assert_eq!(merge(BASE, ours, theirs), clean(merged, 2));
+    assert_eq!(merge(BASE, theirs, ours), clean(merged, 2));
+}
+
+#[test]
+fn edits_to_one_base_line_conflict() -> Result<(), String> {
+    let ours = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n";
+    let theirs = "one\ntwo\nthree!\nfour\nfive\nsix\nseven\n";
     let hunk = ConflictHunk {
-        base_lines: owned(&["two\n", "three\n"]),
-        ours_lines: owned(&["TWO\n", "three\n"]),
-        theirs_lines: owned(&["two\n", "THREE\n"]),
-        base_line_start: 1,
+        base_lines: owned(&["three\n"]),
+        ours_lines: owned(&["THREE\n"]),
+        theirs_lines: owned(&["three!\n"]),
+        base_line_start: 2,
         base_line_end: 3,
     };
-    assert_eq!(conflicts, vec![hunk]);
+    assert_eq!(conflicts_of(merge(BASE, ours, theirs))?, vec![hunk]);
     Ok(())
+}
+
+#[test]
+fn clean_edits_around_one_conflict_stay_out_of_the_hunk() {
+    let ours = "one\nOURS-two\nthree\nfour\nfive\nOURS-six\nseven\n";
+    let theirs = "one\nTHEIRS-two\nthree\nTHEIRS-four\nfive\nsix\nseven\n";
+    let hunk = ConflictHunk {
+        base_lines: owned(&["two\n"]),
+        ours_lines: owned(&["OURS-two\n"]),
+        theirs_lines: owned(&["THEIRS-two\n"]),
+        base_line_start: 1,
+        base_line_end: 2,
+    };
+    let preview = "one\n<<<<<<< ours\nOURS-two\n||||||| base\ntwo\n=======\n\
+                   THEIRS-two\n>>>>>>> theirs\nthree\nTHEIRS-four\nfive\nOURS-six\nseven\n";
+    assert_eq!(
+        merge(BASE, ours, theirs),
+        MergeOutcome::Conflict {
+            merged_preview: preview.to_owned(),
+            conflicts: vec![hunk],
+        }
+    );
+}
+
+#[test]
+fn insertions_at_a_replacement_boundary_merge_cleanly() {
+    let ours = "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n";
+    let start = "one\ntwo\nnew\nthree\nfour\nfive\nsix\nseven\n";
+    let before = "one\ntwo\nnew\nTHREE\nfour\nfive\nsix\nseven\n";
+    assert_eq!(merge(BASE, ours, start), clean(before, 2));
+    assert_eq!(merge(BASE, start, ours), clean(before, 2));
+    let end = "one\ntwo\nthree\nnew\nfour\nfive\nsix\nseven\n";
+    let after = "one\ntwo\nTHREE\nnew\nfour\nfive\nsix\nseven\n";
+    assert_eq!(merge(BASE, ours, end), clean(after, 2));
+    assert_eq!(merge(BASE, end, ours), clean(after, 2));
+}
+
+#[test]
+fn identical_insertions_at_one_point_merge_once() {
+    let inserted = "one\ntwo\nsame\nthree\nfour\nfive\nsix\nseven\n";
+    assert_eq!(merge(BASE, inserted, inserted), clean(inserted, 1));
 }
 
 #[test]
@@ -231,6 +280,62 @@ fn long_edit_scripts_are_refused() {
     assert_eq!(refused, MergeOutcome::Refused(expected));
 }
 
+#[test]
+fn newline_dense_text_is_refused_before_a_line_index() {
+    let dense = "\n".repeat(150_000);
+    let refused = merge(&dense, "", "");
+    let expected = MergeRefusal::TooManyLines {
+        side: MergeSide::Base,
+        lines: 150_000,
+        limit: 100_000,
+    };
+    assert_eq!(refused, MergeOutcome::Refused(expected));
+}
+
+#[test]
+fn text_over_the_byte_ceiling_is_refused_first() {
+    let huge = "a".repeat(8 * 1024 * 1024 + 1);
+    let refused = merge(&huge, "", "");
+    let expected = MergeRefusal::TooManyBytes {
+        side: MergeSide::Base,
+        bytes: 8 * 1024 * 1024 + 1,
+        limit: 8 * 1024 * 1024,
+    };
+    assert_eq!(refused, MergeOutcome::Refused(expected));
+}
+
+#[test]
+fn long_equal_prefixes_merge_without_quadratic_scanning() -> Result<(), String> {
+    let mut base = String::new();
+    for line in 0..99_000 {
+        base.push_str(&format!("line {line}\n"));
+    }
+    let mut ours = base.clone();
+    ours.push_str("tail\n");
+    assert_eq!(merged_of(merge(&base, &ours, &base))?, ours);
+    Ok(())
+}
+
+#[test]
+fn dense_repeated_lines_exhaust_the_step_budget() {
+    // Alternating lines let many diagonals share long matching runs, and the
+    // periodic substitutions keep the edit script just under `max_edits`, so
+    // only the step budget can stop the alignment.
+    let mut base = String::with_capacity(200_000);
+    let mut ours = String::with_capacity(210_000);
+    for line in 0..98_000 {
+        let text = if line % 2 == 0 { "a\n" } else { "b\n" };
+        base.push_str(text);
+        ours.push_str(if line % 98 == 0 { "b\n" } else { text });
+    }
+    let refused = merge(&base, &ours, &base);
+    let expected = MergeRefusal::TooManySteps {
+        side: MergeSide::Ours,
+        limit: MergeLimits::DEFAULT.max_steps,
+    };
+    assert_eq!(refused, MergeOutcome::Refused(expected));
+}
+
 /// SplitMix64: a fixed seed gives the same trials on every run.
 struct Seeded(u64);
 
@@ -282,8 +387,20 @@ impl Edit {
         lines.splice(self.start..self.end, self.inserted.iter().cloned());
     }
 
-    fn separated_from(&self, other: &Self) -> bool {
-        self.end < other.start || other.end < self.start
+    fn insertion(&self) -> bool {
+        self.start == self.end
+    }
+
+    /// The conflict rule: intersecting replacement ranges conflict, an
+    /// insertion conflicts only strictly inside the other range, and two
+    /// insertions at one offset conflict only when their lines differ.
+    fn conflicts_with(&self, other: &Self) -> bool {
+        match (self.insertion(), other.insertion()) {
+            (true, true) => self.start == other.start && self.inserted != other.inserted,
+            (true, false) => other.start < self.start && self.start < other.end,
+            (false, true) => self.start < other.start && other.start < self.end,
+            (false, false) => self.start < other.end && other.start < self.end,
+        }
     }
 
     fn same_as(&self, other: &Self) -> bool {
@@ -317,7 +434,9 @@ impl Trial {
     fn edited(&self, edits: &[&Edit]) -> String {
         let mut lines = self.base.clone();
         let mut ordered: Vec<&&Edit> = edits.iter().collect();
-        ordered.sort_by_key(|edit| std::cmp::Reverse(edit.start));
+        // Apply later edits first; at one offset the replacement runs before
+        // an insertion there, so the insertion keeps its place before the line.
+        ordered.sort_by_key(|edit| (std::cmp::Reverse(edit.start), edit.insertion()));
         for edit in ordered {
             edit.apply(&mut lines);
         }
@@ -352,9 +471,9 @@ fn check_trial(trial: &Trial) -> Result<(), String> {
     let theirs = trial.edited(&[&trial.theirs]);
     let forward = merge(&base, &ours, &theirs);
     let backward = merge(&base, &theirs, &ours);
-    let separated = trial.ours.separated_from(&trial.theirs);
     let identical = trial.ours.same_as(&trial.theirs);
-    if separated || identical {
+    let conflict = trial.ours.conflicts_with(&trial.theirs);
+    if identical || !conflict {
         let expected = if identical {
             ours.clone()
         } else {

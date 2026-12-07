@@ -2,30 +2,38 @@
 //!
 //! The report names the local endpoint identity, the relay policy and how
 //! each private relay answered, the path to an optional peer, the discovery
-//! mode, and the workspace head and sync state. It never reads note text:
-//! the workspace is opened read-only and only revision ids, digests, counts
-//! and fingerprints are reported.
+//! mode, and the workspace head and sync state.
+//!
+//! The doctor never writes: the identity is read with one read-only open
+//! and never created, and the workspace is opened read-only. It never reads
+//! note text or record payloads: the head comes from ledger metadata, and
+//! `--scope` reports only scope metadata, never a fingerprint computed from
+//! record envelopes. Network probes use a fresh ephemeral key, never the
+//! device key, so a running device keeps its relay registration.
 
-use super::relay;
+use super::{admission, relay, route};
 
-/// Most time any one probe may take.
+/// Most time the relay probes, and separately the peer probe, may take.
 const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
 /// The report format.
-const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v1";
+const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v2";
+/// The identity every network probe uses.
+const PROBE_IDENTITY: &str = "ephemeral-diagnostic";
 
 #[derive(clap::Args)]
 pub(crate) struct DoctorArgs {
     /// Workspace root directory (opened read-only).
     root: std::path::PathBuf,
-    /// Scope whose sync set to summarize (`class:local`).
+    /// Scope whose sync metadata to report (`class:local`).
     #[arg(long)]
     scope: Option<String>,
     /// Optional override for the sync state directory (`<root>/sync` by default).
     #[arg(long)]
     state_dir: Option<std::path::PathBuf>,
-    /// Discovery mode the device syncs with.
-    #[arg(long, value_enum, default_value_t = super::DiscoveryArg::Mdns)]
-    discovery: super::DiscoveryArg,
+    /// Discovery mode the device syncs with (`mdns` by default; `offline` under
+    /// `--relay-mode private-only`).
+    #[arg(long, value_enum)]
+    discovery: Option<super::DiscoveryArg>,
     /// Diagnose with relays disabled, as `--no-relay` does for serve and pull.
     #[arg(long = "no-relay", conflicts_with = "relay_mode")]
     no_relay: bool,
@@ -37,10 +45,14 @@ pub(crate) struct DoctorArgs {
     /// Explicit peer socket address(es) to dial, as `<IP:PORT>` or `<NODE_ID>=<IP:PORT>`.
     #[arg(long = "peer-addr", value_name = "[NODE_ID=]ADDR", requires = "peer")]
     peer_addrs: Vec<String>,
-    /// Key-admission policy JSON of a self-hosted relay to check `--peer` against.
+    /// Relay URL the peer is reachable through, as `sync pull --peer-relay` takes it.
+    #[arg(long = "peer-relay", value_name = "URL", requires = "peer")]
+    peer_relays: Vec<String>,
+    /// Key-admission policy JSON of a self-hosted relay to check this device and `--peer` against.
     #[arg(long, value_name = "FILE")]
     admission_policy: Option<std::path::PathBuf>,
-    /// Bound on each relay and peer probe, in milliseconds (at most 10000).
+    /// Deadline for all relay probes together, and for the whole peer probe, in
+    /// milliseconds (at most 10000).
     #[arg(long, default_value_t = 2_000, value_parser = clap::value_parser!(u64).range(1..=MAX_PROBE_TIMEOUT_MS))]
     probe_timeout_ms: u64,
     /// Print the report as JSON instead of text.
@@ -50,16 +62,34 @@ pub(crate) struct DoctorArgs {
 
 pub(crate) fn run_doctor(args: DoctorArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = super::sync_paths(&args.root, args.state_dir.clone());
-    let key = super::load_existing_secret_key(&paths.identity_path())?;
-    let local = local_report(&args, &paths, key.as_ref())?;
+    let node_id = super::load_existing_endpoint_id(&paths.identity_path())?;
+    let policy = args
+        .admission_policy
+        .as_deref()
+        .map(admission::KeyAdmissionPolicy::load)
+        .transpose()
+        .map_err(crate::CliError::Message)?;
+    let timeout = std::time::Duration::from_millis(args.probe_timeout_ms);
     let rt = super::runtime()?;
-    let network = rt.block_on(network_report(&args, &paths, key))?;
+    let plan = rt
+        .block_on(route::TransportPlan::resolve(route::TransportRequest {
+            discovery: args.discovery,
+            no_relay: args.no_relay,
+            relay: &args.relay,
+            peer_relays: &args.peer_relays,
+            probe_all: true,
+            probe_timeout: timeout,
+        }))
+        .map_err(crate::CliError::Message)?;
+    let local = local_report(&args, &paths)?;
+    let peer = rt.block_on(peer_report(&args, &paths, &plan, policy.as_ref(), timeout))?;
     let report = serde_json::json!({
         "schema": DOCTOR_SCHEMA,
-        "identity": local.identity,
-        "discovery": discovery_name(args.discovery),
-        "relay": network.relay,
-        "path": network.path,
+        "identity": identity_json(node_id, policy.as_ref()),
+        "probeIdentity": PROBE_IDENTITY,
+        "discovery": route::discovery_name(plan.discovery),
+        "relay": relay_json(&plan, peer.observed),
+        "path": peer.json,
         "workspace": local.workspace,
         "sync": local.sync,
     });
@@ -71,21 +101,33 @@ pub(crate) fn run_doctor(args: DoctorArgs) -> Result<std::process::ExitCode, cra
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// The device identity and, given a relay policy, what the relay does with
+/// the device's own key. The key itself is never used to probe.
+fn identity_json(
+    node_id: Option<iroh::EndpointId>,
+    policy: Option<&admission::KeyAdmissionPolicy>,
+) -> serde_json::Value {
+    let relay_admission = node_id
+        .zip(policy)
+        .map(|(id, policy)| policy.admit_endpoint(&id.to_string()).name());
+    serde_json::json!({
+        "ready": node_id.is_some(),
+        "nodeId": node_id.map(|id| id.to_string()),
+        "relayAdmission": relay_admission,
+    })
+}
+
 struct LocalReport {
-    identity: serde_json::Value,
     workspace: serde_json::Value,
     sync: serde_json::Value,
 }
 
+/// Head and sync state from metadata only. Every head field comes from one
+/// pinned revision.
 fn local_report(
     args: &DoctorArgs,
     paths: &mneme_sync::SyncPaths,
-    key: Option<&iroh::SecretKey>,
 ) -> Result<LocalReport, crate::CliError> {
-    let identity = serde_json::json!({
-        "ready": key.is_some(),
-        "nodeId": key.map(|key| key.public().to_string()),
-    });
     let workspace = super::open_read_only(&args.root)?;
     let head = super::workspace_head(&workspace)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(super::sync_error)?;
@@ -94,12 +136,11 @@ fn local_report(
     let scope = args
         .scope
         .as_deref()
-        .map(|scope| scope_summary(&workspace, scope))
+        .map(|scope| scope_metadata(&args.root, scope, &state))
         .transpose()?;
     let capabilities = u64::try_from(counts.capabilities)
         .map_err(|error| crate::CliError::Message(format!("capability count: {error}")))?;
     Ok(LocalReport {
-        identity,
         workspace: serde_json::json!({
             "revision": head.status.revision.to_hex(),
             "headRevisionDigest": head.digest.to_hex(),
@@ -112,6 +153,8 @@ fn local_report(
             "capabilityCount": capabilities,
             "revocationCount": counts.revocations,
             "receipts": state.receipts.iter().map(receipt_json).collect::<Vec<_>>(),
+            "remoteHeadStatus": "unknown",
+            "remoteHeadSource": "not_queried",
             "scope": scope,
         }),
     })
@@ -127,87 +170,47 @@ fn receipt_json(receipt: &mneme_sync::SyncReceipt) -> serde_json::Value {
     })
 }
 
-/// The scope's range-based set reconciliation set: how many revisions and
-/// blobs it holds and the fingerprint a peer compares first.
-fn scope_summary(
-    workspace: &mneme_store::Workspace,
+/// What sync state records about `scope`, without opening any record:
+/// whether its blobs are encrypted at rest and the receipts of pulls into
+/// it. The pinned engine has no record fingerprint that avoids reading
+/// record envelopes, so none is reported.
+fn scope_metadata(
+    root: &std::path::Path,
     scope: &str,
+    state: &mneme_sync::SyncState,
 ) -> Result<serde_json::Value, crate::CliError> {
     let scope_id = crate::parse_scope_id(scope)?;
-    let set =
-        mneme_sync::collect_local_rbsr_set(workspace, &scope_id).map_err(super::sync_error)?;
-    let fingerprint = set.root_fingerprint();
+    let receipts: Vec<&mneme_sync::SyncReceipt> = state
+        .receipts
+        .iter()
+        .filter(|receipt| crate::parse_scope_id(&receipt.scope).ok().as_ref() == Some(&scope_id))
+        .collect();
+    let latest = receipts
+        .iter()
+        .max_by_key(|receipt| receipt.local_sequence)
+        .map(|receipt| receipt_json(receipt));
     Ok(serde_json::json!({
-        "scope": scope,
-        "rbsrItemCount": set.len_u64(),
-        "rbsrRootFingerprint": hex(&fingerprint.digest),
+        "scope": scope_id.to_string(),
+        "source": "metadata_only",
+        "encryptedAtRest": mneme_store::keytree::is_scope_encrypted(root, &scope_id),
+        "receiptCount": receipts.len(),
+        "latestReceipt": latest,
+        "recordFingerprint": serde_json::Value::Null,
+        "recordFingerprintStatus": "unavailable_without_reading_records",
     }))
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn discovery_name(discovery: super::DiscoveryArg) -> &'static str {
-    match discovery {
-        super::DiscoveryArg::Mdns => "mdns",
-        super::DiscoveryArg::MdnsDht => "mdns-dht",
-        super::DiscoveryArg::Offline => "offline",
-    }
-}
-
-struct NetworkReport {
-    relay: serde_json::Value,
-    path: serde_json::Value,
-}
-
-async fn network_report(
-    args: &DoctorArgs,
-    paths: &mneme_sync::SyncPaths,
-    key: Option<iroh::SecretKey>,
-) -> Result<NetworkReport, crate::CliError> {
-    let timeout = std::time::Duration::from_millis(args.probe_timeout_ms);
-    let preference =
-        relay::RelayPreference::from_args(&args.relay).map_err(crate::CliError::Message)?;
-    let probes = match &preference {
-        Some(preference) => relay::probe_relays(preference.relay_urls(), timeout).await,
-        None => Vec::new(),
-    };
-    let (mode, selection) = match &preference {
-        Some(preference) => (preference.name(), preference.select(&probes)),
-        None => implied_selection(args),
-    };
-    let peer = peer_report(args, paths, key, &selection, timeout).await?;
-    let relay = serde_json::json!({
-        "mode": mode,
-        "relayUrls": probes.iter().map(probe_json).collect::<Vec<_>>(),
-        "selection": selection.status.name(),
-        "selectedRelay": selected_relay(&selection),
-        "publicRelayContacted": peer.dialed && selection.uses_public_relays(),
-    });
-    Ok(NetworkReport {
-        relay,
-        path: peer.json,
+fn relay_json(plan: &route::TransportPlan, observed: Observation) -> serde_json::Value {
+    let public_permitted =
+        !plan.is_private_only() && plan.selection.engine != mneme_sync::RelayPreference::Disabled;
+    serde_json::json!({
+        "mode": plan.mode,
+        "relayPolicy": if public_permitted { "public_permitted" } else { "public_forbidden" },
+        "relayUrls": plan.probes.iter().map(probe_json).collect::<Vec<_>>(),
+        "selection": plan.selection.status.name(),
+        "selectedRelay": selected_relay(&plan.selection),
+        "observedPublicRelayContact": observed.name(),
     })
-}
-
-/// The relays `--discovery` and `--no-relay` imply without `--relay-mode`.
-fn implied_selection(args: &DoctorArgs) -> (&'static str, relay::RelaySelection) {
-    let (_, engine) = args.discovery.into_modes();
-    let engine = if args.no_relay {
-        mneme_sync::RelayPreference::Disabled
-    } else {
-        engine
-    };
-    let (mode, status) = match engine {
-        mneme_sync::RelayPreference::Default => {
-            ("default-public", relay::SelectionStatus::PublicDefault)
-        }
-        mneme_sync::RelayPreference::Disabled | mneme_sync::RelayPreference::Custom(_) => {
-            ("disabled", relay::SelectionStatus::Disabled)
-        }
-    };
-    (mode, relay::RelaySelection { engine, status })
 }
 
 fn selected_relay(selection: &relay::RelaySelection) -> Option<String> {
@@ -218,37 +221,68 @@ fn selected_relay(selection: &relay::RelaySelection) -> Option<String> {
 }
 
 fn probe_json(probe: &relay::RelayProbe) -> serde_json::Value {
-    match &probe.outcome {
+    serde_json::json!({
+        "url": probe.url.to_string(),
+        "status": if probe.is_usable() { "usable" } else { "unusable" },
+        "relayProbe": outcome_json("http_ping", &probe.relay_http),
+        "tcpConnect": outcome_json("tcp_connect", &probe.tcp_connect),
+    })
+}
+
+fn outcome_json(probe: &str, outcome: &relay::ProbeOutcome) -> serde_json::Value {
+    match outcome {
         relay::ProbeOutcome::Reachable { rtt_micros } => serde_json::json!({
-            "url": probe.url.to_string(),
-            "probe": "tcp_connect",
+            "probe": probe,
             "status": "reachable",
             "rttMicros": rtt_micros,
         }),
         relay::ProbeOutcome::Unreachable { reason } => serde_json::json!({
-            "url": probe.url.to_string(),
-            "probe": "tcp_connect",
+            "probe": probe,
             "status": "unreachable",
             "reason": reason,
         }),
     }
 }
 
+/// Whether a public relay was seen in use. Only what the probe endpoint
+/// shows counts: its home relay and the relay paths of its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observation {
+    /// A relay outside the private list was in use.
+    Observed,
+    /// The probe endpoint ran with no relay outside the private list
+    /// configured and none in use.
+    None,
+    /// Nothing was observed, or the endpoint could contact public relays in
+    /// ways it does not show.
+    Unknown,
+}
+
+impl Observation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::None => "none",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 struct PeerReport {
     json: serde_json::Value,
-    dialed: bool,
+    observed: Observation,
 }
 
 async fn peer_report(
     args: &DoctorArgs,
     paths: &mneme_sync::SyncPaths,
-    key: Option<iroh::SecretKey>,
-    selection: &relay::RelaySelection,
+    plan: &route::TransportPlan,
+    policy: Option<&admission::KeyAdmissionPolicy>,
     timeout: std::time::Duration,
 ) -> Result<PeerReport, crate::CliError> {
     let Some(peer_text) = args.peer.as_deref() else {
-        let local_only = selection.engine == mneme_sync::RelayPreference::Disabled
-            && args.discovery != super::DiscoveryArg::MdnsDht;
+        let local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
+            && plan.discovery != super::DiscoveryArg::MdnsDht;
         let status = if local_only {
             "offline_local_only"
         } else {
@@ -256,20 +290,20 @@ async fn peer_report(
         };
         return Ok(PeerReport {
             json: serde_json::json!({ "status": status }),
-            dialed: false,
+            observed: Observation::Unknown,
         });
     };
     let peer = mneme_sync::parse_endpoint_id(peer_text).map_err(super::sync_error)?;
     let addrs = super::parse_sync_peer_addrs(peer, &args.peer_addrs)?;
-    let admission = admission_json(args, paths, peer)?;
-    let key = match key {
-        Some(key) => key,
-        None => mneme_sync::generate_secret_key().map_err(super::sync_error)?,
-    };
-    let dial = dial_peer(key, peer, addrs, selection, timeout).await;
+    let admission = admission_json(paths, peer, policy)?;
+    let route = plan.peer_route(peer, &addrs);
+    let route_json = route_json(plan, route.as_ref());
+    let dial = dial_peer(plan, peer, route, timeout).await;
     let mut json = serde_json::json!({
         "peer": peer.to_string(),
         "status": dial.status,
+        "probeIdentity": PROBE_IDENTITY,
+        "route": route_json,
         "admission": admission,
     });
     if let Some(rtt) = dial.rtt_micros {
@@ -279,23 +313,42 @@ async fn peer_report(
     if let Some(reason) = dial.reason {
         json["reason"] = serde_json::json!(reason);
     }
-    Ok(PeerReport { json, dialed: true })
+    Ok(PeerReport {
+        json,
+        observed: dial.observed,
+    })
+}
+
+/// How the probe finds the peer: the explicit route sync would add, and
+/// whether discovery also runs.
+fn route_json(
+    plan: &route::TransportPlan,
+    route: Option<&iroh::EndpointAddr>,
+) -> serde_json::Value {
+    let discovery = plan.discovery != super::DiscoveryArg::Offline;
+    let source = match (route.is_some(), discovery) {
+        (true, true) => "explicit+discovery",
+        (true, false) => "explicit",
+        (false, true) => "discovery",
+        (false, false) => "none",
+    };
+    serde_json::json!({
+        "source": source,
+        "addrCount": route.map_or(0, |route| route.ip_addrs().count()),
+        "relayUrls": route
+            .map(|route| route.relay_urls().map(ToString::to_string).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    })
 }
 
 fn admission_json(
-    args: &DoctorArgs,
     paths: &mneme_sync::SyncPaths,
     peer: iroh::EndpointId,
+    policy: Option<&admission::KeyAdmissionPolicy>,
 ) -> Result<serde_json::Value, crate::CliError> {
     let allowlist =
         mneme_sync::PeerAllowlist::load(&paths.allowlist_path()).map_err(super::sync_error)?;
-    let relay_policy = args
-        .admission_policy
-        .as_deref()
-        .map(relay::KeyAdmissionPolicy::load)
-        .transpose()
-        .map_err(crate::CliError::Message)?;
-    let relay_json = relay_policy.map(|policy| {
+    let relay_json = policy.map(|policy| {
         serde_json::json!({
             "decision": policy.admit_endpoint(&peer.to_string()).name(),
             "enrolledCount": policy.enrolled_endpoints.len(),
@@ -314,62 +367,87 @@ struct Dial {
     status: &'static str,
     rtt_micros: Option<u64>,
     reason: Option<String>,
+    observed: Observation,
 }
 
-/// Open one QUIC connection to the peer's sync ALPN over the selected relay
-/// and the explicit addresses only (no mDNS or DHT lookup), note which path
-/// carries it, and close it. The peer may refuse the stream afterwards; the
-/// path is known once the handshake completes.
+/// Dial the peer's sync ALPN from a sync node bound exactly as `sync pull`
+/// binds one (same discovery, relay and explicit route) but with a fresh
+/// ephemeral key and no trust, note which path carries the connection, and
+/// close it. One deadline covers bind, connect and close: connecting may
+/// use three quarters of it, and closing what remains.
 async fn dial_peer(
-    key: iroh::SecretKey,
+    plan: &route::TransportPlan,
     peer: iroh::EndpointId,
-    addrs: Vec<std::net::SocketAddr>,
-    selection: &relay::RelaySelection,
+    route: Option<iroh::EndpointAddr>,
     timeout: std::time::Duration,
 ) -> Dial {
-    let (relay_mode, relay_url) = match &selection.engine {
-        mneme_sync::RelayPreference::Disabled => (iroh::RelayMode::Disabled, None),
-        mneme_sync::RelayPreference::Default => (iroh::RelayMode::Default, None),
-        mneme_sync::RelayPreference::Custom(url) => (
-            iroh::RelayMode::Custom(url.clone().into()),
-            Some(url.clone()),
-        ),
-    };
-    let bound = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-        .secret_key(key)
-        .relay_mode(relay_mode)
-        .bind()
-        .await;
-    let endpoint = match bound {
-        Ok(endpoint) => endpoint,
-        Err(error) => return failed(format!("bind: {error}")),
-    };
-    let mut target = iroh::EndpointAddr::new(peer);
-    for addr in addrs {
-        target = target.with_ip_addr(addr);
-    }
-    if let Some(url) = relay_url {
-        target = target.with_relay_url(url);
-    }
     let started = crate::clock::monotonic_now();
-    let connected = tokio::time::timeout(
-        timeout,
-        endpoint.connect(target, mneme_sync::SYNC_CONTROL_ALPN),
+    let deadline = tokio::time::Instant::from_std(started.checked_add(timeout).unwrap_or(started));
+    let connect_by = tokio::time::Instant::from_std(
+        started
+            .checked_add(timeout.saturating_mul(3) / 4)
+            .unwrap_or(started),
+    );
+    let node = match tokio::time::timeout_at(connect_by, bind_probe_node(plan)).await {
+        Ok(Ok(node)) => node,
+        Ok(Err(reason)) => return failed(reason, Observation::Unknown),
+        Err(_) => return failed("bind timed out".to_owned(), Observation::Unknown),
+    };
+    if let Some(route) = route {
+        node.add_peer_addr(route);
+    }
+    let dial_started = crate::clock::monotonic_now();
+    let connected = tokio::time::timeout_at(
+        connect_by,
+        node.endpoint().connect(peer, mneme_sync::SYNC_CONTROL_ALPN),
     )
     .await;
     let dial = match connected {
-        Ok(Ok(connection)) => connected_dial(
-            &connection,
-            crate::clock::monotonic_now().saturating_duration_since(started),
+        Ok(Ok(connection)) => {
+            let handshake = crate::clock::monotonic_now().saturating_duration_since(dial_started);
+            let dial = connected_dial(plan, node.endpoint(), &connection, handshake);
+            connection.close(iroh::endpoint::VarInt::from_u32(0), b"doctor");
+            dial
+        }
+        Ok(Err(error)) => failed(
+            format!("connect: {error}"),
+            observe(plan, node.endpoint(), None),
         ),
-        Ok(Err(error)) => failed(format!("connect: {error}")),
-        Err(_) => failed("timed out".to_owned()),
+        Err(_) => failed("timed out".to_owned(), observe(plan, node.endpoint(), None)),
     };
-    endpoint.close().await;
+    if tokio::time::timeout_at(deadline, node.shutdown())
+        .await
+        .is_err()
+    {
+        // The deadline covers closing too; an unfinished shutdown is
+        // abandoned and the node dropped.
+    }
     dial
 }
 
-fn connected_dial(connection: &iroh::endpoint::Connection, handshake: std::time::Duration) -> Dial {
+async fn bind_probe_node(plan: &route::TransportPlan) -> Result<mneme_sync::SyncNode, String> {
+    let key = mneme_sync::generate_secret_key().map_err(|error| error.to_string())?;
+    let (discovery, relay) = plan.engine_modes();
+    mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
+        secret_key: key,
+        allowlist: mneme_sync::SharedAllowlist::new(mneme_sync::PeerAllowlist::new()),
+        revocations: mneme_sync::SharedRevocationSet::new(mneme_sync::RevocationSet::new()),
+        trusted_roots: std::collections::BTreeSet::new(),
+        clock: super::sync_clock(),
+        discovery,
+        relay,
+        bind_addrs: Vec::new(),
+    })
+    .await
+    .map_err(|error| format!("bind: {error}"))
+}
+
+fn connected_dial(
+    plan: &route::TransportPlan,
+    endpoint: &iroh::Endpoint,
+    connection: &iroh::endpoint::Connection,
+    handshake: std::time::Duration,
+) -> Dial {
     let paths = connection.paths();
     let selected = paths.iter().find(|path| path.is_selected());
     let (status, rtt) = match selected {
@@ -377,20 +455,51 @@ fn connected_dial(connection: &iroh::endpoint::Connection, handshake: std::time:
         Some(path) => ("direct", path.rtt()),
         None => ("connected", handshake),
     };
-    let dial = Dial {
+    Dial {
         status,
         rtt_micros: Some(relay::micros(rtt)),
         reason: None,
-    };
-    connection.close(iroh::endpoint::VarInt::from_u32(0), b"doctor");
-    dial
+        observed: observe(plan, endpoint, Some(connection)),
+    }
 }
 
-fn failed(reason: String) -> Dial {
+/// Classify the relays the probe endpoint shows in use: its home relay and
+/// the relay paths of `connection`. An endpoint whose relay map holds the n0
+/// relays also contacts them for latency probes it does not report, so its
+/// silence is `Unknown`, not `None`.
+fn observe(
+    plan: &route::TransportPlan,
+    endpoint: &iroh::Endpoint,
+    connection: Option<&iroh::endpoint::Connection>,
+) -> Observation {
+    let mut seen: Vec<iroh::RelayUrl> = endpoint.addr().relay_urls().cloned().collect();
+    if let Some(connection) = connection {
+        for path in connection.paths().iter() {
+            if let iroh::TransportAddr::Relay(url) = path.remote_addr() {
+                seen.push(url.clone());
+            }
+        }
+    }
+    let private = |url: &iroh::RelayUrl| {
+        plan.preference
+            .as_ref()
+            .is_some_and(|preference| preference.allows(url))
+    };
+    if seen.iter().any(|url| !private(url)) {
+        Observation::Observed
+    } else if plan.selection.engine == mneme_sync::RelayPreference::Default {
+        Observation::Unknown
+    } else {
+        Observation::None
+    }
+}
+
+fn failed(reason: String, observed: Observation) -> Dial {
     Dial {
         status: "unreachable",
         rtt_micros: None,
         reason: Some(reason),
+        observed,
     }
 }
 

@@ -35,6 +35,8 @@ mneme-tablet = { path = "crates/mneme-tablet" }
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1.1"
 iroh = "1.5"
+# Relay health probe (`GET /ping`) for `mneme sync`; the features iroh already enables.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 tokio = { version = "1.44", features = ["rt", "rt-multi-thread", "sync", "macros", "time", "net", "signal"] }
 # BLAKE3 identities for stack-owned bindings shared with Lattice.
 blake3 = "1.8"
