@@ -2,6 +2,10 @@
 //!
 //! The harness reads versioned fixture manifests, runs the suites they
 //! register, and produces the report the acceptance recipe consumes.
+//! [`scalingstages`] is the entry point of the `first_journey_stages`
+//! example: the first-journey stage profiler and the flat-curve scaling gate.
+
+pub mod scalingstages;
 
 pub use crate::receipts::{ExpectedLabel, SyntheticHistory, load_history};
 

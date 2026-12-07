@@ -388,6 +388,295 @@ local `mneme-bench` cache. The admitted `raw.jsonl` SHA-256 is
 These timings describe the instrumented pair, not an unmodified release
 binary. The #17 retained-workload engine gate remains separate.
 
+## Flat-curve scaling gate (#169)
+
+The tracked driver `crates/mneme-eval/examples/first_journey_stages.rs` (logic
+and tests in `crates/mneme-eval/src/entry/scalingstages/` and
+`crates/mneme-eval/tests/first_journey_stages.rs`) is the tracked successor
+to the scratch stage harness above; unlike it, it does not patch the engine.
+It seeds a synthetic folder vault of any size up to the 100,000-note index
+cap, times the five first-journey operations through the desktop's own
+`Vault` and `WorkspaceController`, and scores one report of each of the
+1,000-, 10,000- and 100,000-note tiers in a single combined gate. Seed and
+measure each tier in its own empty folder: `measure` adds saved revisions to
+its target notes and refuses a vault that has changed since it was seeded.
+
+```bash
+set -eu
+cargo build --locked --release -p mneme-eval --example first-journey-stages
+driver="${CARGO_TARGET_DIR:-target}/release/examples/first-journey-stages"
+for N in 1000 10000 100000; do
+  "$driver" seed --vault "/path/vault-$N" --notes "$N" --seed 169 --json "seed-$N.json"
+done
+for N in 1000 10000 100000; do
+  "$driver" measure --vault "/path/vault-$N" --warmup 2 --samples 10 \
+    --json "measure-$N.json"
+done
+"$driver" gate --tier-1k measure-1000.json --tier-10k measure-10000.json \
+  --tier-100k measure-100000.json --json gate.json
+```
+
+The last command's exit status is the gate's one verdict.
+
+`seed` writes deterministic notes (SplitMix64 from `--seed`): YAML front
+matter with tags, a title, headings, prose and wiki-links, spread over 64
+folders. The desktop's folder sync imports them in its own commits of at most
+500 files. A history set of about 1,000 notes (every note below 1,000 notes,
+every `N / 1000`-th note above) then receives three edits, each imported by
+another folder sync, so every tier carries the same history work. `seed` then
+writes the seed binding beside the vault, `/path/vault-$N.first-journey-seed.json`:
+canonical JSON with the binding schema version, the generator seed, the note
+count, the history parameters and `vault_starting_revision`, the vault's
+committed revision read from its ledger.
+
+Before it opens the vault or times anything, `measure` checks that the binding
+is canonical, that `--warmup` plus `--samples` does not exceed the history set
+(targets step through the set with a stride coprime to its size, so none
+repeats), and that the vault's committed revision still equals
+`vault_starting_revision`. The revision is read with
+`Workspace::open_read_only`, so the check runs no recovery, WAL setup or
+migration and refuses a stale vault without writing to its ledger. A vault
+that an earlier `measure` edited is refused. The report records the binding
+and its SHA-256. It then runs `--warmup` plus `--samples` calls of each
+operation:
+
+| Operation | Timed call |
+| --- | --- |
+| `startup_recovery` | `Vault::ensure_folder` on the seeded folder, including startup recovery |
+| `open_note` | `Vault::open_note` of the next history-set note in the deterministic target sequence |
+| `save` | `WorkspaceController::apply(SaveDraft)` of a one-line edit, on the controller `open_note` returned, to `committed` and `published` |
+| `refresh` | `WorkspaceController::apply(Refresh)` on the same controller after that save |
+| `history_page` | `Vault::history_page` of the first page of that note |
+
+Each result is checked after its clock stops: the open source equals the
+working file, the save published the edited bytes, refresh and history see
+the saved revision. Every call records its duration in integer nanoseconds,
+the one-minute load read just before it (integer hundredths, rounded down),
+its target note and `snapshot_builds`. Call `i` of `open_note`, `save`,
+`refresh` and `history_page` targets the same note: history member
+`i × stride mod members`, where the stride is the first value from 397 up
+that is coprime to the history set's size. The sequence depends only on the
+note count and the number of calls, not on the generator seed. The p50 and
+p95 are nearest-rank over the measured calls.
+
+Two engine-hook items are pending the Wave 2 mneme-core#169 stage hooks.
+The pinned engine has no hook for either:
+
+- **Timed snapshot counts.** No hook counts the snapshot materializations
+  inside a timed call, so `snapshot_builds` is `unknown_pending_engine_hook`,
+  never `0`. The gate holds reports to that: a call recording any observed
+  count, `{"observed": 0}` included, makes its report invalid, because the
+  pinned driver cannot have measured it.
+- **Engine-internal stage events.** No hook records stage events inside the
+  timed endpoints, so the stage breakdowns below are diagnostics taken after
+  the timed calls, not the median call's own breakdown.
+
+Stage breakdowns are diagnostics, taken after every timed call has finished,
+for the median call of each operation; each names its method and lists what
+it leaves out. `startup_recovery`, `open_note`, `refresh` and `history_page`
+replay the public engine calls the desktop makes (`workspace_open`,
+`recovery`, `publication_recovery`, `snapshot`, `read`, `suppressions`,
+`history_lookup`, `recheck`) and count the replayed calls that read a full
+snapshot by the pinned engine's contract; `Workspace::recover` always re-reads
+the snapshot from disk. The replays omit, among other work, the controller's
+scope check and entity projection and the history page's lookups per
+retained source pin. The `save` diagnostic is one extra save of the median
+call's note on a controller opened with `WorkspaceController::open_with_config`
+and a clock and fault injector that only observe, so the engine's first clock
+read and its fault points (`AfterBlobStaging`, `BeforeCommitTransaction`,
+`AfterCommit`, `BeforeFileReplace`, `AfterFileReplace`) split it into
+`save.document`, `commit.prepare`, `commit.manifest`, `commit.transaction`,
+`publication.prepare`, `publication.replace` and `save.finish`. That
+controller has its own record cache and runs startup recovery, unlike the
+timed save's, and the diagnostic does not count snapshot builds.
+
+The report's `host.build` binds the executable to its source.
+`executable_sha256` is the digest of the binary that ran; every other field
+is compiled into that binary by `crates/mneme-eval/build.rs`:
+
+- `compiled_engine_rev` and `cargo_lock_blake3`: the engine revision the
+  lockfile pins, and the lockfile's BLAKE3.
+- `build_source_rev` and `build_source_dirty`: the app's git HEAD and whether
+  its working tree differed from it: a modified tracked file, an untracked
+  file, or an ignored file that is not build or tool output, outside
+  `vendor/` (which the rats reading below covers).
+- `rats_rev` and `rats_dirty`: the same for the `vendor/rats` repository the
+  desktop's path dependencies compile from, over its whole working tree:
+  every tracked file, including `themes/` and `meteorite/`, which rats
+  crates compile from outside their own directories, and every untracked
+  file, ignored or not, so a source Cargo would compile that the pinned
+  revision does not hold (such as a new `ratcore/build.rs`, even one listed
+  in `.git/info/exclude`) makes the tree dirty: Cargo compiles a file
+  whatever git's ignore rules say. Only ignored build and tool output does
+  not: a `target/`, `node_modules/`, `.direnv/`, `.lake/`, `.mneme-loop/` or
+  `.pi/` directory, or a `nix build` `result` link, that sits beneath no
+  `src/`, `examples/`, `tests/` or `benches/` directory and holds no
+  `Cargo.toml`. The app's reading alone does not cover them.
+
+  For both trees a modified tracked file is found from its bytes, not from
+  git's index: the script (`crates/mneme-eval/build/provenance.rs`) hashes
+  every file HEAD's tree records (outside the app's `vendor/`) as a git
+  blob, the bytes of a regular file or the target of a symlink, and
+  requires the object name `git ls-tree` gives it. A tracked file marked
+  `assume-unchanged` or `skip-worktree`, which `git status` passes over, a
+  missing one, or one whose kind changed reads as dirty. A tree holding a
+  submodule, or a SHA-256 repository, reads as `unknown`.
+- `rats_pinned_rev`: the rats revision `flake.nix` pins.
+- `source_origin`: `git` when the revisions were read from the checkouts' own
+  repositories, `build_input` when the builder supplied them and each
+  repository's clean HEAD confirmed them, `unverified_build_input` when the
+  builder supplied them without git to confirm at least one, `unknown`
+  otherwise.
+
+The script reruns on any change under `crates/`, to `Cargo.toml`,
+`Cargo.lock` or `flake.nix`, to anything, tracked or untracked, under a
+top-level `vendor/rats` entry that is not ignored or a symlink (anything
+under `vendor/rats` when it has no repository of its own), to either
+repository's HEAD, branch ref, index or `info/exclude`, and to either
+override below. A builder that compiles immutable inputs without git, such
+as a Nix sandbox, sets `MNEME_APP_REV` and `MNEME_RATS_REV` to the full
+revisions those inputs were fixed by; both must be set together, each must
+be a full lowercase revision, and where git is also available each must
+equal that repository's clean HEAD, or the build fails. Where git is not
+available the script cannot check the source bytes against the supplied
+revision: it records that tree's cleanliness as `unknown` and `source_origin`
+as `unverified_build_input`, so the build's provenance is a diagnostic, never
+confirmed clean source. A build without git and without both overrides
+records every revision and cleanliness reading as `unknown`.
+
+The report also records `host.host_id`, the SHA-256 of a tool-specific prefix
+and the host's `/etc/machine-id` (so reports from one host match without
+publishing the machine id); the storage serving the timed I/O, read from
+`/proc/self/mountinfo` for both the vault root (`host.filesystem`, the note
+files) and its `.mneme` ledger directory (`host.ledger_filesystem`, the
+commits), with symlinks resolved: `host.storage_split`, whether the two are on
+different mounts or devices or any other mount sits beneath either of them
+(a dataset at `.mneme/blobs`, which serves the blobs a timed commit stages,
+or at any directory inside the vault), and `host.storage_id`, the SHA-256 of a
+tool-specific prefix and the file system type and source (for ZFS, the
+dataset) of both mounts, so tiers on one storage layout match without
+publishing a dataset name; the platform; and the timestamp. `seed` captures
+them after the import, once the ledger exists. The current report version
+is 7, the first report version that guarantees byte-level tree verification
+of tracked inputs: its `build_source_dirty` and `rats_dirty` readings come
+from hashing every file HEAD's tree records, not from git's index. The gate
+refuses version 6 and earlier reports: a version 6 report does not guarantee
+that verification (some drivers that emitted it hashed the tree, earlier ones
+trusted `git status`), so its clean reading can miss a tracked file marked
+`assume-unchanged` or `skip-worktree`, and three of them from one binary
+could match each other on source bytes its build never checked. Matching
+`executable_sha256` values show that one binary ran, not that its builder
+checked the bytes. Version 6 was the first report version that guaranteed the
+nested-mount scan, so version 5 and earlier reports can also miss a child
+mount such as a dataset at `.mneme/blobs` in `host.storage_split`.
+
+### Frozen scaling rule
+
+The rule is `FROZEN_RULE` in `entry/scalingstages/policy.rs`, fixed before any
+100,000-note measurement. `measure` prints the checks its own tier answers as
+diagnostics and exits zero whenever the measurement ran; only `gate` decides
+the rule. `gate` takes one report per tier and exits zero only if every check
+below passes. A missing, unreadable or invalid tier fails the gate, so a
+passing 100,000-note tier cannot mask a failing or absent 10,000-note one.
+
+| Check | Threshold |
+| --- | --- |
+| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest, with `vault_starting_revision` in the canonical form `WorkspaceRevisionId::to_hex` writes (32 lowercase hex digits); `executable_sha256`, `cargo_lock_blake3` and any `host_id` or `storage_id` exactly 64 lowercase hex digits, with `storage_id` recorded exactly when `storage_split` is; `compiled_engine_rev`, `build_source_rev`, `rats_rev` and `rats_pinned_rev` each a full lowercase git revision or `unknown`; no cleanliness reading without its revision, and a `source_origin` the revisions do not contradict; all five operations exactly once, with their endpoints; `warmup + samples` calls each, no more than the tier's history set, with contiguous sample indices and the warmups first; no target on `startup_recovery`, and on every other call exactly the note the deterministic sequence derived from the tier's note count names at that position; `snapshot_builds` `unknown_pending_engine_hook` on every call; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
+| Comparable tiers | the same `executable_sha256`, engine, source origin, build source, `vendor/rats` revision, cleanliness and pin, lockfile and platform, and the same warmup, samples, admission load, generator seed and seed schema in all three reports |
+| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)`, with all three tiers, the 1,000-note baseline included, on one identified `host_id`, on one identified `storage_id` (which binds both the vault root's and the ledger's dataset), each with its vault root and `.mneme` ledger on one mount and no other mount beneath either (`storage_split` is `false`), and both on ZFS; within the limit across hosts or storage layouts (another ZFS pool, a ledger on another dataset, or a child dataset such as `.mneme/blobs`, included), from an unidentified host or storage, with a split or unknown root/ledger layout, or with either off ZFS is `diagnostic`, not a pass |
+| Save tail | save `p95_ns <= 50,000,000` (50 ms) at 10,000 and at 100,000 notes, measured with the vault root and its `.mneme` ledger on one ZFS mount and no other mount beneath either; within the limit on another or an unknown file system, or with a split (a nested mount included) or unknown layout, is `diagnostic`, not a pass |
+| Admission | one-minute load `< 4.00` before every call of all three tiers, warmups included |
+| Provenance, each tier | a known engine revision; a known, clean build source (`build_source_dirty` is `false`); and a known, clean `vendor/rats` working tree (`rats_dirty` is `false`) at `rats_pinned_rev`; an unknown, dirty or unpinned source, or revisions supplied without git to confirm them (`unverified_build_input`), is `diagnostic`, not a pass. A qualifying run builds with `vendor/rats` pointing at a clean checkout of the flake's rats pin |
+
+Every comparison is on integers (nanoseconds and hundredths of a load); only
+printed values are rounded.
+
+### Diagnostic receipts at app `95cca75e`, engine `50aa72f2`
+
+These receipts came from the driver as first committed (report version 1),
+before the corrections above, and are kept as diagnostics. They do not
+satisfy the gate, which refuses them as an older report version.
+
+The driver commit `95cca75e` sits on app `6cc53bb6`, which pins engine
+`50aa72f2`. A release binary (SHA-256
+`0f1f0791a2df54ea2760809031173acc87b353195cd7b4937c9d5472961a8ae7`) ran on
+2026-12-07 against ZFS vaults with two warmups and ten samples. Seeding took
+7.7 s for 1,000 notes and 72.8 s for 10,000. Every timed call at both sizes
+was admitted; the one-minute load ranged from 2.65 to 3.37.
+
+| Operation | 1,000 p50 / p95 | 10,000 p50 / p95 | p50 ratio |
+| --- | ---: | ---: | ---: |
+| `startup_recovery` | 132 / 144 ms | 1,259 / 1,323 ms | 9.5× |
+| `open_note` | 56 / 63 ms | 696 / 906 ms | 12.4× |
+| `save` | 237 / 254 ms | 2,685 / 2,779 ms | 11.3× |
+| `refresh` | 56 / 66 ms | 746 / 805 ms | 13.2× |
+| `history_page` | 56 / 71 ms | 711 / 761 ms | 12.6× |
+
+The 10,000-note run **fails** the save-tail check: p95 is 2,779 ms against
+50 ms. At 1,000 notes the save p95 is already 254 ms.
+
+**Errata.** The retained receipt bytes are unchanged; read them with these
+corrections:
+
+- `startup_recovery` reports `snapshot_builds: 0`. That is wrong:
+  `Workspace::recover` at `50aa72f2` calls `snapshot_from_disk()`
+  unconditionally (`mneme-store/src/coordinator/publishing.rs:79`), so every
+  startup recovery reads at least one full snapshot.
+- The snapshot counts and stages of the read operations came from replays
+  made right after each timed call, not from the timed calls. The replays
+  omitted the controller's scope check and entity projection and the history
+  page's lookups per retained source pin, and they warmed the shared record
+  cache between timed calls.
+- `save` and `refresh` were timed on a second controller the driver opened
+  with `open_with_config` (its own record cache, full startup recovery), not
+  on the controller `open_note` returned, so they did not time the desktop's
+  path.
+- `app_rev` and `app_dirty` were read from the checkout at run time. The
+  binary digest identifies what ran, but the binary's modification time
+  precedes the `95cca75e` commit, so the receipts do not establish that it
+  was built from a clean `95cca75e`.
+
+Median-call stages at 10,000 notes, with 1,000 notes in parentheses (replays
+and hooked-save intervals of the old driver, subject to the errata):
+
+- `open_note`, `refresh` and `history_page` each replay one full snapshot
+  read: 670 (52), 705 (53) and 613 (50) ms. The history lookup itself is
+  0.22 (0.11) ms.
+- `startup_recovery` replays `Workspace::recover` at 972 (104) ms.
+- `save`: `save.document` 699 (56) ms, `commit.prepare` 17 (3.3) ms,
+  `commit.manifest` 244 (29) ms, `commit.transaction` 159 (26) ms,
+  `publication.prepare` 0.6 (0.5) ms, `publication.replace` 1.9 (0.9) ms and
+  `save.finish` 1,564 (122) ms. Working-file replacement stayed below 2 ms at
+  both measured sizes; whether it stays flat is for the 100,000-note tier to
+  show. `save.document` is about one replayed snapshot long and `save.finish`
+  about two; that they are snapshot builds is an inference from the replayed
+  snapshot cost, not an observed count.
+
+The receipts are in `first-journey-profile/gate-169` under the local
+`mneme-bench` cache: `measure-1000.json` (SHA-256
+`6933982169effdd3a28ba1afa3c797717cd127cea7cda7393569d82fc9a30a27`),
+`measure-10000.json`
+(`b55ec2f2e458f2e242b48a1e841ef8eb816635059dd4f26cbde8710594779dda`), the seed
+receipts and the binary. They are local files, not published artifacts.
+
+The 1,000- and 10,000-note tiers have not been measured again with the
+corrected driver. The corrected runs were not attempted because both
+preflight readings of the one-minute load, 4.23 and 7.10, exceeded the 4.00
+admission limit. Those two readings say nothing about the load between them.
+
+### 100,000-note tier: unmeasured at `50aa72f2`
+
+No 100,000-note result exists for engine `50aa72f2`, and this document claims
+no three-tier coverage. At inspection, a 100,000-note seeding attempt had
+imported 69,000 documents and left neither a seed receipt nor a measurement.
+Each commit at `50aa72f2` costs time linear in the whole record set, because
+the manifest is flat, so importing a vault in bounded commits grows
+quadratically with its size; mneme-core#56 tracks commits in
+O(changed · log N). The driver supports the tier: `MAX_NOTES` is 100,000,
+`gate` requires its report, and the tests exercise the gate's 100,000-note
+checks with synthetic reports. The #169 verdict waits on a seeded, admitted
+100,000-note run by the same binary as the other two tiers.
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
