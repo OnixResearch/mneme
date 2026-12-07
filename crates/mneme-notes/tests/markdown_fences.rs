@@ -6,10 +6,6 @@
 //! fence is found inside its list item or block quote, and an inline code span
 //! runs between backtick runs of the same length.
 
-use mneme_notes::Format;
-use mneme_notes::editing::{highlight, outline};
-use mneme_notes::linking::{blocks, rewrite, tags, wiki_links};
-
 /// Four backticks holding triple-backtick lines, then prose.
 const CASE_A: &str = "````md\n```\n#leaked [[Secret Note]] [[Other#^abc123]]\n```\n````\nafter #real [[Real Note]]\n";
 
@@ -22,7 +18,7 @@ const CASE_B: &str =
 const NO_BREAK: &str = "```\n#leaked [[Secret Note]]\n```\u{a0}\n#leaked2 [[Other#^abc123]]\n```\nafter #real [[Real Note]]\n";
 
 fn targets(source: &str) -> Vec<String> {
-    wiki_links(source, Format::Markdown)
+    mneme_notes::linking::wiki_links(source, mneme_notes::Format::Markdown)
         .into_iter()
         .map(|link| link.target)
         .collect()
@@ -31,13 +27,13 @@ fn targets(source: &str) -> Vec<String> {
 /// `source` reports only the prose tag and link, and no block reference.
 fn assert_only_prose(source: &str) {
     assert_eq!(
-        tags::of_source(source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
         vec!["real"],
         "{source:?}"
     );
     assert_eq!(targets(source), vec!["Real Note"], "{source:?}");
     assert_eq!(
-        blocks::references(source, Format::Markdown),
+        mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
         Vec::new(),
         "{source:?}"
     );
@@ -77,12 +73,13 @@ fn a_run_with_a_suffix_does_not_close_a_fence() {
 }
 
 /// The highlight category of the start of each line of a Markdown `source`.
-fn categories(source: &str) -> Vec<Option<highlight::Category>> {
-    let mut state = highlight::LineState::start(Format::Markdown);
+fn categories(source: &str) -> Vec<Option<mneme_notes::editing::highlight::Category>> {
+    let mut state =
+        mneme_notes::editing::highlight::LineState::start(mneme_notes::Format::Markdown);
     source
         .lines()
         .map(|line| {
-            let (spans, next) = highlight::scan(state.clone(), line);
+            let (spans, next) = mneme_notes::editing::highlight::scan(state.clone(), line);
             state = next;
             spans.first().map(|span| span.category)
         })
@@ -95,36 +92,38 @@ fn a_run_followed_by_a_no_break_space_does_not_close_a_fence() {
     assert_only_prose(&NO_BREAK.replace('\n', "\r\n"));
     let code = "```\n[[Old Name]]\n```\u{a0}\n[[Old Name]]\n```\n";
     assert_eq!(
-        rewrite::retarget(
+        mneme_notes::linking::rewrite::retarget(
             &format!("{code}[[Old Name]]\n"),
-            Format::Markdown,
+            mneme_notes::Format::Markdown,
             &|name: &str| name == "Old Name",
             "New Name"
         ),
         Some(format!("{code}[[New Name]]\n"))
     );
-    use highlight::Category::{Delimiter, Verbatim};
     assert_eq!(
         categories(NO_BREAK)[..5],
         [
-            Some(Delimiter),
-            Some(Verbatim),
-            Some(Verbatim),
-            Some(Verbatim),
-            Some(Delimiter)
+            Some(mneme_notes::editing::highlight::Category::Delimiter),
+            Some(mneme_notes::editing::highlight::Category::Verbatim),
+            Some(mneme_notes::editing::highlight::Category::Verbatim),
+            Some(mneme_notes::editing::highlight::Category::Verbatim),
+            Some(mneme_notes::editing::highlight::Category::Delimiter)
         ]
     );
-    let headings: Vec<String> =
-        outline::headings("```\n# a\n```\u{a0}\n# b\n```\n# Real\n", Format::Markdown)
-            .into_iter()
-            .map(|heading| heading.text)
-            .collect();
+    let headings: Vec<String> = mneme_notes::editing::outline::headings(
+        "```\n# a\n```\u{a0}\n# b\n```\n# Real\n",
+        mneme_notes::Format::Markdown,
+    )
+    .into_iter()
+    .map(|heading| heading.text)
+    .collect();
     assert_eq!(headings, vec!["Real"]);
     let source = "```\n```\u{a0}\n\ncode\n```\nafter\n";
-    let parts: Vec<&str> = outline::parts(source, Format::Markdown)
-        .into_iter()
-        .filter_map(|range| source.lines().nth(range.start))
-        .collect();
+    let parts: Vec<&str> =
+        mneme_notes::editing::outline::parts(source, mneme_notes::Format::Markdown)
+            .into_iter()
+            .filter_map(|range| source.lines().nth(range.start))
+            .collect();
     assert_eq!(parts, vec!["```", "after"]);
 }
 
@@ -139,10 +138,13 @@ fn fences_open_inside_list_items_and_block_quotes() {
     assert_only_prose(
         "1. item\n   - nested\n\n     ```\n     #leaked [[Secret Note]] [[Other#^abc123]]\n     ```\nafter #real [[Real Note]]\n",
     );
-    use highlight::Category::{Delimiter, Verbatim};
     assert_eq!(
         categories("> ```\n> # code\n> ```\n"),
-        vec![Some(Delimiter), Some(Verbatim), Some(Delimiter)]
+        vec![
+            Some(mneme_notes::editing::highlight::Category::Delimiter),
+            Some(mneme_notes::editing::highlight::Category::Verbatim),
+            Some(mneme_notes::editing::highlight::Category::Delimiter)
+        ]
     );
 }
 
@@ -168,9 +170,9 @@ fn multi_backtick_code_spans_hide_links_tags_and_block_references() {
     assert_only_prose("`` ``` [[Real Note]] ` #real\n");
     let source = "``[[Old Name]]`` and ```[[Old Name]] `` x``` and [[Old Name]]\n";
     assert_eq!(
-        rewrite::retarget(
+        mneme_notes::linking::rewrite::retarget(
             source,
-            Format::Markdown,
+            mneme_notes::Format::Markdown,
             &|name: &str| name == "Old Name",
             "New Name"
         ),
@@ -204,19 +206,29 @@ fn a_rename_rewrites_prose_links_and_leaves_every_code_block_byte_identical() {
     let expected = format!("[[New Name]] in prose\n{code}[[New Name|alias]] after\n");
     let names_old = |name: &str| name == "Old Name";
     assert_eq!(
-        rewrite::retarget(&source, Format::Markdown, &names_old, "New Name"),
+        mneme_notes::linking::rewrite::retarget(
+            &source,
+            mneme_notes::Format::Markdown,
+            &names_old,
+            "New Name"
+        ),
         Some(expected)
     );
     assert_eq!(
-        rewrite::retarget(code, Format::Markdown, &names_old, "New Name"),
+        mneme_notes::linking::rewrite::retarget(
+            code,
+            mneme_notes::Format::Markdown,
+            &names_old,
+            "New Name"
+        ),
         None
     );
 }
 
 /// `source` with every wiki link to `Old` pointed at `New`, or `None` when
 /// no link changed.
-fn rename(source: &str, format: Format) -> Option<String> {
-    rewrite::retarget(source, format, &|name: &str| name == "Old", "New")
+fn rename(source: &str, format: mneme_notes::Format) -> Option<String> {
+    mneme_notes::linking::rewrite::retarget(source, format, &|name: &str| name == "Old", "New")
 }
 
 #[test]
@@ -225,13 +237,13 @@ fn containers_nest_in_order_and_end_their_fences() {
     // link is code.
     let nested = "- > ~~~\n  > [[Old]]\n  > ~~~\n[[Old]]\n";
     assert_eq!(
-        rename(nested, Format::Markdown),
+        rename(nested, mneme_notes::Format::Markdown),
         Some(nested.replacen("\n[[Old]]\n", "\n[[New]]\n", 1))
     );
     // A line without `>` ends the quote and the fence inside it.
     let ended = "> ~~~\n> [[Old]]\n[[Old]]\n";
     assert_eq!(
-        rename(ended, Format::Markdown),
+        rename(ended, mneme_notes::Format::Markdown),
         Some("> ~~~\n> [[Old]]\n[[New]]\n".to_owned())
     );
 }
@@ -240,23 +252,27 @@ fn containers_nest_in_order_and_end_their_fences() {
 fn inline_code_spans_cross_soft_breaks_and_skip_escaped_openers() {
     let multiline = "Text ``open\n[[Old]] #hidden ((abc123))\nclose`` [[Old]]\n";
     assert_eq!(
-        rename(multiline, Format::Markdown),
+        rename(multiline, mneme_notes::Format::Markdown),
         Some(multiline.replacen("`` [[Old]]", "`` [[New]]", 1))
     );
     assert_eq!(
-        tags::of_source(multiline, Format::Markdown),
+        mneme_notes::linking::tags::of_source(multiline, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
-    assert_eq!(blocks::references(multiline, Format::Markdown), Vec::new());
+    assert_eq!(
+        mneme_notes::linking::blocks::references(multiline, mneme_notes::Format::Markdown),
+        Vec::new()
+    );
     let escaped = "\\` [[Old]] `[[Old]]` ((abc123))\n";
     assert_eq!(
-        rename(escaped, Format::Markdown),
+        rename(escaped, mneme_notes::Format::Markdown),
         Some("\\` [[New]] `[[Old]]` ((abc123))\n".to_owned())
     );
-    let references: Vec<String> = blocks::references(escaped, Format::Markdown)
-        .into_iter()
-        .map(|reference| reference.id)
-        .collect();
+    let references: Vec<String> =
+        mneme_notes::linking::blocks::references(escaped, mneme_notes::Format::Markdown)
+            .into_iter()
+            .map(|reference| reference.id)
+            .collect();
     assert_eq!(references, vec!["abc123"]);
 }
 
@@ -265,14 +281,14 @@ fn a_fence_nine_containers_deep_is_not_closed_by_one_eight_deep() {
     let nine = "> ".repeat(9);
     let eight = "> ".repeat(8);
     let source = format!("{nine}~~~\n{eight}~~~\n{eight}[[Old]] #hidden\n");
-    assert_eq!(rename(&source, Format::Markdown), None);
+    assert_eq!(rename(&source, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(&source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(&source, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
     let after = format!("{source}\n[[Old]]\n");
     assert_eq!(
-        rename(&after, Format::Markdown),
+        rename(&after, mneme_notes::Format::Markdown),
         Some(format!("{source}\n[[New]]\n")),
         "a line outside every container ends both fences"
     );
@@ -281,18 +297,21 @@ fn a_fence_nine_containers_deep_is_not_closed_by_one_eight_deep() {
 #[test]
 fn a_lone_underscore_does_not_end_an_inline_code_span() {
     let source = "start ``open\n_\n[[Old]] #hidden\nend``\n";
-    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(rename(source, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
     let ruled = "start ``open\n___\n[[Old]] #shown\nend``\n";
     assert_eq!(
-        rename(ruled, Format::Markdown),
+        rename(ruled, mneme_notes::Format::Markdown),
         Some(ruled.replacen("[[Old]]", "[[New]]", 1)),
         "three underscores are a thematic break that ends the paragraph"
     );
-    assert_eq!(tags::of_source(ruled, Format::Markdown), vec!["shown"]);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(ruled, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
 }
 
 #[test]
@@ -303,15 +322,23 @@ fn uuid_references_skip_multi_backtick_spans_and_fence_info() {
         "---\nnote: ((beds))\n---\nbody\n",
     ] {
         assert_eq!(
-            blocks::references(source, Format::Markdown),
+            mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
             Vec::new(),
             "{source:?}"
         );
     }
-    let markers = blocks::markers("- ~~~ ^beds\n  code\n  ~~~\n", Format::Markdown);
+    let markers = mneme_notes::linking::blocks::markers(
+        "- ~~~ ^beds\n  code\n  ~~~\n",
+        mneme_notes::Format::Markdown,
+    );
     assert_eq!(markers.found, Vec::new(), "fence info names no block");
     assert_eq!(
-        blocks::name("- ~~~\n  code\n  ~~~\n", Format::Markdown, 0, "beds"),
+        mneme_notes::linking::blocks::name(
+            "- ~~~\n  code\n  ~~~\n",
+            mneme_notes::Format::Markdown,
+            0,
+            "beds"
+        ),
         None,
         "an id on a fence opener would be its info string"
     );
@@ -322,24 +349,27 @@ fn an_ordered_item_not_numbered_one_does_not_interrupt_a_paragraph() {
     // `2.` continues the paragraph, so `~~~` opens a top-level fence that
     // holds the link.
     let source = "paragraph\n2. ordinary\n   ~~~\n[[Old]] #hidden ((abc123))\n";
-    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(rename(source, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
-    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    assert_eq!(
+        mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
+        Vec::new()
+    );
     // Numbered 1, the item interrupts: the fence is the item's, and the
     // unindented line ends both.
     let first = "paragraph\n1. ordinary\n   ~~~\n[[Old]]\n";
     assert_eq!(
-        rename(first, Format::Markdown),
+        rename(first, mneme_notes::Format::Markdown),
         Some(first.replacen("[[Old]]", "[[New]]", 1))
     );
     // The same paragraph rule holds for inline code across the lines.
     let spanned = "start ``open\n2. ordinary\n[[Old]] #hidden\nend``\n";
-    assert_eq!(rename(spanned, Format::Markdown), None);
+    assert_eq!(rename(spanned, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(spanned, Format::Markdown),
+        mneme_notes::linking::tags::of_source(spanned, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
 }
@@ -347,16 +377,16 @@ fn an_ordered_item_not_numbered_one_does_not_interrupt_a_paragraph() {
 #[test]
 fn an_indented_rule_does_not_end_an_inline_code_span() {
     let source = "start ``open\n    ___\n[[Old]] #hidden\nend``\n";
-    assert_eq!(rename(source, Format::Markdown), None);
+    assert_eq!(rename(source, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
     let heading = "start ``open\n    # not a heading\n[[Old]]\nend``\n";
-    assert_eq!(rename(heading, Format::Markdown), None);
+    assert_eq!(rename(heading, mneme_notes::Format::Markdown), None);
     let ruled = "start ``open\n   ___\n[[Old]]\nend``\n";
     assert_eq!(
-        rename(ruled, Format::Markdown),
+        rename(ruled, mneme_notes::Format::Markdown),
         Some(ruled.replacen("[[Old]]", "[[New]]", 1)),
         "three columns of indentation still make a thematic break"
     );
@@ -368,19 +398,22 @@ fn a_blank_line_ends_an_empty_list_item_before_its_fence() {
     // the link.
     let source = "-\n\n  ~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]]\n";
     assert_eq!(
-        rename(source, Format::Markdown),
+        rename(source, mneme_notes::Format::Markdown),
         Some("-\n\n  ~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[New]]\n".to_owned())
     );
     assert_eq!(
-        tags::of_source(source, Format::Markdown),
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
-    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    assert_eq!(
+        mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
+        Vec::new()
+    );
     // Content right after the marker keeps the item, which holds the fence
     // until the unindented line ends both.
     let kept = "-\n  ~~~\n[[Old]]\n";
     assert_eq!(
-        rename(kept, Format::Markdown),
+        rename(kept, mneme_notes::Format::Markdown),
         Some("-\n  ~~~\n[[New]]\n".to_owned())
     );
 }
@@ -391,12 +424,15 @@ fn an_empty_item_after_another_list_ends_at_the_blank_line() {
     // its own, which the blank line ends, so the fence is top-level.
     let source = "- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n#hidden\n~~~\n[[Old]] #shown\n";
     assert_eq!(
-        rename(source, Format::Markdown),
+        rename(source, mneme_notes::Format::Markdown),
         Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1))
     );
-    assert_eq!(tags::of_source(source, Format::Markdown), vec!["shown"]);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     let exact = "- a\n+\n\n  ~~~\n[[Old]]\n![ink](OLD)\n~~~\n";
-    assert_eq!(rename(exact, Format::Markdown), None);
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
 }
 
 #[test]
@@ -404,22 +440,25 @@ fn a_link_reference_definition_is_no_paragraph() {
     // The backtick in the destination pairs with nothing: the next line's
     // span holds the link.
     let spanned = "[ref]: /a`b\n`[[Old]]` #shown\n";
-    assert_eq!(rename(spanned, Format::Markdown), None);
-    assert_eq!(tags::of_source(spanned, Format::Markdown), vec!["shown"]);
+    assert_eq!(rename(spanned, mneme_notes::Format::Markdown), None);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(spanned, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     let titled = "[ref]: /url\n\"a`b\"\n`[[Old]]`\n";
-    assert_eq!(rename(titled, Format::Markdown), None);
+    assert_eq!(rename(titled, mneme_notes::Format::Markdown), None);
     // A definition leaves no paragraph for `2.` to continue, so the list
     // opens and its fence ends at the unindented link.
     let listed = "[ref]: /url\n2. list\n   ~~~\n[[Old]]\n";
     assert_eq!(
-        rename(listed, Format::Markdown),
+        rename(listed, mneme_notes::Format::Markdown),
         Some(listed.replacen("[[Old]]", "[[New]]", 1))
     );
     // Inside a paragraph the same line is text and cannot interrupt it.
     let continued = "start ``open\n[ref]: /url\n[[Old]] #hidden\nend``\n";
-    assert_eq!(rename(continued, Format::Markdown), None);
+    assert_eq!(rename(continued, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(continued, Format::Markdown),
+        mneme_notes::linking::tags::of_source(continued, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
 }
@@ -429,19 +468,25 @@ fn a_link_reference_definition_may_spread_over_lines() {
     // The destination on the line after the `:` ends the definition, so its
     // backtick pairs with nothing and the last line is one code span.
     let exact = "[ref]:\n /a`b\n`[[Old]] ![ink](OLD)`\n";
-    assert_eq!(rename(exact, Format::Markdown), None);
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
     let tagged = "[ref]:\n /a`b\n`[[Old]] ![ink](OLD) #hidden` #shown\n";
-    assert_eq!(rename(tagged, Format::Markdown), None);
-    assert_eq!(tags::of_source(tagged, Format::Markdown), vec!["shown"]);
+    assert_eq!(rename(tagged, mneme_notes::Format::Markdown), None);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(tagged, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     // A title on the next line, or over lines, is the definition's too.
     let titled = "[ref]: /url\n\"a`b\nc\"\n`[[Old]]` #shown\n";
-    assert_eq!(rename(titled, Format::Markdown), None);
-    assert_eq!(tags::of_source(titled, Format::Markdown), vec!["shown"]);
+    assert_eq!(rename(titled, mneme_notes::Format::Markdown), None);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(titled, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     // A definition that never completes is a paragraph its lines share.
     let failed = "[ref]:\n/a `b\n[[Old]] #hidden`\n";
-    assert_eq!(rename(failed, Format::Markdown), None);
+    assert_eq!(rename(failed, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(failed, Format::Markdown),
+        mneme_notes::linking::tags::of_source(failed, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
 }
@@ -451,16 +496,19 @@ fn a_setext_underline_ends_a_label_and_the_next_line_may_define() {
     // `===` makes `[a` a heading, so `[r]:` is a definition whose backtick
     // pairs with nothing and the last line is one code span.
     let exact = "[a\n===\n[r]: /x`y\n`[[Old]] ![ink](OLD)`\n";
-    assert_eq!(rename(exact, Format::Markdown), None);
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
     let tagged = "[a\n--\n[r]: /x`y\n`[[Old]] #hidden` #shown\n";
-    assert_eq!(rename(tagged, Format::Markdown), None);
-    assert_eq!(tags::of_source(tagged, Format::Markdown), vec!["shown"]);
+    assert_eq!(rename(tagged, mneme_notes::Format::Markdown), None);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(tagged, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     // Indented four columns the line is more of the label, which then fails
     // at `[r`, so its lines are one paragraph with the code span.
     let indented = "[a\n    ===\n[r]: /x`y\n[[Old]] #hidden`\n";
-    assert_eq!(rename(indented, Format::Markdown), None);
+    assert_eq!(rename(indented, mneme_notes::Format::Markdown), None);
     assert_eq!(
-        tags::of_source(indented, Format::Markdown),
+        mneme_notes::linking::tags::of_source(indented, mneme_notes::Format::Markdown),
         Vec::<String>::new()
     );
 }
@@ -469,13 +517,16 @@ fn a_setext_underline_ends_a_label_and_the_next_line_may_define() {
 fn a_fence_marker_inside_an_html_block_opens_nothing() {
     // The `~~~` is the comment's; the real fence opens after the blank line.
     let exact = "<!--\n~~~\n-->\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n";
-    assert_eq!(rename(exact, Format::Markdown), None);
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
     let after = format!("{exact}[[Old]] #shown\n");
     assert_eq!(
-        rename(&after, Format::Markdown),
+        rename(&after, mneme_notes::Format::Markdown),
         Some(after.replacen("[[Old]] #shown", "[[New]] #shown", 1))
     );
-    assert_eq!(tags::of_source(&after, Format::Markdown), vec!["shown"]);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(&after, mneme_notes::Format::Markdown),
+        vec!["shown"]
+    );
     for block in [
         "<div>\n```\n</div>\n\n",
         "<script>\n~~~\n</script>\n",
@@ -487,12 +538,12 @@ fn a_fence_marker_inside_an_html_block_opens_nothing() {
     ] {
         let source = format!("{block}~~~\n[[Old]] #hidden\n~~~\n[[Old]] #shown\n");
         assert_eq!(
-            rename(&source, Format::Markdown),
+            rename(&source, mneme_notes::Format::Markdown),
             Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1)),
             "{block:?}"
         );
         assert_eq!(
-            tags::of_source(&source, Format::Markdown),
+            mneme_notes::linking::tags::of_source(&source, mneme_notes::Format::Markdown),
             vec!["shown"],
             "{block:?}"
         );
@@ -500,13 +551,66 @@ fn a_fence_marker_inside_an_html_block_opens_nothing() {
     // A lone tag cannot interrupt a paragraph, so the fence after it opens.
     let lone = "text\n<custom-tag>\n~~~\n[[Old]] #hidden\n~~~\n[[Old]] #shown\n";
     assert_eq!(
-        rename(lone, Format::Markdown),
+        rename(lone, mneme_notes::Format::Markdown),
         Some(lone.replacen("[[Old]] #shown", "[[New]] #shown", 1))
     );
     // A blank line ends a `<div>` block, and the fence after it opens.
     let div = "<div>\n\n~~~\n[[Old]] #hidden\n~~~\n";
-    assert_eq!(rename(div, Format::Markdown), None);
-    assert_eq!(tags::of_source(div, Format::Markdown), Vec::<String>::new());
+    assert_eq!(rename(div, mneme_notes::Format::Markdown), None);
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(div, mneme_notes::Format::Markdown),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_lone_raw_text_closing_tag_starts_an_html_block() {
+    // `</pre>` alone starts a block the blank line ends, so the first `~~~`
+    // is the block's and the second opens the fence around the targets.
+    let exact = "</pre>\n~~~\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n";
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
+    for tag in ["</pre>", "</script>", "</STYLE>", "</textarea >"] {
+        let source = format!("{tag}\n~~~\n\n~~~\n[[Old]] #hidden\n~~~\nafter [[Old]] #shown\n");
+        assert_eq!(
+            rename(&source, mneme_notes::Format::Markdown),
+            Some(source.replacen("after [[Old]]", "after [[New]]", 1)),
+            "{tag:?}"
+        );
+        assert_eq!(
+            mneme_notes::linking::tags::of_source(&source, mneme_notes::Format::Markdown),
+            vec!["shown"],
+            "{tag:?}"
+        );
+    }
+    // An opening raw-text tag that is no type-1 start, such as `<pre/>`,
+    // starts no block, so its next line opens the fence.
+    let opening = "<pre/>\n~~~\n[[Old]] #hidden\n~~~\n";
+    assert_eq!(rename(opening, mneme_notes::Format::Markdown), None);
+}
+
+#[test]
+fn a_quoted_link_destination_on_the_next_line_skips_the_quote_marker() {
+    // The second line's `>` is the quote's, so the link's destination is
+    // "/a`b" and the third line is one code span.
+    let exact = "> [x](\n> /a`b)\n> `[[Old]] ![ink](OLD)`\n";
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
+    for source in [
+        "> [x](\n> /a`b)\n> `[[Old]] #hidden` [[Old]] #shown\n",
+        "> > [x](/a\n> > \"t`\")\n> > `[[Old]] #hidden` [[Old]] #shown\n",
+        "> <a\n> href=\"`\">\n> `[[Old]] #hidden` [[Old]] #shown\n",
+        "> <!X\n> ` >\n> `[[Old]] #hidden` [[Old]] #shown\n",
+    ] {
+        assert_eq!(
+            rename(source, mneme_notes::Format::Markdown),
+            Some(source.replacen("` [[Old]] #shown", "` [[New]] #shown", 1)),
+            "{source:?}"
+        );
+        assert_eq!(
+            mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
+            vec!["shown"],
+            "{source:?}"
+        );
+    }
 }
 
 #[test]
@@ -514,7 +618,7 @@ fn a_backtick_in_a_link_destination_opens_no_code_span() {
     // The link forms at `](` before the reader reaches its backtick, so the
     // next line is one code span.
     let exact = "[x](/a`b)\n`[[Old]] ![ink](OLD)`\n";
-    assert_eq!(rename(exact, Format::Markdown), None);
+    assert_eq!(rename(exact, mneme_notes::Format::Markdown), None);
     for prefix in [
         "[x](/a`b)",
         "![x](/a`b)",
@@ -530,12 +634,12 @@ fn a_backtick_in_a_link_destination_opens_no_code_span() {
     ] {
         let source = format!("{prefix} `[[Old]] #hidden` [[Old]] #shown\n");
         assert_eq!(
-            rename(&source, Format::Markdown),
+            rename(&source, mneme_notes::Format::Markdown),
             Some(source.replacen("[[Old]] #shown", "[[New]] #shown", 1)),
             "{prefix:?}"
         );
         assert_eq!(
-            tags::of_source(&source, Format::Markdown),
+            mneme_notes::linking::tags::of_source(&source, mneme_notes::Format::Markdown),
             vec!["shown"],
             "{prefix:?}"
         );
@@ -550,12 +654,12 @@ fn a_backtick_in_a_link_destination_opens_no_code_span() {
     ] {
         let renamed = source.rsplitn(2, "[[Old]]").collect::<Vec<_>>();
         assert_eq!(
-            rename(source, Format::Markdown),
+            rename(source, mneme_notes::Format::Markdown),
             Some(format!("{}[[New]]{}", renamed[1], renamed[0])),
             "{source:?}"
         );
         assert_eq!(
-            tags::of_source(source, Format::Markdown),
+            mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
             vec!["shown"],
             "{source:?}"
         );
@@ -566,30 +670,36 @@ fn a_backtick_in_a_link_destination_opens_no_code_span() {
 fn front_matter_never_reaches_the_body_fence_scanner() {
     let source = "---\nnotes: |\n  ~~~\n---\n~~~\n[[Old]] #hidden ((abc123))\n~~~\n[[Old]] #real\n";
     assert_eq!(
-        rename(source, Format::Markdown),
+        rename(source, mneme_notes::Format::Markdown),
         Some(source.replacen("~~~\n[[Old]] #real", "~~~\n[[New]] #real", 1))
     );
-    assert_eq!(tags::of_source(source, Format::Markdown), vec!["real"]);
-    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
-    use highlight::Category::{Attribute, Delimiter, Verbatim};
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
+        vec!["real"]
+    );
+    assert_eq!(
+        mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
+        Vec::new()
+    );
     assert_eq!(
         categories(source)[..7],
         [
-            Some(Delimiter),
-            Some(Attribute),
-            Some(Attribute),
-            Some(Delimiter),
-            Some(Delimiter),
-            Some(Verbatim),
-            Some(Delimiter)
+            Some(mneme_notes::editing::highlight::Category::Delimiter),
+            Some(mneme_notes::editing::highlight::Category::Attribute),
+            Some(mneme_notes::editing::highlight::Category::Attribute),
+            Some(mneme_notes::editing::highlight::Category::Delimiter),
+            Some(mneme_notes::editing::highlight::Category::Delimiter),
+            Some(mneme_notes::editing::highlight::Category::Verbatim),
+            Some(mneme_notes::editing::highlight::Category::Delimiter)
         ]
     );
     // An indented `---` inside the header is not its closer.
     let indented = "---\nnotes: |\n  ---\n  ```\n---\n# Real\n";
-    let headings: Vec<String> = outline::headings(indented, Format::Markdown)
-        .into_iter()
-        .map(|heading| heading.text)
-        .collect();
+    let headings: Vec<String> =
+        mneme_notes::editing::outline::headings(indented, mneme_notes::Format::Markdown)
+            .into_iter()
+            .map(|heading| heading.text)
+            .collect();
     assert_eq!(headings, vec!["Real"]);
 }
 
@@ -597,18 +707,24 @@ fn front_matter_never_reaches_the_body_fence_scanner() {
 fn bare_carriage_returns_end_lines_for_every_reader() {
     let source = "Prose [[Old]]\r~~~\r[[Old]] #hidden ((abc123))\r~~~\r#real\r";
     assert_eq!(
-        rename(source, Format::Markdown),
+        rename(source, mneme_notes::Format::Markdown),
         Some(source.replacen("Prose [[Old]]", "Prose [[New]]", 1))
     );
-    assert_eq!(tags::of_source(source, Format::Markdown), vec!["real"]);
-    assert_eq!(blocks::references(source, Format::Markdown), Vec::new());
+    assert_eq!(
+        mneme_notes::linking::tags::of_source(source, mneme_notes::Format::Markdown),
+        vec!["real"]
+    );
+    assert_eq!(
+        mneme_notes::linking::blocks::references(source, mneme_notes::Format::Markdown),
+        Vec::new()
+    );
 }
 
 #[test]
 fn asciidoc_comment_lines_are_not_rewritten() {
     let source = "// [[Old]] in a comment\n[[Old]] in prose\n//// note [[Old]]\n";
     assert_eq!(
-        rename(source, Format::AsciiDoc),
+        rename(source, mneme_notes::Format::AsciiDoc),
         Some("// [[Old]] in a comment\n[[New]] in prose\n//// note [[Old]]\n".to_owned())
     );
 }
@@ -621,13 +737,15 @@ fn naming_an_asciidoc_item_places_its_anchor_on_a_character_boundary() {
         ("1. Item\n", "1. [[fresh]]Item\n"),
         ("* Item\n", "* [[fresh]]Item\n"),
     ] {
-        let named = blocks::name(source, Format::AsciiDoc, 0, "fresh");
+        let named =
+            mneme_notes::linking::blocks::name(source, mneme_notes::Format::AsciiDoc, 0, "fresh");
         assert_eq!(
             named.as_ref().and_then(|named| named.source.as_deref()),
             Some(expected),
             "{source:?}"
         );
-        let again = blocks::name(expected, Format::AsciiDoc, 0, "other");
+        let again =
+            mneme_notes::linking::blocks::name(expected, mneme_notes::Format::AsciiDoc, 0, "other");
         assert_eq!(
             again.map(|named| named.id),
             Some("fresh".to_owned()),
@@ -638,17 +756,6 @@ fn naming_an_asciidoc_item_places_its_anchor_on_a_character_boundary() {
 
 fn id(byte: u8) -> mneme_core::RecordId {
     mneme_core::RecordId::from_bytes([byte; 16])
-}
-
-fn note(byte: u8, title: &str, text: &str) -> mneme_notes::ports::CatalogNote {
-    mneme_notes::ports::CatalogNote {
-        document: id(byte),
-        title: title.to_owned(),
-        path: Some(format!("{}.md", mneme_notes::linking::slug(title))),
-        text: mneme_notes::ports::NoteText::Text(text.to_owned()),
-        has_draft: false,
-        recognized: Vec::new(),
-    }
 }
 
 fn backlinks(index: &mneme_notes::vault::NoteIndex, byte: u8) -> Option<Vec<String>> {
@@ -672,9 +779,26 @@ fn mentions(index: &mneme_notes::vault::NoteIndex, byte: u8) -> Option<Vec<(Stri
     })
 }
 
-fn index(
-    notes: Vec<mneme_notes::ports::CatalogNote>,
-) -> Result<mneme_notes::vault::NoteIndex, String> {
+/// The index of a catalog of `(title, text)` notes, whose ids are 1, 2, …
+/// in order.
+fn index(notes: &[(&str, &str)]) -> Result<mneme_notes::vault::NoteIndex, String> {
+    assert!(
+        notes.len() < usize::from(u8::MAX),
+        "each note takes its own one-byte id"
+    );
+    let catalog: Vec<mneme_notes::ports::CatalogNote> = notes
+        .iter()
+        .zip(1_u8..)
+        .map(|(&(title, text), byte)| mneme_notes::ports::CatalogNote {
+            document: id(byte),
+            title: title.to_owned(),
+            path: Some(format!("{}.md", mneme_notes::linking::slug(title))),
+            text: mneme_notes::ports::NoteText::Text(text.to_owned()),
+            has_draft: false,
+            recognized: Vec::new(),
+        })
+        .collect();
+    assert_eq!(catalog.len(), notes.len(), "every note is in the catalog");
     Ok(mneme_notes::vault::NoteIndex::build(
         mneme_notes::ports::Catalog {
             key: mneme_notes::ports::CatalogKey {
@@ -683,7 +807,7 @@ fn index(
                 scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default")
                     .map_err(|error| format!("{error:?}"))?,
             },
-            notes,
+            notes: catalog,
         },
     ))
 }
@@ -692,12 +816,12 @@ fn index(
 fn indexing_fenced_code_derives_no_tag_backlink_edge_or_mention() -> Result<(), String> {
     let mentioning =
         "````\n```\nSecret Note in code\n```\nSecret Note still code\n````\nSecret Note in prose\n";
-    let index = index(vec![
-        note(1, "Case", CASE_A),
-        note(2, "Secret Note", "secret\n"),
-        note(3, "Other", "other ^abc123\n"),
-        note(4, "Real Note", "real\n"),
-        note(5, "Mentions", mentioning),
+    let index = index(&[
+        ("Case", CASE_A),
+        ("Secret Note", "secret\n"),
+        ("Other", "other ^abc123\n"),
+        ("Real Note", "real\n"),
+        ("Mentions", mentioning),
     ])?;
     assert_eq!(index.tags(), vec![("real".to_owned(), 1)]);
     assert_eq!(backlinks(&index, 2), Some(Vec::new()));
@@ -714,18 +838,16 @@ fn indexing_fenced_code_derives_no_tag_backlink_edge_or_mention() -> Result<(), 
 
 #[test]
 fn indexing_skips_a_no_break_space_closer_and_multi_backtick_code() -> Result<(), String> {
-    let index = index(vec![
-        note(1, "Case", NO_BREAK),
-        note(2, "Secret Note", "secret\n"),
-        note(3, "Other", "other ^abc123\n"),
-        note(4, "Real Note", "real\n"),
-        note(
-            5,
+    let index = index(&[
+        ("Case", NO_BREAK),
+        ("Secret Note", "secret\n"),
+        ("Other", "other ^abc123\n"),
+        ("Real Note", "real\n"),
+        (
             "Fenced",
             "```\nSecret Note in code\n```\u{a0}\nSecret Note still code\n```\nSecret Note in prose\n",
         ),
-        note(
-            6,
+        (
             "Spans",
             "``Secret Note`` and ```a `` Secret Note``` code\nSecret Note in prose\n",
         ),

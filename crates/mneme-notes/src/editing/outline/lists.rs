@@ -208,7 +208,9 @@ fn kinds(lines: &[&str]) -> Vec<Kind> {
             if index < header {
                 return Kind::Code;
             }
-            match scanner.line(text) {
+            let (next, kind) = std::mem::take(&mut scanner).line(text);
+            scanner = next;
+            match kind {
                 crate::fence::Line::Open { .. } if super::is_markdown_list_item(text) => {
                     Kind::FenceItem
                 }

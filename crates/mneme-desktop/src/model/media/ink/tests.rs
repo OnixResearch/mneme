@@ -511,6 +511,36 @@ fn a_backtick_in_a_link_destination_opens_no_code_span() {
 }
 
 #[test]
+fn a_lone_raw_text_closing_tag_starts_an_html_block() {
+    assert_eq!(
+        markdown_embeds("</pre>\n~~~\n\n~~~\n[[Old]] ![ink](OLD)\n~~~\n"),
+        None,
+        "the first `~~~` is the block's, so the real fence holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("</pre>\n~~~\n\n~~~\n![code](OLD)\n~~~\nafter [[Edit]] ![prose](OLD)\n"),
+        Some(with_targets(
+            "</pre>\n~~~\n\n~~~\n![code](OLD)\n~~~\nafter [[Edit]] ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn a_quoted_link_destination_on_the_next_line_skips_the_quote_marker() {
+    assert_eq!(
+        markdown_embeds("> [x](\n> /a`b)\n> `[[Old]] ![ink](OLD)`\n"),
+        None,
+        "the `>` is the quote's, so the link ends and the span holds the embed"
+    );
+    assert_eq!(
+        markdown_embeds("> [x](\n> /a`b)\n> `![code](OLD)` ![prose](OLD)\n"),
+        Some(with_targets(
+            "> [x](\n> /a`b)\n> `![code](OLD)` ![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
 fn markdown_fenced_code_follows_the_shared_fence_rule() {
     assert_eq!(
         markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),

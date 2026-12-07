@@ -247,10 +247,14 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     }
     let is_list = is_markdown_list_item(line);
     let mut scanner = crate::fence::Scanner::default();
-    let is_open = matches!(scanner.line(line), crate::fence::Line::Open { .. });
+    let (next, kind) = scanner.line(line);
+    scanner = next;
+    let is_open = matches!(kind, crate::fence::Line::Open { .. });
     if is_open && !is_list && !is_quoted(line) {
         return closing(lines, start + 1, |line| {
-            scanner.line(line) == crate::fence::Line::Close
+            let (next, kind) = std::mem::take(&mut scanner).line(line);
+            scanner = next;
+            kind == crate::fence::Line::Close
         });
     }
     if line.trim_start().starts_with("<!--") && !line.contains("-->") {
@@ -263,7 +267,8 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     while index < lines.len() {
         let line = lines[index];
         let is_in_fence = scanner.is_in_fence();
-        let kind = scanner.line(line);
+        let (next, kind) = scanner.line(line);
+        scanner = next;
         // A line that ends the fence's container is no longer its code: it
         // is text or opens a fence of its own, and is read below as such.
         if is_in_fence

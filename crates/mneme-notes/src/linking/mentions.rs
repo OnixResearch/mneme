@@ -64,13 +64,14 @@ pub(crate) fn scan_source(input: ScanInput<'_>) -> Vec<Occurrence> {
     };
     let mut line_number = 1_usize;
     for stretch in super::prose::stretches(source, format) {
-        let mut code = super::prose::CodeSpans::new(stretch.text, stretch.format);
+        let mut code = super::prose::CodeSpans::of(&stretch);
         let mut offset = 0_usize;
         for line in crate::lines::of(stretch.text) {
             if stretch.role != super::prose::Role::Code {
                 let content = crate::lines::without_ending(line);
-                let inline = code
-                    .within(offset..offset.saturating_add(content.len()))
+                let (next, within) = code.within(offset..offset.saturating_add(content.len()));
+                code = next;
+                let inline = within
                     .into_iter()
                     .map(|span| span.start.saturating_sub(offset)..span.end.saturating_sub(offset))
                     .collect();

@@ -253,12 +253,14 @@ pub fn map_prose(
             output.push_str(stretch.text);
             continue;
         }
-        let mut code = prose::CodeSpans::new(stretch.text, stretch.format);
+        let mut code = prose::CodeSpans::of(&stretch);
         let mut start = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let end = start.saturating_add(line.len());
             let mut copied = start;
-            for span in code.within(start..end) {
+            let (next, spans) = code.within(start..end);
+            code = next;
+            for span in spans {
                 rewrite(
                     stretch.text.get(copied..span.start).unwrap_or_default(),
                     &mut output,
@@ -335,7 +337,7 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
         if stretch.role == prose::Role::Code {
             continue;
         }
-        let mut code = prose::CodeSpans::new(stretch.text, stretch.format);
+        let mut code = prose::CodeSpans::of(&stretch);
         let mut offset = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let content = crate::lines::without_ending(line);
@@ -348,8 +350,10 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
                 }),
                 crate::Format::Markdown => None,
             };
+            let (next, found) = line_spans(content, offset, code);
+            code = next;
             spans.extend(
-                line_spans(content, offset, &mut code)
+                found
                     .into_iter()
                     .map(|span| {
                         stretch.start.saturating_add(span.start)
@@ -364,18 +368,22 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
 }
 
 /// The link candidates of one line that starts at byte `start` of the
-/// paragraph whose inline code `code` finds, as ranges of that paragraph.
-fn line_spans(
+/// paragraph whose inline code `code` finds, as ranges of that paragraph,
+/// and the code spans after reading the line.
+fn line_spans<'a>(
     line: &str,
     start: usize,
-    code: &mut prose::CodeSpans<'_>,
-) -> Vec<std::ops::Range<usize>> {
+    code: Box<prose::CodeSpans<'a>>,
+) -> (Box<prose::CodeSpans<'a>>, Vec<std::ops::Range<usize>>) {
     // A link takes at least five bytes: `[[`, one target character, `]]`.
     let mut spans = Vec::with_capacity(line.len() / 5);
+    let mut code = code;
     let mut search = 0_usize;
     while let Some(found) = line.get(search..).and_then(|rest| rest.find("[[")) {
         let index = search.saturating_add(found);
-        if let Some(span) = code.at(start.saturating_add(index)) {
+        let (next, span) = code.at(start.saturating_add(index));
+        code = next;
+        if let Some(span) = span {
             search = span.end.saturating_sub(start);
             continue;
         }
@@ -389,7 +397,7 @@ fn line_spans(
         }
         search = end.saturating_add(2);
     }
-    spans
+    (code, spans)
 }
 
 fn parse_wiki_target(raw: &str, format: crate::Format) -> Option<WikiLink> {

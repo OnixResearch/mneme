@@ -8,8 +8,8 @@
 
 /// The lines of `source`, each ending with its own line ending; the last line
 /// has none when `source` does not end with one.
-pub fn of(source: &str) -> Split<'_> {
-    Split { rest: source }
+pub fn of(source: &str) -> impl Iterator<Item = &str> + Clone {
+    std::iter::successors(first(source), |&(_, rest)| first(rest)).map(|(line, _)| line)
 }
 
 /// `line` without exactly its line ending: `\n`, `\r\n` or `\r`.
@@ -23,36 +23,25 @@ pub fn ending(line: &str) -> &str {
     line.get(without_ending(line).len()..).unwrap_or_default()
 }
 
-/// The lines of a source; see [`of`].
-#[derive(Clone, Debug)]
-pub struct Split<'a> {
-    rest: &'a str,
-}
-
-#[allow(unknown_lints, mutating_input_in_pure)] // `Iterator::next` steps by `&mut self`; the only state is the rest of the source
-impl<'a> Iterator for Split<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        if self.rest.is_empty() {
-            return None;
-        }
-        let bytes = self.rest.as_bytes();
-        let end = match bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
-            Some(at)
-                if bytes.get(at) == Some(&b'\r')
-                    && bytes.get(at.saturating_add(1)) == Some(&b'\n') =>
-            {
-                at.saturating_add(2)
-            }
-            Some(at) => at.saturating_add(1),
-            None => bytes.len(),
-        };
-        // Every ending is ASCII, so `end` is a character boundary.
-        let (line, rest) = self.rest.split_at(end);
-        self.rest = rest;
-        Some(line)
+/// The first line of `source`, with its ending, and the rest of `source`
+/// after it; `None` when `source` is empty.
+pub(crate) fn first(source: &str) -> Option<(&str, &str)> {
+    if source.is_empty() {
+        return None;
     }
+    let bytes = source.as_bytes();
+    let end = match bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
+        Some(at)
+            if bytes.get(at) == Some(&b'\r') && bytes.get(at.saturating_add(1)) == Some(&b'\n') =>
+        {
+            at.saturating_add(2)
+        }
+        Some(at) => at.saturating_add(1),
+        None => bytes.len(),
+    };
+    debug_assert!(end > 0, "a line of a non-empty source is not empty");
+    // Every ending is ASCII, so `end` is a character boundary.
+    Some(source.split_at(end))
 }
 
 #[cfg(test)]

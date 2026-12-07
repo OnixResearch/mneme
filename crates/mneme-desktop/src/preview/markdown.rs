@@ -95,7 +95,11 @@ impl Reader {
         let trimmed = line.trim();
         // Inside fenced code the scanner reads every line; a line that ends
         // the fence's container is then read afresh below as what it is.
-        let fenced = self.fence.is_some().then(|| self.markdown.line(line));
+        let fenced = self.fence.is_some().then(|| {
+            let (markdown, kind) = std::mem::take(&mut self.markdown).line(line);
+            self.markdown = markdown;
+            kind
+        });
         if fenced.is_some_and(|kind| self.fenced_line(kind)) || self.hidden_line(trimmed) {
             return;
         }
@@ -103,7 +107,11 @@ impl Reader {
             self.math_line(trimmed);
             return;
         }
-        let kind = fenced.unwrap_or_else(|| self.markdown.line(line));
+        let kind = fenced.unwrap_or_else(|| {
+            let (markdown, kind) = std::mem::take(&mut self.markdown).line(line);
+            self.markdown = markdown;
+            kind
+        });
         if trimmed.is_empty() {
             self.flush();
             return;

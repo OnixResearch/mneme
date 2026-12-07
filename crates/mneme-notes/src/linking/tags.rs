@@ -291,7 +291,19 @@ fn value_of(trimmed: &str) -> &str {
     while let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("-\t")) {
         rest = item.trim_start();
     }
-    without_properties(rest.split_once(':').map_or(rest, |(_, value)| value).trim())
+    without_properties(split_mapping(rest).map_or(rest, |(_, value)| value).trim())
+}
+
+/// `text` around its first mapping value indicator: a `:` that a space, a
+/// tab or the end of `text` follows, so `a:b` is a plain scalar, not a key.
+fn split_mapping(text: &str) -> Option<(&str, &str)> {
+    let at = text.match_indices(':').map(|(at, _)| at).find(|at| {
+        matches!(
+            text.as_bytes().get(at.saturating_add(1)),
+            None | Some(b' ' | b'\t')
+        )
+    })?;
+    Some((text.get(..at)?, text.get(at.saturating_add(1)..)?))
 }
 
 /// Whether a trimmed front matter line is an item of a block list.
@@ -536,7 +548,7 @@ impl Header {
             return;
         }
         let depth = indent(content);
-        let key = (!is_item(trimmed)).then(|| text.split_once(':')).flatten();
+        let key = (!is_item(trimmed)).then(|| split_mapping(text)).flatten();
         let value = value_of(trimmed);
         let owner = std::mem::replace(
             &mut self.owner,
@@ -596,7 +608,7 @@ fn tag_key_value<'a>(key: Option<(&str, &'a str)>, is_root: bool) -> Option<&'a 
 /// and the value's anchor and tag, where a flow list starts: the flow list
 /// reads its own comments and quotes.
 fn raw_value(content: &str) -> &str {
-    content.split_once(':').map_or("", |(_, raw)| {
+    split_mapping(content).map_or("", |(_, raw)| {
         without_properties(raw.trim_start_matches([' ', '\t']))
     })
 }
@@ -905,14 +917,26 @@ fn of_front_matter(source: &str) -> Option<(Tags, usize)> {
 /// its closer.
 fn of_prose(body: &str, tags: &mut Tags) {
     let mut stretches = super::prose::body_stretches(body, crate::Format::Markdown);
-    while let Some(first) = stretches.open() {
+    loop {
+        let (rest, first) = stretches.open();
+        let Some(first) = first else {
+            return;
+        };
         if first.role != super::prose::Role::Text {
+            stretches = rest;
             continue;
         }
-        let mut code = super::prose::CodeSpans::growing(body, first, stretches);
+        let mut code = super::prose::CodeSpans::growing(body, first, rest);
         let mut start = 0_usize;
-        while let Some(line) = code.line(start) {
-            if of_line(crate::lines::without_ending(line), start, &mut code, tags) {
+        loop {
+            let (next, line) = code.line(start);
+            let Some(line) = line else {
+                code = next;
+                break;
+            };
+            let (next, is_full) = of_line(crate::lines::without_ending(line), start, next, tags);
+            code = next;
+            if is_full {
                 return;
             }
             start = start.saturating_add(line.len());
@@ -926,28 +950,33 @@ fn of_prose(body: &str, tags: &mut Tags) {
 
 /// The `#tag` words of one prose line, which starts at byte `start` of the
 /// paragraph whose inline code `code` finds, outside that code; whether the
-/// list of tags is now full. Inline code is only looked for as far as the
-/// scan reaches.
-fn of_line(
+/// list of tags is now full, and the code spans after the line. Inline code
+/// is only looked for as far as the scan reaches, and asked about only at a
+/// `#` that starts a word: a span ends with a backtick, so the character
+/// before a `#` right after one is that backtick, as written.
+fn of_line<'a>(
     line: &str,
     start: usize,
-    code: &mut super::prose::CodeSpans<'_>,
+    code: Box<super::prose::CodeSpans<'a>>,
     tags: &mut Tags,
-) -> bool {
+) -> (Box<super::prose::CodeSpans<'a>>, bool) {
+    let mut code = code;
     let mut previous: Option<char> = None;
     let mut resume_at = 0_usize;
     for (index, character) in line.char_indices() {
         if index < resume_at {
             continue;
         }
-        if let Some(span) = code.at(start.saturating_add(index)) {
-            previous = Some('`');
-            resume_at = span.end.saturating_sub(start);
-            continue;
-        }
         let is_word_start = previous.is_none_or(|before| before.is_whitespace() || before == '(');
         previous = Some(character);
         if character != '#' || !is_word_start {
+            continue;
+        }
+        let (next, span) = code.at(start.saturating_add(index));
+        code = next;
+        if let Some(span) = span {
+            previous = Some('`');
+            resume_at = span.end.saturating_sub(start);
             continue;
         }
         let rest = line.get(index.saturating_add(1)..).unwrap_or_default();
@@ -956,11 +985,11 @@ fn of_line(
             .find(|(_, next)| !is_tag_character(*next))
             .map_or(rest.len(), |(position, _)| position);
         if tags.add(rest.get(..length).unwrap_or_default()) {
-            return true;
+            return (code, true);
         }
         resume_at = index.saturating_add(1).saturating_add(length);
     }
-    false
+    (code, false)
 }
 
 /// The tags of an AsciiDoc `:tags:` attribute entry, stopping at the tag that
@@ -1261,6 +1290,9 @@ mod tests {
             "---\nnotes:\n  first\n  [unfinished\ntags: [real]\n---\n",
             "---\nnotes: &a\n\n  first\n  'open\ntags: [real]\n---\n",
             "---\nmeta:\n  notes:\n    first\n    {open\n  x: 1\ntags: [real]\n---\n",
+            // A `:` with no blank after it is the scalar's text, not a key.
+            "---\nnotes:\n  a:b\n  [unfinished\ntags: [real]\n---\n",
+            "---\nnotes:\n  a:[b\n  c\ntags: [real]\n---\n",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),

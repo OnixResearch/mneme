@@ -203,8 +203,8 @@ fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
             state.after(Some(front_matter)),
         );
     }
-    let mut markdown = state.markdown.clone();
-    let spans = match markdown.line(line) {
+    let (markdown, kind) = state.markdown.clone().line(line);
+    let spans = match kind {
         crate::fence::Line::Open { .. } | crate::fence::Line::Close => {
             whole_line(line, Category::Delimiter)
         }

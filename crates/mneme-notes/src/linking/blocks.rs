@@ -457,7 +457,13 @@ fn preceding_block(lines: &[&str], code: &[bool], index: usize) -> Option<std::o
 /// blocks.
 fn asciidoc_text_lines(lines: &[&str]) -> Vec<bool> {
     let mut blocks = super::prose::Blocks::new(crate::Format::AsciiDoc);
-    lines.iter().map(|text| blocks.is_text(text)).collect()
+    let mut text_lines = Vec::with_capacity(lines.len());
+    for text in lines {
+        let (next, is_text) = blocks.reads_text(text);
+        blocks = next;
+        text_lines.push(is_text);
+    }
+    text_lines
 }
 
 /// Every AsciiDoc id with the line it is on and the lines of its block.
@@ -640,7 +646,7 @@ fn uuid_references(source: &str) -> Vec<Reference> {
         if stretch.role != super::prose::Role::Text || !stretch.text.contains("((") {
             continue;
         }
-        let mut code = super::prose::CodeSpans::new(stretch.text, stretch.format);
+        let mut code = super::prose::CodeSpans::of(&stretch);
         let mut start = 0_usize;
         for line in crate::lines::of(stretch.text) {
             let content = crate::lines::without_ending(line);
@@ -653,7 +659,9 @@ fn uuid_references(source: &str) -> Vec<Reference> {
                 if found.len() >= REFERENCE_LIMIT {
                     return found;
                 }
-                if let Some(span) = code.at(start.saturating_add(at)) {
+                let (next, span) = code.at(start.saturating_add(at));
+                code = next;
+                if let Some(span) = span {
                     search = span.end.saturating_sub(start);
                     continue;
                 }
