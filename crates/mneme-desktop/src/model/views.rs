@@ -4,6 +4,8 @@ pub mod audit;
 
 pub mod entities;
 
+pub mod epistemics;
+
 pub mod limits;
 
 pub mod persistence;

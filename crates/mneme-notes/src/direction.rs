@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod epistemics;
 pub mod selection;
 
 pub const VERSION: u32 = 1;

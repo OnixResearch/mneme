@@ -621,6 +621,7 @@ struct State {
     backlink_limit: usize,
     context_tab: ContextTab,
     direction: direction::Panel,
+    epistemics: views::epistemics::Panel,
     /// Bounded pages of the open note's retained committed history.
     history_pages: Vec<mneme_desktop::notes::revisions::NoteHistoryPage>,
     history_page_index: usize,
@@ -1174,6 +1175,7 @@ enum Message {
     InitialVaultReply(Box<Message>),
     Research(research::Event),
     Direction(direction::Action),
+    Epistemics(views::epistemics::Action),
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
@@ -2185,6 +2187,9 @@ fn apply_loaded_note(
 
 /// Drop caches that were read before the erasure generation changed.
 fn clear_erased_caches(state: &mut State, generation: u64) {
+    // The time-travel view is compared with its own generation: it may have
+    // been read while no note was open, so no controller vouches for it.
+    views::epistemics::observe_generation(state, generation);
     let is_generation_changed = state
         .controller
         .as_ref()
@@ -2382,6 +2387,7 @@ fn save_failure_message(
 fn invalidate_content_caches(state: &mut State, reason: &str) {
     research::invalidate(state, reason);
     direction::invalidate(state, reason);
+    views::epistemics::invalidate(state, reason);
     // A read that started before the invalidation must not repopulate a pane
     // with content from the superseded generation: this covers the note and
     // panel load and every background read.
@@ -2896,6 +2902,7 @@ fn update_finished(state: &mut State, message: &Message) -> Option<iced::Task<Me
 fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::Direction(action) => direction::update(state, action),
+        Message::Epistemics(action) => views::epistemics::update(state, action),
         Message::FolderOpen(_)
         | Message::InitialVaultReply(_)
         | Message::Booted { .. }
@@ -4603,8 +4610,11 @@ fn local_today_from_system_clock() -> Option<String> {
 /// The read never opens the workspace on the UI thread; its result decides
 /// whether a refresh command is dispatched (DesktopAudit-1, DesktopAudit-10).
 fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
+    // The time-travel view is vault-scoped: its custody is rechecked on
+    // every tick, whether or not a note is open.
+    let custody = views::epistemics::poll(state);
     if state.ink.is_open() {
-        return editing::ink::revalidate(state);
+        return iced::Task::batch([custody, editing::ink::revalidate(state)]);
     }
     state.local_date_ticks = state.local_date_ticks.saturating_add(1);
     if state.local_date_ticks >= LOCAL_DATE_CHECK_TICKS {
@@ -4616,21 +4626,22 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
         }
     }
     if let Some(sync) = begin_folder_sync(state) {
-        return sync;
+        return iced::Task::batch([custody, sync]);
     }
     // Direction is vault-scoped: its fence is checked whether or not a note
     // is open, so another process's direction revision clears a stale
     // listing either way.
     let direction = direction::poll(state);
     if state.controller.is_none() {
-        return direction;
+        return iced::Task::batch([custody, direction]);
     }
     if state.work.command.instruction.is_some() {
         // The command's own result refreshes the shell; the automatic poll is
         // skipped while one is in flight.
-        return direction;
+        return iced::Task::batch([custody, direction]);
     }
     iced::Task::batch([
+        custody,
         direction,
         reads::begin_read(state, reads::ReadKind::Metadata, None),
     ])

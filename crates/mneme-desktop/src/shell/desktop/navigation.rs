@@ -441,6 +441,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     push_document_commands(state, &mut commands);
     commands.extend(spelling_commands(state));
     commands.extend(bookmark_commands(state));
+    commands.extend(views::epistemics::palette(state));
     commands
 }
 

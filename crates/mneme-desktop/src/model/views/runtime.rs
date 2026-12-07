@@ -8,6 +8,9 @@ pub struct DocumentState {
     pub title: String,
     pub entity: Option<mneme_core::RecordId>,
     pub source: String,
+    /// The exact source revision the document renders, as the engine names
+    /// it: the identity to look the note up by, never its display path.
+    pub source_pin: mneme_doc::SourcePin,
     pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
     pub scope: mneme_core::ScopeId,
@@ -176,6 +179,16 @@ impl ViewReader {
     /// Open one handle on this reader's workspace.
     pub(crate) fn workspace_handle(&self) -> Result<mneme_store::Workspace, super::super::UiError> {
         super::super::open_workspace_with(&self.root, &self.clock, &self.faults, &self.cache)
+    }
+
+    /// Open one strictly read-only handle on this reader's workspace.
+    pub(crate) fn read_only_handle(&self) -> Result<mneme_store::Workspace, super::super::UiError> {
+        super::super::open_read_only_workspace_with(
+            &self.root,
+            &self.clock,
+            &self.faults,
+            &self.cache,
+        )
     }
 }
 

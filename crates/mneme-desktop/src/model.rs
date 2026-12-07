@@ -1269,6 +1269,7 @@ impl WorkspaceController {
         self.state.title = loaded.title.clone();
         self.state.entity = loaded.entity;
         self.state.source = loaded.source.clone();
+        self.state.source_pin = loaded.source_pin;
         self.state.revision = loaded.revision;
         self.state.generation = loaded.generation;
         self.state.scope = self.scope.clone();
@@ -1378,6 +1379,7 @@ fn document_state(
         title: loaded.title,
         entity: loaded.entity,
         source: loaded.source.clone(),
+        source_pin: loaded.source_pin,
         revision: loaded.revision,
         generation: loaded.generation,
         scope: request.scope.clone(),
@@ -1406,6 +1408,7 @@ struct LoadedDocument {
     title: String,
     entity: Option<mneme_core::RecordId>,
     source: String,
+    source_pin: mneme_doc::SourcePin,
     rows: Vec<views::entities::ProjectedEntity>,
 }
 
@@ -1429,6 +1432,7 @@ fn load_document(
         title: view.title,
         entity: view.entity,
         source,
+        source_pin: view.source,
         rows: views::entities::project_snapshot(snapshot, scope),
     })
 }
@@ -1526,6 +1530,24 @@ fn open_workspace_with(
     register_draft_session_participant(&mut workspace)?;
     register_dictation_participant(&mut workspace)?;
     Ok(workspace)
+}
+
+/// Open one strictly read-only handle: no migration, no participant
+/// registration and no lock file, so a reader through it writes nothing.
+fn open_read_only_workspace_with(
+    root: &std::path::Path,
+    clock: &std::sync::Arc<dyn mneme_store::Clock>,
+    faults: &std::sync::Arc<dyn mneme_store::FaultInjector>,
+    cache: &mneme_store::SharedRecordCache,
+) -> Result<mneme_store::Workspace, UiError> {
+    Ok(mneme_store::Workspace::open_read_only_with_cache(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(SharedClock(clock.clone())),
+            Box::new(SharedFaults(faults.clone())),
+        ),
+        cache.clone(),
+    )?)
 }
 
 /// Register the document-keyed draft store with the workspace.

@@ -1616,6 +1616,9 @@ fn apply_metadata(
         // the command's own result refreshes the shell.
         return iced::Task::none();
     }
+    // The time-travel view is checked against its own generation, with or
+    // without an open note.
+    views::epistemics::observe_generation(state, metadata.generation);
     let Some(controller) = state.controller.as_ref() else {
         return iced::Task::none();
     };
