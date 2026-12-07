@@ -47,12 +47,166 @@ function withoutFences(text) {
   }).join('\n');
 }
 
+// GitHub derives a heading anchor from the heading's rendered text, so the
+// inline Markdown must be rendered first: code spans keep their contents,
+// links and images keep their label, and only `*`, `_` and `~` runs that
+// delimit (strong) emphasis or strikethrough disappear.
+const asciiPunctuation = /[!-/:-@[-`{-~]/;
+const isPunctuation = (char) => /[\p{P}\p{S}]/u.test(char);
+const isWhitespace = (char) => char === undefined || /\s/u.test(char);
+
+// Tokens are one source character (`literal` when escaped and so never
+// syntax) or a whole code span.
+function inlineTokens(source) {
+  const tokens = [];
+  for (let index = 0; index < source.length;) {
+    if (source[index] === '\\' && asciiPunctuation.test(source[index + 1] ?? '')) {
+      tokens.push({ text: source[index + 1], literal: true });
+      index += 2;
+      continue;
+    }
+    if (source[index] === '`') {
+      let open = index;
+      while (source[open] === '`') open++;
+      const length = open - index;
+      let close = -1;
+      for (let cursor = open; cursor < source.length;) {
+        if (source[cursor] !== '`') { cursor++; continue; }
+        let end = cursor;
+        while (source[end] === '`') end++;
+        if (end - cursor === length) { close = cursor; break; }
+        cursor = end;
+      }
+      if (close < 0) {
+        for (let count = 0; count < length; count++) tokens.push({ text: '`', literal: true });
+        index = open;
+        continue;
+      }
+      let code = source.slice(open, close);
+      if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)) code = code.slice(1, -1);
+      tokens.push({ code });
+      index = close + length;
+      continue;
+    }
+    const text = String.fromCodePoint(source.codePointAt(index));
+    tokens.push({ text, literal: false });
+    index += text.length;
+  }
+  return tokens;
+}
+
+// Flanking is decided by the source characters around a delimiter run; a code
+// span borders its neighbours with a backtick.
+function markDelimiterRuns(tokens) {
+  const charOf = (token) => (token === undefined ? undefined : token.code !== undefined ? '`' : token.text);
+  for (let start = 0; start < tokens.length;) {
+    const char = tokens[start].literal ? null : tokens[start].text;
+    if (!['*', '_', '~'].includes(char)) { start++; continue; }
+    let end = start;
+    while (tokens[end] && !tokens[end].literal && tokens[end].text === char) end++;
+    const before = charOf(tokens[start - 1]);
+    const after = charOf(tokens[end]);
+    const left = !isWhitespace(after) && (!isPunctuation(after) || isWhitespace(before) || isPunctuation(before));
+    const right = !isWhitespace(before) && (!isPunctuation(before) || isWhitespace(after) || isPunctuation(after));
+    const run = {
+      char,
+      length: end - start,
+      tokens: tokens.slice(start, end),
+      canOpen: char === '_' ? left && (!right || isPunctuation(before)) : left,
+      canClose: char === '_' ? right && (!left || isPunctuation(after)) : right,
+    };
+    for (const token of run.tokens) token.run = run;
+    start = end;
+  }
+}
+
+const syntax = (token, char) => token?.text === char && !token.literal;
+
+// An inline link or image `[label](destination "title")` starting at `open`.
+function linkAt(tokens, open) {
+  let depth = 0;
+  let close = -1;
+  for (let index = open; index < tokens.length && close < 0; index++) {
+    if (syntax(tokens[index], '[')) depth++;
+    else if (syntax(tokens[index], ']') && --depth === 0) close = index;
+  }
+  if (close < 0 || !syntax(tokens[close + 1], '(')) return null;
+  depth = 0;
+  for (let index = close + 1; index < tokens.length; index++) {
+    if (syntax(tokens[index], '(')) depth++;
+    else if (syntax(tokens[index], ')') && --depth === 0) {
+      const destination = tokens.slice(close + 2, index).map((token) => token.code ?? token.text).join('');
+      if (!/^\s*(?:<[^<>\n]*>|[^\s<][^\s]*)?(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*$/.test(destination)) return null;
+      return { label: tokens.slice(open + 1, close), end: index + 1 };
+    }
+  }
+  return null;
+}
+
+// Match emphasis and strikethrough delimiters as CommonMark's
+// process-emphasis procedure and GFM's strikethrough extension do, marking
+// every consumed delimiter character `removed`.
+function matchEmphasis(tokens) {
+  const runs = [...new Set(tokens.map((token) => token.run).filter(Boolean))];
+  for (const run of runs) run.remaining = [...run.tokens];
+  for (let closerIndex = 0; closerIndex < runs.length; closerIndex++) {
+    const closer = runs[closerIndex];
+    while (closer.canClose && closer.remaining.length) {
+      let openerIndex = closerIndex - 1;
+      for (; openerIndex >= 0; openerIndex--) {
+        const opener = runs[openerIndex];
+        if (opener.char !== closer.char || !opener.canOpen || !opener.remaining.length) continue;
+        if (closer.char === '~') {
+          if (opener.length === closer.length && opener.length <= 2) break;
+          continue;
+        }
+        const oddMatch = (opener.canClose || closer.canOpen) && (opener.length + closer.length) % 3 === 0
+          && !(opener.length % 3 === 0 && closer.length % 3 === 0);
+        if (!oddMatch) break;
+      }
+      if (openerIndex < 0) break;
+      const opener = runs[openerIndex];
+      const used = closer.char === '~' ? closer.length
+        : opener.remaining.length >= 2 && closer.remaining.length >= 2 ? 2 : 1;
+      for (const token of opener.remaining.splice(-used)) token.removed = true;
+      for (const token of closer.remaining.splice(0, used)) token.removed = true;
+      for (const between of runs.slice(openerIndex + 1, closerIndex)) between.remaining = [];
+    }
+  }
+}
+
+// The plain text GitHub renders for inline Markdown tokens.
+function renderedText(tokens) {
+  const reduced = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const image = syntax(tokens[index], '!') && syntax(tokens[index + 1], '[');
+    const link = syntax(tokens[index + (image ? 1 : 0)], '[') ? linkAt(tokens, index + (image ? 1 : 0)) : null;
+    if (link) {
+      reduced.push({ code: renderedText(link.label) });
+      index = link.end - 1;
+    } else {
+      reduced.push(tokens[index]);
+    }
+  }
+  matchEmphasis(reduced);
+  return reduced.filter((token) => !token.removed).map((token) => token.code ?? token.text).join('');
+}
+
+// github-slugger: lowercase, keep letters, marks, numbers, `_`, `-` and spaces,
+// then turn each space into `-`.
+const slug = (text) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\- ]/gu, '').replace(/ /g, '-');
+
+function headingAnchor(heading) {
+  const tokens = inlineTokens(heading);
+  markDelimiterRuns(tokens);
+  return slug(renderedText(tokens));
+}
+
 function headingIds(markdown) {
   const ids = new Set();
   const counts = new Map();
-  for (const match of withoutFences(markdown).matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gm)) {
-    const base = match[1].toLowerCase().replace(/[`*_~]/g, '')
-      .replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  for (const match of withoutFences(markdown).matchAll(/^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm)) {
+    const base = headingAnchor(match[1]);
     const count = counts.get(base) ?? 0;
     counts.set(base, count + 1);
     ids.add(count ? `${base}-${count}` : base);

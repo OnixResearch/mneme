@@ -251,6 +251,46 @@ test('generated build directories are excluded without ignoring source links', a
   fails(f.run(), /docs\/source\.md: missing local link missing-file\.md/);
 });
 
+test('heading anchors follow GitHub rendering of inline Markdown', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/headings.md', [
+    '## `max_rows` limit',
+    '## snake_case and _emphasis_',
+    '## See [the docs](a.md) here',
+    '## Library API (`mneme_cli::globalworkspace`)',
+    '## Bounded Why-Not provenance (`explain_missing`)',
+    '## Look ![alt text](img.png)',
+    '## ``a ` b`` and **strong** ~~struck~~ \\_escaped\\_',
+    '## Repeated',
+    '## Repeated',
+    '## Repeated',
+  ].join('\n\n'));
+  await f.write('docs/benchmarks.md', '# Benchmarks\n\n## LongMemEval_S\n');
+  await f.write('docs/a.md', '# A\n');
+  await f.write('docs/img.png', '');
+  const anchors = [
+    'max_rows-limit', 'snake_case-and-emphasis', 'see-the-docs-here',
+    'library-api-mneme_cliglobalworkspace', 'bounded-why-not-provenance-explain_missing',
+    'look-alt-text', 'a--b-and-strong-struck-_escaped_', 'repeated', 'repeated-1', 'repeated-2',
+  ];
+  await f.write('README.md', [
+    ...anchors.map((anchor) => `[${anchor}](docs/headings.md#${anchor})`),
+    '[LongMemEval_S](docs/benchmarks.md#longmemeval_s)',
+  ].join('\n'));
+  succeeds(f.run());
+
+  // Anchors from deleting every `_`, backtick, `*` and `~` before slugging.
+  const stale = ['maxrows-limit', 'snakecase-and-emphasis', 'library-api-mnemecliglobalworkspace',
+    'bounded-why-not-provenance-explainmissing', 'see-the-docsamd-here', 'repeated-3'];
+  await f.write('README.md', [
+    ...stale.map((anchor) => `[${anchor}](docs/headings.md#${anchor})`),
+    '[LongMemEvalS](docs/benchmarks.md#longmemevals)',
+  ].join('\n'));
+  const result = f.run();
+  for (const anchor of stale) fails(result, new RegExp(`missing Markdown anchor docs/headings\\.md#${anchor}$`, 'm'));
+  fails(result, /missing Markdown anchor docs\/benchmarks\.md#longmemevals$/m);
+});
+
 test('a change may archive deltas for several capabilities', async (t) => {
   const f = await fixture(t);
   const second = 'second';
