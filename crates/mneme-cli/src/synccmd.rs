@@ -2,7 +2,13 @@
 
 use clap::{Subcommand, ValueEnum};
 
+mod doctor;
+mod relay;
 mod staging;
+
+/// Bound on each private-relay probe `sync serve` and `sync pull` make when
+/// choosing among `--relay-url`s.
+const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Address lookup / discovery mode for `mneme sync`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -93,6 +99,8 @@ pub(crate) enum Command {
     Serve(ServeArgs),
     /// Pull a scope from an authorized peer, verify over Iroh/Mneme, and ingest locally.
     Pull(PullArgs),
+    /// Diagnose identity, relay policy, peer path, and sync state without reading note text.
+    Doctor(doctor::DoctorArgs),
 }
 
 #[derive(Subcommand)]
@@ -275,6 +283,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Status { root, state_dir } => run_status(&root, state_dir),
         Command::Serve(args) => run_serve(args),
         Command::Pull(args) => run_pull(args),
+        Command::Doctor(args) => doctor::run_doctor(args),
     }
 }
 
@@ -296,8 +305,14 @@ pub(crate) struct ServeArgs {
     )]
     identity: Option<std::path::PathBuf>,
     /// Disable Iroh relays even when using `--discovery mdns-dht`.
-    #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+    #[arg(
+        long = "no-relay",
+        visible_alias = "iroh-no-relay",
+        conflicts_with = "relay_mode"
+    )]
     no_relay: bool,
+    #[command(flatten)]
+    relay: relay::RelayArgs,
     /// Discovery mode (`mdns` offline-first by default).
     #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
     discovery: DiscoveryArg,
@@ -342,8 +357,14 @@ pub(crate) struct PullArgs {
     )]
     identity: Option<std::path::PathBuf>,
     /// Disable Iroh relays even when using `--discovery mdns-dht`.
-    #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+    #[arg(
+        long = "no-relay",
+        visible_alias = "iroh-no-relay",
+        conflicts_with = "relay_mode"
+    )]
     no_relay: bool,
+    #[command(flatten)]
+    relay: relay::RelayArgs,
     /// Discovery mode (`mdns` offline-first by default).
     #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
     discovery: DiscoveryArg,
@@ -1087,12 +1108,36 @@ fn open_serve_security(
 fn transport_modes(
     discovery: DiscoveryArg,
     no_relay: bool,
-) -> (mneme_sync::DiscoveryMode, mneme_sync::RelayPreference) {
+    relay_args: &relay::RelayArgs,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(mneme_sync::DiscoveryMode, mneme_sync::RelayPreference), crate::CliError> {
     let (mode, mut relay) = discovery.into_modes();
     if no_relay {
         relay = mneme_sync::RelayPreference::Disabled;
     }
-    (mode, relay)
+    let preference =
+        relay::RelayPreference::from_args(relay_args).map_err(crate::CliError::Message)?;
+    if let Some(preference) = preference {
+        let probes = if preference.needs_probe() {
+            rt.block_on(relay::probe_relays(
+                preference.relay_urls(),
+                RELAY_PROBE_TIMEOUT,
+            ))
+        } else {
+            Vec::new()
+        };
+        let selection = preference.select(&probes);
+        if selection.status == relay::SelectionStatus::FailClosedBlocked {
+            report_sync_warning(
+                Err::<(), _>(
+                    "no private relay answered; the relay path stays blocked and the public n0 relays are not used",
+                ),
+                "relay",
+            )?;
+        }
+        relay = selection.engine;
+    }
+    Ok((mode, relay))
 }
 
 fn trusted_root_set(
@@ -1170,13 +1215,16 @@ struct ServeInputs {
 }
 
 fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let inputs = prepare_serve(args)?;
     let rt = runtime()?;
+    let inputs = prepare_serve(args, &rt)?;
     rt.block_on(serve_until_stopped(inputs))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn prepare_serve(args: ServeArgs) -> Result<ServeInputs, crate::CliError> {
+fn prepare_serve(
+    args: ServeArgs,
+    rt: &tokio::runtime::Runtime,
+) -> Result<ServeInputs, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
     let scope = crate::parse_scope_id(&args.scope)?;
     let security = open_serve_security(&paths, args.identity)?;
@@ -1184,7 +1232,7 @@ fn prepare_serve(args: ServeArgs) -> Result<ServeInputs, crate::CliError> {
     // `publish_workspace` exports a portable bundle pinned by the workspace's shared commit lock.
     let served = open_serve_workspace(&args.root, &paths, scope)?;
     let bootstrap = bootstrap_peers(&args.bootstrap)?;
-    let (discovery, relay) = transport_modes(args.discovery, args.no_relay);
+    let (discovery, relay) = transport_modes(args.discovery, args.no_relay, &args.relay, rt)?;
     Ok(ServeInputs {
         node: serve_node(security, trusted_roots, discovery, relay),
         served,
@@ -1382,10 +1430,15 @@ struct PullTransport {
 }
 
 impl PullTransport {
-    fn open(discovery: DiscoveryArg, no_relay: bool) -> Result<Self, crate::CliError> {
-        let (discovery, relay) = transport_modes(discovery, no_relay);
+    fn open(
+        discovery: DiscoveryArg,
+        no_relay: bool,
+        relay_args: &relay::RelayArgs,
+    ) -> Result<Self, crate::CliError> {
+        let runtime = runtime()?;
+        let (discovery, relay) = transport_modes(discovery, no_relay, relay_args, &runtime)?;
         Ok(Self {
-            runtime: runtime()?,
+            runtime,
             discovery,
             relay,
         })
@@ -1421,7 +1474,7 @@ fn prepare_pull(
     let custody = pull_custody(&paths, &args.destination)?;
     let security = open_sync_security(&paths, args.identity.take())?;
     let cap_token = load_pull_capability(args.cap.as_deref())?;
-    let transport = PullTransport::open(args.discovery, args.no_relay)?;
+    let transport = PullTransport::open(args.discovery, args.no_relay, &args.relay)?;
     let plan = PullPlan {
         destination: std::mem::take(&mut args.destination),
         state_dir: paths.state_dir,
