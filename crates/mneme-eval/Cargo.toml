@@ -38,5 +38,9 @@ blake3.workspace = true
 name = "first-journey-stages"
 path = "examples/first_journey_stages.rs"
 
+[[example]]
+name = "epistemic-benchmark"
+path = "examples/epistemic_benchmark.rs"
+
 [lints]
 workspace = true
