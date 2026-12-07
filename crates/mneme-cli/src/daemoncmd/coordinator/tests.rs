@@ -1,7 +1,5 @@
 //! Deadline boundaries that need the engine's own workspace lock.
 
-use std::sync::atomic::Ordering;
-
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A fresh workspace, a session granting `project:cedar`, and its coordinator.
@@ -64,7 +62,7 @@ fn a_read_whose_budget_ran_out_waiting_for_the_guard_runs_no_engine_work() -> Te
     let deadline = super::super::wire::Deadline::default();
     let budget = deadline.clone();
     let reading = std::sync::Arc::clone(&fixture.coordinator);
-    let scope = cedar()?;
+    let admission = fixture.coordinator.admit(&cedar()?)?;
     let reader = std::thread::spawn(move || {
         let command = mneme_api::ApiCommand::Capabilities {
             request_id: "late".to_owned(),
@@ -74,7 +72,7 @@ fn a_read_whose_budget_ran_out_waiting_for_the_guard_runs_no_engine_work() -> Te
             canonical: "capabilities",
             deadline: &budget,
         };
-        reading.execute(&scope, &call)
+        reading.execute(&admission, &call)
     });
     // The reader is now waiting in the engine's blocking shared lock; its
     // budget runs out before the exclusive holder lets it through.
@@ -88,7 +86,7 @@ fn a_read_whose_budget_ran_out_waiting_for_the_guard_runs_no_engine_work() -> Te
         .core
         .counters
         .misses
-        .load(Ordering::Relaxed);
+        .load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(misses, 0, "engine work ran after the budget passed");
     Ok(())
 }
@@ -111,7 +109,8 @@ fn an_expired_write_is_never_admitted_or_started() -> TestResult {
         canonical: "",
         deadline: &budget,
     };
-    let admitted = fixture.coordinator.execute(&cedar()?, &call);
+    let admission = fixture.coordinator.admit(&cedar()?)?;
+    let admitted = fixture.coordinator.execute(&admission, &call);
     assert!(admitted.text.contains("not executed"), "{}", admitted.text);
 
     // A job whose budget passed after admission is withdrawn by the writer
@@ -137,8 +136,39 @@ fn an_expired_write_is_never_admitted_or_started() -> TestResult {
         .core
         .counters
         .writes
-        .load(Ordering::Relaxed);
+        .load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(writes, 0, "an expired write was executed");
     assert_eq!(revision(&fixture.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn expiry_and_start_of_a_queued_write_are_one_decision() -> TestResult {
+    for _ in 0..1000 {
+        let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(super::QUEUED));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (starting, ready) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&barrier),
+        );
+        let writer = std::thread::spawn(move || {
+            ready.wait();
+            super::start(&starting)
+        });
+        barrier.wait();
+        let is_expired = super::expire(&state);
+        let is_started = writer.join().map_err(|_| "the writer stopped")?;
+        assert_ne!(
+            is_started, is_expired,
+            "expiry and start did not exclude each other"
+        );
+        let settled = state.load(std::sync::atomic::Ordering::Acquire);
+        let expected = if is_started {
+            super::STARTED
+        } else {
+            super::EXPIRED
+        };
+        assert_eq!(settled, expected);
+    }
     Ok(())
 }

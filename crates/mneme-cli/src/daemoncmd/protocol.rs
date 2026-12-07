@@ -18,8 +18,12 @@ const MAX_FRAME_BYTES: u32 = 4 * 1024 * 1024;
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 
-fn max_frame_bytes() -> usize {
-    MAX_FRAME_BYTES as usize
+/// Whether `length` bytes exceed [`MAX_FRAME_BYTES`], compared without a
+/// platform-dependent cast.
+fn over_frame_limit(length: usize) -> bool {
+    u32::try_from(length)
+        .ok()
+        .is_none_or(|length| length > MAX_FRAME_BYTES)
 }
 
 /// What a request frame asks the daemon to do.
@@ -125,17 +129,16 @@ impl FrameReader {
     }
 
     fn take_line(&mut self) -> Result<Option<String>, String> {
-        let limit = max_frame_bytes();
         let unscanned = self.pending.get(self.scanned..).unwrap_or_default();
         let Some(offset) = unscanned.iter().position(|byte| *byte == b'\n') else {
             self.scanned = self.pending.len();
-            if self.pending.len() > limit {
+            if over_frame_limit(self.pending.len()) {
                 return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
             }
             return Ok(None);
         };
         let end = self.scanned.saturating_add(offset);
-        if end > limit {
+        if over_frame_limit(end) {
             return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
         }
         let mut line: Vec<u8> = self.pending.drain(..=end).collect();
@@ -147,17 +150,22 @@ impl FrameReader {
     }
 }
 
+/// One frame and its newline as bytes, refused over [`MAX_FRAME_BYTES`].
+pub(super) fn encode_frame(frame: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec(frame).map_err(|error| format!("encode: {error}"))?;
+    if over_frame_limit(bytes.len()) {
+        return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
+    }
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Write one frame and its newline.
 pub(super) fn write_frame<S: super::wire::Timed>(
     stream: &mut S,
     frame: &serde_json::Value,
 ) -> Result<(), String> {
-    let mut bytes = serde_json::to_vec(frame).map_err(|error| format!("encode: {error}"))?;
-    if bytes.len() > max_frame_bytes() {
-        return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
-    }
-    bytes.push(b'\n');
-    super::wire::write_all(stream, &bytes)
+    super::wire::write_all(stream, &encode_frame(frame)?)
 }
 
 /// Whether `value` encodes to at most `limit` bytes, measured without

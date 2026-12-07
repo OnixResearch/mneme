@@ -67,3 +67,16 @@ fn header_names_are_tokens_and_only_optional_whitespace_is_trimmed() {
         Ok(("host".to_owned(), "127.0.0.1:8080\u{a0}".to_owned()))
     );
 }
+
+#[test]
+fn only_the_complete_json_media_type_is_json() {
+    assert!(super::json_media_type("application/json"));
+    assert!(super::json_media_type("Application/JSON; charset=utf-8"));
+    assert!(super::json_media_type(
+        " \tapplication/json\t ;charset=utf-8"
+    ));
+    assert!(!super::json_media_type("application/jsonx"));
+    assert!(!super::json_media_type("application/json-seq"));
+    assert!(!super::json_media_type("application/json+x; charset=utf-8"));
+    assert!(!super::json_media_type("text/plain; application/json"));
+}

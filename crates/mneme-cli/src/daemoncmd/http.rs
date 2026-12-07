@@ -11,15 +11,20 @@
 //! (header bytes with the blank line counted, header count,
 //! `Content-Length`, one overall deadline) and refused when chunked.
 //! `POST /mcp` answers one JSON-RPC message within the scopes fixed at
-//! startup by `--http-scope`; `GET /events` streams invalidation events as
-//! server-sent events while the session still grants one of those scopes,
-//! rechecked before every event is written; `GET /health` reports only that
-//! the daemon is up.
+//! startup by `--http-scope`, and only when its `Content-Type` media type
+//! (parameters aside) is exactly `application/json`, compared without regard
+//! to case; `GET /events` streams invalidation events as server-sent events
+//! while the session still grants one of those scopes, rechecked after each
+//! event's watchdog is armed and immediately before it is written;
+//! `GET /health` reports only that the daemon is up.
 //!
-//! A generated token is published only after the listener is bound, by
-//! linking a complete private file into place; a file already at its name is
-//! replaced only when the socket's startup lock records it as this socket
-//! name's earlier generated token, and is otherwise refused and left alone.
+//! A generated token is published only after the listener is bound, in a
+//! fresh file created exclusively (never through a symlink, mode `0600`) under
+//! a name of its own (`token-<pid>-<random>.txt`) inside the daemon-owned
+//! `0700` directory `<socket>.tokens/`, and the exact path is announced. No
+//! existing file is ever overwritten, linked over or written to. The file's
+//! device and inode are taken from its own descriptor when it is created, and
+//! shutdown removes it only while its path still names that file.
 
 use sha2::Digest as _;
 
@@ -31,12 +36,8 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MIN_TOKEN_CHARS: usize = 32;
 /// Largest operator-supplied token file read.
 const MAX_TOKEN_FILE_BYTES: u64 = 4 * 1024;
-/// Suffix appended to the socket's file name to name its generated token.
-const TOKEN_FILE_SUFFIX: &str = ".http-token";
-/// What the startup lock records about the generated token it published.
-const TOKEN_RECORD: &str = "mnemed-http-token";
-/// Largest startup-lock record read.
-const MAX_RECORD_BYTES: usize = 256;
+/// Suffix appended to the socket's file name to name its token directory.
+const TOKEN_DIRECTORY_SUFFIX: &str = ".tokens";
 /// The port a `Host` header may omit.
 const DEFAULT_HTTP_PORT: u16 = 80;
 /// The blank line ending a request head.
@@ -49,21 +50,12 @@ pub(super) struct Endpoint {
     pub(super) generated: Option<Generated>,
 }
 
-/// A token file this daemon published, withdrawn when dropped.
-pub(super) struct Generated(Retirement);
-
-/// How to withdraw a published token file: only while it is still the file
-/// that was published.
-#[derive(Clone)]
-pub(super) struct Retirement {
-    path: std::path::PathBuf,
-    device: u64,
-    inode: u64,
-}
+/// A token file this daemon created, withdrawn when dropped.
+pub(super) struct Generated(super::server::Owned);
 
 impl Generated {
     /// What a shutdown path needs to withdraw the token.
-    pub(super) fn retirement(&self) -> Retirement {
+    pub(super) fn retirement(&self) -> super::server::Owned {
         self.0.clone()
     }
 }
@@ -71,18 +63,6 @@ impl Generated {
 impl Drop for Generated {
     fn drop(&mut self) {
         self.0.withdraw();
-    }
-}
-
-impl Retirement {
-    /// Remove the published token unless something else now holds its name.
-    pub(super) fn withdraw(&self) {
-        use std::os::unix::fs::MetadataExt as _;
-        let published = std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == (self.device, self.inode));
-        if published && let Err(error) = std::fs::remove_file(&self.path) {
-            eprintln!("mnemed: remove token file: {error}");
-        }
     }
 }
 
@@ -113,7 +93,7 @@ struct Refusal {
 pub(super) fn start(
     args: &super::ServeArgs,
     coordinator: &std::sync::Arc<super::coordinator::Coordinator>,
-    (socket, lock): (&std::path::Path, &std::fs::File),
+    socket: &std::path::Path,
 ) -> Result<Option<Endpoint>, super::DaemonError> {
     let Some(address) = args.http else {
         return Ok(None);
@@ -132,8 +112,8 @@ pub(super) fn start(
     let (token, token_file, generated) = match args.token_file.as_deref() {
         Some(path) => (read_token(path)?, path.to_path_buf(), None),
         None => {
-            let (token, generated) = publish_token(socket, lock)?;
-            (token, generated.0.path.clone(), Some(generated))
+            let (token, generated) = publish_token(socket)?;
+            (token, generated.0.path().to_path_buf(), Some(generated))
         }
     };
     let http = std::sync::Arc::new(Http {
@@ -219,7 +199,10 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
         .read_to_end(&mut bytes)
         .map_err(|error| failure(format!("read: {error}")))?;
     let text = String::from_utf8(bytes).map_err(|_| failure("is not UTF-8".to_owned()))?;
-    if text.len() as u64 > MAX_TOKEN_FILE_BYTES {
+    let is_oversized = u64::try_from(text.len())
+        .ok()
+        .is_none_or(|length| length > MAX_TOKEN_FILE_BYTES);
+    if is_oversized {
         return Err(failure("is too large to hold one token".to_owned()));
     }
     let token = text.trim().to_owned();
@@ -231,49 +214,60 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
     Ok(token)
 }
 
-/// Publish a fresh per-run token beside the socket, mode `0600`.
+/// Create a fresh per-run token file, mode `0600`, in the daemon-owned
+/// `<socket>.tokens/` directory.
 ///
-/// The file is named after the socket (`<socket>.http-token`), whose startup
-/// lock this daemon holds. The token is written and synced to a new private
-/// file first and then linked into place, so it appears whole or not at all.
-/// A file already at that name is replaced only when the startup lock records
-/// it (by device and inode, still a private regular file of this user) as the
-/// token an earlier run of this socket name published; anything else there is
-/// refused and left untouched.
-fn publish_token(
-    socket: &std::path::Path,
-    lock: &std::fs::File,
-) -> Result<(String, Generated), super::DaemonError> {
-    use std::os::unix::fs::MetadataExt as _;
+/// The name (`token-<pid>-<random>.txt`) is new to this run and the file is
+/// created exclusively without following a symlink, so nothing already there
+/// is touched; its identity comes from the created descriptor itself.
+fn publish_token(socket: &std::path::Path) -> Result<(String, Generated), super::DaemonError> {
+    use std::io::Write as _;
     let token = fresh_hex()?;
+    let directory = token_directory(socket)?;
+    let unique = fresh_hex()?;
+    let name = format!(
+        "token-{}-{}.txt",
+        std::process::id(),
+        unique.get(..16).unwrap_or(&unique)
+    );
+    let path = directory.join(name);
+    let shown = path.display().to_string();
+    let failure = |detail: String| super::DaemonError::new(format!("token file {shown}: {detail}"));
+    let descriptor = rustix::fs::open(
+        &path,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .map_err(|error| failure(format!("create: {error}")))?;
+    let mut file = std::fs::File::from(descriptor);
+    let created = file
+        .metadata()
+        .map_err(|error| failure(format!("inspect: {error}")))?;
+    let generated = Generated(super::server::Owned::new(path, &created));
+    // From here a failure drops `generated`, which removes the file it created.
+    writeln!(file, "{token}")
+        .and_then(|()| file.sync_all())
+        .map_err(|error| failure(format!("write: {error}")))?;
+    Ok((token, generated))
+}
+
+/// The daemon-owned `0700` directory `<socket>.tokens/`, created when absent;
+/// an existing one must be private to this user.
+fn token_directory(socket: &std::path::Path) -> Result<std::path::PathBuf, super::DaemonError> {
     let mut name = socket
         .file_name()
         .ok_or_else(|| super::DaemonError::new("the socket path names no file"))?
         .to_owned();
-    name.push(TOKEN_FILE_SUFFIX);
-    let path = socket.with_file_name(&name);
-    let shown = path.display().to_string();
-    let failure = |detail: String| super::DaemonError::new(format!("token file {shown}: {detail}"));
-    name.push(format!(".{}.tmp", fresh_hex()?));
-    let staged = socket.with_file_name(name);
-    stage(&staged, &token).map_err(|error| failure(format!("stage: {error}")))?;
-    let linked = link_into_place(&staged, &path, lock);
-    match std::fs::remove_file(&staged) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            eprintln!("mnemed: remove staged token file: {error}");
-        }
-        _ => {}
-    }
-    linked.map_err(failure)?;
-    let metadata =
-        std::fs::symlink_metadata(&path).map_err(|error| failure(format!("inspect: {error}")))?;
-    let generated = Generated(Retirement {
-        path,
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    });
-    record(lock, &generated.0).map_err(|error| failure(format!("record: {error}")))?;
-    Ok((token, generated))
+    name.push(TOKEN_DIRECTORY_SUFFIX);
+    let directory = socket.with_file_name(name);
+    super::server::private_directory(&directory).map_err(|detail| {
+        super::DaemonError::new(format!("token directory {}: {detail}", directory.display()))
+    })?;
+    Ok(directory)
 }
 
 /// 32 fresh random bytes as lowercase hex.
@@ -282,67 +276,6 @@ fn fresh_hex() -> Result<String, super::DaemonError> {
     getrandom::fill(&mut bytes)
         .map_err(|error| super::DaemonError::new(format!("token entropy: {error}")))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-/// Write `token` to a new private file at `staged` and sync it.
-fn stage(staged: &std::path::Path, token: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(staged)?;
-    writeln!(file, "{token}").and_then(|()| file.sync_all())
-}
-
-/// Link the staged token to `path`, replacing only this socket name's
-/// recorded earlier token.
-fn link_into_place(
-    staged: &std::path::Path,
-    path: &std::path::Path,
-    lock: &std::fs::File,
-) -> Result<(), String> {
-    match std::fs::hard_link(staged, path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if recorded_earlier_token(path, lock) {
-                std::fs::rename(staged, path).map_err(|error| format!("replace: {error}"))
-            } else {
-                Err("exists and is not a token this daemon published; \
-                     remove it or pass --token-file"
-                    .to_owned())
-            }
-        }
-        Err(error) => Err(format!("publish: {error}")),
-    }
-}
-
-/// Whether `path` is the private regular file the startup lock records as
-/// this socket name's earlier generated token.
-fn recorded_earlier_token(path: &std::path::Path, lock: &std::fs::File) -> bool {
-    use std::os::unix::fs::{FileExt as _, MetadataExt as _};
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    let private = metadata.file_type().is_file()
-        && metadata.uid() == rustix::process::getuid().as_raw()
-        && metadata.mode() & 0o777 == 0o600;
-    let mut buffer = [0_u8; MAX_RECORD_BYTES];
-    let Ok(read) = lock.read_at(&mut buffer, 0) else {
-        return false;
-    };
-    let expected = format!("{TOKEN_RECORD} {} {}\n", metadata.dev(), metadata.ino());
-    private && buffer.get(..read) == Some(expected.as_bytes())
-}
-
-/// Record the published token's identity in the startup lock.
-fn record(lock: &std::fs::File, published: &Retirement) -> std::io::Result<()> {
-    use std::os::unix::fs::FileExt as _;
-    let line = format!("{TOKEN_RECORD} {} {}\n", published.device, published.inode);
-    lock.set_len(0)?;
-    lock.write_all_at(line.as_bytes(), 0)?;
-    lock.sync_data()
 }
 
 fn accept(listener: &std::net::TcpListener, http: &std::sync::Arc<Http>) {
@@ -441,8 +374,7 @@ fn mcp(
     request: &Request,
     deadline: &super::wire::Deadline,
 ) {
-    let json = header(request, "content-type")
-        .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"));
+    let json = header(request, "content-type").is_some_and(json_media_type);
     if !json {
         respond_text(stream, 415, "content type must be application/json");
         return;
@@ -462,6 +394,7 @@ fn mcp(
     let binding = super::mcp::Binding {
         coordinator: &http.coordinator,
         scopes: &http.scopes,
+        admitted: None,
         deadline,
     };
     let reply = super::mcp::handle(&binding, &message);
@@ -476,6 +409,17 @@ fn mcp(
     }
 }
 
+/// Whether a `Content-Type` value's media type, its parameters and optional
+/// whitespace aside, is `application/json` (RFC 9110 §8.3.1).
+fn json_media_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(optional_whitespace)
+        .eq_ignore_ascii_case("application/json")
+}
+
 /// Whether the session still grants one of the endpoint's scopes.
 fn granted(http: &Http) -> bool {
     http.scopes
@@ -484,9 +428,10 @@ fn granted(http: &Http) -> bool {
 }
 
 /// Stream invalidation events as server-sent events while the session still
-/// grants one of the endpoint's scopes, checked again immediately before every
-/// write (the first included); the peer's departure ends the stream when a
-/// bounded event or keepalive write fails.
+/// grants one of the endpoint's scopes: every chunk, the first included, is
+/// prepared and its watchdog armed first, and the grant is checked again
+/// immediately before it is written; the peer's departure ends the stream
+/// when a bounded event or keepalive write fails.
 fn events(mut stream: std::net::TcpStream, http: &Http) {
     let live = || {
         if granted(http) {
@@ -506,15 +451,14 @@ fn events(mut stream: std::net::TcpStream, http: &Http) {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     let mut chunk = format!("{head}event: ready\ndata: {ready}\n\n");
     loop {
-        if live().is_err() {
-            return;
-        }
         // Each event write is bounded by its own watchdog.
-        let written = super::wire::Watchdog::arm(&stream)
-            .and_then(|_watchdog| super::wire::write_all(&mut stream, chunk.as_bytes()));
-        if written.is_err() {
+        let Ok(watchdog) = super::wire::Watchdog::arm(&stream) else {
+            return;
+        };
+        if live().is_err() || super::wire::write_all(&mut stream, chunk.as_bytes()).is_err() {
             return;
         }
+        drop(watchdog);
         chunk = match events.next(live) {
             super::events::Next::Event(event) => format!("event: invalidate\ndata: {event}\n\n"),
             super::events::Next::Keepalive => ": keepalive\n\n".to_owned(),

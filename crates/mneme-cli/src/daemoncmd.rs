@@ -3,8 +3,9 @@
 //! One process keeps one hot [`coordinator::Coordinator`] per workspace root:
 //! warm read results keyed by the authoritative state (revision, eligibility
 //! generation, restore gate and a custody digest over suppressions and key
-//! punctures), scope and request, held as encoded bytes and bound to the
-//! identity of every payload file, a shared verified-record cache, concurrent
+//! punctures), scope and request, held as encoded bytes and bound to a
+//! complete manifest of the payload and key-tree files that is captured again
+//! for every warm hit, a shared verified-record cache, concurrent
 //! readers over SQLite WAL, and one serialized writer so concurrent clients
 //! never contend for the SQLite write lock. Every read takes the workspace
 //! eligibility guard first and then observes that state on a handle opened
@@ -32,6 +33,8 @@ mod events;
 mod http;
 #[path = "daemoncmd/mcp.rs"]
 mod mcp;
+#[path = "daemoncmd/payloads.rs"]
+mod payloads;
 #[path = "daemoncmd/protocol.rs"]
 mod protocol;
 #[path = "daemoncmd/proxy.rs"]

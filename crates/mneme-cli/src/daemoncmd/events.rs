@@ -78,10 +78,10 @@ impl Hub {
             .retain(|(_, subscriber)| subscriber.try_send(event.clone()).is_ok());
     }
 
-    /// The registered subscriber count.
-    pub(super) fn count(&self) -> u32 {
-        // Bounded by MAX_SUBSCRIBERS, which fits in u32.
-        lock(&self.registry).senders.len() as u32
+    /// The registered subscriber count; `None` only where it cannot be
+    /// represented, which [`MAX_SUBSCRIBERS`] rules out.
+    pub(super) fn count(&self) -> Option<u32> {
+        u32::try_from(lock(&self.registry).senders.len()).ok()
     }
 }
 

@@ -4,6 +4,9 @@
 //! whose scope is outside the binding is refused before execution, and the
 //! command then runs on a session authorized for that one scope only, so no
 //! argument, header or document member can widen what a connection reaches.
+//! A transport that already admitted its one scope passes that admission in,
+//! so the session is read once per request; otherwise the command's scope is
+//! admitted here, once.
 //! A tool answer arrives already encoded, once, within its budget; the frame
 //! around it is measured without materializing its encoding, and one that
 //! would exceed [`MAX_MESSAGE_BYTES`] is replaced by a JSON-RPC error that is
@@ -29,6 +32,8 @@ pub(super) const INTERNAL_ERROR: i64 = -32603;
 pub(super) struct Binding<'a> {
     pub(super) coordinator: &'a super::coordinator::Coordinator,
     pub(super) scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
+    /// The admission the transport already holds for its one scope.
+    pub(super) admitted: Option<&'a super::coordinator::Admission>,
     pub(super) deadline: &'a super::wire::Deadline,
 }
 
@@ -183,12 +188,26 @@ fn call_tool(
     let Some(scope) = bound_scope(binding.scopes, &command) else {
         return unfenced(refusal(&mneme_api::ApiError::denied()));
     };
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
     let call = super::coordinator::Call {
         command: &command,
         canonical: &canonical,
         deadline: binding.deadline,
     };
-    let answer = binding.coordinator.execute(&scope, &call);
+    let answer = binding.coordinator.execute(admission, &call);
     Ok((tool_result(answer.text, answer.ok), answer.fence))
 }
 
@@ -231,7 +250,13 @@ fn command_document(
     let text = match arguments.and_then(|arguments| arguments.get("document")) {
         Some(serde_json::Value::String(text)) => text.clone(),
         Some(document @ serde_json::Value::Object(_)) => document.to_string(),
-        _ => {
+        None
+        | Some(
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_),
+        ) => {
             return Err(mneme_api::ApiError::invalid(
                 "mneme_command needs a document object or string",
             ));

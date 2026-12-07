@@ -636,17 +636,29 @@ fn assert_unauthenticated_refused(endpoint: &Endpoint) -> TestResult {
     Ok(())
 }
 
-/// Assert the generated token is a private file named after the socket, so
-/// two daemons with different socket names in one directory never share one.
+/// Assert the generated token is a private per-run file inside the private
+/// directory named after the socket, so two daemons with different socket
+/// names in one directory never share one.
 fn assert_generated_token_file(daemon: &Daemon) -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
     let token_name = daemon.token_file()?;
-    assert_eq!(
-        token_name.file_name().and_then(std::ffi::OsStr::to_str),
-        Some("mnemed.sock.http-token")
-    );
+    let directory = token_name
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str);
+    assert_eq!(directory, Some("mnemed.sock.tokens"));
+    let name = token_name
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| fail("no token file name"))?;
+    let prefix = format!("token-{}-", daemon.child.id());
+    assert!(name.starts_with(&prefix), "{name}");
     let mode = std::fs::metadata(token_name)?.permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    let directory_mode = std::fs::metadata(daemon.token_file()?.with_file_name(""))?
+        .permissions()
+        .mode();
+    assert_eq!(directory_mode & 0o777, 0o700);
     Ok(())
 }
 
@@ -1082,8 +1094,11 @@ fn subscriptions_need_a_live_grant_and_free_their_slot_when_the_peer_leaves() ->
     drop(held);
     let mut admitted = None;
     for _ in 0..100 {
-        let (reader, first) = socket_subscribe(&vault.socket, Some(CEDAR))?;
-        if first["ok"] == true {
+        // Until the departed peers' slots are released, the daemon may
+        // refuse and close before this request is even written.
+        if let Ok((reader, first)) = socket_subscribe(&vault.socket, Some(CEDAR))
+            && first["ok"] == true
+        {
             admitted = Some(reader);
             break;
         }
@@ -1353,8 +1368,8 @@ fn a_subscriber_that_closed_its_write_half_still_receives_events() -> TestResult
     }
 }
 
-/// Where `mnemed` publishes its generated token for the vault's socket.
-fn generated_token_path(vault: &Vault) -> TestResult<std::path::PathBuf> {
+/// The vault's private socket directory, created as the daemon would.
+fn socket_directory(vault: &Vault) -> TestResult<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt as _;
     let directory = vault
         .socket
@@ -1364,46 +1379,31 @@ fn generated_token_path(vault: &Vault) -> TestResult<std::path::PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
-    Ok(directory.join("mnemed.sock.http-token"))
+    Ok(directory.to_path_buf())
 }
 
 #[test]
-fn an_operator_file_at_the_generated_token_name_is_never_destroyed() -> TestResult {
+fn startup_never_truncates_the_lock_file_or_touches_another_token() -> TestResult {
+    use std::os::unix::fs::DirBuilderExt as _;
     let vault = Vault::new()?;
-    let path = generated_token_path(&vault)?;
-    std::fs::write(&path, "operator notes\n")?;
-    // The listener cannot bind: startup fails before any token is written.
-    let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let address = taken.local_addr()?.to_string();
-    let diagnostics = refused_start(&vault, &["--http", &address, "--http-scope", CEDAR])?;
-    assert!(diagnostics.contains("bind"), "{diagnostics}");
-    assert_eq!(std::fs::read_to_string(&path)?, "operator notes\n");
-    drop(taken);
-
-    // The listener binds, but the file was never published by this daemon.
-    let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
-    let diagnostics = refused_start(&vault, &http_args)?;
-    assert!(
-        diagnostics.contains("not a token this daemon published"),
-        "{diagnostics}"
-    );
-    assert_eq!(std::fs::read_to_string(&path)?, "operator notes\n");
-    Ok(())
-}
-
-#[test]
-fn a_killed_daemons_generated_token_is_replaced_on_restart() -> TestResult {
-    let vault = Vault::new()?;
+    let directory = socket_directory(&vault)?;
+    let lock = directory.join("mnemed.sock.lock");
+    std::fs::write(&lock, "operator notes\n")?;
+    let tokens = directory.join("mnemed.sock.tokens");
+    std::fs::DirBuilder::new().mode(0o700).create(&tokens)?;
+    let operator = tokens.join("operator.txt");
+    std::fs::write(&operator, "operator token\n")?;
     let http_args = ["--http", "127.0.0.1:0", "--http-scope", CEDAR];
     let first = Daemon::start(&vault, &http_args)?;
-    let stale = first.endpoint()?.token;
+    let stale = first.token_file()?;
+    assert_ne!(stale, operator);
+    assert_eq!(std::fs::read_to_string(&lock)?, "operator notes\n");
     // Killed outright: nothing removes its token file.
     drop(first);
-    assert!(generated_token_path(&vault)?.exists(), "the token vanished");
 
     let second = Daemon::start(&vault, &http_args)?;
+    assert_ne!(second.token_file()?, stale, "a restart reused a token name");
     let endpoint = second.endpoint()?;
-    assert_ne!(endpoint.token, stale);
     let health = HttpCall {
         method: "GET",
         path: "/health",
@@ -1412,6 +1412,123 @@ fn a_killed_daemons_generated_token_is_replaced_on_restart() -> TestResult {
     };
     let (status, body) = http(&endpoint.address, &health)?;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(std::fs::read_to_string(&lock)?, "operator notes\n");
+    assert_eq!(std::fs::read_to_string(&operator)?, "operator token\n");
+    assert!(stale.exists(), "a restart removed another run's token file");
+    Ok(())
+}
+
+#[test]
+fn startup_refuses_a_socket_a_live_service_listens_on() -> TestResult {
+    use std::os::unix::fs::FileTypeExt as _;
+    let vault = Vault::new()?;
+    socket_directory(&vault)?;
+    let service = std::os::unix::net::UnixListener::bind(&vault.socket)?;
+    let diagnostics = refused_start(&vault, &[])?;
+    assert!(diagnostics.contains("address in use"), "{diagnostics}");
+    let kind = std::fs::symlink_metadata(&vault.socket)?.file_type();
+    assert!(kind.is_socket(), "the live service's socket was removed");
+    let reached = std::os::unix::net::UnixStream::connect(&vault.socket);
+    assert!(
+        reached.is_ok(),
+        "the live service no longer listens: {reached:?}"
+    );
+    drop(service);
+    Ok(())
+}
+
+/// Remove every key-tree database behind the ledger; how many were removed.
+fn remove_key_trees(root: &std::path::Path) -> TestResult<u32> {
+    let mut removed = 0_u32;
+    for entry in std::fs::read_dir(root.join("keytree"))? {
+        let path = entry?.path();
+        if path.extension().and_then(std::ffi::OsStr::to_str) == Some("db") {
+            std::fs::remove_file(&path)?;
+            removed = removed.saturating_add(1);
+        }
+    }
+    Ok(removed)
+}
+
+#[test]
+fn a_key_tree_removed_behind_the_ledger_refuses_the_next_encrypted_read() -> TestResult {
+    let vault = Vault::new()?;
+    mneme_store::Workspace::open(&vault.root, system_config())?
+        .enable_scope_encryption(&scope()?)?;
+    let recorded = vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "keytree",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let warm = warm_pinned(&vault, &pinned, "keytree")?;
+    let removed = remove_key_trees(&vault.root)?;
+    assert!(removed > 0, "the encrypted scope has no key tree");
+
+    let (is_error, text) = tool_output(&socket_mcp(&vault.socket, CEDAR, &pinned)?)?;
+    assert!(is_error, "plaintext outlived its key tree: {text}");
+    assert!(
+        !text.contains("SQLite"),
+        "erased content was served: {text}"
+    );
+    // The daemon answers with the engine's own refusal of the undecryptable
+    // payload, computed cold, never a warm copy of the plaintext.
+    let engine = vault.direct(&recall_document(CEDAR)?)?;
+    let engine_text = mneme_core::encode_document_string(&engine.value);
+    assert!(!engine.ok, "the engine decrypted without its key tree");
+    assert_eq!(error_code(&text)?, error_code(&engine_text)?, "{text}");
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
+    assert_eq!(after["state"], warm["state"], "the ledger moved");
+    Ok(())
+}
+
+#[test]
+fn an_added_file_or_symlink_under_blobs_defeats_warm_reuse() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let _daemon = Daemon::start(&vault, &[])?;
+    let pinned = tool_call(
+        1,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "manifest",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let warm = warm_pinned(&vault, &pinned, "manifest")?;
+    let blobs = vault.root.join("blobs");
+    std::fs::write(blobs.join("added"), b"not a payload")?;
+    assert_recalled(&socket_mcp(&vault.socket, CEDAR, &pinned)?, "manifest")?;
+    let added = daemon_status(&vault.socket)?;
+    let hits = counter(&warm, "warmHits")?;
+    assert_eq!(
+        counter(&added, "warmHits")?,
+        hits,
+        "served warm past an added file"
+    );
+
+    std::os::unix::fs::symlink(blobs.join("added"), blobs.join("link"))?;
+    for _ in 0..2 {
+        assert_recalled(&socket_mcp(&vault.socket, CEDAR, &pinned)?, "manifest")?;
+    }
+    let linked = daemon_status(&vault.socket)?;
+    assert_eq!(
+        counter(&linked, "warmHits")?,
+        hits,
+        "served warm past a symlink"
+    );
+    assert_eq!(
+        counter(&linked, "warmEntries")?,
+        0,
+        "a symlinked manifest was cached"
+    );
     Ok(())
 }
 

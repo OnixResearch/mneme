@@ -9,12 +9,18 @@
 //! user (`SO_PEERCRED`), so a socket path another user could replace never
 //! receives a command.
 //!
-//! Every reply is handed to stdout under a deadline: the descriptor is polled
-//! for room and written at most one pipe buffer at a time, so no write can
-//! block past the deadline. An embedded answer's fence is held only for that
-//! bounded handoff; a reply stdout does not take in time is abandoned, the
-//! fence released, and the proxy exits without writing another byte, so a
-//! consumer that stops reading can never hold off a forget.
+//! Every reply to a pipe, socket or terminal is handed to stdout under one
+//! deadline with genuinely non-blocking writes: `O_NONBLOCK` is set on stdout
+//! for the handoff (and its original flags restored afterwards), a write that
+//! finds no room returns `EAGAIN` and waits for room in bounded polls, and no
+//! syscall can wait past the deadline. An embedded answer's fence stays on
+//! the calling thread through the last byte written or the abandonment; a
+//! reply stdout does not take in time is abandoned, the fence released, and
+//! the proxy exits without writing another byte, so a consumer that stops
+//! reading can never hold off a forget. A regular file or block device
+//! ignores `O_NONBLOCK`, so a reply that holds a fence is never written to
+//! one (nor to an unknown descriptor type): the proxy refuses and exits
+//! instead. A reply without a fence is written to a file as usual.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::fd::AsFd as _;
@@ -30,10 +36,6 @@ const CONNECT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Time stdout has to take one reply.
 const STDOUT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Largest write issued once stdout reports room: one pipe buffer
-/// (`PIPE_BUF`), which a pipe reporting room accepts without blocking.
-const STDOUT_CHUNK: usize = 4096;
 
 /// How long one readiness wait lasts before the deadline is looked at again.
 const STDOUT_POLL: rustix::event::Timespec = rustix::event::Timespec {
@@ -110,7 +112,10 @@ pub(super) fn run(args: &super::ProxyArgs) -> Result<std::process::ExitCode, sup
         if read == 0 {
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        let reply = if line.len() as u64 > MAX_LINE_BYTES {
+        let is_oversized = u64::try_from(line.len())
+            .ok()
+            .is_none_or(|length| length > MAX_LINE_BYTES);
+        let reply = if is_oversized {
             discard_line(&mut input, &line)?;
             super::mcp::Reply::from(Some(super::mcp::error_frame(
                 &serde_json::Value::Null,
@@ -122,48 +127,115 @@ pub(super) fn run(args: &super::ProxyArgs) -> Result<std::process::ExitCode, sup
         };
         // An embedded answer's fence is held until it has been handed to
         // stdout, and never past the handoff's deadline.
-        let delivered = reply.frame.as_ref().map_or(Ok(()), emit);
+        let delivered = reply
+            .frame
+            .as_ref()
+            .map_or(Ok(()), |frame| emit(frame, &reply.fence));
         drop(reply.fence);
         delivered.map_err(|error| super::DaemonError::new(format!("stdout: {error}")))?;
     }
 }
 
-/// Hand one reply line to stdout within [`STDOUT_DEADLINE`], or abandon it.
-fn emit(frame: &serde_json::Value) -> Result<(), String> {
+/// Hand one reply line to stdout: within [`STDOUT_DEADLINE`] to a descriptor
+/// that honors `O_NONBLOCK`; to a file only when `fence` holds nothing.
+fn emit(frame: &serde_json::Value, fence: &super::coordinator::Fence) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(frame).map_err(|error| format!("encode: {error}"))?;
     bytes.push(b'\n');
-    let timer = super::wire::Timer::start(STDOUT_DEADLINE)?;
+    let is_fenced = fence.is_held();
     let stdout = std::io::stdout();
     let descriptor = stdout.as_fd();
-    let mut rest = bytes.as_slice();
-    while let Some(chunk) = rest
-        .get(..rest.len().min(STDOUT_CHUNK))
-        .filter(|chunk| !chunk.is_empty())
-    {
+    let stat = rustix::fs::fstat(descriptor).map_err(|error| format!("inspect: {error}"))?;
+    match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+        rustix::fs::FileType::Fifo
+        | rustix::fs::FileType::Socket
+        | rustix::fs::FileType::CharacterDevice => bounded(descriptor, &bytes),
+        rustix::fs::FileType::RegularFile | rustix::fs::FileType::BlockDevice if !is_fenced => {
+            unbounded(descriptor, &bytes)
+        }
+        rustix::fs::FileType::RegularFile
+        | rustix::fs::FileType::BlockDevice
+        | rustix::fs::FileType::Directory
+        | rustix::fs::FileType::Symlink
+        | rustix::fs::FileType::Unknown => Err(
+            "a reply that holds the erasure fence needs a pipe, socket or terminal on stdout, \
+             where its write can be bounded; it was not written"
+                .to_owned(),
+        ),
+    }
+}
+
+/// `O_NONBLOCK` set on a descriptor for as long as this lives; its original
+/// flags are restored when it drops.
+struct NonBlocking<'fd> {
+    descriptor: std::os::fd::BorrowedFd<'fd>,
+    original: rustix::fs::OFlags,
+}
+
+impl<'fd> NonBlocking<'fd> {
+    fn set(descriptor: std::os::fd::BorrowedFd<'fd>) -> Result<Self, String> {
+        let original =
+            rustix::fs::fcntl_getfl(descriptor).map_err(|error| format!("flags: {error}"))?;
+        rustix::fs::fcntl_setfl(descriptor, original | rustix::fs::OFlags::NONBLOCK)
+            .map_err(|error| format!("set non-blocking: {error}"))?;
+        Ok(Self {
+            descriptor,
+            original,
+        })
+    }
+}
+
+impl Drop for NonBlocking<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = rustix::fs::fcntl_setfl(self.descriptor, self.original) {
+            eprintln!("mneme daemon proxy: restore stdout flags: {error}");
+        }
+    }
+}
+
+/// Write all of `bytes` with non-blocking writes, waiting for room in
+/// bounded polls, all within one [`STDOUT_DEADLINE`].
+fn bounded(descriptor: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> Result<(), String> {
+    let _nonblocking = NonBlocking::set(descriptor)?;
+    let timer = super::wire::Timer::start(STDOUT_DEADLINE)?;
+    let mut rest = bytes;
+    while !rest.is_empty() {
         if timer.passed() {
             return Err("the reader did not take the reply in time; it was abandoned".to_owned());
         }
-        if !writable(descriptor)? {
-            continue;
-        }
-        match rustix::io::write(descriptor, chunk) {
+        match rustix::io::write(descriptor, rest) {
             Ok(0) => return Err("stdout closed".to_owned()),
             Ok(written) => rest = rest.get(written..).unwrap_or_default(),
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) => wait_for_room(descriptor)?,
             Err(error) => return Err(error.to_string()),
         }
     }
     Ok(())
 }
 
-/// Whether `descriptor` has room now, waiting at most [`STDOUT_POLL`].
-fn writable(descriptor: std::os::fd::BorrowedFd<'_>) -> Result<bool, String> {
+/// Write all of `bytes` to a file, which takes them without a reader.
+fn unbounded(descriptor: std::os::fd::BorrowedFd<'_>, bytes: &[u8]) -> Result<(), String> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match rustix::io::write(descriptor, rest) {
+            Ok(0) => return Err("stdout closed".to_owned()),
+            Ok(written) => rest = rest.get(written..).unwrap_or_default(),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// Wait at most [`STDOUT_POLL`] for `descriptor` to report room; a closed or
+/// failed descriptor is an error.
+fn wait_for_room(descriptor: std::os::fd::BorrowedFd<'_>) -> Result<(), String> {
     let mut ready = [rustix::event::PollFd::new(
         &descriptor,
         rustix::event::PollFlags::OUT,
     )];
     match rustix::event::poll(&mut ready, Some(&STDOUT_POLL)) {
-        Ok(0) | Err(rustix::io::Errno::INTR) => Ok(false),
+        Ok(0) | Err(rustix::io::Errno::INTR) => Ok(()),
         Ok(_) => {
             let events = ready.first().map_or(
                 rustix::event::PollFlags::empty(),
@@ -172,7 +244,7 @@ fn writable(descriptor: std::os::fd::BorrowedFd<'_>) -> Result<bool, String> {
             if events.intersects(rustix::event::PollFlags::ERR | rustix::event::PollFlags::HUP) {
                 return Err("stdout closed".to_owned());
             }
-            Ok(events.contains(rustix::event::PollFlags::OUT))
+            Ok(())
         }
         Err(error) => Err(error.to_string()),
     }
@@ -243,13 +315,14 @@ impl Proxy {
         let Ok(scope) = super::parse_scope(&self.scope) else {
             return Some(failure(message, "scope must be class:local")).into();
         };
-        if coordinator.admit(&scope).is_err() {
+        let Ok(admission) = coordinator.admit(&scope) else {
             return Some(failure(message, "scope is not granted to this session")).into();
-        }
+        };
         let scopes = std::collections::BTreeSet::from([scope]);
         let binding = super::mcp::Binding {
             coordinator,
             scopes: &scopes,
+            admitted: Some(&admission),
             deadline: &self.unbounded,
         };
         super::mcp::handle(&binding, message)

@@ -11,8 +11,6 @@
 //! late answer is discarded with the severed connection. The watchdog waits on
 //! a channel instead of reading a clock, so this shell needs no ambient clock.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 /// Fixed overall deadline for one request and its response.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -62,17 +60,17 @@ impl Timed for std::net::TcpStream {
 
 /// Whether one exchange's work budget has run out.
 #[derive(Clone, Default)]
-pub(super) struct Deadline(std::sync::Arc<AtomicBool>);
+pub(super) struct Deadline(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl Deadline {
     /// Whether work must stop waiting and answer now.
     pub(super) fn passed(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Mark the budget spent.
     pub(super) fn expire(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 

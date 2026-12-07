@@ -1,14 +1,22 @@
 //! The daemon's private Unix socket.
 //!
 //! The socket lives in a directory owned by the daemon user with no group or
-//! world permissions. Startup takes an exclusive lock on `<socket>.lock` that
-//! is held for the daemon's lifetime, so a socket file found while holding it
-//! is stale by construction and is replaced without a racy liveness probe.
+//! world permissions. Startup takes an exclusive advisory lock on
+//! `<socket>.lock`, held for the daemon's lifetime; the lock file is only
+//! opened and locked, never truncated or written, so an operator file at that
+//! name keeps its bytes. A socket already at the path is replaced only when
+//! that lock is held, it is a socket owned by this user, and a connection to
+//! it is refused (nothing listens); a socket that accepts or is still
+//! connecting belongs to a live service and startup refuses with the address
+//! in use. The bound socket's device and inode are recorded, and shutdown
+//! removes the path only while it still names that socket.
+//!
 //! Every connection must come from the daemon's own user (`SO_PEERCRED`),
 //! carries one bounded request frame and one response frame (or an event
 //! stream), and concurrent connections are capped. A subscription names one
-//! scope; the grant is checked again immediately before every frame it is
-//! sent, so a revoked subscription ends without one more event, and a peer
+//! scope; every frame is encoded and its write deadline armed first, and the
+//! grant is then checked again immediately before the frame is written, so a
+//! revoked subscription ends without one more event, and a peer
 //! that left is found when a bounded event or keepalive write fails (a peer
 //! that only closed its write half keeps receiving).
 
@@ -16,6 +24,40 @@ use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _};
 
 /// Most Unix socket connections served at once.
 const MAX_CONNECTIONS: u32 = 64;
+
+/// A path this daemon created, removed at shutdown only while it still names
+/// the object that was created.
+#[derive(Clone)]
+pub(super) struct Owned {
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl Owned {
+    /// `path`, identified by the metadata of the object this daemon created.
+    pub(super) fn new(path: std::path::PathBuf, created: &std::fs::Metadata) -> Self {
+        Self {
+            path,
+            device: created.dev(),
+            inode: created.ino(),
+        }
+    }
+
+    /// The created path.
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Remove the path unless something else now holds its name.
+    pub(super) fn withdraw(&self) {
+        let is_same = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == (self.device, self.inode));
+        if is_same && let Err(error) = std::fs::remove_file(&self.path) {
+            eprintln!("mnemed: remove {}: {error}", self.path.display());
+        }
+    }
+}
 
 /// A bounded pool of connection slots.
 pub(super) struct Slots {
@@ -58,15 +100,15 @@ impl Drop for Slot {
 /// Serve until terminated.
 pub(super) fn serve(args: &super::ServeArgs) -> Result<std::process::ExitCode, super::DaemonError> {
     let socket = super::socket_path(args.socket.as_deref())?;
-    let (listener, lock) = bind(&socket)?;
+    let (listener, _lock, bound) = bind(&socket)?;
     let coordinator =
         super::coordinator::Coordinator::start(&args.session).map_err(super::DaemonError::new)?;
-    let endpoint = super::http::start(args, &coordinator, (&socket, &lock))?;
+    let endpoint = super::http::start(args, &coordinator, &socket)?;
     let token = endpoint
         .as_ref()
         .and_then(|endpoint| endpoint.generated.as_ref())
         .map(super::http::Generated::retirement);
-    remove_on_signal(&socket, token);
+    remove_on_signal(bound, token);
     announce(&socket, endpoint.as_ref())?;
     let slots = Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
@@ -100,14 +142,11 @@ fn announce(
         .map_err(|error| super::DaemonError::new(format!("announce readiness: {error}")))
 }
 
-/// Remove the socket file, and the token this daemon generated, on SIGINT or
-/// SIGTERM before exiting.
-fn remove_on_signal(socket: &std::path::Path, token: Option<super::http::Retirement>) {
-    let socket = socket.to_path_buf();
+/// Remove the socket this daemon bound, and the token it generated, on SIGINT
+/// or SIGTERM before exiting, each only while its path still names it.
+fn remove_on_signal(socket: Owned, token: Option<Owned>) {
     let installed = ctrlc::set_handler(move || {
-        if let Err(error) = std::fs::remove_file(&socket) {
-            eprintln!("mnemed: remove socket: {error}");
-        }
+        socket.withdraw();
         if let Some(token) = &token {
             token.withdraw();
         }
@@ -203,11 +242,11 @@ fn answer(
     }
 }
 
-/// The one scope a request names and the session grants now.
+/// The one scope a request names, admitted by one read of the session now.
 fn granted_scope(
     coordinator: &super::coordinator::Coordinator,
     request: &super::protocol::Request,
-) -> Result<mneme_core::ScopeId, &'static str> {
+) -> Result<super::coordinator::Admission, &'static str> {
     let text = request
         .scope
         .as_deref()
@@ -215,11 +254,11 @@ fn granted_scope(
     let scope = super::parse_scope(text).map_err(|_| "scope must be class:local")?;
     coordinator
         .admit(&scope)
-        .map_err(|_| "scope is not granted to this session")?;
-    Ok(scope)
+        .map_err(|_| "scope is not granted to this session")
 }
 
-/// Answer one MCP message inside the one scope the request was admitted for.
+/// Answer one MCP message inside the one scope the request was admitted for,
+/// under that admission.
 fn mcp(
     coordinator: &super::coordinator::Coordinator,
     request: &super::protocol::Request,
@@ -231,17 +270,18 @@ fn mcp(
             super::coordinator::Fence::default(),
         )
     };
-    let scope = match granted_scope(coordinator, request) {
-        Ok(scope) => scope,
+    let admission = match granted_scope(coordinator, request) {
+        Ok(admission) => admission,
         Err(detail) => return refused(detail),
     };
     let Some(body) = request.body.as_ref() else {
         return refused("an MCP request needs a body");
     };
-    let scopes = std::collections::BTreeSet::from([scope]);
+    let scopes = std::collections::BTreeSet::from([admission.scope().clone()]);
     let binding = super::mcp::Binding {
         coordinator,
         scopes: &scopes,
+        admitted: Some(&admission),
         deadline,
     };
     let reply = super::mcp::handle(&binding, body);
@@ -250,15 +290,15 @@ fn mcp(
 }
 
 /// Stream invalidation events until the peer leaves, falls behind, or loses
-/// its grant; the grant is checked again immediately before every frame,
-/// the first included.
+/// its grant; every frame, the first included, is encoded and its watchdog
+/// armed before the grant is checked again, immediately before the write.
 fn subscribe(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Coordinator,
     request: &super::protocol::Request,
 ) {
     let scope = match granted_scope(coordinator, request) {
-        Ok(scope) => scope,
+        Ok(admission) => admission.scope().clone(),
         Err(detail) => {
             reply(&mut stream, &super::protocol::refusal(detail));
             return;
@@ -274,18 +314,27 @@ fn subscribe(
     let live = || {
         coordinator
             .admit(&scope)
+            .map(drop)
             .map_err(|_| "scope is no longer granted to this session")
     };
     let mut frame = super::protocol::accepted("event", ready);
     loop {
+        let Ok(bytes) = super::protocol::encode_frame(&frame) else {
+            return;
+        };
+        let Ok(watchdog) = super::wire::Watchdog::arm(&stream) else {
+            return;
+        };
         if let Err(reason) = live() {
+            drop(watchdog);
             drop(events);
             reply(&mut stream, &super::protocol::refusal(reason));
             return;
         }
-        if deliver(&mut stream, &frame).is_err() {
+        if super::wire::write_all(&mut stream, &bytes).is_err() {
             return;
         }
+        drop(watchdog);
         frame = match events.next(live) {
             super::events::Next::Event(event) => super::protocol::accepted("event", event),
             super::events::Next::Keepalive => {
@@ -316,58 +365,94 @@ fn reply(stream: &mut std::os::unix::net::UnixStream, frame: &serde_json::Value)
     }
 }
 
-/// Bind in a private directory, replacing only a stale socket this user owns.
+/// Bind in a private directory, replacing only a dead socket this user owns
+/// while holding the startup lock; the bound socket's identity is returned
+/// for shutdown.
 fn bind(
     socket: &std::path::Path,
-) -> Result<(std::os::unix::net::UnixListener, std::fs::File), super::DaemonError> {
+) -> Result<(std::os::unix::net::UnixListener, std::fs::File, Owned), super::DaemonError> {
     use std::os::unix::fs::PermissionsExt as _;
     let failure =
         |detail: String| super::DaemonError::new(format!("socket {}: {detail}", socket.display()));
-    private_directory(socket).map_err(failure)?;
-    let lock = lock_socket_name(socket).map_err(failure)?;
-    match std::fs::symlink_metadata(socket) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(failure(format!("inspect: {error}"))),
-        Ok(existing) => {
-            let owned = existing.uid() == rustix::process::getuid().as_raw();
-            if !(existing.file_type().is_socket() && owned) {
-                return Err(failure(
-                    "exists and is not a socket owned by this user".to_owned(),
-                ));
-            }
-            // The startup lock is held by every live daemon for its
-            // lifetime, so this socket's daemon is gone.
-            std::fs::remove_file(socket)
-                .map_err(|error| failure(format!("remove stale socket: {error}")))?;
-        }
-    }
-    let listener = std::os::unix::net::UnixListener::bind(socket)
-        .map_err(|error| failure(format!("bind: {error}")))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| failure(format!("restrict: {error}")))?;
-    Ok((listener, lock))
-}
-
-/// Create the socket directory `0700`, or require an existing one to be private.
-fn private_directory(socket: &std::path::Path) -> Result<(), String> {
     let parent = socket
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    if !parent.exists() {
+    private_directory(parent).map_err(failure)?;
+    let lock = lock_socket_name(socket).map_err(failure)?;
+    remove_dead_socket(socket).map_err(failure)?;
+    let listener = std::os::unix::net::UnixListener::bind(socket)
+        .map_err(|error| failure(format!("bind: {error}")))?;
+    let bound = std::fs::symlink_metadata(socket)
+        .map_err(|error| failure(format!("inspect bound socket: {error}")))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| failure(format!("restrict: {error}")))?;
+    Ok((listener, lock, Owned::new(socket.to_path_buf(), &bound)))
+}
+
+/// Remove a socket already at `socket` only when it is this user's and
+/// nothing listens on it; the caller holds the startup lock.
+fn remove_dead_socket(socket: &std::path::Path) -> Result<(), String> {
+    let existing = match std::fs::symlink_metadata(socket) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("inspect: {error}")),
+        Ok(existing) => existing,
+    };
+    let owned = existing.uid() == rustix::process::getuid().as_raw();
+    if !(existing.file_type().is_socket() && owned) {
+        return Err("exists and is not a socket owned by this user".to_owned());
+    }
+    if listening(socket)? {
+        return Err(format!(
+            "a live service listens on it: {}",
+            std::io::Error::from(std::io::ErrorKind::AddrInUse)
+        ));
+    }
+    match std::fs::remove_file(socket) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("remove dead socket: {error}")),
+    }
+}
+
+/// Whether a listener accepts (or is still accepting) connections on
+/// `socket`, probed with one non-blocking connect; only a refused connection
+/// (or a name that vanished) proves nothing listens.
+fn listening(socket: &std::path::Path) -> Result<bool, String> {
+    let failed = |error: rustix::io::Errno| format!("probe: {error}");
+    let address = rustix::net::SocketAddrUnix::new(socket).map_err(failed)?;
+    let descriptor = rustix::net::socket_with(
+        rustix::net::AddressFamily::UNIX,
+        rustix::net::SocketType::STREAM,
+        rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(failed)?;
+    match rustix::net::connect(&descriptor, &address) {
+        Ok(()) | Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INPROGRESS) => Ok(true),
+        Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+/// Create `directory` (and its missing parents) `0700`, or require an
+/// existing one to be a real directory of this user with no group or world
+/// permissions.
+pub(super) fn private_directory(directory: &std::path::Path) -> Result<(), String> {
+    if !directory.exists() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(parent)
+            .create(directory)
             .map_err(|error| format!("create directory: {error}"))?;
     }
-    let directory =
-        std::fs::symlink_metadata(parent).map_err(|error| format!("inspect directory: {error}"))?;
-    let owned = directory.uid() == rustix::process::getuid().as_raw();
-    if directory.file_type().is_dir() && owned && directory.mode() & 0o077 == 0 {
+    let metadata = std::fs::symlink_metadata(directory)
+        .map_err(|error| format!("inspect directory: {error}"))?;
+    let owned = metadata.uid() == rustix::process::getuid().as_raw();
+    if metadata.file_type().is_dir() && owned && metadata.mode() & 0o077 == 0 {
         return Ok(());
     }
-    Err("its directory must be a real 0700 directory owned by the daemon user".to_owned())
+    Err("the directory must be a real 0700 directory owned by the daemon user".to_owned())
 }
 
 /// Take the exclusive startup lock for `socket`'s name.
