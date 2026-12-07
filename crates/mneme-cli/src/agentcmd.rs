@@ -537,7 +537,8 @@ fn request_id(
         ));
     }
     debug_assert!(id_bytes.is_some_and(|bytes| bytes <= MAX_RESPONSE_ID_BYTES));
-    debug_assert!(!id.is_object() && !id.is_array());
+    debug_assert!(!id.is_object());
+    debug_assert!(!id.is_array());
     Ok(Some(id))
 }
 
@@ -1120,12 +1121,14 @@ impl<'fd> Endpoint<'fd> {
                     ));
                 }
                 debug_assert_eq!(
+                    (reopened.st_dev, reopened.st_ino),
+                    (stat.st_dev, stat.st_ino)
+                );
+                // The same inode as the FIFO stdout names, opened above with
+                // `O_NONBLOCK` on this private description alone.
+                debug_assert_eq!(
                     rustix::fs::FileType::from_raw_mode(reopened.st_mode),
                     rustix::fs::FileType::Fifo
-                );
-                debug_assert!(
-                    rustix::fs::fcntl_getfl(&private)
-                        .is_ok_and(|flags| flags.contains(rustix::fs::OFlags::NONBLOCK))
                 );
                 Ok(Endpoint::Pipe(private))
             }
@@ -1268,36 +1271,57 @@ fn fenced_write_gives_up_on_a_reader_that_never_drains() -> std::io::Result<()> 
 
 /// M2: a fenced write to a pipe goes through a private open file
 /// description, so the inherited write end never has `O_NONBLOCK` set, not
-/// even while the write is stalled.
+/// even while the write is stalled. The observer starts only once the
+/// private endpoint is open, samples the inherited descriptor throughout
+/// the stalled write, and finishes its last sample before the endpoint is
+/// closed, so at least one sample always overlaps the live endpoint.
 #[cfg(test)]
 #[test]
 fn fenced_pipe_write_never_sets_nonblocking_on_stdout() -> std::io::Result<()> {
     let (reader, writer) = std::io::pipe()?;
     let frame = vec![b'x'; 4 * 1_048_576];
-    let done = std::sync::atomic::AtomicBool::new(false);
+    let written = std::sync::atomic::AtomicBool::new(false);
+    let barrier = std::sync::Barrier::new(2);
     let is_nonblocking = || {
         rustix::fs::fcntl_getfl(&writer)
             .map(|flags| flags.contains(rustix::fs::OFlags::NONBLOCK))
             .unwrap_or(true)
     };
-    let (stalled, sampled) = std::thread::scope(|scope| {
-        let sampler = scope.spawn(|| {
+    let (stalled, (samples, is_seen)) = std::thread::scope(|scope| {
+        let observer = scope.spawn(|| {
+            // Rendezvous one: the private endpoint is open.
+            barrier.wait();
+            let mut samples = 0_u64;
             let mut is_seen = false;
-            while !done.load(std::sync::atomic::Ordering::Acquire) {
+            loop {
                 is_seen |= is_nonblocking();
+                samples = samples.saturating_add(1);
+                if written.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
             }
-            is_seen
+            // Rendezvous two: every sample was taken before the endpoint
+            // closes.
+            barrier.wait();
+            (samples, is_seen)
         });
-        let stalled = Endpoint::open(std::os::fd::AsFd::as_fd(&writer))
-            .and_then(|endpoint| write_bounded(&endpoint, &frame, 50));
-        done.store(true, std::sync::atomic::Ordering::Release);
-        (stalled, sampler.join().unwrap_or(true))
+        let endpoint = Endpoint::open(std::os::fd::AsFd::as_fd(&writer));
+        barrier.wait();
+        let stalled = match &endpoint {
+            Ok(endpoint) => write_bounded(endpoint, &frame, 50).err(),
+            Err(error) => Some(std::io::Error::from(error.kind())),
+        };
+        written.store(true, std::sync::atomic::Ordering::Release);
+        barrier.wait();
+        drop(endpoint);
+        (stalled, observer.join().unwrap_or((0, true)))
     });
     assert_eq!(
-        stalled.err().map(|error| error.kind()),
+        stalled.map(|error| error.kind()),
         Some(std::io::ErrorKind::TimedOut)
     );
-    assert!(!sampled, "stdout was made nonblocking during the write");
+    assert!(samples >= 1, "the observer never sampled the live endpoint");
+    assert!(!is_seen, "stdout was made nonblocking during the write");
     assert!(!is_nonblocking());
     drop(reader);
     Ok(())

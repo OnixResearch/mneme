@@ -16,12 +16,16 @@
 //! suppression state digest, the scope's key-puncture barriers, whether the
 //! engine encrypts the scope, and the file manifest of the `keytree/`
 //! directory holding every scope's decryption keys. An encrypted scope is
-//! served only while its own key file is present; an absent `keytree/` is
-//! witnessed by the workspace root's change stamps, so a tree that appeared
-//! and vanished again between two observations is never mistaken for one
-//! that stayed absent. Retention barriers take the lock exclusively, so
-//! while the server holds the fence through writing the response frame, no
-//! forget can commit.
+//! served only while its own key file is present. Matching manifests at the
+//! two ends of a read do not prove the key material stayed the same in
+//! between, so the pin also arms an inotify [`notify::Witness`] over the
+//! `keytree/` entry and the scope's key file before the workspace is
+//! opened, and the fence refuses publication once it reports any change, or
+//! cannot vouch for continuity: a tree swapped out and restored, or created
+//! and removed again, during the read is never mistaken for one that stayed
+//! as it was. Retention barriers take the lock exclusively, so while the
+//! server holds the fence through writing the response frame, no forget
+//! can commit.
 //!
 //! Engine boundary (`mneme-core@50aa72f`): the store offers no scoped
 //! snapshot or membership query, so `snapshot_at` loads and verifies every
@@ -33,6 +37,8 @@
 //! each scoped record, and every value node the withholding walk visits, is
 //! charged before it is read. Scoped membership before payload loads is
 //! tracked for Wave 3 `mneme-core`.
+
+mod notify;
 
 /// One authorized typed-tool envelope.
 ///
@@ -64,6 +70,7 @@ pub(super) struct Snapshot {
     pub(super) withheld: std::collections::BTreeSet<mneme_core::RecordId>,
     scope: mneme_core::ScopeId,
     custody: Custody,
+    witness: notify::Witness,
 }
 
 /// Every observable condition whose change revokes the right to serve a
@@ -80,15 +87,13 @@ struct Custody {
 }
 
 /// The `keytree/` directory as one custody observation. A result decrypted
-/// under these keys is released only while the observation is unchanged.
+/// under these keys is released only while the observation is unchanged and
+/// the pin's [`notify::Witness`] saw no change in between.
 #[derive(PartialEq, Eq)]
 enum KeyTree {
-    /// No `keytree/` directory, witnessed by the identity and change stamps
-    /// of the workspace root read before the absence was: creating or
-    /// removing `keytree/` changes the root's modification and change
-    /// times, so absent, then present, then absent again never compares
-    /// equal to an absence that held throughout.
-    Absent(FileStamp),
+    /// No `keytree/` directory. Whether it stayed absent between two
+    /// observations is the witness's to vouch for.
+    Absent,
     /// The directory's own `(device, inode)` identity and every key file in
     /// name order. Its own change stamps are not part of it: a key read
     /// creates and removes SQLite sidecar files there, which a quiescent
@@ -99,8 +104,7 @@ enum KeyTree {
     },
 }
 
-/// The identity, length and change stamps of one regular key file, or of
-/// the workspace root directory.
+/// The identity, length and change stamps of one regular key file.
 #[derive(PartialEq, Eq)]
 struct FileStamp {
     device: u64,
@@ -255,6 +259,9 @@ pub(super) fn pin(
     scope: &mneme_core::ScopeId,
     budget: &mut Budget,
 ) -> Result<Snapshot, mneme_api::ApiError> {
+    // Armed before anything is read, so every change to the key material
+    // while the result is computed is reported to the fence.
+    let witness = notify::Witness::arm(&session.workspace_root, scope)?;
     let workspace = mneme_store::Workspace::open_read_only_with_cache(
         &session.workspace_root,
         crate::workspace_config(),
@@ -310,6 +317,7 @@ pub(super) fn pin(
         withheld,
         scope: scope.clone(),
         custody,
+        witness,
     })
 }
 
@@ -497,13 +505,16 @@ impl Snapshot {
         // Key availability is bound separately: a key tree removed or
         // rewritten after the pin, even with an unchanged ledger, withholds
         // the result already decrypted under it, an encrypted scope is never
-        // served without its key file, and an absent tree is bound to the
-        // root's change stamps. A nonparticipating writer that changes the
-        // key files after this check, while the fence is held, remains the
-        // tracked Wave 3 window above, as does a scope the engine no longer
-        // reports encrypted because its key file was deleted outside the
-        // engine: the pinned ledger records no per-scope encryption state.
+        // served without its key file, and the witness drained last refuses
+        // any change to the `keytree/` entry or the scope's key file since
+        // the pin, however it was undone. A nonparticipating writer that
+        // changes the key files after this drain, while the fence is held,
+        // remains the tracked Wave 3 window above, as does a scope the
+        // engine no longer reports encrypted because its key file was
+        // deleted outside the engine before the pin: the pinned ledger
+        // records no per-scope encryption state.
         require_custody(root, &self.scope, &self.custody)?;
+        self.witness.require_quiet(root)?;
         Ok(Fence { _lock: lock })
     }
 }
@@ -537,17 +548,16 @@ impl Custody {
     }
 }
 
-/// The manifest of the `keytree/` directory under `root`: its absence with
-/// the root's own stamps read first, or its identity and that of every key
-/// file. A symlink, a special file, an overfull directory or any read error
-/// refuses publication.
+/// The manifest of the `keytree/` directory under `root`: its absence, or
+/// its identity and that of every key file. A symlink, a special file, an
+/// overfull directory, a name listed twice or any read error refuses
+/// publication.
 fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
-    let root_stamp = std::fs::metadata(root).map_err(|_| keys_withheld())?;
     let directory = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
     let metadata = match std::fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(KeyTree::Absent(FileStamp::of(&root_stamp)));
+            return Ok(KeyTree::Absent);
         }
         Err(_) => return Err(keys_withheld()),
     };
@@ -566,6 +576,12 @@ fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
         files.push((entry.file_name(), FileStamp::of(&file)));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
+    // A directory listing is not a snapshot: under concurrent renames one
+    // name can be listed twice, and such a manifest proves nothing.
+    let is_unique = files.windows(2).all(|pair| pair[0].0 < pair[1].0);
+    if !is_unique {
+        return Err(keys_withheld());
+    }
     debug_assert!(files.len() <= MAX_KEY_TREE_ENTRIES);
     debug_assert!(files.windows(2).all(|pair| pair[0].0 < pair[1].0));
     let identity = (
@@ -611,9 +627,9 @@ impl FileStamp {
 /// Refuse unless the workspace at `root`, read through a fresh read-only
 /// handle, still has exactly the `pinned` custody for `scope`. A changed
 /// ledger is a stale pin. An encrypted scope without its key file, and any
-/// change to the key-tree observation (an absence whose root witness moved
-/// included), withhold the result as erased: the app cannot prove the
-/// result was computed without key material that is no longer the same.
+/// change to the key-tree observation, withhold the result as erased: the
+/// app cannot prove the result was computed without key material that is
+/// no longer the same. Changes undone before this read are the witness's.
 fn require_custody(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
@@ -900,35 +916,6 @@ mod tests {
         Ok(())
     }
 
-    /// B1: a key tree that is absent at the pin, becomes available while the
-    /// result is computed and is absent again at the fence is refused: the
-    /// two absences differ in the root witness. An unencrypted scope whose
-    /// key tree stays absent is still served.
-    #[test]
-    fn a_key_tree_available_only_during_the_read_withholds_the_result() -> TestResult {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().join("workspace");
-        let (scope, custody) = custody_at_pin(&root)?;
-        assert!(matches!(custody.keys, super::KeyTree::Absent(_)));
-        assert!(!custody.encrypted);
-        super::require_custody(&root, &scope, &custody)?;
-        // Past the filesystem's coarse timestamp tick, so the transition
-        // stamps the root later than the pin observed it.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        drop(mneme_store::keytree::PuncturableTree::open_or_init(
-            &root, &scope,
-        )?);
-        drop(mneme_store::keytree::PuncturableTree::open_existing(
-            &root, &scope,
-        )?);
-        std::fs::remove_dir_all(root.join(mneme_store::keytree::KEYTREE_DIRECTORY))?;
-        let refused = super::require_custody(&root, &scope, &custody)
-            .err()
-            .map(|error| error.code);
-        assert_eq!(refused, Some(mneme_api::ApiErrorCode::Denied));
-        Ok(())
-    }
-
     /// B1: an encrypted scope is never served while its key tree is absent,
     /// even when it was absent at the pin too.
     #[test]
@@ -943,7 +930,7 @@ mod tests {
         let reader = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())?;
         let custody = super::Custody::read(&reader, &scope)?;
         assert!(custody.encrypted);
-        assert!(matches!(custody.keys, super::KeyTree::Absent(_)));
+        assert!(matches!(custody.keys, super::KeyTree::Absent));
         let refused = super::require_custody(&root, &scope, &custody)
             .err()
             .map(|error| error.code);

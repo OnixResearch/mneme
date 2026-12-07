@@ -578,15 +578,15 @@ fn supports(read: &Read<'_>) -> mneme_memory::Result<Supports> {
         // Every conjunctive support names at least one premise.
         debug_assert!(alternatives.iter().all(|premises| !premises.is_empty()));
     }
-    debug_assert!(
-        matches!(declared, Supports::Alternatives(_))
-            || !matches!(
-                read.record.kind,
-                mneme_core::RecordKind::Evidence
-                    | mneme_core::RecordKind::Derivation
-                    | mneme_core::RecordKind::Assertion
-            )
+    let is_supported_kind = matches!(
+        read.record.kind,
+        mneme_core::RecordKind::Evidence
+            | mneme_core::RecordKind::Derivation
+            | mneme_core::RecordKind::Assertion
     );
+    if is_supported_kind {
+        debug_assert!(matches!(declared, Supports::Alternatives(_)));
+    }
     Ok(declared)
 }
 
@@ -676,8 +676,12 @@ fn dependencies(read: &Read<'_>) -> mneme_memory::Result<Vec<RecordId>> {
         | mneme_core::RecordKind::DocumentAnchor
         | mneme_core::RecordKind::Comment => Vec::new(),
     };
-    debug_assert!(read.record.kind != mneme_core::RecordKind::RecognitionRun || needs.len() == 2);
-    debug_assert!(read.record.kind != mneme_core::RecordKind::Evidence || !needs.is_empty());
+    if read.record.kind == mneme_core::RecordKind::RecognitionRun {
+        debug_assert_eq!(needs.len(), 2);
+    }
+    if read.record.kind == mneme_core::RecordKind::Evidence {
+        debug_assert!(!needs.is_empty());
+    }
     Ok(needs)
 }
 

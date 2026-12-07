@@ -575,7 +575,9 @@ fn authorize_revision(
     let parent = commit
         .and_then(|sequence| sequence.checked_sub(1))
         .and_then(|sequence| workspace.revision_at_sequence(sequence).ok().flatten());
-    debug_assert!(commit.is_some() || parent.is_none());
+    if commit.is_none() {
+        debug_assert!(parent.is_none());
+    }
     let scoped = parent
         .and_then(|parent| {
             workspace

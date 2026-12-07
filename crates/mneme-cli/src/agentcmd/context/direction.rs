@@ -232,7 +232,9 @@ fn item(
         choices.len() != 1
     });
     debug_assert!(questions.len() <= profile.questions.len());
-    debug_assert!(is_complete || questions.is_empty());
+    if !is_complete {
+        debug_assert!(questions.is_empty());
+    }
     let questions = questions
         .iter()
         .map(|question| {
@@ -434,12 +436,13 @@ fn authored_references(record: &mneme_core::RecordEnvelope) -> Option<Vec<&mneme
         | mneme_core::RecordKind::RecognitionRun
         | mneme_core::RecordKind::RecognitionSegment => Vec::new(),
     };
-    debug_assert!(
-        matches!(
-            record.kind,
-            mneme_core::RecordKind::Episode | mneme_core::RecordKind::Checkpoint
-        ) || references.is_empty()
+    let is_referencing_kind = matches!(
+        record.kind,
+        mneme_core::RecordKind::Episode | mneme_core::RecordKind::Checkpoint
     );
+    if !is_referencing_kind {
+        debug_assert!(references.is_empty());
+    }
     debug_assert!(!is_type(record, PROFILE_TYPE));
     Some(references)
 }

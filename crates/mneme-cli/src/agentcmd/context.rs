@@ -297,10 +297,10 @@ fn collect(
         GroupedEvidence::default()
     };
     // A withheld assertion leaves no recalled evidence and names the gap.
-    debug_assert!(pinned.withheld.is_empty() || grouped.items.is_empty());
-    debug_assert!(
-        pinned.withheld.is_empty() || sections.ledger.coverage_gaps.contains(WITHHELD_RECALL_GAP)
-    );
+    if !pinned.withheld.is_empty() {
+        debug_assert!(grouped.items.is_empty());
+        debug_assert!(sections.ledger.coverage_gaps.contains(WITHHELD_RECALL_GAP));
+    }
     sections.decisions = decision_section(pinned, &grouped.claims, &mut sections.ledger);
     sections.conflicts = conflict_section(pinned, envelope, request, &mut sections.ledger);
     sections.evidence = grouped.items;
