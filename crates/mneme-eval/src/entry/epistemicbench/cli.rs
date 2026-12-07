@@ -2,9 +2,14 @@
 //!
 //! The example binary is the process boundary: it parses its command line
 //! with [`Command`] and prints what [`execute`] returns. `run` checks the
-//! tiers and the output destinations before it measures anything: the JSON
-//! and Markdown destinations must be distinct, and an existing destination
-//! (including a symbolic link) is refused unless `--overwrite` is given.
+//! tiers and the output destinations before it measures anything. The JSON
+//! and Markdown destinations must be distinct directory entries, compared by
+//! resolved directory path and by the directory's device and inode; and
+//! neither may be an entry the other's path resolves through (a directory
+//! link one output names and the other output sits under), because
+//! publishing the first would replace that link and strand the second. An
+//! existing destination (including a symbolic link) is refused unless
+//! `--overwrite` is given.
 //! Each output is written to a new temporary file created exclusively, and
 //! without following links, in the destination's directory, then published
 //! under its name: linked so an existing name is never clobbered, or with
@@ -12,7 +17,8 @@
 //! followed). `verify` checks the report's JSON shape, the roster and the
 //! digests; `--expected-digest` also requires the report digest to equal one
 //! obtained independently of the report file, which is what authenticates
-//! it.
+//! it. Every refusal is printed one defect per line, with control characters
+//! from the input escaped.
 
 /// The `epistemic-benchmark` command line.
 #[derive(Clone, Debug, PartialEq, Eq, clap::Parser)]
@@ -106,41 +112,171 @@ pub fn execute(command: Command) -> super::Result<Execution> {
     run(arguments)
 }
 
-/// An output destination: its directory, resolved, and its name in it.
+/// One directory entry: its directory, resolved, that directory's device
+/// and inode, and the entry's name in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    directory: std::path::PathBuf,
+    identity: (u64, u64),
+    name: std::ffi::OsString,
+}
+
+impl Place {
+    /// The entry `path` names, with its parent resolved; `None` for a path
+    /// whose last component names no entry (`/`, `..`).
+    fn of(path: &std::path::Path) -> super::Result<Option<Place>> {
+        let Some(name) = path.file_name() else {
+            return Ok(None);
+        };
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        Ok(Some(Place::at(&std::fs::canonicalize(parent)?, name)?))
+    }
+
+    /// The entry `name` in the directory `directory`.
+    fn at(directory: &std::path::Path, name: &std::ffi::OsStr) -> super::Result<Place> {
+        let metadata = std::fs::metadata(directory)?;
+        Ok(Place {
+            directory: directory.to_owned(),
+            identity: (
+                std::os::unix::fs::MetadataExt::dev(&metadata),
+                std::os::unix::fs::MetadataExt::ino(&metadata),
+            ),
+            name: name.to_owned(),
+        })
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.directory.join(&self.name)
+    }
+
+    /// Whether `other` is the same entry: the same name in the same
+    /// directory, by resolved path or by device and inode.
+    fn is(&self, other: &Place) -> bool {
+        let is_same_directory =
+            self.directory == other.directory || self.identity == other.identity;
+        is_same_directory && self.name == other.name
+    }
+}
+
+/// An output destination: the path as given and the entry it publishes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Destination {
-    directory: std::path::PathBuf,
-    name: std::ffi::OsString,
+    given: std::path::PathBuf,
+    entry: Place,
 }
 
 impl Destination {
     fn path(&self) -> std::path::PathBuf {
-        self.directory.join(&self.name)
+        self.entry.path()
     }
+
+    /// Every entry this destination's path resolves through, its own entry
+    /// excluded.
+    fn chain(&self) -> super::Result<Vec<Place>> {
+        let mut entries = resolution(&self.given)?;
+        entries.pop();
+        Ok(entries)
+    }
+
+    /// Whether publishing `self` would replace `other`'s entry or an entry
+    /// `other`'s path resolves through.
+    fn disturbs(&self, other: &Destination) -> super::Result<bool> {
+        Ok(other.chain()?.iter().any(|entry| self.entry.is(entry)))
+    }
+}
+
+/// The most components one resolution visits, links expanded.
+const MAX_RESOLUTION_STEPS: u32 = 4_096;
+
+/// The most symbolic links one resolution follows.
+const MAX_LINKS: u32 = 40;
+
+/// Every directory entry resolving `path` visits, in order: each component
+/// of the path and, for every symbolic link before the last component, each
+/// component of the link's target. The last component is visited but not
+/// followed, because publishing replaces it.
+fn resolution(path: &std::path::Path) -> super::Result<Vec<Place>> {
+    let mut directory = std::fs::canonicalize(".")?;
+    let mut pending: Vec<std::path::PathBuf> = path
+        .components()
+        .rev()
+        .map(|component| std::path::PathBuf::from(component.as_os_str()))
+        .collect();
+    let mut entries = Vec::with_capacity(pending.len());
+    let mut links = 0_u32;
+    debug_assert!(
+        directory.is_absolute(),
+        "resolution starts at a real directory"
+    );
+    for _step in 0..MAX_RESOLUTION_STEPS {
+        let Some(component) = pending.pop() else {
+            debug_assert!(links <= MAX_LINKS, "the link budget held");
+            return Ok(entries);
+        };
+        if component.has_root() {
+            directory = component;
+            continue;
+        }
+        let Some(name) = component.file_name() else {
+            if component.as_os_str() == ".." {
+                directory.pop();
+            }
+            continue;
+        };
+        let entry = Place::at(&directory, name)?;
+        let candidate = entry.path();
+        entries.push(entry);
+        if pending.is_empty() {
+            continue;
+        }
+        if std::fs::symlink_metadata(&candidate)?
+            .file_type()
+            .is_symlink()
+        {
+            links = links.saturating_add(1);
+            if links > MAX_LINKS {
+                return Err(format!("{} follows too many links", one_line(path)).into());
+            }
+            let target = std::fs::read_link(&candidate)?;
+            pending.extend(
+                target
+                    .components()
+                    .rev()
+                    .map(|component| std::path::PathBuf::from(component.as_os_str())),
+            );
+        } else {
+            directory = candidate;
+        }
+    }
+    Err(format!("{} takes too many steps to resolve", one_line(path)).into())
 }
 
 /// Resolve a destination's directory and refuse an existing entry unless
 /// `overwrite` is set; a directory is always refused.
 fn destination(path: &std::path::Path, overwrite: bool) -> super::Result<Destination> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{} does not name a file", path.display()))?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
+    let entry =
+        Place::of(path)?.ok_or_else(|| format!("{} does not name a file", one_line(path)))?;
     let resolved = Destination {
-        directory: std::fs::canonicalize(parent)?,
-        name: name.to_owned(),
+        given: path.to_owned(),
+        entry,
     };
-    debug_assert!(resolved.directory.is_absolute(), "a resolved directory");
-    debug_assert!(!resolved.name.is_empty(), "a destination names a file");
+    debug_assert!(
+        resolved.entry.directory.is_absolute(),
+        "a resolved directory"
+    );
+    debug_assert!(
+        !resolved.entry.name.is_empty(),
+        "a destination names a file"
+    );
     match std::fs::symlink_metadata(resolved.path()) {
         Ok(metadata) if metadata.is_dir() => {
-            Err(format!("{} is a directory", path.display()).into())
+            Err(format!("{} is a directory", one_line(path)).into())
         }
         Ok(_existing) if !overwrite => {
-            Err(format!("{} exists; pass --overwrite to replace it", path.display()).into())
+            Err(format!("{} exists; pass --overwrite to replace it", one_line(path)).into())
         }
         Ok(_existing) => Ok(resolved),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(resolved),
@@ -148,7 +284,8 @@ fn destination(path: &std::path::Path, overwrite: bool) -> super::Result<Destina
     }
 }
 
-/// The checked JSON and Markdown destinations; they must differ.
+/// The checked JSON and Markdown destinations: distinct entries, neither
+/// on the other's resolution chain.
 fn destinations(arguments: &RunArgs) -> super::Result<(Option<Destination>, Option<Destination>)> {
     let json = arguments
         .json
@@ -160,10 +297,45 @@ fn destinations(arguments: &RunArgs) -> super::Result<(Option<Destination>, Opti
         .as_deref()
         .map(|path| destination(path, arguments.overwrite))
         .transpose()?;
-    if json.is_some() && json == markdown {
-        return Err("--json and --markdown name the same file".into());
+    debug_assert!(
+        json.is_some() == arguments.json.is_some(),
+        "a JSON path is checked when given"
+    );
+    debug_assert!(
+        markdown.is_some() == arguments.markdown.is_some(),
+        "a Markdown path is checked when given"
+    );
+    if let (Some(json), Some(markdown)) = (&json, &markdown) {
+        if json.entry.is(&markdown.entry) {
+            return Err("--json and --markdown name the same file".into());
+        }
+        if json.disturbs(markdown)? || markdown.disturbs(json)? {
+            return Err(
+                "--json and --markdown collide: publishing one would replace an entry \
+                 the other's path resolves through"
+                    .into(),
+            );
+        }
     }
     Ok((json, markdown))
+}
+
+/// `path` as one line of text, control characters escaped.
+fn one_line(path: &std::path::Path) -> String {
+    escaped(&path.display().to_string())
+}
+
+/// `text` with every control character escaped, so it prints as one line.
+fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                character.escape_default().to_string()
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
 }
 
 /// The most temporary names tried before publishing gives up.
@@ -178,16 +350,19 @@ fn temporary(destination: &Destination, text: &str) -> super::Result<std::path::
         | rustix::fs::OFlags::NOFOLLOW
         | rustix::fs::OFlags::CLOEXEC;
     let mode = rustix::fs::Mode::from_raw_mode(0o644);
-    debug_assert!(!destination.name.is_empty(), "a destination names a file");
+    debug_assert!(
+        !destination.entry.name.is_empty(),
+        "a destination names a file"
+    );
     debug_assert!(
         flags.contains(rustix::fs::OFlags::NOFOLLOW),
         "a link is never followed"
     );
     for attempt in 0..TEMPORARY_ATTEMPTS {
         let mut name = std::ffi::OsString::from(".");
-        name.push(&destination.name);
+        name.push(&destination.entry.name);
         name.push(format!(".{attempt}.tmp"));
-        let path = destination.directory.join(name);
+        let path = destination.entry.directory.join(name);
         match rustix::fs::open(&path, flags, mode) {
             Ok(descriptor) => {
                 let mut file = std::fs::File::from(descriptor);
@@ -281,14 +456,15 @@ fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
         }
         Err(defects) => (defects, String::new()),
     };
+    let shown = one_line(input);
     let stderr: String = defects
         .iter()
-        .map(|defect| format!("epistemic-benchmark: {}: {defect}\n", input.display()))
+        .map(|defect| format!("epistemic-benchmark: {shown}: {}\n", escaped(defect)))
         .collect();
-    debug_assert_eq!(stderr.lines().count(), defects.len(), "one line per defect");
+    debug_assert!(!shown.contains('\n'), "the report path prints as one line");
     debug_assert!(
-        defects.is_empty() || stderr.contains("epistemic-benchmark"),
-        "defects are reported"
+        defects.is_empty() || stderr.starts_with("epistemic-benchmark: "),
+        "every defect is reported"
     );
     if !defects.is_empty() {
         return Ok(Execution {
@@ -304,10 +480,7 @@ fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
     };
     Ok(Execution {
         outcome: Outcome::Passed,
-        stdout: format!(
-            "{}: verified {digest}; the report {authenticity}\n",
-            input.display()
-        ),
+        stdout: format!("{shown}: verified {digest}; the report {authenticity}\n"),
         stderr,
     })
 }

@@ -1,12 +1,18 @@
 //! The JSON object shape of a report, checked before it is typed.
 //!
-//! [`read_report`] parses report bytes into a generic JSON value first and
-//! checks it against [`REPORT`]: every object must be an object (not an
-//! array of its values), must hold exactly its schema keys (a nullable field
-//! must be present, holding `null` or a value) and every scalar must have its
-//! schema type. Only a value that passes is read into
-//! [`super::schema::Report`]. Key order and whitespace are free; JSON
-//! objects are unordered.
+//! [`read_report`] first refuses report bytes in which any object, at any
+//! depth, repeats a member name: a map-building parser keeps only one of the
+//! two, so a first-member reader and the verifier would read different
+//! reports from the same authenticated bytes. Only then are the bytes parsed
+//! into a generic JSON value and checked against [`REPORT`]: every object
+//! must be an object (not an array of its values), must hold exactly its
+//! schema keys (a nullable field must be present, holding `null` or a value)
+//! and every scalar must have its schema type. Only a value that passes is
+//! read into [`super::schema::Report`]. Key order and whitespace are free;
+//! JSON objects are unordered. Names taken from the input are escaped in
+//! every defect, so each defect is one line.
+
+mod members;
 
 /// One node of the expected JSON shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +256,7 @@ fn record<'a>(
         object
             .keys()
             .filter(|key| !fields.iter().any(|(field, _node)| field == key))
-            .map(|key| format!("{path}.{key} is not a report field")),
+            .map(|key| format!("{path}.{} is not a report field", key.escape_debug())),
     );
     let present: Vec<Pending<'a>> = fields
         .iter()
@@ -282,16 +288,24 @@ fn one_of<'a>(
         return Vec::new();
     };
     let Some((_variant, node)) = variants.iter().find(|(variant, _node)| variant == key) else {
-        found.push(format!("{path}.{key} is not a known variant"));
+        found.push(format!(
+            "{path}.{} is not a known variant",
+            key.escape_debug()
+        ));
         return Vec::new();
     };
     debug_assert!(object.len() == 1, "exactly one variant key");
     vec![(inner, *node, format!("{path}.{key}"))]
 }
 
-/// Read report bytes: parse them as JSON, check the shape, then type them.
-/// Every defect found is returned when the bytes do not hold a report.
+/// Read report bytes: refuse a repeated member name, parse them as JSON,
+/// check the shape, then type them. Every defect found is returned when the
+/// bytes do not hold a report.
 pub fn read_report(bytes: &[u8]) -> Result<super::schema::Report, Vec<String>> {
+    let repeated = members::repeated(bytes);
+    if !repeated.is_empty() {
+        return Err(repeated);
+    }
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| vec![format!("not JSON: {error}")])?;
     let found = defects(&value, REPORT);

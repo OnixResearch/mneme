@@ -307,10 +307,15 @@ fn emit_sources(workspace: &std::path::Path) -> Result<()> {
 }
 
 /// The benchmark sources the epistemic specification digest binds, relative
-/// to the crate root.
-const EPISTEMICBENCH_SOURCES: [&str; 2] = [
+/// to the crate root: the benchmark, its command, and the shared measurement
+/// helpers it reports through (the clock and its nanosecond saturation, the
+/// nearest-rank percentile and the load-average parser), so a change to how
+/// any reported number is computed changes the digest.
+const EPISTEMICBENCH_SOURCES: [&str; 4] = [
     "src/entry/epistemicbench",
     "examples/epistemic_benchmark.rs",
+    "src/entry/scalingstages/profiler.rs",
+    "src/reader/experiment/measure.rs",
 ];
 
 /// Every regular file under each of [`EPISTEMICBENCH_SOURCES`] (or the

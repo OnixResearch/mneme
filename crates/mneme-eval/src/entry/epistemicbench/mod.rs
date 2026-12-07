@@ -54,6 +54,9 @@ const RECALL_QUOTE_BYTES: usize = 512;
 /// The scope every benchmark claim is made in.
 const HOME_SCOPE: &str = "cedar";
 
+/// The predicate of every claim derived from other claims.
+const DERIVED_PREDICATE: &str = "derived-finding";
+
 /// The scope the isolation dimension keeps out of reach.
 const FOREIGN_SCOPE: &str = "birch";
 
@@ -280,13 +283,62 @@ fn recall_request(
     request
 }
 
-/// A temporary Mneme workspace, the serial its next record takes, and the
-/// exact bytes of every source revision it committed.
+/// Lexical recall through `service` in `scope` at `revision`, authorized
+/// for that scope only.
+fn recall_with(
+    service: &mut mneme_recall::Service<'_>,
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+    query: &str,
+) -> mneme_recall::Result<mneme_recall::Response> {
+    service.recall(recall_request(scope, revision, query))
+}
+
+/// One retention operation and the records it selects.
+type Retention = (mneme_retention::OperationKind, mneme_retention::Selector);
+
+/// Run one retention operation through `workspace` under `key`.
+fn retention(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    (operation, selector): Retention,
+    key: String,
+) -> Result<mneme_retention::Outcome> {
+    let request = mneme_retention::Request {
+        actor: ACTOR.to_owned(),
+        scope: scope.clone(),
+        base_revision: workspace.current_revision()?,
+        idempotency_key: key,
+        operation,
+        selector,
+        effective: None,
+        policy: mneme_retention::Policy {
+            version: mneme_retention::POLICY_VERSION.to_owned(),
+            retain_assertion_after_prune: true,
+            block_content_replay: true,
+            retain_withdrawn_evidence_metadata: true,
+        },
+    };
+    debug_assert_eq!(
+        &request.scope, scope,
+        "the operation runs in the asked scope"
+    );
+    debug_assert!(
+        !request.idempotency_key.is_empty(),
+        "every operation has its own key"
+    );
+    Ok(mneme_retention::Engine::new(workspace).execute(request)?)
+}
+
+/// A temporary Mneme workspace, the serial its next record takes, the exact
+/// bytes of every source revision it committed, and every workspace
+/// revision it has had, from creation on, in commit order.
 struct Bench {
     temp: tempfile::TempDir,
     workspace: mneme_store::Workspace,
     serial: u32,
     retained: std::collections::BTreeMap<Pin, String>,
+    revisions: Vec<mneme_core::WorkspaceRevisionId>,
 }
 
 impl Bench {
@@ -297,21 +349,32 @@ impl Bench {
     fn recording(recording: Recording) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let workspace = mneme_store::Workspace::create(temp.path(), config(recording))?;
+        let created = workspace.current_revision()?;
         Ok(Bench {
             temp,
             workspace,
             serial: 0,
             retained: std::collections::BTreeMap::new(),
+            revisions: vec![created],
         })
     }
 
     /// Close the workspace handle and open the same workspace afresh, so
     /// every later read comes from what was durably stored.
     fn reopen(&mut self) -> Result<()> {
-        let reopened = mneme_store::Workspace::open(self.temp.path(), config(Recording::Fixed))?;
+        let reopened = self.writer()?;
         let closed = std::mem::replace(&mut self.workspace, reopened);
         drop(closed);
         Ok(())
+    }
+
+    /// A second, independent handle on the same workspace, so a reader
+    /// holding the first handle can be kept alive across a write.
+    fn writer(&self) -> Result<mneme_store::Workspace> {
+        Ok(mneme_store::Workspace::open(
+            self.temp.path(),
+            config(Recording::Fixed),
+        )?)
     }
 
     fn root(&self) -> &std::path::Path {
@@ -356,6 +419,7 @@ impl Bench {
                 publications: Vec::new(),
             },
         )?;
+        self.revisions.push(self.revision()?);
         Ok(())
     }
 
@@ -559,7 +623,7 @@ impl Bench {
             scope,
             mneme_memory::ProposedAssertionOptions {
                 subject,
-                predicate: "derived-finding",
+                predicate: DERIVED_PREDICATE,
                 value: mneme_core::Value::string(value),
                 stance: mneme_memory::Stance::Affirm,
                 origin: mneme_core::Origin::AuthoredStatement,
@@ -703,22 +767,10 @@ impl Bench {
         operation: mneme_retention::OperationKind,
         selector: mneme_retention::Selector,
     ) -> Result<mneme_retention::Outcome> {
-        let request = mneme_retention::Request {
-            actor: ACTOR.to_owned(),
-            scope: scope.clone(),
-            base_revision: self.revision()?,
-            idempotency_key: format!("retention-{}", self.next_serial()?),
-            operation,
-            selector,
-            effective: None,
-            policy: mneme_retention::Policy {
-                version: mneme_retention::POLICY_VERSION.to_owned(),
-                retain_assertion_after_prune: true,
-                block_content_replay: true,
-                retain_withdrawn_evidence_metadata: true,
-            },
-        };
-        Ok(mneme_retention::Engine::new(&mut self.workspace).execute(request)?)
+        let key = format!("retention-{}", self.next_serial()?);
+        let outcome = retention(&mut self.workspace, scope, (operation, selector), key)?;
+        self.revisions.push(self.revision()?);
+        Ok(outcome)
     }
 
     /// Lexical recall in `scope` at `revision`, authorized for that scope only.
@@ -728,8 +780,12 @@ impl Bench {
         revision: mneme_core::WorkspaceRevisionId,
         query: &str,
     ) -> mneme_recall::Result<mneme_recall::Response> {
-        mneme_recall::Service::new(&mut self.workspace)
-            .recall(recall_request(scope, revision, query))
+        recall_with(
+            &mut mneme_recall::Service::new(&mut self.workspace),
+            scope,
+            revision,
+            query,
+        )
     }
 
     /// Build the held-claim Datalog projection in `scope`, authorized for

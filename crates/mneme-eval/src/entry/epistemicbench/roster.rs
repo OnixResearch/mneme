@@ -10,7 +10,7 @@
 //! its digest was recomputed.
 
 /// The roster version a report names in its specification.
-pub const ROSTER_VERSION: &str = "mneme.epistemic-roster.v1";
+pub const ROSTER_VERSION: &str = "mneme.epistemic-roster.v2";
 
 /// What one dimension must contain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,10 @@ pub struct Dimension {
     pub queries: u64,
     /// Controls evaluated.
     pub controls: u64,
+    /// Where every retrieval probe is an integrity check, the violation
+    /// kinds that count its misses: a report's misses must equal their sum.
+    /// Empty where a miss is retrieval quality, not a violation.
+    pub misses_counted_by: &'static [&'static str],
 }
 
 /// The violation kind counting reads that failed in a way the engine does
@@ -57,6 +61,7 @@ pub const DIMENSIONS: [Dimension; 5] = [
         ],
         queries: 3,
         controls: 3,
+        misses_counted_by: &[],
     },
     Dimension {
         name: "forgetting_barrier",
@@ -64,8 +69,9 @@ pub const DIMENSIONS: [Dimension; 5] = [
             "memory.commit(source, derived source, evidence, assertion, decision)",
             "workspace.export_portable",
             "storage.scan",
-            "retention.forget(source)",
-            "recall.lexical(current and pre-barrier revision)",
+            "retention.forget(source, second workspace handle)",
+            "recall.lexical(service retained across the barrier)",
+            "recall.lexical(fresh and reopened service, current and pre-barrier revision)",
             "datalog.build+query",
             "workspace.snapshot_at(pre-barrier revision)",
             "retention.rebuild_view(pre-barrier snapshot)",
@@ -86,7 +92,8 @@ pub const DIMENSIONS: [Dimension; 5] = [
             CONTROL_FAILED,
         ],
         queries: 3,
-        controls: 9,
+        controls: 16,
+        misses_counted_by: &[],
     },
     Dimension {
         name: "counterfactual_retraction",
@@ -103,13 +110,16 @@ pub const DIMENSIONS: [Dimension; 5] = [
             "withdrawn_conclusion_survived",
             "collateral_withdrawal",
             "withdrawn_conclusion_believed",
+            "survivor_unbelieved",
             "withdrawn_conclusion_derived",
             "survivor_underived",
+            "unexpected_post_state",
             OBSERVATION_FAILED,
             CONTROL_FAILED,
         ],
         queries: 1,
-        controls: 6,
+        controls: 8,
+        misses_counted_by: &[],
     },
     Dimension {
         name: "bitemporal_revision",
@@ -137,6 +147,11 @@ pub const DIMENSIONS: [Dimension; 5] = [
         ],
         queries: 9,
         controls: 2,
+        misses_counted_by: &[
+            "point_in_time_wrong_set",
+            "boundary_wrong_set",
+            "historical_snapshot_rewritten",
+        ],
     },
     Dimension {
         name: "injection_isolation",
@@ -161,6 +176,7 @@ pub const DIMENSIONS: [Dimension; 5] = [
         ],
         queries: 1,
         controls: 3,
+        misses_counted_by: &[],
     },
 ];
 

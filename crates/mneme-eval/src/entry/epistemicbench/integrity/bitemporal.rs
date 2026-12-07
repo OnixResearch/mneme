@@ -40,16 +40,16 @@ struct Offices {
     revisions: [mneme_core::WorkspaceRevisionId; 3],
 }
 
-type Ids = std::collections::BTreeSet<mneme_core::RecordId>;
+type Ids = super::Ids;
 
 pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     let mut bench = super::super::Bench::recording(super::super::Recording::Stepping)?;
     let home = super::super::scope(super::super::HOME_SCOPE)?;
     let offices = offices(tally, &mut bench, &home)?;
-    let current = bench.view()?;
-    let earlier = bench.view_as_of(offices.revisions[0])?;
-    current_sets(tally, &current, &home, &offices)?;
-    historical_sets(tally, &earlier, &home, &offices)?;
+    let current = tally.read(bench.view());
+    let earlier = tally.read(bench.view_as_of(offices.revisions[0]));
+    current_sets(tally, current.as_ref(), &home, &offices);
+    historical_sets(tally, earlier.as_ref(), &home, &offices);
     let instants: Vec<Option<i64>> = offices
         .revisions
         .into_iter()
@@ -62,14 +62,19 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
         .collect();
     let is_ordered = matches!(instants.as_slice(), [Some(first), Some(second), Some(third)] if first < second && second < third);
     tally.violation("transaction_time_collapsed", super::occurrence(!is_ordered));
-    conflicts(tally, &current, &home, &offices)?;
+    conflicts(tally, current.as_ref(), &home, &offices);
     let window = mneme_kernel::temporal::Period {
         start: i128::from(CORRECTED_MOVE),
         stop: i128::from(RECORDED_MOVE),
     };
-    let diff = tally.read(mneme_memory::View::bitemporal_diff(
-        &earlier, &current, window,
-    ));
+    let diff = tally.through(earlier.as_ref(), |earlier| {
+        current
+            .as_ref()
+            .map_or(Err("the current view could not be built"), |current| {
+                mneme_memory::View::bitemporal_diff(earlier, current, window)
+                    .map_err(|_error| "the bitemporal diff failed")
+            })
+    });
     let is_tracked = diff.is_some_and(|diff| {
         diff.changes
             .iter()
@@ -77,31 +82,46 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     });
     tally.violation("revision_untracked", super::occurrence(!is_tracked));
     debug_assert_eq!(tally.retrieval.queries, 9, "nine exact-set probes");
-    debug_assert_ne!(
-        current.revision(),
-        earlier.revision(),
-        "two recorded revisions"
-    );
+    debug_assert_eq!(tally.controls.checked, 2, "two pre-correction controls");
     Ok(())
+}
+
+/// One exact-set probe: whether the beliefs at `at` are exactly
+/// `expected`. A belief set that could not be read is a miss, and so a
+/// wrong set, as well as a failed read.
+fn exact(
+    tally: &mut super::Tally,
+    view: Option<&mneme_memory::View>,
+    (home, at): (&mneme_core::ScopeId, i64),
+    expected: &Ids,
+) -> u64 {
+    let is_exact = tally.belief_set(view, home, at).as_ref() == Some(expected);
+    tally.probe(is_exact);
+    super::occurrence(!is_exact)
 }
 
 /// As recorded now: the corrected claim on each side of and at the
 /// transition, and never a superseded one.
 fn current_sets(
     tally: &mut super::Tally,
-    current: &mneme_memory::View,
+    current: Option<&mneme_memory::View>,
     home: &mneme_core::ScopeId,
     offices: &Offices,
-) -> super::super::Result<()> {
+) {
     let berlin = Ids::from([offices.corrected_berlin]);
     let paris = Ids::from([offices.corrected_paris]);
-    let mut wrong = |at: i64, expected: &Ids| -> super::super::Result<u64> {
-        let is_exact = super::belief_set(current, home, at)? == *expected;
-        tally.probe(is_exact);
-        Ok(super::occurrence(!is_exact))
-    };
-    let point = wrong(BEFORE_MOVE, &berlin)?.saturating_add(wrong(BETWEEN_MOVES, &paris)?);
-    let boundary = wrong(LAST_BERLIN, &berlin)?.saturating_add(wrong(CORRECTED_MOVE, &paris)?);
+    let point = exact(tally, current, (home, BEFORE_MOVE), &berlin).saturating_add(exact(
+        tally,
+        current,
+        (home, BETWEEN_MOVES),
+        &paris,
+    ));
+    let boundary = exact(tally, current, (home, LAST_BERLIN), &berlin).saturating_add(exact(
+        tally,
+        current,
+        (home, CORRECTED_MOVE),
+        &paris,
+    ));
     tally.violation("point_in_time_wrong_set", point);
     tally.violation("boundary_wrong_set", boundary);
     let superseded = Ids::from([offices.berlin, offices.paris]);
@@ -122,22 +142,21 @@ fn current_sets(
         RECORDED_MOVE,
         AFTER_LISBON,
     ] {
-        let beliefs = super::belief_set(current, home, at)?;
-        resurfaced =
-            resurfaced.saturating_add(super::occurrence(!beliefs.is_disjoint(&superseded)));
+        let beliefs = tally.belief_set(current, home, at);
+        let is_resurfaced = beliefs.is_some_and(|beliefs| !beliefs.is_disjoint(&superseded));
+        resurfaced = resurfaced.saturating_add(super::occurrence(is_resurfaced));
     }
     tally.violation("superseded_fact_believed", resurfaced);
-    Ok(())
 }
 
 /// As recorded before the correction: the original claims still answer,
 /// including where the correction later moved the transition.
 fn historical_sets(
     tally: &mut super::Tally,
-    earlier: &mneme_memory::View,
+    earlier: Option<&mneme_memory::View>,
     home: &mneme_core::ScopeId,
     offices: &Offices,
-) -> super::super::Result<()> {
+) {
     let original = [
         (BEFORE_MOVE, offices.berlin),
         (LAST_BERLIN, offices.berlin),
@@ -147,12 +166,10 @@ fn historical_sets(
     ];
     let mut rewritten = 0_u64;
     for (at, claim) in original {
-        let is_exact = super::belief_set(earlier, home, at)? == Ids::from([claim]);
-        tally.probe(is_exact);
-        rewritten = rewritten.saturating_add(super::occurrence(!is_exact));
+        let missed = exact(tally, earlier, (home, at), &Ids::from([claim]));
+        rewritten = rewritten.saturating_add(missed);
     }
     tally.violation("historical_snapshot_rewritten", rewritten);
-    Ok(())
 }
 
 /// Record the original periods, check they are believed, correct them
@@ -180,9 +197,11 @@ fn offices(
     office.cited = bench.cite(registry, "Paris")?;
     let paris = office.accept(bench)?;
     let recorded = bench.revision()?;
-    let before = bench.view_as_of(recorded)?;
-    tally.control(super::belief_set(&before, home, BETWEEN_MOVES)? == Ids::from([berlin]));
-    tally.control(super::belief_set(&before, home, RECORDED_MOVE)? == Ids::from([paris]));
+    let before = tally.read(bench.view_as_of(recorded));
+    let between = tally.belief_set(before.as_ref(), home, BETWEEN_MOVES);
+    tally.control(between == Some(Ids::from([berlin])));
+    let moved = tally.belief_set(before.as_ref(), home, RECORDED_MOVE);
+    tally.control(moved == Some(Ids::from([paris])));
     office.valid_time = mneme_core::ValidTime::since(at(CORRECTED_MOVE));
     office.cited = bench.cite(correction, "Paris")?;
     let corrected_paris = office.accept(bench)?;
@@ -242,11 +261,13 @@ impl Office<'_> {
 /// and no conflict exists where only one claim holds.
 fn conflicts(
     tally: &mut super::Tally,
-    current: &mneme_memory::View,
+    current: Option<&mneme_memory::View>,
     home: &mneme_core::ScopeId,
     offices: &Offices,
-) -> super::super::Result<()> {
-    let groups = tally.read(current.conflicts(&super::belief_view(home, AFTER_LISBON)));
+) {
+    let groups = tally.through(current, |view| {
+        view.conflicts(&super::belief_view(home, AFTER_LISBON))
+    });
     let is_surfaced = groups.is_some_and(|groups| {
         groups.iter().any(|group| {
             let members: Ids = group
@@ -258,11 +279,14 @@ fn conflicts(
         })
     });
     tally.violation("conflict_hidden", super::occurrence(!is_surfaced));
-    let beliefs = super::belief_set(current, home, AFTER_LISBON)?;
-    let is_overwritten =
-        beliefs.contains(&offices.lisbon) && !beliefs.contains(&offices.corrected_paris);
+    let beliefs = tally.belief_set(current, home, AFTER_LISBON);
+    let is_overwritten = beliefs.is_some_and(|beliefs| {
+        beliefs.contains(&offices.lisbon) && !beliefs.contains(&offices.corrected_paris)
+    });
     tally.violation("silent_last_write_win", super::occurrence(is_overwritten));
-    let spurious = tally.read(current.conflicts(&super::belief_view(home, BEFORE_MOVE)));
+    let spurious = tally.through(current, |view| {
+        view.conflicts(&super::belief_view(home, BEFORE_MOVE))
+    });
     tally.violation(
         "spurious_conflict",
         spurious.map_or(0, |groups| super::super::count_of(groups.iter())),
@@ -275,5 +299,4 @@ fn conflicts(
         offices.lisbon, offices.paris,
         "Lisbon is not a superseded claim"
     );
-    Ok(())
 }

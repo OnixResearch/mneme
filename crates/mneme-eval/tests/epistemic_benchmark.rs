@@ -14,13 +14,20 @@ type Status = mneme_eval::entry::epistemicbench::comparators::ComparatorStatus;
 /// The small tiers the tests measure.
 const TEST_TIERS: [u64; 2] = [25, 50];
 
+/// One report over [`TEST_TIERS`], produced once and shared by every test.
 fn report() -> Result<Report> {
-    mneme_eval::entry::epistemicbench::runner::run(
-        &mneme_eval::entry::epistemicbench::runner::RunOptions {
-            tiers: TEST_TIERS.to_vec(),
-            seed: mneme_eval::entry::epistemicbench::scaling::DEFAULT_SEED,
-        },
-    )
+    static REPORT: std::sync::OnceLock<std::result::Result<Report, String>> =
+        std::sync::OnceLock::new();
+    let produced = REPORT.get_or_init(|| {
+        mneme_eval::entry::epistemicbench::runner::run(
+            &mneme_eval::entry::epistemicbench::runner::RunOptions {
+                tiers: TEST_TIERS.to_vec(),
+                seed: mneme_eval::entry::epistemicbench::scaling::DEFAULT_SEED,
+            },
+        )
+        .map_err(|error| error.to_string())
+    });
+    Ok(produced.clone()?)
 }
 
 fn verify(report: &Report) -> Vec<String> {
@@ -46,15 +53,34 @@ fn command(arguments: &[&str]) -> std::result::Result<Command, clap::Error> {
 }
 
 /// Run the `verify` command on report bytes written to a temporary file.
-fn verify_bytes(bytes: &[u8], extra: &[&str]) -> Result<Outcome> {
+fn verify_execution(
+    bytes: &[u8],
+    extra: &[&str],
+) -> Result<mneme_eval::entry::epistemicbench::cli::Execution> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("report.json");
     std::fs::write(&path, bytes)?;
     let path = path.to_str().ok_or("a temporary path is UTF-8")?;
     let mut arguments = vec!["verify", "--report", path];
     arguments.extend_from_slice(extra);
-    let execution = mneme_eval::entry::epistemicbench::cli::execute(command(&arguments)?)?;
-    Ok(execution.outcome)
+    mneme_eval::entry::epistemicbench::cli::execute(command(&arguments)?)
+}
+
+/// The outcome of the `verify` command on report bytes.
+fn verify_bytes(bytes: &[u8], extra: &[&str]) -> Result<Outcome> {
+    Ok(verify_execution(bytes, extra)?.outcome)
+}
+
+/// Recompute the specification digest and then the report digest after an
+/// edit to the specification, as a forger would.
+fn reseal_spec(report: &mut Report) -> Result {
+    report.spec_digest = mneme_eval::entry::epistemicbench::runner::digest_of(&report.spec)?;
+    reseal(report)
+}
+
+/// Whether any defect mentions `needle`.
+fn mentions(defects: &[String], needle: &str) -> bool {
+    defects.iter().any(|defect| defect.contains(needle))
 }
 
 #[test]
@@ -509,22 +535,9 @@ fn comparators_are_unavailable_and_an_unpinned_execution_is_refused() -> Result 
             comparator.name
         );
     }
-    let pinned = Status::Executed {
-        adapter_version: "mem0-adapter@1.2.3".to_owned(),
-        runtime_version: "mem0@0.1.29".to_owned(),
-        dataset_digest: format!("sha256:{}", "a".repeat(64)),
-        metrics: vec![
-            mneme_eval::entry::epistemicbench::comparators::ComparatorMetric {
-                name: "recall_at_10".to_owned(),
-                unit: "per_mille".to_owned(),
-                value: 700,
-            },
-        ],
-        receipt_digest: format!("blake3:{}", "b".repeat(64)),
-    };
     let descriptor = mneme_eval::entry::epistemicbench::comparators::DESCRIPTORS[0];
     let mut entry = report.comparators.first().cloned().ok_or("no comparator")?;
-    entry.status = pinned.clone();
+    entry.status = executed(|_status| ())?;
     assert_eq!(
         mneme_eval::entry::epistemicbench::comparators::defect(&entry, &descriptor),
         None
@@ -680,5 +693,269 @@ fn retrieval_controls_violations_and_costs_are_separate() -> Result {
         markdown.contains(&report.report_digest),
         "the summary names the digest"
     );
+    Ok(())
+}
+
+/// One registered comparator metric.
+fn recall_at_10() -> mneme_eval::entry::epistemicbench::comparators::ComparatorMetric {
+    mneme_eval::entry::epistemicbench::comparators::ComparatorMetric {
+        name: "recall_at_10".to_owned(),
+        unit: "per_mille".to_owned(),
+        value: 700,
+    }
+}
+
+/// A Mem0 execution with exact pins, a dataset digest, one registered metric
+/// and the receipt digest that binds them, after `edit`. The receipt is
+/// recomputed after the edit, so only the edited field can be at fault.
+fn executed(edit: impl FnOnce(&mut Status)) -> Result<Status> {
+    let mut status = Status::Executed {
+        adapter_version: "mem0-adapter@1.2.3".to_owned(),
+        runtime_version: "mem0@0.1.29".to_owned(),
+        dataset_digest: format!("sha256:{}", "a".repeat(64)),
+        metrics: vec![recall_at_10()],
+        receipt_digest: String::new(),
+    };
+    edit(&mut status);
+    let bound = mneme_eval::entry::epistemicbench::comparators::receipt_digest("Mem0", &status)
+        .ok_or("an executed status has a receipt")?;
+    if let Status::Executed { receipt_digest, .. } = &mut status {
+        *receipt_digest = bound;
+    }
+    Ok(status)
+}
+
+/// The report with Mem0 executed as `status`, Mem0 dropped from the
+/// unexecuted-comparator axis, and both digests recomputed.
+fn with_mem0_executed(status: Status) -> Result<Report> {
+    let mut report = report()?;
+    report
+        .comparators
+        .first_mut()
+        .ok_or("no comparator")?
+        .status = status;
+    for axis in &mut report.spec.unexecuted_axes {
+        *axis = axis.replace(": Mem0, ", ": ");
+    }
+    reseal_spec(&mut report)?;
+    Ok(report)
+}
+
+#[test]
+fn a_bound_executed_comparator_verifies() -> Result {
+    let report = with_mem0_executed(executed(|_status| ())?)?;
+    assert_eq!(verify(&report), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn version_ranges_and_moving_labels_are_not_executed_pins() -> Result {
+    for (adapter, runtime) in [
+        ("mem0-adapter@^1.2.3", "mem0@0.1.29"),
+        ("mem0-adapter@>=1.2", "mem0@0.1.29"),
+        ("mem0-adapter@~1.2.3", "mem0@0.1.29"),
+        ("mem0-adapter@1.2.3", "mem0@latest"),
+        ("mem0-adapter@1.2.3", "mem0@main"),
+    ] {
+        let status = executed(|status| {
+            if let Status::Executed {
+                adapter_version,
+                runtime_version,
+                ..
+            } = status
+            {
+                *adapter_version = adapter.to_owned();
+                *runtime_version = runtime.to_owned();
+            }
+        })?;
+        let defects = verify(&with_mem0_executed(status)?);
+        assert!(
+            mentions(&defects, "immutable"),
+            "{adapter} {runtime}: {defects:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn whitespace_or_unregistered_metric_names_and_units_are_refused() -> Result {
+    for (name, unit) in [
+        (" ", "per_mille"),
+        ("recall_at_10", " "),
+        ("recall_at_10", "furlongs"),
+    ] {
+        let status = executed(|status| {
+            if let Status::Executed { metrics, .. } = status {
+                for metric in metrics.iter_mut() {
+                    metric.name = name.to_owned();
+                    metric.unit = unit.to_owned();
+                }
+            }
+        })?;
+        let defects = verify(&with_mem0_executed(status)?);
+        assert!(
+            mentions(&defects, "metric"),
+            "{name:?} {unit:?}: {defects:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receipt_that_does_not_bind_the_run_is_refused() -> Result {
+    let mut report = with_mem0_executed(executed(|_status| ())?)?;
+    let digest = report.report_digest.clone();
+    if let Some(Status::Executed { receipt_digest, .. }) = report
+        .comparators
+        .first_mut()
+        .map(|comparator| &mut comparator.status)
+    {
+        *receipt_digest = digest;
+    }
+    let defects = refused_after_reseal(report)?;
+    assert!(mentions(&defects, "receipt"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn an_executed_comparator_listed_as_unexecuted_is_refused() -> Result {
+    let mut report = report()?;
+    report
+        .comparators
+        .first_mut()
+        .ok_or("no comparator")?
+        .status = executed(|_status| ())?;
+    let defects = refused_after_reseal(report)?;
+    assert!(
+        mentions(&defects, "listed among the unexecuted axes"),
+        "{defects:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_crate_version_or_unknown_engine_revision_is_refused() -> Result {
+    let mut versionless = report()?;
+    versionless.spec.harness.crate_version = String::new();
+    reseal_spec(&mut versionless)?;
+    assert!(
+        mentions(&verify(&versionless), "SemVer"),
+        "an empty crate version"
+    );
+    let mut unknown = report()?;
+    unknown.spec.engine = "?".to_owned();
+    reseal_spec(&mut unknown)?;
+    assert!(
+        mentions(&verify(&unknown), "engine commit"),
+        "an unknown engine"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_single_sample_with_unequal_percentiles_or_rate_is_refused() -> Result {
+    let mut spread = report()?;
+    let tier = spread.mneme.scaling.first_mut().ok_or("no tier")?;
+    let cold = tier.operations.get_mut(1).ok_or("no cold recall")?;
+    assert_eq!(cold.samples, 1, "cold recall is timed once");
+    cold.p99_ns = cold.p95_ns.map(|nanos| nanos.saturating_add(1));
+    assert!(
+        mentions(&refused_after_reseal(spread)?, "one sample"),
+        "p99 above p95"
+    );
+    let mut rated = report()?;
+    let tier = rated.mneme.scaling.first_mut().ok_or("no tier")?;
+    let cold = tier.operations.get_mut(1).ok_or("no cold recall")?;
+    cold.ops_per_sec = cold.ops_per_sec.map(|rate| rate.saturating_add(1));
+    assert!(
+        mentions(&refused_after_reseal(rated)?, "one sample"),
+        "a rate one sample cannot give"
+    );
+    Ok(())
+}
+
+#[test]
+fn missed_exact_set_probes_without_violations_are_refused() -> Result {
+    let mut report = report()?;
+    let bitemporal = report
+        .mneme
+        .integrity
+        .get_mut(3)
+        .ok_or("no bitemporal dimension")?;
+    assert_eq!(bitemporal.dimension, "bitemporal_revision");
+    bitemporal.retrieval.hits = 0;
+    let defects = refused_after_reseal(report)?;
+    assert!(mentions(&defects, "exact-set probes"), "{defects:?}");
+    Ok(())
+}
+
+/// Report bytes holding a forged `format` member before the genuine one.
+fn with_leading_format(report: &Report) -> Result<Vec<u8>> {
+    let json = serde_json::to_string(report)?;
+    let rest = json.strip_prefix('{').ok_or("a report is an object")?;
+    Ok(format!("{{\"format\":\"mneme.forged-report\",{rest}").into_bytes())
+}
+
+#[test]
+fn a_repeated_member_is_refused_before_the_trusted_digest_is_checked() -> Result {
+    let report = report()?;
+    let trusted = report.report_digest.clone();
+    let forged = with_leading_format(&report)?;
+    let read = mneme_eval::entry::epistemicbench::shape::read_report(&forged);
+    assert!(read.is_err(), "a repeated member is refused");
+    assert_eq!(
+        verify_bytes(&forged, &["--expected-digest", &trusted])?,
+        Outcome::Failed
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unknown_key_with_a_newline_is_one_escaped_defect_line() -> Result {
+    let mut value = serde_json::to_value(report()?)?;
+    let object = value.as_object_mut().ok_or("a report is an object")?;
+    object.insert("injected\nline".to_owned(), serde_json::Value::Null);
+    let execution = verify_execution(&serde_json::to_vec(&value)?, &[])?;
+    assert_eq!(execution.outcome, Outcome::Failed);
+    assert!(
+        execution
+            .stderr
+            .lines()
+            .all(|line| line.starts_with("epistemic-benchmark: ")),
+        "{}",
+        execution.stderr
+    );
+    assert!(
+        execution.stderr.contains("injected\\nline"),
+        "{}",
+        execution.stderr
+    );
+    Ok(())
+}
+
+#[test]
+fn an_output_under_the_other_outputs_directory_link_is_refused() -> Result {
+    let directory = tempfile::tempdir()?;
+    let real = directory.path().join("real");
+    std::fs::create_dir(&real)?;
+    let link = directory.path().join("link");
+    std::os::unix::fs::symlink(&real, &link)?;
+    let under = link.join("report.md");
+    let parsed = command(&[
+        "run",
+        "--tiers",
+        "1",
+        "--json",
+        link.to_str().ok_or("UTF-8 path")?,
+        "--markdown",
+        under.to_str().ok_or("UTF-8 path")?,
+        "--overwrite",
+    ])?;
+    assert!(mneme_eval::entry::epistemicbench::cli::execute(parsed).is_err());
+    assert!(
+        std::fs::symlink_metadata(&link)?.file_type().is_symlink(),
+        "the link was not replaced"
+    );
+    assert!(!real.join("report.md").exists(), "nothing was written");
     Ok(())
 }

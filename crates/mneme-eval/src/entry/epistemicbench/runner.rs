@@ -9,8 +9,13 @@
 //! [`verify`] checks a report against the versioned [`super::roster`]:
 //! every dimension, check, operation, control and sample the specification
 //! requires must be present exactly once with its required count, and every
-//! total and verdict must follow from its parts. It also recomputes both
-//! digests. The embedded `report_digest` detects accidental change relative
+//! total and verdict must follow from its parts. Values that cannot follow
+//! from the reported run are refused: a one-sample operation whose
+//! percentiles differ or whose rate is not one per that sample's time,
+//! missed exact-set probes the dimension does not count as violations, a
+//! harness version or engine revision that is not an exact identity, and
+//! unexecuted axes that disagree with the comparator statuses. It also
+//! recomputes both digests. The embedded `report_digest` detects accidental change relative
 //! to itself; it cannot authenticate a report, because whoever edits a
 //! report can recompute it. [`verify_against`] adds the authenticity check:
 //! the report digest must equal a trusted digest obtained independently of
@@ -21,13 +26,15 @@ pub const SUITE: &str = "self-contained epistemic microbenchmark and fast-tier s
      not the full #181 external comparison";
 
 /// Axes of the #181 benchmark this suite never executes.
-const UNEXECUTED_AXES: [&str; 5] = [
+const UNEXECUTED_AXES: [&str; 4] = [
     "Datalog incremental view maintenance (IVM) cost curve",
     "external question-answering and reader datasets (LoCoMo, LongMemEval)",
     "reader token-budget controls",
     "unknown-fact abstention evaluation",
-    "external comparator runs (see comparators)",
 ];
+
+/// The axis naming the comparators that did not execute.
+const UNEXECUTED_COMPARATORS: &str = "external comparator runs not executed";
 
 /// What one run measures.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,14 +45,37 @@ pub struct RunOptions {
     pub seed: u64,
 }
 
-/// The standard tiers the run did not request, then the axes it never runs.
-fn unexecuted_axes(tiers: &[u64]) -> Vec<String> {
+/// The standard tiers the run did not request, the axes it never runs, and
+/// the comparators whose status is not `Executed`, named one by one.
+fn unexecuted_axes(tiers: &[u64], comparators: &[super::comparators::Comparator]) -> Vec<String> {
+    let unexecuted: Vec<&str> = comparators
+        .iter()
+        .filter(|comparator| {
+            !matches!(
+                comparator.status,
+                super::comparators::ComparatorStatus::Executed { .. }
+            )
+        })
+        .map(|comparator| comparator.name.as_str())
+        .collect();
+    let named = (!unexecuted.is_empty())
+        .then(|| format!("{UNEXECUTED_COMPARATORS}: {}", unexecuted.join(", ")));
+    debug_assert!(
+        unexecuted.len() <= comparators.len(),
+        "only listed comparators are named"
+    );
+    debug_assert_eq!(
+        named.is_some(),
+        !unexecuted.is_empty(),
+        "the comparator axis exists exactly when one did not execute"
+    );
     super::scaling::PRESET_TIERS
         .iter()
         .chain(&super::scaling::LARGER_TIERS)
         .filter(|notes| !tiers.contains(notes))
         .map(|notes| format!("scaling tier of {notes} notes"))
         .chain(UNEXECUTED_AXES.iter().map(|axis| (*axis).to_owned()))
+        .chain(named)
         .collect()
 }
 
@@ -74,7 +104,7 @@ pub fn spec(options: &RunOptions) -> super::specification::SuiteSpec {
         engine: env!("MNEME_BUILD_ENGINE_REV").to_owned(),
         harness: harness(),
         corpus: corpus_identity(options),
-        unexecuted_axes: unexecuted_axes(&options.tiers),
+        unexecuted_axes: unexecuted_axes(&options.tiers, &super::comparators::registry()),
     }
 }
 
@@ -228,15 +258,18 @@ fn spec_checks(spec: &super::specification::SuiteSpec) -> [(bool, &'static str);
             "the corpus manifest digest",
         ),
         (
-            spec.unexecuted_axes == unexecuted_axes(&spec.tiers),
-            "the unexecuted axes",
+            super::specification::is_release(&spec.harness.crate_version),
+            "an exact SemVer harness crate version",
         ),
         (
             is_digest(&spec.harness.source_digest),
             "a harness source digest",
         ),
         (is_digest(&spec.harness.lock_digest), "a lockfile digest"),
-        (!spec.engine.trim().is_empty(), "the engine revision"),
+        (
+            super::specification::is_commit(&spec.engine),
+            "a full engine commit revision",
+        ),
     ]
 }
 
@@ -336,6 +369,7 @@ fn one_dimension_defects(
         .filter(|(is_valid, _what)| !is_valid)
         .map(|(_is_valid, what)| format!("{label}: {what}"))
         .collect();
+    defects.extend(miss_defect(dimension, roster));
     defects.extend(result_defects(
         label,
         &dimension.violations,
@@ -345,6 +379,31 @@ fn one_dimension_defects(
     debug_assert!(roster.queries > 0, "the roster requires a probe");
     debug_assert!(roster.controls > 0, "the roster requires a control");
     defects
+}
+
+/// Where a dimension's probes are integrity checks, each missed probe is
+/// one violation of the roster's miss kinds: the misses and those counts
+/// must agree, so `0/9` hits with no violations cannot pass.
+fn miss_defect(
+    dimension: &super::schema::DimensionResult,
+    roster: &super::roster::Dimension,
+) -> Option<String> {
+    if roster.misses_counted_by.is_empty() {
+        return None;
+    }
+    let retrieval = &dimension.retrieval;
+    let misses = retrieval.queries.saturating_sub(retrieval.hits);
+    let counted = roster
+        .misses_counted_by
+        .iter()
+        .map(|kind| count_of_kind(&dimension.violations, kind).unwrap_or(0))
+        .fold(0_u64, u64::saturating_add);
+    (misses != counted).then(|| {
+        format!(
+            "{}: missed {misses} exact-set probes but counts {counted} wrong sets",
+            dimension.dimension
+        )
+    })
 }
 
 fn dimension_defects(report: &super::schema::Report) -> Vec<String> {
@@ -376,6 +435,7 @@ fn operation_defects(
         operation.ops_per_sec,
     ];
     let is_ordered = operation.p50_ns <= operation.p95_ns && operation.p95_ns <= operation.p99_ns;
+    let is_derivable = operation.samples != 1 || is_single_sample_consistent(operation);
     let checks = [
         (operation.operation == name, "is not the roster's operation"),
         (
@@ -392,6 +452,10 @@ fn operation_defects(
             "lacks a percentile or rate",
         ),
         (is_ordered, "has percentiles out of order"),
+        (
+            is_derivable,
+            "has one sample, yet its percentiles differ or its rate is not one per that sample's time",
+        ),
     ];
     let defects: Vec<String> = checks
         .iter()
@@ -402,6 +466,19 @@ fn operation_defects(
     debug_assert!(!name.is_empty(), "the roster names every operation");
     defects
 }
+
+/// Whether a one-sample operation reports what one sample determines: every
+/// percentile is that sample, and the rate is one operation per its time.
+fn is_single_sample_consistent(operation: &super::schema::OperationCost) -> bool {
+    let rate = operation
+        .p50_ns
+        .and_then(|nanos| NANOS_PER_SECOND.checked_div(nanos));
+    let is_flat = operation.p50_ns == operation.p95_ns && operation.p95_ns == operation.p99_ns;
+    is_flat && operation.ops_per_sec == rate
+}
+
+/// Nanoseconds in one second.
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Everything one tier result must match.
 fn one_tier_defects(
@@ -470,29 +547,65 @@ fn comparator_defects(report: &super::schema::Report) -> Vec<String> {
         .comparators
         .iter()
         .zip(descriptors)
-        .flat_map(|(comparator, descriptor)| one_comparator_defects(comparator, descriptor))
+        .flat_map(|(comparator, descriptor)| one_comparator_defects(report, comparator, descriptor))
         .collect();
     if report.comparators.len() != descriptors.len() {
         defects.push("the comparators do not match the registry".to_owned());
     }
+    let spec = &report.spec;
+    let derived = unexecuted_axes(&spec.tiers, &report.comparators);
+    if spec.unexecuted_axes != derived {
+        defects.push(
+            "spec: the unexecuted axes do not follow from the tiers and the comparator statuses"
+                .to_owned(),
+        );
+    }
+    debug_assert!(!descriptors.is_empty(), "the registry names comparators");
+    debug_assert!(
+        derived.len() >= UNEXECUTED_AXES.len(),
+        "the fixed axes are always unexecuted"
+    );
     defects
 }
 
 /// One comparator must carry its registered name and a status that stands.
 fn one_comparator_defects(
+    report: &super::schema::Report,
     comparator: &super::comparators::Comparator,
     descriptor: &super::comparators::Descriptor,
 ) -> Vec<String> {
-    let misnamed = (comparator.name != descriptor.name).then(|| {
-        format!(
-            "{}: expected comparator {}",
-            comparator.name, descriptor.name
-        )
-    });
+    let name = &comparator.name;
+    let misnamed = (*name != descriptor.name)
+        .then(|| format!("{name}: expected comparator {}", descriptor.name));
     misnamed
         .into_iter()
         .chain(super::comparators::defect(comparator, descriptor))
+        .chain(execution_defects(report, comparator))
         .collect()
+}
+
+/// An executed comparator must not carry a report digest as its receipt,
+/// nor be named among the unexecuted axes.
+fn execution_defects(
+    report: &super::schema::Report,
+    comparator: &super::comparators::Comparator,
+) -> Vec<String> {
+    let super::comparators::ComparatorStatus::Executed { receipt_digest, .. } = &comparator.status
+    else {
+        return Vec::new();
+    };
+    let name = &comparator.name;
+    let is_reused =
+        *receipt_digest == report.report_digest || *receipt_digest == report.spec_digest;
+    let prefix = format!("{UNEXECUTED_COMPARATORS}: ");
+    let is_listed = report.spec.unexecuted_axes.iter().any(|axis| {
+        axis.strip_prefix(prefix.as_str())
+            .is_some_and(|names| names.split(", ").any(|listed| listed == name))
+    });
+    let reused = is_reused.then(|| format!("{name}: a report digest is not an execution receipt"));
+    let listed =
+        is_listed.then(|| format!("{name}: executed, yet listed among the unexecuted axes"));
+    reused.into_iter().chain(listed).collect()
 }
 
 fn total_defects(report: &super::schema::Report) -> Vec<String> {

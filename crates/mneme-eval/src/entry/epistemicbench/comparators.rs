@@ -4,11 +4,15 @@
 //! suite would run the same dimensions against. This build links no adapter
 //! for any of them and starts no external runtime, so every entry is
 //! [`ComparatorStatus::Unavailable`] with the reason. An entry may only be
-//! reported [`ComparatorStatus::Executed`] with an immutable adapter pin and
-//! runtime pin, a `blake3:` or `sha256:` digest of the dataset it ran on,
-//! named metrics with units, and the digest of the execution receipt that
-//! produced them; the report verifier refuses an `Executed` entry missing
-//! any of them or carrying a placeholder.
+//! reported [`ComparatorStatus::Executed`] with immutable adapter and
+//! runtime pins (`name@MAJOR.MINOR.PATCH` or `name@<full commit>`, never a
+//! range or a moving label), a `blake3:` or `sha256:` digest of the dataset
+//! it ran on, uniquely named metrics in [`METRIC_UNITS`], and the receipt
+//! digest [`receipt_digest`] computes over the comparator, both pins, the
+//! dataset digest and the metrics. The report verifier refuses an
+//! `Executed` entry that lacks any of them, a receipt that is the report's
+//! own digest, and an executed comparator the report still lists among its
+//! unexecuted axes.
 
 /// One metric an executed comparator produced.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -127,22 +131,32 @@ pub fn registry() -> Vec<Comparator> {
         .collect()
 }
 
-/// Version text that names no immutable release.
-const PLACEHOLDERS: [&str; 8] = ["", "?", "*", "unknown", "latest", "main", "master", "head"];
+/// The units a comparator metric may be reported in.
+pub const METRIC_UNITS: [&str; 6] = [
+    "per_mille",
+    "count",
+    "nanoseconds",
+    "bytes",
+    "tokens",
+    "operations_per_second",
+];
 
-fn is_placeholder(text: &str) -> bool {
-    PLACEHOLDERS
-        .iter()
-        .any(|placeholder| text.eq_ignore_ascii_case(placeholder))
-}
-
-/// Whether `text` is an immutable pin `name@version` with no whitespace and
-/// no placeholder on either side.
+/// Whether `text` is an immutable pin `name@version`: a package name of
+/// ASCII letters, digits, `-`, `_`, `.` and `/`, and either one exact release
+/// (`name@1.2.3`) or a full commit identity (`name@<40 or 64 hex digits>`).
+/// Ranges (`^`, `>=`, `~`), wildcards and moving labels (`latest`, `main`)
+/// are refused.
 fn is_pinned(text: &str) -> bool {
-    let has_whitespace = text.chars().any(char::is_whitespace);
-    let parts = text.split_once('@');
-    !has_whitespace
-        && parts.is_some_and(|(name, version)| !is_placeholder(name) && !is_placeholder(version))
+    let Some((name, version)) = text.split_once('@') else {
+        return false;
+    };
+    let is_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/'));
+    let is_version =
+        super::specification::is_release(version) || super::specification::is_commit(version);
+    is_name && is_version
 }
 
 /// Whether `text` is `blake3:` or `sha256:` followed by 64 lower-case hex digits.
@@ -158,17 +172,33 @@ pub fn is_digest(text: &str) -> bool {
     })
 }
 
+/// Whether `name` is a metric contract name: lower-case ASCII letters,
+/// digits and `_`, starting with a letter, with no surrounding whitespace.
+fn is_metric_name(name: &str) -> bool {
+    let is_letter_first = name
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase());
+    is_letter_first
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 /// Why the metrics of an executed comparator cannot stand, if they cannot.
 fn metric_defect(metrics: &[ComparatorMetric]) -> Option<&'static str> {
     let names: std::collections::BTreeSet<&str> =
         metrics.iter().map(|metric| metric.name.as_str()).collect();
-    let is_unnamed = metrics
+    let is_unnamed = metrics.iter().any(|metric| !is_metric_name(&metric.name));
+    let is_unregistered = metrics
         .iter()
-        .any(|metric| is_placeholder(&metric.name) || is_placeholder(&metric.unit));
+        .any(|metric| !METRIC_UNITS.contains(&metric.unit.as_str()));
     if metrics.is_empty() {
         Some("an executed comparator must report metrics")
     } else if is_unnamed {
-        Some("every metric needs a contract name and a unit")
+        Some("every metric needs a contract name of lower-case letters, digits and _")
+    } else if is_unregistered {
+        Some("every metric needs a registered unit")
     } else if names.len() != metrics.len() {
         Some("metric names must be unique")
     } else {
@@ -176,10 +206,48 @@ fn metric_defect(metrics: &[ComparatorMetric]) -> Option<&'static str> {
     }
 }
 
+/// What an execution receipt binds: the comparator, the adapter and the
+/// runtime that ran, the dataset it ran on and every metric it produced.
+#[derive(serde::Serialize)]
+struct ReceiptBinding<'a> {
+    comparator: &'a str,
+    adapter_version: &'a str,
+    runtime_version: &'a str,
+    dataset_digest: &'a str,
+    metrics: &'a [ComparatorMetric],
+}
+
+/// The `blake3:` digest of the canonical JSON of what `comparator`'s
+/// execution binds; an `Executed` status must carry exactly this receipt
+/// digest. `None` for a status that did not execute.
+pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<String> {
+    let ComparatorStatus::Executed {
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+        receipt_digest: _,
+    } = status
+    else {
+        return None;
+    };
+    let binding = ReceiptBinding {
+        comparator,
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+    };
+    debug_assert!(!comparator.is_empty(), "a receipt names its comparator");
+    let bytes = serde_json::to_vec(&binding).ok()?;
+    debug_assert!(bytes.starts_with(b"{"), "the binding is one JSON object");
+    Some(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
+}
+
 /// Why a comparator entry cannot stand, if it cannot. An entry must match
 /// its registered descriptor; an `Executed` entry must carry immutable
-/// adapter and runtime pins, a valid dataset digest, named metrics and a
-/// valid receipt digest; an `Unavailable` entry must say why.
+/// adapter and runtime pins, a valid dataset digest, registered metrics and
+/// the receipt digest that binds them; an `Unavailable` entry must say why.
 pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String> {
     let name = &comparator.name;
     if comparator.upstream != descriptor.upstream || comparator.runtime != descriptor.runtime {
@@ -191,34 +259,101 @@ pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String
             .is_empty()
             .then_some("an unavailable comparator needs a reason")
     } else {
-        executed_defect(&comparator.status)
+        executed_defect(comparator)
     };
     problem.map(|problem| format!("{name}: {problem}"))
 }
 
 /// Why an `Executed` status cannot stand, if it cannot.
-fn executed_defect(status: &ComparatorStatus) -> Option<&'static str> {
+fn executed_defect(comparator: &Comparator) -> Option<&'static str> {
     let ComparatorStatus::Executed {
         adapter_version,
         runtime_version,
         dataset_digest,
         metrics,
-        receipt_digest,
-    } = status
+        receipt_digest: receipt,
+    } = &comparator.status
     else {
         return None;
     };
     let is_pinned_run = is_pinned(adapter_version) && is_pinned(runtime_version);
-    let is_bound = is_digest(dataset_digest) && is_digest(receipt_digest);
+    let is_bound = is_digest(dataset_digest) && is_digest(receipt);
+    let expected = receipt_digest(&comparator.name, &comparator.status);
+    debug_assert!(expected.is_some(), "an executed status has a receipt");
+    debug_assert!(
+        expected.as_ref() != Some(dataset_digest),
+        "a receipt binds more than its dataset"
+    );
     let unpinned = (!is_pinned_run).then_some(UNPINNED);
     unpinned
         .or_else(|| (!is_bound).then_some(UNBOUND))
         .or_else(|| metric_defect(metrics))
+        .or_else(|| (expected.as_ref() != Some(receipt)).then_some(UNRECEIPTED))
 }
 
 /// Why an executed comparator without immutable pins cannot stand.
-const UNPINNED: &str =
-    "an executed comparator needs immutable name@version adapter and runtime pins";
+const UNPINNED: &str = "an executed comparator needs immutable adapter and runtime pins: \
+     name@MAJOR.MINOR.PATCH or name@<full commit>, never a range or a moving label";
 
 /// Why an executed comparator without digests cannot stand.
 const UNBOUND: &str = "an executed comparator needs blake3: or sha256: dataset and receipt digests";
+
+/// Why an executed comparator whose receipt does not bind its run cannot stand.
+const UNRECEIPTED: &str = "the receipt digest does not bind this comparator, its adapter and \
+     runtime pins, its dataset digest and its metrics";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exact_pins_are_immutable() {
+        for pin in [
+            "mem0-adapter@1.2.3",
+            "mem0@0.1.29",
+            "graphiti/core@2.0.0-rc.1",
+            &format!("letta@{}", "c".repeat(40)),
+        ] {
+            assert!(super::is_pinned(pin), "{pin}");
+        }
+    }
+
+    #[test]
+    fn ranges_and_moving_labels_are_not_pins() {
+        for pin in [
+            "mem0@^0.1.29",
+            "mem0@>=0.1",
+            "mem0@~0.1.29",
+            "mem0@latest",
+            "mem0@main",
+            "mem0@0.1",
+            "@1.2.3",
+            "mem0",
+            "mem0 @1.2.3",
+        ] {
+            assert!(!super::is_pinned(pin), "{pin}");
+        }
+    }
+
+    #[test]
+    fn metric_names_and_units_must_be_registered() {
+        let metric = |name: &str, unit: &str| super::ComparatorMetric {
+            name: name.to_owned(),
+            unit: unit.to_owned(),
+            value: 1,
+        };
+        assert_eq!(
+            super::metric_defect(&[metric("recall_at_10", "per_mille")]),
+            None
+        );
+        for (name, unit) in [
+            (" ", "per_mille"),
+            ("recall_at_10", " "),
+            ("recall at 10", "count"),
+            ("recall_at_10", "furlongs"),
+        ] {
+            assert!(
+                super::metric_defect(&[metric(name, unit)]).is_some(),
+                "{name:?} {unit:?}"
+            );
+        }
+    }
+}

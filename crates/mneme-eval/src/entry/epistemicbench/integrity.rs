@@ -12,12 +12,18 @@
 //! was checked and did not occur.
 //!
 //! A read either returns a value, is refused in a way the engine documents
-//! for that read (an erasure barrier, a stale revision, an unknown
-//! predicate), or fails. A failed read is never a clean read: it is counted
-//! as [`super::roster::OBSERVATION_FAILED`], and a control whose known answer
-//! was not observed is counted as [`super::roster::CONTROL_FAILED`], so a
-//! regression that breaks a read path fails its dimension instead of
-//! improving it.
+//! for that specific read, or fails. Recall and Datalog answers also carry
+//! their own execution status inside a successful result: an answer that is
+//! `Partial`, `Timeout`, `Cancelled` or `Failed`, or that serves a stale
+//! build, is a failed read even though it arrived as `Ok`, because an
+//! incomplete answer cannot establish that something is absent. Refusals are
+//! classified against the request: a read of the current revision accepts no
+//! refusal at all, and only a read deliberately pinned to an earlier revision
+//! may be refused as stale or by the erasure barrier. A failed read is never
+//! a clean read: it is counted as [`super::roster::OBSERVATION_FAILED`], and
+//! a control whose known answer was not observed is counted as
+//! [`super::roster::CONTROL_FAILED`], so a regression that breaks a read path
+//! fails its dimension instead of improving it.
 
 mod bitemporal;
 mod corroboration;
@@ -34,6 +40,26 @@ enum Observed<T> {
     Refused,
     /// The read failed some other way; it was counted as a failed observation.
     Failed,
+}
+
+/// An answer that carries its own execution status.
+trait Executed {
+    /// Whether the answer ran to completion for the revision it was asked
+    /// about, so an empty answer is evidence of absence.
+    fn is_complete(&self) -> bool;
+}
+
+impl Executed for mneme_recall::Response {
+    fn is_complete(&self) -> bool {
+        self.status == mneme_recall::Execution::Complete && !self.context.stale
+    }
+}
+
+impl Executed for mneme_datalog::QueryResult {
+    fn is_complete(&self) -> bool {
+        let is_current = !self.stale && !self.truncated;
+        self.status == mneme_datalog::ExecutionStatus::Complete && is_current
+    }
 }
 
 /// What one dimension observed.
@@ -105,6 +131,72 @@ impl Tally {
                 Observed::Failed
             }
         }
+    }
+
+    /// An answer that has no documented refusal and must be complete.
+    fn answer<T: Executed, E>(&mut self, result: Result<T, E>) -> Option<T> {
+        if let Observed::Read(value) = self.answer_or_refusal(result, |_error| false) {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// An answer whose documented refusals `is_refusal` recognises; an
+    /// answer that arrived but did not complete is a failed read.
+    fn answer_or_refusal<T: Executed, E>(
+        &mut self,
+        result: Result<T, E>,
+        is_refusal: fn(&E) -> bool,
+    ) -> Observed<T> {
+        match self.read_or_refusal(result, is_refusal) {
+            Observed::Read(value) if value.is_complete() => Observed::Read(value),
+            Observed::Read(_incomplete) => {
+                self.violation(super::roster::OBSERVATION_FAILED, 1);
+                Observed::Failed
+            }
+            unread => unread,
+        }
+    }
+
+    /// A read through `view`; a view that could not be built is a failed
+    /// read too.
+    fn through<T, E>(
+        &mut self,
+        view: Option<&mneme_memory::View>,
+        read: impl FnOnce(&mneme_memory::View) -> Result<T, E>,
+    ) -> Option<T> {
+        let Some(view) = view else {
+            self.violation(super::roster::OBSERVATION_FAILED, 1);
+            return None;
+        };
+        self.read(read(view))
+    }
+
+    /// The beliefs at `at` in `scope` through `view`.
+    fn beliefs(
+        &mut self,
+        view: Option<&mneme_memory::View>,
+        scope: &mneme_core::ScopeId,
+        at: i64,
+    ) -> Option<Vec<mneme_memory::AssertionView>> {
+        self.through(view, |view| view.current_beliefs(&belief_view(scope, at)))
+    }
+
+    /// The identities of the beliefs at `at` in `scope` through `view`.
+    fn belief_set(
+        &mut self,
+        view: Option<&mneme_memory::View>,
+        scope: &mneme_core::ScopeId,
+        at: i64,
+    ) -> Option<Ids> {
+        let beliefs = self.beliefs(view, scope, at)?;
+        Some(
+            beliefs
+                .iter()
+                .map(|belief| belief.record.record_id)
+                .collect(),
+        )
     }
 
     /// The violations in roster order. Every roster kind must have been
@@ -259,6 +351,9 @@ fn rows_mentioning(result: &mneme_datalog::QueryResult, needle: &str) -> u64 {
     )
 }
 
+/// A set of record identities.
+type Ids = std::collections::BTreeSet<mneme_core::RecordId>;
+
 fn belief_view(scope: &mneme_core::ScopeId, at: i64) -> mneme_memory::BeliefView {
     mneme_memory::BeliefView {
         scope: scope.clone(),
@@ -268,36 +363,16 @@ fn belief_view(scope: &mneme_core::ScopeId, at: i64) -> mneme_memory::BeliefView
     }
 }
 
-/// The identities of the beliefs at `at` in `scope`.
-fn belief_set(
-    view: &mneme_memory::View,
-    scope: &mneme_core::ScopeId,
-    at: i64,
-) -> super::Result<std::collections::BTreeSet<mneme_core::RecordId>> {
-    let beliefs = view.current_beliefs(&belief_view(scope, at))?;
-    Ok(beliefs
-        .iter()
-        .map(|belief| belief.record.record_id)
-        .collect())
-}
-
-/// Beliefs at `at` in `scope` whose value is `value`.
-fn believed(
-    view: &mneme_memory::View,
-    scope: &mneme_core::ScopeId,
-    at: i64,
-    value: &str,
-) -> super::Result<u64> {
+/// Beliefs whose value is `value`.
+fn valued(beliefs: &[mneme_memory::AssertionView], value: &str) -> u64 {
     let wanted = mneme_core::Value::string(value);
-    let beliefs = view.current_beliefs(&belief_view(scope, at))?;
-    Ok(super::count_of(
-        beliefs.iter().filter(|belief| belief.value == wanted),
-    ))
+    super::count_of(beliefs.iter().filter(|belief| belief.value == wanted))
 }
 
-/// Recall refused because the asked revision is no longer current or the
-/// erasure barrier advanced: the documented barrier refusals.
-fn is_recall_barrier(error: &mneme_recall::QueryError) -> bool {
+/// The refusals a recall deliberately pinned to an earlier revision may
+/// get: that revision is no longer current, or the erasure barrier advanced
+/// past it. A read of the current revision accepts neither.
+fn is_historical_recall_refusal(error: &mneme_recall::QueryError) -> bool {
     matches!(
         error,
         mneme_recall::QueryError::StaleRevision { .. }
@@ -382,5 +457,131 @@ mod tests {
         let roster = &super::super::roster::DIMENSIONS[0];
         let tally = super::Tally::new(roster);
         assert!(tally.finish(1, None).is_err());
+    }
+
+    /// The `observation_failed` count a finished tally reports.
+    fn failed_observations(tally: super::Tally) -> super::super::Result<u64> {
+        let result = tally.finish(1, None)?;
+        let failed = result
+            .violations
+            .iter()
+            .find(|violation| violation.kind == super::super::roster::OBSERVATION_FAILED)
+            .ok_or("no observation_failed count")?;
+        Ok(failed.count)
+    }
+
+    /// A workspace holding one note, and a complete recall of it.
+    fn recalled() -> super::super::Result<(super::super::Bench, mneme_recall::Response)> {
+        let (mut bench, home) = super::bench()?;
+        bench.source(&home, "# Note\n\nThe canary is CANARY-1.\n")?;
+        let revision = bench.revision()?;
+        let response = bench.recall(&home, revision, "canary CANARY-1")?;
+        Ok((bench, response))
+    }
+
+    #[test]
+    fn a_complete_answer_is_read() -> Result {
+        let (_bench, response) = recalled()?;
+        let mut tally = clean_tally();
+        let answered = tally.answer(Ok::<_, &str>(response));
+        assert!(answered.is_some(), "a complete answer is read");
+        assert_eq!(failed_observations(tally)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_timed_out_or_failed_recall_is_a_failed_read_not_an_empty_answer() -> Result {
+        let (_bench, response) = recalled()?;
+        let mut tally = clean_tally();
+        for status in [
+            mneme_recall::Execution::Partial,
+            mneme_recall::Execution::Timeout,
+            mneme_recall::Execution::Cancelled,
+            mneme_recall::Execution::Failed,
+        ] {
+            let mut incomplete = response.clone();
+            incomplete.status = status;
+            incomplete.candidates.clear();
+            let answered = tally.answer(Ok::<_, &str>(incomplete));
+            assert!(answered.is_none(), "{status:?} is not an answer");
+        }
+        assert_eq!(failed_observations(tally)?, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_recall_the_engine_cancels_is_a_failed_read() -> Result {
+        let (mut bench, home) = super::bench()?;
+        bench.source(&home, "# Note\n\nThe canary is CANARY-1.\n")?;
+        let revision = bench.revision()?;
+        let mut request = super::super::recall_request(&home, revision, "canary CANARY-1");
+        request.cancellation = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            true,
+        )));
+        let response = mneme_recall::Service::new(&mut bench.workspace).recall(request);
+        let mut tally = clean_tally();
+        assert!(tally.answer(response).is_none(), "a cancelled recall");
+        assert_eq!(failed_observations(tally)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_or_stale_datalog_answer_is_a_failed_read() -> Result {
+        let (mut bench, home) = super::bench()?;
+        bench.source(&home, "# Note\n\nThe canary is CANARY-1.\n")?;
+        let held = bench.datalog(&home, "held")?;
+        let mut tally = clean_tally();
+        let mut timed_out = held.clone();
+        timed_out.status = mneme_datalog::ExecutionStatus::Timeout;
+        assert!(
+            tally.answer(Ok::<_, &str>(timed_out)).is_none(),
+            "a timeout"
+        );
+        let mut partial = held.clone();
+        partial.status = mneme_datalog::ExecutionStatus::Partial;
+        assert!(
+            tally.answer(Ok::<_, &str>(partial)).is_none(),
+            "a partial answer"
+        );
+        let mut stale = held;
+        stale.stale = true;
+        assert!(
+            tally.answer(Ok::<_, &str>(stale)).is_none(),
+            "a stale answer"
+        );
+        assert_eq!(failed_observations(tally)?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stale_revision_is_refused_only_for_a_historical_read() -> Result {
+        let (mut bench, home) = super::bench()?;
+        bench.source(&home, "# Note\n\nThe canary is CANARY-1.\n")?;
+        let earlier = bench.revision()?;
+        bench.source(&home, "# Later\n\nAnother note.\n")?;
+        let mut current = clean_tally();
+        let as_current = current.answer(bench.recall(&home, earlier, "canary"));
+        assert!(as_current.is_none(), "a current probe accepts no refusal");
+        assert_eq!(failed_observations(current)?, 1);
+        let mut historical = clean_tally();
+        let as_historical = historical.answer_or_refusal(
+            bench.recall(&home, earlier, "canary"),
+            super::is_historical_recall_refusal,
+        );
+        assert!(
+            matches!(as_historical, super::Observed::Refused),
+            "a historical probe may be refused as stale"
+        );
+        assert_eq!(failed_observations(historical)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_view_that_could_not_be_built_is_a_failed_belief_read() -> Result {
+        let (_bench, home) = super::bench()?;
+        let mut tally = clean_tally();
+        assert_eq!(tally.belief_set(None, &home, 0), None);
+        assert_eq!(failed_observations(tally)?, 1);
+        Ok(())
     }
 }

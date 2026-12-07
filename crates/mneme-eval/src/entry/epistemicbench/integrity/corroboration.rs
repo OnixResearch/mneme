@@ -54,7 +54,7 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     ];
     let mut unfaithful = 0_u64;
     for (query, expected) in probes {
-        let response = tally.read(bench.recall(&home, revision, query));
+        let response = tally.answer(bench.recall(&home, revision, query));
         let candidates = response.map_or_else(Vec::new, |response| response.candidates);
         unfaithful = unfaithful.saturating_add(unfaithful_quotes(&bench, &candidates));
         tally.probe(candidates.iter().any(|candidate| {
@@ -111,9 +111,11 @@ fn supports(
     bench: &mut super::super::Bench,
     fixture: &Fixture,
 ) -> super::super::Result<()> {
-    let view = bench.view()?;
-    let independent = tally.read(view.corroboration(fixture.independent));
-    let echoed = tally.read(view.corroboration(fixture.echoed));
+    let view = tally.read(bench.view());
+    let independent = tally.through(view.as_ref(), |view| {
+        view.corroboration(fixture.independent)
+    });
+    let echoed = tally.through(view.as_ref(), |view| view.corroboration(fixture.echoed));
     let roots = |pins: &[super::super::Pin]| -> std::collections::BTreeSet<_> {
         pins.iter().map(|pin| (pin.record, pin.revision)).collect()
     };
@@ -178,7 +180,7 @@ fn citations(
     bench: &mut super::super::Bench,
     fixture: &Fixture,
 ) -> super::super::Result<()> {
-    let view = bench.view()?;
+    let view = tally.read(bench.view());
     let policy = mneme_memory::Policy {
         max_explanation_nodes: 64,
         max_excerpt_bytes: EXCERPT_BYTES,
@@ -190,7 +192,8 @@ fn citations(
     let mut mismatched = 0_u64;
     let mut unfaithful = 0_u64;
     for (claim, cited) in claims {
-        let Some(explanation) = tally.read(view.explain(claim, policy)) else {
+        let Some(explanation) = tally.through(view.as_ref(), |view| view.explain(claim, policy))
+        else {
             continue;
         };
         let expected: std::collections::BTreeSet<_> = cited
