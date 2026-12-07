@@ -4,12 +4,14 @@
 //! the vault listing, link resolution, outgoing links, backlinks and search for
 //! that committed revision without another storage read. It is a rebuildable
 //! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
-//! nothing in it is a second source of truth. Its [`scan`] module compares a
+//! nothing in it is a second source of truth. Its [`delta`] module updates it
+//! from the notes one later commit changed, [`scan`] compares a
 //! folder of note files with it, [`sync`] recognises what file-sync tools
 //! leave in such a folder, and [`properties`] reads and writes the properties
 //! it records for each note.
 
 pub mod calendar;
+pub mod delta;
 pub mod imports;
 pub mod plugins;
 pub mod properties;
