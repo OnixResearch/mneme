@@ -212,6 +212,7 @@ fn command(
             call: mneme_notes::vault::plugins::Call::Command,
             input: mneme_desktop::notes::workers::plugins::command_input("go", None),
             index,
+            lease: mneme_desktop::notes::workers::plugins::Lease::default(),
             limits: LIMITS,
         },
     )
@@ -470,6 +471,7 @@ fn layout_case(case: &crate::cases::Case) -> Result<(), String> {
                 call: mneme_notes::vault::plugins::Call::Layout,
                 input: request.clone(),
                 index: Some(std::sync::Arc::clone(&index)),
+                lease: mneme_desktop::notes::workers::plugins::Lease::default(),
                 limits: LIMITS,
             },
         )
@@ -529,6 +531,7 @@ fn import_case(case: &crate::cases::Case) -> Result<(), String> {
             call: mneme_notes::vault::plugins::Call::Import,
             input: request,
             index: None,
+            lease: mneme_desktop::notes::workers::plugins::Lease::default(),
             limits: LIMITS,
         },
     )
