@@ -37,14 +37,15 @@
 //! immediately before publishing. A retention barrier (every forget) takes the
 //! exclusive workspace lock, so it either waits for the guarded publication or
 //! advances the generation first and makes the guard acquisition fail; the
-//! current revision is rechecked while the guard is held. `--output` is staged
-//! in a private staging location in the destination directory *before* that
-//! fence - an unnamed `O_TMPFILE` inode where the platform supports it,
-//! otherwise a private `0700` directory holding one `0600` file - and
-//! published afterwards by linking the held inode with one atomic no-clobber
-//! link. The staging location owns its cleanup from the moment it exists, so a
-//! refused fence, a failed write, or a failed publication removes it, and
-//! publication never reopens a name another process could have replaced.
+//! current revision is rechecked while the guard is held. `--output` is
+//! prepared *before* that fence without ever naming a staging entry - an
+//! unnamed `O_TMPFILE` inode in the destination directory where the platform
+//! supports it, published afterwards with one atomic no-clobber link of the
+//! held inode; otherwise the bounded export stays in memory and is written,
+//! only after the fence passes, into a destination created
+//! `O_CREAT|O_EXCL|O_NOFOLLOW`. No path unlinks or removes anything, so a
+//! refused fence or failed publication can never delete another writer's file
+//! or directory, and an existing file or symlink is never replaced or followed.
 //! Stdout receives no bytes before the fence passes, and its publication is
 //! complete only once every byte is written and flushed while the guard is
 //! held; bytes a downstream reader has already consumed cannot be recalled,
@@ -105,8 +106,8 @@ pub(crate) struct OracleExportArgs {
     /// (scope-limited past-snapshot reads are a mneme-core Wave 2 limitation).
     #[arg(long)]
     scope: String,
-    /// New JSONL file to write; an existing file is refused and the published
-    /// file keeps the private 0600 mode of its staging inode. Omitted writes
+    /// New JSONL file to write; an existing file or symlink is refused and the
+    /// published file is created with the private 0600 mode. Omitted writes
     /// the tuples to stdout and the summary to stderr.
     #[arg(long)]
     output: Option<std::path::PathBuf>,
@@ -177,13 +178,11 @@ pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crat
     let text = rendered_lines(&export.lines);
 
     // Publication fence: private preparation happens before it, and only the
-    // atomic no-clobber link (or the final stdout write) follows it while the
+    // no-clobber publication (or the final stdout write) follows it while the
     // shared commit lock is held, so no retention barrier can interleave.
     if let Some(path) = args.output.as_ref() {
         let staged = stage_new_file(path, text.as_bytes())?;
-        let guard = publication_guard(&workspace, &authoritative)?;
-        staged.publish(path)?;
-        drop(guard);
+        publish_output(&workspace, &authoritative, staged, path)?;
         crate::print_json(&summary)?;
     } else {
         let guard = publication_guard(&workspace, &authoritative)?;
@@ -1526,145 +1525,153 @@ fn property_entry(
     Some((key, property))
 }
 
-/// Bytes staged privately beside their destination, not yet published.
+/// `--output` bytes prepared before the publication fence, not yet published.
 ///
-/// The stage is an unnamed `O_TMPFILE` inode where the platform supports one,
-/// otherwise a private `0700` directory beside the destination holding one
-/// `0600` file. Publication links the held inode, never a name that another
-/// process could have replaced, and the stage owns its cleanup from the moment
-/// it exists, so a refused fence, a failed write, or a failed publication
-/// removes it.
-struct StagedFile {
-    file: std::fs::File,
-    /// The private staging directory of a fallback stage.
-    named: Option<NamedStage>,
+/// Neither form ever names a staging entry, so nothing is unlinked or removed
+/// on any path: an unpublished stage is either an unnamed inode the kernel
+/// frees when its descriptor closes, or memory. Whatever the output directory
+/// holds - including another writer's file under any name - is never touched.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum StagedFile<'payload> {
+    /// An unnamed `O_TMPFILE` inode in the destination directory, written and
+    /// synced; published with one atomic no-clobber link of the held inode.
+    Unnamed(std::fs::File),
+    /// The bounded export held in memory where `O_TMPFILE` is unavailable
+    /// (another platform, or a filesystem without it); published by creating
+    /// the destination `O_CREAT|O_EXCL|O_NOFOLLOW` after the fence passes.
+    Buffered(&'payload [u8]),
 }
 
-/// A private `0700` staging directory holding one `0600` file.
-///
-/// The directory is created `create_new` and opened `O_NOFOLLOW`; every later
-/// operation on it or on the file inside uses the held descriptors. Dropping
-/// it removes only what this stage created and still names: the staged file
-/// is unlinked only while the entry is the inode this stage created
-/// exclusively, and the directory is removed only while its path still names
-/// the directory this stage created. A replaced entry or directory belongs to
-/// whoever replaced it and is left in place.
-struct NamedStage {
-    directory: std::fs::File,
-    path: std::path::PathBuf,
-    /// The staging directory this stage created, read through its held handle.
-    created_directory: rustix::fs::Stat,
-    /// The [`STAGE_FILE`] inode this stage created (`O_EXCL`), once it exists.
-    created_payload: Option<rustix::fs::Stat>,
-}
-
-/// The one file a fallback stage holds inside its private directory.
-const STAGE_FILE: &str = "payload";
-
-impl Drop for NamedStage {
-    fn drop(&mut self) {
-        // Unlink relative to the held directory handle, and only while the
-        // entry is still the inode this stage created: a replacement written
-        // into the stage is not this export's to delete.
-        if let Some(created) = self.created_payload.as_ref() {
-            let current = rustix::fs::statat(
-                &self.directory,
-                STAGE_FILE,
-                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-            );
-            if current.is_ok_and(|entry| same_inode(created, &entry)) {
-                let _unlinked =
-                    rustix::fs::unlinkat(&self.directory, STAGE_FILE, rustix::fs::AtFlags::empty());
-            }
-        }
-        // Remove the directory only while its path still names the directory
-        // this stage created; a directory substituted under the name is left.
-        let current = rustix::fs::lstat(&self.path);
-        if current.is_ok_and(|entry| same_inode(&self.created_directory, &entry)) {
-            let _removed =
-                rustix::fs::unlinkat(rustix::fs::CWD, &self.path, rustix::fs::AtFlags::REMOVEDIR);
-        }
-    }
-}
-
-impl StagedFile {
-    /// Publish with one atomic no-clobber hard link of the held inode.
+impl StagedFile<'_> {
+    /// Publish without ever replacing, following, or removing a name.
     fn publish(self, destination: &std::path::Path) -> Result<(), crate::CliError> {
-        let failure = |error: std::io::Error| {
-            crate::CliError::Message(format!("{}: {error}", destination.display()))
-        };
-        let failure_errno = |error: rustix::io::Errno| failure(std::io::Error::from(error));
-        let held = rustix::fs::fstat(&self.file).map_err(failure_errno)?;
-        if !rustix::fs::FileType::from_raw_mode(held.st_mode).is_file() {
-            return Err(crate::CliError::Message(format!(
-                "{}: staged output is not a regular file",
-                destination.display()
-            )));
+        match self {
+            Self::Unnamed(file) => publish_unnamed(&file, destination),
+            Self::Buffered(payload) => publish_buffered(payload, destination),
         }
-        let linked = match self.named.as_ref() {
-            Some(stage) => {
-                // Verify the staging name against the held inode before
-                // linking, and link from the descriptor: even a name another
-                // process replaced cannot publish a different object.
-                let entry = rustix::fs::statat(
-                    &stage.directory,
-                    STAGE_FILE,
-                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-                )
-                .map_err(failure_errno)?;
-                if !rustix::fs::FileType::from_raw_mode(entry.st_mode).is_file()
-                    || !same_inode(&held, &entry)
-                {
-                    return Err(crate::CliError::Message(format!(
-                        "{}: staging entry is not the staged inode",
-                        destination.display()
-                    )));
-                }
-                debug_assert!(same_inode(&held, &entry));
-                link_named(&self.file, stage, destination)
-            }
-            None => link_unnamed(&self.file, destination),
-        };
-        match linked {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(already_exists(destination));
-            }
-            Err(error) => return Err(failure(error)),
-        }
-        // The link names the held inode by construction; a mismatch means
-        // another writer replaced the name after publication. That entry is
-        // theirs, not this export's: it is reported, never removed.
-        let published = rustix::fs::lstat(destination).map_err(failure_errno)?;
-        if !same_inode(&held, &published) {
-            return Err(crate::CliError::Message(format!(
-                "{}: published file is not the staged inode (another writer replaced it; it was left in place)",
-                destination.display()
-            )));
-        }
-        debug_assert!(rustix::fs::FileType::from_raw_mode(published.st_mode).is_file());
-        Ok(())
     }
+}
+
+/// Take the publication fence, then publish `staged` while it is held.
+///
+/// A refused fence returns before `staged` reaches the output directory, so a
+/// refusal creates nothing there and, like every other path, removes nothing.
+fn publish_output(
+    workspace: &mneme_store::Workspace,
+    pinned: &mneme_store::Snapshot,
+    staged: StagedFile<'_>,
+    destination: &std::path::Path,
+) -> Result<(), crate::CliError> {
+    let guard = publication_guard(workspace, pinned)?;
+    staged.publish(destination)?;
+    drop(guard);
+    Ok(())
+}
+
+/// Publish an unnamed stage with one atomic no-clobber hard link of the held
+/// inode, then confirm the destination names that inode.
+fn publish_unnamed(
+    file: &std::fs::File,
+    destination: &std::path::Path,
+) -> Result<(), crate::CliError> {
+    let failure = |error: std::io::Error| {
+        crate::CliError::Message(format!("{}: {error}", destination.display()))
+    };
+    let failure_errno = |error: rustix::io::Errno| failure(std::io::Error::from(error));
+    let held = rustix::fs::fstat(file).map_err(failure_errno)?;
+    if !rustix::fs::FileType::from_raw_mode(held.st_mode).is_file() {
+        return Err(crate::CliError::Message(format!(
+            "{}: staged output is not a regular file",
+            destination.display()
+        )));
+    }
+    debug_assert!(rustix::fs::FileType::from_raw_mode(held.st_mode).is_file());
+    match link_unnamed(file, destination) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(already_exists(destination));
+        }
+        Err(error) => return Err(failure(error)),
+    }
+    // The link names the held inode by construction; a mismatch means
+    // another writer replaced the name after publication. That entry is
+    // theirs, not this export's: it is reported, never removed.
+    let published = rustix::fs::lstat(destination).map_err(failure_errno)?;
+    if !same_inode(&held, &published) {
+        return Err(crate::CliError::Message(format!(
+            "{}: published file is not the staged inode (another writer replaced it; it was left in place)",
+            destination.display()
+        )));
+    }
+    debug_assert!(rustix::fs::FileType::from_raw_mode(published.st_mode).is_file());
+    Ok(())
+}
+
+/// Publish buffered bytes into a destination this call creates.
+///
+/// `O_CREAT|O_EXCL|O_NOFOLLOW` creates the name atomically or refuses it: an
+/// existing file or a symlink (dangling or not) is never opened, followed, or
+/// truncated. The new `0600` file is this export's alone, yet a failed write or
+/// sync still leaves it in place and reports it, because removing a name is a
+/// second, separate step that could delete whatever another writer put there.
+fn publish_buffered(payload: &[u8], destination: &std::path::Path) -> Result<(), crate::CliError> {
+    let file = match rustix::fs::open(
+        destination,
+        rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    ) {
+        Ok(descriptor) => std::fs::File::from(descriptor),
+        Err(rustix::io::Errno::EXIST) => return Err(already_exists(destination)),
+        Err(error) => {
+            return Err(crate::CliError::Message(format!(
+                "{}: {error}",
+                destination.display()
+            )));
+        }
+    };
+    // Created by this call: a fresh regular file whose mode the umask can only
+    // narrow from `0600`.
+    debug_assert!(rustix::fs::fstat(&file).is_ok_and(|created| {
+        rustix::fs::FileType::from_raw_mode(created.st_mode).is_file()
+            && created.st_mode & 0o077 == 0
+    }));
+    write_stage(&file, payload).map_err(|error| {
+        crate::CliError::Message(format!(
+            "{}: {error} (the incomplete output was left in place)",
+            destination.display()
+        ))
+    })?;
+    debug_assert!(
+        file.metadata()
+            .is_ok_and(|written| u64::try_from(payload.len()).ok() == Some(written.len()))
+    );
+    Ok(())
 }
 
 fn already_exists(destination: &std::path::Path) -> crate::CliError {
     crate::CliError::Message(format!("{}: output already exists", destination.display()))
 }
 
-/// Write `payload` to a private stage beside `path` and sync it.
+/// Prepare `payload` for publication at `path` without naming anything.
 ///
-/// Nothing is linked into place here: the caller publishes only after the
-/// eligibility fence passes.
-fn stage_new_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile, crate::CliError> {
-    let failure =
-        |error: std::io::Error| crate::CliError::Message(format!("{}: {error}", path.display()));
-    let directory = destination_directory(path);
-    if let Some(file) = open_unnamed(directory) {
-        let staged = StagedFile { file, named: None };
-        write_stage(&staged.file, payload).map_err(failure)?;
-        return Ok(staged);
-    }
-    stage_named_file(path, payload)
+/// Where an unnamed `O_TMPFILE` inode is available in the destination
+/// directory the bytes are written and synced there; otherwise the bounded
+/// export stays in memory. Nothing reaches the output directory here: the
+/// caller publishes only after the eligibility fence passes.
+fn stage_new_file<'payload>(
+    path: &std::path::Path,
+    payload: &'payload [u8],
+) -> Result<StagedFile<'payload>, crate::CliError> {
+    let Some(file) = open_unnamed(destination_directory(path)) else {
+        return Ok(StagedFile::Buffered(payload));
+    };
+    write_stage(&file, payload)
+        .map_err(|error| crate::CliError::Message(format!("{}: {error}", path.display())))?;
+    Ok(StagedFile::Unnamed(file))
 }
 
 /// The directory an output path is staged and published in.
@@ -1675,130 +1682,6 @@ fn destination_directory(path: &std::path::Path) -> &std::path::Path {
     }
 }
 
-/// The named fallback: a private directory holding the staged file.
-///
-/// The stage owns cleanup before the first byte is written, so a failed write
-/// or sync cannot leak the staging file.
-fn stage_named_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile, crate::CliError> {
-    let failure =
-        |error: std::io::Error| crate::CliError::Message(format!("{}: {error}", path.display()));
-    let (stage, file) = create_named_stage(path)?;
-    let staged = StagedFile {
-        file,
-        named: Some(stage),
-    };
-    write_stage(&staged.file, payload).map_err(failure)?;
-    Ok(staged)
-}
-
-/// Create the private staging directory and the file inside it.
-///
-/// The directory is created `create_new` and verified through its held
-/// descriptor (a directory with no group or other permission bits); the file
-/// is created `O_EXCL|O_NOFOLLOW` and verified the same way. Every error after
-/// the directory is verified drops the stage, which removes what it created; a
-/// name that fails verification is not provably this stage's and is left.
-fn create_named_stage(
-    path: &std::path::Path,
-) -> Result<(NamedStage, std::fs::File), crate::CliError> {
-    let directory = destination_directory(path);
-    for attempt in 0_u32..100_u32 {
-        debug_assert!(attempt < 100_u32);
-        let candidate = directory.join(staging_name(attempt)?);
-        debug_assert_eq!(candidate.parent(), Some(directory));
-        match rustix::fs::mkdirat(
-            rustix::fs::CWD,
-            &candidate,
-            rustix::fs::Mode::from_raw_mode(0o700),
-        ) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::EXIST) => continue,
-            Err(error) => {
-                return Err(crate::CliError::Message(format!(
-                    "{}: {error}",
-                    path.display()
-                )));
-            }
-        }
-        return open_named_stage(&candidate);
-    }
-    Err(crate::CliError::Message(format!(
-        "{}: could not stage a private temporary directory",
-        path.display()
-    )))
-}
-
-fn open_named_stage(
-    entry: &std::path::Path,
-) -> Result<(NamedStage, std::fs::File), crate::CliError> {
-    let failure = |error: rustix::io::Errno| {
-        crate::CliError::Message(format!("{}: {error}", entry.display()))
-    };
-    let directory = rustix::fs::openat(
-        rustix::fs::CWD,
-        entry,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::DIRECTORY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map(std::fs::File::from)
-    .map_err(failure)?;
-    let directory_meta = rustix::fs::fstat(&directory).map_err(failure)?;
-    // `mkdirat` created the name as a `0700` directory of our effective owner;
-    // anything else under it was substituted and is not this stage's to own.
-    if !rustix::fs::FileType::from_raw_mode(directory_meta.st_mode).is_dir()
-        || directory_meta.st_mode & 0o077 != 0
-        || directory_meta.st_uid != rustix::process::geteuid().as_raw()
-    {
-        return Err(crate::CliError::Message(format!(
-            "{}: staging directory is not private",
-            entry.display()
-        )));
-    }
-    debug_assert_eq!(directory_meta.st_mode & 0o077, 0);
-    // Verified as the created directory: from here drop owns its removal.
-    let mut stage = NamedStage {
-        directory,
-        path: entry.to_path_buf(),
-        created_directory: directory_meta,
-        created_payload: None,
-    };
-    let file = rustix::fs::openat(
-        &stage.directory,
-        STAGE_FILE,
-        rustix::fs::OFlags::CREATE
-            | rustix::fs::OFlags::EXCL
-            | rustix::fs::OFlags::WRONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::from_raw_mode(0o600),
-    )
-    .map(std::fs::File::from)
-    .map_err(failure)?;
-    let file_meta = rustix::fs::fstat(&file).map_err(failure)?;
-    // Created exclusively by this call: from here the stage owns this inode,
-    // and drop removes the entry only while it still names it.
-    stage.created_payload = Some(file_meta);
-    debug_assert!(stage.created_payload.is_some());
-    // The file is created by this call, so it carries our effective owner; a
-    // staging directory that does not share that owner was substituted under
-    // the created name and is refused.
-    if !rustix::fs::FileType::from_raw_mode(file_meta.st_mode).is_file()
-        || file_meta.st_mode & 0o077 != 0
-        || file_meta.st_uid != directory_meta.st_uid
-    {
-        return Err(crate::CliError::Message(format!(
-            "{}: staging file is not private",
-            entry.display()
-        )));
-    }
-    debug_assert_eq!(file_meta.st_mode & 0o077, 0);
-    debug_assert_eq!(file_meta.st_uid, directory_meta.st_uid);
-    Ok((stage, file))
-}
-
 fn write_stage(file: &std::fs::File, payload: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut handle = file;
@@ -1806,22 +1689,11 @@ fn write_stage(file: &std::fs::File, payload: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// A random private staging directory name; `attempt` separates retries.
-#[allow(unknown_lints, ambient_random)] // an unguessable name keeps another process from pre-creating the stage
-fn staging_name(attempt: u32) -> Result<String, crate::CliError> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| crate::CliError::Message(format!("stage name: {error}")))?;
-    Ok(format!(
-        ".mneme-oracle-export.{}.{attempt}.stage",
-        mneme_core::RecordId::from_bytes(bytes).to_hex()
-    ))
-}
-
 /// Open an unnamed `O_TMPFILE` inode where the platform supports it.
 ///
-/// `None` means the caller must fall back to a private named stage; the failure
-/// itself is not reported because the fallback produces the actionable error.
+/// `None` means the caller keeps the bounded export in memory and creates the
+/// destination exclusively after the fence; the failure itself is not
+/// reported because that publication produces the actionable error.
 #[cfg(target_os = "linux")]
 fn open_unnamed(directory: &std::path::Path) -> Option<std::fs::File> {
     match rustix::fs::open(
@@ -1842,16 +1714,6 @@ fn open_unnamed(_directory: &std::path::Path) -> Option<std::fs::File> {
 /// Link the held inode under `destination`, refusing an existing name.
 #[cfg(target_os = "linux")]
 fn link_unnamed(file: &std::fs::File, destination: &std::path::Path) -> Result<(), std::io::Error> {
-    link_held_inode(file, destination)
-}
-
-/// Link the held descriptor's inode under `destination`, refusing an existing
-/// name, with an empty-path link that needs no `/proc` name.
-#[cfg(target_os = "linux")]
-fn link_held_inode(
-    file: &std::fs::File,
-    destination: &std::path::Path,
-) -> Result<(), std::io::Error> {
     rustix::fs::linkat(
         file,
         "",
@@ -1868,52 +1730,6 @@ fn link_unnamed(
     _destination: &std::path::Path,
 ) -> Result<(), std::io::Error> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-}
-
-/// Link a named fallback stage under `destination`, refusing an existing name.
-///
-/// The link is made from the held descriptor, so a staging name another
-/// process replaced after verification cannot be published.
-#[cfg(target_os = "linux")]
-fn link_named(
-    file: &std::fs::File,
-    _stage: &NamedStage,
-    destination: &std::path::Path,
-) -> Result<(), std::io::Error> {
-    use std::os::fd::AsRawFd as _;
-    let descriptor = format!("/proc/self/fd/{}", file.as_raw_fd());
-    match rustix::fs::linkat(
-        rustix::fs::CWD,
-        descriptor.as_str(),
-        rustix::fs::CWD,
-        destination,
-        rustix::fs::AtFlags::SYMLINK_FOLLOW,
-    ) {
-        Ok(()) => Ok(()),
-        // A proc-less environment cannot name the held descriptor; an
-        // empty-path link links the same held inode without `/proc`.
-        Err(_proc_unavailable) => link_held_inode(file, destination),
-    }
-}
-
-/// Link a named fallback stage under `destination`, refusing an existing name.
-///
-/// The entry lives in the private `0700` directory and is linked relative to
-/// its held descriptor, so an unprivileged process cannot replace it.
-#[cfg(not(target_os = "linux"))]
-fn link_named(
-    _file: &std::fs::File,
-    stage: &NamedStage,
-    destination: &std::path::Path,
-) -> Result<(), std::io::Error> {
-    rustix::fs::linkat(
-        &stage.directory,
-        STAGE_FILE,
-        rustix::fs::CWD,
-        destination,
-        rustix::fs::AtFlags::empty(),
-    )
-    .map_err(std::io::Error::from)
 }
 
 /// Whether two metadata reads name the same inode on one device.
@@ -2043,149 +1859,135 @@ mod tests {
         Ok(())
     }
 
-    /// The named fallback publishes the held inode, never the staging name: a
-    /// replaced entry is refused before the link, nothing is published, and
-    /// the replacement is not this export's to delete, so it survives.
-    #[test]
-    fn named_stage_never_publishes_a_replaced_entry() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let output = temp.path().join("out");
-        std::fs::create_dir(&output)?;
-        let path = output.join("verdicts.jsonl");
-        let staged =
-            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
-        let stage = staged.named.as_ref().ok_or("named stage")?;
-        let directory = stage.path.clone();
-        let entry = directory.join(super::STAGE_FILE);
-        assert_eq!(std::fs::read(&entry)?, b"tuple\n");
-        std::fs::remove_file(&entry)?;
-        std::fs::write(&entry, b"replacement\n")?;
-        match staged.publish(&path) {
-            Ok(()) => return Err("a replaced staging entry was published".into()),
-            Err(error) => assert!(
-                error.to_string().contains("not the staged inode"),
-                "unexpected publication error: {error}"
-            ),
-        }
-        assert!(!path.exists(), "a refused publication left output");
-        assert_eq!(
-            std::fs::read(&entry)?,
-            b"replacement\n",
-            "a refused publication deleted a replacement it does not own"
-        );
-        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
-        let names = entries
-            .iter()
-            .map(std::fs::DirEntry::path)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            [directory],
-            "only the stage holding the replacement remains"
-        );
-        Ok(())
+    /// Each entry name of a directory with its bytes (or symlink target).
+    type DirectoryState = Vec<(std::ffi::OsString, Vec<u8>)>;
+
+    /// Every entry of `directory` with its bytes (or symlink target), sorted.
+    fn directory_state(
+        directory: &std::path::Path,
+    ) -> Result<DirectoryState, Box<dyn std::error::Error>> {
+        let mut state = std::fs::read_dir(directory)?
+            .map(|entry| -> Result<_, Box<dyn std::error::Error>> {
+                let entry = entry?;
+                let bytes = if entry.file_type()?.is_symlink() {
+                    std::fs::read_link(entry.path())?
+                        .into_os_string()
+                        .into_encoded_bytes()
+                } else {
+                    std::fs::read(entry.path())?
+                };
+                Ok((entry.file_name(), bytes))
+            })
+            .collect::<Result<DirectoryState, _>>()?;
+        state.sort();
+        Ok(state)
     }
 
-    /// A staging directory substituted under the stage's name after creation
-    /// is not the stage's to remove: dropping the stage leaves it in place.
+    /// The in-memory fallback publishes the exact JSONL bytes under the
+    /// eligibility guard into one private file it created exclusively, and
+    /// leaves nothing else in the output directory.
     #[test]
-    fn named_stage_drop_leaves_a_replaced_directory() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let output = temp.path().join("out");
-        std::fs::create_dir(&output)?;
-        let path = output.join("verdicts.jsonl");
-        let staged =
-            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
-        let directory = staged.named.as_ref().ok_or("named stage")?.path.clone();
-        let moved = temp.path().join("moved-stage");
-        std::fs::rename(&directory, &moved)?;
-        std::fs::create_dir(&directory)?;
-        drop(staged);
-        assert!(
-            directory.is_dir(),
-            "drop removed a directory substituted under the stage name"
-        );
-        // The created payload is still unlinked through the held handle.
-        let moved_entries = std::fs::read_dir(&moved)?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(moved_entries.len(), 0, "the created payload was left");
-        Ok(())
-    }
-
-    /// The named fallback stages privately and owns cleanup from creation, so
-    /// dropping an unpublished stage removes the file and its directory.
-    #[test]
-    fn named_stage_drop_removes_the_private_directory() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let output = temp.path().join("out");
-        std::fs::create_dir(&output)?;
-        let path = output.join("verdicts.jsonl");
-        let staged =
-            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
-        let directory = staged.named.as_ref().ok_or("named stage")?.path.clone();
-        assert!(directory.is_dir());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&directory)?.permissions().mode();
-            assert_eq!(
-                mode & 0o077,
-                0,
-                "staging directory is not private: {mode:o}"
-            );
-        }
-        drop(staged);
-        assert!(!directory.exists(), "the staging directory survived");
-        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(entries.len(), 0, "the staging directory was left behind");
-        Ok(())
-    }
-
-    /// A stage that did not create its payload entry never removes it: an
-    /// entry already present (another writer's) survives the refused stage.
-    #[test]
-    fn named_stage_never_removes_a_payload_it_did_not_create()
+    fn buffered_fallback_publishes_exact_bytes_under_the_guard()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
-        let candidate = temp.path().join("stage");
-        std::fs::create_dir(&candidate)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700))?;
-        }
-        let foreign = candidate.join(super::STAGE_FILE);
-        std::fs::write(&foreign, b"another writer\n")?;
-        match super::open_named_stage(&candidate) {
-            Ok(_) => return Err("an existing payload entry was adopted".into()),
-            Err(error) => assert!(
-                error.to_string().contains("exists"),
-                "unexpected staging error: {error}"
-            ),
-        }
-        assert_eq!(std::fs::read(&foreign)?, b"another writer\n");
-        Ok(())
-    }
-
-    /// The named fallback publishes the held inode through its descriptor and
-    /// removes the staging directory afterwards.
-    #[test]
-    fn named_stage_publishes_the_held_inode() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
+        let workspace = mneme_store::Workspace::create(temp.path(), workspace_config())?;
+        let pinned = workspace.snapshot()?;
         let output = temp.path().join("out");
         std::fs::create_dir(&output)?;
         let path = output.join("verdicts.jsonl");
-        let staged =
-            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
-        staged.publish(&path).map_err(|error| error.to_string())?;
-        assert_eq!(std::fs::read(&path)?, b"tuple\n");
+        let payload = b"{\"tuple\":1}\n{\"tuple\":2}\n";
+        let staged = super::StagedFile::Buffered(payload);
+        super::publish_output(&workspace, &pinned, staged, &path)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(std::fs::read(&path)?, payload);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&path)?.permissions().mode();
             assert_eq!(mode & 0o077, 0, "published output is not private: {mode:o}");
         }
-        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(entries.len(), 1, "a staging entry was left behind");
+        assert_eq!(
+            directory_state(&output)?,
+            [(std::ffi::OsString::from("verdicts.jsonl"), payload.to_vec())],
+            "the fallback left something besides its output"
+        );
+        Ok(())
+    }
+
+    /// The fallback never opens an existing name: an existing file and a
+    /// symlink are both refused with their bytes and the symlink's target
+    /// untouched.
+    #[cfg(unix)]
+    #[test]
+    fn buffered_fallback_refuses_an_existing_file_or_symlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        let existing = output.join("existing.jsonl");
+        std::fs::write(&existing, b"another writer\n")?;
+        let target = temp.path().join("target.jsonl");
+        std::fs::write(&target, b"symlink target\n")?;
+        let link = output.join("link.jsonl");
+        std::os::unix::fs::symlink(&target, &link)?;
+        let dangling = output.join("dangling.jsonl");
+        std::os::unix::fs::symlink(temp.path().join("absent.jsonl"), &dangling)?;
+        let before = directory_state(&output)?;
+        for destination in [&existing, &link, &dangling] {
+            match super::StagedFile::Buffered(b"tuple\n").publish(destination) {
+                Ok(()) => {
+                    return Err(format!("{} was overwritten", destination.display()).into());
+                }
+                Err(error) => assert!(
+                    error.to_string().contains("already exists"),
+                    "unexpected publication error: {error}"
+                ),
+            }
+        }
+        assert_eq!(directory_state(&output)?, before);
+        assert_eq!(std::fs::read(&target)?, b"symlink target\n");
+        assert!(!temp.path().join("absent.jsonl").exists());
+        Ok(())
+    }
+
+    /// A fallback refused at the eligibility guard (a barrier advanced the
+    /// generation) creates no output and deletes nothing already present.
+    #[test]
+    fn buffered_fallback_refused_by_a_barrier_creates_and_deletes_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let mut workspace = mneme_store::Workspace::create(temp.path(), workspace_config())?;
+        let pinned = workspace.snapshot()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        std::fs::write(output.join("another-writer.jsonl"), b"keep\n")?;
+        std::fs::create_dir(output.join("another-writer.d"))?;
+        let before = std::fs::read_dir(&output)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        let path = output.join("verdicts.jsonl");
+        workspace.advance_eligibility_barrier()?;
+        let staged = super::StagedFile::Buffered(b"tuple\n");
+        match super::publish_output(&workspace, &pinned, staged, &path) {
+            Ok(()) => return Err("a moved generation must refuse publication".into()),
+            Err(error) => assert!(
+                error.to_string().contains("generation"),
+                "unexpected fence error: {error}"
+            ),
+        }
+        assert!(!path.exists(), "a refused fence published output");
+        let after = std::fs::read_dir(&output)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        assert_eq!(
+            after, before,
+            "a refused fence changed the output directory"
+        );
+        assert_eq!(
+            std::fs::read(output.join("another-writer.jsonl"))?,
+            b"keep\n"
+        );
+        assert!(output.join("another-writer.d").is_dir());
         Ok(())
     }
 

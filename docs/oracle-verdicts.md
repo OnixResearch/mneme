@@ -224,19 +224,19 @@ makes the guard acquisition fail; a stale generation or a revision moved by an
 ordinary commit refuses the command. A workspace this process cannot open
 read-write is refused rather than published without the fence.
 
-`--output` is staged before the fence beside the destination as a private
-inode: an unnamed `O_TMPFILE` inode where the platform supports it, otherwise a
-private `0700` staging directory holding one `0600` file created
-`O_EXCL|O_NOFOLLOW`. The stage owns its cleanup from the moment it exists, so a
-refused fence, a failed write, or a failed sync removes the staging file and
-its directory. Publication makes one atomic no-clobber hard link of the held
-inode - on Linux by linking the held descriptor through `/proc/self/fd`,
-falling back to an empty-path link, and never by reopening the staging name -
-after verifying that the staging entry still names that inode. A staging name
-another process replaced therefore cannot be published; a post-link identity
-mismatch unlinks the name and fails. The published file keeps the private
-`0600` staging mode (or a stricter one the umask imposed), an existing file is
-never replaced, and a refused fence leaves no staging entry behind.
+`--output` is prepared before the fence without ever naming a staging entry.
+Where the platform supports it (Linux on a filesystem with `O_TMPFILE`), the
+bytes are written and synced into an unnamed `O_TMPFILE` inode in the
+destination directory, and publication makes one atomic no-clobber empty-path
+hard link of the held descriptor; a post-link identity mismatch is reported and
+the other writer's entry is left in place. Otherwise the bounded export stays
+in memory, and only after the guard is held and the revision recheck passes is
+the destination created `O_CREAT|O_EXCL|O_NOFOLLOW` and written and synced;
+a failed write or sync reports the incomplete file and leaves it. No path ever
+unlinks or removes a file or directory, so a refused fence creates nothing and
+deletes nothing in the output directory. The published file has the private
+`0600` mode (or a stricter one the umask imposed), and an existing file or
+symlink is refused, never replaced or followed.
 
 Stdout receives no bytes before the fence passes. With stdout, publication is
 complete only once every byte has been written and flushed while the shared
