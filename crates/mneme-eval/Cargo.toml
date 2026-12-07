@@ -34,5 +34,9 @@ wat.workspace = true
 [build-dependencies]
 blake3.workspace = true
 
+[[example]]
+name = "first-journey-stages"
+path = "examples/first_journey_stages.rs"
+
 [lints]
 workspace = true
