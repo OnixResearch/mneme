@@ -518,18 +518,22 @@ function pushText(state, text, kind) {
   return node;
 }
 
-// The label of a footnote reference whose `[` is at `nodeIndex`, as
-// cmark-gfm reads it: the text after the `^` up to the first node that is not
-// text (a code span, autolink, raw HTML, line break or nested footnote
-// reference), with backslash escapes and entities decoded. Unlike a
-// definition's label, which stays raw source.
+// Text as cmark-gfm sees it: literal text, a backslash escape or an entity,
+// decoded. Code spans, autolinks, raw HTML, line breaks, links, images and
+// footnote references are other nodes.
+const isTextNode = (node) => node !== undefined && (node.kind === undefined || node.kind === 'escaped') && node.text !== '\n';
+
+// The label of the footnote reference an unmatched `[` at `nodeIndex` opens,
+// or null, as cmark-gfm reads it: the node after the `[` must be text whose
+// decoded first character is `^` (so `[&#94;x]` and `[\^x]` qualify) with
+// something after that caret. The label is the decoded text after the `^` up
+// to the first node that is not text. Unlike a definition's label, which
+// stays raw source.
 function footnoteReferenceLabel(nodes, nodeIndex) {
+  const first = nodes[nodeIndex + 1];
+  if (!isTextNode(first) || first.text[0] !== '^' || (first.text.length < 2 && nodes.length < nodeIndex + 3)) return null;
   let label = '';
-  for (let index = nodeIndex + 1; index < nodes.length; index++) {
-    const node = nodes[index];
-    if ((node.kind !== undefined && node.kind !== 'escaped') || node.text === '\n') break;
-    label += node.text;
-  }
+  for (let index = nodeIndex + 1; isTextNode(nodes[index]); index++) label += nodes[index].text;
   return label.slice(1);
 }
 
@@ -589,34 +593,26 @@ function closeBracket(state, references) {
     state.pos = afterClose;
     // cmark-gfm: an unmatched `[^…]` with text after the caret is a footnote
     // reference, even after a `!` that opened no image (the `!` stays text).
-    // It replaces everything from its `[`, and resolves later, when every
-    // definition is known: to its number, or else to `[^label]` text.
-    if (subject[opener.index + 1] === '^' && afterClose - opener.index > 3) {
-      const text = footnoteReferenceLabel(state.nodes, opener.nodeIndex);
-      const label = normalizeLabel(`[${text}]`);
-      state.footnotes.push(label);
+    // It replaces everything from its `[`, nested links, images and footnote
+    // references included, and resolves later, when every definition is
+    // known: to its number, or else to `[^label]` text.
+    const text = footnoteReferenceLabel(state.nodes, opener.nodeIndex);
+    if (text !== null) {
       processEmphasis(state, opener.previousDelimiter);
       state.nodes.length = opener.nodeIndex;
       if (opener.image) pushText(state, '!');
-      const index = state.nodes.length;
-      const node = pushText(state, `[^${text}]`, 'footnote');
-      node.label = label;
-      // Drop references a footnote reference just replaced along with its contents.
-      while (state.unmarkedFootnotes.length && state.unmarkedFootnotes.at(-1).index >= index) state.unmarkedFootnotes.pop();
-      state.unmarkedFootnotes.push({ node, index });
+      pushText(state, `[^${text}]`, 'footnote').label = normalizeLabel(`[${text}]`);
       return;
     }
     pushText(state, ']');
     return;
   }
-  opener.node.text = '';
   processEmphasis(state, opener.previousDelimiter);
-  // GitHub renders a defined footnote reference in an image's alt text as
-  // nothing, though it still takes its number. Each reference is marked once.
-  if (opener.image) {
-    const unmarked = state.unmarkedFootnotes;
-    while (unmarked.length && unmarked.at(-1).index > opener.nodeIndex) unmarked.pop().node.inImage = true;
-  }
+  // The link or image replaces its `[` and holds the nodes after it. Each node
+  // moves into a parent once, so nesting stays linear.
+  const children = state.nodes.splice(opener.nodeIndex + 1);
+  state.nodes.length = opener.nodeIndex;
+  state.nodes.push({ kind: opener.image ? 'image' : 'link', text: '', children, destination });
   // A link deactivates every `[` opener below it. Openers are only pushed on
   // top, so every `[` under an inactive one is already inactive: the walk
   // follows `[` openers only and stops at the first inactive one, deactivating
@@ -625,7 +621,6 @@ function closeBracket(state, references) {
     const top = state.brackets;
     for (let bracket = top && !top.image ? top : top?.linkBelow; bracket?.active; bracket = bracket.linkBelow) bracket.active = false;
   }
-  if (destination !== null) state.destinations.push(destination);
 }
 
 function handleDelimiters(state, char) {
@@ -648,18 +643,15 @@ function handleDelimiters(state, char) {
   state.delimiters = node.delimiter;
 }
 
-// The plain text GitHub renders for a block's inline content, as parts: text,
-// and footnote reference nodes `{ text, label }` that `renderInline` resolves
-// once every footnote is numbered. The destinations of its inline links and
-// images are appended to `destinations` and the normalized labels of its
-// footnote references to `footnotes` (never spread into a call, whose
-// argument count is bounded). Code spans keep their contents, links and
-// images their label, autolinks their address; raw HTML and the delimiters of
-// emphasis, strong emphasis and strikethrough render no text.
-function parseInline(subject, references, destinations, footnotes) {
-  const state = {
-    subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations, footnotes, unmarkedFootnotes: [],
-  };
+// A block's inline content as the nodes that survive parsing: text, code
+// spans (and autolinks, as their address), raw HTML, line breaks, links and
+// images `{ children, destination }` (the destination null for a reference
+// link, whose definition is checked instead), and footnote references
+// `{ text, label }`. Nothing is recorded while brackets are still open, since
+// an enclosing footnote reference may yet discard what they hold;
+// `inlineReferences` and `renderInline` read the final nodes.
+function parseInline(subject, references) {
+  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null };
   const ticks = backtickRuns(subject);
   while (state.pos < subject.length) {
     const char = subject[state.pos];
@@ -723,28 +715,47 @@ function parseInline(subject, references, destinations, footnotes) {
     }
   }
   processEmphasis(state, null);
-  const parts = [];
-  let text = '';
-  for (const node of state.nodes) {
-    if (node.kind === 'footnote') {
-      parts.push(text, node);
-      text = '';
-    } else {
-      text += node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text;
-    }
-  }
-  parts.push(text);
-  return parts;
+  return state.nodes;
 }
 
-// GitHub renders a defined footnote reference as its number (or nothing in an
-// image's alt text) and an undefined one as `[^label]` text.
-const renderInline = (parts, numbers) => parts
-  .map((part) => {
-    if (typeof part === 'string') return part;
-    if (!numbers.has(part.label)) return part.text;
-    return part.inImage ? '' : numbers.get(part.label);
-  }).join('');
+// Appends, in document order, the inline link and image destinations of
+// `nodes` to `destinations` and their footnote reference labels to
+// `footnotes`. The walk keeps its own stack, so nesting depth is unbounded.
+function inlineReferences(nodes, destinations, footnotes) {
+  const pending = [[nodes, 0]];
+  while (pending.length) {
+    const frame = pending.at(-1);
+    const node = frame[0][frame[1]++];
+    if (node === undefined) pending.pop();
+    else if (node.kind === 'footnote') footnotes.push(node.label);
+    else if (node.kind === 'link' || node.kind === 'image') {
+      if (node.destination !== null) destinations.push(node.destination);
+      pending.push([node.children, 0]);
+    }
+  }
+}
+
+// The plain text GitHub renders for inline nodes: code spans keep their
+// contents, links and images their label, autolinks their address; raw HTML
+// and the delimiters of emphasis, strong emphasis and strikethrough render
+// nothing. A defined footnote reference renders as its number (or nothing in
+// an image's alt text, though it keeps that number) and an undefined one as
+// `[^label]` text.
+function renderInline(nodes, numbers) {
+  let text = '';
+  const pending = [[nodes, 0, false]];
+  while (pending.length) {
+    const frame = pending.at(-1);
+    const node = frame[0][frame[1]++];
+    if (node === undefined) pending.pop();
+    else if (node.kind === 'link' || node.kind === 'image') pending.push([node.children, 0, frame[2] || node.kind === 'image']);
+    else if (node.kind === 'footnote') {
+      if (!numbers.has(node.label)) text += node.text;
+      else if (!frame[2]) text += numbers.get(node.label);
+    } else text += node.delimiter ? node.delimiter.char.repeat(node.delimiter.count) : node.text;
+  }
+  return text;
+}
 
 const CODE_INDENT = 4;
 const isSpaceOrTab = (char) => char === ' ' || char === '\t';
@@ -1284,15 +1295,18 @@ function markdownDocument(text) {
       // Each cell is parsed alone; cells past the header's count are not rendered.
       const links = [];
       for (const row of node.content.split('\n').slice(0, -1)) {
-        for (const cell of tableCells(row).slice(0, node.columns)) parseInline(cell, blocks.references, links, footnoteReferences);
+        for (const cell of tableCells(row).slice(0, node.columns)) {
+          inlineReferences(parseInline(cell, blocks.references), links, footnoteReferences);
+        }
       }
       entries.push({ links, heading: null });
       continue;
     }
     if (node.type !== 'heading' && node.type !== 'paragraph') continue;
     const links = [];
-    const parts = parseInline(node.content.trim(), blocks.references, links, footnoteReferences);
-    entries.push({ links, heading: node.type === 'heading' ? parts : null });
+    const inline = parseInline(node.content.trim(), blocks.references);
+    inlineReferences(inline, links, footnoteReferences);
+    entries.push({ links, heading: node.type === 'heading' ? inline : null });
   }
   const numbers = new Map();
   for (const label of footnoteReferences) {

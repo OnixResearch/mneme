@@ -620,6 +620,71 @@ test('a defined footnote reference renders nothing in image alt text but keeps i
   missingAnchors(f.run(), 'docs/notes.md', ['diagram-plot1', 'next1', 'undefined-plot']);
 });
 
+test('an encoded or escaped caret opens a footnote reference; a lone one stays text', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub reads the decoded text after `[`: `&#94;` and `\^` are carets,
+  // and `[&#94;]` has nothing after its caret, so it stays `[^]`.
+  const notes = (target) => [
+    '## Encoded[&#94;R&amp;D]',
+    '',
+    '## Escaped[\\^esc]',
+    '',
+    '## Lone[&#94;]',
+    '',
+    `[^R&D]: [Credit](${target})`,
+    '',
+    '[^esc]: Escaped.',
+    '',
+  ].join('\n');
+  await f.write('docs/notes.md', notes('a.md'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['encoded1', 'escaped2', 'lone']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['encoded94rampd', 'encodedrd', 'escapedesc']));
+  missingAnchors(f.run(), 'docs/notes.md', ['encoded94rampd', 'encodedrd', 'escapedesc']);
+
+  await f.write('README.md', '# Mneme\n');
+  await f.write('docs/notes.md', notes('missing-citation.md'));
+  fails(f.run(), /docs\/notes\.md: missing local link missing-citation\.md$/m);
+});
+
+test('a footnote reference label stops at a nested reference or image, which it discards', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub resolves `[^outer[^inner]]` to `outer`, so `[^inner]` takes no
+  // number and its definition is not rendered; `[^foo![plot](diagram.md)]`
+  // resolves to `foo` and drops the image with its destination.
+  const notes = (target) => [
+    '## Nested[^outer[^inner]]',
+    '',
+    '## Next[^next]',
+    '',
+    '## Alt[^foo![plot](diagram.md)]',
+    '',
+    '[^outer]: Outer.',
+    '',
+    '[^inner]: [Inner](inner-missing.md)',
+    '',
+    '[^next]: Next.',
+    '',
+    `[^foo]: [Credit](${target})`,
+    '',
+  ].join('\n');
+  await f.write('docs/notes.md', notes('a.md'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['nested1', 'next2', 'alt3']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['nested2', 'next3', 'alt4', 'alt1', 'altplot']));
+  missingAnchors(f.run(), 'docs/notes.md', ['nested2', 'next3', 'alt4', 'alt1', 'altplot']);
+
+  await f.write('README.md', '# Mneme\n');
+  await f.write('docs/notes.md', notes('missing-citation.md'));
+  const result = f.run();
+  fails(result, /docs\/notes\.md: missing local link missing-citation\.md$/m);
+  assert.doesNotMatch(result.output, /diagram\.md|inner-missing\.md/);
+});
+
 test('a leading byte-order mark never hides the first heading', async (t) => {
   const f = await fixture(t);
   await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');
