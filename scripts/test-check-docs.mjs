@@ -685,6 +685,83 @@ test('a footnote reference label stops at a nested reference or image, which it 
   assert.doesNotMatch(result.output, /diagram\.md|inner-missing\.md/);
 });
 
+test('a bare URL is an opaque autolink, so underscores inside it are never emphasis', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub links `https://example.com/_one` and leaves the trailing `_` as
+  // text; it keeps balanced parentheses and accepts a host without a dot
+  // after a scheme. It links nothing inside brackets, after a letter
+  // (`xhttps:`), or with `_` in the last two domain segments.
+  await f.write('docs/notes.md', [
+    '## Visit https://example.com/_one_',
+    '',
+    '## W www.example.com/_two_ x',
+    '',
+    '## Paren (https://example.com/_a_(b)) end',
+    '',
+    '## Short http://localhost/_five_',
+    '',
+    '## X xhttps://example.com/_three_',
+    '',
+    '## In [link https://example.com/_four_](a.md)',
+    '',
+    '## Under www.a_b.com/_six_',
+    '',
+  ].join('\n'));
+  await f.write('README.md', anchorLinks('docs/notes.md', [
+    'visit-httpsexamplecom_one_', 'w-wwwexamplecom_two_-x', 'paren-httpsexamplecom_a_b-end', 'short-httplocalhost_five_',
+    'x-xhttpsexamplecomthree', 'in-link-httpsexamplecomfour', 'under-wwwa_bcomsix',
+  ]));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', [
+    'visit-httpsexamplecomone', 'w-wwwexamplecomtwo-x', 'short-httplocalhostfive', 'in-link-httpsexamplecom_four_',
+  ]));
+  missingAnchors(f.run(), 'docs/notes.md', [
+    'visit-httpsexamplecomone', 'w-wwwexamplecomtwo-x', 'short-httplocalhostfive', 'in-link-httpsexamplecom_four_',
+  ]);
+});
+
+test('an encoded newline is label text, not a line break, so its footnote reference stays literal', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub reads `[^R&NewLine;D]` as the label `R\nD`, which matches no
+  // definition: it stays text, `[^R]` is never referenced, and `[^first]`
+  // takes number 1. A decoded trailing space is trimmed, as any label's is.
+  await f.write('docs/notes.md', [
+    '## Note[^R&NewLine;D]',
+    '',
+    '## First[^first]',
+    '',
+    '## Space[^first&#32;]',
+    '',
+    '[^R]: [Credit](missing-citation.md)',
+    '',
+    '[^first]: First.',
+    '',
+  ].join('\n'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['noterd', 'first1', 'space1']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['note1', 'first2', 'space2']));
+  missingAnchors(f.run(), 'docs/notes.md', ['note1', 'first2', 'space2']);
+});
+
+test('links and images inside image alt text are not checked as destinations', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub renders the alt text `source` with no link to `unused.md` and no
+  // image for `unused.png`; only the outer image's source is rendered.
+  const notes = (target) => `![[source](unused.md)](${target})\n\n![![inner](unused.png)](${target})\n`;
+  await f.write('docs/notes.md', notes('a.md'));
+  succeeds(f.run());
+
+  await f.write('docs/notes.md', notes('missing.md'));
+  const result = f.run();
+  fails(result, /docs\/notes\.md: missing local link missing\.md$/m);
+  assert.doesNotMatch(result.output, /unused\.(?:md|png)/);
+});
+
 test('a leading byte-order mark never hides the first heading', async (t) => {
   const f = await fixture(t);
   await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');

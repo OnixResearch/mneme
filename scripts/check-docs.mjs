@@ -322,7 +322,8 @@ const reLineEnd = /[ \t]*(?:\n|$)/y;
 const reEntityHere = /&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,31});/y;
 const reAutolink = /<[A-Za-z][A-Za-z0-9.+-]{1,31}:[^<>\x00-\x20]*>/y;
 const reEmailAutolink = /<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>/y;
-const reSpecialChar = /[\n\\`*_~[\]!<&]/g;
+// `:` and `w` may start a GFM extended autolink.
+const reSpecialChar = /[\n\\`*_~[\]!<&:w]/g;
 
 function matchAt(state, regex) {
   regex.lastIndex = state.pos;
@@ -519,9 +520,10 @@ function pushText(state, text, kind) {
 }
 
 // Text as cmark-gfm sees it: literal text, a backslash escape or an entity,
-// decoded. Code spans, autolinks, raw HTML, line breaks, links, images and
-// footnote references are other nodes.
-const isTextNode = (node) => node !== undefined && (node.kind === undefined || node.kind === 'escaped') && node.text !== '\n';
+// decoded, even to whitespace such as `&NewLine;`. Code spans, autolinks, raw
+// HTML, soft and hard line breaks, links, images and footnote references are
+// other nodes.
+const isTextNode = (node) => node !== undefined && (node.kind === undefined || node.kind === 'escaped');
 
 // The label of the footnote reference an unmatched `[` at `nodeIndex` opens,
 // or null, as cmark-gfm reads it: the node after the `[` must be text whose
@@ -643,13 +645,114 @@ function handleDelimiters(state, char) {
   state.delimiters = node.delimiter;
 }
 
+// GFM extended autolinks (spec §6.9) as cmark-gfm's autolink extension reads
+// them at a `:` or `w` outside every bracket: the domain of a `www.` link, or
+// the host after `http://`, `https://` or `ftp://`, then everything up to
+// whitespace or `<`, less trailing punctuation, unbalanced `)` and a final
+// entity-like `&name;`. The link is opaque, so `_` inside it is never
+// emphasis.
+const isAsciiAlpha = (char) => /^[A-Za-z]$/.test(char ?? '');
+const isAsciiSpace = (char) => /^[ \t\n\v\f\r]$/.test(char ?? '');
+// cmark-gfm's is_valid_hostchar for an ASCII character: neither whitespace
+// nor punctuation.
+const isHostChar = (char) => !/^[\t\n\f\r !-/:-@[-`{-~]$/.test(char);
+
+// cmark-gfm's check_domain over `subject` from `start`: the domain length, or
+// 0 when it has `_` in one of its last two segments (unless it has more than
+// ten) or, unless `allowShort`, no `.`. Like cmark-gfm, which reads bytes, it
+// stops at the first non-ASCII character and never examines the last one.
+function domainLength(subject, start, allowShort) {
+  const size = subject.length - start;
+  let dots = 0;
+  let underscores = 0;
+  let previousUnderscores = 0;
+  let i = 1;
+  for (; i < size - 1; i++) {
+    if (subject[start + i] === '\\' && i < size - 2) i++;
+    const char = subject[start + i];
+    if (char === '_') underscores++;
+    else if (char === '.') {
+      previousUnderscores = underscores;
+      underscores = 0;
+      dots++;
+    } else if (char > '\x7f' || (char !== '-' && !isHostChar(char))) break;
+  }
+  if ((previousUnderscores > 0 || underscores > 0) && dots <= 10) return 0;
+  return allowShort || dots ? i : 0;
+}
+
+// cmark-gfm's autolink_delim: the end of the link that starts at `start`
+// and runs `length` characters, after trimming its trailing delimiters.
+function autolinkEnd(subject, start, length) {
+  let end = length;
+  let opening = 0;
+  let closing = 0;
+  for (let i = 0; i < end; i++) {
+    if (subject[start + i] === '(') opening++;
+    else if (subject[start + i] === ')') closing++;
+  }
+  while (end > 0) {
+    const last = subject[start + end - 1];
+    if (last === ')') {
+      if (closing <= opening) return end;
+      closing--;
+      end--;
+    } else if ('?!.,:*_~\'"'.includes(last)) end--;
+    else if (last === ';') {
+      let entityStart = end - 2;
+      while (entityStart > 0 && isAsciiAlpha(subject[start + entityStart])) entityStart--;
+      end = entityStart < end - 2 && subject[start + entityStart] === '&' ? entityStart : end - 1;
+    } else return end;
+  }
+  return end;
+}
+
+// An extended autolink at `state.pos`, pushed as its address: for a `:`,
+// the scheme letters already read as text are taken back into the link.
+function extendedAutolink(state) {
+  const { subject, pos } = state;
+  if (state.brackets !== null) return false;
+  let from = pos;
+  let length;
+  if (subject[pos] === ':') {
+    if (subject.length - pos < 4 || subject[pos + 1] !== '/' || subject[pos + 2] !== '/') return false;
+    while (from > 0 && isAsciiAlpha(subject[from - 1])) from--;
+    const scheme = subject.slice(from, pos + 3).toLowerCase();
+    if (!['http://', 'https://', 'ftp://'].includes(scheme) || !/^[A-Za-z0-9]$/.test(subject[pos + 3] ?? '')) return false;
+    const domain = domainLength(subject, pos + 3, true);
+    if (domain === 0) return false;
+    length = 3 + domain;
+  } else {
+    if (pos > 0 && !'*_~('.includes(subject[pos - 1]) && !isAsciiSpace(subject[pos - 1])) return false;
+    if (!subject.startsWith('www.', pos)) return false;
+    length = domainLength(subject, pos, false);
+    if (length === 0) return false;
+  }
+  while (pos + length < subject.length && !isAsciiSpace(subject[pos + length]) && subject[pos + length] !== '<') length++;
+  length = autolinkEnd(subject, pos, length);
+  if (length === 0) return false;
+  // Take the scheme back from the text nodes that hold it, as cmark-gfm's
+  // cmark_node_unput does; letters are only ever plain text.
+  for (let rewind = pos - from; rewind > 0;) {
+    const last = state.nodes.at(-1);
+    if (last === undefined || last.kind !== undefined || last.delimiter) break;
+    const kept = Math.max(0, last.text.length - rewind);
+    rewind -= last.text.length - kept;
+    last.text = last.text.slice(0, kept);
+    if (!last.text) state.nodes.pop();
+  }
+  pushText(state, subject.slice(from, pos + length), 'code');
+  state.pos = pos + length;
+  return true;
+}
+
 // A block's inline content as the nodes that survive parsing: text, code
-// spans (and autolinks, as their address), raw HTML, line breaks, links and
-// images `{ children, destination }` (the destination null for a reference
-// link, whose definition is checked instead), and footnote references
-// `{ text, label }`. Nothing is recorded while brackets are still open, since
-// an enclosing footnote reference may yet discard what they hold;
-// `inlineReferences` and `renderInline` read the final nodes.
+// spans (and autolinks, extended ones included, as their address), raw HTML,
+// line breaks, links and images `{ children, destination }` (the destination
+// null for a reference link, whose definition is checked instead), and
+// footnote references `{ text, label }`. Nothing is recorded while brackets
+// are still open, since an enclosing footnote reference may yet discard what
+// they hold; `inlineReferences` and `renderInline` read the final nodes.
 function parseInline(subject, references) {
   const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null };
   const ticks = backtickRuns(subject);
@@ -658,7 +761,7 @@ function parseInline(subject, references) {
     if (char === '\n') {
       const last = state.nodes.at(-1);
       if (last && last.kind === undefined && !last.delimiter) last.text = last.text.replace(/ +$/, '');
-      pushText(state, '\n');
+      pushText(state, '\n', 'softbreak');
       state.pos++;
       while (subject[state.pos] === ' ') state.pos++;
     } else if (char === '\\') {
@@ -690,6 +793,8 @@ function parseInline(subject, references) {
       state.pos += 2;
     } else if (char === ']') {
       closeBracket(state, references);
+    } else if ((char === ':' || char === 'w') && extendedAutolink(state)) {
+      continue;
     } else if (char === '<') {
       const autolink = matchAt(state, reAutolink) ?? matchAt(state, reEmailAutolink);
       if (autolink !== null) pushText(state, autolink.slice(1, -1), 'code');
@@ -720,17 +825,20 @@ function parseInline(subject, references) {
 
 // Appends, in document order, the inline link and image destinations of
 // `nodes` to `destinations` and their footnote reference labels to
-// `footnotes`. The walk keeps its own stack, so nesting depth is unbounded.
+// `footnotes`. An image's alt text renders as plain text, so links and images
+// inside it have no destination GitHub renders; its footnote references
+// still take numbers. The walk keeps its own stack, so nesting depth is
+// unbounded.
 function inlineReferences(nodes, destinations, footnotes) {
-  const pending = [[nodes, 0]];
+  const pending = [[nodes, 0, false]];
   while (pending.length) {
     const frame = pending.at(-1);
     const node = frame[0][frame[1]++];
     if (node === undefined) pending.pop();
     else if (node.kind === 'footnote') footnotes.push(node.label);
     else if (node.kind === 'link' || node.kind === 'image') {
-      if (node.destination !== null) destinations.push(node.destination);
-      pending.push([node.children, 0]);
+      if (node.destination !== null && !frame[2]) destinations.push(node.destination);
+      pending.push([node.children, 0, frame[2] || node.kind === 'image']);
     }
   }
 }
