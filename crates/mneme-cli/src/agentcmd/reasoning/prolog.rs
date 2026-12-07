@@ -191,11 +191,11 @@ impl Limits {
 pub(super) fn run(
     server: &super::super::Server<'_>,
     raw: &str,
-    ceiling: &mut u32,
+    ceiling: &mut super::Ceiling,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let envelope = super::super::pinned::envelope(server.session, raw, FIELDS)?;
     let limits = Limits::parse(&envelope)?;
-    *ceiling = limits.max_output_bytes;
+    ceiling.max_output_bytes = limits.max_output_bytes;
     let mut query = prolog_query(&envelope, limits)?;
     let allowed = admit(&mut query, limits.max_depth)?;
     let engine = configured_engine().ok_or_else(|| {
@@ -236,13 +236,18 @@ pub(super) fn run(
     let outcome = mneme_prolog::run_query(&engine, &metadata, &image, &request, &control, worker)
         .map_err(capability_error)?;
     let document = outcome_json(&envelope, limits, &outcome, budget.used());
-    let text = super::fit(document, &["solutions"], limits.max_output_bytes)?;
+    let text = super::fit(document, &["solutions"], *ceiling)?;
     pinned.release(server, &text)
 }
 
 /// The immutable input image of the scope-filtered pin. The scoped records
 /// the construction visits and the rule literals are charged before it runs;
 /// the admitted image facts are charged before the image is handed on.
+///
+/// `build_input_image` is a noninterruptible pinned-engine call: it is
+/// precharged by the scoped record count, and the deadline, observed when it
+/// returns, refuses the image without handing it on. Only the host steps
+/// around it stop on the budget.
 fn input_image(
     pinned: &super::super::pinned::Pinned,
     scope: &mneme_core::ScopeId,
@@ -791,9 +796,49 @@ fn solution_json(solution: &mneme_prolog::Solution) -> serde_json::Value {
     })
 }
 
-/// One bound term; its depth is bounded by the admitted term profile.
+/// One step of the iterative term encoder: visit a term, or assemble a list
+/// or compound from the encoded arguments on top of the output stack.
+// Each step decides how the encoder's two stacks change, so every match on
+// it is meant to be exhaustive.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum TermStep<'t> {
+    Visit(&'t mneme_prolog::Term),
+    List(usize),
+    Compound(&'t str, usize),
+}
+
+/// One bound term, encoded with an explicit work stack and an output stack
+/// rather than recursion: each list or compound first schedules its
+/// assembly, then its arguments, so the arguments are encoded in order
+/// before they are assembled.
 fn term_json(term: &mneme_prolog::Term) -> serde_json::Value {
-    match term {
+    let mut pending = vec![TermStep::Visit(term)];
+    let mut encoded: Vec<serde_json::Value> = Vec::with_capacity(1);
+    while let Some(step) = pending.pop() {
+        match step {
+            TermStep::Visit(term) => visit_term(term, &mut pending, &mut encoded),
+            TermStep::List(count) => {
+                let items = encoded.split_off(encoded.len().saturating_sub(count));
+                encoded.push(serde_json::json!({ "list": items }));
+            }
+            TermStep::Compound(functor, count) => {
+                let args = encoded.split_off(encoded.len().saturating_sub(count));
+                encoded.push(serde_json::json!({ "functor": functor, "args": args }));
+            }
+        }
+    }
+    debug_assert_eq!(encoded.len(), 1);
+    encoded.pop().unwrap_or(serde_json::Value::Null)
+}
+
+/// Encode a leaf term onto `encoded`, or schedule a list or compound.
+fn visit_term<'t>(
+    term: &'t mneme_prolog::Term,
+    pending: &mut Vec<TermStep<'t>>,
+    encoded: &mut Vec<serde_json::Value>,
+) {
+    let before = encoded.len();
+    let leaf = match term {
         mneme_prolog::Term::Integer(value) => serde_json::json!({ "integer": value }),
         mneme_prolog::Term::String(value) => serde_json::json!({ "string": value }),
         mneme_prolog::Term::Symbol(value) => serde_json::json!({ "symbol": value }),
@@ -806,13 +851,20 @@ fn term_json(term: &mneme_prolog::Term) -> serde_json::Value {
             "revision": revision_id.map(|revision| revision.to_hex()),
         }),
         mneme_prolog::Term::List(items) => {
-            serde_json::json!({ "list": items.iter().map(term_json).collect::<Vec<_>>() })
+            pending.push(TermStep::List(items.len()));
+            pending.extend(items.iter().rev().map(TermStep::Visit));
+            debug_assert!(pending.len() > items.len());
+            return;
         }
-        mneme_prolog::Term::Compound { functor, args } => serde_json::json!({
-            "functor": functor,
-            "args": args.iter().map(term_json).collect::<Vec<_>>(),
-        }),
-    }
+        mneme_prolog::Term::Compound { functor, args } => {
+            pending.push(TermStep::Compound(functor, args.len()));
+            pending.extend(args.iter().rev().map(TermStep::Visit));
+            debug_assert!(pending.len() > args.len());
+            return;
+        }
+    };
+    encoded.push(leaf);
+    debug_assert_eq!(encoded.len(), before.saturating_add(1));
 }
 
 fn status_name(status: mneme_prolog::ExecutionStatus) -> &'static str {
@@ -845,7 +897,7 @@ fn stop_name(stop: mneme_prolog::SearchStop) -> &'static str {
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": NAME,
-        "description": "Contract version 1: one bounded read-only Prolog query through the sandboxed positive-only adapter over an input image of exactly the authorized scope; an assertion whose value names a record outside the scoped view is withheld from the image. The predicate profile is host-owned: goals and rule bodies may call only the image relations (assertion, relation) and relations the request's own rules define, which run in a private namespace; rule heads may never name an image relation, and clause-inspection, meta-call, clause-store, filesystem, network and side-effect predicates are refused. max_input_work (alias max_work) is an input-admission bound, not a search bound: it is charged for the pinned scoped records, image construction, admitted image facts and rule literals, and reported as input_work_used; the engine meters no inference steps. The search is bounded by max_depth (rule derivation depth; recursive rules are refused), max_time_ms (covering pinning, image construction and the search), max_solutions and max_output_bytes, and the serialized MCP tool result, success or error, never exceeds max_output_bytes. When the host has no engine configured the result is a typed unavailable error.",
+        "description": "Contract version 1: one bounded read-only Prolog query through the sandboxed positive-only adapter over an input image of exactly the authorized scope; an assertion whose value names a record outside the scoped view is withheld from the image. The predicate profile is host-owned: goals and rule bodies may call only the image relations (assertion, relation) and relations the request's own rules define, which run in a private namespace; rule heads may never name an image relation, and clause-inspection, meta-call, clause-store, filesystem, network and side-effect predicates are refused. max_input_work (alias max_work) is an input-admission bound, not a search bound: it is charged for the pinned scoped records, image construction, admitted image facts and rule literals, and reported as input_work_used; the engine meters no inference steps. The search is bounded by max_depth (rule derivation depth; recursive rules are refused), max_time_ms (covering pinning, image construction and the search), max_solutions and max_output_bytes, and the complete JSON-RPC response line, success or error, never exceeds max_output_bytes. When the host has no engine configured the result is a typed unavailable error.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -869,4 +921,32 @@ pub(super) fn tool() -> serde_json::Value {
             }))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// m1: the iterative encoder keeps argument order through nested lists
+    /// and compounds, exactly as a recursive encoder would.
+    #[test]
+    fn term_json_keeps_nested_argument_order() {
+        let symbol = |name: &str| mneme_prolog::Term::Symbol(name.to_owned());
+        let term = mneme_prolog::Term::Compound {
+            functor: "pair".to_owned(),
+            args: vec![
+                mneme_prolog::Term::List(vec![symbol("a"), mneme_prolog::Term::Integer(2)]),
+                mneme_prolog::Term::Compound {
+                    functor: "leaf".to_owned(),
+                    args: vec![symbol("b")],
+                },
+            ],
+        };
+        let expected = serde_json::json!({
+            "functor": "pair",
+            "args": [
+                { "list": [{ "symbol": "a" }, { "integer": 2 }] },
+                { "functor": "leaf", "args": [{ "symbol": "b" }] },
+            ],
+        });
+        assert_eq!(super::term_json(&term), expected);
+    }
 }

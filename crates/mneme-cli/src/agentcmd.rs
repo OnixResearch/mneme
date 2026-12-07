@@ -21,7 +21,8 @@ struct Server<'a> {
     semantic: Option<&'a mneme_recall::semantic::SemanticRequest>,
     diagnostics: &'a DiagnosticOutput,
     /// The publication fence of the result being answered, held by the
-    /// transport until its frame is written and flushed.
+    /// transport until its frame is written; a fence whose frame was
+    /// abandoned is put back and held until the serve loop has ended.
     fence: std::cell::RefCell<Option<pinned::Fence>>,
 }
 
@@ -37,6 +38,8 @@ struct Envelope<'a> {
 struct ToolCall<'a> {
     raw: &'a str,
     name: &'a str,
+    /// The JSON-RPC request id the result is answered under.
+    id: &'a serde_json::Value,
 }
 
 /// One line read from MCP stdin.
@@ -55,9 +58,21 @@ enum RequestLine<'a> {
 /// next newline; the excess is discarded instead of being held in memory.
 pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 1_048_576;
 
-/// One-millisecond waits a fenced response frame may spend on a reader that
-/// does not drain stdout before the frame is abandoned and the fence released.
-const FENCED_WRITE_WAITS: usize = 2_000;
+/// Milliseconds on the monotonic clock a fenced response frame may take to
+/// reach a reader before it is abandoned and the session ends.
+const FENCED_WRITE_MS: u32 = 2_000;
+/// Readiness wakeups a fenced frame may take without sending a byte, on top
+/// of one pass per byte, before it is abandoned even within its deadline.
+const MAX_FENCED_WAKEUPS: usize = 65_536;
+const NANOS_PER_MILLISECOND: i128 = 1_000_000;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+/// Transport policy: the longest serialized JSON-RPC request id answered
+/// under its own id. A longer id is refused with an invalid-request error
+/// under the null id, so every response line, including the minimal error
+/// line of a bounded tool, fits the smallest `max_output_bytes` any bounded
+/// tool accepts.
+const MAX_RESPONSE_ID_BYTES: u64 = 256;
 
 /// Execute an agent CLI command.
 pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, crate::CliError> {
@@ -382,14 +397,28 @@ fn answer_line<W: Write + std::os::fd::AsFd>(
     match line {
         RequestLine::Blank => Ok(()),
         RequestLine::Text(text) => {
+            // Nothing buffered is ever flushed under a fence: the buffered
+            // writer is drained before the call that may take one runs.
+            flush_output(output)?;
             let answer = respond(server, repl_registry, text);
             // A fenced result keeps the shared commit lock until its bytes are
-            // written and flushed, so no erasure barrier can commit before a
-            // result computed under the old custody reaches the peer; its write
-            // is deadline-bounded, so a stalled reader cannot hold the lock.
+            // written, so no erasure barrier can commit before a result
+            // computed under the old custody reaches the peer; its write is
+            // deadline-bounded, so a stalled reader cannot hold the lock. An
+            // abandoned frame ends the session, and its fence is released only
+            // once the serve loop has returned, so no partial frame resumes.
             let fence = server.fence.take();
             match (answer, fence) {
-                (Some(frame), Some(fence)) => write_fenced(output, &frame, fence),
+                (Some(frame), Some(fence)) => match write_fenced(output, &frame) {
+                    Ok(()) => {
+                        drop(fence);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        server.fence.replace(Some(fence));
+                        Err(error)
+                    }
+                },
                 (Some(frame), None) => write_frame(output, &frame),
                 (None, _) => Ok(()),
             }
@@ -506,6 +535,18 @@ fn request_id(
             "id must be a string, number or null",
         ));
     }
+    let id_bytes = serde_json::to_string(&id)
+        .ok()
+        .and_then(|text| u64::try_from(text.len()).ok());
+    if id_bytes.is_none_or(|bytes| bytes > MAX_RESPONSE_ID_BYTES) {
+        return Err((
+            serde_json::Value::Null,
+            INVALID_REQUEST,
+            "id must serialize to at most 256 bytes",
+        ));
+    }
+    debug_assert!(id_bytes.is_some_and(|bytes| bytes <= MAX_RESPONSE_ID_BYTES));
+    debug_assert!(!id.is_object() && !id.is_array());
     Ok(Some(id))
 }
 
@@ -595,7 +636,7 @@ impl Server<'_> {
             })),
             "ping" => Ok(serde_json::json!({})),
             "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
-            "tools/call" => self.call_tool(repl_registry, raw, envelope.params),
+            "tools/call" => self.call_tool(repl_registry, raw, envelope),
             "shutdown" => Ok(serde_json::Value::Null),
             _ => Err((METHOD_NOT_FOUND, "method not found")),
         }
@@ -633,15 +674,19 @@ impl Server<'_> {
         &self,
         repl_registry: &mut repl::Registry,
         raw: &str,
-        params: Option<&serde_json::Value>,
+        envelope: &Envelope<'_>,
     ) -> Result<serde_json::Value, (i64, &'static str)> {
-        let Some(params) = params.and_then(serde_json::Value::as_object) else {
+        let Some(params) = envelope.params.and_then(serde_json::Value::as_object) else {
             return Err((INVALID_PARAMS, "params must be an object"));
         };
         let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
             return Err((INVALID_PARAMS, "missing tool name"));
         };
-        let tool = ToolCall { raw, name };
+        let tool = ToolCall {
+            raw,
+            name,
+            id: &envelope.id,
+        };
         match self.special_tool(repl_registry, tool, params) {
             Some(result) => result,
             None => self.builtin_tool(tool, params.get("arguments")),
@@ -654,7 +699,7 @@ impl Server<'_> {
         tool: ToolCall<'_>,
         params: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
-        let ToolCall { raw, name } = tool;
+        let ToolCall { raw, name, .. } = tool;
         if name == repl::TOOL_NAME {
             return Some(repl::call(self, repl_registry, raw));
         }
@@ -980,25 +1025,30 @@ fn render_frame(frame: &serde_json::Value) -> Result<Vec<u8>, crate::CliError> {
     Ok(rendered)
 }
 
-/// Write one fenced frame with bounded progress while `fence` is held.
+/// Drain the buffered writer, outside any fence.
+fn flush_output<W: Write>(output: &mut W) -> Result<(), crate::CliError> {
+    match output.flush() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            Err(crate::CliError::ClosedPipe)
+        }
+        Err(error) => Err(crate::CliError::Message(format!("MCP stdout: {error}"))),
+    }
+}
+
+/// Write one fenced frame with bounded progress while its fence is held.
 ///
-/// Any buffered output is flushed first, then the frame goes straight to the
-/// descriptor in non-blocking mode. If the reader stops draining it for
-/// `FENCED_WRITE_WAITS` milliseconds, the unsent bytes are discarded and the
-/// stream is abandoned before the fence is released: the session ends, so no
-/// partial frame is ever resumed and the waiting forget can commit.
-fn write_fenced<W: Write + std::os::fd::AsFd>(
+/// The buffered writer was drained before the fence was taken, so no
+/// buffered work runs here: the frame goes straight to the descriptor in
+/// non-blocking mode under one monotonic deadline of `FENCED_WRITE_MS`. If
+/// the reader does not take it in time, the unsent bytes are discarded and
+/// the error ends the session, so no partial frame is ever resumed.
+fn write_fenced<W: std::os::fd::AsFd>(
     output: &mut W,
     frame: &serde_json::Value,
-    fence: pinned::Fence,
 ) -> Result<(), crate::CliError> {
     let rendered = render_frame(frame)?;
-    let written = output
-        .flush()
-        .and_then(|()| write_bounded(output.as_fd(), &rendered, FENCED_WRITE_WAITS));
-    drop(rendered);
-    drop(fence);
-    match written {
+    match write_bounded(output.as_fd(), &rendered, FENCED_WRITE_MS) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
             Err(crate::CliError::ClosedPipe)
@@ -1009,46 +1059,53 @@ fn write_fenced<W: Write + std::os::fd::AsFd>(
     }
 }
 
-/// Write all of `bytes` to `fd` without blocking, sleeping a millisecond
-/// whenever the descriptor is full, and fail with `TimedOut` after `waits`
-/// such sleeps. The descriptor's file status flags are restored afterwards.
+/// Write all of `bytes` to `fd` without blocking, waiting for writability
+/// with `poll` whenever the descriptor is full, and fail with `TimedOut` once
+/// `milliseconds` have passed on the monotonic clock. The descriptor's file
+/// status flags are restored afterwards.
 fn write_bounded(
     fd: std::os::fd::BorrowedFd<'_>,
     bytes: &[u8],
-    waits: usize,
+    milliseconds: u32,
 ) -> std::io::Result<()> {
     let flags = rustix::fs::fcntl_getfl(fd)?;
     rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
-    let written = write_nonblocking(fd, bytes, waits);
+    let deadline = monotonic_nanos()
+        .saturating_add(i128::from(milliseconds).saturating_mul(NANOS_PER_MILLISECOND));
+    let written = write_until(fd, bytes, deadline);
     let restored = rustix::fs::fcntl_setfl(fd, flags).map_err(std::io::Error::from);
     written.and(restored)
 }
 
-fn write_nonblocking(
+/// Write `bytes` to the non-blocking `fd` before `deadline` (monotonic
+/// nanoseconds). The time left is recomputed after every syscall returns, so
+/// slow progress, interrupted calls and late wakeups all spend the one
+/// deadline.
+fn write_until(
     fd: std::os::fd::BorrowedFd<'_>,
     bytes: &[u8],
-    waits: usize,
+    deadline: i128,
 ) -> std::io::Result<()> {
     let mut sent = 0usize;
-    let mut waited = 0usize;
-    // Every pass either sends at least one byte or spends one wait.
-    for _ in 0..bytes.len().saturating_add(waits).saturating_add(1) {
+    // Every pass sends at least one byte or spends one readiness wakeup.
+    for _ in 0..bytes.len().saturating_add(MAX_FENCED_WAKEUPS) {
         let Some(rest) = bytes.get(sent..).filter(|rest| !rest.is_empty()) else {
             return Ok(());
         };
+        let Some(remaining) = time_left(deadline) else {
+            break;
+        };
         match rustix::io::write(fd, rest) {
-            Ok(count) => sent = sent.saturating_add(count),
-            Err(rustix::io::Errno::AGAIN) if waited < waits => {
-                waited = waited.saturating_add(1);
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            Ok(count) => {
+                debug_assert!(count <= rest.len());
+                sent = sent.saturating_add(count);
             }
+            Err(rustix::io::Errno::AGAIN) => wait_writable(fd, &remaining)?,
             Err(rustix::io::Errno::INTR) => {}
-            Err(rustix::io::Errno::AGAIN) => break,
             Err(error) => return Err(error.into()),
         }
     }
     debug_assert!(sent <= bytes.len());
-    debug_assert!(waited <= waits);
     if sent == bytes.len() {
         return Ok(());
     }
@@ -1058,17 +1115,57 @@ fn write_nonblocking(
     ))
 }
 
+/// Wait until `fd` is writable or `remaining` has passed; an interrupted
+/// wait returns so the caller recomputes the time left.
+fn wait_writable(
+    fd: std::os::fd::BorrowedFd<'_>,
+    remaining: &rustix::time::Timespec,
+) -> std::io::Result<()> {
+    let mut ready = [rustix::event::PollFd::new(
+        &fd,
+        rustix::event::PollFlags::OUT,
+    )];
+    match rustix::event::poll(&mut ready, Some(remaining)) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The monotonic clock in nanoseconds.
+fn monotonic_nanos() -> i128 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    i128::from(now.tv_sec)
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(i128::from(now.tv_nsec))
+}
+
+/// The time left before `deadline`, or `None` once it has passed.
+fn time_left(deadline: i128) -> Option<rustix::time::Timespec> {
+    let left = deadline.saturating_sub(monotonic_nanos());
+    if left <= 0 {
+        return None;
+    }
+    Some(rustix::time::Timespec {
+        tv_sec: left.checked_div(NANOS_PER_SECOND)?.try_into().ok()?,
+        tv_nsec: left.checked_rem(NANOS_PER_SECOND)?.try_into().ok()?,
+    })
+}
+
 #[cfg(test)]
 #[test]
 fn fenced_write_gives_up_on_a_reader_that_never_drains() -> std::io::Result<()> {
     let (reader, writer) = std::io::pipe()?;
     // Far more than any pipe buffer holds, with nobody reading.
     let frame = vec![b'x'; 4 * 1_048_576];
+    let started = std::time::Instant::now();
     let stalled = write_bounded(std::os::fd::AsFd::as_fd(&writer), &frame, 20);
+    let elapsed = started.elapsed();
     assert_eq!(
         stalled.err().map(|error| error.kind()),
         Some(std::io::ErrorKind::TimedOut)
     );
+    // One monotonic deadline, not a count of nominal sleeps, bounds the wait.
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
     drop(reader);
     Ok(())
 }

@@ -26,6 +26,17 @@ const EVIDENCE_SUPPORT_B: u8 = 0x27;
 const CLAIM_POINTER: u8 = 0x35;
 const CLAIM_CHALLENGED: u8 = 0x36;
 const SOURCE_OTHER_LATER: u8 = 0x15;
+const CLAIM_BEYOND: u8 = 0x37;
+const EVIDENCE_BEYOND_B: u8 = 0x28;
+const DERIVATION_BEYOND: u8 = 0x77;
+const PROFILE: u8 = 0x81;
+const ANSWER: u8 = 0x82;
+const VERDICT_CONTROL: u8 = 0x91;
+const VERDICT_UNSCOPED: u8 = 0x92;
+const ABSENT_RECORD: u8 = 0x99;
+const SOURCE_CONFIDENTIAL: u8 = 0x16;
+/// One direction profile with one open question and no pinned inputs.
+const PROFILE_JSON: &str = r#"{"version":1,"objective":"Ship the cedar store","interpretation":"Durability first","change_reason":"initial direction","references":[],"questions":[{"id":"replication","choice":"Which replication mode?","options":["quorum","primary"],"recommendation":"quorum","meanwhile":"keep quorum","validity":[]}],"delegation":null}"#;
 const SOURCE_A_TEXT: &[u8] = b"cedar alpha notes: the cedar store uses a write-ahead log";
 const SOURCE_B_TEXT: &[u8] = b"cedar beta notes: the cedar store replicates by quorum";
 const SOURCE_OTHER_TEXT: &[u8] = b"cedar foreign notes: another project keeps its own store";
@@ -159,6 +170,15 @@ impl Mcp {
         let frame: serde_json::Value = serde_json::from_str(&line)?;
         assert_eq!(frame["id"], id, "response frame id");
         Ok(frame)
+    }
+
+    /// Send one request line and return its raw response line, without the
+    /// trailing newline.
+    fn raw_line(&mut self, request: &serde_json::Value) -> TestResult<String> {
+        let stdin = self.child.stdin.as_mut().ok_or("MCP stdin")?;
+        writeln!(stdin, "{request}")?;
+        stdin.flush()?;
+        Ok(self.lines.next().ok_or("MCP closed stdout")??)
     }
 
     fn call(&mut self, name: &str, arguments: serde_json::Value) -> TestResult<Reply> {
@@ -1538,38 +1558,95 @@ fn query_datalog_refuses_an_explicit_head_that_changed_only_another_scope() -> T
     mcp.finish()
 }
 
-/// M7: success and error results share one bounded encoder. An unknown limit
-/// name of 2 KiB is never echoed, and the whole MCP tool result stays within
-/// a 1,024-byte `max_output_bytes`.
+/// One `tools/call` request line for the Datalog tool under `id`.
+fn datalog_call(id: &str, arguments: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "mneme_query_datalog", "arguments": arguments },
+    })
+}
+
+/// The bytes one response line occupies on the wire, its newline included.
+fn wire_bytes(line: &str) -> usize {
+    line.len().saturating_add(1)
+}
+
+/// Datalog limits holding a 2 KiB unknown member and `max_output_bytes`.
+fn oversized_limits(name: &str, max_output_bytes: u32) -> serde_json::Value {
+    let mut limits = serde_json::Map::new();
+    limits.insert(name.to_owned(), serde_json::json!(1));
+    limits.insert(
+        "max_output_bytes".to_owned(),
+        serde_json::json!(max_output_bytes),
+    );
+    serde_json::Value::Object(limits)
+}
+
+/// M5: success and error results share one bounded encoder, and the
+/// complete JSON-RPC response line, a long string id and the newline
+/// included, stays within `max_output_bytes`. An unknown limit name of
+/// 2 KiB is never echoed.
 #[test]
-fn oversized_error_text_stays_within_max_output_bytes() -> TestResult {
+fn complete_wire_lines_stay_within_max_output_bytes() -> TestResult {
     let fixture = Fixture::new()?;
     let mut mcp = fixture.serve()?;
+    let id = "i".repeat(250);
     let name = "x".repeat(2048);
-    let mut limits = serde_json::Map::new();
-    limits.insert(name.clone(), serde_json::json!(1));
-    limits.insert("max_output_bytes".to_owned(), serde_json::json!(1_024));
-    let oversized = serde_json::Value::Object(limits);
-    for arguments in [
-        datalog_arguments(oversized.clone(), "project:cedar"),
+    let served = mcp.raw_line(&datalog_call(
+        &id,
+        datalog_arguments(
+            serde_json::json!({ "max_output_bytes": 4_096 }),
+            "project:cedar",
+        ),
+    ))?;
+    assert!(
+        wire_bytes(&served) <= 4_096,
+        "{} bytes",
+        wire_bytes(&served)
+    );
+    let frame: serde_json::Value = serde_json::from_str(&served)?;
+    assert_eq!(frame["result"]["isError"], false, "{frame}");
+    assert_eq!(frame["id"], id.as_str());
+    for limits in [
+        oversized_limits(&name, 1_024),
+        serde_json::json!({ "max_output_bytes": 1_024 }),
+    ] {
+        let line = mcp.raw_line(&datalog_call(
+            &id,
+            datalog_arguments(limits, "project:cedar"),
+        ))?;
+        assert!(wire_bytes(&line) <= 1_024, "{} bytes", wire_bytes(&line));
+        assert!(!line.contains(&name), "the caller's name is never echoed");
+    }
+    let error = mcp.raw_line(&datalog_call(
+        &id,
+        datalog_arguments(oversized_limits(&name, 1_024), "project:cedar"),
+    ))?;
+    let frame: serde_json::Value = serde_json::from_str(&error)?;
+    assert_eq!(frame["result"]["isError"], true, "{frame}");
+    mcp.finish()
+}
+
+/// M5: an id too long for the minimal response line under the smallest
+/// ceiling is refused by the transport under the null id.
+#[test]
+fn an_overlong_request_id_is_refused_under_the_null_id() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut mcp = fixture.serve()?;
+    let id = "i".repeat(2_048);
+    let line = mcp.raw_line(&datalog_call(
+        &id,
         datalog_arguments(
             serde_json::json!({ "max_output_bytes": 1_024 }),
             "project:cedar",
         ),
-    ] {
-        let frame = mcp.request(
-            "tools/call",
-            serde_json::json!({ "name": "mneme_query_datalog", "arguments": arguments }),
-        )?;
-        let result = serde_json::to_string(&frame["result"])?;
-        assert!(result.len() <= 1_024, "{} bytes: {result}", result.len());
-        assert!(!result.contains(&name), "the caller's name is never echoed");
-    }
-    let refused = mcp.call(
-        "mneme_query_datalog",
-        datalog_arguments(oversized, "project:cedar"),
-    )?;
-    assert_eq!(refused.error_code()?, "invalid-input");
+    ))?;
+    assert!(wire_bytes(&line) <= 1_024, "{} bytes", wire_bytes(&line));
+    let frame: serde_json::Value = serde_json::from_str(&line)?;
+    assert_eq!(frame["id"], serde_json::Value::Null, "{frame}");
+    assert_eq!(frame["error"]["code"], -32_600, "{frame}");
     mcp.finish()
 }
 
@@ -1639,12 +1716,41 @@ fn assertion_datalog_arguments() -> TestResult<serde_json::Value> {
     }))
 }
 
-/// B2: a typed reference nested in an in-scope claim's value never carries
-/// the foreign record into Datalog, Prolog, blast radius or the compiled
-/// context, and no rule can match on it.
+/// Every solution of `assertion(Predicate, Subject, Value)`, which must
+/// succeed and name the readable sibling claim's predicate when the host
+/// configures an engine, and be uniformly unavailable otherwise.
+fn assert_prolog_sibling(mcp: &mut Mcp, foreign: &str, is_configured: bool) -> TestResult {
+    let mut enumerate = prolog_arguments(
+        image_goal(),
+        "project:cedar",
+        serde_json::json!({ "max_solutions": 64 }),
+    );
+    if let Some(object) = enumerate.as_object_mut() {
+        object.insert("mode".to_owned(), serde_json::json!("enumerate"));
+    }
+    let prolog = mcp.call("mneme_reason_prolog", enumerate)?;
+    assert!(!prolog.text.contains(foreign), "{}", prolog.text);
+    if !is_configured {
+        assert_eq!(prolog.error_code()?, "unavailable");
+        return Ok(());
+    }
+    let solved = prolog.json()?;
+    assert_eq!(solved["status"], "ok", "{solved}");
+    assert!(prolog.text.contains("cedar_journal"), "{}", prolog.text);
+    Ok(())
+}
+
+/// B2 and m2: a typed reference nested in an in-scope claim's value never
+/// carries the foreign record into Datalog, Prolog, blast radius or the
+/// compiled context, and no rule can match on it, while each tool still
+/// succeeds and serves a readable sibling of the scope.
 #[test]
 fn nested_foreign_references_never_reach_reasoning_or_context() -> TestResult {
+    let is_configured = std::env::var_os("MNEME_SCRYER_PROLOG")
+        .map(std::path::PathBuf::from)
+        .is_some_and(|path| path.is_file());
     let fixture = Fixture::new()?;
+    seed_profile(&fixture)?;
     let foreign = rid(SOURCE_OTHER).to_hex();
     let mut mcp = fixture.serve()?;
     let control = mcp.call("mneme_query_datalog", assertion_datalog_arguments()?)?;
@@ -1657,27 +1763,341 @@ fn nested_foreign_references_never_reach_reasoning_or_context() -> TestResult {
     let datalog = mcp.call("mneme_query_datalog", assertion_datalog_arguments()?)?;
     assert_eq!(datalog.error_code()?, "unavailable", "{}", datalog.text);
     assert!(!datalog.text.contains(&foreign), "{}", datalog.text);
-    let mut enumerate = prolog_arguments(
-        image_goal(),
-        "project:cedar",
-        serde_json::json!({ "max_solutions": 64 }),
-    );
-    if let Some(object) = enumerate.as_object_mut() {
-        object.insert("mode".to_owned(), serde_json::json!("enumerate"));
-    }
-    let prolog = mcp.call("mneme_reason_prolog", enumerate)?;
-    assert!(!prolog.text.contains(&foreign), "{}", prolog.text);
+    assert_prolog_sibling(&mut mcp, &foreign, is_configured)?;
     let blast = mcp.call(
         "mneme_blast_radius",
         blast_arguments(SOURCE_A, "project:cedar"),
     )?;
     assert!(!blast.text.contains(&foreign), "{}", blast.text);
+    let collapsing = conclusion_ids(&blast.json()?, "collapsing_conclusions")?;
+    assert!(
+        collapsing.contains(&rid(CLAIM_SINGLE).to_hex()),
+        "{}",
+        blast.text
+    );
     let mut pointer_task = compile_arguments(8192, None);
     if let Some(object) = pointer_task.as_object_mut() {
         object.insert("task".to_owned(), serde_json::json!("cedar pointer"));
     }
     let packet = mcp.call("mneme_compile_context", pointer_task)?;
     assert!(!packet.text.contains(&foreign), "{}", packet.text);
+    let compiled = packet.json()?;
+    assert_eq!(
+        compiled["direction"][0]["direction"]["record"],
+        rid(PROFILE).to_hex(),
+        "{compiled}"
+    );
+    let gaps = compiled["ledger"]["coverage_gaps"]
+        .as_array()
+        .ok_or("coverage gaps")?;
+    assert!(
+        gaps.iter().any(|gap| gap == "recall:withheld_assertions"),
+        "M1: recall over a scope with a withheld claim is a coverage gap: {compiled}"
+    );
+    mcp.finish()
+}
+
+/// One direction document: its entity type, its JSON and the actor it
+/// claims when one is named.
+struct DirectionDoc<'a> {
+    entity_type: &'a str,
+    json: &'a str,
+    actor: Option<&'a str>,
+}
+
+/// The direction entity `id` carrying `doc`.
+fn direction_entity(id: u8, doc: &DirectionDoc<'_>) -> TestResult<mneme_store::RecordDraft> {
+    let properties = std::iter::once(("direction-json", doc.json))
+        .chain(doc.actor.map(|actor| ("actor", actor)))
+        .map(|(key, text)| {
+            (
+                mneme_core::Value::symbol(key),
+                mneme_core::Value::string(text),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        properties.len(),
+        usize::from(doc.actor.is_some()).saturating_add(1),
+        "one property per named member"
+    );
+    let payload = mneme_core::Payload::new([
+        (
+            mneme_core::Symbol::from("entity-type"),
+            mneme_core::Value::symbol(doc.entity_type),
+        ),
+        (
+            mneme_core::Symbol::from("label"),
+            mneme_core::Value::string(doc.entity_type),
+        ),
+        (
+            mneme_core::Symbol::from("properties"),
+            mneme_core::Value::dictionary(properties),
+        ),
+    ]);
+    assert!(payload.contains("properties"));
+    Ok(mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: rid(id),
+        revision_id: rev(id),
+        predecessor: None,
+        scope: scope()?,
+        payload,
+    })
+}
+
+/// One eligible direction profile with one open question.
+fn seed_profile(fixture: &Fixture) -> TestResult {
+    let mut workspace = fixture.open()?;
+    let profile = direction_entity(
+        PROFILE,
+        &DirectionDoc {
+            entity_type: "mneme-project-direction-v1",
+            json: PROFILE_JSON,
+            actor: None,
+        },
+    )?;
+    commit(
+        &mut workspace,
+        batch("profile", scope()?, vec![profile], Vec::new()),
+    )
+}
+
+/// An answer whose canonical commit attributes it to the human operator,
+/// but whose answer document cannot be decoded.
+fn seed_unreadable_answer(fixture: &Fixture) -> TestResult {
+    let mut workspace = fixture.open()?;
+    let answer = direction_entity(
+        ANSWER,
+        &DirectionDoc {
+            entity_type: "mneme-direction-answer-v1",
+            json: "not an answer document",
+            actor: Some("desktop-user"),
+        },
+    )?;
+    let mut attributed = batch("answer", scope()?, vec![answer], Vec::new());
+    attributed.actor = "desktop-user".to_owned();
+    commit(&mut workspace, attributed)
+}
+
+/// The compiled packet's first direction item.
+fn direction_item(mcp: &mut Mcp) -> TestResult<serde_json::Value> {
+    let packet = mcp
+        .call("mneme_compile_context", compile_arguments(8192, None))?
+        .json()?;
+    Ok(packet["direction"][0].clone())
+}
+
+/// M6: an attributed answer the compiler cannot read leaves what the
+/// operator answered unknown, so answer coverage is incomplete and the
+/// otherwise eligible profile's question is not cued again.
+#[test]
+fn an_unreadable_attributed_answer_withholds_question_cues() -> TestResult {
+    let fixture = Fixture::new()?;
+    seed_profile(&fixture)?;
+    let mut mcp = fixture.serve()?;
+    let cued = direction_item(&mut mcp)?;
+    assert_eq!(cued["answers_complete"], true, "{cued}");
+    assert_eq!(cued["open_questions"][0]["id"], "replication", "{cued}");
+    seed_unreadable_answer(&fixture)?;
+    let withheld = direction_item(&mut mcp)?;
+    assert_eq!(withheld["direction"]["record"], rid(PROFILE).to_hex());
+    assert_eq!(withheld["answers_complete"], false, "{withheld}");
+    let questions = withheld["open_questions"]
+        .as_array()
+        .ok_or("open questions")?;
+    assert!(questions.is_empty(), "{withheld}");
+    mcp.finish()
+}
+
+/// An oracle verdict episode of this scope projecting `target`.
+fn commit_oracle_episode(fixture: &Fixture, id: u8, target: mneme_core::Value) -> TestResult {
+    let mut episode = mneme_memory::build_episode(
+        rid(id),
+        rev(id),
+        &scope()?,
+        mneme_memory::EpisodeOptions {
+            actor: "oracle",
+            episode_type: "oracle_verdict",
+            occurred: mneme_core::ValidTime::always(),
+            summary: "cedar oracle verdict",
+            source: None,
+            related: &[],
+        },
+    );
+    episode
+        .payload
+        .insert(mneme_core::Symbol::from("target"), target);
+    episode.payload.insert(
+        mneme_core::Symbol::from("verdict"),
+        mneme_core::Value::symbol("passed"),
+    );
+    let mut workspace = fixture.open()?;
+    let key = format!("oracle-{id}");
+    commit(
+        &mut workspace,
+        batch(&key, scope()?, vec![episode], Vec::new()),
+    )?;
+    let committed = workspace.current_record(rid(id))?.ok_or("oracle episode")?;
+    assert_eq!(committed.kind, mneme_core::RecordKind::Episode);
+    assert!(committed.payload.contains("target"));
+    Ok(())
+}
+
+/// A Datalog request deriving `verdict_target(T)` from the `verdict`
+/// extent, or from `vault_verdict` when `is_vault`.
+fn verdict_arguments(is_vault: bool) -> serde_json::Value {
+    let (predicate, names): (&str, &[&str]) = if is_vault {
+        ("vault_verdict", &["Alias", "V", "T", "O", "A", "Tc", "E"])
+    } else {
+        ("verdict", &["V", "T", "O", "A", "Tc", "E"])
+    };
+    assert!(names.contains(&"T"), "the projected target variable");
+    assert_eq!(names.len(), if is_vault { 7 } else { 6 }, "extent arity");
+    let term = |name: &str| serde_json::json!({ "kind": { "$symbol": "variable" }, "name": name });
+    let mut extents = serde_json::Map::new();
+    extents.insert(predicate.to_owned(), serde_json::json!(names.len()));
+    serde_json::json!({
+        "contract_version": 1,
+        "request_id": "datalog-verdicts",
+        "scope": "project:cedar",
+        "relation": "verdict_target",
+        "bundle": {
+            "id": "context-compiler-verdicts", "version": "1", "schema-version": 3,
+            "base-predicates": extents, "complete-predicates": [],
+            "rules": [{
+                "id": "verdict-target",
+                "head": { "predicate": "verdict_target", "terms": [term("T")] },
+                "body": [{ "kind": { "$symbol": "positive" }, "atom": {
+                    "predicate": predicate,
+                    "terms": names.iter().map(|name| term(name)).collect::<Vec<_>>(),
+                } }]
+            }]
+        },
+    })
+}
+
+/// Both verdict extents over a scope whose one oracle episode targets a
+/// readable record are served; once another episode projects `target`, a
+/// rule deriving from either extent is refused before Datalog runs, without
+/// naming `named`. Returns the two refusal texts.
+fn verdict_refusals(target: mneme_core::Value, named: &str) -> TestResult<Vec<String>> {
+    let fixture = Fixture::new()?;
+    commit_oracle_episode(&fixture, VERDICT_CONTROL, rid(SOURCE_A).to_value())?;
+    let mut mcp = fixture.serve()?;
+    for is_vault in [false, true] {
+        let served = mcp
+            .call("mneme_query_datalog", verdict_arguments(is_vault))?
+            .json()?;
+        assert_eq!(served["rows"].as_array().map(Vec::len), Some(1), "{served}");
+    }
+    commit_oracle_episode(&fixture, VERDICT_UNSCOPED, target)?;
+    let mut refusals = Vec::with_capacity(2);
+    for is_vault in [false, true] {
+        let refused = mcp.call("mneme_query_datalog", verdict_arguments(is_vault))?;
+        assert_eq!(refused.error_code()?, "unavailable", "{}", refused.text);
+        assert!(!refused.text.contains(named), "{}", refused.text);
+        refusals.push(refused.text);
+    }
+    mcp.finish()?;
+    Ok(refusals)
+}
+
+/// B2: an in-scope oracle episode whose projected verdict target is
+/// foreign (named through a nested local reference) or absent is refused
+/// identically for `verdict` and `vault_verdict`.
+#[test]
+fn query_datalog_refuses_verdict_targets_outside_the_scope() -> TestResult {
+    let foreign =
+        mneme_core::Reference::local(rid(SOURCE_OTHER), mneme_core::RecordKind::SourceRevision)
+            .to_value();
+    let foreign_refusals = verdict_refusals(foreign, &rid(SOURCE_OTHER).to_hex())?;
+    let absent = rid(ABSENT_RECORD).to_value();
+    let absent_refusals = verdict_refusals(absent, &rid(ABSENT_RECORD).to_hex())?;
+    assert_eq!(
+        foreign_refusals, absent_refusals,
+        "foreign and absent verdict targets are refused alike"
+    );
+    Ok(())
+}
+
+/// A readable claim concluded from the withheld pointer claim and also
+/// supported by source B: the withheld claim is its only dependency path
+/// from source A.
+fn seed_beyond_withheld(fixture: &Fixture) -> TestResult {
+    seed_pointer(fixture)?;
+    let mut workspace = fixture.open()?;
+    let base = workspace.current_revision()?;
+    let derivation = mneme_memory::build_derivation(
+        rid(DERIVATION_BEYOND),
+        rev(DERIVATION_BEYOND),
+        &scope()?,
+        mneme_memory::DerivationOptions {
+            conclusion: rid(CLAIM_BEYOND),
+            premises: &[mneme_core::Reference::local(
+                rid(CLAIM_POINTER),
+                mneme_core::RecordKind::Assertion,
+            )],
+            rule_id: "derive",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
+    );
+    let records = vec![
+        evidence(EVIDENCE_BEYOND_B, CLAIM_BEYOND, SOURCE_B)?,
+        claim(
+            CLAIM_BEYOND,
+            "cedar_beyond",
+            "cedar beyond the pointer",
+            &[EVIDENCE_BEYOND_B],
+        )?,
+        derivation,
+    ];
+    commit(
+        &mut workspace,
+        batch("beyond", scope()?, records, Vec::new()),
+    )?;
+    accept(&mut workspace, CLAIM_BEYOND, 0x47)?;
+    let derivation = workspace
+        .current_record(rid(DERIVATION_BEYOND))?
+        .ok_or("derivation")?;
+    assert_eq!(derivation.kind, mneme_core::RecordKind::Derivation);
+    let beyond = workspace
+        .current_record(rid(CLAIM_BEYOND))?
+        .ok_or("beyond claim")?;
+    assert_eq!(
+        beyond.assertion_lifecycle(),
+        Some(mneme_core::Lifecycle::Accepted)
+    );
+    Ok(())
+}
+
+/// M3: a withheld assertion between the target's source and a readable
+/// belief cuts the only dependency path the scoped graph could follow; the
+/// belief is reported unknown, never silently unaffected, and the withheld
+/// claim is never named.
+#[test]
+fn blast_radius_reports_a_belief_beyond_a_withheld_dependency_as_unknown() -> TestResult {
+    let fixture = Fixture::new()?;
+    seed_beyond_withheld(&fixture)?;
+    let mut mcp = fixture.serve()?;
+    let reply = mcp.call(
+        "mneme_blast_radius",
+        blast_arguments(SOURCE_A, "project:cedar"),
+    )?;
+    let report = reply.json()?;
+    let unknown = conclusion_ids(&report, "unknown_conclusions")?;
+    assert!(unknown.contains(&rid(CLAIM_BEYOND).to_hex()), "{report}");
+    assert_eq!(report["complete"], false, "{report}");
+    let flag = &report["truncation"]["dependency_coverage_incomplete"];
+    assert_eq!(flag, true, "{report}");
+    assert!(
+        !reply.text.contains(&rid(CLAIM_POINTER).to_hex()),
+        "{report}"
+    );
+    assert!(reconciles(&report)?, "{report}");
     mcp.finish()
 }
 
@@ -1836,10 +2256,11 @@ fn set_read_only(root: &std::path::Path, is_read_only: bool) -> TestResult {
 
 /// M8: compiling context opens nothing writably: the ledger and WAL keep
 /// their bytes and modification times, and a read-only workspace compiles
-/// its direction section instead of losing it.
+/// its seeded direction profile and open question instead of losing them.
 #[test]
 fn compile_context_writes_nothing_and_runs_on_a_read_only_workspace() -> TestResult {
     let fixture = Fixture::new()?;
+    seed_profile(&fixture)?;
     let mut mcp = fixture.serve()?;
     // The first answer proves startup recovery has finished.
     mcp.request("tools/list", serde_json::json!({}))?;
@@ -1859,12 +2280,15 @@ fn compile_context_writes_nothing_and_runs_on_a_read_only_workspace() -> TestRes
         .json()?;
     mcp.finish()?;
     drop(read_only);
-    let modes = packet["ledger"]["truncated_modes"]
-        .as_array()
-        .ok_or("truncated modes")?;
-    assert!(
-        !modes.iter().any(|mode| mode == "direction"),
+    let direction = &packet["direction"][0];
+    assert_eq!(
+        direction["direction"]["record"],
+        rid(PROFILE).to_hex(),
         "direction is compiled read-only: {packet}"
+    );
+    assert_eq!(
+        direction["open_questions"][0]["id"], "replication",
+        "{packet}"
     );
     assert_support_qualifications(&packet)
 }
@@ -1883,4 +2307,60 @@ fn assert_support_qualifications(packet: &serde_json::Value) -> TestResult {
         assert!(support["independent_support"].is_boolean(), "{support}");
     }
     Ok(())
+}
+
+/// One source in the encrypted `project:confidential` scope, and a session
+/// authorized for that scope too.
+fn seed_confidential(fixture: &Fixture) -> TestResult<mneme_core::ScopeId> {
+    let confidential = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "confidential")?;
+    let (source, blob) = mneme_memory::build_source(
+        rid(SOURCE_CONFIDENTIAL),
+        rev(SOURCE_CONFIDENTIAL),
+        &confidential,
+        mneme_memory::SourceOptions {
+            bytes: b"confidential cedar notes",
+            media_type: "text/plain",
+            entity: None,
+            path_hint: Some("confidential.txt"),
+        },
+    )?;
+    let mut workspace = fixture.open()?;
+    let encrypted = batch(
+        "confidential",
+        confidential.clone(),
+        vec![source],
+        vec![blob],
+    );
+    commit(&mut workspace, encrypted)?;
+    assert!(mneme_store::keytree::is_scope_encrypted(
+        &fixture.root,
+        &confidential
+    ));
+    assert!(fixture.root.join("keytree").is_dir());
+    std::fs::write(
+        &fixture.session,
+        serde_json::to_vec(&serde_json::json!({
+            "principal": "context-agent",
+            "workspace_root": fixture.root,
+            "scopes": ["project:cedar", "project:confidential"]
+        }))?,
+    )?;
+    Ok(confidential)
+}
+
+/// B1: an encrypted scope whose key tree is untouched between the pin and
+/// the fence is served; key reads during the call do not count as a change.
+#[test]
+fn an_encrypted_scope_is_served_while_its_key_tree_is_unchanged() -> TestResult {
+    let fixture = Fixture::new()?;
+    let confidential = seed_confidential(&fixture)?;
+    let mut mcp = fixture.serve()?;
+    let report = mcp
+        .call(
+            "mneme_blast_radius",
+            blast_arguments(SOURCE_CONFIDENTIAL, &confidential.to_string()),
+        )?
+        .json()?;
+    assert_eq!(report["target"]["kind"], "source-revision", "{report}");
+    mcp.finish()
 }

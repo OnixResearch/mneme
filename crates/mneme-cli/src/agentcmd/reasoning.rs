@@ -12,11 +12,23 @@
 //! authorized on every call. The wall-clock deadline and one common work
 //! budget start before the workspace is pinned and are charged before each
 //! host step (pinning, belief enumeration, decision scans, revision
-//! authorization, image construction). Every result, success or error, goes
-//! through one bounded final encoder: its serialized MCP tool-result envelope
-//! never exceeds `max_output_bytes`, and an error that cannot fit falls back to
-//! a fixed minimal error document. Results are released only under the pinned
-//! custody's publication fence.
+//! authorization, image construction).
+//!
+//! Two kinds of work are kept apart. Host-bounded work (walking values,
+//! filtering records, building graphs, scanning deltas) is charged before it
+//! runs and stops when the budget or the deadline is spent. A pinned-engine
+//! call (`snapshot_at`, `revision_delta`, `current_beliefs`, the Prolog input
+//! image build, the Datalog build) is noninterruptible: it is precharged by
+//! the records it will visit where that count is known, and only the
+//! deadline flag, observed on its return, bounds its wall time.
+//!
+//! Every result, success or error, goes through one bounded final encoder:
+//! the complete JSON-RPC wire line that carries it (`jsonrpc`, the caller's
+//! serialized `id`, the MCP tool-result envelope and the trailing newline)
+//! never exceeds `max_output_bytes`, and an error that cannot fit falls back
+//! to a fixed minimal error document that fits every accepted ceiling under
+//! the transport's request-id bound. Results are released only under the
+//! pinned custody's publication fence.
 
 mod blast;
 mod prolog;
@@ -67,12 +79,38 @@ const ASSERTION_EXTENTS: [&str; 6] = [
     "vault_denial",
     "vault_hypothesis",
 ];
+/// The Datalog base extents that project an oracle episode's target.
+const VERDICT_EXTENTS: [&str; 2] = ["verdict", "vault_verdict"];
+/// The payload members an oracle episode's typed target is projected from,
+/// in the engine's order (`mneme-datalog` `verdict::extract_target`).
+const VERDICT_TARGET_MEMBERS: [&str; 2] = ["target-entity", "target"];
+const ORACLE_EPISODE_TYPE: &str = "oracle_verdict";
+const RECORD_ID_LABEL: &str = "record-id";
+const LOCAL_REF_LABEL: &str = "local-ref";
 /// The message of the fixed error document an oversized error falls back to.
 const OVERSIZED_ERROR: &str = "the error result exceeds max_output_bytes";
+/// The wire line bytes around a tool result besides the request id:
+/// `{"jsonrpc":"2.0","id":` and `,"result":` and `}` plus the newline.
+const MAX_WIRE_FRAMING_BYTES: u64 = 64;
 
 type Bounds = super::pinned::Bounds;
 type Envelope = super::pinned::Envelope;
 type Budget = super::pinned::Budget;
+
+/// The final byte ceiling of one call: the caller's `max_output_bytes` and the
+/// bytes the JSON-RPC wire line adds around the tool result.
+#[derive(Clone, Copy)]
+struct Ceiling {
+    max_output_bytes: u32,
+    wire_overhead: u64,
+}
+
+impl Ceiling {
+    /// The bytes left for the serialized MCP tool-result envelope.
+    fn result_bytes(self) -> u64 {
+        u64::from(self.max_output_bytes).saturating_sub(self.wire_overhead)
+    }
+}
 
 const fn bounds(default: u32, max: u32) -> Bounds {
     Bounds {
@@ -92,7 +130,8 @@ pub(super) fn is_tool(name: &str) -> bool {
 /// Until a tool has validated its caller's limits, the result is bounded by
 /// the `max_output_bytes` the request names when it lies within the tool's
 /// bounds, else by the tool's default ceiling; a tool replaces it with its
-/// validated value.
+/// validated value. Either way the ceiling covers the whole wire line that
+/// carries the result back under the caller's request id.
 pub(super) fn call(
     server: &super::Server<'_>,
     input: super::ToolCall<'_>,
@@ -102,13 +141,29 @@ pub(super) fn call(
     } else {
         OUTPUT_BYTES
     };
-    let mut ceiling = requested_ceiling(input.raw, bounds);
+    let mut ceiling = Ceiling {
+        max_output_bytes: requested_ceiling(input.raw, bounds),
+        wire_overhead: wire_overhead(input.id)?,
+    };
     let result = match input.name {
         blast::NAME => blast::run(server, input.raw, &mut ceiling),
         QUERY_DATALOG => query_datalog(server, input.raw, &mut ceiling),
         _ => prolog::run(server, input.raw, &mut ceiling),
     };
     Ok(result.unwrap_or_else(|error| error_result(&error, ceiling, server.diagnostics)))
+}
+
+/// The bytes the wire line adds around a tool result answered under `id`:
+/// `{"jsonrpc":"2.0","id":<id>,"result":` and `}` plus the newline.
+fn wire_overhead(id: &serde_json::Value) -> Result<u64, (i64, &'static str)> {
+    /// The serialized `null` result standing in for the tool result.
+    const PLACEHOLDER_BYTES: u64 = 4;
+    let line = serde_json::to_vec(&super::result_frame(id.clone(), serde_json::Value::Null))
+        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
+    let line_bytes = u64::try_from(line.len().saturating_add(1))
+        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
+    debug_assert!(line.ends_with(b"\"result\":null}"));
+    Ok(line_bytes.saturating_sub(PLACEHOLDER_BYTES))
 }
 
 /// The in-bounds `limits.max_output_bytes` of the raw request, else the
@@ -123,20 +178,21 @@ fn requested_ceiling(raw: &str, bounds: Bounds) -> u32 {
 }
 
 /// The bounded final encoder of an error: the structured error document when
-/// its MCP tool-result envelope fits `ceiling` bytes, else a fixed minimal
-/// document holding only the error code and a fixed message, which fits the
-/// smallest ceiling any reasoning tool accepts.
+/// its wire line fits `ceiling`, else a fixed minimal document holding only
+/// the error code and a fixed message, whose wire line fits the smallest
+/// ceiling any reasoning tool accepts under the longest request id the
+/// transport admits.
 fn error_result(
     error: &mneme_api::ApiError,
-    ceiling: u32,
+    ceiling: Ceiling,
     diagnostics: &super::DiagnosticOutput,
 ) -> serde_json::Value {
-    debug_assert!(ceiling >= OUTPUT_BYTES.min);
+    debug_assert!(ceiling.max_output_bytes >= OUTPUT_BYTES.min);
     let value = mneme_api::error_document_for(error);
     super::report_error_document(&value, diagnostics);
     let frame = super::tool_result(&document_text(&value), true);
     if let Ok(frame_bytes) = envelope_bytes(&frame)
-        && frame_bytes <= u64::from(ceiling)
+        && frame_bytes <= ceiling.result_bytes()
     {
         return frame;
     }
@@ -154,9 +210,12 @@ fn error_result(
         ]),
     )]);
     let fallback = super::tool_result(&document_text(&fallback), true);
-    debug_assert!(
-        envelope_bytes(&fallback).is_ok_and(|bytes| bytes <= u64::from(OUTPUT_BYTES.min))
-    );
+    debug_assert!(envelope_bytes(&fallback).is_ok_and(|bytes| {
+        bytes
+            .saturating_add(super::MAX_RESPONSE_ID_BYTES)
+            .saturating_add(MAX_WIRE_FRAMING_BYTES)
+            <= u64::from(OUTPUT_BYTES.min)
+    }));
     fallback
 }
 
@@ -212,8 +271,8 @@ fn cannot_encode() -> mneme_api::ApiError {
     mneme_api::ApiError::new(mneme_api::ApiErrorCode::Failed, "cannot encode result")
 }
 
-/// Serialize `document` so that its MCP tool-result envelope stays within
-/// `limit` UTF-8 bytes.
+/// Serialize `document` so that the wire line carrying its MCP tool-result
+/// envelope stays within `ceiling`.
 ///
 /// Rows are dropped from the end of the named arrays, in the given order,
 /// until the text fits; every drop is counted under `output`, and a document
@@ -222,16 +281,16 @@ fn cannot_encode() -> mneme_api::ApiError {
 fn fit(
     mut document: serde_json::Value,
     arrays: &[&str],
-    limit: u32,
+    ceiling: Ceiling,
 ) -> Result<String, mneme_api::ApiError> {
-    let ceiling = u64::from(limit);
+    let limit = ceiling.max_output_bytes;
     let mut dropped = 0u64;
     loop {
         mark_output(&mut document, limit, dropped);
         let text = encode(&document)?;
         let result_bytes = envelope_bytes(&super::tool_result(&text, false))?;
         let Some(mut excess) = result_bytes
-            .checked_sub(ceiling)
+            .checked_sub(ceiling.result_bytes())
             .filter(|excess| *excess > 0)
         else {
             return Ok(text);
@@ -384,11 +443,11 @@ impl DatalogLimits {
 fn query_datalog(
     server: &super::Server<'_>,
     raw: &str,
-    ceiling: &mut u32,
+    ceiling: &mut Ceiling,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let envelope = super::pinned::envelope(server.session, raw, DATALOG_FIELDS)?;
     let limits = DatalogLimits::parse(&envelope)?;
-    *ceiling = limits.max_output_bytes;
+    ceiling.max_output_bytes = limits.max_output_bytes;
     let relation = envelope
         .arguments
         .get("relation")
@@ -415,7 +474,7 @@ fn query_datalog(
     if let Some(revision) = requested {
         authorize_revision(&pinned, &envelope.scope, revision, &mut budget)?;
     }
-    refuse_withheld_assertions(&pinned, &bundle, (&envelope.scope, requested), &mut budget)?;
+    refuse_unscoped_extents(&pinned, &bundle, (&envelope.scope, requested), &mut budget)?;
     if !budget.charge(0) || budget.remaining() == 0 {
         return Err(budget.exhausted());
     }
@@ -443,7 +502,7 @@ fn query_datalog(
     let text = fit(
         datalog_json(&envelope, limits, &result, budget.used()),
         &["rows"],
-        limits.max_output_bytes,
+        *ceiling,
     )?;
     pinned.release(server, &text)
 }
@@ -468,17 +527,22 @@ fn requested_revision(
 /// with one uniform error, so revision existence outside the scope is never
 /// disclosed.
 ///
-/// The three ledger reads are charged before they run, and only the delta's
-/// scoped records are charged, after it is read. The budget is consulted only
-/// once authorization is decided, so a spent budget never tells a foreign
-/// revision from an unknown one.
+/// The three ledger reads are charged before they run, and a spent budget
+/// refuses before any revision is looked up, so that refusal is the same for
+/// every revision. The reads themselves are noninterruptible engine calls;
+/// `revision_delta` loads the whole delta, foreign records included, before
+/// the host scan. Only the delta's scoped records are then charged, once
+/// authorization is decided, so a foreign delta's size never spends a
+/// caller's budget and never tells a foreign revision from an unknown one.
 fn authorize_revision(
     pinned: &super::pinned::Pinned,
     scope: &mneme_core::ScopeId,
     revision: mneme_core::WorkspaceRevisionId,
     budget: &mut Budget,
 ) -> Result<(), mneme_api::ApiError> {
-    let is_within = budget.charge(3);
+    if !budget.charge(3) {
+        return Err(budget.exhausted());
+    }
     let workspace = &pinned.workspace;
     let commit = workspace
         .revision_commits_for(&std::collections::BTreeSet::from([revision]))
@@ -508,21 +572,28 @@ fn authorize_revision(
         ));
     }
     debug_assert!(parent.is_some());
-    if !(is_within && budget.charge_len(scoped)) {
+    if !budget.charge_len(scoped) {
         return Err(budget.exhausted());
     }
     Ok(())
 }
 
 /// Engine boundary (`mneme-core@50aa72f`): `mneme_datalog::Service` loads its
-/// own snapshot from the workspace and cannot evaluate over the pinned view,
-/// so an assertion the pin withholds would reach the `assertion`, `denial` and
-/// `hypothesis` extents with its value unfiltered, where a rule could match on
-/// the record it names. A bundle reading one of those extents is therefore
-/// refused while the evaluated revision holds a withheld assertion. The
-/// refusal depends only on in-scope records: a value naming a foreign record
-/// and one naming an absent record are refused alike.
-fn refuse_withheld_assertions(
+/// own snapshot from the workspace and cannot evaluate over the pinned view.
+/// Two of its extent families can carry a record identity the scoped view
+/// lacks, where a rule could match on it or a row could name it:
+///
+/// - an assertion the pin withholds would reach the `assertion`, `denial` and
+///   `hypothesis` extents with its value unfiltered;
+/// - an in-scope oracle episode projects its typed target (from
+///   `target-entity` or `target`, through one local reference, or the typed
+///   verdict's hex target) into `verdict` without a membership check.
+///
+/// A bundle reading either family is refused, before Datalog runs, while the
+/// evaluated revision holds such a record. Both checks depend only on
+/// in-scope records, and a foreign and an absent identity fail the same
+/// membership test, so the refusal never tells them apart.
+fn refuse_unscoped_extents(
     pinned: &super::pinned::Pinned,
     bundle: &mneme_datalog::RuleBundle,
     (scope, requested): (
@@ -531,36 +602,144 @@ fn refuse_withheld_assertions(
     ),
     budget: &mut Budget,
 ) -> Result<(), mneme_api::ApiError> {
-    let has_assertion_extent = bundle
-        .base_predicates
-        .keys()
-        .any(|predicate| ASSERTION_EXTENTS.contains(&predicate.as_str()));
-    if !has_assertion_extent {
+    let reads = |extents: &[&str]| {
+        bundle
+            .base_predicates
+            .keys()
+            .any(|predicate| extents.contains(&predicate.as_str()))
+    };
+    let (reads_assertions, reads_verdicts) = (reads(&ASSERTION_EXTENTS), reads(&VERDICT_EXTENTS));
+    if !(reads_assertions || reads_verdicts) {
         return Ok(());
     }
     debug_assert!(!bundle.base_predicates.is_empty());
-    let has_withheld = match requested {
-        None => !pinned.withheld.is_empty(),
+    let evaluated;
+    let computed;
+    let (records, withheld) = match requested {
+        None => (&pinned.view.snapshot().records, &pinned.withheld),
         Some(revision) => {
-            let mut snapshot = pinned
-                .workspace
-                .snapshot_at(revision, Some(pinned.generation))
-                .map_err(mneme_api::ApiError::from_store)?;
-            snapshot.records.retain(|record| record.scope == *scope);
-            debug_assert!(snapshot.records.iter().all(|record| record.scope == *scope));
-            if !budget.charge_len(snapshot.records.len()) {
-                return Err(budget.exhausted());
-            }
-            !super::pinned::withheld_assertions(&snapshot.records).is_empty()
+            evaluated = scoped_records(pinned, scope, revision, budget)?;
+            computed = super::pinned::withheld_assertions(&evaluated, budget)?;
+            (&evaluated, &computed)
         }
     };
-    if has_withheld {
+    debug_assert!(records.iter().all(|record| record.scope == *scope));
+    if reads_assertions && !withheld.is_empty() {
         return Err(mneme_api::ApiError::new(
             mneme_api::ApiErrorCode::Unavailable,
             "the rule bundle reads an assertion extent holding a value that names a record outside the scoped view",
         ));
     }
+    if reads_verdicts && has_unscoped_verdict_target(records, withheld, budget)? {
+        return Err(mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Unavailable,
+            "the rule bundle reads a verdict extent holding a target outside the scoped view",
+        ));
+    }
     Ok(())
+}
+
+/// The records of `scope` at an explicitly requested `revision`, charged
+/// before any host step reads them. The snapshot load itself is a
+/// noninterruptible engine call over every record of the revision.
+fn scoped_records(
+    pinned: &super::pinned::Pinned,
+    scope: &mneme_core::ScopeId,
+    revision: mneme_core::WorkspaceRevisionId,
+    budget: &mut Budget,
+) -> Result<Vec<mneme_core::RecordEnvelope>, mneme_api::ApiError> {
+    let mut snapshot = pinned
+        .workspace
+        .snapshot_at(revision, Some(pinned.generation))
+        .map_err(mneme_api::ApiError::from_store)?;
+    snapshot.records.retain(|record| record.scope == *scope);
+    debug_assert!(snapshot.records.iter().all(|record| record.scope == *scope));
+    if !budget.charge_len(snapshot.records.len()) {
+        return Err(budget.exhausted());
+    }
+    Ok(snapshot.records)
+}
+
+/// Whether any oracle episode among `records` (the records of one scope)
+/// projects a typed `verdict` target that is not a readable record of
+/// `records`: foreign, absent, withheld or malformed alike. Every record is
+/// charged before the scan.
+fn has_unscoped_verdict_target(
+    records: &[mneme_core::RecordEnvelope],
+    withheld: &std::collections::BTreeSet<mneme_core::RecordId>,
+    budget: &mut Budget,
+) -> Result<bool, mneme_api::ApiError> {
+    if !budget.charge_len(records.len()) {
+        return Err(budget.exhausted());
+    }
+    let readable = records
+        .iter()
+        .map(|record| record.record_id)
+        .filter(|id| !withheld.contains(id))
+        .collect::<std::collections::BTreeSet<_>>();
+    debug_assert!(readable.len() <= records.len());
+    Ok(records
+        .iter()
+        .filter_map(verdict_target)
+        .any(|target| target.is_none_or(|target| !readable.contains(&target))))
+}
+
+/// The typed record identity an oracle episode projects as its `verdict`
+/// target, mirroring `mneme-datalog` `verdict::extract_target`: `None` for a
+/// record that is no oracle episode or whose target is text, `Some(None)` for
+/// a record-identity target that does not parse. Whether the episode also
+/// carries an outcome is not checked, so the check can only refuse more.
+fn verdict_target(record: &mneme_core::RecordEnvelope) -> Option<Option<mneme_core::RecordId>> {
+    let verdict = oracle_episode(record)?;
+    let typed = VERDICT_TARGET_MEMBERS
+        .iter()
+        .find_map(|member| record.payload.get(member).and_then(record_id_value));
+    if let Some(value) = typed {
+        return Some(mneme_core::RecordId::from_value(value, &mneme_core::Path::root()).ok());
+    }
+    let target = verdict?.target;
+    mneme_core::RecordId::from_hex(&target).ok().map(Some)
+}
+
+/// `None` for a record the engine does not project into `verdict`, else its
+/// typed oracle verdict when it carries one.
+fn oracle_episode(
+    record: &mneme_core::RecordEnvelope,
+) -> Option<Option<mneme_core::OracleVerdict>> {
+    if record.kind != mneme_core::RecordKind::Episode {
+        return None;
+    }
+    let payload = &record.payload;
+    let verdict = payload
+        .get("oracle-verdict")
+        .and_then(|value| mneme_core::OracleVerdict::from_value(value).ok());
+    let is_oracle = payload
+        .get("episode-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .is_some_and(|symbol| symbol.as_str() == ORACLE_EPISODE_TYPE)
+        || verdict.is_some()
+        || payload
+            .get("reproducibility-receipt")
+            .is_some_and(|value| mneme_core::ReproducibilityReceipt::from_value(value).is_ok());
+    is_oracle.then_some(verdict)
+}
+
+/// The `record-id` value `value` names directly or through one local
+/// reference, as the engine reads a verdict target.
+fn record_id_value(value: &mneme_core::Value) -> Option<&mneme_core::Value> {
+    let mut current = value;
+    for _ in 0..2 {
+        let record = current.as_record()?;
+        let label = record.label().as_symbol()?.as_str();
+        if label == RECORD_ID_LABEL && record.fields().len() == 1 {
+            return Some(current);
+        }
+        if label != LOCAL_REF_LABEL {
+            return None;
+        }
+        current = record.fields().first()?;
+    }
+    None
 }
 
 /// Build the one-shot projection and query it; nothing is published.
@@ -665,7 +844,7 @@ fn limit_schema(bounds: Bounds) -> serde_json::Value {
 fn query_datalog_tool() -> serde_json::Value {
     serde_json::json!({
         "name": QUERY_DATALOG,
-        "description": "Contract version 1: one bounded read-only Datalog evaluation over the pinned authorized scope. The rule bundle is never published; rows, coverage, completeness and absence are reported. An explicit revision, the current head included, is served only when its commit added a record of the authorized scope; any other revision is uniformly unavailable, and omitting the revision serves the current scoped state. A bundle reading the assertion, denial or hypothesis extents is refused while the scope holds an assertion whose value names a record outside the scoped view. max_work is one budget shared by the host steps (pinning, revision authorization, reported as host_work_used) and the evaluator (work). Caller limits may only lower the hard ceilings, and the serialized MCP tool result, success or error, never exceeds max_output_bytes.",
+        "description": "Contract version 1: one bounded read-only Datalog evaluation over the pinned authorized scope. The rule bundle is never published; rows, coverage, completeness and absence are reported. An explicit revision, the current head included, is served only when its commit added a record of the authorized scope; any other revision is uniformly unavailable, and omitting the revision serves the current scoped state. A bundle reading the assertion, denial or hypothesis extents is refused while the scope holds an assertion whose value names a record outside the scoped view, and a bundle reading the verdict or vault_verdict extents is refused while an oracle episode of the scope projects a verdict target outside the scoped view. max_work is one budget shared by the host steps (pinning, revision authorization, reported as host_work_used) and the evaluator (work). Caller limits may only lower the hard ceilings, and the complete JSON-RPC response line, success or error, never exceeds max_output_bytes.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,

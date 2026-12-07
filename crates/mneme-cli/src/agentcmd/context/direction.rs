@@ -11,7 +11,9 @@
 //! and investigation inputs included); an answer counts only when its
 //! canonical human-operator commit attributes it; and questions are cued only
 //! when answer coverage is complete, closing a question exactly one attributed
-//! choice answers.
+//! choice answers. An attributed answer the compiler cannot decode or
+//! validate leaves coverage incomplete, exactly like unreadable history: what
+//! the operator answered is unknown, so no question is cued again.
 
 /// The projected direction items and what the projection withheld.
 #[derive(Default)]
@@ -146,6 +148,7 @@ fn answers(pinned: &Pinned, scope: &mneme_core::ScopeId, projection: &mut Projec
             .filter(|answer| answer.validate().is_ok())
         else {
             projection.omit("answer_unreadable", 1);
+            answers.complete = false;
             continue;
         };
         let answer_bytes = property(record, JSON_PROPERTY).map_or(0, str::len);

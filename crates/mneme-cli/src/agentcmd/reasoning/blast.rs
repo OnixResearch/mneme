@@ -29,6 +29,16 @@
 //! outside a closure that was walked completely over a fully readable graph
 //! is known unaffected; when a limit or an unreadable record cut the closure
 //! short, a belief it did not reach is unknown, never silently unaffected.
+//! A dependency the scoped view does not hold (foreign, absent, withdrawn or
+//! withheld alike, and never named) may carry the closure further than the
+//! graph can see, so it sets the opaque `dependency_coverage_incomplete`
+//! flag: every unreached belief is then unknown and the result incomplete.
+//!
+//! Every scoped record is charged before the graph build filters it. Belief
+//! enumeration (`current_beliefs`) is a noninterruptible engine call,
+//! precharged by the scoped record count; the graph build, the groundedness
+//! fixpoints and the closure walk are host-bounded and stop when the budget
+//! or the deadline is spent.
 
 pub(super) const NAME: &str = "mneme_blast_radius";
 
@@ -97,11 +107,11 @@ impl Limits {
 pub(super) fn run(
     server: &super::super::Server<'_>,
     raw: &str,
-    ceiling: &mut u32,
+    ceiling: &mut super::Ceiling,
 ) -> Result<serde_json::Value, mneme_api::ApiError> {
     let envelope = super::super::pinned::envelope(server.session, raw, FIELDS)?;
     let limits = Limits::parse(&envelope)?;
-    *ceiling = limits.max_output_bytes;
+    ceiling.max_output_bytes = limits.max_output_bytes;
     let target = target_id(&envelope)?;
     let at = super::super::pinned::timestamp(&envelope.arguments, "as_of")?;
     // One deadline and one work budget cover the pin, the belief enumeration
@@ -157,7 +167,7 @@ pub(super) fn run(
             "surviving_conclusions",
             "collapsing_conclusions",
         ],
-        limits.max_output_bytes,
+        *ceiling,
     )?;
     pinned.release(server, &text)
 }
@@ -256,6 +266,10 @@ struct Truncation {
     depth: bool,
     time: bool,
     unreadable: bool,
+    /// A dependency edge led to a record the scoped view does not hold. It
+    /// leaves only unreached beliefs undecided, so it is reported but does
+    /// not by itself clear completeness: an unknown belief does.
+    dependencies: bool,
 }
 
 impl Truncation {
@@ -271,6 +285,8 @@ impl Truncation {
             "work"
         } else if self.unreadable {
             "unreadable"
+        } else if self.dependencies && !self.depth {
+            "dependency_coverage"
         } else {
             "depth"
         }
@@ -283,6 +299,7 @@ impl Truncation {
             "depth": self.depth,
             "time": self.time,
             "unreadable": self.unreadable,
+            "dependency_coverage_incomplete": self.dependencies,
         })
     }
 }
@@ -341,17 +358,16 @@ enum Supports {
 
 impl Graph {
     /// Build both edge sets, or `None` when the meter ran out first. Every
-    /// record is charged before it is read.
+    /// record of the scoped view is charged before it is filtered or read.
     fn build(view: &mneme_memory::View, meter: &mut Meter) -> Option<Self> {
-        let records = view
-            .snapshot()
-            .records
+        let snapshot = &view.snapshot().records;
+        if !meter.charge_len(snapshot.len()) {
+            return None;
+        }
+        let records = snapshot
             .iter()
             .filter(|record| !is_withdrawn(view, record))
             .collect::<Vec<_>>();
-        if !meter.charge_len(records.len()) {
-            return None;
-        }
         let ids = records
             .iter()
             .map(|record| record.record_id)
@@ -413,7 +429,8 @@ impl Graph {
     }
 
     /// Add `record` as a dependent of every record it depends on; false once
-    /// the meter ran out.
+    /// the meter ran out. A dependency the graph does not hold is never
+    /// named; it only marks the dependency coverage incomplete.
     fn add_dependencies(&mut self, node: Node, read: &Read<'_>, meter: &mut Meter) -> bool {
         match dependencies(read) {
             Ok(needs) => {
@@ -421,8 +438,9 @@ impl Graph {
                     return false;
                 }
                 for need in needs {
-                    if let Some(premise) = self.index.get(&need).copied() {
-                        self.dependents[premise].push(node);
+                    match self.index.get(&need).copied() {
+                        Some(premise) => self.dependents[premise].push(node),
+                        None => meter.truncation.dependencies = true,
                     }
                 }
                 true
@@ -840,9 +858,10 @@ impl Analysis<'_> {
     }
 
     /// Whether a belief the closure did not reach is known to be unaffected:
-    /// the closure was walked to its end over a fully readable graph.
+    /// the closure was walked to its end over a fully readable graph whose
+    /// every dependency edge stays inside the scoped view.
     fn is_unreached_unaffected(&self, meter: &Meter) -> bool {
-        self.closure.complete && !meter.truncation.unreadable
+        self.closure.complete && !meter.truncation.unreadable && !meter.truncation.dependencies
     }
 
     fn classify(
@@ -983,7 +1002,7 @@ fn unknown_json(
 pub(super) fn tool() -> serde_json::Value {
     serde_json::json!({
         "name": NAME,
-        "description": "Contract version 1: read-only counterfactual retraction over the pinned authorized scope. Given one source, assertion or assumption, retract it in memory: retention's dependency closure (evidence of either relation, challenges included, and every record naming it) selects the affected beliefs, and well-founded groundedness over the support hypergraph classifies them: affected beliefs that lose every grounded support are collapsing_conclusions (with the lost proof roots), affected beliefs still grounded are surviving_conclusions (with witness roots), and beliefs a work/depth/time limit or an unreadable record left undecided, including beliefs a cut-short closure never reached, are unknown_conclusions. The target itself is excluded and counted in excluded_targets, so examined_conclusions + unexamined_conclusions = total_conclusions. Nothing is written; forgotten, withdrawn and out-of-scope targets are refused, and the serialized MCP tool result, success or error, never exceeds max_output_bytes.",
+        "description": "Contract version 1: read-only counterfactual retraction over the pinned authorized scope. Given one source, assertion or assumption, retract it in memory: retention's dependency closure (evidence of either relation, challenges included, and every record naming it) selects the affected beliefs, and well-founded groundedness over the support hypergraph classifies them: affected beliefs that lose every grounded support are collapsing_conclusions (with the lost proof roots), affected beliefs still grounded are surviving_conclusions (with witness roots), and beliefs a work/depth/time limit or an unreadable record left undecided, including beliefs a cut-short closure never reached, are unknown_conclusions. A dependency on a record outside the scoped view is never named; it sets truncation.dependency_coverage_incomplete, and every belief the closure did not reach is then unknown. The target itself is excluded and counted in excluded_targets, so examined_conclusions + unexamined_conclusions = total_conclusions. Nothing is written; forgotten, withdrawn and out-of-scope targets are refused, and the complete JSON-RPC response line, success or error, never exceeds max_output_bytes.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": false,

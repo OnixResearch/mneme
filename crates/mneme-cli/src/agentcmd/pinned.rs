@@ -13,17 +13,22 @@
 //! workspace commit lock, taken (with a bounded wait) before a fresh
 //! read-only handle re-reads every observable condition that revokes the
 //! right to serve: a pending restore, the eligibility generation, the
-//! suppression state digest and the scope's key-puncture barriers. Retention
-//! barriers take the lock exclusively, so while the server holds the fence
-//! through writing and flushing the response frame, no forget can commit.
+//! suppression state digest, the scope's key-puncture barriers and the
+//! file manifest of the `keytree/` directory holding every scope's
+//! decryption keys. Retention barriers take the lock exclusively, so while
+//! the server holds the fence through writing the response frame, no forget
+//! can commit.
 //!
 //! Engine boundary (`mneme-core@50aa72f`): the store offers no scoped
 //! snapshot or membership query, so `snapshot_at` loads and verifies every
-//! record envelope of the revision before the scope filter runs; an
-//! unavailable foreign payload can therefore fail a scoped pin. Work is
-//! charged only for scoped records, so foreign record counts never spend a
-//! caller's budget, but the wall-clock deadline still covers that load.
-//! Scoped membership before payload loads is tracked for Wave 3 `mneme-core`.
+//! record envelope of the revision before the scope filter runs, in one
+//! noninterruptible engine call; an unavailable foreign payload can
+//! therefore fail a scoped pin. Work is charged only for scoped records, so
+//! foreign record counts never spend a caller's budget, but the wall-clock
+//! deadline still covers that load. Everything after it is host-bounded:
+//! each scoped record, and every value node the withholding walk visits, is
+//! charged before it is read. Scoped membership before payload loads is
+//! tracked for Wave 3 `mneme-core`.
 
 /// One authorized typed-tool envelope.
 ///
@@ -64,11 +69,31 @@ struct Custody {
     generation: u64,
     suppression: mneme_core::ContentDigest,
     punctures: Vec<mneme_store::KeyPunctureBarrier>,
+    keys: KeyTree,
+}
+
+/// The `keytree/` directory as one custody observation: `None` while it is
+/// absent, else its own `(device, inode)` identity and every key file in
+/// name order. The directory's own change stamps are not part of it: a key
+/// read creates and removes SQLite sidecar files there, which a quiescent
+/// reader never leaves behind. A result decrypted under these keys is
+/// released only while they are unchanged.
+type KeyTree = Option<((u64, u64), Vec<(std::ffi::OsString, FileStamp)>)>;
+
+/// The identity and change stamps of one regular key file.
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    length_bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
 }
 
 /// A shared hold of the workspace commit lock proving the pinned custody is
-/// current. The server keeps it until the response frame is written and
-/// flushed, or abandoned; dropping it releases the lock.
+/// current. The server keeps it until the response frame is written, or
+/// until the session that abandoned it has ended; dropping it releases the
+/// lock.
 pub(super) struct Fence {
     _lock: std::fs::File,
 }
@@ -91,6 +116,9 @@ const RECORD_ID_LABEL: &str = "record-id";
 /// Most typed record identities one assertion value may name before the
 /// assertion is withheld without inspecting the rest.
 const MAX_NESTED_REFERENCES: usize = 4_096;
+/// Most entries the `keytree/` directory may hold before publication is
+/// refused rather than its manifest read.
+const MAX_KEY_TREE_ENTRIES: usize = 4_096;
 
 /// Parse and authorize the envelope every bounded tool shares.
 pub(super) fn envelope(
@@ -228,7 +256,7 @@ pub(super) fn pin(
     if !budget.charge_len(snapshot.records.len()) {
         return Err(budget.exhausted());
     }
-    let withheld = withheld_assertions(&snapshot.records);
+    let withheld = withheld_assertions(&snapshot.records, budget)?;
     snapshot
         .records
         .retain(|record| !withheld.contains(&record.record_id));
@@ -259,55 +287,73 @@ pub(super) fn pin(
 /// value names, anywhere inside it, a typed record identity `records` does not
 /// hold: a foreign and an absent record alike, so withholding never tells
 /// them apart. Withholding is closed: a value naming a withheld assertion is
-/// withheld too.
+/// withheld too, found by one reverse-edge worklist that expands every
+/// withheld assertion once. Every value node is charged to `budget` before
+/// it is visited.
 pub(super) fn withheld_assertions(
     records: &[mneme_core::RecordEnvelope],
-) -> std::collections::BTreeSet<mneme_core::RecordId> {
+    budget: &mut Budget,
+) -> Result<std::collections::BTreeSet<mneme_core::RecordId>, mneme_api::ApiError> {
     let present = records
         .iter()
         .map(|record| record.record_id)
         .collect::<std::collections::BTreeSet<_>>();
-    let named = records
+    let mut withheld = std::collections::BTreeSet::new();
+    let mut pending = Vec::with_capacity(records.len());
+    // The assertions naming each in-scope record: the reverse edges.
+    let mut namers = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for record in records
         .iter()
         .filter(|record| record.kind == mneme_core::RecordKind::Assertion)
-        .filter_map(|record| {
-            let value = record.payload.get("value")?;
-            Some((record.record_id, nested_record_ids(value)))
-        })
-        .filter(|(_, targets)| targets.as_ref().is_none_or(|targets| !targets.is_empty()))
-        .collect::<Vec<_>>();
-    debug_assert!(named.len() <= records.len());
-    let mut withheld = std::collections::BTreeSet::new();
-    // Each pass withholds at least one more assertion or reaches the fixpoint.
-    for _ in 0..=named.len() {
-        let before = withheld.len();
-        for (id, targets) in &named {
-            // A value naming more identities than the bound is withheld.
-            let is_unresolved = targets.as_ref().is_none_or(|targets| {
-                targets
-                    .iter()
-                    .any(|target| !present.contains(target) || withheld.contains(target))
-            });
-            if is_unresolved {
-                withheld.insert(*id);
-            }
+    {
+        let Some(value) = record.payload.get("value") else {
+            continue;
+        };
+        // A value naming more identities than the bound is withheld.
+        let targets = nested_record_ids(value, budget)?;
+        let is_unresolved = targets
+            .as_ref()
+            .is_none_or(|targets| targets.iter().any(|target| !present.contains(target)));
+        if is_unresolved {
+            withheld.insert(record.record_id);
+            pending.push(record.record_id);
+            continue;
         }
-        if withheld.len() == before {
-            break;
+        for target in targets.into_iter().flatten() {
+            namers.entry(target).or_default().push(record.record_id);
         }
     }
-    debug_assert!(withheld.len() <= named.len());
-    withheld
+    // Every assertion enters the worklist at most once.
+    for _ in 0..=records.len() {
+        let Some(id) = pending.pop() else {
+            break;
+        };
+        for namer in namers.remove(&id).into_iter().flatten() {
+            if withheld.insert(namer) {
+                pending.push(namer);
+            }
+        }
+    }
+    debug_assert!(pending.is_empty());
+    debug_assert!(withheld.len() <= records.len());
+    Ok(withheld)
 }
 
 /// Every typed record identity nested anywhere in `value` (inside local,
 /// pinned and unresolved references, records, sequences, sets, dictionaries
 /// and embedded values), found with an explicit worklist rather than
-/// recursion; `None` once more than `MAX_NESTED_REFERENCES` are named.
-fn nested_record_ids(value: &mneme_core::Value) -> Option<Vec<mneme_core::RecordId>> {
+/// recursion; `None` once more than `MAX_NESTED_REFERENCES` are named. Every
+/// node is charged to `budget` before it is visited.
+fn nested_record_ids(
+    value: &mneme_core::Value,
+    budget: &mut Budget,
+) -> Result<Option<Vec<mneme_core::RecordId>>, mneme_api::ApiError> {
     let mut found = Vec::new();
     let mut pending = vec![value];
     while let Some(current) = pending.pop() {
+        if !budget.charge(1) {
+            return Err(budget.exhausted());
+        }
         match current {
             mneme_core::Value::Record(record) => {
                 if is_record_id(record)
@@ -315,7 +361,7 @@ fn nested_record_ids(value: &mneme_core::Value) -> Option<Vec<mneme_core::Record
                         mneme_core::RecordId::from_value(current, &mneme_core::Path::root())
                 {
                     if found.len() >= MAX_NESTED_REFERENCES {
-                        return None;
+                        return Ok(None);
                     }
                     found.push(id);
                     continue;
@@ -342,7 +388,7 @@ fn nested_record_ids(value: &mneme_core::Value) -> Option<Vec<mneme_core::Record
     }
     debug_assert!(pending.is_empty());
     debug_assert!(found.len() <= MAX_NESTED_REFERENCES);
-    Some(found)
+    Ok(Some(found))
 }
 
 fn is_record_id(record: &mneme_core::Record) -> bool {
@@ -386,8 +432,14 @@ impl Pinned {
         // `apply_key_puncture_barrier()` do not yet acquire the exclusive
         // publication lock (tracked for Wave 3 `mneme-core`); every condition
         // they change (restore pending, generation, suppression digest, the
-        // scope's key punctures) is checked here, under the shared lock,
-        // before any byte is written.
+        // scope's key punctures, the key files) is checked here, under the
+        // shared lock, before any byte is written.
+        //
+        // Key availability is bound separately: a key tree removed or
+        // rewritten after the pin, even with an unchanged ledger, withholds
+        // the result already decrypted under it. A nonparticipating writer
+        // that changes the key files after this check, while the fence is
+        // held, remains the tracked Wave 3 window above.
         require_custody(root, &self.scope, &self.custody)?;
         Ok(Fence { _lock: lock })
     }
@@ -413,12 +465,66 @@ impl Custody {
             punctures: workspace
                 .key_puncture_barriers(scope)
                 .map_err(mneme_api::ApiError::from_store)?,
+            keys: key_tree(workspace.root())?,
         })
     }
 }
 
+/// The manifest of the `keytree/` directory under `root`: its absence, or
+/// its identity and that of every key file. A symlink, a special file, an
+/// overfull directory or any read error refuses publication.
+fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
+    let directory = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    let metadata = match std::fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(keys_withheld()),
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(keys_withheld());
+    }
+    let entries = std::fs::read_dir(&directory).map_err(|_| keys_withheld())?;
+    let mut files = Vec::new();
+    for entry in entries.take(MAX_KEY_TREE_ENTRIES.saturating_add(1)) {
+        let entry = entry.map_err(|_| keys_withheld())?;
+        // `DirEntry::metadata` does not follow a symlink.
+        let file = entry.metadata().map_err(|_| keys_withheld())?;
+        if !file.file_type().is_file() || files.len() >= MAX_KEY_TREE_ENTRIES {
+            return Err(keys_withheld());
+        }
+        files.push((entry.file_name(), FileStamp::of(&file)));
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    debug_assert!(files.len() <= MAX_KEY_TREE_ENTRIES);
+    debug_assert!(files.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let identity = (
+        std::os::unix::fs::MetadataExt::dev(&metadata),
+        std::os::unix::fs::MetadataExt::ino(&metadata),
+    );
+    Ok(Some((identity, files)))
+}
+
+impl FileStamp {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        FileStamp {
+            device: std::os::unix::fs::MetadataExt::dev(metadata),
+            inode: std::os::unix::fs::MetadataExt::ino(metadata),
+            length_bytes: metadata.len(),
+            modified: (
+                std::os::unix::fs::MetadataExt::mtime(metadata),
+                std::os::unix::fs::MetadataExt::mtime_nsec(metadata),
+            ),
+            changed: (
+                std::os::unix::fs::MetadataExt::ctime(metadata),
+                std::os::unix::fs::MetadataExt::ctime_nsec(metadata),
+            ),
+        }
+    }
+}
+
 /// Refuse unless the workspace at `root`, read through a fresh read-only
-/// handle, still has exactly the `pinned` custody for `scope`.
+/// handle, still has exactly the `pinned` custody for `scope`. Changed key
+/// files withhold the result as erased; any other change is a stale pin.
 fn require_custody(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
@@ -426,7 +532,11 @@ fn require_custody(
 ) -> Result<(), mneme_api::ApiError> {
     let fresh = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
         .map_err(mneme_api::ApiError::from_store)?;
-    if Custody::read(&fresh, scope)? != *pinned {
+    let current = Custody::read(&fresh, scope)?;
+    if current.keys != pinned.keys {
+        return Err(keys_withheld());
+    }
+    if current != *pinned {
         return Err(stale());
     }
     Ok(())
@@ -478,10 +588,11 @@ impl Budget {
         !(self.is_work_spent() || self.is_time_spent())
     }
 
-    /// Charge one unit per item of a collection of `items` items; a count no
-    /// work counter can hold spends the whole budget.
-    pub(super) fn charge_len(&mut self, items: usize) -> bool {
-        match u64::try_from(items) {
+    /// Charge one unit per item of a collection of `items` items, converted
+    /// to the fixed-width work counter with a checked conversion; a count it
+    /// cannot hold spends the whole budget.
+    pub(super) fn charge_len(&mut self, items: impl TryInto<u64>) -> bool {
+        match items.try_into() {
             Ok(units) => self.charge(units),
             Err(_) => {
                 self.used_work = self.max_work.saturating_add(1);
@@ -532,6 +643,15 @@ fn fence_unavailable() -> mneme_api::ApiError {
     mneme_api::ApiError::new(
         mneme_api::ApiErrorCode::Unavailable,
         "the workspace publication fence is unavailable",
+    )
+}
+
+/// The key material a result was decrypted under is no longer the same, or
+/// cannot be read: the result is withheld as erased.
+fn keys_withheld() -> mneme_api::ApiError {
+    mneme_api::ApiError::new(
+        mneme_api::ApiErrorCode::Denied,
+        "the result was withheld: the scope's key material changed or is unreadable",
     )
 }
 
@@ -612,6 +732,53 @@ mod tests {
             mneme_core::Symbol::from("cites"),
             mneme_core::Value::set([pinned]),
         )])]);
-        assert_eq!(super::nested_record_ids(&nested), Some(vec![target]));
+        let found = super::nested_record_ids(&nested, &mut super::Budget::unmetered()).ok();
+        assert_eq!(found, Some(Some(vec![target])));
+    }
+
+    /// M4: every value node is charged before it is visited, so a budget
+    /// smaller than the value refuses the walk instead of finishing it.
+    #[test]
+    fn nested_reference_walk_charges_every_value_node() {
+        let items = (0..8).map(mneme_core::Value::integer).collect::<Vec<_>>();
+        let value = mneme_core::Value::sequence(items);
+        let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut enough = super::Budget::new(9, std::sync::Arc::clone(&expired));
+        assert_eq!(
+            super::nested_record_ids(&value, &mut enough).ok(),
+            Some(Some(Vec::new()))
+        );
+        let mut short = super::Budget::new(8, expired);
+        assert!(super::nested_record_ids(&value, &mut short).is_err());
+    }
+
+    /// B1: a scope whose key tree disappears between the pin and the fence
+    /// is withheld as erased, although its ledger custody is unchanged; a
+    /// key read that leaves the tree as it was does not refuse.
+    #[test]
+    fn removing_the_key_tree_after_the_pin_withholds_the_result() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        drop(mneme_store::Workspace::create(
+            &root,
+            crate::workspace_config(),
+        )?);
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "confidential")?;
+        drop(mneme_store::keytree::PuncturableTree::open_or_init(
+            &root, &scope,
+        )?);
+        assert!(mneme_store::keytree::is_scope_encrypted(&root, &scope));
+        let reader = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())?;
+        let custody = super::Custody::read(&reader, &scope)?;
+        drop(mneme_store::keytree::PuncturableTree::open_existing(
+            &root, &scope,
+        )?);
+        super::require_custody(&root, &scope, &custody)?;
+        std::fs::remove_dir_all(root.join(mneme_store::keytree::KEYTREE_DIRECTORY))?;
+        let refused = super::require_custody(&root, &scope, &custody)
+            .err()
+            .map(|error| error.code);
+        assert_eq!(refused, Some(mneme_api::ApiErrorCode::Denied));
+        Ok(())
     }
 }
