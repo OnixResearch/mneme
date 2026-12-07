@@ -296,11 +296,12 @@ fn value_of(trimmed: &str) -> &str {
 
 /// `text` around its first mapping value indicator: a `:` that a space, a
 /// tab or the end of `text` follows, so `a:b` is a plain scalar, not a key.
-/// A quoted key is read to its closing quote first, so a `: ` inside it is
-/// its text, and the `:` after it needs no blank after it, as in `"a":b`;
-/// a line whose quoted scalar does not close on it holds no key.
+/// A quoted key, after any anchor and tag, is read to its closing quote
+/// first, so a `: ` inside it is its text, and the `:` after it needs no
+/// blank after it, as in `"a":b`; a line whose quoted scalar does not close
+/// on it holds no key.
 fn split_mapping(text: &str) -> Option<(&str, &str)> {
-    let key = text.trim_start_matches([' ', '\t']);
+    let key = without_properties(text.trim_start_matches([' ', '\t']));
     let quoted = quoted_length(key)?;
     let start = text.len().saturating_sub(key.len()).saturating_add(quoted);
     let at = text.match_indices(':').map(|(at, _)| at).find(|at| {
@@ -349,12 +350,18 @@ fn is_item(trimmed: &str) -> bool {
 }
 
 /// `line` up to a YAML comment: a `#` outside quotes at its start or after a
-/// space or tab.
+/// space or tab. Inside double quotes a backslash escapes the next
+/// character; inside single quotes `''` is a quote, read as the scalar
+/// closing and opening again.
 fn without_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
     let mut previous: Option<char> = None;
-    for (index, character) in line.char_indices() {
+    let mut characters = line.char_indices();
+    while let Some((index, character)) = characters.next() {
         match quote {
+            Some('"') if character == '\\' => {
+                let _escaped = characters.next();
+            }
             Some(open) if character == open => quote = None,
             Some(_) => {}
             None if matches!(character, '"' | '\'') => quote = Some(character),
@@ -1356,6 +1363,12 @@ mod tests {
             // The `:` after a quoted key needs no blank after it.
             "---\n\"a: [c]\":|\n  [unfinished\ntags: [real]\n---",
             "---\n'a: [c]' : |\n  [unfinished\ntags: [real]\n---",
+            // Node properties come before the quoted key.
+            "---\n&k \"a:b: [c]\": |\n  [openxxx\ntags: [real]\n---",
+            "---\n!!str 'a:b: [c]': |\n  [openxxx\ntags: [real]\n---",
+            // A `#` inside the quoted key, after an escaped quote, is text.
+            "---\n\"a\\\" # : [c]\": |\n  [openxxx\ntags: [real]\n---",
+            "---\n'it''s # : [c]': |\n  [openxxx\ntags: [real]\n---",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),
