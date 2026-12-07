@@ -9,6 +9,7 @@ use std::io::{BufRead, Read, Write};
 
 mod context;
 mod domain;
+mod pinned;
 mod reasoning;
 mod repl;
 mod typed;
@@ -19,6 +20,9 @@ struct Server<'a> {
     cache: &'a mneme_store::SharedRecordCache,
     semantic: Option<&'a mneme_recall::semantic::SemanticRequest>,
     diagnostics: &'a DiagnosticOutput,
+    /// The publication fence of the result being answered, held by the
+    /// transport until its frame is written and flushed.
+    fence: std::cell::RefCell<Option<pinned::Fence>>,
 }
 
 /// One validated request envelope removed from its raw line.
@@ -168,6 +172,7 @@ fn mcp(
         cache: &cache,
         semantic,
         diagnostics: &diagnostics,
+        fence: std::cell::RefCell::new(None),
     });
     diagnostics.finish(outcome)
 }
@@ -372,10 +377,17 @@ fn answer_line<W: Write>(
 ) -> Result<(), crate::CliError> {
     match line {
         RequestLine::Blank => Ok(()),
-        RequestLine::Text(text) => match respond(server, repl_registry, text) {
-            Some(frame) => write_frame(output, &frame),
-            None => Ok(()),
-        },
+        RequestLine::Text(text) => {
+            let answer = respond(server, repl_registry, text);
+            // A fenced result keeps the shared commit lock until its bytes are
+            // written and flushed, so no erasure barrier can commit before a
+            // result computed under the old generation reaches the peer.
+            let _fence = server.fence.take();
+            match answer {
+                Some(frame) => write_frame(output, &frame),
+                None => Ok(()),
+            }
+        }
         RequestLine::TooLong => write_frame(
             output,
             &error_frame(

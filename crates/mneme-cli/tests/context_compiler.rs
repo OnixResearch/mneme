@@ -11,6 +11,12 @@ const SOURCE_B: u8 = 0x12;
 const SOURCE_OTHER: u8 = 0x13;
 const CLAIM_SINGLE: u8 = 0x31;
 const CLAIM_CORROBORATED: u8 = 0x32;
+const SOURCE_COPY: u8 = 0x14;
+const CLAIM_DERIVED: u8 = 0x71;
+const CLAIM_TWICE_DERIVED: u8 = 0x72;
+const DERIVATION_DERIVED: u8 = 0x73;
+const DERIVATION_TWICE_DERIVED: u8 = 0x74;
+const FOREIGN_DECISION: u8 = 0x4f;
 const EVIDENCE_SINGLE_A: u8 = 0x21;
 const EVIDENCE_CORROBORATED_A: u8 = 0x22;
 const EVIDENCE_CORROBORATED_B: u8 = 0x23;
@@ -501,24 +507,54 @@ fn compile_context_is_deterministic_cited_and_root_deduplicated() -> TestResult 
         roots.iter().any(|ids| *ids == [source_b.clone()]),
         "{roots:?}"
     );
+    let expected =
+        std::collections::BTreeSet::from([vec![source_a.clone()], vec![source_b.clone()]]);
+    let found = roots
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
     assert!(
-        roots
-            .iter()
-            .all(|ids| *ids == [source_a.clone()] || *ids == [source_b.clone()]),
+        found.is_subset(&expected),
         "no out-of-scope root: {roots:?}"
     );
-    assert_exact_citation(&packet, &source_a, rid(EVIDENCE_SINGLE_A))?;
-    assert_exact_citation(&packet, &source_a, rid(EVIDENCE_CORROBORATED_A))?;
-    assert_exact_citation(&packet, &source_b, rid(EVIDENCE_CORROBORATED_B))?;
+    assert_exact_citation(
+        &packet,
+        &source_a,
+        rid(CLAIM_SINGLE),
+        rid(EVIDENCE_SINGLE_A),
+    )?;
+    assert_exact_citation(
+        &packet,
+        &source_a,
+        rid(CLAIM_CORROBORATED),
+        rid(EVIDENCE_CORROBORATED_A),
+    )?;
+    assert_exact_citation(
+        &packet,
+        &source_b,
+        rid(CLAIM_CORROBORATED),
+        rid(EVIDENCE_CORROBORATED_B),
+    )?;
     let groups = packet["evidence"].as_array().ok_or("evidence")?;
     assert!(groups.iter().all(|group| group["data_only"] == true));
+    let gaps = packet["ledger"]["coverage_gaps"]
+        .as_array()
+        .ok_or("coverage gaps")?;
+    assert!(gaps.iter().any(|gap| gap == "playbooks"), "{gaps:?}");
+    assert!(gaps.iter().any(|gap| gap == "recall:semantic"), "{gaps:?}");
+    assert_eq!(
+        packet["ledger"]["complete"], false,
+        "a packet with coverage gaps is never complete"
+    );
     mcp.finish()
 }
 
-/// The root group of `source` holds the exact span cited by `evidence`.
+/// The root group of `source` holds, under the support of `claim`, the exact
+/// span cited by `evidence`.
 fn assert_exact_citation(
     packet: &serde_json::Value,
     source: &str,
+    claim: mneme_core::RecordId,
     evidence: mneme_core::RecordId,
 ) -> TestResult {
     let groups = packet["evidence"].as_array().ok_or("evidence")?;
@@ -526,11 +562,17 @@ fn assert_exact_citation(
         .iter()
         .find(|group| group["roots"][0]["source_id"] == source)
         .ok_or("root group")?;
-    let citations = group["citations"].as_array().ok_or("citations")?;
+    let support = group["supports"]
+        .as_array()
+        .ok_or("supports")?
+        .iter()
+        .find(|support| support["claim_id"] == claim.to_hex())
+        .ok_or_else(|| format!("support for {claim:?} in {group}"))?;
+    let citations = support["citations"].as_array().ok_or("citations")?;
     let citation = citations
         .iter()
         .find(|citation| citation["evidence_id"] == evidence.to_hex())
-        .ok_or_else(|| format!("citation for {evidence:?} in {group}"))?;
+        .ok_or_else(|| format!("citation for {evidence:?} in {support}"))?;
     assert_eq!(citation["source_id"], source);
     assert_eq!(citation["byte_start"], 0);
     assert_eq!(citation["byte_end"], 4);
@@ -643,6 +685,102 @@ fn compile_context_refuses_cross_scope_and_excludes_forgotten_sources() -> TestR
     mcp.finish()
 }
 
+/// B2: a decision a more privileged writer recorded in another scope about a
+/// claim of this scope is absent from the packet: neither shown nor counted.
+#[test]
+fn compile_context_hides_foreign_decisions_about_scoped_claims() -> TestResult {
+    let fixture = Fixture::new()?;
+    {
+        let mut workspace = fixture.open()?;
+        let base = workspace.current_revision()?;
+        let foreign = mneme_memory::build_decision(
+            rid(FOREIGN_DECISION),
+            rev(FOREIGN_DECISION),
+            &other_scope()?,
+            mneme_memory::DecisionOptions {
+                kind: mneme_memory::DecisionKind::ConflictResolution,
+                target: rid(CLAIM_SINGLE),
+                actor: "fixture-author",
+                policy: "foreign-policy/v1",
+                input_revision: base,
+                outcome: "noted",
+                rationale: "a review recorded in another project",
+                evidence: &[],
+                related: &[],
+            },
+        );
+        // A store-level writer authorized for the other scope records a
+        // decision whose target is a claim of this scope.
+        workspace.commit(mneme_store::CommitCommand {
+            base,
+            actor: "fixture-author".to_owned(),
+            scope: other_scope()?,
+            idempotency_key: "foreign-decision".to_owned(),
+            records: vec![foreign],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })?;
+    }
+    let mut mcp = fixture.serve()?;
+    let packet = mcp
+        .call("mneme_compile_context", compile_arguments(8192, None))?
+        .json()?;
+    let text = packet.to_string();
+    assert!(
+        !text.contains(&rid(FOREIGN_DECISION).to_hex()),
+        "foreign decision leaked into {packet}"
+    );
+    assert!(
+        !text.contains("outside_scope"),
+        "a foreign decision is never counted: {packet}"
+    );
+    mcp.finish()
+}
+
+/// M6: two stored copies of identical bytes are one independent root.
+#[test]
+fn compile_context_groups_identical_content_as_one_root() -> TestResult {
+    let fixture = Fixture::new()?;
+    {
+        let mut workspace = fixture.open()?;
+        let (source, blob) = mneme_memory::build_source(
+            rid(SOURCE_COPY),
+            rev(SOURCE_COPY),
+            &scope()?,
+            mneme_memory::SourceOptions {
+                bytes: SOURCE_A_TEXT,
+                media_type: "text/plain",
+                entity: Some(mneme_core::fixtures::entity_id()),
+                path_hint: Some("source-copy.txt"),
+            },
+        )?;
+        commit(
+            &mut workspace,
+            batch("source-copy", scope()?, vec![source], vec![blob]),
+        )?;
+    }
+    let mut mcp = fixture.serve()?;
+    let packet = mcp
+        .call("mneme_compile_context", compile_arguments(8192, None))?
+        .json()?;
+    let source_a = rid(SOURCE_A).to_hex();
+    let copy = rid(SOURCE_COPY).to_hex();
+    let holding = evidence_roots(&packet)?
+        .into_iter()
+        .filter(|ids| ids.contains(&source_a) || ids.contains(&copy))
+        .collect::<Vec<_>>();
+    assert_eq!(holding.len(), 1, "one content root group: {holding:?}");
+    let expected = std::collections::BTreeSet::from([source_a, copy]);
+    let found = holding[0]
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(found, expected, "both copies share the group");
+    mcp.finish()
+}
+
 fn blast_arguments(target: u8, scope: &str) -> serde_json::Value {
     serde_json::json!({
         "contract_version": 1,
@@ -690,6 +828,13 @@ fn blast_radius_separates_collapsing_from_surviving_without_mutation() -> TestRe
     assert_eq!(kept.len(), 1);
     let lost = report["collapsing_conclusions"][0]["lost_roots"][0]["source_id"].clone();
     assert_eq!(lost, rid(SOURCE_A).to_hex());
+    assert_eq!(
+        report["unknown_conclusions"]
+            .as_array()
+            .ok_or("unknown")?
+            .len(),
+        0
+    );
 
     let unaffected = mcp
         .call(
@@ -709,6 +854,113 @@ fn blast_radius_separates_collapsing_from_surviving_without_mutation() -> TestRe
         .json()?;
     assert_eq!(premise["target"]["kind"], "assertion");
     assert_eq!(fixture.state()?, before, "repeated queries write nothing");
+    mcp.finish()
+}
+
+/// One derived claim concluded by one complete derivation from `premise`.
+fn derived_claim(
+    id: u8,
+    derivation: u8,
+    premise: u8,
+    predicate: &str,
+    base: mneme_core::WorkspaceRevisionId,
+) -> TestResult<Vec<mneme_store::RecordDraft>> {
+    let claim = mneme_memory::build_proposed_assertion(
+        rid(id),
+        rev(id),
+        &scope()?,
+        mneme_memory::ProposedAssertionOptions {
+            subject: mneme_core::fixtures::entity_id(),
+            predicate,
+            value: mneme_core::Value::String(format!("derived {predicate}")),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::Inference,
+            asserted_by: "engine",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[],
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+    let derivation = mneme_memory::build_derivation(
+        rid(derivation),
+        rev(derivation),
+        &scope()?,
+        mneme_memory::DerivationOptions {
+            conclusion: rid(id),
+            premises: &[mneme_core::Reference::local(
+                rid(premise),
+                mneme_core::RecordKind::Assertion,
+            )],
+            rule_id: "derive",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
+    );
+    Ok(vec![claim, derivation])
+}
+
+/// `CLAIM_SINGLE -> CLAIM_DERIVED -> CLAIM_TWICE_DERIVED`, each accepted.
+fn seed_chain(fixture: &Fixture) -> TestResult {
+    let mut workspace = fixture.open()?;
+    let base = workspace.current_revision()?;
+    let mut records = derived_claim(
+        CLAIM_DERIVED,
+        DERIVATION_DERIVED,
+        CLAIM_SINGLE,
+        "cedar_derived",
+        base,
+    )?;
+    records.extend(derived_claim(
+        CLAIM_TWICE_DERIVED,
+        DERIVATION_TWICE_DERIVED,
+        CLAIM_DERIVED,
+        "cedar_twice_derived",
+        base,
+    )?);
+    commit(
+        &mut workspace,
+        batch("chain", scope()?, records, Vec::new()),
+    )?;
+    accept(&mut workspace, CLAIM_DERIVED, 0x75)?;
+    accept(&mut workspace, CLAIM_TWICE_DERIVED, 0x76)
+}
+
+/// M1: retraction follows the full dependency closure, intermediates kept.
+/// In `A -> B -> C`, retracting B collapses C; retracting A's source
+/// collapses all three.
+#[test]
+fn blast_radius_follows_intermediate_dependencies() -> TestResult {
+    let fixture = Fixture::new()?;
+    seed_chain(&fixture)?;
+    let mut mcp = fixture.serve()?;
+    let middle = mcp
+        .call(
+            "mneme_blast_radius",
+            blast_arguments(CLAIM_DERIVED, "project:cedar"),
+        )?
+        .json()?;
+    assert_eq!(middle["complete"], true, "{middle}");
+    assert_eq!(
+        conclusion_ids(&middle, "collapsing_conclusions")?,
+        [rid(CLAIM_TWICE_DERIVED).to_hex()],
+        "retracting B collapses C: {middle}"
+    );
+    let root = mcp
+        .call(
+            "mneme_blast_radius",
+            blast_arguments(SOURCE_A, "project:cedar"),
+        )?
+        .json()?;
+    let collapsing = conclusion_ids(&root, "collapsing_conclusions")?
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = [CLAIM_SINGLE, CLAIM_DERIVED, CLAIM_TWICE_DERIVED]
+        .map(|claim| rid(claim).to_hex())
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(collapsing, expected, "{root}");
     mcp.finish()
 }
 
@@ -734,6 +986,25 @@ fn blast_radius_fails_closed_on_scope_erasure_and_limits() -> TestResult {
         );
     }
     assert_eq!(mcp.call("mneme_blast_radius", over)?.error_code()?, "limit");
+
+    // M2: an analysis a limit cut short decides nothing it did not prove.
+    let mut starved = blast_arguments(SOURCE_A, "project:cedar");
+    if let Some(object) = starved.as_object_mut() {
+        object.insert("limits".to_owned(), serde_json::json!({ "max_work": 1 }));
+    }
+    let starved = mcp.call("mneme_blast_radius", starved)?.json()?;
+    assert_eq!(starved["complete"], false, "{starved}");
+    assert_eq!(starved["truncation"]["work"], true, "{starved}");
+    assert_eq!(
+        conclusion_ids(&starved, "collapsing_conclusions")?.len(),
+        0,
+        "truncation never collapses: {starved}"
+    );
+    assert_eq!(
+        conclusion_ids(&starved, "surviving_conclusions")?.len(),
+        0,
+        "truncation never survives: {starved}"
+    );
 
     forget_source(&mut mcp, &fixture, SOURCE_A)?;
     let forgotten = mcp.call(
@@ -805,9 +1076,32 @@ fn query_datalog_bounds_rows_and_refuses_ceiling_and_scope_violations() -> TestR
         .json()?;
     let bounded_rows = bounded["rows"].as_array().ok_or("rows")?;
     assert!(bounded_rows.len() <= 1, "{bounded}");
-    assert_eq!(bounded["truncated"], true, "{bounded}");
     assert_eq!(bounded["exhaustive"], false);
+    assert_eq!(bounded["absence_established"], false);
+    let coverage = bounded["coverage"].as_array().ok_or("coverage")?;
+    assert!(
+        coverage
+            .iter()
+            .any(|extent| extent["status"] == "incomplete"),
+        "the lower row cap bounds the evaluation itself: {bounded}"
+    );
     assert_eq!(bounded["limits"]["max_rows"], 1);
+
+    let tight = mcp.call(
+        "mneme_query_datalog",
+        datalog_arguments(
+            serde_json::json!({ "max_output_bytes": 1_024 }),
+            "project:cedar",
+        ),
+    )?;
+    assert!(tight.text.len() <= 1_024, "{} bytes", tight.text.len());
+    let tight = tight.json()?;
+    assert_eq!(tight["output"]["max_output_bytes"], 1_024);
+    assert_eq!(tight["output"]["truncated"], true, "{tight}");
+    assert_eq!(tight["exhaustive"], false, "{tight}");
+    assert_eq!(tight["truncated"], true, "{tight}");
+    let kept = tight["rows"].as_array().ok_or("rows")?.len();
+    assert!(kept < 3, "rows were dropped to fit: {tight}");
 
     let over = mcp.call(
         "mneme_query_datalog",
@@ -830,6 +1124,61 @@ fn query_datalog_bounds_rows_and_refuses_ceiling_and_scope_violations() -> TestR
     mcp.finish()
 }
 
+/// The committed revision whose commit added records of `scope` only.
+fn revision_adding_only(
+    fixture: &Fixture,
+    scope: &mneme_core::ScopeId,
+) -> TestResult<mneme_core::WorkspaceRevisionId> {
+    let workspace = fixture.open()?;
+    let mut ordered = workspace
+        .revision_sequences()?
+        .into_iter()
+        .map(|(revision, sequence)| (sequence, revision))
+        .collect::<Vec<_>>();
+    ordered.sort();
+    for pair in ordered.windows(2) {
+        let delta = workspace.revision_delta(pair[0].1, pair[1].1, None)?;
+        if !delta.added.is_empty() && delta.added.iter().all(|record| record.scope == *scope) {
+            return Ok(pair[1].1);
+        }
+    }
+    Err("no revision adds only that scope".into())
+}
+
+fn datalog_at(revision: &str) -> serde_json::Value {
+    let mut arguments = datalog_arguments(serde_json::json!({}), "project:cedar");
+    if let Some(object) = arguments.as_object_mut() {
+        object.insert("revision".to_owned(), serde_json::json!(revision));
+    }
+    arguments
+}
+
+/// M10: a historical revision is served only when it added a record of the
+/// authorized scope; a foreign-only revision and an unknown one are refused
+/// with byte-identical errors.
+#[test]
+fn query_datalog_hides_whether_a_foreign_revision_exists() -> TestResult {
+    let fixture = Fixture::new()?;
+    let foreign = revision_adding_only(&fixture, &other_scope()?)?;
+    let own = revision_adding_only(&fixture, &scope()?)?;
+    let mut mcp = fixture.serve()?;
+    let foreign_reply = mcp.call("mneme_query_datalog", datalog_at(&foreign.to_hex()))?;
+    let unknown_reply = mcp.call(
+        "mneme_query_datalog",
+        datalog_at("abababababababababababababababab"),
+    )?;
+    assert_eq!(foreign_reply.error_code()?, "unavailable");
+    assert_eq!(
+        foreign_reply.text, unknown_reply.text,
+        "foreign-only and unknown revisions are indistinguishable"
+    );
+    let historical = mcp
+        .call("mneme_query_datalog", datalog_at(&own.to_hex()))?
+        .json()?;
+    assert_eq!(historical["served_revision"], own.to_hex(), "{historical}");
+    mcp.finish()
+}
+
 fn variable(name: &str) -> mneme_core::Value {
     mneme_core::Value::symbol_dictionary([
         (
@@ -843,8 +1192,8 @@ fn variable(name: &str) -> mneme_core::Value {
     ])
 }
 
-fn goal(predicate: &str, terms: Vec<mneme_core::Value>) -> serde_json::Value {
-    mneme_core::encode_value(&mneme_core::Value::symbol_dictionary([
+fn atom(predicate: &str, terms: Vec<mneme_core::Value>) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
         (
             mneme_core::Symbol::from("predicate"),
             mneme_core::Value::string(predicate),
@@ -852,6 +1201,41 @@ fn goal(predicate: &str, terms: Vec<mneme_core::Value>) -> serde_json::Value {
         (
             mneme_core::Symbol::from("terms"),
             mneme_core::Value::sequence(terms),
+        ),
+    ])
+}
+
+fn goal(predicate: &str, terms: Vec<mneme_core::Value>) -> serde_json::Value {
+    mneme_core::encode_value(&atom(predicate, terms))
+}
+
+/// One tagged Prolog rule `head :- body` over positive literals.
+fn rule(id: &str, head: mneme_core::Value, body: Vec<mneme_core::Value>) -> serde_json::Value {
+    let body = body
+        .into_iter()
+        .map(|atom| {
+            mneme_core::Value::symbol_dictionary([
+                (
+                    mneme_core::Symbol::from("kind"),
+                    mneme_core::Value::symbol("positive"),
+                ),
+                (mneme_core::Symbol::from("atom"), atom),
+            ])
+        })
+        .collect();
+    mneme_core::encode_value(&mneme_core::Value::symbol_dictionary([
+        (
+            mneme_core::Symbol::from("id"),
+            mneme_core::Value::string(id),
+        ),
+        (
+            mneme_core::Symbol::from("version"),
+            mneme_core::Value::string("1"),
+        ),
+        (mneme_core::Symbol::from("head"), head),
+        (
+            mneme_core::Symbol::from("body"),
+            mneme_core::Value::sequence(body),
         ),
     ]))
 }
@@ -871,15 +1255,27 @@ fn prolog_arguments(
     })
 }
 
+fn prolog_rule_arguments(
+    goal: serde_json::Value,
+    rules: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    let mut arguments = prolog_arguments(goal, "project:cedar", serde_json::json!({}));
+    if let Some(object) = arguments.as_object_mut() {
+        object.insert("rules".to_owned(), serde_json::Value::Array(rules));
+    }
+    arguments
+}
+
+fn image_terms() -> Vec<mneme_core::Value> {
+    vec![
+        variable("Predicate"),
+        variable("Subject"),
+        variable("Value"),
+    ]
+}
+
 fn image_goal() -> serde_json::Value {
-    goal(
-        "assertion",
-        vec![
-            variable("Predicate"),
-            variable("Subject"),
-            variable("Value"),
-        ],
-    )
+    goal("assertion", image_terms())
 }
 
 #[test]
@@ -909,6 +1305,73 @@ fn reason_prolog_refuses_forbidden_predicates_scope_and_ceilings() -> TestResult
         ),
     )?;
     assert_eq!(over.error_code()?, "limit");
+    mcp.finish()
+}
+
+/// B3/M9: the predicate profile is host-owned. Clause inspection is refused
+/// as a goal and in a rule body, a caller rule head cannot populate an image
+/// relation, and a name neither the image nor the request defines is refused.
+#[test]
+fn reason_prolog_refuses_clause_inspection_and_image_head_injection() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut mcp = fixture.serve()?;
+    let clause_goal = mcp.call(
+        "mneme_reason_prolog",
+        prolog_arguments(
+            goal("clause", vec![variable("Head"), variable("Body")]),
+            "project:cedar",
+            serde_json::json!({}),
+        ),
+    )?;
+    assert_eq!(clause_goal.error_code()?, "denied", "clause/2 as a goal");
+    let inspect = rule(
+        "inspect",
+        atom("inspect", vec![variable("Head"), variable("Body")]),
+        vec![atom("clause", vec![variable("Head"), variable("Body")])],
+    );
+    let clause_body = mcp.call(
+        "mneme_reason_prolog",
+        prolog_rule_arguments(
+            goal("inspect", vec![variable("Head"), variable("Body")]),
+            vec![inspect],
+        ),
+    )?;
+    assert_eq!(
+        clause_body.error_code()?,
+        "denied",
+        "clause/2 in a rule body"
+    );
+    let forged = rule(
+        "forge",
+        atom("assertion", image_terms()),
+        vec![atom("assertion", image_terms())],
+    );
+    let injected = mcp.call(
+        "mneme_reason_prolog",
+        prolog_rule_arguments(image_goal(), vec![forged]),
+    )?;
+    assert_eq!(
+        injected.error_code()?,
+        "denied",
+        "a caller rule head cannot populate the image relation"
+    );
+    let undefined = rule(
+        "member-of",
+        atom("cedar_member", vec![variable("Item")]),
+        vec![atom("member", vec![variable("Item"), variable("List")])],
+    );
+    let outside = mcp.call(
+        "mneme_reason_prolog",
+        prolog_rule_arguments(
+            goal("cedar_member", vec![variable("Item")]),
+            vec![undefined],
+        ),
+    )?;
+    assert_eq!(
+        outside.error_code()?,
+        "denied",
+        "builtin outside the profile"
+    );
     mcp.finish()
 }
 
@@ -943,17 +1406,30 @@ fn reason_prolog_runs_bounded_when_the_host_configures_an_engine() -> TestResult
         assert_eq!(reply.error_code()?, "unavailable");
         return mcp.finish();
     }
-    assert!(!reply.is_error, "bounded query failed: {}", reply.text);
-    let value = mneme_core::decode_document(&reply.text)?;
-    let status = field(&value, "status")?
-        .as_symbol()
-        .ok_or("status symbol")?
-        .as_str()
-        .to_owned();
+    let result = reply.json()?;
+    let status = result["status"].as_str().ok_or("status")?;
     assert!(
-        ["ok", "partial", "timeout"].contains(&status.as_str()),
-        "bounded status {status}: {}",
-        reply.text
+        ["ok", "partial", "timeout"].contains(&status),
+        "bounded status {status}: {result}"
+    );
+    assert!(reply.text.len() <= 16_384, "default output ceiling");
+
+    let derived = rule(
+        "cedar-claim",
+        atom("cedar_claim", image_terms()),
+        vec![atom("assertion", image_terms())],
+    );
+    let renamed = mcp
+        .call(
+            "mneme_reason_prolog",
+            prolog_rule_arguments(goal("cedar_claim", image_terms()), vec![derived]),
+        )?
+        .json()?;
+    assert_eq!(renamed["status"], "ok", "caller relation runs: {renamed}");
+    assert_eq!(
+        renamed["solutions"].as_array().ok_or("solutions")?.len(),
+        1,
+        "{renamed}"
     );
     mcp.finish()
 }
