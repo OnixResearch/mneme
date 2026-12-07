@@ -7,35 +7,41 @@
 //! - `MNEME_BUILD_SOURCE_REV` and `MNEME_BUILD_SOURCE_DIRTY`: the app's git
 //!   HEAD and whether its tracked files differed from it.
 //! - `MNEME_BUILD_RATS_REV` and `MNEME_BUILD_RATS_DIRTY`: the same for the
-//!   `vendor/rats` repository, over the paths the workspace compiles from it
-//!   (every `vendor/rats/…` path dependency of a workspace crate, and the rats
-//!   workspace manifest they inherit from).
+//!   whole `vendor/rats` working tree: every tracked file, so sources a rats
+//!   crate compiles from outside its own directory (such as `themes/` and
+//!   `meteorite/`) are covered.
 //! - `MNEME_BUILD_RATS_PIN`: the rats revision `flake.nix` pins.
 //! - `MNEME_BUILD_SOURCE_ORIGIN`: `git` when the revisions were read from the
-//!   checkouts' own repositories, `build_input` when a builder supplied them,
-//!   `unknown` when neither applies.
+//!   checkouts' own repositories, `build_input` when a builder supplied them
+//!   and each repository's clean HEAD confirmed them,
+//!   `unverified_build_input` when a builder supplied them and git could not
+//!   confirm at least one, `unknown` when neither applies.
 //!
 //! A builder that compiles immutable inputs without git (a Nix sandbox build)
 //! sets `MNEME_APP_REV` and `MNEME_RATS_REV` to the full revisions those
 //! inputs were fixed by; both must be set together. Where git is also
-//! available, each must equal that repository's clean HEAD. Without either,
-//! every revision and cleanliness reading is `unknown`.
+//! available, each must equal that repository's clean HEAD, or the build
+//! fails. Where it is not, the script cannot check the source bytes against
+//! the supplied revision, so it records that tree's cleanliness as `unknown`
+//! and the origin as `unverified_build_input`. Without either override and
+//! without git, every revision and cleanliness reading is `unknown`.
 //!
 //! The script reruns whenever anything under `crates/`, the workspace
-//! manifest, the lockfile, `flake.nix`, a compiled rats path, either
-//! repository's HEAD, branch ref or index, or either override changes, so the
-//! recorded state describes the sources this build compiled.
+//! manifest, the lockfile, `flake.nix`, a tracked `vendor/rats` file (the
+//! whole tree where it has no repository of its own), either repository's
+//! HEAD, branch ref or index, or either override changes, so the recorded
+//! state describes the sources this build compiled.
 
 const UNKNOWN: &str = "unknown";
 const APP_REV_INPUT: &str = "MNEME_APP_REV";
 const RATS_REV_INPUT: &str = "MNEME_RATS_REV";
-const RATS_DEPENDENCY: &str = "vendor/rats/";
 const RATS_PIN_BLOCK: &str = "ratsSrc = builtins.fetchTree {";
 const REV_FIELD: &str = "rev = \"";
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
-/// The revision and tracked-file cleanliness of one source tree.
+/// The revision and tracked-file cleanliness of one source tree; `dirty` is
+/// `None` when nothing confirmed the tree's bytes against `rev`.
 struct Tree {
     rev: Option<String>,
     dirty: Option<bool>,
@@ -46,13 +52,6 @@ struct Sources {
     origin: &'static str,
     app: Tree,
     rats: Tree,
-}
-
-/// One repository and the paths of it the build compiles; an empty scope is
-/// the whole repository.
-struct Checkout<'a> {
-    root: &'a std::path::Path,
-    scope: &'a [String],
 }
 
 fn git(repository: &std::path::Path, arguments: &[&str]) -> Option<String> {
@@ -87,19 +86,20 @@ fn is_own_repository(root: &std::path::Path) -> bool {
     top.is_some() && top == root.canonicalize().ok()
 }
 
-fn git_tree(checkout: &Checkout<'_>) -> Tree {
-    if !is_own_repository(checkout.root) {
+/// The HEAD of the repository at `root` and whether any tracked file of its
+/// whole working tree differs from it.
+fn git_tree(root: &std::path::Path) -> Tree {
+    if !is_own_repository(root) {
         return Tree {
             rev: None,
             dirty: None,
         };
     }
-    let rev = git(checkout.root, &["rev-parse", "HEAD"]).filter(|rev| is_revision(rev));
-    let mut status = vec!["status", "--porcelain", "--untracked-files=no", "--"];
-    status.extend(checkout.scope.iter().map(String::as_str));
+    let rev = git(root, &["rev-parse", "HEAD"]).filter(|rev| is_revision(rev));
+    let status = ["status", "--porcelain", "--untracked-files=no"];
     let dirty = rev
         .as_ref()
-        .and_then(|_| git(checkout.root, &status).map(|status| !status.is_empty()));
+        .and_then(|_| git(root, &status).map(|status| !status.is_empty()));
     Tree { rev, dirty }
 }
 
@@ -115,33 +115,45 @@ fn build_input(name: &str) -> Result<Option<String>> {
     }
 }
 
-/// A supplied revision as a clean tree, refused where git shows otherwise.
-fn supplied_tree(checkout: &Checkout<'_>, rev: String) -> Result<Tree> {
-    let observed = git_tree(checkout);
-    let is_contradicted = observed.rev.is_some()
-        && (observed.rev.as_ref() != Some(&rev) || observed.dirty != Some(false));
-    if is_contradicted {
+/// A supplied revision as a tree: clean where git confirms it, refused where
+/// git contradicts it, and of unknown cleanliness where there is no git to
+/// check the source bytes against it.
+fn supplied_tree(root: &std::path::Path, rev: String) -> Result<Tree> {
+    debug_assert!(is_revision(&rev), "only full revisions are supplied");
+    let observed = git_tree(root);
+    let Some(observed_rev) = observed.rev else {
+        return Ok(Tree {
+            rev: Some(rev),
+            dirty: None,
+        });
+    };
+    if observed_rev != rev || observed.dirty != Some(false) {
         return Err(format!(
-            "{} is supplied as {rev}, but its repository is at {:?} with dirty {:?}",
-            checkout.root.display(),
-            observed.rev,
+            "{} is supplied as {rev}, but its repository is at {observed_rev} with dirty {:?}",
+            root.display(),
             observed.dirty
         )
         .into());
     }
+    debug_assert_eq!(observed.dirty, Some(false), "git confirmed a clean tree");
     Ok(Tree {
         rev: Some(rev),
         dirty: Some(false),
     })
 }
 
-fn sources(app: &Checkout<'_>, rats: &Checkout<'_>) -> Result<Sources> {
+fn sources(app: &std::path::Path, rats: &std::path::Path) -> Result<Sources> {
     match (build_input(APP_REV_INPUT)?, build_input(RATS_REV_INPUT)?) {
-        (Some(app_rev), Some(rats_rev)) => Ok(Sources {
-            origin: "build_input",
-            app: supplied_tree(app, app_rev)?,
-            rats: supplied_tree(rats, rats_rev)?,
-        }),
+        (Some(app_rev), Some(rats_rev)) => {
+            let (app, rats) = (supplied_tree(app, app_rev)?, supplied_tree(rats, rats_rev)?);
+            let is_confirmed = app.dirty.is_some() && rats.dirty.is_some();
+            let origin = if is_confirmed {
+                "build_input"
+            } else {
+                "unverified_build_input"
+            };
+            Ok(Sources { origin, app, rats })
+        }
         (None, None) => {
             let (app, rats) = (git_tree(app), git_tree(rats));
             let has_git = app.rev.is_some() || rats.rev.is_some();
@@ -152,30 +164,6 @@ fn sources(app: &Checkout<'_>, rats: &Checkout<'_>) -> Result<Sources> {
             Err(format!("{APP_REV_INPUT} and {RATS_REV_INPUT} must be set together").into())
         }
     }
-}
-
-/// The `vendor/rats` paths the workspace crates depend on, relative to the
-/// rats root, with the rats workspace manifest they inherit from.
-fn rats_scope(workspace: &std::path::Path) -> Result<Vec<String>> {
-    let mut scope = std::collections::BTreeSet::from(["Cargo.toml".to_owned()]);
-    for entry in std::fs::read_dir(workspace.join("crates"))? {
-        let manifest = entry?.path().join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
-        };
-        scope.extend(rats_dependencies(&text).map(str::to_owned));
-    }
-    Ok(scope.into_iter().collect())
-}
-
-/// The rats-relative path of every `vendor/rats/…` path in a manifest.
-fn rats_dependencies(manifest: &str) -> impl Iterator<Item = &str> {
-    manifest
-        .match_indices(RATS_DEPENDENCY)
-        .filter_map(|(start, _)| {
-            let rest = manifest.get(start.saturating_add(RATS_DEPENDENCY.len())..)?;
-            rest.split('"').next()
-        })
 }
 
 /// The full rats revision `flake.nix` pins for the Nix build.
@@ -208,18 +196,31 @@ fn watch_repository(root: &std::path::Path) {
     }
 }
 
-fn watch_sources(workspace: &std::path::Path, rats: &Checkout<'_>) {
-    for path in ["crates", "Cargo.toml", "flake.nix"] {
-        println!("cargo::rerun-if-changed={}", workspace.join(path).display());
+/// Rerun when any tracked file of the `vendor/rats` working tree changes, or,
+/// for a copy without its own repository (as Nix vendors it), anything under
+/// it. Watching tracked files rather than the directory keeps a rats
+/// checkout's own build output out of the watch.
+fn watch_rats(rats: &std::path::Path) {
+    if !is_own_repository(rats) {
+        println!("cargo::rerun-if-changed={}", rats.display());
+        return;
     }
-    for path in rats.scope {
-        let path = rats.root.join(path);
+    let tracked = git(rats, &["ls-files", "-z"]).unwrap_or_default();
+    for file in tracked.split('\0').filter(|file| !file.is_empty()) {
+        let path = rats.join(file);
         if path.exists() {
             println!("cargo::rerun-if-changed={}", path.display());
         }
     }
+    watch_repository(rats);
+}
+
+fn watch_sources(workspace: &std::path::Path, rats: &std::path::Path) {
+    for path in ["crates", "Cargo.toml", "flake.nix"] {
+        println!("cargo::rerun-if-changed={}", workspace.join(path).display());
+    }
     watch_repository(workspace);
-    watch_repository(rats.root);
+    watch_rats(rats);
 }
 
 fn emit_tree(prefix: &str, tree: &Tree) {
@@ -245,26 +246,20 @@ fn emit_lock_digest(workspace: &std::path::Path) -> Result<()> {
 
 /// Record the app's and `vendor/rats`'s revisions and the flake's rats pin.
 fn emit_sources(workspace: &std::path::Path) -> Result<()> {
-    let scope = rats_scope(workspace)?;
-    debug_assert!(
-        scope.iter().any(|path| path == "Cargo.toml"),
-        "the rats workspace manifest is always compiled"
-    );
-    let rats_root = workspace.join("vendor/rats");
-    let rats = Checkout {
-        root: &rats_root,
-        scope: &scope,
-    };
-    let app = Checkout {
-        root: workspace,
-        scope: &[],
-    };
-    let sources = sources(&app, &rats)?;
+    let rats = workspace.join("vendor/rats");
+    let sources = sources(workspace, &rats)?;
     debug_assert!(
         [&sources.app, &sources.rats]
             .iter()
             .all(|tree| tree.dirty.is_none() || tree.rev.is_some()),
         "a cleanliness reading needs its revision"
+    );
+    debug_assert!(
+        sources.origin != "build_input"
+            || [&sources.app, &sources.rats]
+                .iter()
+                .all(|tree| tree.dirty == Some(false)),
+        "a confirmed build input is clean"
     );
     watch_sources(workspace, &rats);
     println!(

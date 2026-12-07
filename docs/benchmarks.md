@@ -391,7 +391,7 @@ binary. The #17 retained-workload engine gate remains separate.
 ## Flat-curve scaling gate (#169)
 
 The tracked driver `crates/mneme-eval/examples/first_journey_stages.rs` (logic
-and tests in `crates/mneme-eval/src/scalingstages.rs` and
+and tests in `crates/mneme-eval/src/scalingstages/` and
 `crates/mneme-eval/tests/first_journey_stages.rs`) is the tracked successor
 to the scratch stage harness above; unlike it, it does not patch the engine.
 It seeds a synthetic folder vault of any size up to the 100,000-note index
@@ -499,36 +499,48 @@ is compiled into that binary by `crates/mneme-eval/build.rs`:
 - `build_source_rev` and `build_source_dirty`: the app's git HEAD and whether
   its tracked files differed from it.
 - `rats_rev` and `rats_dirty`: the same for the `vendor/rats` repository the
-  desktop's path dependencies compile from, over the paths the workspace
-  compiles (every `vendor/rats/…` path dependency of a workspace crate, and
-  the rats workspace manifest). The tracked-file check of the app alone does
-  not cover them.
+  desktop's path dependencies compile from, over its whole working tree:
+  every tracked file, including `themes/` and `meteorite/`, which rats
+  crates compile from outside their own directories. The tracked-file check
+  of the app alone does not cover them.
 - `rats_pinned_rev`: the rats revision `flake.nix` pins.
 - `source_origin`: `git` when the revisions were read from the checkouts' own
-  repositories, `build_input` when the builder supplied them, `unknown`
+  repositories, `build_input` when the builder supplied them and each
+  repository's clean HEAD confirmed them, `unverified_build_input` when the
+  builder supplied them without git to confirm at least one, `unknown`
   otherwise.
 
 The script reruns on any change under `crates/`, to `Cargo.toml`,
-`Cargo.lock` or `flake.nix`, to a compiled `vendor/rats` path, to either
+`Cargo.lock` or `flake.nix`, to any tracked `vendor/rats` file (anything
+under `vendor/rats` when it has no repository of its own), to either
 repository's HEAD, branch ref or index, and to either override below. A
 builder that compiles immutable inputs without git, such as a Nix sandbox,
 sets `MNEME_APP_REV` and `MNEME_RATS_REV` to the full revisions those inputs
 were fixed by; both must be set together, each must be a full lowercase
 revision, and where git is also available each must equal that repository's
-clean HEAD, or the build fails. A build without git and without both
-overrides records every revision and cleanliness reading as `unknown`.
+clean HEAD, or the build fails. Where git is not available the script cannot
+check the source bytes against the supplied revision: it records that tree's
+cleanliness as `unknown` and `source_origin` as `unverified_build_input`, so
+the build's provenance is a diagnostic, never confirmed clean source. A build
+without git and without both overrides records every revision and
+cleanliness reading as `unknown`.
 
 The report also records `host.host_id`, the SHA-256 of a tool-specific prefix
 and the host's `/etc/machine-id` (so reports from one host match without
-publishing the machine id); the file system type of the mount holding the
-vault and `host.storage_id`, the SHA-256 of a tool-specific prefix, that
-type and the mount's source from `/proc/self/mountinfo` (for ZFS, the
-dataset), so tiers on one dataset match without publishing its name; the
-platform; and the timestamp. The current report version is 4.
+publishing the machine id); the storage serving the timed I/O, read from
+`/proc/self/mountinfo` for both the vault root (`host.filesystem`, the note
+files) and its `.mneme` ledger directory (`host.ledger_filesystem`, the
+commits), with symlinks resolved: `host.storage_split`, whether the two are on
+different mounts or devices, and `host.storage_id`, the SHA-256 of a
+tool-specific prefix and the file system type and source (for ZFS, the
+dataset) of both mounts, so tiers on one storage layout match without
+publishing a dataset name; the platform; and the timestamp. `seed` captures
+them after the import, once the ledger exists. The current report version
+is 5.
 
 ### Frozen scaling rule
 
-The rule is `FROZEN_RULE` in `scalingstages.rs`, fixed before any
+The rule is `FROZEN_RULE` in `scalingstages/policy.rs`, fixed before any
 100,000-note measurement. `measure` prints the checks its own tier answers as
 diagnostics and exits zero whenever the measurement ran; only `gate` decides
 the rule. `gate` takes one report per tier and exits zero only if every check
@@ -537,12 +549,12 @@ passing 100,000-note tier cannot mask a failing or absent 10,000-note one.
 
 | Check | Threshold |
 | --- | --- |
-| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest, with `vault_starting_revision` in the canonical form `WorkspaceRevisionId::to_hex` writes (32 lowercase hex digits); `executable_sha256`, `cargo_lock_blake3` and any `host_id` or `storage_id` exactly 64 lowercase hex digits; `compiled_engine_rev`, `build_source_rev`, `rats_rev` and `rats_pinned_rev` each a full lowercase git revision or `unknown`; no cleanliness reading without its revision, and a `source_origin` the revisions do not contradict; all five operations exactly once, with their endpoints; `warmup + samples` calls each, no more than the tier's history set, with contiguous sample indices and the warmups first; no target on `startup_recovery`, and on every other call exactly the note the deterministic sequence derived from the tier's note count names at that position; `snapshot_builds` `unknown_pending_engine_hook` on every call; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
+| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest, with `vault_starting_revision` in the canonical form `WorkspaceRevisionId::to_hex` writes (32 lowercase hex digits); `executable_sha256`, `cargo_lock_blake3` and any `host_id` or `storage_id` exactly 64 lowercase hex digits, with `storage_id` recorded exactly when `storage_split` is; `compiled_engine_rev`, `build_source_rev`, `rats_rev` and `rats_pinned_rev` each a full lowercase git revision or `unknown`; no cleanliness reading without its revision, and a `source_origin` the revisions do not contradict; all five operations exactly once, with their endpoints; `warmup + samples` calls each, no more than the tier's history set, with contiguous sample indices and the warmups first; no target on `startup_recovery`, and on every other call exactly the note the deterministic sequence derived from the tier's note count names at that position; `snapshot_builds` `unknown_pending_engine_hook` on every call; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
 | Comparable tiers | the same `executable_sha256`, engine, source origin, build source, `vendor/rats` revision, cleanliness and pin, lockfile and platform, and the same warmup, samples, admission load, generator seed and seed schema in all three reports |
-| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)`, with all three tiers, the 1,000-note baseline included, on one identified `host_id`, on one identified `storage_id` and on ZFS; within the limit across hosts or storage datasets (another ZFS pool included), from an unidentified host or storage, or off ZFS is `diagnostic`, not a pass |
-| Save tail | save `p95_ns <= 50,000,000` (50 ms) at 10,000 and at 100,000 notes, measured on ZFS; within the limit on another or an unknown file system is `diagnostic`, not a pass |
+| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)`, with all three tiers, the 1,000-note baseline included, on one identified `host_id`, on one identified `storage_id` (which binds both the vault root's and the ledger's dataset), each with its vault root and `.mneme` ledger on one mount (`storage_split` is `false`), and both on ZFS; within the limit across hosts or storage layouts (another ZFS pool, or a ledger on another dataset, included), from an unidentified host or storage, with a split or unknown root/ledger layout, or with either off ZFS is `diagnostic`, not a pass |
+| Save tail | save `p95_ns <= 50,000,000` (50 ms) at 10,000 and at 100,000 notes, measured with the vault root and its `.mneme` ledger on one ZFS mount; within the limit on another or an unknown file system, or with a split or unknown layout, is `diagnostic`, not a pass |
 | Admission | one-minute load `< 4.00` before every call of all three tiers, warmups included |
-| Provenance, each tier | a known engine revision; a known, clean build source (`build_source_dirty` is `false`); and a known, clean `vendor/rats` (`rats_dirty` is `false`) at `rats_pinned_rev`; an unknown, dirty or unpinned source is `diagnostic`, not a pass. A qualifying run builds with `vendor/rats` pointing at a clean checkout of the flake's rats pin |
+| Provenance, each tier | a known engine revision; a known, clean build source (`build_source_dirty` is `false`); and a known, clean `vendor/rats` working tree (`rats_dirty` is `false`) at `rats_pinned_rev`; an unknown, dirty or unpinned source, or revisions supplied without git to confirm them (`unverified_build_input`), is `diagnostic`, not a pass. A qualifying run builds with `vendor/rats` pointing at a clean checkout of the flake's rats pin |
 
 Every comparison is on integers (nanoseconds and hundredths of a load); only
 printed values are rounded.
