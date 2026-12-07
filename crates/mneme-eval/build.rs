@@ -27,6 +27,11 @@
 //!   `assume-unchanged` or `skip-worktree`, which `git status` passes over,
 //!   still reads as dirty (see `build/provenance.rs`).
 //! - `MNEME_BUILD_RATS_PIN`: the rats revision `flake.nix` pins.
+//! - `MNEME_BUILD_EPISTEMICBENCH_BLAKE3`: the digest of the epistemic
+//!   benchmark's own sources (`src/entry/epistemicbench/` and its command),
+//!   each file's crate-relative path and bytes in path order, so a change to
+//!   a probe, a fixture or the corpus vocabulary changes the benchmark's
+//!   specification digest.
 //! - `MNEME_BUILD_SOURCE_ORIGIN`: `git` when the revisions were read from the
 //!   checkouts' own repositories, `build_input` when a builder supplied them
 //!   and each repository's clean HEAD confirmed them,
@@ -177,7 +182,9 @@ fn watch_repository(root: &std::path::Path) {
         "packed-refs".to_owned(),
         "info/exclude".to_owned(),
     ];
+    debug_assert_eq!(watched.len(), 4, "the fixed git paths come first");
     watched.extend(provenance::git(root, &["symbolic-ref", "-q", "HEAD"]));
+    debug_assert!(watched.len() <= 5, "at most the branch ref is added");
     for name in watched {
         if let Some(path) = provenance::git(root, &["rev-parse", "--git-path", &name]) {
             let path = root.join(path);
@@ -269,19 +276,17 @@ fn emit_lock_digest(workspace: &std::path::Path) -> Result<()> {
 fn emit_sources(workspace: &std::path::Path) -> Result<()> {
     let rats = workspace.join("vendor/rats");
     let sources = sources(workspace, &rats)?;
-    debug_assert!(
-        [&sources.app, &sources.rats]
-            .iter()
-            .all(|tree| tree.dirty.is_none() || tree.rev.is_some()),
-        "a cleanliness reading needs its revision"
-    );
-    debug_assert!(
-        sources.origin != "build_input"
-            || [&sources.app, &sources.rats]
-                .iter()
-                .all(|tree| tree.dirty == Some(false)),
-        "a confirmed build input is clean"
-    );
+    for tree in [&sources.app, &sources.rats] {
+        if tree.dirty.is_some() {
+            debug_assert!(
+                tree.rev.is_some(),
+                "a cleanliness reading needs its revision"
+            );
+        }
+        if sources.origin == "build_input" {
+            debug_assert_eq!(tree.dirty, Some(false), "a confirmed build input is clean");
+        }
+    }
     watch_sources(workspace, &rats);
     println!(
         "cargo::rustc-env=MNEME_BUILD_SOURCE_ORIGIN={}",
@@ -299,8 +304,70 @@ fn emit_sources(workspace: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// The benchmark sources the epistemic specification digest binds, relative
+/// to the crate root: the benchmark, its command, and the shared measurement
+/// helpers it reports through (the clock and its nanosecond saturation, the
+/// nearest-rank percentile and the load-average parser), so a change to how
+/// any reported number is computed changes the digest.
+const EPISTEMICBENCH_SOURCES: [&str; 4] = [
+    "src/entry/epistemicbench",
+    "examples/epistemic_benchmark.rs",
+    "src/entry/scalingstages/profiler.rs",
+    "src/reader/experiment/measure.rs",
+];
+
+/// Every regular file under each of [`EPISTEMICBENCH_SOURCES`] (or the
+/// source itself), crate-relative and sorted.
+fn source_files(crate_root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::with_capacity(32);
+    let mut pending: Vec<std::path::PathBuf> = Vec::with_capacity(8);
+    pending.extend(EPISTEMICBENCH_SOURCES.iter().map(std::path::PathBuf::from));
+    while let Some(path) = pending.pop() {
+        let metadata = std::fs::symlink_metadata(crate_root.join(&path))?;
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(crate_root.join(&path))? {
+                pending.push(path.join(entry?.file_name()));
+            }
+        } else if metadata.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    debug_assert!(pending.is_empty(), "every source directory was walked");
+    Ok(files)
+}
+
+/// Record the digest of the epistemic benchmark's sources.
+fn emit_epistemicbench_digest(crate_root: &std::path::Path) -> Result<()> {
+    for source in EPISTEMICBENCH_SOURCES {
+        println!(
+            "cargo::rerun-if-changed={}",
+            crate_root.join(source).display()
+        );
+    }
+    let files = source_files(crate_root)?;
+    debug_assert!(!files.is_empty(), "the benchmark has sources");
+    debug_assert!(files.is_sorted(), "files are hashed in path order");
+    let mut hasher = blake3::Hasher::new();
+    for file in &files {
+        let bytes = std::fs::read(crate_root.join(file))?;
+        let name = file.to_string_lossy();
+        hasher.update(&u64::try_from(name.len())?.to_be_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&u64::try_from(bytes.len())?.to_be_bytes());
+        hasher.update(&bytes);
+    }
+    println!(
+        "cargo::rustc-env=MNEME_BUILD_EPISTEMICBENCH_BLAKE3={}",
+        hasher.finalize()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let crate_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace = crate_root.join("../..");
     emit_lock_digest(&workspace)?;
+    emit_epistemicbench_digest(&crate_root)?;
     emit_sources(&workspace)
 }

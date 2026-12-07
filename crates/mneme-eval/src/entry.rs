@@ -4,7 +4,10 @@
 //! register, and produces the report the acceptance recipe consumes.
 //! [`scalingstages`] is the entry point of the `first_journey_stages`
 //! example: the first-journey stage profiler and the flat-curve scaling gate.
+//! [`epistemicbench`] is the entry point of the `epistemic_benchmark`
+//! example: the public epistemic memory and scaling benchmark suite (#181).
 
+pub mod epistemicbench;
 pub mod scalingstages;
 
 pub use crate::receipts::{ExpectedLabel, SyntheticHistory, load_history};
