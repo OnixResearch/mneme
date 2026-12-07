@@ -107,6 +107,16 @@ fn commit(
     scope: &mneme_core::ScopeId,
     records: Vec<mneme_store::RecordDraft>,
 ) -> Outcome {
+    commit_with_blobs(root, scope, records, Vec::new())
+}
+
+/// [`commit`], with the source bytes the records name.
+fn commit_with_blobs(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    records: Vec<mneme_store::RecordDraft>,
+    source_blobs: Vec<mneme_store::SourceBlobDraft>,
+) -> Outcome {
     let mut workspace = mneme_store::Workspace::open(root, config())?;
     let base = workspace.current_revision()?;
     workspace.commit(mneme_store::CommitCommand {
@@ -115,7 +125,7 @@ fn commit(
         scope: scope.clone(),
         idempotency_key: hex(&random_identity()?),
         records,
-        source_blobs: Vec::new(),
+        source_blobs,
         publications: Vec::new(),
         import_candidates: Vec::new(),
         retention: None,
@@ -332,6 +342,21 @@ fn recognize(
     words: &str,
     start: u64,
 ) -> Fallible<Recognized> {
+    recognize_from(root, scope, capture, capture, words, start)
+}
+
+/// [`recognize`], with the recognized text derived from `from` rather than
+/// from the capture. The engine binds recognized text only to a run reading
+/// the text's own input, so such a text is committed straight through the
+/// store, as a peer whose lineage arrives later would leave it.
+fn recognize_from(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    capture: mneme_core::SourcePin,
+    from: mneme_core::SourcePin,
+    words: &str,
+    start: u64,
+) -> Fallible<Recognized> {
     let workspace = mneme_store::Workspace::open(root, config())?;
     let original = workspace
         .current_record(capture.source())?
@@ -370,7 +395,7 @@ fn recognize(
             entity: None,
             path_hint: None,
         },
-        capture,
+        from,
     )?;
     let run_record = mneme_memory::build_recognition_run(
         run,
@@ -410,12 +435,12 @@ fn recognize(
             block: None,
         },
     )?;
-    commit_memory(
-        root,
-        scope,
-        vec![text_record, run_record, segment_record],
-        vec![text_blob],
-    )?;
+    let records = vec![text_record, run_record, segment_record];
+    if from == capture {
+        commit_memory(root, scope, records, vec![text_blob])?;
+    } else {
+        commit_with_blobs(root, scope, records, vec![text_blob])?;
+    }
     Ok(Recognized {
         capture,
         digest,
@@ -568,6 +593,193 @@ fn recognition_changes_reread_the_notes_embedding_the_capture_and_no_others() ->
 }
 
 #[test]
+fn a_change_to_an_ancestor_of_recognized_text_rereads_its_embedding_notes() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let root = temp.path();
+    let vault = vault(root, cedar.clone());
+    let clip = import_audio(&vault, "Clip")?;
+    let reader = vault.create_note("Reader", mneme_notes::Format::AsciiDoc)?;
+    save(
+        &vault,
+        reader,
+        &format!("= Reader\n\n{}", embed(clip.capture)),
+    )?;
+    // The recognized text derives from a source no run, segment or note
+    // names: only the text's lineage reaches it.
+    let ancestor_options = |bytes: &'static [u8]| mneme_memory::SourceOptions {
+        bytes,
+        media_type: "text/plain; charset=utf-8",
+        entity: None,
+        path_hint: None,
+    };
+    let first = mneme_core::RevisionId::from_bytes(random_identity()?);
+    let (first_record, first_blob) = mneme_memory::build_source(
+        mneme_core::RecordId::from_bytes(random_identity()?),
+        first,
+        &cedar,
+        ancestor_options(b"first words"),
+    )?;
+    let ancestor = mneme_core::SourcePin::new(first_record.record_id, first);
+    commit_memory(root, &cedar, vec![first_record], vec![first_blob])?;
+    recognize_from(root, &cedar, clip.capture, ancestor, "late words", 0)?;
+    refresh(&vault)?;
+    // A later revision of the ancestor may change whether the text's
+    // lineage resolves in the view recognized text is read through, so the
+    // note embedding the clip is read again and matches a full read.
+    let (mut later, later_blob) = mneme_memory::build_source(
+        ancestor.source(),
+        mneme_core::RevisionId::from_bytes(random_identity()?),
+        &cedar,
+        ancestor_options(b"earlier words"),
+    )?;
+    later.predecessor = Some(first);
+    commit_memory(root, &cedar, vec![later], vec![later_blob])?;
+    let reread = reread_by(&refresh(&vault)?.1)?;
+    assert!(reread.contains(&reader), "{reread:?}");
+    Ok(())
+}
+
+/// The source revision note `document` reads now, and its current record.
+fn source_of(
+    root: &std::path::Path,
+    document: mneme_core::RecordId,
+) -> Fallible<(mneme_core::SourcePin, mneme_core::RecordEnvelope)> {
+    let workspace = mneme_store::Workspace::open(root, config())?;
+    let current = workspace
+        .current_record(document)?
+        .ok_or("the note is missing")?;
+    let view = mneme_doc::DocumentView::parse(current.clone())?;
+    let revision = if view.source_is_pinned {
+        view.source.revision
+    } else {
+        workspace
+            .current_record(view.source.source)?
+            .ok_or("the note's source is missing")?
+            .revision_id
+    };
+    Ok((
+        mneme_core::SourcePin::new(view.source.source, revision),
+        current,
+    ))
+}
+
+/// A pinned reference to source revision `pin`.
+fn pinned(pin: mneme_core::SourcePin) -> mneme_core::Value {
+    mneme_core::Reference::Pinned {
+        target: pin.source(),
+        revision: pin.revision(),
+        kind: mneme_core::RecordKind::SourceRevision,
+    }
+    .to_value()
+}
+
+/// Commit a new document shaped like `template` titled `title` at `path`,
+/// with `fields` set in its payload.
+fn commit_document(
+    root: &std::path::Path,
+    scope: &mneme_core::ScopeId,
+    template: &mneme_core::RecordEnvelope,
+    (title, path): (&str, &str),
+    fields: Vec<(&str, mneme_core::Value)>,
+) -> Fallible<mneme_core::RecordId> {
+    let mut payload = template.payload.clone();
+    payload.insert("title", mneme_core::Value::string(title.to_owned()));
+    payload.insert("path", mneme_core::Value::string(path.to_owned()));
+    for (field, value) in fields {
+        payload.insert(field, value);
+    }
+    let document = mneme_core::RecordId::from_bytes(random_identity()?);
+    commit(
+        root,
+        scope,
+        vec![mneme_store::RecordDraft {
+            schema_version: template.schema_version,
+            kind: mneme_core::RecordKind::Document,
+            record_id: document,
+            revision_id: mneme_core::RevisionId::from_bytes(random_identity()?),
+            predecessor: None,
+            scope: scope.clone(),
+            payload,
+        }],
+    )?;
+    Ok(document)
+}
+
+#[test]
+fn a_document_added_with_includes_is_decided_by_a_full_read() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let root = temp.path();
+    let vault = vault(root, cedar.clone());
+    let alpha = vault.create_note("Alpha", mneme_notes::Format::AsciiDoc)?;
+    save(&vault, alpha, "= Alpha\n\nfirst words\n")?;
+    let (earlier, _) = source_of(root, alpha)?;
+    save(&vault, alpha, "= Alpha\n\nsecond words\n")?;
+    let (_, template) = source_of(root, alpha)?;
+    refresh(&vault)?;
+    // The include names Alpha's earlier source revision: a full read walks
+    // it and loads that source's retained history.
+    commit_document(
+        root,
+        &cedar,
+        &template,
+        ("Including", "including.adoc"),
+        vec![(
+            "includes",
+            mneme_core::Value::dictionary([(
+                mneme_core::Value::string("alpha.adoc"),
+                pinned(earlier),
+            )]),
+        )],
+    )?;
+    let (_, refreshed) = refresh(&vault)?;
+    assert!(
+        matches!(&refreshed, IndexRefresh::Rebuilt(reason) if reason.contains("includes")),
+        "{refreshed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pin_of_an_earlier_source_revision_is_counted_by_a_delta() -> Outcome {
+    let temp = workspace()?;
+    let cedar = scope()?;
+    let root = temp.path();
+    let vault = vault(root, cedar.clone());
+    let alpha = vault.create_note("Alpha", mneme_notes::Format::AsciiDoc)?;
+    save(&vault, alpha, "= Alpha\n\nfirst words\n")?;
+    let (earlier, _) = source_of(root, alpha)?;
+    save(&vault, alpha, "= Alpha\n\nsecond words\n")?;
+    let (_, template) = source_of(root, alpha)?;
+    refresh(&vault)?;
+    // A document reading Alpha's earlier source revision makes a full read
+    // load that source's history; the delta walks it by point reads.
+    let keeping = commit_document(
+        root,
+        &cedar,
+        &template,
+        ("Keeping", "keeping.adoc"),
+        vec![("source-revision", pinned(earlier))],
+    )?;
+    let (index, refreshed) = refresh(&vault)?;
+    assert_eq!(refreshed, updated(vec![keeping]));
+    assert_eq!(
+        index.source(keeping),
+        Some("= Alpha\n\nfirst words\n"),
+        "the earlier revision is read through the loaded history"
+    );
+    // Each later revision of the source grows the history a full read loads.
+    save(&vault, alpha, "= Alpha\n\nthird words\n")?;
+    let (_, refreshed) = refresh(&vault)?;
+    assert!(
+        matches!(&refreshed, IndexRefresh::Updated { reread, .. } if reread.contains(&alpha)),
+        "{refreshed:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_delta_refuses_what_a_full_read_refuses_with_the_same_error() -> Outcome {
     let temp = workspace()?;
     let cedar = scope()?;
@@ -595,7 +807,7 @@ fn a_delta_refuses_what_a_full_read_refuses_with_the_same_error() -> Outcome {
         return Err("a fresh vault served the refused revision".into());
     };
     assert_eq!(cold.to_string(), error);
-    assert!(mneme_desktop::notes::withholds_index(&cold));
+    assert!(mneme_desktop::notes::catalog::withholds_index(&cold));
     Ok(())
 }
 

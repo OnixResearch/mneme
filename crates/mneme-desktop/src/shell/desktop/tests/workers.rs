@@ -126,7 +126,7 @@ fn reader_wat(note: &str) -> String {
     )
 }
 
-fn install_plugin(settings: &std::path::Path, name: &str, wat: &str) {
+pub(super) fn install_plugin(settings: &std::path::Path, name: &str, wat: &str) {
     let directory = mneme_desktop::notes::workers::plugins::directory(settings).join(name);
     std::fs::create_dir_all(&directory).expect("plugin directory");
     let manifest = format!(

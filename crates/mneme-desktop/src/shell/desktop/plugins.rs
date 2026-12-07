@@ -31,6 +31,11 @@ pub(super) struct Hosting {
     pub(super) views_seen: Option<u64>,
     /// The index whose sources the waiting edits were last compared with.
     pub(super) index_seen: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    /// How many times the window dropped its note index because the
+    /// workspace withheld it or its view was superseded. Every call records
+    /// the number at dispatch, and an answer dispatched before the latest
+    /// drop is discarded: it may hold note text read from the dropped index.
+    pub(super) withholdings: u64,
     pub(super) import: Option<ImportForm>,
     pub(super) review: Option<ImportReview>,
     pub(super) message: String,
@@ -93,6 +98,8 @@ pub(super) struct Answered {
     plugin: String,
     digest: String,
     call: mneme_notes::vault::plugins::Call,
+    /// [`Hosting::withholdings`] when the call was dispatched.
+    withholdings: u64,
     /// The view a layout call laid out, by definition.
     definition: Option<String>,
     /// The request the call answered.
@@ -330,16 +337,28 @@ fn run_command(state: &mut State, plugin: &str, command: &str) -> iced::Task<Mes
         index: state.index.clone(),
         limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
     };
-    spawn(installed, standing, request, None)
+    let withholdings = state.plugins.withholdings;
+    spawn(installed, standing, request, None, withholdings)
 }
 
 /// Run the palette command `command` of `plugin` on this thread and apply its
 /// answer through `update`, as the background task does.
 #[cfg(test)]
 pub(super) fn run_command_now(state: &mut State, plugin: &str, command: &str) {
-    let Some((installed, standing, input)) = command_call(state, plugin, command) else {
-        return;
-    };
+    if let Some(answered) = command_answer_now(state, plugin, command) {
+        let _ = super::update(state, Message::Plugin(Action::Answered(Box::new(answered))));
+    }
+}
+
+/// Run the palette command `command` of `plugin` on this thread and return
+/// its answer, as the background task returns it, without applying it.
+#[cfg(test)]
+pub(super) fn command_answer_now(
+    state: &mut State,
+    plugin: &str,
+    command: &str,
+) -> Option<Answered> {
+    let (installed, standing, input) = command_call(state, plugin, command)?;
     let result = mneme_desktop::notes::workers::plugins::run(
         &installed,
         &standing,
@@ -350,16 +369,16 @@ pub(super) fn run_command_now(state: &mut State, plugin: &str, command: &str) {
             limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
         },
     );
-    let answered = Answered {
+    Some(Answered {
         plugin: installed.manifest.name.clone(),
         digest: installed.digest.clone(),
         call: mneme_notes::vault::plugins::Call::Command,
+        withholdings: state.plugins.withholdings,
         definition: None,
         request: input,
         omitted: Vec::new(),
         result,
-    };
-    let _ = super::update(state, Message::Plugin(Action::Answered(Box::new(answered))));
+    })
 }
 
 /// Run one call off the UI thread and come back with its answer.
@@ -368,6 +387,7 @@ fn spawn(
     standing: mneme_notes::vault::plugins::Standing,
     request: mneme_desktop::notes::workers::plugins::Request,
     definition: Option<String>,
+    withholdings: u64,
 ) -> iced::Task<Message> {
     let plugin = installed.manifest.name.clone();
     let digest = installed.digest.clone();
@@ -380,6 +400,7 @@ fn spawn(
                 plugin,
                 digest,
                 call,
+                withholdings,
                 definition,
                 request: answered_request,
                 omitted: Vec::new(),
@@ -389,12 +410,35 @@ fn spawn(
     )
 }
 
+/// Revoke every plugin read of the dropped note index: forget the index
+/// the waiting edits were compared with, drop the views laid out from it,
+/// and count the drop so an answer dispatched before it is discarded.
+pub(super) fn withhold(state: &mut State) {
+    state.plugins.withholdings = state.plugins.withholdings.wrapping_add(1);
+    state.plugins.index_seen = None;
+    state.plugins.layouts.clear();
+    state.plugins.views_seen = None;
+}
+
 fn apply_answer(state: &mut State, answered: Answered) -> iced::Task<Message> {
     let current = state.plugins.shelf.find(&answered.plugin).cloned();
     let title = current.as_ref().map_or_else(
         || answered.plugin.clone(),
         |installed| installed.manifest.title.clone(),
     );
+    // An import reads only the picked files; a command or layout was handed
+    // the note index, which may have been dropped while it ran.
+    let is_index_read = !matches!(answered.call, mneme_notes::vault::plugins::Call::Import);
+    if is_index_read && answered.withholdings != state.plugins.withholdings {
+        // A layout's view was dropped with the index; only a command the
+        // reader started is told why its answer is gone.
+        if matches!(answered.call, mneme_notes::vault::plugins::Call::Command) {
+            state.message = format!(
+                "{title}'s answer was dropped: the note index it read was withdrawn while it ran"
+            );
+        }
+        return iced::Task::none();
+    }
     let is_current = current.as_ref().is_some_and(|installed| {
         installed.digest == answered.digest
             && standing_of(state, installed).is_allowed(answered.call.capability())
@@ -587,6 +631,7 @@ fn submit_import(state: &mut State) -> iced::Task<Message> {
     );
     let plugin = installed.manifest.name.clone();
     let digest = installed.digest.clone();
+    let withholdings = state.plugins.withholdings;
     iced::Task::perform(
         async move {
             let (files, omitted) = picked(&paths);
@@ -608,6 +653,7 @@ fn submit_import(state: &mut State) -> iced::Task<Message> {
                 plugin,
                 digest,
                 call: mneme_notes::vault::plugins::Call::Import,
+                withholdings,
                 definition: None,
                 request,
                 omitted,
@@ -766,7 +812,14 @@ fn lay_out(
         index: state.index.clone(),
         limits: mneme_desktop::notes::workers::plugins::Limits::WINDOW,
     };
-    Some(spawn(installed, standing, call, Some(definition)))
+    let withholdings = state.plugins.withholdings;
+    Some(spawn(
+        installed,
+        standing,
+        call,
+        Some(definition),
+        withholdings,
+    ))
 }
 
 /// Drop the waiting edits whose text a newly read index already holds: the

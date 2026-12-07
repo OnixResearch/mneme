@@ -1497,7 +1497,7 @@ fn apply_mentions(state: &mut State, outcome: Result<MentionRead, String>) {
 pub(super) enum NotesFailure {
     /// The engine refuses to serve the vault's content, cannot vouch for
     /// it, or a full read refuses the committed state
-    /// ([`mneme_desktop::notes::withholds_index`]): no index read before may
+    /// ([`mneme_desktop::notes::catalog::withholds_index`]): no index read before may
     /// stay installed or feed a later read.
     Withheld(String),
     /// The read failed without saying anything about what was served: the
@@ -1507,7 +1507,7 @@ pub(super) enum NotesFailure {
 
 impl From<mneme_desktop::model::UiError> for NotesFailure {
     fn from(error: mneme_desktop::model::UiError) -> Self {
-        if mneme_desktop::notes::withholds_index(&error) {
+        if mneme_desktop::notes::catalog::withholds_index(&error) {
             NotesFailure::Withheld(error.to_string())
         } else {
             NotesFailure::Failed(error.to_string())
