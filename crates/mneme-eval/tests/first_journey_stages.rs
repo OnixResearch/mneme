@@ -71,17 +71,18 @@ fn file_states(folder: &std::path::Path) -> Result<FileStates> {
 #[test]
 fn seeding_is_deterministic_and_binds_the_vault() -> Result {
     let temp = tempfile::tempdir()?;
-    let options = |name: &str, seed| -> Result<mneme_eval::scalingstages::corpus::SeedOptions> {
-        Ok(mneme_eval::scalingstages::corpus::SeedOptions {
-            vault: temp.path().join(name),
-            notes: 20,
-            seed,
-            executable: executable()?,
-        })
-    };
-    let first = mneme_eval::scalingstages::corpus::seed_vault(&options("first", 7)?)?;
-    let second = mneme_eval::scalingstages::corpus::seed_vault(&options("second", 7)?)?;
-    let other = mneme_eval::scalingstages::corpus::seed_vault(&options("other", 8)?)?;
+    let options =
+        |name: &str, seed| -> Result<mneme_eval::entry::scalingstages::corpus::SeedOptions> {
+            Ok(mneme_eval::entry::scalingstages::corpus::SeedOptions {
+                vault: temp.path().join(name),
+                notes: 20,
+                seed,
+                executable: executable()?,
+            })
+        };
+    let first = mneme_eval::entry::scalingstages::corpus::seed_vault(&options("first", 7)?)?;
+    let second = mneme_eval::entry::scalingstages::corpus::seed_vault(&options("second", 7)?)?;
+    let other = mneme_eval::entry::scalingstages::corpus::seed_vault(&options("other", 8)?)?;
     let first_files = note_files(&temp.path().join("first"))?;
     require(first_files.len() == 20, "seed wrote 20 note files")?;
     require(
@@ -101,13 +102,15 @@ fn seeding_is_deterministic_and_binds_the_vault() -> Result {
         "seeds commit distinct revisions",
     )?;
 
-    let path = mneme_eval::scalingstages::corpus::seed_binding_path(&temp.path().join("first"))?;
+    let path =
+        mneme_eval::entry::scalingstages::corpus::seed_binding_path(&temp.path().join("first"))?;
     require(
         path == temp.path().join("first.first-journey-seed.json"),
         "the binding sits beside the vault",
     )?;
     let bytes = std::fs::read(&path)?;
-    let binding: mneme_eval::scalingstages::corpus::SeedBinding = serde_json::from_slice(&bytes)?;
+    let binding: mneme_eval::entry::scalingstages::corpus::SeedBinding =
+        serde_json::from_slice(&bytes)?;
     require(
         binding == first.binding
             && binding.canonical_bytes()? == bytes
@@ -116,9 +119,10 @@ fn seeding_is_deterministic_and_binds_the_vault() -> Result {
     )?;
     require(
         binding.generator_seed == 7
-            && binding.schema_version == mneme_eval::scalingstages::corpus::SEED_SCHEMA_VERSION
+            && binding.schema_version
+                == mneme_eval::entry::scalingstages::corpus::SEED_SCHEMA_VERSION
             && binding.vault_starting_revision
-                == mneme_eval::scalingstages::corpus::committed_revision(
+                == mneme_eval::entry::scalingstages::corpus::committed_revision(
                     &temp.path().join("first"),
                 )?,
         "the binding names the generator and the vault's committed revision",
@@ -128,12 +132,12 @@ fn seeding_is_deterministic_and_binds_the_vault() -> Result {
         "the same seed binds the same generator",
     )?;
 
-    let source = mneme_eval::scalingstages::generator::note_source(
-        mneme_eval::scalingstages::generator::NoteSpec {
+    let source = mneme_eval::entry::scalingstages::generator::note_source(
+        mneme_eval::entry::scalingstages::generator::NoteSpec {
             seed: 7,
             index: 3,
             notes: 20,
-            revision: mneme_eval::scalingstages::generator::HISTORY_REVISIONS,
+            revision: mneme_eval::entry::scalingstages::generator::HISTORY_REVISIONS,
         },
     );
     require(
@@ -144,13 +148,13 @@ fn seeding_is_deterministic_and_binds_the_vault() -> Result {
         "a note has front matter, headings, history sections and wiki-links",
     )?;
     let committed = first_files
-        .get(&mneme_eval::scalingstages::generator::note_path(3))
+        .get(&mneme_eval::entry::scalingstages::generator::note_path(3))
         .ok_or("note 3 exists")?;
     require(
         committed == source.as_bytes(),
         "history edits leave the last revision on disk",
     )?;
-    let refused = mneme_eval::scalingstages::corpus::seed_vault(&options("first", 7)?);
+    let refused = mneme_eval::entry::scalingstages::corpus::seed_vault(&options("first", 7)?);
     require(refused.is_err(), "seeding refuses an already seeded folder")
 }
 
@@ -158,8 +162,8 @@ fn seeding_is_deterministic_and_binds_the_vault() -> Result {
 fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
     let temp = tempfile::tempdir()?;
     let vault = temp.path().join("vault");
-    let seed = mneme_eval::scalingstages::corpus::seed_vault(
-        &mneme_eval::scalingstages::corpus::SeedOptions {
+    let seed = mneme_eval::entry::scalingstages::corpus::seed_vault(
+        &mneme_eval::entry::scalingstages::corpus::SeedOptions {
             vault: vault.clone(),
             notes: 50,
             seed: 169,
@@ -167,8 +171,8 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         },
     )?;
     let options =
-        |warmup, samples| -> Result<mneme_eval::scalingstages::profiler::MeasureOptions> {
-            Ok(mneme_eval::scalingstages::profiler::MeasureOptions {
+        |warmup, samples| -> Result<mneme_eval::entry::scalingstages::profiler::MeasureOptions> {
+            Ok(mneme_eval::entry::scalingstages::profiler::MeasureOptions {
                 vault: vault.clone(),
                 warmup,
                 samples,
@@ -176,7 +180,7 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
             })
         };
 
-    let error = mneme_eval::scalingstages::profiler::measure_vault(&options(1, 50)?)
+    let error = mneme_eval::entry::scalingstages::profiler::measure_vault(&options(1, 50)?)
         .err()
         .ok_or("51 calls over 50 history notes are refused")?;
     require(
@@ -184,12 +188,12 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         "the call count is checked against the history set",
     )?;
     require(
-        mneme_eval::scalingstages::corpus::committed_revision(&vault)?
+        mneme_eval::entry::scalingstages::corpus::committed_revision(&vault)?
             == seed.binding.vault_starting_revision,
         "a refused call count edits nothing",
     )?;
 
-    let report = mneme_eval::scalingstages::profiler::measure_vault(&options(1, 3)?)?;
+    let report = mneme_eval::entry::scalingstages::profiler::measure_vault(&options(1, 3)?)?;
     require(
         report.notes == 50 && report.samples == 3 && report.warmup == 1,
         "report names its tier and protocol",
@@ -222,7 +226,7 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         .map(|operation| operation.operation.as_str())
         .collect();
     require(
-        names == mneme_eval::scalingstages::schema::OPERATIONS,
+        names == mneme_eval::entry::scalingstages::schema::OPERATIONS,
         "all five operations, in order",
     )?;
     for operation in &report.operations {
@@ -235,15 +239,15 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
             .collect();
         require(
             Some(operation.p50_ns)
-                == mneme_eval::scalingstages::profiler::nearest_rank(&measured, 500)
+                == mneme_eval::entry::scalingstages::profiler::nearest_rank(&measured, 500)
                 && Some(operation.p95_ns)
-                    == mneme_eval::scalingstages::profiler::nearest_rank(&measured, 950),
+                    == mneme_eval::entry::scalingstages::profiler::nearest_rank(&measured, 950),
             "percentiles are nearest-rank over measured calls",
         )?;
         require(
             operation.calls.iter().all(|call| {
                 call.snapshot_builds
-                    == mneme_eval::scalingstages::schema::SnapshotCount::UnknownPendingEngineHook
+                    == mneme_eval::entry::scalingstages::schema::SnapshotCount::UnknownPendingEngineHook
             }),
             "snapshot builds inside timed calls are unknown, never zero",
         )?;
@@ -277,7 +281,7 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         .and_then(|operation| operation.diagnostic.as_ref())
         .ok_or("save diagnostic")?;
     require(
-        save.method == mneme_eval::scalingstages::schema::DiagnosticMethod::HookedSave,
+        save.method == mneme_eval::entry::scalingstages::schema::DiagnosticMethod::HookedSave,
         "the save diagnostic is a hooked save",
     )?;
     for expected in [
@@ -292,7 +296,7 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         require(
             save.stages.iter().any(|stage| {
                 stage.stage == expected
-                    && stage.source == mneme_eval::scalingstages::schema::StageSource::Hook
+                    && stage.source == mneme_eval::entry::scalingstages::schema::StageSource::Hook
             }),
             expected,
         )?;
@@ -304,20 +308,21 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
     )?;
 
     let text = serde_json::to_string(&report)?;
-    let parsed: mneme_eval::scalingstages::schema::MeasureReport = serde_json::from_str(&text)?;
+    let parsed: mneme_eval::entry::scalingstages::schema::MeasureReport =
+        serde_json::from_str(&text)?;
     require(parsed == report, "the report round-trips through JSON")?;
     require(
-        mneme_eval::scalingstages::policy::FROZEN_RULE
+        mneme_eval::entry::scalingstages::policy::FROZEN_RULE
             .validate(&report, 50)
             .is_ok(),
         "a measured report validates against its own calls",
     )?;
-    let targets: Vec<String> = mneme_eval::scalingstages::generator::target_indices(
-        mneme_eval::scalingstages::generator::VaultNotes(50),
-        mneme_eval::scalingstages::generator::CallCount(4),
+    let targets: Vec<String> = mneme_eval::entry::scalingstages::generator::target_indices(
+        mneme_eval::entry::scalingstages::generator::VaultNotes(50),
+        mneme_eval::entry::scalingstages::generator::CallCount(4),
     )?
     .into_iter()
-    .map(mneme_eval::scalingstages::generator::note_path)
+    .map(mneme_eval::entry::scalingstages::generator::note_path)
     .collect();
     for operation in &report.operations {
         let recorded: Vec<Option<String>> = operation
@@ -357,7 +362,7 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
     std::fs::write(&ledger_file, &header)?;
     let before = file_states(&ledger)?;
     require(!before.is_empty(), "the vault has a ledger")?;
-    let again = mneme_eval::scalingstages::profiler::measure_vault(&options(1, 3)?)
+    let again = mneme_eval::entry::scalingstages::profiler::measure_vault(&options(1, 3)?)
         .err()
         .ok_or("a measured vault is refused")?;
     require(
@@ -373,37 +378,37 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
 #[test]
 fn nearest_rank_percentiles_are_exact() -> Result {
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&[], 500).is_none(),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&[], 500).is_none(),
         "no samples, no rank",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&[7], 950) == Some(7),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&[7], 950) == Some(7),
         "one sample",
     )?;
     let unordered = [5, 1, 4, 2, 3];
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&unordered, 500) == Some(3),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&unordered, 500) == Some(3),
         "p50 of 5",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&unordered, 950) == Some(5),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&unordered, 950) == Some(5),
         "p95 of 5",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&[4, 1, 3, 2], 500) == Some(2),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&[4, 1, 3, 2], 500) == Some(2),
         "p50 of 4 is rank 2",
     )?;
     let twenty: Vec<u64> = (1..=20).rev().collect();
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&twenty, 500) == Some(10),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&twenty, 500) == Some(10),
         "p50 of 20",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&twenty, 950) == Some(19),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&twenty, 950) == Some(19),
         "p95 of 20",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::nearest_rank(&twenty, 1_000) == Some(20),
+        mneme_eval::entry::scalingstages::profiler::nearest_rank(&twenty, 1_000) == Some(20),
         "p100 of 20",
     )
 }
@@ -412,48 +417,48 @@ fn nearest_rank_percentiles_are_exact() -> Result {
 fn targets_use_a_coprime_stride() -> Result {
     // 794 history notes share the factor 397 with the default stride.
     require(
-        mneme_eval::scalingstages::generator::history_notes(794) == 794,
+        mneme_eval::entry::scalingstages::generator::history_notes(794) == 794,
         "794 notes, 794 members",
     )?;
     require(
-        mneme_eval::scalingstages::generator::target_stride(794) == Some(399),
+        mneme_eval::entry::scalingstages::generator::target_stride(794) == Some(399),
         "the stride skips 397 and 398",
     )?;
-    let targets = mneme_eval::scalingstages::generator::target_indices(
-        mneme_eval::scalingstages::generator::VaultNotes(794),
-        mneme_eval::scalingstages::generator::CallCount(794),
+    let targets = mneme_eval::entry::scalingstages::generator::target_indices(
+        mneme_eval::entry::scalingstages::generator::VaultNotes(794),
+        mneme_eval::entry::scalingstages::generator::CallCount(794),
     )?;
     let distinct: std::collections::BTreeSet<u64> = targets.iter().copied().collect();
     require(distinct.len() == 794, "every member is targeted once")?;
     require(
-        mneme_eval::scalingstages::generator::target_indices(
-            mneme_eval::scalingstages::generator::VaultNotes(794),
-            mneme_eval::scalingstages::generator::CallCount(795),
+        mneme_eval::entry::scalingstages::generator::target_indices(
+            mneme_eval::entry::scalingstages::generator::VaultNotes(794),
+            mneme_eval::entry::scalingstages::generator::CallCount(795),
         )
         .is_err(),
         "more targets than members is refused",
     )?;
     require(
-        mneme_eval::scalingstages::generator::target_stride(0).is_none(),
+        mneme_eval::entry::scalingstages::generator::target_stride(0).is_none(),
         "an empty history set has no stride",
     )?;
     require(
-        mneme_eval::scalingstages::generator::target_indices(
-            mneme_eval::scalingstages::generator::VaultNotes(0),
-            mneme_eval::scalingstages::generator::CallCount(0),
+        mneme_eval::entry::scalingstages::generator::target_indices(
+            mneme_eval::entry::scalingstages::generator::VaultNotes(0),
+            mneme_eval::entry::scalingstages::generator::CallCount(0),
         )
         .is_err(),
         "a vault without notes has no target sequence",
     )?;
     require(
-        mneme_eval::scalingstages::generator::target_stride(1) == Some(397),
+        mneme_eval::entry::scalingstages::generator::target_stride(1) == Some(397),
         "a one-member set takes the first stride",
     )?;
     require(
-        mneme_eval::scalingstages::profiler::parse_load_centis("3.999") == Some(399)
-            && mneme_eval::scalingstages::profiler::parse_load_centis("4.00") == Some(400)
-            && mneme_eval::scalingstages::profiler::parse_load_centis("12") == Some(1_200)
-            && mneme_eval::scalingstages::profiler::parse_load_centis("-1").is_none(),
+        mneme_eval::entry::scalingstages::profiler::parse_load_centis("3.999") == Some(399)
+            && mneme_eval::entry::scalingstages::profiler::parse_load_centis("4.00") == Some(400)
+            && mneme_eval::entry::scalingstages::profiler::parse_load_centis("12") == Some(1_200)
+            && mneme_eval::entry::scalingstages::profiler::parse_load_centis("-1").is_none(),
         "loads parse to hundredths, rounded down",
     )
 }
@@ -483,32 +488,32 @@ struct Tier {
 
 /// The deterministic target paths of `calls` calls at `notes` notes.
 fn target_paths(notes: u64, calls: usize) -> Result<Vec<String>> {
-    let calls = mneme_eval::scalingstages::generator::CallCount(u64::try_from(calls)?);
-    Ok(mneme_eval::scalingstages::generator::target_indices(
-        mneme_eval::scalingstages::generator::VaultNotes(notes),
+    let calls = mneme_eval::entry::scalingstages::generator::CallCount(u64::try_from(calls)?);
+    Ok(mneme_eval::entry::scalingstages::generator::target_indices(
+        mneme_eval::entry::scalingstages::generator::VaultNotes(notes),
         calls,
     )?
     .into_iter()
-    .map(mneme_eval::scalingstages::generator::note_path)
+    .map(mneme_eval::entry::scalingstages::generator::note_path)
     .collect())
 }
 
 /// The seed binding of a `notes`-note fixture vault.
-fn seed_binding(notes: u64) -> mneme_eval::scalingstages::corpus::SeedBinding {
-    mneme_eval::scalingstages::corpus::SeedBinding {
-        format: mneme_eval::scalingstages::corpus::SEED_BINDING_FORMAT.to_owned(),
-        schema_version: mneme_eval::scalingstages::corpus::SEED_SCHEMA_VERSION,
+fn seed_binding(notes: u64) -> mneme_eval::entry::scalingstages::corpus::SeedBinding {
+    mneme_eval::entry::scalingstages::corpus::SeedBinding {
+        format: mneme_eval::entry::scalingstages::corpus::SEED_BINDING_FORMAT.to_owned(),
+        schema_version: mneme_eval::entry::scalingstages::corpus::SEED_SCHEMA_VERSION,
         generator_seed: 169,
         note_count: notes,
-        history_notes: mneme_eval::scalingstages::generator::history_notes(notes),
-        history_revisions: mneme_eval::scalingstages::generator::HISTORY_REVISIONS,
+        history_notes: mneme_eval::entry::scalingstages::generator::history_notes(notes),
+        history_revisions: mneme_eval::entry::scalingstages::generator::HISTORY_REVISIONS,
         vault_starting_revision: format!("{notes:032x}"),
     }
 }
 
 /// The benchmark host, dataset and clean build every fixture tier shares.
-fn host(load: u64) -> mneme_eval::scalingstages::environment::HostMetadata {
-    mneme_eval::scalingstages::environment::HostMetadata {
+fn host(load: u64) -> mneme_eval::entry::scalingstages::environment::HostMetadata {
+    mneme_eval::entry::scalingstages::environment::HostMetadata {
         timestamp_unix_s: 0,
         host_id: Some(HOST.to_owned()),
         load1_centis: Some(load),
@@ -517,10 +522,10 @@ fn host(load: u64) -> mneme_eval::scalingstages::environment::HostMetadata {
         storage_split: Some(false),
         storage_id: Some(STORAGE.to_owned()),
         platform: "x86_64-linux".to_owned(),
-        build: mneme_eval::scalingstages::environment::BuildIdentity {
+        build: mneme_eval::entry::scalingstages::environment::BuildIdentity {
             executable_sha256: "e".repeat(64),
             compiled_engine_rev: "c".repeat(40),
-            source_origin: mneme_eval::scalingstages::environment::SourceOrigin::Git,
+            source_origin: mneme_eval::entry::scalingstages::environment::SourceOrigin::Git,
             build_source_rev: "b".repeat(40),
             build_source_dirty: Some(false),
             rats_rev: RATS.to_owned(),
@@ -534,7 +539,7 @@ fn host(load: u64) -> mneme_eval::scalingstages::environment::HostMetadata {
 /// A valid report of one tier: two measured calls per operation, the first
 /// at `p50` and the second at `p95` (the save at `save_p95`), each
 /// targeting the note the driver's deterministic sequence names.
-fn tier(spec: Tier) -> Result<mneme_eval::scalingstages::schema::MeasureReport> {
+fn tier(spec: Tier) -> Result<mneme_eval::entry::scalingstages::schema::MeasureReport> {
     let Tier {
         notes,
         p50,
@@ -544,37 +549,39 @@ fn tier(spec: Tier) -> Result<mneme_eval::scalingstages::schema::MeasureReport> 
     let seed = seed_binding(notes);
     let paths = target_paths(notes, 2)?;
     let mut operations = Vec::with_capacity(5);
-    for name in mneme_eval::scalingstages::schema::OPERATIONS {
+    for name in mneme_eval::entry::scalingstages::schema::OPERATIONS {
         let p95 = if name == "save" { save_p95 } else { p50 };
         let calls = [p50, p95]
             .into_iter()
             .zip(0..)
             .zip(&paths)
             .map(
-                |((elapsed_ns, sample), path)| mneme_eval::scalingstages::schema::CallRecord {
+                |((elapsed_ns, sample), path)| mneme_eval::entry::scalingstages::schema::CallRecord {
                     sample,
                     warmup: false,
                     elapsed_ns,
                     load1_centis: Some(load),
                     target: (name != "startup_recovery").then(|| path.clone()),
                     snapshot_builds:
-                        mneme_eval::scalingstages::schema::SnapshotCount::UnknownPendingEngineHook,
+                        mneme_eval::entry::scalingstages::schema::SnapshotCount::UnknownPendingEngineHook,
                 },
             )
             .collect();
         operations.push(
-            mneme_eval::scalingstages::schema::OperationReport::from_calls(name, calls, None)?,
+            mneme_eval::entry::scalingstages::schema::OperationReport::from_calls(
+                name, calls, None,
+            )?,
         );
     }
     assert_eq!(
         operations.len(),
-        mneme_eval::scalingstages::schema::OPERATIONS.len(),
+        mneme_eval::entry::scalingstages::schema::OPERATIONS.len(),
         "one report per operation"
     );
     assert_eq!(paths.len(), 2, "two calls per operation");
-    Ok(mneme_eval::scalingstages::schema::MeasureReport {
-        format: mneme_eval::scalingstages::schema::REPORT_FORMAT.to_owned(),
-        version: mneme_eval::scalingstages::schema::REPORT_VERSION,
+    Ok(mneme_eval::entry::scalingstages::schema::MeasureReport {
+        format: mneme_eval::entry::scalingstages::schema::REPORT_FORMAT.to_owned(),
+        version: mneme_eval::entry::scalingstages::schema::REPORT_VERSION,
         notes,
         warmup: 0,
         samples: 2,
@@ -590,7 +597,7 @@ fn tier(spec: Tier) -> Result<mneme_eval::scalingstages::schema::MeasureReport> 
 }
 
 /// The three tiers of a flat curve that passes every check.
-fn flat() -> Result<[mneme_eval::scalingstages::schema::MeasureReport; 3]> {
+fn flat() -> Result<[mneme_eval::entry::scalingstages::schema::MeasureReport; 3]> {
     Ok([
         tier(Tier {
             notes: 1_000,
@@ -609,7 +616,7 @@ fn flat() -> Result<[mneme_eval::scalingstages::schema::MeasureReport; 3]> {
 }
 
 /// The flat curve's 100,000-note tier, with every call at `load`.
-fn scaled_tier(load: u64) -> Result<mneme_eval::scalingstages::schema::MeasureReport> {
+fn scaled_tier(load: u64) -> Result<mneme_eval::entry::scalingstages::schema::MeasureReport> {
     tier(Tier {
         notes: 100_000,
         p50: 39 * MS,
@@ -619,23 +626,25 @@ fn scaled_tier(load: u64) -> Result<mneme_eval::scalingstages::schema::MeasureRe
 }
 
 fn gate(
-    tiers: &[mneme_eval::scalingstages::schema::MeasureReport; 3],
-) -> mneme_eval::scalingstages::policy::GateVerdict {
+    tiers: &[mneme_eval::entry::scalingstages::schema::MeasureReport; 3],
+) -> mneme_eval::entry::scalingstages::policy::GateVerdict {
     let [baseline, middle, scaled] = tiers;
-    mneme_eval::scalingstages::policy::FROZEN_RULE.evaluate([
-        mneme_eval::scalingstages::policy::TierInput::Report(baseline),
-        mneme_eval::scalingstages::policy::TierInput::Report(middle),
-        mneme_eval::scalingstages::policy::TierInput::Report(scaled),
+    mneme_eval::entry::scalingstages::policy::FROZEN_RULE.evaluate([
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(baseline),
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(middle),
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(scaled),
     ])
 }
 
 fn failed(
-    verdict: &mneme_eval::scalingstages::policy::GateVerdict,
+    verdict: &mneme_eval::entry::scalingstages::policy::GateVerdict,
 ) -> Vec<(String, Option<String>, Option<u64>)> {
     verdict
         .outcomes
         .iter()
-        .filter(|outcome| outcome.status != mneme_eval::scalingstages::policy::RuleStatus::Pass)
+        .filter(|outcome| {
+            outcome.status != mneme_eval::entry::scalingstages::policy::RuleStatus::Pass
+        })
         .map(|outcome| {
             (
                 outcome.rule.clone(),
@@ -647,9 +656,9 @@ fn failed(
 }
 
 fn operation<'a>(
-    report: &'a mut mneme_eval::scalingstages::schema::MeasureReport,
+    report: &'a mut mneme_eval::entry::scalingstages::schema::MeasureReport,
     name: &str,
-) -> Result<&'a mut mneme_eval::scalingstages::schema::OperationReport> {
+) -> Result<&'a mut mneme_eval::entry::scalingstages::schema::OperationReport> {
     Ok(report
         .operations
         .iter_mut()
@@ -659,7 +668,7 @@ fn operation<'a>(
 
 /// Replace one operation's calls and rederive its summary.
 fn set_calls(
-    report: &mut mneme_eval::scalingstages::schema::MeasureReport,
+    report: &mut mneme_eval::entry::scalingstages::schema::MeasureReport,
     name: &str,
     elapsed: [u64; 2],
 ) -> Result {
@@ -667,7 +676,7 @@ fn set_calls(
     for (call, elapsed_ns) in target.calls.iter_mut().zip(elapsed) {
         call.elapsed_ns = elapsed_ns;
     }
-    *target = mneme_eval::scalingstages::schema::OperationReport::from_calls(
+    *target = mneme_eval::entry::scalingstages::schema::OperationReport::from_calls(
         name,
         target.calls.clone(),
         None,
@@ -678,7 +687,7 @@ fn set_calls(
 /// Point every note-targeting call of `name` at the given paths, leaving its
 /// durations and summary as they are.
 fn set_targets(
-    report: &mut mneme_eval::scalingstages::schema::MeasureReport,
+    report: &mut mneme_eval::entry::scalingstages::schema::MeasureReport,
     name: &str,
     paths: &[String],
 ) -> Result {
@@ -689,8 +698,8 @@ fn set_targets(
 }
 
 /// The validation problems of a 100,000-note report.
-fn problems(report: &mneme_eval::scalingstages::schema::MeasureReport) -> Vec<String> {
-    mneme_eval::scalingstages::policy::FROZEN_RULE
+fn problems(report: &mneme_eval::entry::scalingstages::schema::MeasureReport) -> Vec<String> {
+    mneme_eval::entry::scalingstages::policy::FROZEN_RULE
         .validate(report, 100_000)
         .err()
         .unwrap_or_default()
@@ -716,7 +725,7 @@ fn the_gate_passes_a_flat_curve() -> Result {
         .iter()
         .filter(|outcome| {
             outcome.rule == "p50_ratio"
-                && outcome.status == mneme_eval::scalingstages::policy::RuleStatus::Pass
+                && outcome.status == mneme_eval::entry::scalingstages::policy::RuleStatus::Pass
         })
         .count();
     require(ratios == 5, "every operation's p50 ratio is checked")?;
@@ -743,10 +752,10 @@ fn a_passing_scaled_tier_cannot_mask_the_middle_tier() -> Result {
         "a failing 10,000-note save tail fails the combined gate",
     )?;
 
-    let verdict = mneme_eval::scalingstages::policy::FROZEN_RULE.evaluate([
-        mneme_eval::scalingstages::policy::TierInput::Report(&baseline),
-        mneme_eval::scalingstages::policy::TierInput::Missing,
-        mneme_eval::scalingstages::policy::TierInput::Report(&scaled),
+    let verdict = mneme_eval::entry::scalingstages::policy::FROZEN_RULE.evaluate([
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(&baseline),
+        mneme_eval::entry::scalingstages::policy::TierInput::Missing,
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(&scaled),
     ]);
     let failures = failed(&verdict);
     require(
@@ -756,10 +765,10 @@ fn a_passing_scaled_tier_cannot_mask_the_middle_tier() -> Result {
             && failures.contains(&("comparable".to_owned(), None, None)),
         "a missing 10,000-note report fails the combined gate",
     )?;
-    let verdict = mneme_eval::scalingstages::policy::FROZEN_RULE.evaluate([
-        mneme_eval::scalingstages::policy::TierInput::Report(&baseline),
-        mneme_eval::scalingstages::policy::TierInput::Unreadable("truncated JSON"),
-        mneme_eval::scalingstages::policy::TierInput::Report(&scaled),
+    let verdict = mneme_eval::entry::scalingstages::policy::FROZEN_RULE.evaluate([
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(&baseline),
+        mneme_eval::entry::scalingstages::policy::TierInput::Unreadable("truncated JSON"),
+        mneme_eval::entry::scalingstages::policy::TierInput::Report(&scaled),
     ]);
     require(!verdict.passed, "an unreadable 10,000-note report fails")
 }
@@ -815,7 +824,8 @@ fn the_save_tail_qualifies_only_on_zfs() -> Result {
         .find(|outcome| outcome.rule == "save_p95" && outcome.notes == Some(10_000))
         .ok_or("10,000-note save tail")?;
     require(
-        !verdict.passed && tail.status == mneme_eval::scalingstages::policy::RuleStatus::Diagnostic,
+        !verdict.passed
+            && tail.status == mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic,
         "a save tail within the limit off ZFS is a diagnostic, not a pass",
     )?;
     middle.host.filesystem = None;
@@ -834,7 +844,7 @@ fn the_save_tail_qualifies_only_on_zfs() -> Result {
 #[test]
 fn the_gate_recomputes_summaries_from_raw_calls() -> Result {
     let tampered = |change: &dyn Fn(
-        &mut mneme_eval::scalingstages::schema::MeasureReport,
+        &mut mneme_eval::entry::scalingstages::schema::MeasureReport,
     ) -> Result|
      -> Result<bool> {
         let [baseline, middle, mut scaled] = flat()?;
@@ -938,15 +948,15 @@ fn the_gate_recomputes_summaries_from_raw_calls() -> Result {
 fn the_gate_requires_the_exact_target_sequence() -> Result {
     let [baseline, middle, scaled] = flat()?;
     let [first, second] = [
-        mneme_eval::scalingstages::generator::note_path(0),
-        mneme_eval::scalingstages::generator::note_path(39_700),
+        mneme_eval::entry::scalingstages::generator::note_path(0),
+        mneme_eval::entry::scalingstages::generator::note_path(39_700),
     ];
     require(
         target_paths(100_000, 2)? == [first.clone(), second.clone()],
         "the 100,000-note sequence starts at note 0 and steps 397 history members",
     )?;
     let rejected =
-        |report: mneme_eval::scalingstages::schema::MeasureReport, what: &str| -> Result {
+        |report: mneme_eval::entry::scalingstages::schema::MeasureReport, what: &str| -> Result {
             let found = problems(&report);
             require(
                 found.len() == 1
@@ -1012,8 +1022,8 @@ fn the_gate_requires_the_exact_target_sequence() -> Result {
 
     let mut old_fixture = scaled.clone();
     let by_sample = vec![
-        mneme_eval::scalingstages::generator::note_path(0),
-        mneme_eval::scalingstages::generator::note_path(1),
+        mneme_eval::entry::scalingstages::generator::note_path(0),
+        mneme_eval::entry::scalingstages::generator::note_path(1),
     ];
     set_targets(&mut old_fixture, "history_page", &by_sample)?;
     rejected(
@@ -1032,7 +1042,7 @@ fn the_gate_requires_the_exact_target_sequence() -> Result {
 
     let [mut oversized, _, _] = flat()?;
     oversized.warmup = 999;
-    let found = mneme_eval::scalingstages::policy::FROZEN_RULE
+    let found = mneme_eval::entry::scalingstages::policy::FROZEN_RULE
         .validate(&oversized, 1_000)
         .err()
         .unwrap_or_default();
@@ -1046,12 +1056,12 @@ fn the_gate_requires_the_exact_target_sequence() -> Result {
 
 #[test]
 fn identity_fields_must_be_well_formed() -> Result {
-    let all = |change: &dyn Fn(&mut mneme_eval::scalingstages::schema::MeasureReport)| -> Result<[mneme_eval::scalingstages::schema::MeasureReport; 3]> {
+    let all = |change: &dyn Fn(&mut mneme_eval::entry::scalingstages::schema::MeasureReport)| -> Result<[mneme_eval::entry::scalingstages::schema::MeasureReport; 3]> {
         let mut tiers = flat()?;
         tiers.iter_mut().for_each(change);
         Ok(tiers)
     };
-    let malformed = |tiers: &[mneme_eval::scalingstages::schema::MeasureReport; 3],
+    let malformed = |tiers: &[mneme_eval::entry::scalingstages::schema::MeasureReport; 3],
                      field: &str,
                      what: &str|
      -> Result {
@@ -1129,7 +1139,7 @@ fn identity_fields_must_be_well_formed() -> Result {
     malformed(
         &all(&|report| {
             report.host.build.source_origin =
-                mneme_eval::scalingstages::environment::SourceOrigin::Unknown
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::Unknown
         })?,
         "source_origin",
         "revisions recorded without any source are rejected",
@@ -1137,7 +1147,7 @@ fn identity_fields_must_be_well_formed() -> Result {
     malformed(
         &all(&|report| {
             report.host.build.source_origin =
-                mneme_eval::scalingstages::environment::SourceOrigin::BuildInput;
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::BuildInput;
             report.host.build.rats_dirty = Some(true);
         })?,
         "source_origin",
@@ -1146,7 +1156,7 @@ fn identity_fields_must_be_well_formed() -> Result {
     malformed(
         &all(&|report| {
             report.host.build.source_origin =
-                mneme_eval::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
         })?,
         "source_origin",
         "an unverified build input recorded as confirmed clean is rejected",
@@ -1155,31 +1165,36 @@ fn identity_fields_must_be_well_formed() -> Result {
 
 #[test]
 fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
-    let diagnostic = |change: &dyn Fn(&mut mneme_eval::scalingstages::schema::MeasureReport),
-                      what: &str|
-     -> Result {
-        let mut tiers = flat()?;
-        tiers.iter_mut().for_each(change);
-        let [_, _, scaled] = &tiers;
-        require(problems(scaled).is_empty(), what)?;
-        let verdict = gate(&tiers);
-        let provenance: Vec<mneme_eval::scalingstages::policy::RuleStatus> = verdict
-            .outcomes
-            .iter()
-            .filter(|outcome| outcome.rule == "provenance")
-            .map(|outcome| outcome.status)
-            .collect();
-        require(
-            !verdict.passed
-                && failed(&verdict)
-                    == [1_000, 10_000, 100_000]
-                        .into_iter()
-                        .map(|notes| ("provenance".to_owned(), None, Some(notes)))
-                        .collect::<Vec<_>>()
-                && provenance == vec![mneme_eval::scalingstages::policy::RuleStatus::Diagnostic; 3],
-            what,
-        )
-    };
+    let diagnostic =
+        |change: &dyn Fn(&mut mneme_eval::entry::scalingstages::schema::MeasureReport),
+         what: &str|
+         -> Result {
+            let mut tiers = flat()?;
+            tiers.iter_mut().for_each(change);
+            let [_, _, scaled] = &tiers;
+            require(problems(scaled).is_empty(), what)?;
+            let verdict = gate(&tiers);
+            let provenance: Vec<mneme_eval::entry::scalingstages::policy::RuleStatus> = verdict
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.rule == "provenance")
+                .map(|outcome| outcome.status)
+                .collect();
+            require(
+                !verdict.passed
+                    && failed(&verdict)
+                        == [1_000, 10_000, 100_000]
+                            .into_iter()
+                            .map(|notes| ("provenance".to_owned(), None, Some(notes)))
+                            .collect::<Vec<_>>()
+                    && provenance
+                        == vec![
+                            mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic;
+                            3
+                        ],
+                what,
+            )
+        };
     diagnostic(
         &|report| {
             report.host.build.build_source_rev = "unknown".to_owned();
@@ -1225,7 +1240,8 @@ fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
     diagnostic(
         &|report| {
             let build = &mut report.host.build;
-            build.source_origin = mneme_eval::scalingstages::environment::SourceOrigin::Unknown;
+            build.source_origin =
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::Unknown;
             build.build_source_rev = "unknown".to_owned();
             build.build_source_dirty = None;
             build.rats_rev = "unknown".to_owned();
@@ -1237,7 +1253,7 @@ fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
         &|report| {
             let build = &mut report.host.build;
             build.source_origin =
-                mneme_eval::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
             build.build_source_dirty = None;
             build.rats_dirty = None;
         },
@@ -1247,7 +1263,7 @@ fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
         &|report| {
             let build = &mut report.host.build;
             build.source_origin =
-                mneme_eval::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
+                mneme_eval::entry::scalingstages::environment::SourceOrigin::UnverifiedBuildInput;
             build.rats_dirty = None;
         },
         "an unconfirmed vendor/rats is a diagnostic even when git confirmed the app",
@@ -1255,7 +1271,7 @@ fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
     let mut tiers = flat()?;
     for report in &mut tiers {
         report.host.build.source_origin =
-            mneme_eval::scalingstages::environment::SourceOrigin::BuildInput;
+            mneme_eval::entry::scalingstages::environment::SourceOrigin::BuildInput;
     }
     require(
         gate(&tiers).passed,
@@ -1265,32 +1281,34 @@ fn unknown_or_dirty_provenance_is_diagnostic() -> Result {
 
 #[test]
 fn the_p50_ratio_needs_one_host_one_storage_dataset_and_zfs_at_every_tier() -> Result {
-    let ratios_only =
-        |tiers: [mneme_eval::scalingstages::schema::MeasureReport; 3], what: &str| -> Result {
-            let verdict = gate(&tiers);
-            let ratios: Vec<mneme_eval::scalingstages::policy::RuleStatus> = verdict
-                .outcomes
-                .iter()
-                .filter(|outcome| outcome.rule == "p50_ratio")
-                .map(|outcome| outcome.status)
-                .collect();
-            require(
-                !verdict.passed
-                    && failed(&verdict)
-                        == mneme_eval::scalingstages::schema::OPERATIONS
-                            .iter()
-                            .map(|name| {
-                                (
-                                    "p50_ratio".to_owned(),
-                                    Some((*name).to_owned()),
-                                    Some(100_000),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    && ratios == vec![mneme_eval::scalingstages::policy::RuleStatus::Diagnostic; 5],
-                what,
-            )
-        };
+    let ratios_only = |tiers: [mneme_eval::entry::scalingstages::schema::MeasureReport; 3],
+                       what: &str|
+     -> Result {
+        let verdict = gate(&tiers);
+        let ratios: Vec<mneme_eval::entry::scalingstages::policy::RuleStatus> = verdict
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.rule == "p50_ratio")
+            .map(|outcome| outcome.status)
+            .collect();
+        require(
+            !verdict.passed
+                && failed(&verdict)
+                    == mneme_eval::entry::scalingstages::schema::OPERATIONS
+                        .iter()
+                        .map(|name| {
+                            (
+                                "p50_ratio".to_owned(),
+                                Some((*name).to_owned()),
+                                Some(100_000),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                && ratios
+                    == vec![mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic; 5],
+            what,
+        )
+    };
     let [mut baseline, middle, scaled] = flat()?;
     baseline.host.filesystem = Some("ext4".to_owned());
     ratios_only(
@@ -1324,7 +1342,7 @@ fn the_p50_ratio_needs_one_host_one_storage_dataset_and_zfs_at_every_tier() -> R
 46 22 0:41 / /slow rw,relatime shared:21 - zfs slow/bench rw,xattr,posixacl
 ";
     let storage = |path: &str| -> Result<String> {
-        let storage = mneme_eval::scalingstages::environment::VaultStorage::in_mountinfo(
+        let storage = mneme_eval::entry::scalingstages::environment::VaultStorage::in_mountinfo(
             mountinfo,
             std::path::Path::new(path),
         )
@@ -1371,11 +1389,14 @@ fn storage_identity_names_the_datasets_holding_the_vault_and_its_ledger() -> Res
 48 47 0:43 / /bench/split/.mneme rw,relatime shared:23 - zfs slow/ledger rw,xattr,posixacl
 ";
     let mount = |path: &str| {
-        mneme_eval::scalingstages::environment::mount_in(mountinfo, std::path::Path::new(path))
-            .ok_or_else(|| format!("no mount holds {path}"))
+        mneme_eval::entry::scalingstages::environment::mount_in(
+            mountinfo,
+            std::path::Path::new(path),
+        )
+        .ok_or_else(|| format!("no mount holds {path}"))
     };
     let storage = |path: &str| {
-        mneme_eval::scalingstages::environment::VaultStorage::in_mountinfo(
+        mneme_eval::entry::scalingstages::environment::VaultStorage::in_mountinfo(
             mountinfo,
             std::path::Path::new(path),
         )
@@ -1427,20 +1448,21 @@ fn a_split_or_different_ledger_mount_fails_qualifying_comparison() -> Result {
 45 22 0:40 / /bench rw,relatime shared:20 - zfs fast/bench rw,xattr,posixacl
 46 45 0:41 / /bench/vault-1000/.mneme rw,relatime shared:21 - zfs slow/ledger rw,xattr,posixacl
 ";
-    let record =
-        |report: &mut mneme_eval::scalingstages::schema::MeasureReport, path: &str| -> Result {
-            let storage = mneme_eval::scalingstages::environment::VaultStorage::in_mountinfo(
-                mountinfo,
-                std::path::Path::new(path),
-            )
-            .ok_or_else(|| format!("no mount holds {path}"))?;
-            report.host.filesystem = Some(storage.root.filesystem.clone());
-            report.host.ledger_filesystem = Some(storage.ledger.filesystem.clone());
-            report.host.storage_split = Some(storage.is_split());
-            report.host.storage_id = Some(storage.storage_id());
-            Ok(())
-        };
-    let ratio_statuses = |verdict: &mneme_eval::scalingstages::policy::GateVerdict| {
+    let record = |report: &mut mneme_eval::entry::scalingstages::schema::MeasureReport,
+                  path: &str|
+     -> Result {
+        let storage = mneme_eval::entry::scalingstages::environment::VaultStorage::in_mountinfo(
+            mountinfo,
+            std::path::Path::new(path),
+        )
+        .ok_or_else(|| format!("no mount holds {path}"))?;
+        report.host.filesystem = Some(storage.root.filesystem.clone());
+        report.host.ledger_filesystem = Some(storage.ledger.filesystem.clone());
+        report.host.storage_split = Some(storage.is_split());
+        report.host.storage_id = Some(storage.storage_id());
+        Ok(())
+    };
+    let ratio_statuses = |verdict: &mneme_eval::entry::scalingstages::policy::GateVerdict| {
         verdict
             .outcomes
             .iter()
@@ -1448,7 +1470,7 @@ fn a_split_or_different_ledger_mount_fails_qualifying_comparison() -> Result {
             .map(|outcome| outcome.status)
             .collect::<Vec<_>>()
     };
-    let diagnostic = vec![mneme_eval::scalingstages::policy::RuleStatus::Diagnostic; 5];
+    let diagnostic = vec![mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic; 5];
 
     let [mut baseline, mut middle, mut scaled] = flat()?;
     record(&mut baseline, "/bench/vault-1000")?;
@@ -1463,7 +1485,7 @@ fn a_split_or_different_ledger_mount_fails_qualifying_comparison() -> Result {
     )?;
     require(
         problems(&scaled).is_empty()
-            && mneme_eval::scalingstages::policy::FROZEN_RULE
+            && mneme_eval::entry::scalingstages::policy::FROZEN_RULE
                 .validate(&baseline, 1_000)
                 .is_ok(),
         "derived storage records are well-formed",
@@ -1496,7 +1518,7 @@ fn a_split_or_different_ledger_mount_fails_qualifying_comparison() -> Result {
     require(
         !verdict.passed
             && ratio_statuses(&verdict) == diagnostic
-            && tail.status == mneme_eval::scalingstages::policy::RuleStatus::Diagnostic,
+            && tail.status == mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic,
         "a split layout is a diagnostic even when every tier records one storage digest",
     )?;
 
@@ -1515,25 +1537,98 @@ fn a_split_or_different_ledger_mount_fails_qualifying_comparison() -> Result {
 }
 
 #[test]
+fn a_mount_beneath_the_vault_splits_its_storage() -> Result {
+    // The 1,000-note vault root and its .mneme ledger share the benchmark
+    // dataset with the other tiers, but the blobs a timed commit stages sit
+    // on a slower child dataset mounted inside the ledger.
+    let mountinfo = "\
+22 1 0:21 / / rw,relatime shared:1 - zfs zroot/root rw,xattr,posixacl
+45 22 0:40 / /bench rw,relatime shared:20 - zfs fast/bench rw,xattr,posixacl
+46 45 0:41 / /bench/vault-1000/.mneme/blobs rw,relatime shared:21 - zfs slow/blobs rw,xattr,posixacl
+";
+    let storage = |path: &str| {
+        mneme_eval::entry::scalingstages::environment::VaultStorage::in_mountinfo(
+            mountinfo,
+            std::path::Path::new(path),
+        )
+        .ok_or_else(|| format!("no mount holds {path}"))
+    };
+    let nested = storage("/bench/vault-1000")?;
+    require(
+        nested.root.source == "fast/bench"
+            && nested.ledger == nested.root
+            && nested.has_nested_mount
+            && nested.is_split(),
+        "a dataset at .mneme/blobs splits a vault whose root and ledger share a mount",
+    )?;
+    let sibling = storage("/bench/vault-100")?;
+    require(
+        !sibling.has_nested_mount && !sibling.is_split(),
+        "a mount beneath another vault whose name extends this one's does not split it",
+    )?;
+
+    let [mut baseline, mut middle, mut scaled] = flat()?;
+    for (report, path) in [
+        (&mut baseline, "/bench/vault-1000"),
+        (&mut middle, "/bench/vault-10000"),
+        (&mut scaled, "/bench/vault-100000"),
+    ] {
+        let tier = storage(path)?;
+        report.host.storage_split = Some(tier.is_split());
+        report.host.storage_id = Some(tier.storage_id());
+    }
+    require(
+        baseline.host.storage_id == middle.host.storage_id
+            && middle.host.storage_id == scaled.host.storage_id
+            && baseline.host.storage_split == Some(true)
+            && middle.host.storage_split == Some(false),
+        "the nested mount leaves the digest alone, so only the split reading tells it apart",
+    )?;
+    require(
+        mneme_eval::entry::scalingstages::policy::FROZEN_RULE
+            .validate(&baseline, 1_000)
+            .is_ok(),
+        "a nested-mount storage record is well-formed",
+    )?;
+    let mut unsplit = baseline.clone();
+    unsplit.host.storage_split = Some(false);
+    require(
+        gate(&[unsplit, middle.clone(), scaled.clone()]).passed,
+        "the same tiers qualify when the 1,000-note vault has no nested mount",
+    )?;
+    let verdict = gate(&[baseline, middle, scaled]);
+    let ratios: Vec<_> = verdict
+        .outcomes
+        .iter()
+        .filter(|outcome| outcome.rule == "p50_ratio")
+        .map(|outcome| outcome.status)
+        .collect();
+    require(
+        !verdict.passed
+            && ratios == vec![mneme_eval::entry::scalingstages::policy::RuleStatus::Diagnostic; 5],
+        "a 1,000-note vault with a nested mount makes every ratio a diagnostic",
+    )
+}
+
+#[test]
 fn an_observed_snapshot_count_is_rejected() -> Result {
     let [baseline, middle, scaled] = flat()?;
     let mut value = serde_json::to_value(&scaled)?;
-    let refresh = mneme_eval::scalingstages::schema::OPERATIONS
+    let refresh = mneme_eval::entry::scalingstages::schema::OPERATIONS
         .iter()
         .position(|name| *name == "refresh")
         .ok_or("refresh")?;
     *value
         .pointer_mut(&format!("/operations/{refresh}/calls/1/snapshot_builds"))
         .ok_or("a timed call")? = serde_json::json!({ "observed": 0 });
-    let forged: mneme_eval::scalingstages::schema::MeasureReport = serde_json::from_value(value)?;
+    let forged: mneme_eval::entry::scalingstages::schema::MeasureReport =
+        serde_json::from_value(value)?;
     require(
         forged
             .operation("refresh")
             .and_then(|operation| operation.calls.get(1))
             .map(|call| call.snapshot_builds)
-            == Some(mneme_eval::scalingstages::schema::SnapshotCount::Observed(
-                0,
-            )),
+            == Some(mneme_eval::entry::scalingstages::schema::SnapshotCount::Observed(0)),
         "the forged count parses",
     )?;
     require(
@@ -1599,7 +1694,7 @@ fn the_gate_requires_one_build_and_protocol() -> Result {
         let mut calls = operation.calls.clone();
         calls.insert(
             0,
-            mneme_eval::scalingstages::schema::CallRecord {
+            mneme_eval::entry::scalingstages::schema::CallRecord {
                 warmup: true,
                 ..calls.first().cloned().ok_or("a call")?
             },
@@ -1610,7 +1705,7 @@ fn the_gate_requires_one_build_and_protocol() -> Result {
                 call.target = Some(path.clone());
             }
         }
-        *operation = mneme_eval::scalingstages::schema::OperationReport::from_calls(
+        *operation = mneme_eval::entry::scalingstages::schema::OperationReport::from_calls(
             &operation.operation,
             calls,
             None,

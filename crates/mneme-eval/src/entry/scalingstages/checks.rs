@@ -191,11 +191,9 @@ impl SourceTree<'_> {
         let dirty = match self.dirty {
             Some(false) => None,
             Some(true) => Some(format!(
-                "tracked {name} sources differed from their revision"
+                "{name} sources differed from their revision (a modified or untracked file)"
             )),
-            None => Some(format!(
-                "whether tracked {name} sources were clean is unknown"
-            )),
+            None => Some(format!("whether {name} sources were clean is unknown")),
         };
         unknown.into_iter().chain(dirty)
     }

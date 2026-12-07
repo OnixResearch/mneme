@@ -28,7 +28,6 @@ pub mod interpretation;
 pub mod reader;
 mod receipts;
 pub mod runmanifest;
-pub mod scalingstages;
 mod standin;
 pub mod suites;
 pub mod summary;

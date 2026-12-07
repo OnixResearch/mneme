@@ -2,10 +2,6 @@
 
 type Result<T, E = Box<dyn std::error::Error>> = super::Result<T, E>;
 
-const ENGINE_SOURCE: &str = "git+https://github.com/OnixResearch/mneme-core.git?rev=";
-
-const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
-
 /// The domain separating this tool's host identity from other digests of the
 /// machine id.
 const HOST_ID_DOMAIN: &str = "mneme.first-journey-host\0";
@@ -32,12 +28,13 @@ pub struct BuildIdentity {
     pub source_origin: SourceOrigin,
     /// The app's revision when the build script last ran for this build.
     pub build_source_rev: String,
-    /// Whether tracked files differed from that HEAD at the same time.
+    /// Whether the app's working tree differed from that HEAD at the same
+    /// time: a modified tracked file or an untracked file that is not ignored.
     pub build_source_dirty: Option<bool>,
     /// The revision of the `vendor/rats` path dependency the build compiled.
     pub rats_rev: String,
-    /// Whether any tracked file of the `vendor/rats` working tree differed
-    /// from that revision.
+    /// Whether the `vendor/rats` working tree differed from that revision: a
+    /// modified tracked file or an untracked file that is not ignored.
     pub rats_dirty: Option<bool>,
     /// The rats revision `flake.nix` pins.
     pub rats_pinned_rev: String,
@@ -80,7 +77,8 @@ pub struct HostMetadata {
     /// directory, which serves the timed commits.
     pub ledger_filesystem: Option<String>,
     /// Whether the vault root and its `.mneme` ledger are on different mounts
-    /// or devices; `None` when either mount is unknown.
+    /// or devices, or any mount sits beneath either of them (such as a dataset
+    /// at `.mneme/blobs`); `None` when either mount is unknown.
     pub storage_split: Option<bool>,
     /// [`VaultStorage::storage_id`]: SHA-256 of this tool's domain and the
     /// file system type and source (for ZFS, the dataset) of both the vault
@@ -100,7 +98,7 @@ impl BuildIdentity {
         let source = compiled_source();
         Ok(BuildIdentity {
             executable_sha256: format!("{:x}", sha2::Digest::finalize(hasher)),
-            compiled_engine_rev: engine_revision().unwrap_or(super::UNKNOWN).to_owned(),
+            compiled_engine_rev: env!("MNEME_BUILD_ENGINE_REV").to_owned(),
             source_origin: source.origin,
             build_source_rev: source.app_rev.to_owned(),
             build_source_dirty: source.app_dirty,
@@ -118,7 +116,7 @@ struct CompiledSource {
     origin: SourceOrigin,
     /// The app's revision.
     app_rev: &'static str,
-    /// Whether the app's tracked files differed from `app_rev`.
+    /// Whether the app's working tree differed from `app_rev`.
     app_dirty: Option<bool>,
     /// The `vendor/rats` revision the build compiled.
     rats_rev: &'static str,
@@ -156,16 +154,27 @@ fn compiled_source() -> CompiledSource {
 
 impl HostMetadata {
     /// Capture the host identity for a run of `executable` against `vault`,
-    /// including the mounts holding the vault root and its `.mneme` ledger.
+    /// including the mounts holding the vault root and its `.mneme` ledger
+    /// and any mount beneath either.
     pub fn capture(vault: &std::path::Path, executable: &std::path::Path) -> Result<Self> {
         let nanos = mneme_store::Clock::now(&mneme_store::SystemClock).nanos();
-        let root = mount_of(vault);
-        let ledger = mount_of(&vault.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY));
-        let filesystem = root.as_ref().map(|mount| mount.filesystem.clone());
-        let ledger_filesystem = ledger.as_ref().map(|mount| mount.filesystem.clone());
+        let mountinfo = std::fs::read_to_string(MOUNTINFO_FILE).unwrap_or_default();
+        let root = mountinfo_path(vault);
+        let ledger = mountinfo_path(&vault.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY));
         let storage = root
-            .zip(ledger)
-            .map(|(root, ledger)| VaultStorage { root, ledger });
+            .as_deref()
+            .zip(ledger.as_deref())
+            .and_then(|(root, ledger)| VaultStorage::of_paths(&mountinfo, root, ledger));
+        let (filesystem, ledger_filesystem) = match &storage {
+            Some(storage) => (
+                Some(storage.root.filesystem.clone()),
+                Some(storage.ledger.filesystem.clone()),
+            ),
+            None => (
+                filesystem_of(&mountinfo, root.as_deref()),
+                filesystem_of(&mountinfo, ledger.as_deref()),
+            ),
+        };
         debug_assert!(
             storage.is_none() || filesystem.is_some(),
             "a known storage layout has a known vault-root file system"
@@ -201,16 +210,6 @@ fn host_id() -> Option<String> {
     ))
 }
 
-/// The mneme-core revision the build's lockfile pins.
-fn engine_revision() -> Option<&'static str> {
-    CARGO_LOCK.lines().find_map(|line| {
-        let start = line.find(ENGINE_SOURCE)?.checked_add(ENGINE_SOURCE.len())?;
-        let rest = line.get(start..)?;
-        let hash = rest.get(rest.find('#')?.checked_add(1)?..)?;
-        hash.split('"').next()
-    })
-}
-
 /// The mount holding a path, from Linux mountinfo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mount {
@@ -224,11 +223,15 @@ pub struct Mount {
 
 /// The two mounts serving a vault's timed I/O: the one holding the vault
 /// root (its note files) and the one holding its `.mneme` ledger directory
-/// (its commits).
+/// (its commits), and whether any other mount sits beneath either of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaultStorage {
     pub root: Mount,
     pub ledger: Mount,
+    /// Whether any mount point lies strictly beneath the vault root or its
+    /// ledger directory, such as a dataset mounted at `.mneme/blobs`, so some
+    /// of the timed I/O is served by storage neither mount above names.
+    pub has_nested_mount: bool,
 }
 
 impl VaultStorage {
@@ -236,9 +239,19 @@ impl VaultStorage {
     /// mountinfo spells it, as `mountinfo` describes it.
     pub fn in_mountinfo(mountinfo: &str, vault: &std::path::Path) -> Option<Self> {
         let ledger = vault.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY);
+        Self::of_paths(mountinfo, vault, &ledger)
+    }
+
+    /// The storage of a vault root and ledger directory, both absolute paths
+    /// spelled as mountinfo spells them; `None` when either mount is unknown
+    /// or a mountinfo line is malformed.
+    fn of_paths(mountinfo: &str, root: &std::path::Path, ledger: &std::path::Path) -> Option<Self> {
+        let has_nested_mount =
+            has_mount_beneath(mountinfo, root)? || has_mount_beneath(mountinfo, ledger)?;
         Some(VaultStorage {
-            root: mount_in(mountinfo, vault)?,
-            ledger: mount_in(mountinfo, &ledger)?,
+            root: mount_in(mountinfo, root)?,
+            ledger: mount_in(mountinfo, ledger)?,
+            has_nested_mount,
         })
     }
 
@@ -258,17 +271,18 @@ impl VaultStorage {
     }
 
     /// Whether the vault root and its ledger are on different mounts or
-    /// devices, so the timed note-file and commit I/O are served by
-    /// different storage.
+    /// devices, or another mount sits beneath either, so the timed note-file
+    /// and commit I/O are served by more than one storage.
     pub fn is_split(&self) -> bool {
         let (root, ledger) = (&self.root, &self.ledger);
-        [
-            (&root.device, &ledger.device),
-            (&root.filesystem, &ledger.filesystem),
-            (&root.source, &ledger.source),
-        ]
-        .into_iter()
-        .any(|(root_field, ledger_field)| root_field != ledger_field)
+        self.has_nested_mount
+            || [
+                (&root.device, &ledger.device),
+                (&root.filesystem, &ledger.filesystem),
+                (&root.source, &ledger.source),
+            ]
+            .into_iter()
+            .any(|(root_field, ledger_field)| root_field != ledger_field)
     }
 }
 
@@ -293,26 +307,34 @@ struct MountLine<'a> {
     source: &'a str,
 }
 
-/// The mount in `mountinfo` holding `path`, an absolute path spelled as
-/// mountinfo spells it (octal escapes): the longest matching mount point,
-/// the last mounted on a tie.
-pub fn mount_in(mountinfo: &str, path: &std::path::Path) -> Option<Mount> {
-    let mut best: Option<MountLine<'_>> = None;
-    for line in mountinfo.lines() {
+impl<'a> MountLine<'a> {
+    /// The fields of one mountinfo line, or `None` when it is malformed.
+    fn parse(line: &'a str) -> Option<Self> {
         let (mount, rest) = line.split_once(" - ")?;
         let mut fields = mount.split(' ');
         let device = fields.nth(2)?;
         let point = fields.nth(1)?;
         let mut fields = rest.split(' ');
         let (filesystem, source) = (fields.next()?, fields.next()?);
-        let is_longer = best.is_none_or(|best| point.len() >= best.point.len());
-        if is_longer && path.starts_with(point) {
-            best = Some(MountLine {
-                point,
-                device,
-                filesystem,
-                source,
-            });
+        Some(MountLine {
+            point,
+            device,
+            filesystem,
+            source,
+        })
+    }
+}
+
+/// The mount in `mountinfo` holding `path`, an absolute path spelled as
+/// mountinfo spells it (octal escapes): the longest matching mount point,
+/// the last mounted on a tie.
+pub fn mount_in(mountinfo: &str, path: &std::path::Path) -> Option<Mount> {
+    let mut best: Option<MountLine<'_>> = None;
+    for line in mountinfo.lines() {
+        let mount = MountLine::parse(line)?;
+        let is_longer = best.is_none_or(|best| mount.point.len() >= best.point.len());
+        if is_longer && path.starts_with(mount.point) {
+            best = Some(mount);
         }
     }
     let best = best?;
@@ -331,9 +353,21 @@ pub fn mount_in(mountinfo: &str, path: &std::path::Path) -> Option<Mount> {
     })
 }
 
-/// The mount holding `path` on this host.
-fn mount_of(path: &std::path::Path) -> Option<Mount> {
-    let path = mountinfo_spelling(&std::fs::canonicalize(path).ok()?)?;
-    let mountinfo = std::fs::read_to_string(MOUNTINFO_FILE).ok()?;
-    mount_in(&mountinfo, std::path::Path::new(&path))
+/// Whether any mount point in `mountinfo` lies strictly beneath `path`, both
+/// spelled as mountinfo spells paths; `None` when a line is malformed.
+fn has_mount_beneath(mountinfo: &str, path: &std::path::Path) -> Option<bool> {
+    mountinfo.lines().try_fold(false, |is_found, line| {
+        let point = std::path::Path::new(MountLine::parse(line)?.point);
+        Some(is_found || (point != path && point.starts_with(path)))
+    })
+}
+
+/// `path` with symlinks resolved, spelled as mountinfo spells paths.
+fn mountinfo_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    mountinfo_spelling(&std::fs::canonicalize(path).ok()?).map(std::path::PathBuf::from)
+}
+
+/// The file system type of the mount holding `path` in `mountinfo`.
+fn filesystem_of(mountinfo: &str, path: Option<&std::path::Path>) -> Option<String> {
+    mount_in(mountinfo, path?).map(|mount| mount.filesystem)
 }

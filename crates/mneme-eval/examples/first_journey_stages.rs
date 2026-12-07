@@ -2,12 +2,12 @@
 //! See docs/benchmarks.md, section "Flat-curve scaling gate (#169)".
 //!
 //! This is the process boundary: it reads the command line and names the
-//! running executable, and passes both into `mneme_eval::scalingstages`.
+//! running executable, and passes both into `mneme_eval::entry::scalingstages`.
 #![forbid(unsafe_code)]
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 type Flags = std::collections::BTreeMap<&'static str, std::ffi::OsString>;
-type Report = mneme_eval::scalingstages::schema::MeasureReport;
+type Report = mneme_eval::entry::scalingstages::schema::MeasureReport;
 
 const USAGE: &str = "usage:
   first-journey-stages seed --vault DIR --notes N [--seed U64] [--json PATH]
@@ -87,13 +87,13 @@ fn execute(arguments: &[std::ffi::OsString]) -> Result<bool> {
 
 fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--notes", "--seed", "--json"])?;
-    let options = mneme_eval::scalingstages::corpus::SeedOptions {
+    let options = mneme_eval::entry::scalingstages::corpus::SeedOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         notes: number(&flags, "--notes", None)?,
         seed: number(&flags, "--seed", Some(DEFAULT_SEED))?,
         executable: std::env::current_exe()?,
     };
-    let receipt = mneme_eval::scalingstages::corpus::seed_vault(&options)?;
+    let receipt = mneme_eval::entry::scalingstages::corpus::seed_vault(&options)?;
     write_json(path(&flags, "--json").as_deref(), &receipt)?;
     Ok(true)
 }
@@ -103,13 +103,13 @@ fn seed(arguments: &[std::ffi::OsString]) -> Result<bool> {
 /// `gate` decides the rule.
 fn measure(arguments: &[std::ffi::OsString]) -> Result<bool> {
     let flags = flags(arguments, &["--vault", "--warmup", "--samples", "--json"])?;
-    let options = mneme_eval::scalingstages::profiler::MeasureOptions {
+    let options = mneme_eval::entry::scalingstages::profiler::MeasureOptions {
         vault: path(&flags, "--vault").ok_or("--vault is required")?,
         warmup: number(&flags, "--warmup", Some(DEFAULT_WARMUP))?,
         samples: number(&flags, "--samples", Some(DEFAULT_SAMPLES))?,
         executable: std::env::current_exe()?,
     };
-    let report = mneme_eval::scalingstages::profiler::measure_vault(&options)?;
+    let report = mneme_eval::entry::scalingstages::profiler::measure_vault(&options)?;
     let output = path(&flags, "--json");
     match output.as_deref() {
         Some(output) => {
@@ -137,11 +137,11 @@ fn tier_report(flags: &Flags, flag: &str) -> Option<Result<Report, String>> {
 
 fn input(
     report: Option<&Result<Report, String>>,
-) -> mneme_eval::scalingstages::policy::TierInput<'_> {
+) -> mneme_eval::entry::scalingstages::policy::TierInput<'_> {
     match report {
-        None => mneme_eval::scalingstages::policy::TierInput::Missing,
-        Some(Err(error)) => mneme_eval::scalingstages::policy::TierInput::Unreadable(error),
-        Some(Ok(report)) => mneme_eval::scalingstages::policy::TierInput::Report(report),
+        None => mneme_eval::entry::scalingstages::policy::TierInput::Missing,
+        Some(Err(error)) => mneme_eval::entry::scalingstages::policy::TierInput::Unreadable(error),
+        Some(Ok(report)) => mneme_eval::entry::scalingstages::policy::TierInput::Report(report),
     }
 }
 
@@ -157,7 +157,7 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
         tier_report(&flags, "--tier-100k"),
     ];
     let [baseline, middle, scaled] = &reports;
-    let rule = mneme_eval::scalingstages::policy::FROZEN_RULE;
+    let rule = mneme_eval::entry::scalingstages::policy::FROZEN_RULE;
     let verdict = rule.evaluate([
         input(baseline.as_ref()),
         input(middle.as_ref()),
@@ -181,7 +181,7 @@ fn gate(arguments: &[std::ffi::OsString]) -> Result<bool> {
     Ok(verdict.passed)
 }
 
-fn print_outcome(label: &str, outcome: &mneme_eval::scalingstages::policy::RuleOutcome) {
+fn print_outcome(label: &str, outcome: &mneme_eval::entry::scalingstages::policy::RuleOutcome) {
     let value = |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
     println!(
         "{label} {:<12} {:<17} notes {:>6} observed {:>12} limit {:>12} {:?}: {}",
@@ -233,7 +233,7 @@ fn print_header(report: &Report) {
 }
 
 /// What built the executable that measured the tier.
-fn print_build(build: &mneme_eval::scalingstages::environment::BuildIdentity) {
+fn print_build(build: &mneme_eval::entry::scalingstages::environment::BuildIdentity) {
     println!(
         "build {}{} ({:?}) | rats {}{} pin {} | engine {} | exe sha256 {}",
         build.build_source_rev,
@@ -248,19 +248,19 @@ fn print_build(build: &mneme_eval::scalingstages::environment::BuildIdentity) {
 }
 
 /// One operation's percentiles.
-fn print_operation(operation: &mneme_eval::scalingstages::schema::OperationReport) {
+fn print_operation(operation: &mneme_eval::entry::scalingstages::schema::OperationReport) {
     println!(
         "{:<17} p50 {:>11} ms  p95 {:>11} ms  admitted {}/{}",
         operation.operation,
-        mneme_eval::scalingstages::profiler::display_ms(operation.p50_ns),
-        mneme_eval::scalingstages::profiler::display_ms(operation.p95_ns),
+        mneme_eval::entry::scalingstages::profiler::display_ms(operation.p50_ns),
+        mneme_eval::entry::scalingstages::profiler::display_ms(operation.p95_ns),
         operation.admitted_calls,
         operation.calls.len(),
     );
 }
 
 /// The stage diagnostic of one operation's median call.
-fn print_diagnostic(diagnostic: &mneme_eval::scalingstages::schema::StageDiagnostic) {
+fn print_diagnostic(diagnostic: &mneme_eval::entry::scalingstages::schema::StageDiagnostic) {
     let reads = diagnostic
         .replayed_snapshot_reads
         .map_or("uncounted".to_owned(), |reads| reads.to_string());
@@ -268,7 +268,7 @@ fn print_diagnostic(diagnostic: &mneme_eval::scalingstages::schema::StageDiagnos
         .stages
         .iter()
         .map(|stage| {
-            let elapsed = mneme_eval::scalingstages::profiler::display_ms(stage.elapsed_ns);
+            let elapsed = mneme_eval::entry::scalingstages::profiler::display_ms(stage.elapsed_ns);
             format!("{}×{} {elapsed}", stage.stage, stage.calls)
         })
         .collect();
@@ -289,7 +289,7 @@ fn print_summary(report: &Report) {
             print_diagnostic(diagnostic);
         }
     }
-    for outcome in mneme_eval::scalingstages::policy::FROZEN_RULE.tier_checks(report) {
+    for outcome in mneme_eval::entry::scalingstages::policy::FROZEN_RULE.tier_checks(report) {
         print_outcome("tier diagnostic", &outcome);
     }
     println!("the gate needs all three tiers: run `first-journey-stages gate`");
