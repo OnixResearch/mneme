@@ -6,10 +6,10 @@
 //! [`Format`](crate::Format). In AsciiDoc, listing (`----`), literal (`....`)
 //! and passthrough (`++++`) blocks are verbatim, and comment blocks (`////`)
 //! are comments, until the same delimiter closes them. In Markdown, fenced code
-//! is verbatim from the fence [`crate::fence`] opens to the one that closes
-//! it, and front matter between `---` lines on the first line is an attribute
-//! block. Every marker the scanner looks for is ASCII, so every range starts
-//! and ends on a character boundary.
+//! is verbatim from the fence [`crate::fence::Scanner`] opens to the one that
+//! closes it, and front matter between `---` lines on the first line is an
+//! attribute block. Every marker the scanner looks for is ASCII, so every
+//! range starts and ends on a character boundary.
 
 /// What a highlighted range is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +52,7 @@ impl LineState {
         LineState {
             format,
             open: None,
+            markdown: crate::fence::Scanner::default(),
             is_first_line: true,
         }
     }
@@ -59,9 +60,20 @@ impl LineState {
     /// The state after a line that leaves `open` open.
     fn after(self, open: Option<Fence>) -> LineState {
         LineState {
-            format: self.format,
             open,
             is_first_line: false,
+            ..self
+        }
+    }
+
+    /// The state after a Markdown line outside front matter that leaves
+    /// `markdown` as its fenced code state.
+    fn after_markdown(self, markdown: crate::fence::Scanner) -> LineState {
+        LineState {
+            open: None,
+            markdown,
+            is_first_line: false,
+            ..self
         }
     }
 }
@@ -78,12 +90,16 @@ pub struct Span {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LineState {
     format: crate::Format,
+    /// An open AsciiDoc delimited block or Markdown front matter.
     open: Option<Fence>,
+    /// The containers and fenced code block of a Markdown line.
+    markdown: crate::fence::Scanner,
     /// Only the first line of a Markdown source can open front matter.
     is_first_line: bool,
 }
 
-/// An open verbatim or comment block and the delimiter that closes it.
+/// An open AsciiDoc verbatim or comment block, or Markdown front matter, and
+/// the delimiter that closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Fence {
     character: u8,
@@ -143,11 +159,14 @@ fn asciidoc_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
 
 /// Highlight one Markdown line that starts in `state`.
 fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
-    if let Some(fence) = state.open {
-        if markdown_closes(fence, line) {
+    if let Some(front_matter) = state.open {
+        if matches!(line.trim(), "---" | "...") {
             return (whole_line(line, Category::Delimiter), state.after(None));
         }
-        return (whole_line(line, fence.category), state.after(Some(fence)));
+        return (
+            whole_line(line, front_matter.category),
+            state.after(Some(front_matter)),
+        );
     }
     if state.is_first_line && line.trim_end() == "---" {
         let front_matter = Fence {
@@ -160,35 +179,15 @@ fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
             state.after(Some(front_matter)),
         );
     }
-    if let Some(fence) = markdown_fence(line) {
-        return (
-            whole_line(line, Category::Delimiter),
-            state.after(Some(fence)),
-        );
-    }
-    (markdown_line(line), state.after(None))
-}
-
-/// The code fence `line` opens, when it opens one.
-fn markdown_fence(line: &str) -> Option<Fence> {
-    crate::fence::Fence::open(line).map(|fence| Fence {
-        character: fence.character,
-        length: fence.length,
-        category: Category::Verbatim,
-    })
-}
-
-/// Whether `line` closes `fence`: front matter closes at `---` or `...`, code
-/// where [`crate::fence::Fence::closes`] says.
-fn markdown_closes(fence: Fence, line: &str) -> bool {
-    if fence.category == Category::Attribute {
-        return matches!(line.trim(), "---" | "...");
-    }
-    crate::fence::Fence {
-        character: fence.character,
-        length: fence.length,
-    }
-    .closes(line)
+    let mut markdown = state.markdown;
+    let spans = match markdown.line(line) {
+        crate::fence::Line::Open { .. } | crate::fence::Line::Close => {
+            whole_line(line, Category::Delimiter)
+        }
+        crate::fence::Line::Code { .. } => whole_line(line, Category::Verbatim),
+        crate::fence::Line::Text => markdown_line(line),
+    };
+    (spans, state.after_markdown(markdown))
 }
 
 /// Highlight a Markdown line outside fenced code and front matter.

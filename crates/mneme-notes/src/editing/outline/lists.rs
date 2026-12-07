@@ -182,30 +182,23 @@ pub(crate) fn innermost(lines: &[&str], code: &[bool], line: usize) -> Option<It
     None
 }
 
-/// Which lines are fenced code or front matter, where nothing is an item.
+/// Which lines are fenced code or front matter, where nothing is an item. A
+/// list item whose marker line opens a fence is still an item.
 pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
     let mut code = Vec::with_capacity(lines.len());
     let mut is_front = lines.first().is_some_and(|first| first.trim_end() == "---");
-    let mut fence: Option<crate::fence::Fence> = None;
+    let mut scanner = crate::fence::Scanner::default();
     for (index, text) in lines.iter().enumerate() {
-        let trimmed = text.trim();
         if is_front {
             code.push(true);
-            is_front = index == 0 || !matches!(trimmed, "---" | "...");
+            is_front = index == 0 || !matches!(text.trim(), "---" | "...");
             continue;
         }
-        match fence {
-            Some(open) => {
-                code.push(true);
-                if open.closes(trimmed) {
-                    fence = None;
-                }
-            }
-            None => {
-                fence = super::markdown_fence(text.trim_start());
-                code.push(fence.is_some());
-            }
-        }
+        code.push(match scanner.line(text) {
+            crate::fence::Line::Open { .. } => !super::is_markdown_list_item(text),
+            crate::fence::Line::Code { .. } | crate::fence::Line::Close => true,
+            crate::fence::Line::Text => false,
+        });
     }
     code
 }

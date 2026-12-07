@@ -26,7 +26,6 @@ pub(super) fn parse(source: &str) -> super::RawParse {
 
 /// An open fenced code block.
 struct Fence {
-    marker: mneme_notes::fence::Fence,
     language: Option<String>,
     lines: Vec<String>,
 }
@@ -55,6 +54,8 @@ struct Reader {
     quote: Vec<String>,
     table: Vec<String>,
     fence: Option<Fence>,
+    /// The containers and fenced code of the body lines read so far.
+    markdown: mneme_notes::fence::Scanner,
     display_math: Option<(String, String)>,
     footnotes: Vec<super::FootnoteDefinition>,
     region: Region,
@@ -70,6 +71,7 @@ impl Reader {
             quote: Vec::new(),
             table: Vec::new(),
             fence: None,
+            markdown: mneme_notes::fence::Scanner::default(),
             display_math: None,
             footnotes: Vec::new(),
             region: Region::Body,
@@ -79,20 +81,21 @@ impl Reader {
 
     fn line(&mut self, index: usize, line: &str) {
         let trimmed = line.trim();
-        if self.fenced_line(line, trimmed) || self.hidden_line(index, trimmed) {
+        if self.fenced_line(line) || self.hidden_line(index, trimmed) {
             return;
         }
         if self.display_math.is_some() || trimmed.starts_with("$$") {
             self.math_line(trimmed);
             return;
         }
+        let kind = self.markdown.line(line);
         if trimmed.is_empty() {
             self.flush();
             return;
         }
-        if let Some(fence) = fence_open(trimmed) {
+        if let mneme_notes::fence::Line::Open { info, .. } = kind {
             self.flush();
-            self.fence = Some(fence);
+            self.fence = Some(fence_open(line.get(info..).unwrap_or_default()));
             return;
         }
         if let Some((level, text)) = heading(trimmed) {
@@ -150,13 +153,16 @@ impl Reader {
         }
     }
 
-    /// Collect a line inside fenced code, closing it at its own fence.
-    fn fenced_line(&mut self, line: &str, trimmed: &str) -> bool {
+    /// Collect a line inside fenced code, without its container prefix or the
+    /// opening fence's indentation, closing the block at its own fence.
+    fn fenced_line(&mut self, line: &str) -> bool {
         let Some(fence) = self.fence.as_mut() else {
             return false;
         };
-        if !fence.marker.closes(trimmed) {
-            fence.lines.push(line.to_owned());
+        if let mneme_notes::fence::Line::Code { code } = self.markdown.line(line) {
+            fence
+                .lines
+                .push(line.get(code..).unwrap_or_default().to_owned());
             return true;
         }
         if let Some(fence) = self.fence.take() {
@@ -425,21 +431,18 @@ fn footnote_definition(line: &str) -> Option<(String, String)> {
     Some((label.to_owned(), text.trim().to_owned()))
 }
 
-/// A code fence opening, as the notes core's [`mneme_notes::fence`] rule
-/// decides, and the language its info string names.
-fn fence_open(trimmed: &str) -> Option<Fence> {
-    let marker = mneme_notes::fence::Fence::open(trimmed)?;
-    let info = trimmed.get(marker.length..).unwrap_or_default().trim();
+/// A code block opened by a fence whose info string is `info`, in the
+/// language that string names.
+fn fence_open(info: &str) -> Fence {
     let language = info
         .split_whitespace()
         .next()
         .filter(|language| !language.is_empty())
         .map(|language| language.chars().take(32).collect());
-    Some(Fence {
-        marker,
+    Fence {
         language,
         lines: Vec::new(),
-    })
+    }
 }
 
 /// An ATX heading's level and text: one to six `#`, a space, the text.
@@ -1185,5 +1188,55 @@ mod tests {
             ),
             "an embed shares no line"
         );
+    }
+
+    /// The language and lines of each code block `source` renders.
+    fn code_blocks(source: &str) -> Vec<(Option<String>, Vec<String>)> {
+        parse(source)
+            .blocks
+            .into_iter()
+            .filter_map(|block| {
+                if let super::super::Block::Code {
+                    language, lines, ..
+                } = block
+                {
+                    Some((language, lines))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_run_followed_by_a_no_break_space_keeps_the_fence_open() {
+        assert_eq!(
+            code_blocks("```\ncode\n```\u{a0}\nstill code\n```\nafter\n"),
+            vec![(None, lines(&["code", "```\u{a0}", "still code"]))]
+        );
+    }
+
+    #[test]
+    fn code_lines_lose_the_container_and_up_to_the_opening_indent() {
+        assert_eq!(
+            code_blocks("  ```text\n  two\n    four\n one\nnone\n  ```\n"),
+            vec![(
+                Some("text".to_owned()),
+                lines(&["two", "  four", "one", "none"])
+            )]
+        );
+        assert_eq!(
+            code_blocks("- item\n\n  ```\n  code\n    more\n  ```\n"),
+            vec![(None, lines(&["code", "  more"]))]
+        );
+        assert_eq!(
+            code_blocks("> ```rust\n> let x = 1;\n> ```\n"),
+            vec![(Some("rust".to_owned()), lines(&["let x = 1;"]))]
+        );
+        assert_eq!(code_blocks("\t```\ncode\n"), Vec::new());
     }
 }

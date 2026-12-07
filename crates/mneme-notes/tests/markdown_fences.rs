@@ -2,9 +2,12 @@
 //! core: a fence closes only at a run of its own character at least as long as
 //! the opening run with nothing after it but spaces and tabs, so a shorter run,
 //! the other fence character or a run with an info string inside the block is
-//! code, and nothing in that code is a tag, a link or a block reference.
+//! code, and nothing in that code is a tag, a link or a block reference. A
+//! fence is found inside its list item or block quote, and an inline code span
+//! runs between backtick runs of the same length.
 
 use mneme_notes::Format;
+use mneme_notes::editing::{highlight, outline};
 use mneme_notes::linking::{blocks, rewrite, tags, wiki_links};
 
 /// Four backticks holding triple-backtick lines, then prose.
@@ -13,6 +16,10 @@ const CASE_A: &str = "````md\n```\n#leaked [[Secret Note]] [[Other#^abc123]]\n``
 /// Three backticks holding a ```` ```rust ```` line, then prose.
 const CASE_B: &str =
     "```\n```rust\n#leaked [[Secret Note]] [[Other#^abc123]]\n```\nafter #real [[Real Note]]\n";
+
+/// A run followed by U+00A0 NO-BREAK SPACE inside a fence: not ASCII blank, so
+/// not a closer.
+const NO_BREAK: &str = "```\n#leaked [[Secret Note]]\n```\u{a0}\n#leaked2 [[Other#^abc123]]\n```\nafter #real [[Real Note]]\n";
 
 fn targets(source: &str) -> Vec<String> {
     wiki_links(source, Format::Markdown)
@@ -66,6 +73,108 @@ fn a_longer_run_or_trailing_blanks_close_a_fence() {
 fn a_run_with_a_suffix_does_not_close_a_fence() {
     assert_only_prose(
         "```\n#leaked\n``` trailing\n#leaked2 [[Secret Note]] [[Other#^abc123]]\n```\nafter #real [[Real Note]]\n",
+    );
+}
+
+/// The highlight category of the start of each line of a Markdown `source`.
+fn categories(source: &str) -> Vec<Option<highlight::Category>> {
+    let mut state = highlight::LineState::start(Format::Markdown);
+    source
+        .lines()
+        .map(|line| {
+            let (spans, next) = highlight::scan(state, line);
+            state = next;
+            spans.first().map(|span| span.category)
+        })
+        .collect()
+}
+
+#[test]
+fn a_run_followed_by_a_no_break_space_does_not_close_a_fence() {
+    assert_only_prose(NO_BREAK);
+    assert_only_prose(&NO_BREAK.replace('\n', "\r\n"));
+    let code = "```\n[[Old Name]]\n```\u{a0}\n[[Old Name]]\n```\n";
+    assert_eq!(
+        rewrite::retarget(
+            &format!("{code}[[Old Name]]\n"),
+            Format::Markdown,
+            &|name: &str| name == "Old Name",
+            "New Name"
+        ),
+        Some(format!("{code}[[New Name]]\n"))
+    );
+    use highlight::Category::{Delimiter, Verbatim};
+    assert_eq!(
+        categories(NO_BREAK)[..5],
+        [
+            Some(Delimiter),
+            Some(Verbatim),
+            Some(Verbatim),
+            Some(Verbatim),
+            Some(Delimiter)
+        ]
+    );
+    let headings: Vec<String> =
+        outline::headings("```\n# a\n```\u{a0}\n# b\n```\n# Real\n", Format::Markdown)
+            .into_iter()
+            .map(|heading| heading.text)
+            .collect();
+    assert_eq!(headings, vec!["Real"]);
+    let source = "```\n```\u{a0}\n\ncode\n```\nafter\n";
+    let parts: Vec<&str> = outline::parts(source, Format::Markdown)
+        .into_iter()
+        .filter_map(|range| source.lines().nth(range.start))
+        .collect();
+    assert_eq!(parts, vec!["```", "after"]);
+}
+
+#[test]
+fn fences_open_inside_list_items_and_block_quotes() {
+    assert_only_prose(
+        "- ```\n  #leaked [[Secret Note]] [[Other#^abc123]]\n  ```\nafter #real [[Real Note]]\n",
+    );
+    assert_only_prose(
+        "> ```\n> #leaked [[Secret Note]] [[Other#^abc123]]\n> ```\nafter #real [[Real Note]]\n",
+    );
+    assert_only_prose(
+        "1. item\n   - nested\n\n     ```\n     #leaked [[Secret Note]] [[Other#^abc123]]\n     ```\nafter #real [[Real Note]]\n",
+    );
+    use highlight::Category::{Delimiter, Verbatim};
+    assert_eq!(
+        categories("> ```\n> # code\n> ```\n"),
+        vec![Some(Delimiter), Some(Verbatim), Some(Delimiter)]
+    );
+}
+
+#[test]
+fn fence_indentation_is_ascii_columns_not_any_whitespace() {
+    // A tab reaches column four, so the run is in an indented code block, and
+    // other whitespace before a run is content: none of these is a fence.
+    for indent in ["\t", " \t", "    ", "\u{a0}", "\u{3000}"] {
+        let source = format!("{indent}```\nafter #real [[Real Note]]\n");
+        assert_only_prose(&source);
+    }
+    assert_only_prose(
+        "   ```\n#leaked [[Secret Note]] [[Other#^abc123]]\n   ```\nafter #real [[Real Note]]\n",
+    );
+}
+
+#[test]
+fn multi_backtick_code_spans_hide_links_tags_and_block_references() {
+    assert_only_prose(
+        "``[[Secret Note]] #leaked``, ```#leaked2 ``[[Other#^abc123]]`` ```\nafter #real [[Real Note]]\n",
+    );
+    // Runs that no run of their length closes are literal backticks.
+    assert_only_prose("`` ``` [[Real Note]] ` #real\n");
+    let source = "``[[Old Name]]`` and ```[[Old Name]] `` x``` and [[Old Name]]\n";
+    assert_eq!(
+        rewrite::retarget(
+            source,
+            Format::Markdown,
+            &|name: &str| name == "Old Name",
+            "New Name"
+        ),
+        Some(source.replacen("and [[Old Name]]", "and [[New Name]]", 1))
     );
 }
 
@@ -129,25 +238,44 @@ fn backlinks(index: &mneme_notes::vault::NoteIndex, byte: u8) -> Option<Vec<Stri
     })
 }
 
+/// The (note title, line) of each unlinked mention of note `byte`.
+fn mentions(index: &mneme_notes::vault::NoteIndex, byte: u8) -> Option<Vec<(String, usize)>> {
+    index.unlinked_occurrences(id(byte)).map(|report| {
+        report
+            .occurrences
+            .into_iter()
+            .map(|occurrence| (occurrence.note.title, occurrence.line))
+            .collect()
+    })
+}
+
+fn index(
+    notes: Vec<mneme_notes::ports::CatalogNote>,
+) -> Result<mneme_notes::vault::NoteIndex, String> {
+    Ok(mneme_notes::vault::NoteIndex::build(
+        mneme_notes::ports::Catalog {
+            key: mneme_notes::ports::CatalogKey {
+                revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+                generation: 1,
+                scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default")
+                    .map_err(|error| format!("{error:?}"))?,
+            },
+            notes,
+        },
+    ))
+}
+
 #[test]
 fn indexing_fenced_code_derives_no_tag_backlink_edge_or_mention() -> Result<(), String> {
-    let mentions =
+    let mentioning =
         "````\n```\nSecret Note in code\n```\nSecret Note still code\n````\nSecret Note in prose\n";
-    let index = mneme_notes::vault::NoteIndex::build(mneme_notes::ports::Catalog {
-        key: mneme_notes::ports::CatalogKey {
-            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
-            generation: 1,
-            scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default")
-                .map_err(|error| format!("{error:?}"))?,
-        },
-        notes: vec![
-            note(1, "Case", CASE_A),
-            note(2, "Secret Note", "secret\n"),
-            note(3, "Other", "other ^abc123\n"),
-            note(4, "Real Note", "real\n"),
-            note(5, "Mentions", mentions),
-        ],
-    });
+    let index = index(vec![
+        note(1, "Case", CASE_A),
+        note(2, "Secret Note", "secret\n"),
+        note(3, "Other", "other ^abc123\n"),
+        note(4, "Real Note", "real\n"),
+        note(5, "Mentions", mentioning),
+    ])?;
     assert_eq!(index.tags(), vec![("real".to_owned(), 1)]);
     assert_eq!(backlinks(&index, 2), Some(Vec::new()));
     assert_eq!(backlinks(&index, 3), Some(Vec::new()));
@@ -157,13 +285,34 @@ fn indexing_fenced_code_derives_no_tag_backlink_edge_or_mention() -> Result<(), 
         index.links(id(1)).map(|report| report.blocks.len()),
         Some(0)
     );
-    let lines: Option<Vec<(String, usize)>> = index.unlinked_occurrences(id(2)).map(|report| {
-        report
-            .occurrences
-            .into_iter()
-            .map(|occurrence| (occurrence.note.title, occurrence.line))
-            .collect()
-    });
-    assert_eq!(lines, Some(vec![("Mentions".to_owned(), 7)]));
+    assert_eq!(mentions(&index, 2), Some(vec![("Mentions".to_owned(), 7)]));
+    Ok(())
+}
+
+#[test]
+fn indexing_skips_a_no_break_space_closer_and_multi_backtick_code() -> Result<(), String> {
+    let index = index(vec![
+        note(1, "Case", NO_BREAK),
+        note(2, "Secret Note", "secret\n"),
+        note(3, "Other", "other ^abc123\n"),
+        note(4, "Real Note", "real\n"),
+        note(
+            5,
+            "Fenced",
+            "```\nSecret Note in code\n```\u{a0}\nSecret Note still code\n```\nSecret Note in prose\n",
+        ),
+        note(
+            6,
+            "Spans",
+            "``Secret Note`` and ```a `` Secret Note``` code\nSecret Note in prose\n",
+        ),
+    ])?;
+    assert_eq!(index.tags(), vec![("real".to_owned(), 1)]);
+    assert_eq!(backlinks(&index, 2), Some(Vec::new()));
+    assert_eq!(backlinks(&index, 4), Some(vec!["Case".to_owned()]));
+    assert_eq!(
+        mentions(&index, 2),
+        Some(vec![("Fenced".to_owned(), 6), ("Spans".to_owned(), 2)])
+    );
     Ok(())
 }

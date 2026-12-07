@@ -130,20 +130,17 @@ fn device_stem(stem: &str) -> Option<&str> {
         .then_some(original)
 }
 
-/// Whether a note holds an unfinished git merge: a `<<<<<<<` line, then a
-/// `=======` line, then a `>>>>>>>` line, outside fenced code.
-pub fn has_merge_markers(text: &str) -> bool {
-    let mut is_fenced = false;
+/// Whether a note in `format` holds an unfinished git merge: a `<<<<<<<` line,
+/// then a `=======` line, then a `>>>>>>>` line, each on a text line as
+/// [`crate::linking::text_lines`] classifies it, so markers shown as an example
+/// in Markdown fenced code or an AsciiDoc listing are not a merge.
+pub fn has_merge_markers(text: &str, format: crate::Format) -> bool {
     let mut stage: u8 = 0;
-    for line in text.lines() {
+    for (line, is_text) in crate::linking::text_lines(text, format) {
+        if !is_text {
+            continue;
+        }
         let trimmed = line.trim_end();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            is_fenced = !is_fenced;
-            continue;
-        }
-        if is_fenced {
-            continue;
-        }
         stage = match stage {
             0 if is_marker(trimmed, "<<<<<<<") => 1,
             1 if trimmed == "=======" => 2,
@@ -317,12 +314,34 @@ mod tests {
 
     #[test]
     fn merge_markers_need_all_three_lines_outside_code() {
+        let markdown = crate::Format::Markdown;
         let merged = "# Plan\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n";
-        assert!(has_merge_markers(merged));
-        assert!(!has_merge_markers("# Plan\n<<<<<<< HEAD\nours\n=======\n"));
-        assert!(!has_merge_markers("Title\n=======\n\nText >>>>>>> more\n"));
+        assert!(has_merge_markers(merged, markdown));
+        assert!(!has_merge_markers(
+            "# Plan\n<<<<<<< HEAD\nours\n=======\n",
+            markdown
+        ));
+        assert!(!has_merge_markers(
+            "Title\n=======\n\nText >>>>>>> more\n",
+            markdown
+        ));
         let fenced = "```\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n```\n";
-        assert!(!has_merge_markers(fenced));
+        assert!(!has_merge_markers(fenced, markdown));
+    }
+
+    #[test]
+    fn merge_markers_follow_the_shared_fence_and_block_rules() {
+        let markdown = crate::Format::Markdown;
+        let example = "````md\n```\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n```\n````\n";
+        assert!(!has_merge_markers(example, markdown));
+        let real = format!("{example}<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n");
+        assert!(has_merge_markers(&real, markdown));
+        let asciidoc = crate::Format::AsciiDoc;
+        let listing = "----\n<<<<<<< HEAD\na\n....\n=======\nb\n>>>>>>> x\n----\n";
+        assert!(!has_merge_markers(listing, asciidoc));
+        let after_listing =
+            format!("{listing}<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n");
+        assert!(has_merge_markers(&after_listing, asciidoc));
     }
 
     #[test]

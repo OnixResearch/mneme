@@ -62,7 +62,8 @@ pub fn encode(document: &mneme_notes::ink::Document) -> Result<Vec<u8>, String> 
 /// Update ink embeds only. A bare target, ordinary hyperlink, quoted citation,
 /// or target inside code remains pinned to its exact original revision. Code
 /// is what the notes core says it is in `format`: Markdown fenced code, or an
-/// AsciiDoc listing, literal or comment block.
+/// AsciiDoc listing, literal or comment block, and inline code spans matched
+/// by backtick run length as [`mneme_notes::linking::code_spans`] matches them.
 pub fn replace_embeds(
     source: &str,
     format: mneme_notes::Format,
@@ -72,13 +73,15 @@ pub fn replace_embeds(
     let mut output = String::with_capacity(source.len());
     for (line, is_text) in mneme_notes::linking::text_lines(source, format) {
         if is_text {
+            let code = mneme_notes::linking::code_spans(line);
+            let is_code = |at: usize| code.iter().any(|span| span.contains(&at));
             let mut line_copied = 0;
             for (at, _) in line.match_indices(old) {
                 let before = &line[..at];
                 let after = &line[at + old.len()..];
                 let is_asciidoc = (before.ends_with("image::") || before.ends_with("image:"))
                     && after.starts_with('[')
-                    && before.bytes().filter(|byte| *byte == b'`').count() % 2 == 0;
+                    && !is_code(at);
                 let is_markdown = before.ends_with("](")
                     && after.starts_with(')')
                     && before.rfind("![").is_some_and(|start| {
@@ -86,7 +89,8 @@ pub fn replace_embeds(
                         !label.contains("](")
                             && !label.contains('`')
                             && !before[..start].ends_with('\\')
-                            && before[..start].bytes().filter(|byte| *byte == b'`').count() % 2 == 0
+                            && !is_code(start)
+                            && !is_code(at)
                     });
                 if is_asciidoc || is_markdown {
                     output.push_str(&line[line_copied..at]);

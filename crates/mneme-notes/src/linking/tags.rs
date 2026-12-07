@@ -12,12 +12,15 @@ pub const NOTE_TAG_LIMIT: usize = 256;
 /// The tags of one source, lowercase and without `#`, in first-use order.
 ///
 /// At most [`NOTE_TAG_LIMIT`] tags are kept; once that many are found, the
-/// rest of the note is not scanned for more.
+/// rest of the note is not scanned for more, except that Markdown front matter
+/// is still read to its closing delimiter so none of it is taken for prose.
 pub fn of_source(source: &str, format: crate::Format) -> Vec<String> {
     match format {
         crate::Format::Markdown => {
             let (mut tags, body) = of_front_matter(source).unwrap_or_default();
-            of_prose(&source[body..], &mut tags);
+            if !tags.is_full() {
+                of_prose(&source[body..], &mut tags);
+            }
             tags.found
         }
         crate::Format::AsciiDoc => {
@@ -41,17 +44,16 @@ impl Tags {
     }
 
     /// Keep the tag `text` names, unless it is a repeat or the list is full;
-    /// a full list allocates nothing more.
-    fn add(&mut self, text: &str) {
-        if self.is_full() {
-            return;
-        }
-        if let Some(tag) = tag(text)
+    /// a full list allocates nothing more. Whether the list is now full.
+    fn add(&mut self, text: &str) -> bool {
+        if !self.is_full()
+            && let Some(tag) = tag(text)
             && !self.seen.contains(&tag)
         {
             self.seen.insert(tag.clone());
             self.found.push(tag);
         }
+        self.is_full()
     }
 }
 
@@ -68,80 +70,172 @@ fn is_tag_character(character: char) -> bool {
     character.is_alphanumeric() || matches!(character, '_' | '-' | '/')
 }
 
-/// The tags of a comma-separated or bracketed list.
-fn of_list(value: &str, tags: &mut Tags) {
+/// The tags of a comma-separated or bracketed list; whether the list of tags
+/// is now full.
+fn of_list(value: &str, tags: &mut Tags) -> bool {
     let inner = value.trim().trim_start_matches('[').trim_end_matches(']');
-    for item in inner.split(',') {
-        if tags.is_full() {
-            return;
+    of_items(inner, tags)
+}
+
+/// The tags of comma-separated items; whether the list of tags is now full.
+fn of_items(items: &str, tags: &mut Tags) -> bool {
+    items
+        .split(',')
+        .any(|item| tags.add(item.trim().trim_matches(['"', '\''])))
+}
+
+/// Where a front matter line is in the `tags` value.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Sequence {
+    /// Outside it.
+    #[default]
+    Outside,
+    /// In a block list of `- item` lines.
+    Block,
+    /// In a flow list whose closing `]` is still to come.
+    Flow,
+}
+
+/// Whether `line` is `delimiter` at column zero, followed only by ASCII
+/// spaces and tabs before its line ending.
+fn is_delimiter_line(line: &str, delimiter: &str) -> bool {
+    line.trim_end_matches(['\n', '\r'])
+        .trim_end_matches([' ', '\t'])
+        == delimiter
+}
+
+/// `line` up to a YAML comment: a `#` outside quotes at its start or after a
+/// space or tab.
+fn without_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut previous: Option<char> = None;
+    for (index, character) in line.char_indices() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if matches!(character, '"' | '\'') => quote = Some(character),
+            None if character == '#'
+                && previous.is_none_or(|before| matches!(before, ' ' | '\t')) =>
+            {
+                return line.get(..index).unwrap_or(line);
+            }
+            None => {}
         }
-        tags.add(item.trim().trim_matches(['"', '\'']));
+        previous = Some(character);
+    }
+    line
+}
+
+/// The tags of the rest of a flow list, up to its closing `]`, and where the
+/// next line is.
+fn of_flow(text: &str, tags: &mut Tags) -> Sequence {
+    match text.split_once(']') {
+        Some((items, _)) => {
+            of_items(items, tags);
+            Sequence::Outside
+        }
+        None => {
+            of_items(text, tags);
+            Sequence::Flow
+        }
     }
 }
 
+/// The tags one front matter line adds, and where the next line is.
+///
+/// A block list keeps going across blank lines, comment lines and empty `-`
+/// items, and a flow list across lines until its `]`.
+fn of_front_matter_line(line: &str, sequence: Sequence, tags: &mut Tags) -> Sequence {
+    let content = without_comment(line.trim_end_matches(['\n', '\r']));
+    let trimmed = content.trim();
+    match sequence {
+        Sequence::Flow => return of_flow(trimmed, tags),
+        Sequence::Block if trimmed.is_empty() || trimmed == "-" => return Sequence::Block,
+        Sequence::Block => {
+            if let Some(item) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("-\t"))
+            {
+                tags.add(item.trim().trim_matches(['"', '\'']));
+                return Sequence::Block;
+            }
+        }
+        Sequence::Outside => {}
+    }
+    let Some((key, value)) = trimmed.split_once(':') else {
+        return Sequence::Outside;
+    };
+    let key = key.trim();
+    if !key.eq_ignore_ascii_case("tags") && !key.eq_ignore_ascii_case("tag") {
+        return Sequence::Outside;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Sequence::Block;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        return of_flow(rest, tags);
+    }
+    of_list(value, tags);
+    Sequence::Outside
+}
+
 /// The `tags:` of the front matter and the byte where the body starts after
-/// its closing `---` or `...`; `None` without front matter, since an unclosed
-/// block is not front matter. A full tag list stops collecting but not the
-/// search for the closing delimiter, so front matter is never read as prose.
+/// its closing `---` or `...` at column zero; `None` without front matter,
+/// since an unclosed block is not front matter. A full tag list stops
+/// collecting but not the search for the closing delimiter, so front matter is
+/// never read as prose. Each line is read as it streams past, so a list of any
+/// length holds no more than [`NOTE_TAG_LIMIT`] tags.
 fn of_front_matter(source: &str) -> Option<(Tags, usize)> {
     let mut lines = source.split_inclusive('\n');
-    let first = lines.next().filter(|line| line.trim_end() == "---")?;
+    let first = lines.next().filter(|line| is_delimiter_line(line, "---"))?;
     let mut tags = Tags::default();
     let mut offset = first.len();
-    let mut is_in_list = false;
+    let mut sequence = Sequence::Outside;
     for line in lines {
         offset = offset.saturating_add(line.len());
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
+        if is_delimiter_line(line, "---") || is_delimiter_line(line, "...") {
             return Some((tags, offset));
         }
-        if is_in_list && let Some(item) = trimmed.strip_prefix("- ") {
-            tags.add(item.trim_matches(['"', '\'']));
-            continue;
-        }
-        is_in_list = false;
-        let Some((key, value)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.eq_ignore_ascii_case("tags") || key.eq_ignore_ascii_case("tag") {
-            if value.trim().is_empty() {
-                is_in_list = true;
-            } else {
-                of_list(value, &mut tags);
-            }
+        if !tags.is_full() {
+            sequence = of_front_matter_line(line, sequence, &mut tags);
         }
     }
     None
 }
 
-/// The `#tag` words of Markdown prose outside fenced and inline code.
+/// The `#tag` words of Markdown prose outside fenced and inline code, stopping
+/// at the tag that fills the list.
 fn of_prose(body: &str, tags: &mut Tags) {
     for (line, is_text) in super::text_lines(body, crate::Format::Markdown) {
-        if tags.is_full() {
+        if is_text && of_line(line.trim_end_matches(['\n', '\r']), tags) {
             return;
-        }
-        if is_text {
-            of_line(line.trim_end_matches(['\n', '\r']), tags);
         }
     }
 }
 
-/// The `#tag` words of one prose line.
-fn of_line(line: &str, tags: &mut Tags) {
-    let mut is_in_code = false;
+/// The `#tag` words of one prose line outside its inline code spans; whether
+/// the list of tags is now full.
+fn of_line(line: &str, tags: &mut Tags) -> bool {
+    let code = super::code_spans(line);
+    let mut next_code = 0_usize;
     let mut previous: Option<char> = None;
     let mut resume_at = 0_usize;
     for (index, character) in line.char_indices() {
         if index < resume_at {
             continue;
         }
-        if character == '`' {
-            is_in_code = !is_in_code;
+        while code.get(next_code).is_some_and(|span| span.end <= index) {
+            next_code = next_code.saturating_add(1);
+        }
+        if let Some(span) = code.get(next_code).filter(|span| span.start <= index) {
+            previous = Some('`');
+            resume_at = span.end;
+            continue;
         }
         let is_word_start = previous.is_none_or(|before| before.is_whitespace() || before == '(');
         previous = Some(character);
-        if is_in_code || character != '#' || !is_word_start {
+        if character != '#' || !is_word_start {
             continue;
         }
         let rest = &line[index.saturating_add(1)..];
@@ -149,21 +243,23 @@ fn of_line(line: &str, tags: &mut Tags) {
             .char_indices()
             .find(|(_, next)| !is_tag_character(*next))
             .map_or(rest.len(), |(position, _)| position);
-        tags.add(&rest[..length]);
+        if tags.add(&rest[..length]) {
+            return true;
+        }
         resume_at = index.saturating_add(1).saturating_add(length);
     }
+    false
 }
 
-/// The tags of an AsciiDoc `:tags:` attribute entry.
+/// The tags of an AsciiDoc `:tags:` attribute entry, stopping at the tag that
+/// fills the list.
 fn of_attribute(source: &str, tags: &mut Tags) {
-    for value in source
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(":tags:"))
-    {
-        if tags.is_full() {
+    for line in source.lines() {
+        if let Some(value) = line.trim().strip_prefix(":tags:")
+            && of_list(value, tags)
+        {
             return;
         }
-        of_list(value, tags);
     }
 }
 
@@ -250,5 +346,54 @@ mod tests {
             of_source(&source, crate::Format::Markdown),
             vec!["launch", "prose"]
         );
+    }
+
+    #[test]
+    fn front_matter_closes_only_at_a_column_zero_delimiter() {
+        let source = "---\nnotes: |\n  a scalar line\n  ---\n  #not-prose\n  ...\ntags: [kept]\n---\nbody #prose\n";
+        assert_eq!(
+            of_source(source, crate::Format::Markdown),
+            vec!["kept", "prose"]
+        );
+        let blanks = "---\r\ntags: [a]\r\n--- \t\r\nbody #b\r\n";
+        assert_eq!(of_source(blanks, crate::Format::Markdown), vec!["a", "b"]);
+        let no_break = "---\ntags: [a]\n---\u{a0}\n#hidden\n---\nbody #b\n";
+        assert_eq!(of_source(no_break, crate::Format::Markdown), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_block_list_runs_past_blank_comment_and_empty_items() {
+        let source = "---\ntags:\n  - one # first\n\n  # a comment\n  -\n  - \"two\"  # second\n  - 'th#ree'\nother: x\n  - not-listed\n---\n";
+        assert_eq!(
+            of_source(source, crate::Format::Markdown),
+            vec!["one", "two"]
+        );
+        let inline = "---\ntags: one, two # trailing\n---\n";
+        assert_eq!(
+            of_source(inline, crate::Format::Markdown),
+            vec!["one", "two"]
+        );
+    }
+
+    #[test]
+    fn a_flow_list_streams_across_lines_to_its_bracket() {
+        let source =
+            "---\ntags: [one, # comment\n  two,\n\n  'three'\n  ]\nother: [x]\n---\nbody #four\n";
+        assert_eq!(
+            of_source(source, crate::Format::Markdown),
+            vec!["one", "two", "three", "four"]
+        );
+    }
+
+    #[test]
+    fn a_tag_that_fills_the_list_ends_the_scan() {
+        let names: Vec<String> = (0..NOTE_TAG_LIMIT)
+            .map(|index| format!("p{index}"))
+            .collect();
+        let prose: String = names.iter().map(|name| format!("#{name} ")).collect();
+        let source = format!("{prose}#late\n#later\n");
+        assert_eq!(of_source(&source, crate::Format::Markdown), names);
+        let attributes = format!(":tags: {}\n:tags: late\n", names.join(", "));
+        assert_eq!(of_source(&attributes, crate::Format::AsciiDoc), names);
     }
 }

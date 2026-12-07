@@ -406,3 +406,54 @@ fn asciidoc_listing_literal_and_comment_blocks_keep_their_embeds() {
         Some(expected)
     );
 }
+
+fn asciidoc_embeds(source: &str) -> Option<String> {
+    replace_embeds(
+        &with_targets(source),
+        mneme_notes::Format::AsciiDoc,
+        OLD_INK,
+        NEW_INK,
+    )
+}
+
+#[test]
+fn a_run_followed_by_a_no_break_space_does_not_close_a_markdown_fence() {
+    assert_eq!(
+        markdown_embeds("```\n![code](OLD)\n```\u{a0}\n![code](OLD)\n```\n![prose](OLD)\n"),
+        Some(with_targets(
+            "```\n![code](OLD)\n```\u{a0}\n![code](OLD)\n```\n![prose](NEW)\n"
+        ))
+    );
+}
+
+#[test]
+fn multi_backtick_code_spans_keep_their_embeds() {
+    assert_eq!(
+        markdown_embeds("``![not](OLD)`` ```a `` ![not](OLD)``` ![yes](OLD)\n"),
+        Some(with_targets(
+            "``![not](OLD)`` ```a `` ![not](OLD)``` ![yes](NEW)\n"
+        ))
+    );
+    assert_eq!(
+        markdown_embeds("`` ![yes](OLD) `\n"),
+        Some(with_targets("`` ![yes](NEW) `\n"))
+    );
+    assert_eq!(
+        asciidoc_embeds("``image::OLD[not]`` image::OLD[yes]\n"),
+        Some(with_targets("``image::OLD[not]`` image::NEW[yes]\n"))
+    );
+}
+
+#[test]
+fn an_asciidoc_block_closes_only_at_its_own_delimiter() {
+    assert_eq!(
+        asciidoc_embeds("----\n....\nimage::OLD[listing]\n----\nimage::OLD[after]\n"),
+        Some(with_targets(
+            "----\n....\nimage::OLD[listing]\n----\nimage::NEW[after]\n"
+        ))
+    );
+    assert_eq!(
+        asciidoc_embeds("//// explanation\nimage::OLD[prose]\n"),
+        Some(with_targets("//// explanation\nimage::NEW[prose]\n"))
+    );
+}

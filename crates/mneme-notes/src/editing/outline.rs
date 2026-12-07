@@ -175,7 +175,7 @@ pub fn insert_part(
 
 /// The first index at or after `from` whose line satisfies `is_close`, plus
 /// one, or the line count when none does.
-fn closing(lines: &[&str], from: usize, is_close: impl Fn(&str) -> bool) -> usize {
+fn closing(lines: &[&str], from: usize, mut is_close: impl FnMut(&str) -> bool) -> usize {
     lines
         .iter()
         .enumerate()
@@ -192,13 +192,6 @@ fn next_content<'a>(lines: &[&'a str], from: usize) -> Option<(usize, &'a str)> 
         .skip(from)
         .find(|(_, line)| !is_blank(line))
         .map(|(index, line)| (index, *line))
-}
-
-/// The Markdown code fence `line` opens, when it is indented at most three
-/// spaces.
-fn markdown_fence(line: &str) -> Option<crate::fence::Fence> {
-    let indent = line.len() - line.trim_start().len();
-    crate::fence::Fence::open(line).filter(|_| indent <= 3)
 }
 
 pub(crate) fn is_markdown_heading(line: &str) -> bool {
@@ -228,13 +221,24 @@ fn is_indented(line: &str) -> bool {
 }
 
 /// Where the Markdown part starting at `start` ends.
+///
+/// Fenced code is found as [`crate::fence::Scanner`] finds it, from the top
+/// level at `start`: a top-level fence opening there is its own part, one
+/// opening after a paragraph's line ends the paragraph, and the lines of a
+/// fence inside a list item or block quote stay in that part whatever they
+/// hold.
 fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     let line = lines[start];
     if start == 0 && line.trim_end() == "---" {
         return closing(lines, 1, |line| matches!(line.trim(), "---" | "..."));
     }
-    if let Some(fence) = markdown_fence(line) {
-        return closing(lines, start + 1, |line| fence.closes(line));
+    let is_list = is_markdown_list_item(line);
+    let mut scanner = crate::fence::Scanner::default();
+    let is_open = matches!(scanner.line(line), crate::fence::Line::Open { .. });
+    if is_open && !is_list && !is_quoted(line) {
+        return closing(lines, start + 1, |line| {
+            scanner.line(line) == crate::fence::Line::Close
+        });
     }
     if line.trim_start().starts_with("<!--") && !line.contains("-->") {
         return closing(lines, start + 1, |line| line.contains("-->"));
@@ -242,10 +246,15 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     if is_markdown_heading(line) {
         return start + 1;
     }
-    let is_list = is_markdown_list_item(line);
     let mut index = start + 1;
     while index < lines.len() {
         let line = lines[index];
+        let is_in_fence = scanner.fence().is_some();
+        let kind = scanner.line(line);
+        if is_in_fence {
+            index += 1;
+            continue;
+        }
         if is_blank(line) {
             let is_continued = is_list
                 && next_content(lines, index)
@@ -256,14 +265,20 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
             index = next_content(lines, index).map_or(lines.len(), |(next, _)| next);
             continue;
         }
-        let is_unindented_fence = markdown_fence(line).is_some() && !is_indented(line);
-        if is_markdown_heading(line) || is_unindented_fence || line.trim_start().starts_with("<!--")
-        {
+        let is_new_fence = matches!(kind, crate::fence::Line::Open { .. })
+            && !is_quoted(line)
+            && (!is_list || !is_indented(line));
+        if is_markdown_heading(line) || is_new_fence || line.trim_start().starts_with("<!--") {
             return index;
         }
         index += 1;
     }
     lines.len()
+}
+
+/// Whether a Markdown line starts in a block quote.
+fn is_quoted(line: &str) -> bool {
+    line.trim_start_matches([' ', '\t']).starts_with('>')
 }
 
 /// An AsciiDoc block delimiter: four or more of one delimiter character, `--`
@@ -440,6 +455,30 @@ mod tests {
                 crate::Format::Markdown
             ),
             vec!["Text", "```|open fence||never closed"]
+        );
+    }
+
+    #[test]
+    fn markdown_parts_find_fences_by_column_and_container() {
+        let markdown = crate::Format::Markdown;
+        assert_eq!(
+            split("Text\n   ```\n# code\n   ```\n", markdown),
+            vec!["Text", "   ```|# code|   ```"]
+        );
+        assert_eq!(
+            split("Text\n\t```\nmore\n", markdown),
+            vec!["Text|\t```|more"]
+        );
+        assert_eq!(
+            split(
+                "- item\n  ```\n  # not a heading\n\n  ```\n\nafter\n",
+                markdown
+            ),
+            vec!["- item|  ```|  # not a heading||  ```", "after"]
+        );
+        assert_eq!(
+            split("> quote\n> ```\n> # code\n\n> ```\n", markdown),
+            vec!["> quote|> ```|> # code||> ```"]
         );
     }
 

@@ -434,15 +434,8 @@ fn preceding_block(lines: &[&str], code: &[bool], index: usize) -> Option<std::o
 /// Which AsciiDoc lines are text rather than listing, literal or comment
 /// blocks.
 fn asciidoc_text_lines(lines: &[&str]) -> Vec<bool> {
-    let mut region = super::Region::Text;
-    lines
-        .iter()
-        .map(|text| {
-            let (next, is_text) = super::next_region(crate::Format::AsciiDoc, region, text.trim());
-            region = next;
-            is_text
-        })
-        .collect()
+    let mut blocks = super::Blocks::new(crate::Format::AsciiDoc);
+    lines.iter().map(|text| blocks.is_text(text)).collect()
 }
 
 /// Every AsciiDoc id with the line it is on and the lines of its block.
