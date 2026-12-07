@@ -1,4 +1,5 @@
-//! CLI arguments for the shared signed folder and Aspen Unix-socket transports.
+//! CLI arguments for the shared signed folder and Aspen Unix-socket transports,
+//! plus the Aspen query, curator, and barrier RPC clients.
 
 mod aspen;
 
@@ -18,8 +19,17 @@ pub(crate) enum Command {
     AspenPush(AspenPushArgs),
     /// Pull peer signed bundles and asset chunks from an Aspen node Unix socket and import them.
     AspenPull(AspenPullArgs),
-    /// Run a bounded local Aspen exchange Unix-socket relay backed by a directory store.
+    /// Run a bounded local Aspen Unix-socket relay backed by a directory store,
+    /// optionally answering query RPC against one workspace.
     AspenServe(AspenServeArgs),
+    /// Bounded read-only lexical recall on a relay's workspace in one granted scope.
+    AspenRecall(AspenRecallArgs),
+    /// Bounded read-only Datalog query on a relay's workspace in one granted scope.
+    AspenQuery(AspenQueryArgs),
+    /// Dispatch revision-pinned, idempotent relation curation on a relay's workspace.
+    AspenCurate(AspenCurateArgs),
+    /// Publish (with a generation or `--workspace`) or inspect one scope's barrier.
+    AspenBarrier(AspenBarrierArgs),
 }
 
 #[derive(clap::Args)]
@@ -100,21 +110,111 @@ pub(crate) struct AspenServeArgs {
     /// Stop after serving this many requests (omitted = run until interrupted).
     #[arg(long)]
     max_requests: Option<usize>,
+    /// Workspace answering recall, Datalog, and curator requests.
+    #[arg(long)]
+    workspace: Option<std::path::PathBuf>,
+    /// A scope requests may name, as class:local; repeat for several.
+    #[arg(long = "allowed-scope")]
+    allowed_scopes: Vec<String>,
+    /// An authority reference requests must carry; repeat for several. With
+    /// none, query RPC is refused and exchange requests need no reference.
+    #[arg(long = "authority")]
+    authorities: Vec<String>,
 }
 
+/// The socket, scope, and authority every query RPC client names.
+#[derive(clap::Args)]
+pub(crate) struct AspenTarget {
+    #[arg(long)]
+    socket: std::path::PathBuf,
+    /// The one scope this request reads or coordinates, as class:local.
+    #[arg(long)]
+    scope: String,
+    #[arg(long = "authority-ref", required = true)]
+    authority_refs: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct AspenRecallArgs {
+    #[command(flatten)]
+    target: AspenTarget,
+    #[arg(long)]
+    query: String,
+    #[arg(long)]
+    limit: Option<usize>,
+    #[arg(long)]
+    max_bytes: Option<usize>,
+    /// Workspace revision to pin; defaults to the relay workspace head.
+    #[arg(long)]
+    revision: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct AspenQueryArgs {
+    #[command(flatten)]
+    target: AspenTarget,
+    /// Rule bundle document (tagged or plain JSON), sent inline.
+    #[arg(long)]
+    rules: std::path::PathBuf,
+    #[arg(long)]
+    relation: String,
+    #[arg(long)]
+    limit: Option<usize>,
+    #[arg(long)]
+    max_work: Option<u64>,
+    #[arg(long)]
+    max_rows: Option<usize>,
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+    /// Workspace revision to pin; defaults to the relay workspace head.
+    #[arg(long)]
+    revision: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct AspenCurateArgs {
+    #[command(flatten)]
+    target: AspenTarget,
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct AspenBarrierArgs {
+    #[command(flatten)]
+    target: AspenTarget,
+    /// Publish this workspace's eligibility generation and head digest.
+    #[arg(long, conflicts_with = "generation")]
+    workspace: Option<std::path::PathBuf>,
+    /// Publish an explicit eligibility generation (requires `--head-digest`).
+    #[arg(long, requires = "head_digest")]
+    generation: Option<u64>,
+    #[arg(long, requires = "generation")]
+    head_digest: Option<String>,
+}
+
+const MAX_RULES_FILE_BYTES: u64 = 1024 * 1024;
+
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
-    let config =
-        mneme_desktop::notes::exchange::configuration_directory().map_err(exchange_error)?;
     let report = match command {
-        Command::Export(args) => export_report(&config, &args)?,
-        Command::Import(args) => import_report(&config, &args)?,
-        Command::Trust(args) => trust_report(&config, &args)?,
-        Command::AspenPush(args) => aspen_push_report(&config, &args)?,
-        Command::AspenPull(args) => aspen_pull_report(&config, &args)?,
+        Command::Export(args) => export_report(&configuration()?, &args)?,
+        Command::Import(args) => import_report(&configuration()?, &args)?,
+        Command::Trust(args) => trust_report(&configuration()?, &args)?,
+        Command::AspenPush(args) => aspen_push_report(&configuration()?, &args)?,
+        Command::AspenPull(args) => aspen_pull_report(&configuration()?, &args)?,
         Command::AspenServe(args) => aspen_serve_report(&args)?,
+        Command::AspenRecall(args) => aspen_recall_report(args)?,
+        Command::AspenQuery(args) => aspen_query_report(args)?,
+        Command::AspenCurate(args) => aspen_curate_report(args)?,
+        Command::AspenBarrier(args) => aspen_barrier_report(args)?,
     };
     crate::print_json(&report)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// This device's exchange configuration directory (keys and trust).
+fn configuration() -> Result<std::path::PathBuf, crate::CliError> {
+    mneme_desktop::notes::exchange::configuration_directory().map_err(exchange_error)
 }
 
 fn exchange_error(error: mneme_desktop::notes::exchange::Error) -> crate::CliError {
@@ -192,5 +292,80 @@ fn aspen_pull_report(
 }
 
 fn aspen_serve_report(args: &AspenServeArgs) -> Result<serde_json::Value, crate::CliError> {
-    aspen::serve(&args.socket, &args.store, args.max_requests)
+    let allowed_scopes = parse_scopes(&args.allowed_scopes)?;
+    aspen::serve(aspen::ServeOptions {
+        socket: &args.socket,
+        store: &args.store,
+        max_requests: args.max_requests,
+        workspace: args.workspace.as_deref(),
+        allowed_scopes: &allowed_scopes,
+        authorities: &args.authorities,
+    })
+}
+
+fn query_request(op: &str, target: &AspenTarget) -> aspen::rpc::QueryRequest {
+    aspen::rpc::QueryRequest::new(op, &target.scope, &target.authority_refs)
+}
+
+fn aspen_recall_report(args: AspenRecallArgs) -> Result<serde_json::Value, crate::CliError> {
+    let mut request = query_request("recall-lexical", &args.target);
+    request.query = Some(args.query);
+    request.limit = args.limit;
+    request.max_bytes = args.max_bytes;
+    request.revision = args.revision;
+    aspen::rpc::call(&args.target.socket, &request)
+}
+
+fn aspen_query_report(args: AspenQueryArgs) -> Result<serde_json::Value, crate::CliError> {
+    let mut request = query_request("query-datalog", &args.target);
+    request.rules_json = Some(read_rules(&args.rules)?);
+    request.relation = Some(args.relation);
+    request.limit = args.limit;
+    request.max_work = args.max_work;
+    request.max_rows = args.max_rows;
+    request.timeout_ms = args.timeout_ms;
+    request.revision = args.revision;
+    aspen::rpc::call(&args.target.socket, &request)
+}
+
+fn read_rules(path: &std::path::Path) -> Result<serde_json::Value, crate::CliError> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)
+        .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
+    let mut text = String::new();
+    file.take(MAX_RULES_FILE_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_RULES_FILE_BYTES {
+        return Err(crate::CliError::Message(format!(
+            "rules {} exceed {MAX_RULES_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
+    serde_json::from_str(&text)
+        .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))
+}
+
+fn aspen_curate_report(args: AspenCurateArgs) -> Result<serde_json::Value, crate::CliError> {
+    let mut request = query_request("dispatch-curator", &args.target);
+    request.timeout_ms = args.timeout_ms;
+    aspen::rpc::call(&args.target.socket, &request)
+}
+
+fn aspen_barrier_report(args: AspenBarrierArgs) -> Result<serde_json::Value, crate::CliError> {
+    let published = match (&args.workspace, args.generation, &args.head_digest) {
+        (Some(root), _, _) => Some(aspen::workspace_head(root)?),
+        (None, Some(generation), Some(digest)) => Some((generation, digest.clone())),
+        _ => None,
+    };
+    let Some((generation, digest)) = published else {
+        return aspen::rpc::call(
+            &args.target.socket,
+            &query_request("get-barrier", &args.target),
+        );
+    };
+    let mut request = query_request("put-barrier", &args.target);
+    request.eligibility_generation = Some(generation);
+    request.head_digest = Some(digest);
+    aspen::rpc::call(&args.target.socket, &request)
 }

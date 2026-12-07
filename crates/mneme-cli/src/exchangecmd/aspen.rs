@@ -4,6 +4,17 @@
 //! deletion-barrier-first import semantics by delegating bundle authoring and
 //! admission to `mneme_desktop::notes::exchange::{export, import}` while
 //! transporting signed bundles and asset chunks over an Aspen node Unix socket.
+//!
+//! The same socket also serves the bounded query, curator, and barrier RPC
+//! (`mneme.aspen-query-rpc.v1`, see [`rpc`]). A relay configured with an
+//! authority allowlist refuses every request, of either schema, that does not
+//! carry only allowlisted `authorityRefs`; and once a scope barrier is
+//! recorded (see [`state`]) a bundle below it is refused on push and withheld
+//! on pull, so a stale peer cannot resurrect forgotten records.
+
+mod child;
+pub(crate) mod rpc;
+mod state;
 
 use sha2::Digest as _;
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -12,10 +23,16 @@ pub(crate) const ENVELOPE_SCHEMA: &str = "mneme.aspen-exchange-envelope.v1";
 const MAX_FRAME_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES_PER_SYNC: usize = 4_096;
+const MAX_AUTHORITY_REFS: usize = 32;
+const MAX_AUTHORITY_REF_BYTES: usize = 256;
+/// Server-side socket read/write bound for one request frame.
+const SERVER_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Client-side bound; it covers the longest relay-side operation deadline.
+const CLIENT_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExchangeRequest {
     pub(crate) schema: String,
     pub(crate) op: String,
@@ -29,6 +46,10 @@ pub(crate) struct ExchangeRequest {
     pub(crate) sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bytes_base64: Option<String>,
+    /// The `(scope, eligibility_generation, head_digest)` state a pushed
+    /// bundle was exported from; required once the relay records a barrier.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub(crate) scope_heads: Vec<state::ScopeHead>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -69,6 +90,7 @@ struct PushContext<'a> {
     device: &'a str,
     device_dir: &'a std::path::Path,
     authority_refs: &'a [String],
+    scope_heads: &'a [state::ScopeHead],
 }
 
 struct PushTally {
@@ -110,6 +132,7 @@ pub(crate) struct PushOptions<'a> {
 /// over an Aspen Unix socket with SHA-256 verification.
 pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
     validate_segment(options.device, SegmentLabel::DEVICE)?;
+    let scope_heads = declared_heads(options.root, options.scopes)?;
     let (staging, export_report) =
         stage_export(options.config, options.root, options.device, options.scopes)?;
     let device_dir = staging.path().join(options.device);
@@ -118,6 +141,7 @@ pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate:
         device: options.device,
         device_dir: &device_dir,
         authority_refs: options.authority_refs,
+        scope_heads: &scope_heads,
     };
     let tally = push_staged(&context)?;
     Ok(push_report(
@@ -125,7 +149,38 @@ pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate:
         options.device,
         tally,
         export_report,
+        &scope_heads,
     ))
+}
+
+/// The workspace's eligibility generation and head manifest digest.
+pub(crate) fn workspace_head(root: &std::path::Path) -> Result<(u64, String), crate::CliError> {
+    let workspace = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
+        .map_err(|error| crate::CliError::Message(format!("open workspace: {error}")))?;
+    let generation = workspace
+        .eligibility_generation()
+        .map_err(|error| crate::CliError::Message(format!("eligibility generation: {error}")))?;
+    let digest = workspace
+        .head_revision_digest()
+        .map_err(|error| crate::CliError::Message(format!("head revision digest: {error}")))?;
+    Ok((generation, digest.to_hex()))
+}
+
+/// One declared head per pushed scope, all at the workspace's current state.
+fn declared_heads(
+    root: &std::path::Path,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
+) -> Result<Vec<state::ScopeHead>, crate::CliError> {
+    let (generation, digest) = workspace_head(root)?;
+    let heads = scopes
+        .iter()
+        .map(|scope| state::ScopeHead {
+            scope: scope.to_string(),
+            eligibility_generation: generation,
+            head_digest: digest.clone(),
+        })
+        .collect::<Vec<_>>();
+    state::canonical_heads(&heads).map_err(crate::CliError::Message)
 }
 
 fn stage_export(
@@ -212,6 +267,11 @@ fn put_request(
         authority_refs: context.authority_refs.to_vec(),
         sha256: Some(digest.to_owned()),
         bytes_base64: Some(mneme_core::base64::encode(bytes)),
+        scope_heads: if is_chunk {
+            Vec::new()
+        } else {
+            context.scope_heads.to_vec()
+        },
     }
 }
 
@@ -249,6 +309,7 @@ fn push_report(
     device: &str,
     tally: PushTally,
     export_report: serde_json::Value,
+    scope_heads: &[state::ScopeHead],
 ) -> serde_json::Value {
     serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
@@ -257,6 +318,7 @@ fn push_report(
         "bundlesPushed": tally.bundles,
         "chunksPushed": tally.chunks,
         "bytesPushed": tally.bytes,
+        "scopeHeads": scope_heads,
         "export": export_report,
     })
 }
@@ -347,6 +409,7 @@ fn list_request(device: &str, authority_refs: &[String]) -> ExchangeRequest {
         authority_refs: authority_refs.to_vec(),
         sha256: None,
         bytes_base64: None,
+        scope_heads: Vec::new(),
     }
 }
 
@@ -425,6 +488,7 @@ fn get_request(context: &FetchContext<'_>, entry: &BundleEntry) -> ExchangeReque
         authority_refs: context.authority_refs.to_vec(),
         sha256: Some(entry.sha256.clone()),
         bytes_base64: None,
+        scope_heads: Vec::new(),
     }
 }
 
@@ -520,19 +584,164 @@ fn pull_report(
     })
 }
 
-/// Run a bounded local Unix-socket Aspen exchange relay backed by `store_dir`.
+/// Named inputs for one relay run.
+pub(crate) struct ServeOptions<'a> {
+    pub(crate) socket: &'a std::path::Path,
+    pub(crate) store: &'a std::path::Path,
+    /// Stop after this many requests (bounded tests); `None` runs until killed.
+    pub(crate) max_requests: Option<usize>,
+    /// Workspace answering query RPC; `None` disables recall, Datalog and curation.
+    pub(crate) workspace: Option<&'a std::path::Path>,
+    /// Scopes a query RPC or declared bundle head may name.
+    pub(crate) allowed_scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
+    /// Authority references a request must carry; empty disables query RPC.
+    pub(crate) authorities: &'a [String],
+}
+
+/// One relay's canonical store, workspace, and grants.
+struct Relay {
+    store: std::path::PathBuf,
+    workspace: Option<std::path::PathBuf>,
+    scopes: std::collections::BTreeSet<String>,
+    authorities: std::collections::BTreeSet<String>,
+}
+
+impl Relay {
+    fn new(options: &ServeOptions<'_>) -> Result<Self, crate::CliError> {
+        let store = canonical_directory(options.store, "store")?;
+        let workspace = options
+            .workspace
+            .map(|root| canonical_directory(root, "workspace"))
+            .transpose()?;
+        let authorities = options
+            .authorities
+            .iter()
+            .map(|reference| valid_authority_ref(reference).map(str::to_owned))
+            .collect::<Result<_, _>>()
+            .map_err(crate::CliError::Message)?;
+        Ok(Self {
+            store,
+            workspace,
+            scopes: options
+                .allowed_scopes
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            authorities,
+        })
+    }
+
+    fn store(&self) -> &std::path::Path {
+        &self.store
+    }
+
+    fn workspace(&self) -> Result<&std::path::Path, String> {
+        self.workspace
+            .as_deref()
+            .ok_or_else(|| "this relay serves no workspace".to_owned())
+    }
+
+    /// Query RPC always needs an allowlist and allowlisted references.
+    fn authorize_rpc(&self, refs: &[String]) -> Result<(), String> {
+        if self.authorities.is_empty() {
+            return Err("this relay has no authority allowlist; query RPC is disabled".to_owned());
+        }
+        self.check_refs(refs)
+    }
+
+    /// Exchange operations need allowlisted references once an allowlist exists.
+    fn authorize_exchange(&self, refs: &[String]) -> Result<(), String> {
+        if self.authorities.is_empty() {
+            return Ok(());
+        }
+        self.check_refs(refs)
+    }
+
+    fn check_refs(&self, refs: &[String]) -> Result<(), String> {
+        if refs.is_empty() {
+            return Err("missing authorityRefs".to_owned());
+        }
+        if refs.len() > MAX_AUTHORITY_REFS {
+            return Err(format!(
+                "request carries {} authorityRefs, exceeding limit {MAX_AUTHORITY_REFS}",
+                refs.len()
+            ));
+        }
+        match refs
+            .iter()
+            .find(|reference| !self.authorities.contains(reference.as_str()))
+        {
+            Some(unknown) => Err(format!(
+                "authority ref {unknown:?} is not granted by this relay"
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The one scope a query RPC names, refused unless this relay grants it.
+    fn granted_scope(&self, scope: Option<&str>) -> Result<mneme_core::ScopeId, String> {
+        let text = scope.ok_or_else(|| "missing scope".to_owned())?;
+        let scope = crate::parse_scope_id(text).map_err(|error| error.to_string())?;
+        if !self.scopes.contains(&scope.to_string()) {
+            return Err(format!("scope {scope} is not granted by this relay"));
+        }
+        Ok(scope)
+    }
+
+    /// Declared bundle heads may only name granted scopes when grants exist.
+    fn check_declared_scopes(&self, heads: &[state::ScopeHead]) -> Result<(), String> {
+        if self.scopes.is_empty() {
+            return Ok(());
+        }
+        match heads.iter().find(|head| !self.scopes.contains(&head.scope)) {
+            Some(head) => Err(format!(
+                "declared scope {} is not granted by this relay",
+                head.scope
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+fn valid_authority_ref(reference: &str) -> Result<&str, String> {
+    let valid = !reference.trim().is_empty()
+        && reference.len() <= MAX_AUTHORITY_REF_BYTES
+        && !reference.chars().any(char::is_control);
+    if !valid {
+        return Err(format!(
+            "authority ref {reference:?} must be non-empty printable text of at most {MAX_AUTHORITY_REF_BYTES} bytes"
+        ));
+    }
+    Ok(reference)
+}
+
+fn canonical_directory(
+    path: &std::path::Path,
+    label: &str,
+) -> Result<std::path::PathBuf, crate::CliError> {
+    let canonical = std::fs::canonicalize(path).map_err(|error| {
+        crate::CliError::Message(format!("{label} {}: {error}", path.display()))
+    })?;
+    if !canonical.is_dir() {
+        return Err(crate::CliError::Message(format!(
+            "{label} {} is not a directory",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+/// Run a bounded local Unix-socket Aspen relay backed by a directory store.
 ///
 /// Serves `max_requests` requests when set (used by bounded tests), or runs
-/// indefinitely until terminated when `None`.
-pub(crate) fn serve(
-    socket: &std::path::Path,
-    store_dir: &std::path::Path,
-    max_requests: Option<usize>,
-) -> Result<serde_json::Value, crate::CliError> {
-    prepare_store(socket, store_dir)?;
-    let listener = bind_listener(socket)?;
-    let handled = accept_requests(listener, store_dir, max_requests)?;
-    Ok(serve_report(socket, store_dir, handled))
+/// indefinitely until terminated when `None`. Requests are served one at a
+/// time, so a query or curator run holds the socket until its deadline.
+pub(crate) fn serve(options: ServeOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
+    prepare_store(options.socket, options.store)?;
+    let relay = Relay::new(&options)?;
+    let listener = bind_listener(options.socket)?;
+    let handled = accept_requests(listener, &relay, options.max_requests)?;
+    Ok(serve_report(options.socket, &relay, handled))
 }
 
 fn prepare_store(
@@ -577,14 +786,14 @@ fn bind_listener(
 
 fn accept_requests(
     listener: std::os::unix::net::UnixListener,
-    store_dir: &std::path::Path,
+    relay: &Relay,
     max_requests: Option<usize>,
 ) -> Result<usize, crate::CliError> {
     let mut handled = 0_usize;
     for stream_result in listener.incoming() {
         let stream = stream_result
             .map_err(|error| crate::CliError::Message(format!("accept error: {error}")))?;
-        handle_connection(stream, store_dir);
+        handle_connection(stream, relay);
         handled = handled.saturating_add(1);
         if let Some(limit) = max_requests
             && handled >= limit
@@ -595,21 +804,43 @@ fn accept_requests(
     Ok(handled)
 }
 
-fn serve_report(
-    socket: &std::path::Path,
-    store_dir: &std::path::Path,
-    handled: usize,
-) -> serde_json::Value {
+fn serve_report(socket: &std::path::Path, relay: &Relay, handled: usize) -> serde_json::Value {
     serde_json::json!({
         "schema": ENVELOPE_SCHEMA,
+        "querySchema": rpc::QUERY_SCHEMA,
         "socket": socket.display().to_string(),
-        "store": store_dir.display().to_string(),
+        "store": relay.store.display().to_string(),
+        "workspace": relay.workspace.as_ref().map(|root| root.display().to_string()),
+        "allowedScopes": relay.scopes,
+        "authorityRefsConfigured": relay.authorities.len(),
         "requestsHandled": handled,
     })
 }
 
-fn handle_connection(mut stream: std::os::unix::net::UnixStream, store_dir: &std::path::Path) {
-    let Some(response) = read_request(&mut stream, store_dir) else {
+/// A receipt in whichever schema the request spoke.
+enum RelayResponse {
+    Exchange(ExchangeResponse),
+    Query(rpc::QueryResponse),
+}
+
+impl RelayResponse {
+    fn encode(&self) -> Result<String, serde_json::Error> {
+        match self {
+            Self::Exchange(response) => serde_json::to_string(response),
+            Self::Query(response) => serde_json::to_string(response),
+        }
+    }
+}
+
+fn handle_connection(mut stream: std::os::unix::net::UnixStream, relay: &Relay) {
+    if let Err(error) = stream
+        .set_read_timeout(Some(SERVER_IO_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(SERVER_IO_TIMEOUT)))
+    {
+        eprintln!("aspen relay: set socket timeouts: {error}");
+        return;
+    }
+    let Some(response) = read_request(&mut stream, relay) else {
         return;
     };
     write_response(&mut stream, &response);
@@ -617,8 +848,8 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, store_dir: &std
 
 fn read_request(
     stream: &mut std::os::unix::net::UnixStream,
-    store_dir: &std::path::Path,
-) -> Option<ExchangeResponse> {
+    relay: &Relay,
+) -> Option<RelayResponse> {
     let mut line = String::new();
     let read_result = {
         let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
@@ -626,16 +857,32 @@ fn read_request(
     };
     match read_result {
         Ok(0) => None,
-        Ok(_) => Some(match serde_json::from_str::<ExchangeRequest>(&line) {
-            Ok(req) => process_request(&req, store_dir),
-            Err(error) => refused(format!("malformed request JSON: {error}")),
-        }),
-        Err(error) => Some(refused(format!("read error: {error}"))),
+        Ok(_) => Some(respond(&line, relay)),
+        Err(error) => Some(RelayResponse::Exchange(refused(format!(
+            "read error: {error}"
+        )))),
     }
 }
 
-fn write_response(stream: &mut std::os::unix::net::UnixStream, response: &ExchangeResponse) {
-    let Ok(mut encoded) = serde_json::to_string(response) else {
+/// Route one frame by its declared schema; anything else is an exchange request.
+fn respond(line: &str, relay: &Relay) -> RelayResponse {
+    let value = match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(value) => value,
+        Err(error) => {
+            return RelayResponse::Exchange(refused(format!("malformed request JSON: {error}")));
+        }
+    };
+    if value.get("schema").and_then(serde_json::Value::as_str) == Some(rpc::QUERY_SCHEMA) {
+        return RelayResponse::Query(rpc::handle(relay, value));
+    }
+    RelayResponse::Exchange(match serde_json::from_value::<ExchangeRequest>(value) {
+        Ok(request) => process_request(&request, relay),
+        Err(error) => refused(format!("malformed request JSON: {error}")),
+    })
+}
+
+fn write_response(stream: &mut std::os::unix::net::UnixStream, response: &RelayResponse) {
+    let Ok(mut encoded) = response.encode() else {
         return;
     };
     encoded.push('\n');
@@ -647,18 +894,20 @@ fn write_response(stream: &mut std::os::unix::net::UnixStream, response: &Exchan
     }
 }
 
-pub(crate) fn process_request(
-    req: &ExchangeRequest,
-    store_dir: &std::path::Path,
-) -> ExchangeResponse {
+fn process_request(req: &ExchangeRequest, relay: &Relay) -> ExchangeResponse {
     if req.schema != ENVELOPE_SCHEMA {
         return refused(format!("unsupported schema {:?}", req.schema));
     }
+    if req.op == "health" {
+        return admitted(None, Vec::new(), None, None);
+    }
+    if let Err(detail) = relay.authorize_exchange(&req.authority_refs) {
+        return refused(detail);
+    }
     match req.op.as_str() {
-        "health" => admitted(None, Vec::new(), None, None),
-        "put-bundle" | "put-chunk" => handle_put(req, store_dir),
-        "list-bundles" => handle_list(store_dir),
-        "get-bundle" | "get-chunk" => handle_get(req, store_dir),
+        "put-bundle" | "put-chunk" => handle_put(req, relay),
+        "list-bundles" => handle_list(relay.store()),
+        "get-bundle" | "get-chunk" => handle_get(req, relay.store()),
         other => refused(format!("unknown operation {other:?}")),
     }
 }
@@ -670,15 +919,32 @@ struct PutInput<'a> {
     encoded: &'a str,
 }
 
-fn handle_put(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeResponse {
-    let input = match put_input(req) {
-        Ok(input) => input,
-        Err(detail) => return refused(detail),
-    };
-    match store_put(&input, store_dir) {
+fn handle_put(req: &ExchangeRequest, relay: &Relay) -> ExchangeResponse {
+    match put_admitted(req, relay) {
         Ok(actual) => admitted(None, Vec::new(), Some(actual), None),
         Err(detail) => refused(detail),
     }
+}
+
+/// Store one artifact; a bundle must first clear every recorded scope barrier.
+fn put_admitted(req: &ExchangeRequest, relay: &Relay) -> Result<String, String> {
+    let input = put_input(req)?;
+    let is_bundle = req.op == "put-bundle";
+    if !is_bundle && !req.scope_heads.is_empty() {
+        return Err("put-chunk takes no scopeHeads".to_owned());
+    }
+    let heads = state::canonical_heads(&req.scope_heads)?;
+    relay.check_declared_scopes(&heads)?;
+    let mut relay_state = state::RelayState::load(relay.store())?;
+    if is_bundle {
+        relay_state.admits(&heads)?;
+    }
+    let actual = store_put(&input, relay.store())?;
+    if is_bundle {
+        relay_state.record_bundle(state::bundle_key(input.device, input.rel_path), heads)?;
+        relay_state.save(relay.store())?;
+    }
+    Ok(actual)
 }
 
 fn required_paths(req: &ExchangeRequest) -> Result<(&str, &str), String> {
@@ -758,6 +1024,10 @@ fn write_artifact(
 }
 
 fn handle_list(store_dir: &std::path::Path) -> ExchangeResponse {
+    let relay_state = match state::RelayState::load(store_dir) {
+        Ok(relay_state) => relay_state,
+        Err(detail) => return refused(detail),
+    };
     let Ok(read_dir) = std::fs::read_dir(store_dir) else {
         return admitted(None, Vec::new(), None, None);
     };
@@ -765,7 +1035,22 @@ fn handle_list(store_dir: &std::path::Path) -> ExchangeResponse {
     for device in list_devices(read_dir) {
         collect_device_entries(store_dir, &device, &mut entries);
     }
-    admitted(None, entries, None, None)
+    let listed = entries.len();
+    entries.retain(|entry| bundle_is_current(&relay_state, entry));
+    let withheld = listed.saturating_sub(entries.len());
+    let detail = (withheld > 0)
+        .then(|| format!("withheld {withheld} bundle(s) below recorded scope barriers"));
+    admitted(detail, entries, None, None)
+}
+
+/// Chunks carry no records; a bundle is current when its declared heads clear
+/// every recorded barrier.
+fn bundle_is_current(relay_state: &state::RelayState, entry: &BundleEntry) -> bool {
+    if entry_op(&entry.rel_path) == "get-chunk" {
+        return true;
+    }
+    let key = state::bundle_key(&entry.device, &entry.rel_path);
+    relay_state.admits(relay_state.bundle_heads(&key)).is_ok()
 }
 
 fn list_devices(read_dir: std::fs::ReadDir) -> Vec<String> {
@@ -830,10 +1115,21 @@ fn handle_get(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeRes
         Ok(input) => input,
         Err(detail) => return refused(detail),
     };
+    if req.op == "get-bundle"
+        && let Err(detail) = get_bundle_is_current(store_dir, &input)
+    {
+        return refused(detail);
+    }
     match read_artifact(store_dir, &input) {
         Err(detail) => refused(detail),
         Ok(bytes) => accept_get(&input, bytes),
     }
+}
+
+fn get_bundle_is_current(store_dir: &std::path::Path, input: &GetInput<'_>) -> Result<(), String> {
+    let relay_state = state::RelayState::load(store_dir)?;
+    let key = state::bundle_key(input.device, input.rel_path);
+    relay_state.admits(relay_state.bundle_heads(&key))
 }
 
 fn accept_get(input: &GetInput<'_>, bytes: Vec<u8>) -> ExchangeResponse {
@@ -880,19 +1176,33 @@ fn send_request(
     socket: &std::path::Path,
     req: &ExchangeRequest,
 ) -> Result<ExchangeResponse, crate::CliError> {
+    let response: ExchangeResponse = exchange_line(socket, req)?;
+    verify_response_schema(&response)?;
+    Ok(response)
+}
+
+/// Send one newline-delimited JSON request and decode its one-line receipt.
+fn exchange_line<Request: serde::Serialize, Response: serde::de::DeserializeOwned>(
+    socket: &std::path::Path,
+    req: &Request,
+) -> Result<Response, crate::CliError> {
     let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| {
         crate::CliError::Message(format!(
             "connect aspen socket {}: {error}",
             socket.display()
         ))
     })?;
+    stream
+        .set_read_timeout(Some(CLIENT_IO_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT)))
+        .map_err(|error| crate::CliError::Message(format!("set socket timeouts: {error}")))?;
     write_request(&mut stream, req)?;
     read_response(&mut stream)
 }
 
-fn write_request(
+fn write_request<Request: serde::Serialize>(
     stream: &mut std::os::unix::net::UnixStream,
-    req: &ExchangeRequest,
+    req: &Request,
 ) -> Result<(), crate::CliError> {
     let mut encoded = serde_json::to_string(req)
         .map_err(|error| crate::CliError::Message(format!("encode request: {error}")))?;
@@ -903,9 +1213,9 @@ fn write_request(
         .map_err(|error| crate::CliError::Message(format!("write aspen socket: {error}")))
 }
 
-fn read_response(
+fn read_response<Response: serde::de::DeserializeOwned>(
     stream: &mut std::os::unix::net::UnixStream,
-) -> Result<ExchangeResponse, crate::CliError> {
+) -> Result<Response, crate::CliError> {
     let mut line = String::new();
     let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
     let n = reader
@@ -916,10 +1226,8 @@ fn read_response(
             "aspen socket closed without response".to_owned(),
         ));
     }
-    let response: ExchangeResponse = serde_json::from_str(&line)
-        .map_err(|error| crate::CliError::Message(format!("decode aspen response: {error}")))?;
-    verify_response_schema(&response)?;
-    Ok(response)
+    serde_json::from_str(&line)
+        .map_err(|error| crate::CliError::Message(format!("decode aspen response: {error}")))
 }
 
 fn verify_response_schema(response: &ExchangeResponse) -> Result<(), crate::CliError> {
@@ -994,7 +1302,9 @@ fn validate_segment(seg: &str, label: SegmentLabel) -> Result<(), crate::CliErro
 }
 
 fn segment_is_reserved(seg: &str) -> bool {
-    matches!(seg, "." | "..")
+    // A leading dot is reserved: the relay keeps its own state under
+    // `.aspen-relay`, which no device or artifact path may name.
+    seg.starts_with('.')
 }
 
 fn segment_characters_are_valid(seg: &str) -> bool {
@@ -1127,9 +1437,16 @@ mod tests {
     fn rejects_path_traversal_and_bad_digests() {
         assert!(validate_rel_path("../escape.json").is_err());
         assert!(validate_rel_path("/abs/path.json").is_err());
+        assert!(validate_rel_path(".aspen-relay/state.json").is_err());
         assert!(validate_rel_path("assets/abc/0.chunk").is_ok());
 
         let dir = tempfile::tempdir().expect("tempdir");
+        let relay = Relay {
+            store: dir.path().to_path_buf(),
+            workspace: None,
+            scopes: std::collections::BTreeSet::new(),
+            authorities: std::collections::BTreeSet::new(),
+        };
         let req = ExchangeRequest {
             schema: ENVELOPE_SCHEMA.to_owned(),
             op: "put-bundle".to_owned(),
@@ -1138,8 +1455,9 @@ mod tests {
             authority_refs: Vec::new(),
             sha256: Some("0".repeat(64)),
             bytes_base64: Some(mneme_core::base64::encode(b"tampered")),
+            scope_heads: Vec::new(),
         };
-        let resp = process_request(&req, dir.path());
+        let resp = process_request(&req, &relay);
         assert_eq!(resp.decision, "refused");
         assert!(
             resp.detail
