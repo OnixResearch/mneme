@@ -518,6 +518,21 @@ function pushText(state, text, kind) {
   return node;
 }
 
+// The label of a footnote reference whose `[` is at `nodeIndex`, as
+// cmark-gfm reads it: the text after the `^` up to the first node that is not
+// text (a code span, autolink, raw HTML, line break or nested footnote
+// reference), with backslash escapes and entities decoded. Unlike a
+// definition's label, which stays raw source.
+function footnoteReferenceLabel(nodes, nodeIndex) {
+  let label = '';
+  for (let index = nodeIndex + 1; index < nodes.length; index++) {
+    const node = nodes[index];
+    if ((node.kind !== undefined && node.kind !== 'escaped') || node.text === '\n') break;
+    label += node.text;
+  }
+  return label.slice(1);
+}
+
 function addBracket(state, node, index, image) {
   const below = state.brackets;
   if (below) below.bracketAfter = true;
@@ -575,14 +590,20 @@ function closeBracket(state, references) {
     // cmark-gfm: an unmatched `[^…]` with text after the caret is a footnote
     // reference, even after a `!` that opened no image (the `!` stays text).
     // It replaces everything from its `[`, and resolves later, when every
-    // definition is known: to its number, or else back to its source text.
+    // definition is known: to its number, or else to `[^label]` text.
     if (subject[opener.index + 1] === '^' && afterClose - opener.index > 3) {
-      const label = normalizeLabel(`[${subject.slice(opener.index + 2, afterClose - 1)}]`);
+      const text = footnoteReferenceLabel(state.nodes, opener.nodeIndex);
+      const label = normalizeLabel(`[${text}]`);
       state.footnotes.push(label);
       processEmphasis(state, opener.previousDelimiter);
       state.nodes.length = opener.nodeIndex;
       if (opener.image) pushText(state, '!');
-      pushText(state, subject.slice(opener.index, afterClose), 'footnote').label = label;
+      const index = state.nodes.length;
+      const node = pushText(state, `[^${text}]`, 'footnote');
+      node.label = label;
+      // Drop references a footnote reference just replaced along with its contents.
+      while (state.unmarkedFootnotes.length && state.unmarkedFootnotes.at(-1).index >= index) state.unmarkedFootnotes.pop();
+      state.unmarkedFootnotes.push({ node, index });
       return;
     }
     pushText(state, ']');
@@ -590,6 +611,12 @@ function closeBracket(state, references) {
   }
   opener.node.text = '';
   processEmphasis(state, opener.previousDelimiter);
+  // GitHub renders a defined footnote reference in an image's alt text as
+  // nothing, though it still takes its number. Each reference is marked once.
+  if (opener.image) {
+    const unmarked = state.unmarkedFootnotes;
+    while (unmarked.length && unmarked.at(-1).index > opener.nodeIndex) unmarked.pop().node.inImage = true;
+  }
   // A link deactivates every `[` opener below it. Openers are only pushed on
   // top, so every `[` under an inactive one is already inactive: the walk
   // follows `[` openers only and stops at the first inactive one, deactivating
@@ -630,7 +657,9 @@ function handleDelimiters(state, char) {
 // images their label, autolinks their address; raw HTML and the delimiters of
 // emphasis, strong emphasis and strikethrough render no text.
 function parseInline(subject, references, destinations, footnotes) {
-  const state = { subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations, footnotes };
+  const state = {
+    subject, pos: 0, nodes: [], delimiters: null, brackets: null, destinations, footnotes, unmarkedFootnotes: [],
+  };
   const ticks = backtickRuns(subject);
   while (state.pos < subject.length) {
     const char = subject[state.pos];
@@ -672,7 +701,8 @@ function parseInline(subject, references, destinations, footnotes) {
     } else if (char === '<') {
       const autolink = matchAt(state, reAutolink) ?? matchAt(state, reEmailAutolink);
       if (autolink !== null) pushText(state, autolink.slice(1, -1), 'code');
-      else if (matchAt(state, reHtmlTag) === null) {
+      else if (matchAt(state, reHtmlTag) !== null) pushText(state, '', 'html');
+      else {
         pushText(state, '<');
         state.pos++;
       }
@@ -707,10 +737,14 @@ function parseInline(subject, references, destinations, footnotes) {
   return parts;
 }
 
-// GitHub renders a defined footnote reference as its number and an undefined
-// one as its source text.
+// GitHub renders a defined footnote reference as its number (or nothing in an
+// image's alt text) and an undefined one as `[^label]` text.
 const renderInline = (parts, numbers) => parts
-  .map((part) => (typeof part === 'string' ? part : numbers.get(part.label) ?? part.text)).join('');
+  .map((part) => {
+    if (typeof part === 'string') return part;
+    if (!numbers.has(part.label)) return part.text;
+    return part.inImage ? '' : numbers.get(part.label);
+  }).join('');
 
 const CODE_INDENT = 4;
 const isSpaceOrTab = (char) => char === ' ' || char === '\t';

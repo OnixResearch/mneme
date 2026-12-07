@@ -563,6 +563,63 @@ test('a heading renders a defined footnote reference as its first-reference numb
   missingAnchors(f.run(), 'docs/notes.md', ['overviewsource', 'detailslater-andsource', 'gap']);
 });
 
+test('a footnote reference label decodes entities and escapes before matching, and renders decoded when undefined', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // A reference's label is decoded; a definition's label stays raw source, so
+  // `[^Q&amp;A]` never matches `[^Q&amp;A]:`.
+  const notes = (target) => [
+    '## Results[^R&amp;D]',
+    '',
+    '## Starred[^a\\*b]',
+    '',
+    '## Keep[^see &amp; copy] here',
+    '',
+    '## Raw[^Q&amp;A]',
+    '',
+    `[^R&D]: [Citation](${target})`,
+    '',
+    '[^a*b]: Starred.',
+    '',
+    '[^Q&amp;A]: Raw.',
+    '',
+  ].join('\n');
+  await f.write('docs/notes.md', notes('a.md'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['results1', 'starred2', 'keepsee--copy-here', 'rawqa']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['resultsrampd', 'starredab', 'keepsee-amp-copy-here', 'rawqampa']));
+  missingAnchors(f.run(), 'docs/notes.md', ['resultsrampd', 'starredab', 'keepsee-amp-copy-here', 'rawqampa']);
+
+  await f.write('README.md', '# Mneme\n');
+  await f.write('docs/notes.md', notes('missing-citation.md'));
+  fails(f.run(), /docs\/notes\.md: missing local link missing-citation\.md$/m);
+});
+
+test('a defined footnote reference renders nothing in image alt text but keeps its number', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub renders `alt="plot"` and numbers `[^next]` 2, after `[^fig]`;
+  // an undefined reference stays `[^label]` text in the alt text.
+  await f.write('docs/notes.md', [
+    '## Diagram ![plot[^fig]](a.md)',
+    '',
+    '## Next[^next]',
+    '',
+    '## Undefined ![plot[^nope]](a.md)',
+    '',
+    '[^fig]: Credit.',
+    '',
+    '[^next]: Next.',
+    '',
+  ].join('\n'));
+  await f.write('README.md', anchorLinks('docs/notes.md', ['diagram-plot', 'next2', 'undefined-plotnope']));
+  succeeds(f.run());
+
+  await f.write('README.md', anchorLinks('docs/notes.md', ['diagram-plot1', 'next1', 'undefined-plot']));
+  missingAnchors(f.run(), 'docs/notes.md', ['diagram-plot1', 'next1', 'undefined-plot']);
+});
+
 test('a leading byte-order mark never hides the first heading', async (t) => {
   const f = await fixture(t);
   await f.write('docs/bom.md', '\uFEFF# Getting started\n\nText.\n\n# Getting started\n');
