@@ -7,14 +7,17 @@
 //! reaches the host only through three imports from the `mneme` module:
 //!
 //! - `input(ptr, cap) -> len` copies up to `cap` bytes of the call's JSON
-//!   request to `ptr` and returns the request's whole length;
+//!   request to `ptr` and returns the request's whole length, while the
+//!   window still holds the index the request was made from (see [`Lease`]);
+//!   otherwise it returns -1 and copies nothing;
 //! - `output(ptr, len) -> 0` hands back the JSON answer;
 //! - `read_note(name_ptr, name_len, out_ptr, out_cap) -> len` copies up to
 //!   `out_cap` bytes of one committed note's source, written as a JSON
 //!   string, and returns its whole length, when the plugin is granted
-//!   `notes.read` and the name resolves to exactly one note of the vault's
-//!   index. Otherwise it returns -1 and copies nothing, so a plugin cannot
-//!   tell a missing note from one it may not read.
+//!   `notes.read`, the window still holds the index the call was handed
+//!   (see [`Lease`]) and the name resolves to exactly one note of it.
+//!   Otherwise it returns -1 and copies nothing, so a plugin cannot tell a
+//!   missing note from one it may not read.
 //!
 //! The module exports its `memory` and `mneme_run: () -> i32`, which returns 0
 //! after calling `output` once. There is no other import, so a plugin has no
@@ -296,6 +299,68 @@ struct Host {
     input: Vec<u8>,
     output: Option<Vec<u8>>,
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    lease: Lease,
+}
+
+/// The window's hold on the note index a call was handed.
+///
+/// The window counts every note index it drops because the workspace
+/// withheld it or its view was superseded. A call records the count when it
+/// is dispatched, and `input` and `read_note` copy what the index holds into
+/// the plugin only while the count is still that one. Each copy holds the
+/// count's read lock until the guest's memory is written, and dropping the
+/// index takes its write lock, so the drop waits for a copy in flight and no
+/// copy starts after it. A count that cannot be read holds nothing. The
+/// default lease is never revoked.
+#[derive(Clone, Debug)]
+pub struct Lease {
+    drops: std::sync::Arc<std::sync::RwLock<u64>>,
+    /// The count at dispatch, or `None` when it could not be read.
+    at: Option<u64>,
+}
+
+impl Default for Lease {
+    fn default() -> Lease {
+        Lease {
+            drops: std::sync::Arc::default(),
+            at: Some(0),
+        }
+    }
+}
+
+impl Lease {
+    /// A lease on the index the window holds now, revoked by the next drop
+    /// `drops` counts.
+    pub fn of(drops: &std::sync::Arc<std::sync::RwLock<u64>>) -> Lease {
+        Lease {
+            drops: std::sync::Arc::clone(drops),
+            at: drops.read().ok().map(|count| *count),
+        }
+    }
+
+    /// Count one more drop of the window's index, revoking every lease taken
+    /// before it. It waits for every copy from the index into a plugin that
+    /// is in flight, and no such copy starts once it returns. A poisoned
+    /// count is still counted.
+    pub fn revoke_all(drops: &std::sync::RwLock<u64>) {
+        let mut count = drops
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count = count.wrapping_add(1);
+    }
+
+    /// Whether the window still holds the index this lease was taken on.
+    pub fn is_held(&self) -> bool {
+        self.hold().is_some()
+    }
+
+    /// Hold off revocation while the window still holds the index: the
+    /// index is not dropped until the guard is. `None` once it is dropped,
+    /// or when the count cannot be read.
+    fn hold(&self) -> Option<std::sync::RwLockReadGuard<'_, u64>> {
+        let count = self.drops.read().ok()?;
+        (Some(*count) == self.at).then_some(count)
+    }
 }
 
 /// One call to a plugin.
@@ -308,6 +373,8 @@ pub struct Request {
     /// What `read_note` may read; withheld unless the plugin is granted
     /// `notes.read`.
     pub index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    /// How long `read_note` may read `index`.
+    pub lease: Lease,
     pub limits: Limits,
 }
 
@@ -321,6 +388,7 @@ pub fn run(
         call,
         input,
         index,
+        lease,
         limits,
     } = request;
     match standing {
@@ -355,6 +423,7 @@ pub fn run(
         input: input.into_bytes(),
         output: None,
         index: readable,
+        lease,
     };
     let output = std::thread::Builder::new()
         .name("mneme-plugin".to_owned())
@@ -448,7 +517,14 @@ fn copy_in(caller: &wasmi::Caller<'_, Host>, ptr: i32, len: i32, limit: usize) -
     Some(bytes)
 }
 
+/// Copy the call's request to the guest. A command's or layout's request
+/// quotes the note index, so it is copied only under the call's lease, held
+/// until the copy is written.
 fn host_input(mut caller: wasmi::Caller<'_, Host>, ptr: i32, cap: i32) -> i32 {
+    let lease = caller.data().lease.clone();
+    let Some(_held) = lease.hold() else {
+        return REFUSED;
+    };
     let input = std::mem::take(&mut caller.data_mut().input);
     let length = copy_out(&mut caller, &input, ptr, cap);
     caller.data_mut().input = input;
@@ -493,6 +569,14 @@ fn host_read_note(
         .and_then(|document| index.source(document))
         .filter(|source| source.len() <= READ_BYTE_LIMIT)
     else {
+        return REFUSED;
+    };
+    // The window may have dropped the index since the call was dispatched;
+    // no note text it held reaches the plugin after that, and the drop
+    // waits until this copy is written.
+    let lease = caller.data().lease.clone();
+    let Some(_held) = lease.hold() else {
+        caller.data_mut().index = None;
         return REFUSED;
     };
     match serde_json::to_vec(source) {
@@ -811,6 +895,19 @@ mod tests {
         (memory.copy (i32.add (i32.const 97) (local.get $length)) (i32.const 8192) (i32.const 25))
         (drop (call $output (i32.const 64) (i32.add (i32.const 58) (local.get $length))))
         (i32.const 0)))"#;
+    /// Lays out "read" when it is handed its request, and "refused" when
+    /// `input` is refused.
+    const LAYING_OUT: &str = r#"(module
+      (import "mneme" "input" (func $input (param i32 i32) (result i32)))
+      (import "mneme" "output" (func $output (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 0) "{\"markdown\":\"refused\"}")
+      (data (i32.const 32) "{\"markdown\":\"read\"}")
+      (func (export "mneme_run") (result i32)
+        (if (i32.lt_s (call $input (i32.const 1024) (i32.const 8192)) (i32.const 0))
+          (then (drop (call $output (i32.const 0) (i32.const 22))) (return (i32.const 0))))
+        (drop (call $output (i32.const 32) (i32.const 19)))
+        (i32.const 0)))"#;
 
     const COMMANDING: &str = r#"["notes.read", "proposals.write", "palette.command"]"#;
 
@@ -872,6 +969,15 @@ mod tests {
         standing: &mneme_notes::vault::plugins::Standing,
         notes: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
     ) -> Result<mneme_notes::vault::plugins::Answer, super::Stop> {
+        leased_command(installed, standing, notes, super::Lease::default())
+    }
+
+    fn leased_command(
+        installed: &super::Installed,
+        standing: &mneme_notes::vault::plugins::Standing,
+        notes: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+        lease: super::Lease,
+    ) -> Result<mneme_notes::vault::plugins::Answer, super::Stop> {
         super::run(
             installed,
             standing,
@@ -879,6 +985,7 @@ mod tests {
                 call: mneme_notes::vault::plugins::Call::Command,
                 input: super::command_input("go", None),
                 index: notes,
+                lease,
                 limits: SMALL,
             },
         )
@@ -951,6 +1058,120 @@ mod tests {
         assert_eq!(
             proposed.first().map(|edit| edit.title.as_str()),
             Some("Garden")
+        );
+    }
+
+    #[test]
+    fn a_call_reads_no_note_once_the_window_drops_its_index() {
+        let root = tempfile::tempdir().expect("plugins");
+        let installed = super::load(&install(root.path(), "reader", READER)).expect("load");
+        let garden = index(&[("Garden", "# Garden\nTomatoes")]);
+        let reading = granted(&[
+            mneme_notes::vault::plugins::Capability::NotesRead,
+            mneme_notes::vault::plugins::Capability::ProposalsWrite,
+            mneme_notes::vault::plugins::Capability::PaletteCommand,
+        ]);
+        let drops = std::sync::Arc::new(std::sync::RwLock::new(0));
+        let held = leased_command(
+            &installed,
+            &reading,
+            Some(std::sync::Arc::clone(&garden)),
+            super::Lease::of(&drops),
+        )
+        .expect("answer");
+        assert_eq!(held.edits.len(), 1, "a held lease reads the note");
+        // Dispatched before the drop, run after it: the read is refused.
+        let lease = super::Lease::of(&drops);
+        super::Lease::revoke_all(&drops);
+        let revoked = leased_command(&installed, &reading, Some(garden), lease).expect("answer");
+        assert_eq!(revoked.message.as_deref(), Some("refused"));
+        assert!(revoked.edits.is_empty());
+    }
+
+    #[test]
+    fn a_layout_is_not_handed_its_rows_once_the_window_drops_its_index() {
+        let root = tempfile::tempdir().expect("plugins");
+        let installed = super::load(&install(root.path(), "layout", LAYING_OUT)).expect("load");
+        let standing = granted(&[mneme_notes::vault::plugins::Capability::ViewLayout]);
+        let shown = mneme_notes::listing::query::Shown {
+            columns: vec!["Garden".to_owned()],
+            rows: Vec::new(),
+            lanes: Vec::new(),
+            tasks: Vec::new(),
+            total: 0,
+            incomplete: None,
+            calendar: Vec::new(),
+        };
+        let drops = std::sync::Arc::new(std::sync::RwLock::new(0));
+        let lay_out = |lease| {
+            super::run(
+                &installed,
+                &standing,
+                super::Request {
+                    call: mneme_notes::vault::plugins::Call::Layout,
+                    input: super::layout_input(&shown),
+                    index: None,
+                    lease,
+                    limits: SMALL,
+                },
+            )
+            .expect("answer")
+        };
+        let held = lay_out(super::Lease::of(&drops));
+        assert_eq!(held.markdown.as_deref(), Some("read"));
+        let lease = super::Lease::of(&drops);
+        super::Lease::revoke_all(&drops);
+        assert_eq!(lay_out(lease).markdown.as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn revoking_waits_for_a_copy_in_flight_and_no_copy_follows_it() {
+        let drops = std::sync::Arc::new(std::sync::RwLock::new(0));
+        let lease = super::Lease::of(&drops);
+        let copying = lease.hold().expect("a fresh lease holds");
+        let (done, revoked) = std::sync::mpsc::sync_channel(1);
+        let revoking = {
+            let drops = std::sync::Arc::clone(&drops);
+            std::thread::spawn(move || {
+                super::Lease::revoke_all(&drops);
+                done.send(()).expect("report");
+            })
+        };
+        assert!(
+            revoked
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "revoking waits while a copy holds the lease"
+        );
+        drop(copying);
+        revoked
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("revoking finishes once the copy is written");
+        revoking.join().expect("revoking thread");
+        assert!(lease.hold().is_none(), "no copy starts after revocation");
+    }
+
+    #[test]
+    fn a_poisoned_count_holds_no_lease_and_still_revokes() {
+        let drops = std::sync::Arc::new(std::sync::RwLock::new(0_u64));
+        let before = super::Lease::of(&drops);
+        let poisoning = std::sync::Arc::clone(&drops);
+        let poisoned = std::thread::spawn(move || {
+            let _count = poisoning.write();
+            // Unwinding while the write lock is held poisons it.
+            std::panic::resume_unwind(Box::new("poison the count"))
+        })
+        .join();
+        assert!(poisoned.is_err(), "the poisoning thread unwound");
+        assert!(drops.is_poisoned());
+        super::Lease::revoke_all(&drops);
+        assert!(!before.is_held());
+        assert!(!super::Lease::of(&drops).is_held());
+        assert_eq!(
+            *drops
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            1
         );
     }
 

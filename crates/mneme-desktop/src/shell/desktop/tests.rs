@@ -16,6 +16,7 @@ mod pieces;
 mod preferences;
 mod reach;
 mod synccustody;
+mod withholding;
 mod workers;
 
 #[test]
@@ -1103,7 +1104,7 @@ fn save_conflict_keeps_the_draft_and_rendered_preview() {
         .expect("external draft");
     controller.save_draft().expect("external save");
 
-    state.editor = editing::EditorText::with_text("= Alpha\n\nlocal words\n");
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nlocal words\n");
     state
         .controller
         .as_mut()
@@ -1136,7 +1137,7 @@ fn preview_link_opens_the_resolved_note() {
         .expect("alpha note")
         .document;
     let _ = update(&mut state, Message::OpenNote(beta));
-    state.editor = editing::EditorText::with_text("= Beta\n\nSee [[Alpha]].\n");
+    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
     state
         .controller
         .as_mut()
@@ -1174,7 +1175,7 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
         .expect("alpha note")
         .document;
     let _ = update(&mut state, Message::OpenNote(beta));
-    state.editor = editing::EditorText::with_text("= Beta\n\nDraft [[Alpha]].\n");
+    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
     state
         .controller
         .as_mut()
@@ -1197,7 +1198,7 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
 
 fn commit_source_through_updates(state: &mut State, document: mneme_core::RecordId, source: &str) {
     let _ = update(state, Message::OpenNote(document));
-    state.editor = editing::EditorText::with_text(source);
+    state.editor = iced::widget::text_editor::Content::with_text(source);
     state
         .controller
         .as_mut()
@@ -1407,7 +1408,8 @@ fn theme_toggle_preserves_note_draft_and_projection() {
         .expect("controller")
         .set_draft("= Alpha\n\nunsaved theme draft\n")
         .expect("draft");
-    state.editor = editing::EditorText::with_text("= Alpha\n\nunsaved theme draft\n");
+    state.editor =
+        iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
     state.refresh_preview();
     let before = state
         .controller
@@ -2103,7 +2105,7 @@ fn seed_history_panel_state(
         controller.set_draft(later).expect("later draft");
         controller.save_draft().expect("later version");
     }
-    state.editor = editing::EditorText::with_text(later);
+    state.editor = iced::widget::text_editor::Content::with_text(later);
     let vault = state.vault.clone().expect("vault");
     let _ = update(state, Message::SetContextTab(ContextTab::History));
     assert!(!state.history_pages.is_empty());
@@ -2136,10 +2138,10 @@ fn history_panel_compares_refuses_dirty_restore_and_restores_as_a_new_revision()
     let (vault, document, older_sequence, current_sequence) =
         seed_history_panel_state(&mut state, older, later);
     select_history_comparison(&mut state, older_sequence, older);
-    state.editor = editing::EditorText::with_text("= Alpha\n\nunsaved text\n");
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved text\n");
     let _ = update(&mut state, Message::RestoreHistory);
     assert!(state.history_comparison_message.contains("save or discard"));
-    state.editor = editing::EditorText::with_text(later);
+    state.editor = iced::widget::text_editor::Content::with_text(later);
     let _ = update(&mut state, Message::RestoreHistory);
     assert_eq!(
         state
@@ -2809,7 +2811,7 @@ fn late_draft_recovery_does_not_replace_text_typed_while_it_runs() {
     let _task = update(&mut state, Message::RecoverDraft(candidate));
     let dispatched = state.controller.clone();
     let typed = "= Cedar Notes\n\nnewer text stays\n";
-    state.editor = editing::EditorText::with_text(typed);
+    state.editor = iced::widget::text_editor::Content::with_text(typed);
     state.edit_sequence = state.edit_sequence.saturating_add(1);
     let subject = Some(document);
     deliver_command_from(&mut state, subject, dispatched);
@@ -3104,7 +3106,7 @@ fn folders_and_tags_narrow_the_sidebar() {
         .set_draft("# Plan\n\n#garden work\n")
         .expect("draft");
     controller.save_draft().expect("save");
-    let _ = reads::apply_notes(&mut state, vault.index().map_err(|error| error.to_string()));
+    let _ = reads::apply_notes(&mut state, vault.index().map_err(reads::NotesFailure::from));
     assert_eq!(
         names(&state),
         vec!["dir:garden", "Seeds", "Alpha", "Beta", "Plan"]
@@ -3885,7 +3887,7 @@ fn text_typed_during_a_background_save_stays_a_draft() {
         .expect("controller")
         .set_draft("= Alpha\n\nsaved body\n")
         .expect("draft");
-    state.editor = editing::EditorText::with_text("= Alpha\n\nsaved body\n");
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nsaved body\n");
     let _task = update(&mut state, Message::Save);
     // The background task owns the controller as it was at dispatch.
     let dispatched = state.controller.clone();
@@ -4147,136 +4149,6 @@ fn a_failed_table_cell_commit_is_reported_in_the_table_panel() {
     );
     assert!(!state.table_message.is_empty());
     assert_eq!(state.message, header, "the header message was overwritten");
-}
-
-/// Advance the erasure generation of the shell's workspace from outside it.
-fn advance_generation(state: &State) {
-    let mut workspace = mneme_store::Workspace::open(
-        state.vault.as_ref().expect("vault").root(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .expect("workspace");
-    workspace.advance_eligibility_barrier().expect("barrier");
-}
-
-/// Open Alpha, commit a phrase and leave a search and a recall response for it
-/// on screen.
-fn state_with_cached_phrase() -> (tempfile::TempDir, State) {
-    let (temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    let _ = update(&mut state, Message::OpenNote(alpha));
-    state
-        .controller
-        .as_mut()
-        .expect("controller")
-        .set_draft("= Alpha\n\nsecret phrase\n")
-        .expect("draft");
-    let _ = update(&mut state, Message::Save);
-    state.note_filter = "secret phrase".to_owned();
-    let _ = update(&mut state, Message::SearchNotes);
-    assert!(
-        state
-            .search
-            .as_ref()
-            .is_some_and(|search| !search.hits.is_empty()),
-        "the search control case must find the snippet first"
-    );
-    (temp, state)
-}
-
-#[test]
-fn a_command_that_crosses_an_erasure_generation_clears_cached_content() {
-    // DesktopAudit-1: the periodic poll is not the only way the shell learns
-    // of a new generation. A command that runs after the change returns a
-    // controller at the new generation, and the poll then sees no difference.
-    let (_temp, mut state) = state_with_cached_phrase();
-    let before = state
-        .controller
-        .as_ref()
-        .expect("controller")
-        .state()
-        .generation;
-    let draft = "= Alpha\n\nsecret phrase\n\nmore\n";
-    state
-        .controller
-        .as_mut()
-        .expect("controller")
-        .set_draft(draft)
-        .expect("pre-barrier draft");
-    state.editor = editing::EditorText::with_text(draft);
-    advance_generation(&state);
-    let mut stale_controller = state.controller.as_ref().expect("controller").clone();
-    assert!(matches!(
-        stale_controller.set_draft("= Alpha\n\npost-barrier edit\n"),
-        Err(mneme_desktop::model::UiError::Store(
-            mneme_store::Failure::BarrierAdvanced { pinned, current }
-        )) if pinned == before && current == before.saturating_add(1)
-    ));
-    let _ = update(&mut state, Message::Save);
-    // The model refuses the save, reloads the document at the new generation
-    // and keeps the draft.
-    assert!(
-        state.message.contains("generation changed"),
-        "{}",
-        state.message
-    );
-    let generation = state
-        .controller
-        .as_ref()
-        .expect("controller")
-        .state()
-        .generation;
-    assert_ne!(
-        generation, before,
-        "the control case must cross a generation"
-    );
-    assert!(
-        state.search.is_none(),
-        "search snippets survived a command across an erasure generation"
-    );
-    assert!(
-        state.search_message.contains("cleared"),
-        "{}",
-        state.search_message
-    );
-    assert!(
-        state
-            .links
-            .as_ref()
-            .is_some_and(|links| links.metadata.generation == generation),
-        "links must be rebuilt at the current generation"
-    );
-    assert_eq!(
-        state.editor.text(),
-        draft,
-        "the unsaved draft left the editor"
-    );
-}
-
-#[test]
-fn opening_a_note_across_an_erasure_generation_clears_recall_responses() {
-    // A note load replaces every pane except the recall responses, which are
-    // not tied to the open note.
-    let (_temp, mut state) = state_with_cached_phrase();
-    state.recall_message = "1 response".to_owned();
-    let beta = note_document(&state, "Beta");
-    let _ = update(&mut state, Message::OpenNote(beta));
-    assert_eq!(
-        state.recall_message, "1 response",
-        "a note load within one generation must keep recall responses"
-    );
-    advance_generation(&state);
-    let alpha = note_document(&state, "Alpha");
-    let _ = update(&mut state, Message::OpenNote(alpha));
-    assert!(
-        state.recall_message.contains("cleared"),
-        "{}",
-        state.recall_message
-    );
-    assert!(state.search.is_none());
 }
 
 /// A window state over an existing workspace that holds no notes.
@@ -4579,60 +4451,6 @@ fn save_result_for_another_note_does_not_replace_the_open_note() {
 }
 
 #[test]
-fn an_index_read_in_flight_does_not_repopulate_after_an_erasure_generation_change() {
-    // DesktopAudit-1: content read before the generation changed must not
-    // come back on screen after the caches were cleared. The note index holds
-    // committed source text, and search and links are derived from it.
-    let (_temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    let _ = update(&mut state, Message::OpenNote(alpha));
-    state
-        .controller
-        .as_mut()
-        .expect("controller")
-        .set_draft("= Alpha\n\nsecret phrase\n")
-        .expect("draft");
-    let _ = update(&mut state, Message::Save);
-    state.work.dispatch = LoadDispatch::Background;
-    let _index = reads::begin_read(&mut state, reads::ReadKind::Notes, None);
-    let index_generation = state.work.reads.generation(reads::ReadKind::Notes);
-    let mut workspace = mneme_store::Workspace::open(
-        state.vault.as_ref().expect("vault").root(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .expect("workspace");
-    workspace.advance_eligibility_barrier().expect("barrier");
-    let _revalidate = update(&mut state, Message::Revalidate);
-    let metadata_generation = state.work.reads.generation(reads::ReadKind::Metadata);
-    deliver_read(
-        &mut state,
-        reads::ReadKind::Metadata,
-        metadata_generation,
-        None,
-    );
-    assert!(
-        state.index.is_none(),
-        "the generation change kept the index of the older generation"
-    );
-    deliver_read(&mut state, reads::ReadKind::Notes, index_generation, None);
-    assert!(
-        state.index.is_none(),
-        "an index read that started before the generation change was installed"
-    );
-    state.note_filter = "secret phrase".to_owned();
-    let _search = update(&mut state, Message::SearchNotes);
-    assert!(state.search.is_none(), "search ran over a superseded index");
-    assert!(
-        state.search_message.contains("index is still loading"),
-        "{}",
-        state.search_message
-    );
-}
-
-#[test]
 fn an_evidence_read_supersedes_a_pending_claim_read() {
     // Both reads fill the one inspector panel: the older request must not
     // replace the newer one just because it is of the other kind.
@@ -4721,108 +4539,6 @@ fn revalidation_without_changes_dispatches_nothing() {
     deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
     assert!(state.work.command.instruction.is_none());
     assert_eq!(state.message, message);
-}
-
-/// Forget one note's retained source through the retention engine.
-fn forget_document(root: &std::path::Path, document: mneme_core::RecordId) {
-    let mut workspace = mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .expect("workspace");
-    let source = mneme_doc::Documents::new(&mut workspace)
-        .document(document)
-        .expect("document")
-        .source
-        .source;
-    let base = workspace.current_revision().expect("base");
-    mneme_retention::Engine::new(&mut workspace)
-        .execute(mneme_retention::Request {
-            actor: "ui-test".to_owned(),
-            scope: parse_scope("project:cedar").expect("scope"),
-            base_revision: base,
-            idempotency_key: "forget-alpha".to_owned(),
-            operation: mneme_retention::OperationKind::Forget,
-            selector: mneme_retention::Selector::Source(source),
-            effective: None,
-            policy: mneme_retention::Policy {
-                version: mneme_retention::POLICY_VERSION.to_owned(),
-                retain_assertion_after_prune: true,
-                block_content_replay: true,
-                retain_withdrawn_evidence_metadata: true,
-            },
-        })
-        .expect("forget");
-}
-
-/// Prepare a note whose committed source holds a unique phrase.
-fn erased_phrase_state(is_background: bool) -> (tempfile::TempDir, State, String) {
-    let (temp, mut state) = demo_state();
-    let phrase = "zz-erased-phrase-zz".to_owned();
-    let body = format!("= Alpha\n\n{phrase}\n");
-    state
-        .controller
-        .as_mut()
-        .expect("controller")
-        .set_draft(body.as_str())
-        .expect("draft");
-    let _ = update(&mut state, Message::Save);
-    let root = state.vault.as_ref().expect("vault").root().to_path_buf();
-    forget_document(&root, note_document(&state, "Alpha"));
-    state.work.dispatch = if is_background {
-        LoadDispatch::Background
-    } else {
-        LoadDispatch::Inline
-    };
-    (temp, state, phrase)
-}
-
-#[test]
-fn erased_open_note_leaves_the_screen_inline() {
-    let (_temp, mut state, phrase) = erased_phrase_state(false);
-    let _ = update(&mut state, Message::Revalidate);
-    let controller = state.controller.as_ref().expect("controller");
-    assert!(controller.state().unavailable.is_some());
-    assert!(
-        !state.editor.text().contains(&phrase),
-        "{}",
-        state.editor.text()
-    );
-    assert!(!controller.state().source.contains(&phrase));
-    assert!(
-        !controller
-            .state()
-            .cached_snippets
-            .iter()
-            .any(|snippet| snippet.contains(&phrase))
-    );
-    assert!(!format!("{:?}", state.preview).contains(&phrase));
-    assert!(!format!("{:?}", state.links).contains(&phrase));
-    assert!(!format!("{:?}", state.search).contains(&phrase));
-}
-
-#[test]
-fn erased_open_note_leaves_the_screen_in_the_background() {
-    let (_temp, mut state, phrase) = erased_phrase_state(true);
-    let _read = update(&mut state, Message::Revalidate);
-    let generation = state.work.reads.generation(reads::ReadKind::Metadata);
-    deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
-    let subject = state
-        .controller
-        .as_ref()
-        .map(|controller| controller.state().document);
-    deliver_command(&mut state, subject);
-    let controller = state.controller.as_ref().expect("controller");
-    assert!(controller.state().unavailable.is_some());
-    assert!(
-        !state.editor.text().contains(&phrase),
-        "{}",
-        state.editor.text()
-    );
-    assert!(!controller.state().source.contains(&phrase));
 }
 
 #[test]

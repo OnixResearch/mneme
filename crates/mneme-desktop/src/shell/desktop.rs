@@ -1558,7 +1558,7 @@ fn capture_selection_from(
 fn adopt_vault(
     state: &mut State,
     vault: crate::notes::Vault,
-    index: Result<mneme_notes::vault::NoteIndex, String>,
+    index: Result<mneme_notes::vault::NoteIndex, reads::NotesFailure>,
 ) -> (
     Option<String>,
     iced::Task<Message>,
@@ -2398,6 +2398,8 @@ fn invalidate_index_caches(state: &mut State, reason: &str) {
     // The index holds committed source text of the superseded view, as do
     // the conflict comparisons, and the inbox holds its claims.
     state.index = None;
+    // Plugin calls were handed the index too; their answers are revoked.
+    plugins::withhold(state);
     state.clear_datalog_queries();
     state.datalog_query_cache = mneme_store::SharedRecordCache::new();
     state.unmerged.clear();

@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod catalog;
 pub(crate) mod cluster;
 pub mod creation;
 pub mod daily;
@@ -131,6 +132,34 @@ pub struct Vault {
     /// reopened through the same vault does not verify the workspace again
     /// (DesktopAudit-10).
     cache: mneme_store::SharedRecordCache,
+    /// The note index this vault last served, shared by its clones, so a
+    /// later read updates it from the records later commits changed instead
+    /// of reading and parsing every note again. The slot holds a shared
+    /// value: a read clones the pointer and releases the lock, and a refresh
+    /// replaces it only with a newer index, so concurrent readers keep the
+    /// served base while another refresh runs.
+    index_cache: std::sync::Arc<std::sync::Mutex<catalog::IndexSlot>>,
+    /// The lock the draft samples of this vault and its clones are taken
+    /// under, one at a time and numbered in order, so of two reads of one
+    /// revision the one that observed the draft store later wins.
+    draft_samples: std::sync::Arc<catalog::DraftSampler>,
+}
+
+/// How [`Vault::refresh_index`] produced the index it returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IndexRefresh {
+    /// The cached index already described the current revision; only draft
+    /// flags were read again.
+    Cached,
+    /// The cached index was updated from the records the later commits
+    /// changed: the notes in `reread` were read and indexed again and the
+    /// notes in `dropped` left the index.
+    Updated {
+        reread: Vec<mneme_core::RecordId>,
+        dropped: Vec<mneme_core::RecordId>,
+    },
+    /// Every note was read and indexed again, for the stated reason.
+    Rebuilt(String),
 }
 
 impl std::fmt::Debug for Vault {
@@ -228,6 +257,8 @@ impl Vault {
             recovery,
             note_recovery,
             cache,
+            index_cache: std::sync::Arc::default(),
+            draft_samples: std::sync::Arc::default(),
         })
     }
 
@@ -256,6 +287,8 @@ impl Vault {
             recovery: None,
             note_recovery: crate::model::opening::OpenRecovery::Startup,
             cache,
+            index_cache: std::sync::Arc::default(),
+            draft_samples: std::sync::Arc::default(),
         }
     }
 
@@ -487,35 +520,6 @@ impl Vault {
     /// Image import and preview reads use the same custody path as note reads.
     pub fn open_workspace_handle(&self) -> Result<mneme_store::Workspace, crate::model::UiError> {
         crate::model::open_workspace(&self.root, &self.cache)
-    }
-
-    /// Read every authorized note of the current revision in one storage read.
-    ///
-    /// One engine session pins one committed snapshot, so every note in the
-    /// catalog and the catalog's labels describe that revision. The scope filter
-    /// runs before any source is read, and a forgotten note never reaches the
-    /// catalog.
-    pub fn catalog(&self) -> Result<mneme_notes::ports::Catalog, crate::model::UiError> {
-        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
-        let sources = reads.list_sources_in(&self.scope);
-        let suppressions = workspace.active_suppressions()?;
-        let drafts = crate::model::views::persistence::DraftStore::new(&self.root);
-        let view = sources
-            .iter()
-            .any(references_media)
-            .then(|| crate::model::media::recognition_view(&mut workspace, &reads))
-            .transpose()?;
-        let notes = catalog_entries(sources, &suppressions, &drafts, view.as_ref(), &self.scope);
-        Ok(mneme_notes::ports::Catalog {
-            key: catalog_key(&reads, &self.scope),
-            notes,
-        })
-    }
-
-    /// Index every authorized note of the current revision.
-    pub fn index(&self) -> Result<mneme_notes::vault::NoteIndex, crate::model::UiError> {
-        mneme_notes::ports::read_index(&VaultCatalog { vault: self })
     }
 
     /// Read the inbox of this vault's scope: the proposals waiting for a
@@ -1834,18 +1838,6 @@ fn restore_replacement_files(
     }
     (!failures.is_empty()).then(|| failures.join("; "))
 }
-/// The [`mneme_notes::ports::CatalogSource`] adapter over one vault.
-struct VaultCatalog<'a> {
-    vault: &'a Vault,
-}
-
-impl mneme_notes::ports::CatalogSource for VaultCatalog<'_> {
-    type Error = crate::model::UiError;
-
-    fn read_catalog(&self) -> Result<mneme_notes::ports::Catalog, Self::Error> {
-        self.vault.catalog()
-    }
-}
 
 /// The document policy notes are imported under.
 fn import_policy() -> mneme_doc::DocumentPolicy {
@@ -1921,137 +1913,6 @@ fn catalog_metadata(key: &mneme_notes::ports::CatalogKey) -> crate::model::views
     }
 }
 
-/// The recognized text a catalog read attaches to notes, from the catalog's
-/// own view so that it describes the same revision as the notes.
-struct CatalogRecognition<'a> {
-    /// Present only when some note references media.
-    view: Option<&'a mneme_memory::View>,
-    selections: std::collections::BTreeMap<
-        mneme_core::SourcePin,
-        mneme_memory::beliefs::captures::Selection,
-    >,
-    scope: &'a mneme_core::ScopeId,
-}
-
-impl CatalogRecognition<'_> {
-    /// The selected recognized texts of the media `text` references that are
-    /// held in the vault's scope, in reference order.
-    fn texts(
-        &self,
-        text: &mneme_notes::ports::NoteText,
-    ) -> Vec<mneme_notes::ports::RecognizedText> {
-        let (mneme_notes::ports::NoteText::Text(source), Some(view)) = (text, self.view) else {
-            return Vec::new();
-        };
-        mneme_notes::linking::media::references(source)
-            .into_iter()
-            .filter_map(|reference| {
-                self.selections.get(&mneme_core::SourcePin::new(
-                    reference.source,
-                    reference.revision,
-                ))
-            })
-            .flat_map(|selection| {
-                selection
-                    .selected
-                    .iter()
-                    .filter(|text| text.run.record.scope == *self.scope)
-                    .map(|text| recognized_text(view, selection.capture, text))
-            })
-            .collect()
-    }
-}
-
-/// One selected text as the notes core indexes it: its content and the
-/// location of each aligned segment on the capture itself.
-fn recognized_text(
-    view: &mneme_memory::View,
-    capture: mneme_core::SourcePin,
-    text: &mneme_memory::beliefs::captures::Text,
-) -> mneme_notes::ports::RecognizedText {
-    let content = match view
-        .source_at(text.pin.source(), text.pin.revision())
-        .and_then(|source| view.source_status_for(&source))
-    {
-        Ok(mneme_memory::SourceStatus::Retained(bytes)) => String::from_utf8(bytes).map_or_else(
-            |_| {
-                mneme_notes::ports::NoteText::Unavailable("recognized text is not UTF-8".to_owned())
-            },
-            mneme_notes::ports::NoteText::Text,
-        ),
-        Ok(mneme_memory::SourceStatus::Pruned) => {
-            mneme_notes::ports::NoteText::Unavailable("recognized text was pruned".to_owned())
-        }
-        Ok(mneme_memory::SourceStatus::Erased) => {
-            mneme_notes::ports::NoteText::Unavailable("recognized text was erased".to_owned())
-        }
-        Ok(
-            mneme_memory::SourceStatus::Inaccessible(reason)
-            | mneme_memory::SourceStatus::Corrupt(reason),
-        ) => mneme_notes::ports::NoteText::Unavailable(reason),
-        Err(error) => mneme_notes::ports::NoteText::Unavailable(error.to_string()),
-    };
-    mneme_notes::ports::RecognizedText {
-        media: capture,
-        text: text.pin,
-        content,
-        is_corrected: text.is_corrected,
-        is_alignment_invalidated: text.is_alignment_invalidated,
-        segments: text
-            .segments
-            .iter()
-            .filter_map(|segment| {
-                let location =
-                    view.location_on_capture(capture, segment.media_source, &segment.location)?;
-                Some(mneme_notes::ports::Segment {
-                    span: segment.text_span,
-                    location: mneme_notes::ports::Location::new(&location),
-                })
-            })
-            .collect(),
-    }
-}
-
-fn catalog_key(
-    reads: &mneme_doc::DocumentReads,
-    scope: &mneme_core::ScopeId,
-) -> mneme_notes::ports::CatalogKey {
-    mneme_notes::ports::CatalogKey {
-        revision: reads.revision(),
-        generation: reads.eligibility_generation(),
-        scope: scope.clone(),
-    }
-}
-
-fn references_media(source: &mneme_doc::DocumentSource) -> bool {
-    source
-        .source
-        .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .is_some_and(|text| !mneme_notes::linking::media::references(text).is_empty())
-}
-
-fn catalog_entries(
-    sources: Vec<mneme_doc::DocumentSource>,
-    suppressions: &[mneme_store::RetentionSuppression],
-    drafts: &crate::model::views::persistence::DraftStore,
-    view: Option<&mneme_memory::View>,
-    scope: &mneme_core::ScopeId,
-) -> Vec<mneme_notes::ports::CatalogNote> {
-    let recognition = CatalogRecognition {
-        selections: view
-            .map(|view| view.capture_selections(Some(scope)))
-            .unwrap_or_default(),
-        view,
-        scope,
-    };
-    sources
-        .into_iter()
-        .filter(|source| !is_forgotten(suppressions, source.document_id))
-        .map(|source| catalog_note(drafts, source, &recognition))
-        .collect()
-}
-
 fn finish_replacement_review(
     review: ReplacementReviewBuilder<'_>,
     query: String,
@@ -2069,30 +1930,6 @@ fn finish_replacement_review(
         changes: review.changes,
         sources: review.sources,
     })
-}
-
-/// One authorized document as a catalog note, its source decoded as text.
-fn catalog_note(
-    drafts: &crate::model::views::persistence::DraftStore,
-    source: mneme_doc::DocumentSource,
-    recognition: &CatalogRecognition<'_>,
-) -> mneme_notes::ports::CatalogNote {
-    let text = match source.source.map(String::from_utf8) {
-        Some(Ok(text)) => mneme_notes::ports::NoteText::Text(text),
-        Some(Err(_)) => mneme_notes::ports::NoteText::Unavailable("source is not UTF-8".to_owned()),
-        None => mneme_notes::ports::NoteText::Unavailable("source unavailable".to_owned()),
-    };
-    mneme_notes::ports::CatalogNote {
-        has_draft: drafts
-            .load(source.document_id)
-            .map(|draft| draft.is_some())
-            .unwrap_or(true),
-        document: source.document_id,
-        title: source.title,
-        path: source.path,
-        recognized: recognition.texts(&text),
-        text,
-    }
 }
 
 /// Whether retention has forgotten one document identity.

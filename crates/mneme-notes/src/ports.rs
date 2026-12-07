@@ -92,6 +92,36 @@ pub struct Catalog {
     pub notes: Vec<CatalogNote>,
 }
 
+/// The change from the catalog one index describes to a later catalog of the
+/// same scope under the same erasure generation.
+///
+/// The adapter derives it from the committed records that differ between the
+/// two revisions and applies scope authorization and erasure to every note it
+/// names, exactly as it does for a whole [`Catalog`]. A delta never crosses an
+/// erasure barrier: a moved generation means the whole catalog is read again,
+/// so a forgotten note can never survive in an index updated from a delta.
+///
+/// A delta names the catalog it starts from, so an index never applies a
+/// delta derived from another revision and relabels the result as current.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogDelta {
+    /// The committed state the delta was derived from; an index describing
+    /// any other state refuses it.
+    pub from: CatalogKey,
+    /// The committed state the updated index describes.
+    pub key: CatalogKey,
+    /// Notes that are new to the catalog or whose catalog entry changed, as
+    /// the later catalog holds them.
+    pub upserted: Vec<CatalogNote>,
+    /// Notes the later catalog no longer holds. A note the index does not
+    /// hold is ignored, unless the index omitted notes beyond its bound: then
+    /// it may be one of the omitted notes and the delta is refused.
+    pub removed: Vec<mneme_core::RecordId>,
+    /// Pending-draft flags of notes whose committed entry did not change; a
+    /// note named nowhere in the delta keeps its entry exactly.
+    pub drafts: Vec<(mneme_core::RecordId, bool)>,
+}
+
 /// Read every authorized note of one scope at one committed revision.
 ///
 /// An implementation must read the whole catalog from one committed revision

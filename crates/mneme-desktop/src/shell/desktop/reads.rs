@@ -246,7 +246,7 @@ pub(super) struct ImageReadOutcome {
 /// What one read returned, owned so it can cross the task boundary.
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum ReadOutcome {
-    Notes(Result<mneme_notes::vault::NoteIndex, String>),
+    Notes(Result<mneme_notes::vault::NoteIndex, NotesFailure>),
     Metadata(Result<mneme_desktop::model::views::ViewMetadata, String>),
     Claim(Result<mneme_desktop::model::views::audit::ClaimInspector, String>),
     Checkpoint(Result<Box<mneme_desktop::model::views::audit::CheckpointInspection>, String>),
@@ -385,9 +385,7 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
     let kind = request.kind;
     let generation = request.generation;
     let outcome = match kind {
-        ReadKind::Notes => {
-            ReadOutcome::Notes(request.vault.index().map_err(|error| error.to_string()))
-        }
+        ReadKind::Notes => ReadOutcome::Notes(request.vault.index().map_err(NotesFailure::from)),
         ReadKind::Mentions => ReadOutcome::Mentions(match (&request.index, request.target) {
             (Some(index), Some(document)) => index
                 .unlinked_occurrences(document)
@@ -1365,7 +1363,7 @@ fn apply_images(state: &mut State, generation: u64, outcome: ImageReadOutcome) {
 /// later search and link resolution come from it.
 pub(super) fn apply_notes(
     state: &mut State,
-    outcome: Result<mneme_notes::vault::NoteIndex, String>,
+    outcome: Result<mneme_notes::vault::NoteIndex, NotesFailure>,
 ) -> iced::Task<Message> {
     let is_inbox_due = outcome.is_ok()
         && ((state.inbox.is_none() && state.inbox_message.is_empty())
@@ -1494,8 +1492,36 @@ fn apply_mentions(state: &mut State, outcome: Result<MentionRead, String>) {
     }
 }
 
+/// Why a note index read failed, kept typed from the read to the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum NotesFailure {
+    /// The engine refuses to serve the vault's content, cannot vouch for
+    /// it, or a full read refuses the committed state
+    /// ([`mneme_desktop::notes::catalog::withholds_index`]): no index read before may
+    /// stay installed or feed a later read.
+    Withheld(String),
+    /// The read failed without saying anything about what was served: the
+    /// installed index still describes the last read state.
+    Failed(String),
+}
+
+impl From<mneme_desktop::model::UiError> for NotesFailure {
+    fn from(error: mneme_desktop::model::UiError) -> Self {
+        if mneme_desktop::notes::catalog::withholds_index(&error) {
+            NotesFailure::Withheld(error.to_string())
+        } else {
+            NotesFailure::Failed(error.to_string())
+        }
+    }
+}
+
 /// Install one note index result.
-fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteIndex, String>) {
+///
+/// A withheld read removes the installed index and everything derived from
+/// it: the listing, the open note's links, search results, previews and the
+/// other panels that rendered its content, and every read still running that
+/// was handed the old index, so no later request can clone it again.
+fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteIndex, NotesFailure>) {
     match outcome {
         Ok(index) => {
             let listing = mneme_desktop::notes::query::NoteListing::of(&index);
@@ -1522,7 +1548,18 @@ fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteInde
                 state.sync_settings();
             }
         }
-        Err(error) => state.notes_message = error,
+        Err(NotesFailure::Failed(error)) => state.notes_message = error,
+        Err(NotesFailure::Withheld(error)) => {
+            super::invalidate_content_caches(state, "the workspace withheld the note index");
+            state.notes.clear();
+            state.notes_total = 0;
+            state.notes_truncated = false;
+            state.archived_count = 0;
+            state.navigation.listing_generation =
+                state.navigation.listing_generation.wrapping_add(1);
+            state.refresh_embeds();
+            state.notes_message = error;
+        }
     }
 }
 

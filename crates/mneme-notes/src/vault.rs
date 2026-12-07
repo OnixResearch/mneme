@@ -4,12 +4,14 @@
 //! the vault listing, link resolution, outgoing links, backlinks and search for
 //! that committed revision without another storage read. It is a rebuildable
 //! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
-//! nothing in it is a second source of truth. Its [`scan`] module compares a
+//! nothing in it is a second source of truth. Its [`delta`] module updates it
+//! from the notes one later commit changed, [`scan`] compares a
 //! folder of note files with it, [`sync`] recognises what file-sync tools
 //! leave in such a folder, and [`properties`] reads and writes the properties
 //! it records for each note.
 
 pub mod calendar;
+pub mod delta;
 pub mod imports;
 pub mod plugins;
 pub mod properties;
@@ -114,31 +116,57 @@ pub struct LinkReport {
 }
 
 /// The note index of one scope at one committed revision.
+///
+/// Every structure is shared behind an [`Arc`](std::sync::Arc): cloning an
+/// index copies pointers, not note bodies, and an index updated from a delta
+/// shares every entry and derived structure the delta left unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteIndex {
     key: crate::ports::CatalogKey,
-    entries: Vec<Entry>,
-    positions: std::collections::BTreeMap<mneme_core::RecordId, usize>,
-    resolver: crate::linking::Resolver,
+    entries: delta::Entries,
+    positions: std::sync::Arc<std::collections::BTreeMap<mneme_core::RecordId, usize>>,
+    resolver: std::sync::Arc<crate::linking::Resolver>,
     /// Positions of the notes linking to each target, in backlink order.
-    backlinks: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>>,
+    backlinks: std::sync::Arc<std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>>>,
     /// The notes holding each block id, by the id in ASCII lowercase, for
     /// references such as `((id))` that name no note.
-    block_owners: std::collections::BTreeMap<String, Vec<mneme_core::RecordId>>,
+    block_owners: std::sync::Arc<std::collections::BTreeMap<String, Vec<mneme_core::RecordId>>>,
+    /// What each note's entry depends on beyond its own source: the media
+    /// records it reads recognized text through, and its draft flag.
+    dependents: std::sync::Arc<delta::Dependents>,
     /// Notes in the catalog beyond [`INDEX_NOTE_LIMIT`].
     omitted: usize,
+    /// The bound this index holds notes up to: [`INDEX_NOTE_LIMIT`] unless
+    /// built with [`NoteIndex::build_with_limit`].
+    limit: usize,
 }
 
 impl NoteIndex {
     /// Index one catalog.
     pub fn build(catalog: crate::ports::Catalog) -> NoteIndex {
+        NoteIndex::build_bounded(catalog, INDEX_NOTE_LIMIT)
+    }
+
+    /// Index one catalog holding at most `limit` notes; deltas applied to
+    /// the index keep the same bound. A smaller bound exercises the
+    /// behaviour of a scope beyond [`INDEX_NOTE_LIMIT`] without that many
+    /// notes; a bound above [`INDEX_NOTE_LIMIT`] is lowered to it.
+    pub fn build_with_limit(catalog: crate::ports::Catalog, limit: u32) -> NoteIndex {
+        let limit =
+            usize::try_from(limit).map_or(INDEX_NOTE_LIMIT, |limit| limit.min(INDEX_NOTE_LIMIT));
+        NoteIndex::build_bounded(catalog, limit)
+    }
+
+    fn build_bounded(catalog: crate::ports::Catalog, limit: usize) -> NoteIndex {
         let crate::ports::Catalog { key, notes } = catalog;
         let total = notes.len();
         let mut entries: Vec<Entry> = notes.into_iter().map(entry).collect();
         entries.sort_by(listing_order);
-        entries.truncate(INDEX_NOTE_LIMIT);
+        entries.truncate(limit);
         let omitted = total.saturating_sub(entries.len());
-        NoteIndex::from_entries(key, entries, omitted)
+        let entries = delta::Entries::new(entries.into_iter().map(std::sync::Arc::new).collect());
+        let dependents = delta::Dependents::of(&entries);
+        NoteIndex::from_entries(key, entries, omitted, limit, dependents)
     }
 
     /// The committed state this index describes.
@@ -527,7 +555,7 @@ impl NoteIndex {
     }
 
     /// Every indexed note, for the search and listing modules.
-    pub(crate) fn entries(&self) -> &[Entry] {
+    pub(crate) fn entries(&self) -> &delta::Entries {
         &self.entries
     }
 
@@ -549,8 +577,10 @@ impl NoteIndex {
     /// Derive positions, link names and backlinks from sorted entries.
     fn from_entries(
         key: crate::ports::CatalogKey,
-        entries: Vec<Entry>,
+        entries: delta::Entries,
         omitted: usize,
+        limit: usize,
+        dependents: delta::Dependents,
     ) -> NoteIndex {
         let positions = entries
             .iter()
@@ -571,11 +601,13 @@ impl NoteIndex {
         NoteIndex {
             key,
             entries,
-            positions,
-            resolver,
-            backlinks,
-            block_owners,
+            positions: std::sync::Arc::new(positions),
+            resolver: std::sync::Arc::new(resolver),
+            backlinks: std::sync::Arc::new(backlinks),
+            block_owners: std::sync::Arc::new(block_owners),
+            dependents: std::sync::Arc::new(dependents),
             omitted,
+            limit,
         }
     }
 }
@@ -697,7 +729,7 @@ fn aliases(properties: &[properties::Property]) -> Vec<String> {
 
 /// The notes holding each block id, by the id in ASCII lowercase.
 fn block_owners(
-    entries: &[Entry],
+    entries: &delta::Entries,
 ) -> std::collections::BTreeMap<String, Vec<mneme_core::RecordId>> {
     let mut owners: std::collections::BTreeMap<String, Vec<mneme_core::RecordId>> =
         std::collections::BTreeMap::new();
@@ -736,7 +768,7 @@ fn listing_order(left: &Entry, right: &Entry) -> std::cmp::Ordering {
 /// For every resolved link target, the notes linking to it in backlink order:
 /// normalized title, then identity. A note never lists itself.
 fn backlinks(
-    entries: &[Entry],
+    entries: &delta::Entries,
     resolver: &crate::linking::Resolver,
 ) -> std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>> {
     let mut inbound: std::collections::BTreeMap<
@@ -765,7 +797,7 @@ fn backlinks(
         .collect()
 }
 
-fn backlink_order(entries: &[Entry], left: usize, right: usize) -> std::cmp::Ordering {
+fn backlink_order(entries: &delta::Entries, left: usize, right: usize) -> std::cmp::Ordering {
     match (entries.get(left), entries.get(right)) {
         (Some(left), Some(right)) => left.title_key.cmp(&right.title_key).then_with(|| {
             left.summary
