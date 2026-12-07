@@ -3445,6 +3445,7 @@ dependencies = [
  "mneme-retention",
  "mneme-store",
  "mneme-sync",
+ "reqwest",
  "rodio",
  "rustix 1.1.6",
  "serde",

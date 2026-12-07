@@ -12,6 +12,8 @@
 //! per-device workspace out of the tools that read ignore files. Nothing here
 //! reads a file.
 
+pub mod merge;
+
 /// Cells of the line table [`compare`] fills at most: the product of the line
 /// counts of the two differing middles. A larger difference is shown as every
 /// line of one side removed and every line of the other added.

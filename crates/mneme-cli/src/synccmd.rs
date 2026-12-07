@@ -2,7 +2,24 @@
 
 use clap::{Subcommand, ValueEnum};
 
+mod admission;
+mod doctor;
+mod relay;
+mod route;
 mod staging;
+mod websocket;
+
+/// Bound on each private-relay probe `sync serve` and `sync pull` make when
+/// choosing among `--relay-url`s.
+const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Largest identity key file read: 64 hex characters plus surrounding space.
+const MAX_IDENTITY_FILE_BYTES: u64 = 256;
+/// Longest a sync command waits on exit for runtime work it abandoned, such
+/// as a blocking system DNS lookup a relay or peer probe started before its
+/// deadline passed.
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Reads of the head before giving up on a workspace that keeps committing.
+const HEAD_PIN_ATTEMPTS: u32 = 8;
 
 /// Address lookup / discovery mode for `mneme sync`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -93,6 +110,8 @@ pub(crate) enum Command {
     Serve(ServeArgs),
     /// Pull a scope from an authorized peer, verify over Iroh/Mneme, and ingest locally.
     Pull(PullArgs),
+    /// Diagnose identity, relay policy, peer path, and sync state without reading note text.
+    Doctor(doctor::Args),
 }
 
 #[derive(Subcommand)]
@@ -275,6 +294,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Status { root, state_dir } => run_status(&root, state_dir),
         Command::Serve(args) => run_serve(args),
         Command::Pull(args) => run_pull(args),
+        Command::Doctor(args) => doctor::run(args),
     }
 }
 
@@ -296,12 +316,20 @@ pub(crate) struct ServeArgs {
     )]
     identity: Option<std::path::PathBuf>,
     /// Disable Iroh relays even when using `--discovery mdns-dht`.
-    #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+    #[arg(
+        long = "no-relay",
+        visible_alias = "iroh-no-relay",
+        conflicts_with = "relay_mode"
+    )]
     no_relay: bool,
-    /// Discovery mode (`mdns` offline-first by default).
-    #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
-    discovery: DiscoveryArg,
-    /// Optional allowlisted gossip bootstrap peer NodeId(s).
+    #[command(flatten)]
+    relay: relay::Options,
+    /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
+    /// `--relay-mode private-only`).
+    #[arg(long, value_enum)]
+    discovery: Option<DiscoveryArg>,
+    /// Optional allowlisted gossip bootstrap peer NodeId(s); refused under
+    /// `--relay-mode private-only`, which does not join the gossip topic.
     #[arg(long = "bootstrap")]
     bootstrap: Vec<String>,
     /// Optional additional trusted root capability issuer NodeId(s).
@@ -331,6 +359,10 @@ pub(crate) struct PullArgs {
     /// Explicit peer socket address(es) as `<IP:PORT>` or `<NODE_ID>=<IP:PORT>`, supplementing discovery.
     #[arg(long = "peer-addr", value_name = "[NODE_ID=]ADDR")]
     peer_addrs: Vec<String>,
+    /// Relay URL the peer is reachable through (at most 8); under `--relay-mode private-only`
+    /// it must be one of the `--relay-url` private relays.
+    #[arg(long = "peer-relay", value_name = "URL")]
+    peer_relays: Vec<String>,
     /// Optional sync state directory (`<destination>/sync` by default).
     #[arg(long)]
     state_dir: Option<std::path::PathBuf>,
@@ -342,11 +374,18 @@ pub(crate) struct PullArgs {
     )]
     identity: Option<std::path::PathBuf>,
     /// Disable Iroh relays even when using `--discovery mdns-dht`.
-    #[arg(long = "no-relay", visible_alias = "iroh-no-relay")]
+    #[arg(
+        long = "no-relay",
+        visible_alias = "iroh-no-relay",
+        conflicts_with = "relay_mode"
+    )]
     no_relay: bool,
-    /// Discovery mode (`mdns` offline-first by default).
-    #[arg(long, value_enum, default_value_t = DiscoveryArg::Mdns)]
-    discovery: DiscoveryArg,
+    #[command(flatten)]
+    relay: relay::Options,
+    /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
+    /// `--relay-mode private-only`).
+    #[arg(long, value_enum)]
+    discovery: Option<DiscoveryArg>,
 }
 
 fn sync_paths(
@@ -363,11 +402,42 @@ fn sync_error(error: mneme_sync::Failure) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, crate::CliError> {
-    tokio::runtime::Builder::new_multi_thread()
+/// A Tokio runtime whose shutdown waits at most [`RUNTIME_SHUTDOWN_TIMEOUT`]
+/// for blocking work. Dropping a plain runtime waits for every blocking
+/// thread, so a stalled resolver behind `lookup_host` could hold the command
+/// open long after the probe deadline reported it timed out.
+struct SyncRuntime {
+    /// Always `Some` until the runtime is dropped.
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl SyncRuntime {
+    fn block_on<F: Future>(&self, future: F) -> Result<F::Output, crate::CliError> {
+        match &self.runtime {
+            Some(runtime) => Ok(runtime.block_on(future)),
+            None => Err(crate::CliError::Message(
+                "tokio runtime already shut down".to_owned(),
+            )),
+        }
+    }
+}
+
+impl Drop for SyncRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+        }
+    }
+}
+
+fn runtime() -> Result<SyncRuntime, crate::CliError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|error| crate::CliError::Message(format!("tokio runtime: {error}")))
+        .map_err(|error| crate::CliError::Message(format!("tokio runtime: {error}")))?;
+    Ok(SyncRuntime {
+        runtime: Some(runtime),
+    })
 }
 
 fn run_identity(
@@ -496,18 +566,57 @@ fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crat
         .map_err(|error| crate::CliError::Message(error.to_string()))
 }
 
-fn load_existing_secret_key(
+/// The endpoint id of an existing identity key, or `None` when there is no
+/// key. One read-only open answers both questions, so no identity is ever
+/// created here, even if the file vanishes concurrently. The key file must
+/// be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`], checked before
+/// its contents are trimmed or parsed; its contents are never echoed.
+fn load_existing_endpoint_id(
     path: &std::path::Path,
-) -> Result<Option<iroh::SecretKey>, crate::CliError> {
-    let has_identity = path.try_exists().map_err(|error| {
-        crate::CliError::Message(format!("inspect identity {}: {error}", path.display()))
-    })?;
-    if !has_identity {
-        return Ok(None);
+) -> Result<Option<iroh::EndpointId>, crate::CliError> {
+    use std::io::Read as _;
+
+    let failure = |detail: &dyn std::fmt::Display| {
+        crate::CliError::Message(format!("read identity {}: {detail}", path.display()))
+    };
+    let opened = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    );
+    let fd = match opened {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(failure(&error)),
+    };
+    let file = std::fs::File::from(fd);
+    let metadata = file.metadata().map_err(|error| failure(&error))?;
+    if !metadata.file_type().is_file() {
+        return Err(failure(&"not a regular file"));
     }
-    mneme_sync::load_or_create_secret_key(path)
-        .map(Some)
-        .map_err(sync_error)
+    let mut bytes = Vec::new();
+    file.take(MAX_IDENTITY_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| failure(&error))?;
+    let length_bytes = u64::try_from(bytes.len()).map_err(|error| failure(&error))?;
+    if length_bytes > MAX_IDENTITY_FILE_BYTES {
+        return Err(failure(&format!(
+            "larger than {MAX_IDENTITY_FILE_BYTES} bytes"
+        )));
+    }
+    debug_assert!(
+        length_bytes <= MAX_IDENTITY_FILE_BYTES,
+        "a larger identity file is refused above"
+    );
+    let text = std::str::from_utf8(&bytes).map_err(|_| failure(&"not 64 hex characters"))?;
+    let secret = mneme_core::decode_hex_32(&text.trim().to_ascii_lowercase())
+        .map_err(|_| failure(&"not 64 hex characters"))?;
+    debug_assert_eq!(
+        text.trim().len(),
+        64,
+        "a decoded identity is 64 hex characters"
+    );
+    Ok(Some(iroh::SecretKey::from_bytes(&secret).public()))
 }
 
 fn resolve_cli_vault_id(
@@ -834,10 +943,9 @@ fn revoked_json(
 
 fn run_cap_list(args: CapListArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(&args.root, args.state_dir);
-    let key = load_existing_secret_key(&paths.identity_path())?;
+    let local_id = load_existing_endpoint_id(&paths.identity_path())?;
     let (store, revocations) = load_capability_listing(&paths)?;
     let now_secs = current_epoch_secs()?;
-    let local_id = key.as_ref().map(iroh::SecretKey::public);
     let capabilities = capability_entries(&store, &revocations, local_id, now_secs);
     let tombstones: Vec<_> = revocations.tombstones().map(tombstone_json).collect();
     let node_id = local_id.map(|id| id.to_string());
@@ -967,8 +1075,7 @@ fn run_status(
     state_dir: Option<std::path::PathBuf>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = sync_paths(root, state_dir);
-    let node_id =
-        load_existing_secret_key(&paths.identity_path())?.map(|key| key.public().to_string());
+    let node_id = load_existing_endpoint_id(&paths.identity_path())?.map(|id| id.to_string());
     let counts = sync_counts(&paths)?;
     let state = mneme_sync::SyncState::load(&paths.state_path()).map_err(sync_error)?;
     let workspace = open_read_only(root)?;
@@ -1006,10 +1113,28 @@ struct WorkspaceHead {
     digest: mneme_core::ContentDigest,
 }
 
+/// The head revision, sequence, generation and manifest digest of one
+/// commit. The status and the digest are separate reads, so the digest is
+/// kept only when the status read before and after it names the same
+/// revision, sequence and generation; a commit in between restarts the read.
 fn workspace_head(workspace: &mneme_store::Workspace) -> Result<WorkspaceHead, crate::CliError> {
-    let status = workspace.status().map_err(store_message)?;
-    let digest = workspace.head_revision_digest().map_err(store_message)?;
-    Ok(WorkspaceHead { status, digest })
+    for _ in 0..HEAD_PIN_ATTEMPTS {
+        let before = workspace.status().map_err(store_message)?;
+        let digest = workspace.head_revision_digest().map_err(store_message)?;
+        let after = workspace.status().map_err(store_message)?;
+        let is_same_revision = before.revision == after.revision;
+        let is_same_sequence = before.sequence == after.sequence;
+        let is_same_generation = before.eligibility_generation == after.eligibility_generation;
+        if is_same_revision && is_same_sequence && is_same_generation {
+            return Ok(WorkspaceHead {
+                status: after,
+                digest,
+            });
+        }
+    }
+    Err(crate::CliError::Message(format!(
+        "workspace head moved during each of {HEAD_PIN_ATTEMPTS} reads; retry when commits pause"
+    )))
 }
 
 fn store_message(error: mneme_store::Failure) -> crate::CliError {
@@ -1084,15 +1209,40 @@ fn open_serve_security(
     })
 }
 
-fn transport_modes(
-    discovery: DiscoveryArg,
-    no_relay: bool,
-) -> (mneme_sync::DiscoveryMode, mneme_sync::RelayPreference) {
-    let (mode, mut relay) = discovery.into_modes();
-    if no_relay {
-        relay = mneme_sync::RelayPreference::Disabled;
+/// Resolve and validate the transport, then warn when private-only found no
+/// usable private relay or left a failed `--peer-relay` out of the route.
+/// Validation, including every private-only refusal, happens before any
+/// relay or peer is contacted.
+fn sync_transport(
+    rt: &SyncRuntime,
+    request: route::TransportRequest<'_>,
+) -> Result<route::TransportPlan, crate::CliError> {
+    let plan = rt
+        .block_on(route::TransportPlan::resolve(request))?
+        .map_err(crate::CliError::Message)?;
+    if plan.selection.status == relay::SelectionStatus::FailClosedBlocked {
+        report_sync_warning(
+            Err::<(), _>(
+                "no private relay passed the relay probes; relays are disabled, so neither a failed private relay nor the public n0 relays are used",
+            ),
+            "relay",
+        )?;
     }
-    (mode, relay)
+    warn_blocked_peer_relays(&plan)?;
+    Ok(plan)
+}
+
+fn warn_blocked_peer_relays(plan: &route::TransportPlan) -> Result<(), crate::CliError> {
+    if plan.blocked_peer_relays.is_empty() {
+        return Ok(());
+    }
+    report_sync_warning(
+        Err::<(), _>(format!(
+            "{} --peer-relay URL(s) failed the relay probes and are left out of the route",
+            plan.blocked_peer_relays.len()
+        )),
+        "relay",
+    )
 }
 
 fn trusted_root_set(
@@ -1164,31 +1314,54 @@ impl ServeNode {
 struct ServeInputs {
     node: ServeNode,
     served: ServeWorkspace,
-    bootstrap: Vec<iroh::EndpointId>,
+    /// Gossip bootstrap peers, or `None` when the gossip topic is not joined.
+    gossip: Option<Vec<iroh::EndpointId>>,
     max_seconds: Option<u64>,
     ready_file: Option<std::path::PathBuf>,
 }
 
 fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let inputs = prepare_serve(args)?;
     let rt = runtime()?;
-    rt.block_on(serve_until_stopped(inputs))?;
+    let inputs = prepare_serve(args, &rt)?;
+    rt.block_on(serve_until_stopped(inputs))??;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn prepare_serve(args: ServeArgs) -> Result<ServeInputs, crate::CliError> {
-    let paths = sync_paths(&args.root, args.state_dir);
+fn prepare_serve(args: ServeArgs, rt: &SyncRuntime) -> Result<ServeInputs, crate::CliError> {
     let scope = crate::parse_scope_id(&args.scope)?;
+    let bootstrap = bootstrap_peers(&args.bootstrap)?;
+    let plan = sync_transport(
+        rt,
+        route::TransportRequest {
+            discovery: args.discovery,
+            no_relay: args.no_relay,
+            relay: &args.relay,
+            peer_relays: &[],
+            bootstrap: &bootstrap,
+            probe_timeout: RELAY_PROBE_TIMEOUT,
+            fill_nonce: getrandom::fill,
+        },
+    )?;
+    debug_assert!(
+        plan.peer_relays.is_empty(),
+        "serve names no --peer-relay and carries no peer route"
+    );
+    let paths = sync_paths(&args.root, args.state_dir);
     let security = open_serve_security(&paths, args.identity)?;
     let trusted_roots = trusted_root_set(&args.trusted_roots)?;
     // `publish_workspace` exports a portable bundle pinned by the workspace's shared commit lock.
     let served = open_serve_workspace(&args.root, &paths, scope)?;
-    let bootstrap = bootstrap_peers(&args.bootstrap)?;
-    let (discovery, relay) = transport_modes(args.discovery, args.no_relay);
+    let (discovery, relay) = plan.engine_modes();
+    let gossip = (!plan.is_private_only()).then_some(bootstrap);
+    debug_assert_eq!(
+        gossip.is_some(),
+        !plan.is_private_only(),
+        "the gossip topic is joined only outside private-only"
+    );
     Ok(ServeInputs {
         node: serve_node(security, trusted_roots, discovery, relay),
         served,
-        bootstrap,
+        gossip,
         max_seconds: args.max_seconds,
         ready_file: args.ready_file,
     })
@@ -1212,27 +1385,29 @@ async fn serve_until_stopped(inputs: ServeInputs) -> Result<(), crate::CliError>
     let ServeInputs {
         node,
         served,
-        bootstrap,
+        gossip,
         max_seconds,
         ready_file,
     } = inputs;
     let node = node.bind().await?;
-    let (snapshot, warning, _topic) = publish_and_gossip(&node, &served, bootstrap).await?;
+    let (snapshot, warning, _topic) = publish_and_gossip(&node, &served, gossip).await?;
     announce_ready(&node, &snapshot, ready_file.as_deref())?;
     wait_for_stop(max_seconds).await?;
     node.shutdown().await.map_err(sync_error)?;
     warning
 }
 
+/// Publish the served scope and, unless `gossip` is `None`, join the vault's
+/// gossip topic and announce the head on it.
 async fn publish_and_gossip(
     node: &mneme_sync::SyncNode,
     served: &ServeWorkspace,
-    bootstrap: Vec<iroh::EndpointId>,
+    gossip: Option<Vec<iroh::EndpointId>>,
 ) -> Result<
     (
         mneme_sync::VaultSnapshotInfo,
         Result<(), crate::CliError>,
-        mneme_sync::VaultGossipTopic,
+        Option<mneme_sync::VaultGossipTopic>,
     ),
     crate::CliError,
 > {
@@ -1240,6 +1415,9 @@ async fn publish_and_gossip(
         .publish_workspace(&served.workspace, &served.vault_id, &served.scope)
         .await
         .map_err(sync_error)?;
+    let Some(bootstrap) = gossip else {
+        return Ok((snapshot, Ok(()), None));
+    };
     let mut topic = node
         .subscribe_gossip(&served.vault_id, bootstrap)
         .await
@@ -1248,7 +1426,7 @@ async fn publish_and_gossip(
         topic.broadcast_head(&snapshot).await,
         "sync head announcement failed",
     );
-    Ok((snapshot, warning, topic))
+    Ok((snapshot, warning, Some(topic)))
 }
 
 fn report_sync_warning<T>(
@@ -1376,16 +1554,39 @@ struct PullPlan {
 }
 
 struct PullTransport {
-    runtime: tokio::runtime::Runtime,
+    runtime: SyncRuntime,
     discovery: mneme_sync::DiscoveryMode,
     relay: mneme_sync::RelayPreference,
 }
 
 impl PullTransport {
-    fn open(discovery: DiscoveryArg, no_relay: bool) -> Result<Self, crate::CliError> {
-        let (discovery, relay) = transport_modes(discovery, no_relay);
+    /// Resolve the transport and the explicit route to `target`'s peer.
+    fn open(args: &PullArgs, target: &mut PullTarget) -> Result<Self, crate::CliError> {
+        let runtime = runtime()?;
+        let plan = sync_transport(
+            &runtime,
+            route::TransportRequest {
+                discovery: args.discovery,
+                no_relay: args.no_relay,
+                relay: &args.relay,
+                peer_relays: &args.peer_relays,
+                bootstrap: &[],
+                probe_timeout: RELAY_PROBE_TIMEOUT,
+                fill_nonce: getrandom::fill,
+            },
+        )?;
+        debug_assert!(
+            plan.peer_relays.len() <= args.peer_relays.len(),
+            "a blocked --peer-relay leaves the route"
+        );
+        debug_assert!(
+            target.peer_addrs.len() <= args.peer_addrs.len(),
+            "each --peer-addr yields at most one address"
+        );
+        target.route = plan.peer_route(target.peer, &target.peer_addrs);
+        let (discovery, relay) = plan.engine_modes();
         Ok(Self {
-            runtime: runtime()?,
+            runtime,
             discovery,
             relay,
         })
@@ -1407,7 +1608,7 @@ impl PullPlan {
         } = self;
         staging::with_custody(custody, state_dir, |state_dir| {
             let request = pull_request(&destination, target.peer, target.scope, state_dir);
-            pull_once(request, target.peer_addrs, security, cap_token, transport)
+            pull_once(request, target.route, security, cap_token, transport)
         })
     }
 }
@@ -1417,11 +1618,11 @@ fn prepare_pull(
 ) -> Result<(PullPlan, Option<staging::PullCustody>), crate::CliError> {
     let state_dir = args.state_dir.take();
     let paths = sync_paths(&args.destination, state_dir);
-    let target = open_pull_target(args)?;
+    let mut target = open_pull_target(args)?;
+    let transport = PullTransport::open(args, &mut target)?;
     let custody = pull_custody(&paths, &args.destination)?;
     let security = open_sync_security(&paths, args.identity.take())?;
     let cap_token = load_pull_capability(args.cap.as_deref())?;
-    let transport = PullTransport::open(args.discovery, args.no_relay)?;
     let plan = PullPlan {
         destination: std::mem::take(&mut args.destination),
         state_dir: paths.state_dir,
@@ -1446,6 +1647,8 @@ fn pull_custody(
 struct PullTarget {
     peer: iroh::EndpointId,
     peer_addrs: Vec<std::net::SocketAddr>,
+    /// The explicit route the transport plan built, if any.
+    route: Option<iroh::EndpointAddr>,
     scope: mneme_core::ScopeId,
 }
 
@@ -1456,6 +1659,7 @@ fn open_pull_target(args: &PullArgs) -> Result<PullTarget, crate::CliError> {
     Ok(PullTarget {
         peer,
         peer_addrs,
+        route: None,
         scope,
     })
 }
@@ -1524,45 +1728,30 @@ fn pull_node(
 
 fn pull_once(
     request: mneme_sync::PullRequest,
-    peer_addrs: Vec<std::net::SocketAddr>,
+    route: Option<iroh::EndpointAddr>,
     security: SyncSecurity,
     cap_token: Option<mneme_sync::CapabilityToken>,
     transport: PullTransport,
 ) -> Result<mneme_sync::PullOutcome, crate::CliError> {
-    let peer = request.peer;
     let node = pull_node(security, transport.discovery, transport.relay);
     transport
         .runtime
-        .block_on(pull_from_peer(node, peer, peer_addrs, cap_token, request))
+        .block_on(pull_from_peer(node, route, cap_token, request))?
 }
 
 async fn pull_from_peer(
     node_config: PullNode,
-    peer: iroh::EndpointId,
-    peer_addrs: Vec<std::net::SocketAddr>,
+    route: Option<iroh::EndpointAddr>,
     cap_token: Option<mneme_sync::CapabilityToken>,
     request: mneme_sync::PullRequest,
 ) -> Result<mneme_sync::PullOutcome, crate::CliError> {
     let node = node_config.bind().await?;
-    add_peer_addresses(&node, peer, peer_addrs);
+    if let Some(route) = route {
+        node.add_peer_addr(route);
+    }
     let outcome = pull_scope(&node, request, cap_token).await;
     let warning = report_sync_warning(node.shutdown().await, "sync node shutdown failed");
     outcome.and_then(|outcome| warning.map(|()| outcome))
-}
-
-fn add_peer_addresses(
-    node: &mneme_sync::SyncNode,
-    peer: iroh::EndpointId,
-    peer_addrs: Vec<std::net::SocketAddr>,
-) {
-    if peer_addrs.is_empty() {
-        return;
-    }
-    let mut addr = iroh::EndpointAddr::new(peer);
-    for sock in peer_addrs {
-        addr = addr.with_ip_addr(sock);
-    }
-    node.add_peer_addr(addr);
 }
 
 async fn pull_scope(
