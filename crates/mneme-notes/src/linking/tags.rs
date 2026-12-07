@@ -350,21 +350,35 @@ fn is_item(trimmed: &str) -> bool {
 }
 
 /// `line` up to a YAML comment: a `#` outside quotes at its start or after a
-/// space or tab. Inside double quotes a backslash escapes the next
-/// character; inside single quotes `''` is a quote, read as the scalar
-/// closing and opening again.
+/// space or tab. A quote opens a scalar only at the start of `line` or after
+/// a blank or a `[`, `{`, `,`, `:`, `-` or `?` indicator, so the `'` of a tag
+/// `!x'y`, an anchor `&a'b` or a word `it's` opens none. Inside double
+/// quotes a backslash escapes the next character; inside single quotes `''`
+/// is a quote.
 fn without_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
     let mut previous: Option<char> = None;
-    let mut characters = line.char_indices();
+    let mut characters = line.char_indices().peekable();
     while let Some((index, character)) = characters.next() {
         match quote {
             Some('"') if character == '\\' => {
                 let _escaped = characters.next();
             }
-            Some(open) if character == open => quote = None,
+            Some(open) if character == open => {
+                let is_doubled =
+                    open == '\'' && characters.next_if(|(_, next)| *next == '\'').is_some();
+                if !is_doubled {
+                    quote = None;
+                }
+            }
             Some(_) => {}
-            None if matches!(character, '"' | '\'') => quote = Some(character),
+            None if matches!(character, '"' | '\'')
+                && previous.is_none_or(|before| {
+                    matches!(before, ' ' | '\t' | '[' | '{' | ',' | ':' | '-' | '?')
+                }) =>
+            {
+                quote = Some(character);
+            }
             None if character == '#'
                 && previous.is_none_or(|before| matches!(before, ' ' | '\t')) =>
             {
@@ -1369,6 +1383,10 @@ mod tests {
             // A `#` inside the quoted key, after an escaped quote, is text.
             "---\n\"a\\\" # : [c]\": |\n  [openxxx\ntags: [real]\n---",
             "---\n'it''s # : [c]': |\n  [openxxx\ntags: [real]\n---",
+            // A quote inside a tag or a word opens no quoted scalar.
+            "---\n!x'y 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
+            "---\nk: it's # [\ntags: [real]\n---",
+            "---\nk: it's # \"a: [c]\ntags: [real]\n---",
         ] {
             assert_eq!(
                 of_source(source, crate::Format::Markdown),
