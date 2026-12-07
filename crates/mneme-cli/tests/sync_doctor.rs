@@ -107,26 +107,60 @@ fn trimmed(value: &serde_json::Value) -> Option<&str> {
     value.as_str().map(|url| url.trim_end_matches('/'))
 }
 
-/// A loopback listener that counts the TCP connections it accepts and,
-/// when `answer_ping` is set, answers every HTTP request the way an Iroh
-/// relay answers `GET /ping`: `200 OK` with `Access-Control-Allow-Origin: *`.
+/// How a test [`Listener`] answers one accepted connection. It may keep
+/// the stream in `held` (whose capacity bounds it) to hold it open.
+type Answer = fn(std::net::TcpStream, &mut Vec<std::net::TcpStream>);
+
+/// Most connections a stalling listener holds open.
+const MAX_HELD: usize = 16;
+
+/// Accept TCP, then hang up without a word.
+fn answer_hang_up(_stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {}
+
+/// Accept TCP and never send anything, holding the connection open.
+fn answer_stall(stream: std::net::TcpStream, held: &mut Vec<std::net::TcpStream>) {
+    if held.len() < held.capacity() {
+        held.push(stream);
+    }
+}
+
+/// Answer every request the way an Iroh relay answers `GET /ping`: `200 OK`
+/// with `Access-Control-Allow-Origin: *`. A WebSocket upgrade gets the same
+/// `200`, as from a proxy whose relay upstream is broken.
+fn answer_ping_only(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    respond(stream, false);
+}
+
+/// Answer `/ping` like [`answer_ping_only`] and accept the relay's WebSocket
+/// upgrade with `101 Switching Protocols` the way an Iroh relay does.
+fn answer_relay(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    respond(stream, true);
+}
+
+/// The `/ping` answer of an Iroh relay.
+const PING_OK: &str = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+/// An Iroh relay's answer to a WebSocket upgrade carrying the RFC 6455
+/// example key.
+const RELAY_UPGRADE: &str = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n\r\n";
+
+/// A loopback listener that counts the TCP connections it accepts and
+/// answers each with its [`Answer`].
 struct Listener {
     url: String,
     accepted: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Listener {
-    fn spawn(answer_ping: bool) -> Result<Self, Box<dyn std::error::Error>> {
+    fn spawn(answer: Answer) -> Result<Self, Box<dyn std::error::Error>> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         let accepted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let counter = std::sync::Arc::clone(&accepted);
         std::thread::spawn(move || {
+            let mut held = Vec::with_capacity(MAX_HELD);
             for stream in listener.incoming().flatten() {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if answer_ping {
-                    answer(stream);
-                }
+                answer(stream, &mut held);
             }
         });
         Ok(Self { url, accepted })
@@ -139,25 +173,38 @@ impl Listener {
     }
 }
 
-fn answer(mut stream: std::net::TcpStream) {
-    if stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .is_err()
-    {
+/// Answer one request: a relay WebSocket upgrade with [`RELAY_UPGRADE`]
+/// when `accepts_upgrade`, anything else with [`PING_OK`].
+fn respond(mut stream: std::net::TcpStream, accepts_upgrade: bool) {
+    let Some(request) = request_head(&mut stream) else {
         return;
-    }
-    let mut request = Vec::new();
-    let mut chunk = [0_u8; 512];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
-            Ok(read) => request.extend_from_slice(chunk.get(..read).unwrap_or_default()),
-        }
-    }
-    let response = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    };
+    let is_upgrade = String::from_utf8_lossy(&request)
+        .to_ascii_lowercase()
+        .contains("upgrade: websocket");
+    let response = match (accepts_upgrade, is_upgrade) {
+        (true, true) => RELAY_UPGRADE,
+        (true, false) | (false, true) | (false, false) => PING_OK,
+    };
     if stream.write_all(response.as_bytes()).is_err() {
         // The client hung up; it has its answer or does not want it.
     }
+}
+
+/// The request head, or `None` when the client sends none in two seconds.
+fn request_head(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .ok()?;
+    let mut request = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 512];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => request.extend_from_slice(chunk.get(..read).unwrap_or_default()),
+        }
+    }
+    Some(request)
 }
 
 /// Every file below `root`, relative, with its length.
@@ -213,8 +260,8 @@ fn doctor_reports_pinned_head_and_scope_metadata_without_note_plaintext() -> Tes
     assert_eq!(report["discovery"], "offline");
     assert_eq!(report["relay"]["mode"], "disabled");
     assert_eq!(report["relay"]["relayPolicy"], "public_forbidden");
-    // No probe endpoint ran, so nothing was observed either way.
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
+    // No endpoint was bound and no relay probed: the doctor used no network.
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
     assert_eq!(report["path"]["status"], "offline_local_only");
     assert_eq!(report["workspace"]["revision"], status["revision"]);
     assert_eq!(
@@ -307,7 +354,7 @@ fn doctor_creates_no_identity_and_writes_no_file() -> TestResult {
 }
 
 #[test]
-fn private_only_unusable_relay_fails_closed_and_observes_no_public_relay() -> TestResult {
+fn private_only_unusable_relay_disables_relays_and_leaves_contact_unknown() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("vault");
     init_workspace(&root)?;
@@ -337,31 +384,35 @@ fn private_only_unusable_relay_fails_closed_and_observes_no_public_relay() -> Te
     assert_eq!(report["relay"]["relayPolicy"], "public_forbidden");
     let probe = &report["relay"]["relayUrls"][0];
     assert_eq!(probe["status"], "unusable");
+    assert_eq!(probe["selected"], false);
+    assert_eq!(probe["tcpOk"], false);
+    assert_eq!(probe["httpPingOk"], false);
+    assert_eq!(probe["relayTransportVerified"], false);
     assert_eq!(probe["tcpConnect"]["status"], "unreachable");
-    assert_eq!(probe["relayProbe"]["probe"], "http_ping");
+    assert_eq!(probe["httpPing"]["probe"], "http_ping");
+    assert_eq!(probe["relayTransport"]["probe"], "websocket_upgrade");
     assert_eq!(report["relay"]["selection"], "fail_closed_blocked");
-    assert_eq!(
-        trimmed(&report["relay"]["selectedRelay"]),
-        Some(relay.as_str())
-    );
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
+    // The failed relay is not installed: relays are disabled outright.
+    assert_eq!(report["relay"]["selectedRelay"], serde_json::Value::Null);
+    // A probe endpoint ran and its handshake failed, so silence proves
+    // nothing about relay contact.
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
     assert_eq!(report["path"]["status"], "unreachable");
     assert_eq!(report["path"]["peer"], peer);
     assert_eq!(report["path"]["route"]["source"], "explicit");
-    assert_eq!(
-        trimmed(&report["path"]["route"]["relayUrls"][0]),
-        Some(relay.as_str())
-    );
+    // The failed relay is left out of the peer route too.
+    assert_eq!(report["path"]["route"]["relayUrls"], serde_json::json!([]));
     Ok(())
 }
 
 #[test]
-fn a_bare_tcp_listener_is_not_selected_over_a_relay_that_answers() -> TestResult {
+fn only_a_relay_whose_transport_answers_is_selected() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("vault");
     init_workspace(&root)?;
-    let bare = Listener::spawn(false)?;
-    let relay = Listener::spawn(true)?;
+    let bare = Listener::spawn(answer_hang_up)?;
+    let ping_only = Listener::spawn(answer_ping_only)?;
+    let relay = Listener::spawn(answer_relay)?;
     let closed = format!("http://127.0.0.1:{}", closed_port()?);
     let report = succeed(&[
         "sync",
@@ -374,6 +425,8 @@ fn a_bare_tcp_listener_is_not_selected_over_a_relay_that_answers() -> TestResult
         "--relay-url",
         &bare.url,
         "--relay-url",
+        &ping_only.url,
+        "--relay-url",
         &relay.url,
         "--probe-timeout-ms",
         "1500",
@@ -381,18 +434,124 @@ fn a_bare_tcp_listener_is_not_selected_over_a_relay_that_answers() -> TestResult
     ])?;
     let probes = &report["relay"]["relayUrls"];
     assert_eq!(probes[0]["status"], "unusable");
-    assert_eq!(probes[1]["tcpConnect"]["status"], "reachable");
-    assert_eq!(probes[1]["relayProbe"]["status"], "unreachable");
+    assert_eq!(probes[1]["tcpOk"], true);
+    assert_eq!(probes[1]["httpPingOk"], false);
     assert_eq!(probes[1]["status"], "unusable");
-    assert_eq!(probes[2]["relayProbe"]["status"], "reachable");
-    assert!(probes[2]["relayProbe"]["rttMicros"].is_u64());
-    assert_eq!(probes[2]["status"], "usable");
+    // A healthy `/ping` in front of a broken relay upstream is HTTP health
+    // only, never verified relay transport.
+    assert_eq!(probes[2]["httpPingOk"], true);
+    assert_eq!(probes[2]["relayTransportVerified"], false);
+    assert_eq!(probes[2]["status"], "unusable");
+    assert_eq!(probes[2]["selected"], false);
+    assert_eq!(probes[3]["httpPingOk"], true);
+    assert_eq!(probes[3]["relayTransportVerified"], true);
+    assert!(probes[3]["relayTransport"]["rttMicros"].is_u64());
+    assert_eq!(probes[3]["status"], "usable");
+    assert_eq!(probes[3]["selected"], true);
     assert_eq!(report["relay"]["selection"], "private");
     assert_eq!(
         trimmed(&report["relay"]["selectedRelay"]),
         Some(relay.url.as_str())
     );
     assert_eq!(report["path"]["status"], "not_probed");
+    Ok(())
+}
+
+#[test]
+fn a_stalled_http_answer_keeps_the_tcp_result() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let stalled = Listener::spawn(answer_stall)?;
+    let report = succeed(&[
+        "sync",
+        "doctor",
+        path_str(&root)?,
+        "--relay-mode",
+        "private-only",
+        "--relay-url",
+        &stalled.url,
+        "--probe-timeout-ms",
+        "800",
+        "--json",
+    ])?;
+    let probe = &report["relay"]["relayUrls"][0];
+    assert_eq!(probe["tcpOk"], true);
+    assert_eq!(probe["httpPingOk"], false);
+    assert_eq!(probe["relayTransportVerified"], false);
+    let reason = probe["httpPing"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("timed out"), "{reason}");
+    assert_eq!(report["relay"]["selection"], "fail_closed_blocked");
+    Ok(())
+}
+
+#[test]
+fn a_peer_relay_must_match_a_listed_relay_path_and_is_sent_as_listed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let root_str = path_str(&root)?;
+    let peer = node_id(&dir.path().join("peer-state"))?;
+    let relay = Listener::spawn(answer_relay)?;
+    let port = relay.url.rsplit(':').next().ok_or("listener port")?;
+    let listed = format!("http://localhost:{port}/private");
+    let doctor = |peer_relay: &str| {
+        mneme(&[
+            "sync",
+            "doctor",
+            root_str,
+            "--relay-mode",
+            "private-only",
+            "--relay-url",
+            &listed,
+            "--peer",
+            &peer,
+            "--peer-relay",
+            peer_relay,
+            "--probe-timeout-ms",
+            "1000",
+            "--json",
+        ])
+    };
+    for other in ["other", "private/sub", "privatex", ""] {
+        let output = doctor(&format!("http://localhost:{port}/{other}"))?;
+        assert!(!output.status.success(), "/{other} was accepted");
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("path must match"), "/{other}: {stderr}");
+    }
+    assert_eq!(relay.accepted(), 0, "a refused prefix reached the network");
+    // Another spelling of the listed relay is forwarded as the listed URL.
+    let output = doctor(&format!("http://LOCALHOST.:{port}/private/"))?;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["relay"]["selection"], "private");
+    assert_eq!(
+        report["path"]["route"]["relayUrls"],
+        serde_json::json!([format!("http://localhost:{port}/private/")])
+    );
+    Ok(())
+}
+
+#[test]
+fn an_identity_key_padded_past_its_size_limit_is_refused() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    node_id(&root)?;
+    let key_path = root.join("sync/identity.key");
+    let key = std::fs::read_to_string(&key_path)?;
+    let padded = format!("{}{}", key.trim(), " ".repeat(300));
+    std::fs::write(&key_path, padded)?;
+    let stderr = refuse(&[
+        "sync",
+        "doctor",
+        path_str(&root)?,
+        "--discovery",
+        "offline",
+        "--json",
+    ])?;
+    assert!(stderr.contains("larger than 256 bytes"), "{stderr}");
+    assert!(!stderr.contains(key.trim()), "the key was echoed");
     Ok(())
 }
 
@@ -417,7 +576,8 @@ fn private_preferred_reports_its_public_fallback() -> TestResult {
     assert_eq!(report["relay"]["selection"], "public_fallback");
     assert_eq!(report["relay"]["selectedRelay"], serde_json::Value::Null);
     assert_eq!(report["relay"]["relayPolicy"], "public_permitted");
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
+    // Only the listed relay was probed, and no endpoint was bound.
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
     Ok(())
 }
 
@@ -717,24 +877,10 @@ fn private_only_pulls(
 #[test]
 fn private_only_serve_and_pull_never_contact_an_unlisted_relay() -> TestResult {
     let pair = PeerPair::new()?;
-    let private = Listener::spawn(true)?;
-    let public = Listener::spawn(true)?;
-    let control = Listener::spawn(true)?;
+    let private = Listener::spawn(answer_relay)?;
+    let public = Listener::spawn(answer_relay)?;
+    let control = Listener::spawn(answer_relay)?;
     let ready_file = pair.dir.path().join("ready.json");
-    let bootstrap = refuse(&[
-        "sync",
-        "serve",
-        path_str(&pair.source)?,
-        "--scope",
-        "project:cedar",
-        "--relay-mode",
-        "private-only",
-        "--relay-url",
-        &private.url,
-        "--bootstrap",
-        &pair.source_id,
-    ])?;
-    assert!(bootstrap.contains("drop --bootstrap"), "{bootstrap}");
     let mut serve = spawn_serve(
         &pair.source,
         &ready_file,
@@ -756,6 +902,35 @@ fn private_only_serve_and_pull_never_contact_an_unlisted_relay() -> TestResult {
         control.accepted() > 0,
         "the control pull never dialed its peer relay"
     );
+    Ok(())
+}
+
+#[test]
+fn private_only_bootstrap_is_refused_before_any_listed_relay_is_contacted() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let bootstrap = node_id(&dir.path().join("peer-state"))?;
+    let first = Listener::spawn(answer_relay)?;
+    let second = Listener::spawn(answer_relay)?;
+    let stderr = refuse(&[
+        "sync",
+        "serve",
+        path_str(&root)?,
+        "--scope",
+        "project:cedar",
+        "--relay-mode",
+        "private-only",
+        "--relay-url",
+        &first.url,
+        "--relay-url",
+        &second.url,
+        "--bootstrap",
+        &bootstrap,
+    ])?;
+    assert!(stderr.contains("drop --bootstrap"), "{stderr}");
+    assert_eq!(first.accepted(), 0);
+    assert_eq!(second.accepted(), 0);
     Ok(())
 }
 
@@ -839,7 +1014,8 @@ fn key_admission_admits_enrolled_and_refuses_banned_or_unknown_endpoints() -> Te
     assert_eq!(report["path"]["admission"]["localAllowlist"], "not_allowed");
     assert_eq!(report["identity"]["relayAdmission"], "admitted");
     assert_eq!(report["path"]["probeIdentity"], "ephemeral-diagnostic");
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
+    // A probe endpoint was bound, so contact cannot be ruled out.
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
     Ok(())
 }
 
@@ -943,6 +1119,7 @@ fn doctor_dials_a_serving_peer_directly_and_measures_rtt() -> TestResult {
     assert_eq!(report["path"]["route"]["source"], "explicit");
     assert_eq!(report["path"]["route"]["addrCount"], 1);
     assert!(report["path"]["rttMicros"].is_u64());
-    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
+    assert_eq!(report["relay"]["relayPolicy"], "public_forbidden");
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
     Ok(())
 }

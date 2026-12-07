@@ -13,6 +13,10 @@ mod staging;
 const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Largest identity key file read: 64 hex characters plus surrounding space.
 const MAX_IDENTITY_FILE_BYTES: u64 = 256;
+/// Longest a sync command waits on exit for runtime work it abandoned, such
+/// as a blocking system DNS lookup a relay or peer probe started before its
+/// deadline passed.
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Reads of the head before giving up on a workspace that keeps committing.
 const HEAD_PIN_ATTEMPTS: u32 = 8;
 
@@ -397,11 +401,42 @@ fn sync_error(error: mneme_sync::Failure) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, crate::CliError> {
-    tokio::runtime::Builder::new_multi_thread()
+/// A Tokio runtime whose shutdown waits at most [`RUNTIME_SHUTDOWN_TIMEOUT`]
+/// for blocking work. Dropping a plain runtime waits for every blocking
+/// thread, so a stalled resolver behind `lookup_host` could hold the command
+/// open long after the probe deadline reported it timed out.
+struct SyncRuntime {
+    /// Always `Some` until the runtime is dropped.
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl SyncRuntime {
+    fn block_on<F: Future>(&self, future: F) -> Result<F::Output, crate::CliError> {
+        match &self.runtime {
+            Some(runtime) => Ok(runtime.block_on(future)),
+            None => Err(crate::CliError::Message(
+                "tokio runtime already shut down".to_owned(),
+            )),
+        }
+    }
+}
+
+impl Drop for SyncRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+        }
+    }
+}
+
+fn runtime() -> Result<SyncRuntime, crate::CliError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|error| crate::CliError::Message(format!("tokio runtime: {error}")))
+        .map_err(|error| crate::CliError::Message(format!("tokio runtime: {error}")))?;
+    Ok(SyncRuntime {
+        runtime: Some(runtime),
+    })
 }
 
 fn run_identity(
@@ -533,8 +568,8 @@ fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crat
 /// The endpoint id of an existing identity key, or `None` when there is no
 /// key. One read-only open answers both questions, so no identity is ever
 /// created here, even if the file vanishes concurrently. The key file must
-/// be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`]; its contents are
-/// never echoed.
+/// be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`], checked before
+/// its contents are trimmed or parsed; its contents are never echoed.
 fn load_existing_endpoint_id(
     path: &std::path::Path,
 ) -> Result<Option<iroh::EndpointId>, crate::CliError> {
@@ -562,6 +597,12 @@ fn load_existing_endpoint_id(
     file.take(MAX_IDENTITY_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| failure(&error))?;
+    let length_bytes = u64::try_from(bytes.len()).map_err(|error| failure(&error))?;
+    if length_bytes > MAX_IDENTITY_FILE_BYTES {
+        return Err(failure(&format!(
+            "larger than {MAX_IDENTITY_FILE_BYTES} bytes"
+        )));
+    }
     let text = std::str::from_utf8(&bytes).map_err(|_| failure(&"not 64 hex characters"))?;
     let secret = mneme_core::decode_hex_32(&text.trim().to_ascii_lowercase())
         .map_err(|_| failure(&"not 64 hex characters"))?;
@@ -1159,24 +1200,39 @@ fn open_serve_security(
 }
 
 /// Resolve and validate the transport, then warn when private-only found no
-/// usable private relay. Validation, including every private-only refusal,
-/// happens before any relay or peer is contacted.
+/// usable private relay or left a failed `--peer-relay` out of the route.
+/// Validation, including every private-only refusal, happens before any
+/// relay or peer is contacted.
 fn sync_transport(
-    rt: &tokio::runtime::Runtime,
+    rt: &SyncRuntime,
     request: route::TransportRequest<'_>,
 ) -> Result<route::TransportPlan, crate::CliError> {
     let plan = rt
-        .block_on(route::TransportPlan::resolve(request))
+        .block_on(route::TransportPlan::resolve(request))?
         .map_err(crate::CliError::Message)?;
     if plan.selection.status == relay::SelectionStatus::FailClosedBlocked {
         report_sync_warning(
             Err::<(), _>(
-                "no private relay passed the relay probe; the relay path stays blocked and the public n0 relays are not used",
+                "no private relay passed the relay probes; relays are disabled, so neither a failed private relay nor the public n0 relays are used",
             ),
             "relay",
         )?;
     }
+    warn_blocked_peer_relays(&plan)?;
     Ok(plan)
+}
+
+fn warn_blocked_peer_relays(plan: &route::TransportPlan) -> Result<(), crate::CliError> {
+    if plan.blocked_peer_relays.is_empty() {
+        return Ok(());
+    }
+    report_sync_warning(
+        Err::<(), _>(format!(
+            "{} --peer-relay URL(s) failed the relay probes and are left out of the route",
+            plan.blocked_peer_relays.len()
+        )),
+        "relay",
+    )
 }
 
 fn trusted_root_set(
@@ -1257,14 +1313,11 @@ struct ServeInputs {
 fn run_serve(args: ServeArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let rt = runtime()?;
     let inputs = prepare_serve(args, &rt)?;
-    rt.block_on(serve_until_stopped(inputs))?;
+    rt.block_on(serve_until_stopped(inputs))??;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn prepare_serve(
-    args: ServeArgs,
-    rt: &tokio::runtime::Runtime,
-) -> Result<ServeInputs, crate::CliError> {
+fn prepare_serve(args: ServeArgs, rt: &SyncRuntime) -> Result<ServeInputs, crate::CliError> {
     let scope = crate::parse_scope_id(&args.scope)?;
     let bootstrap = bootstrap_peers(&args.bootstrap)?;
     let plan = sync_transport(
@@ -1274,12 +1327,10 @@ fn prepare_serve(
             no_relay: args.no_relay,
             relay: &args.relay,
             peer_relays: &[],
-            probe_all: false,
+            bootstrap: &bootstrap,
             probe_timeout: RELAY_PROBE_TIMEOUT,
         },
     )?;
-    plan.check_bootstrap(&bootstrap)
-        .map_err(crate::CliError::Message)?;
     let paths = sync_paths(&args.root, args.state_dir);
     let security = open_serve_security(&paths, args.identity)?;
     let trusted_roots = trusted_root_set(&args.trusted_roots)?;
@@ -1483,7 +1534,7 @@ struct PullPlan {
 }
 
 struct PullTransport {
-    runtime: tokio::runtime::Runtime,
+    runtime: SyncRuntime,
     discovery: mneme_sync::DiscoveryMode,
     relay: mneme_sync::RelayPreference,
 }
@@ -1499,7 +1550,7 @@ impl PullTransport {
                 no_relay: args.no_relay,
                 relay: &args.relay,
                 peer_relays: &args.peer_relays,
-                probe_all: false,
+                bootstrap: &[],
                 probe_timeout: RELAY_PROBE_TIMEOUT,
             },
         )?;
@@ -1656,7 +1707,7 @@ fn pull_once(
     let node = pull_node(security, transport.discovery, transport.relay);
     transport
         .runtime
-        .block_on(pull_from_peer(node, route, cap_token, request))
+        .block_on(pull_from_peer(node, route, cap_token, request))?
 }
 
 async fn pull_from_peer(

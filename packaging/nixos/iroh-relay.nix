@@ -54,11 +54,13 @@ let
   allowlist = lib.subtractLists banned enrolled;
 
   # `iroh-relay` listens on an IPv4 `a.b.c.d:port` or a bracketed IPv6
-  # `[addr]:port`. These helpers parse and canonicalise such addresses; they
-  # return `null` instead of throwing so assertions can reject any input.
+  # `[addr]:port`, parsed by Rust's `SocketAddr`. These helpers accept only
+  # what that parser accepts, canonicalise it for comparison, and return
+  # `null` instead of throwing so assertions can reject any input.
 
   # Leading zeros are ambiguous (`lib.toInt` reads them as octal) and are not
-  # valid JSON, so strip them before parsing a decimal integer.
+  # valid JSON, so strip them before parsing a decimal integer. Only a port
+  # may carry them; Rust rejects them in an IPv4 octet.
   decimalValue =
     text:
     let
@@ -66,12 +68,14 @@ let
     in
     if digits == "" then 0 else builtins.fromJSON digits;
 
-  # Dotted quad -> [ a b c d ] with every octet 0..=255, or null.
+  # Dotted quad -> [ a b c d ] with every octet 0..=255, or null. As in
+  # Rust's `Ipv4Addr`, an octet has no leading zero: `127.000.0.1` and
+  # `010.0.0.1` are refused.
   ipv4Octets =
     text:
     let
       parts = lib.splitString "." text;
-      decodable = lib.all (part: builtins.match "[0-9]{1,3}" part != null) parts;
+      decodable = lib.all (part: builtins.match "0|[1-9][0-9]{0,2}" part != null) parts;
       octets = map decimalValue parts;
     in
     if lib.length parts != 4 || !decodable then
@@ -82,6 +86,11 @@ let
       null;
 
   hexAlphabet = "0123456789abcdef";
+  hexDigits = lib.listToAttrs (
+    lib.imap0 (value: digit: lib.nameValuePair digit value) (lib.stringToCharacters hexAlphabet)
+  );
+  # A canonical (lowercase) hex group -> its value.
+  hexValue = text: lib.foldl' (acc: digit: acc * 16 + hexDigits.${digit}) 0 (lib.stringToCharacters text);
   hexByte =
     value:
     let
@@ -177,36 +186,50 @@ let
       else
         left ++ lib.genList (_: "0") missing ++ right;
 
-  # Parsed host: canonical text plus whether it is the unspecified address,
-  # which receives every address on its port.
+  # Parsed host: its address family, canonical text, and whether it is the
+  # family's unspecified address, which receives every address of that
+  # family on its port.
+  ipv4OfOctets = octets: {
+    family = "ipv4";
+    host = lib.concatMapStringsSep "." toString octets;
+    wildcard = lib.all (octet: octet == 0) octets;
+  };
+
   ipv4Host =
     text:
     let
       octets = ipv4Octets text;
     in
-    if octets == null then
-      null
-    else
-      {
-        host = lib.concatMapStringsSep "." toString octets;
-        wildcard = lib.all (octet: octet == 0) octets;
-      };
+    if octets == null then null else ipv4OfOctets octets;
 
+  # An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) receives that IPv4
+  # address's traffic, so it is compared as the IPv4 address.
   ipv6Host =
     text:
     let
       groups = ipv6Groups text;
+      mapped = groups != null && lib.take 6 groups == [ "0" "0" "0" "0" "0" "ffff" ];
+      high = hexValue (builtins.elemAt groups 6);
+      low = hexValue (builtins.elemAt groups 7);
     in
     if groups == null then
       null
+    else if mapped then
+      ipv4OfOctets [
+        (builtins.div high 256)
+        (high - builtins.div high 256 * 256)
+        (builtins.div low 256)
+        (low - builtins.div low 256 * 256)
+      ]
     else
       {
+        family = "ipv6";
         host = "[${lib.concatStringsSep ":" groups}]";
         wildcard = lib.all (group: group == "0") groups;
       };
 
-  # Socket address -> { host, port, wildcard } or null. The host is canonical
-  # (IPv4 octets without leading zeros, IPv6 expanded and lowercased), so
+  # Socket address -> { family, host, port, wildcard } or null. The host is
+  # canonical (IPv6 expanded and lowercased, IPv4-mapped IPv6 as IPv4), so
   # different spellings of one address compare equal.
   socketOf =
     addr:
@@ -233,7 +256,7 @@ let
       null
     else
       {
-        inherit (host) host wildcard;
+        inherit (host) family host wildcard;
         inherit port;
       };
 
@@ -250,9 +273,23 @@ let
     in
     socket != null && socket.port >= 1024 && socket.port <= 65535;
 
-  # Two listen addresses conflict when they share a port and either is a
-  # wildcard (it receives the other's traffic) or they name the same host;
-  # `0.0.0.0` and `[::]` overlap as dual-stack wildcards.
+  # The address families a wildcard receives: `0.0.0.0` every IPv4 address,
+  # and `[::]`, which Rust binds dual-stack on Linux, every address.
+  coveredFamilies =
+    socket:
+    if !socket.wildcard then
+      [ ]
+    else if socket.family == "ipv4" then
+      [ "ipv4" ]
+    else
+      [
+        "ipv4"
+        "ipv6"
+      ];
+
+  # Two listen addresses conflict when they share a port and name the same
+  # host, or one is a wildcard covering the other's family: `0.0.0.0`
+  # conflicts with any IPv4 address and with `[::]`, but not with `[::1]`.
   conflicting =
     a: b:
     let
@@ -262,7 +299,11 @@ let
     socketA != null
     && socketB != null
     && socketA.port == socketB.port
-    && (socketA.wildcard || socketB.wildcard || socketA.host == socketB.host);
+    && (
+      socketA.host == socketB.host
+      || lib.elem socketB.family (coveredFamilies socketA)
+      || lib.elem socketA.family (coveredFamilies socketB)
+    );
 
   tls = cfg.tlsCertFile != null && cfg.tlsKeyFile != null;
   rateBytes = cfg.rateLimitKibPerSec * 1024;
@@ -434,7 +475,13 @@ in
       }
     ];
 
-    environment.etc."mneme/iroh-relay-admission.json".source = admissionPolicy;
+    # `mode` makes NixOS install a root-owned regular copy instead of a
+    # symlink into the store, so `mneme sync doctor --admission-policy`,
+    # which refuses to follow a symlink, can read it.
+    environment.etc."mneme/iroh-relay-admission.json" = {
+      source = admissionPolicy;
+      mode = "0644";
+    };
 
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall listenPorts;
 

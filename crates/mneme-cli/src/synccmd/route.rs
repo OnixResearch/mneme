@@ -4,12 +4,20 @@
 //! route sync takes.
 //!
 //! Under `--relay-mode private-only` every way a relay URL can reach Iroh is
-//! closed to anything but the private list before any network use: mDNS and
-//! the DHT, which would carry a peer's own relay URL, are refused; a
-//! `--peer-relay` must name a listed private relay; and the gossip topic,
-//! whose peer data also carries relay URLs, is not joined.
-
-use super::relay;
+//! closed to anything but the private list, and every refusal happens before
+//! any network use: mDNS and the DHT, which would carry a peer's own relay
+//! URL, are refused; `--bootstrap` is refused because the gossip topic, whose
+//! peer data also carries relay URLs, is not joined; and a `--peer-relay` must
+//! name a listed private relay and is forwarded as that listed URL. After the
+//! relay probes, a `--peer-relay` whose relay failed them is left out of the
+//! route, and the endpoint gets a relay only if one passed.
+//!
+//! With the pinned engine (`mneme-core@50aa72f`), an allowed relay URL still
+//! reaches Iroh through `RelayUrl::into()` (`mneme-sync/src/protocol.rs:49–54`),
+//! which enables Iroh's auxiliary QUIC address discovery (UDP 7842) and
+//! captive-portal (`http://<relay-host>/generate_204`) probes against the
+//! configured relay host. Removing those at endpoint construction is tracked
+//! in Wave 3 `mneme-core`.
 
 /// One command's resolved transport.
 pub(crate) struct TransportPlan {
@@ -17,34 +25,38 @@ pub(crate) struct TransportPlan {
     /// The relay mode as reported: a `--relay-mode` name, or what the
     /// discovery mode implies (`default-public` or `disabled`).
     pub(crate) mode: &'static str,
-    pub(crate) preference: Option<relay::RelayPreference>,
-    pub(crate) probes: Vec<relay::RelayProbe>,
-    pub(crate) selection: relay::RelaySelection,
+    pub(crate) preference: Option<super::relay::RelayPreference>,
+    pub(crate) probes: Vec<super::relay::RelayProbe>,
+    pub(crate) selection: super::relay::RelaySelection,
     pub(crate) peer_relays: Vec<iroh::RelayUrl>,
+    /// `--peer-relay` URLs left out of the route because, under
+    /// private-only, the relay they name failed its probes.
+    pub(crate) blocked_peer_relays: Vec<iroh::RelayUrl>,
 }
 
 /// What a command asked for.
 pub(crate) struct TransportRequest<'a> {
     pub(crate) discovery: Option<super::DiscoveryArg>,
     pub(crate) no_relay: bool,
-    pub(crate) relay: &'a relay::RelayArgs,
+    pub(crate) relay: &'a super::relay::RelayArgs,
     pub(crate) peer_relays: &'a [String],
-    /// Probe every listed private relay even when the choice does not
-    /// depend on it (the doctor reports each one).
-    pub(crate) probe_all: bool,
+    /// Gossip bootstrap peers (`sync serve --bootstrap`).
+    pub(crate) bootstrap: &'a [iroh::EndpointId],
     pub(crate) probe_timeout: std::time::Duration,
 }
 
 impl TransportPlan {
-    /// Validate `request` without touching the network, then probe the
-    /// private relays the choice depends on.
+    /// Validate `request` without touching the network, then probe every
+    /// listed private relay. Doctor, serve and pull probe alike, so one
+    /// private URL selects the same way in all three.
     pub(crate) async fn resolve(request: TransportRequest<'_>) -> Result<Self, String> {
-        let preference = relay::RelayPreference::from_args(request.relay)?;
+        let preference = super::relay::RelayPreference::from_args(request.relay)?;
         let discovery = resolve_discovery(request.discovery, preference.as_ref())?;
+        check_bootstrap(preference.as_ref(), request.bootstrap)?;
         let (mode, implied) = implied_selection(discovery, request.no_relay);
         let peer_relays = preference
             .as_ref()
-            .unwrap_or(&relay::RelayPreference::DefaultPublic)
+            .unwrap_or(&super::relay::RelayPreference::DefaultPublic)
             .peer_relays(request.peer_relays)?;
         let relays_off =
             preference.is_none() && implied.engine == mneme_sync::RelayPreference::Disabled;
@@ -62,13 +74,13 @@ impl TransportPlan {
                 probes: Vec::new(),
                 selection: implied,
                 peer_relays,
+                blocked_peer_relays: Vec::new(),
             });
         };
-        let probes = if request.probe_all || preference.needs_probe() {
-            relay::probe_relays(preference.relay_urls(), request.probe_timeout).await
-        } else {
-            Vec::new()
-        };
+        let probes =
+            super::relay::probe_relays(preference.relay_urls(), request.probe_timeout).await;
+        let (peer_relays, blocked_peer_relays) =
+            usable_peer_relays(&preference, &probes, peer_relays);
         Ok(Self {
             discovery,
             mode: preference.name(),
@@ -76,6 +88,7 @@ impl TransportPlan {
             preference: Some(preference),
             probes,
             peer_relays,
+            blocked_peer_relays,
         })
     }
 
@@ -83,7 +96,7 @@ impl TransportPlan {
     pub(crate) fn is_private_only(&self) -> bool {
         self.preference
             .as_ref()
-            .is_some_and(relay::RelayPreference::is_private_only)
+            .is_some_and(super::relay::RelayPreference::is_private_only)
     }
 
     /// The engine discovery and relay settings.
@@ -111,19 +124,42 @@ impl TransportPlan {
         }
         Some(route)
     }
+}
 
-    /// Refuse gossip bootstrap peers under private-only, where the gossip
-    /// topic is not joined.
-    pub(crate) fn check_bootstrap(&self, bootstrap: &[iroh::EndpointId]) -> Result<(), String> {
-        if self.is_private_only() && !bootstrap.is_empty() {
-            return Err(
-                "--relay-mode private-only does not join the gossip topic, whose peer \
-                 data can name relays outside the private list; drop --bootstrap"
-                    .to_owned(),
-            );
-        }
-        Ok(())
+/// Refuse gossip bootstrap peers under private-only, where the gossip topic
+/// is not joined. Checked while planning, before any relay is probed.
+fn check_bootstrap(
+    preference: Option<&super::relay::RelayPreference>,
+    bootstrap: &[iroh::EndpointId],
+) -> Result<(), String> {
+    let is_private_only = preference.is_some_and(super::relay::RelayPreference::is_private_only);
+    if is_private_only && !bootstrap.is_empty() {
+        return Err(
+            "--relay-mode private-only does not join the gossip topic, whose peer \
+             data can name relays outside the private list; drop --bootstrap"
+                .to_owned(),
+        );
     }
+    Ok(())
+}
+
+/// Under private-only, the `--peer-relay` URLs whose relay passed its
+/// probes and those left out, so no route sends traffic to a relay that
+/// failed; under any other preference, all of them.
+fn usable_peer_relays(
+    preference: &super::relay::RelayPreference,
+    probes: &[super::relay::RelayProbe],
+    peer_relays: Vec<iroh::RelayUrl>,
+) -> (Vec<iroh::RelayUrl>, Vec<iroh::RelayUrl>) {
+    if !preference.is_private_only() {
+        return (peer_relays, Vec::new());
+    }
+    peer_relays.into_iter().partition(|url| {
+        probes
+            .iter()
+            .filter(|probe| probe.is_usable())
+            .any(|probe| probe.url == *url)
+    })
 }
 
 /// The discovery mode to run. Private-only runs no ambient discovery: it
@@ -131,9 +167,9 @@ impl TransportPlan {
 /// hand Iroh the peer's own relay URL, which may be a public relay.
 fn resolve_discovery(
     requested: Option<super::DiscoveryArg>,
-    preference: Option<&relay::RelayPreference>,
+    preference: Option<&super::relay::RelayPreference>,
 ) -> Result<super::DiscoveryArg, String> {
-    let private_only = preference.is_some_and(relay::RelayPreference::is_private_only);
+    let private_only = preference.is_some_and(super::relay::RelayPreference::is_private_only);
     match (requested, private_only) {
         (None, true) | (Some(super::DiscoveryArg::Offline), _) => Ok(super::DiscoveryArg::Offline),
         (Some(ambient), true) => Err(format!(
@@ -160,7 +196,7 @@ pub(crate) fn discovery_name(discovery: super::DiscoveryArg) -> &'static str {
 fn implied_selection(
     discovery: super::DiscoveryArg,
     no_relay: bool,
-) -> (&'static str, relay::RelaySelection) {
+) -> (&'static str, super::relay::RelaySelection) {
     let (_, engine) = discovery.into_modes();
     let engine = if no_relay {
         mneme_sync::RelayPreference::Disabled
@@ -168,12 +204,13 @@ fn implied_selection(
         engine
     };
     let (mode, status) = match engine {
-        mneme_sync::RelayPreference::Default => {
-            ("default-public", relay::SelectionStatus::PublicDefault)
-        }
+        mneme_sync::RelayPreference::Default => (
+            "default-public",
+            super::relay::SelectionStatus::PublicDefault,
+        ),
         mneme_sync::RelayPreference::Disabled | mneme_sync::RelayPreference::Custom(_) => {
-            ("disabled", relay::SelectionStatus::Disabled)
+            ("disabled", super::relay::SelectionStatus::Disabled)
         }
     };
-    (mode, relay::RelaySelection { engine, status })
+    (mode, super::relay::RelaySelection { engine, status })
 }

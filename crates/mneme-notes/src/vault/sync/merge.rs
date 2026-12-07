@@ -22,10 +22,9 @@
 //! Lines keep their terminators, so `\n` and `\r\n` endings and the presence
 //! or absence of a final newline survive every merge byte for byte. Each
 //! input is bounded by [`MergeLimits`]; text over a bound is refused rather
-//! than aligned, and an alignment that would exceed the comparison budget is
-//! refused as well. Nothing here reads a file or a clock.
-
-use std::collections::HashMap;
+//! than aligned, and an alignment that would exceed the work budget is
+//! refused as well, before the work or its memory is spent. Nothing here
+//! reads a file or a clock.
 
 /// Bounds on the inputs [`three_way_merge`] aligns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,17 +37,20 @@ pub struct MergeLimits {
     /// Most inserted plus removed lines between the ancestor and either
     /// side. The alignment keeps a table of `(edits + 1)²` positions.
     pub max_edits: u64,
-    /// Most diagonal snake steps comparing one revision with the ancestor.
-    /// Interning lines to `u32` identities makes each step one comparison;
-    /// the bound keeps an adversarial alignment from running unbounded.
+    /// Most units of alignment work comparing one revision with the
+    /// ancestor. Each diagonal an edit round visits costs one unit, charged
+    /// for the whole round before its vector is allocated, and each line
+    /// comparison costs one unit, charged before it is made. Interning lines
+    /// to `u32` identities makes a comparison one integer test. The bound
+    /// caps both the time and the table memory of an alignment.
     pub max_steps: u64,
 }
 
 impl MergeLimits {
     /// Eight MiB, one hundred thousand lines, two thousand edited lines a
-    /// side and sixteen million comparison steps: the alignment table stays
-    /// under seventeen MiB and a pathological alignment is refused in well
-    /// under a second.
+    /// side and sixteen million work units: the alignment table stays under
+    /// seventeen MiB and a pathological alignment is refused in well under a
+    /// second.
     pub const DEFAULT: Self = Self {
         max_bytes: 8 * 1024 * 1024,
         max_lines: 100_000,
@@ -248,7 +250,7 @@ fn widen(count: usize) -> u64 {
 /// bounds keep the total below `u32::MAX`, so the narrowing never loses a
 /// bit.
 fn intern<'text>(texts: [&[&'text str]; 3]) -> [Vec<u32>; 3] {
-    let mut ids: HashMap<&'text str, u32> = HashMap::new();
+    let mut ids: std::collections::HashMap<&'text str, u32> = std::collections::HashMap::new();
     let mut interned: [Vec<u32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (lines, slot) in texts.into_iter().zip(interned.iter_mut()) {
         slot.reserve(lines.len());
@@ -265,7 +267,7 @@ fn intern<'text>(texts: [&[&'text str]; 3]) -> [Vec<u32>; 3] {
 enum DiffRefusal {
     /// More than [`MergeLimits::max_edits`] inserted and removed lines.
     Edits,
-    /// More than [`MergeLimits::max_steps`] diagonal comparison steps.
+    /// More than [`MergeLimits::max_steps`] units of alignment work.
     Steps,
 }
 
@@ -349,12 +351,32 @@ struct Point {
 
 impl Grid<'_> {
     /// The kept line pairs of a shortest edit script from `base` to
-    /// `other`, in order.
+    /// `other`, in order. When either side is empty there is nothing to
+    /// align: the script removes or inserts every line, and only the edit
+    /// bound applies.
     fn myers(self, limits: MergeLimits) -> Result<Vec<Point>, DiffRefusal> {
+        if self.base.len().min(self.other.len()) == 0 {
+            let edits = self
+                .base
+                .len()
+                .checked_add(self.other.len())
+                .and_then(|edits| u64::try_from(edits).ok())
+                .ok_or(DiffRefusal::Edits)?;
+            return if edits > limits.max_edits {
+                Err(DiffRefusal::Edits)
+            } else {
+                Ok(Vec::new())
+            };
+        }
         let rounds = self.forward_rounds(limits)?;
         self.backtrack(&rounds).ok_or(DiffRefusal::Edits)
     }
 
+    /// The Myers rounds up to the one that reaches the end. Before a round
+    /// is allocated its diagonals are charged against the work budget, and
+    /// the round's comparisons are charged as they are made, so
+    /// [`MergeLimits::max_steps`] bounds every round, comparison and table
+    /// entry.
     fn forward_rounds(self, limits: MergeLimits) -> Result<Vec<Round>, DiffRefusal> {
         let total = self
             .base
@@ -364,16 +386,21 @@ impl Grid<'_> {
         let mut rounds: Vec<Round> = Vec::new();
         let mut steps_left = limits.max_steps;
         for edits in 0..=total {
-            if u64::try_from(edits).map_err(|_| DiffRefusal::Edits)? > limits.max_edits {
+            let edit_count = u64::try_from(edits).map_err(|_| DiffRefusal::Edits)?;
+            if edit_count > limits.max_edits {
                 return Err(DiffRefusal::Edits);
             }
+            // Round `edits` visits `edits + 1` diagonals.
+            steps_left = steps_left
+                .checked_sub(edit_count.saturating_add(1))
+                .ok_or(DiffRefusal::Steps)?;
             let (round, steps, exhausted) = self.next_round(rounds.last(), edits, steps_left)?;
-            steps_left -= steps;
-            let finished = self.reaches_end(&round, edits);
-            rounds.push(round);
             if exhausted {
                 return Err(DiffRefusal::Steps);
             }
+            steps_left = steps_left.saturating_sub(steps);
+            let finished = self.reaches_end(&round, edits);
+            rounds.push(round);
             if finished {
                 return Ok(rounds);
             }
@@ -381,9 +408,9 @@ impl Grid<'_> {
         Err(DiffRefusal::Edits)
     }
 
-    /// One round's furthest positions and the snake steps it spent. The
-    /// last flag reports that the step budget ran out before the round
-    /// finished.
+    /// One round's furthest positions and the comparisons it spent. The
+    /// last flag reports that the budget ran out before a comparison the
+    /// round needed; that comparison is not made.
     fn next_round(
         self,
         previous: Option<&Round>,
@@ -407,13 +434,13 @@ impl Grid<'_> {
                 if x >= self.base.len() || row >= self.other.len() {
                     break;
                 }
-                if self.base[x] != self.other[row] {
-                    break;
-                }
                 if steps >= steps_left {
                     return Ok((round, steps, true));
                 }
                 steps += 1;
+                if self.base[x] != self.other[row] {
+                    break;
+                }
                 x += 1;
                 y = Some(row + 1);
             }
@@ -667,7 +694,7 @@ fn groups(
                     group.ours.push(index);
                 }
             }
-            _ => {
+            Some(_) | None => {
                 let mut group = Group {
                     lo: unit.base_start,
                     hi: unit.base_end,
@@ -727,7 +754,7 @@ fn cluster_range(
             let end = last.side_end + (span.end - last.base_end);
             start..end
         }
-        _ => span.clone(),
+        (Some(_), None) | (None, Some(_)) | (None, None) => span.clone(),
     }
 }
 
@@ -927,7 +954,7 @@ fn line_ending(texts: &Texts<'_, '_>) -> &'static str {
         .find(|line| line.ends_with('\n'));
     match first {
         Some(line) if line.ends_with("\r\n") => "\r\n",
-        _ => "\n",
+        Some(_) | None => "\n",
     }
 }
 
