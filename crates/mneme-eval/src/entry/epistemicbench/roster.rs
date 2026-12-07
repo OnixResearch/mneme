@@ -240,10 +240,9 @@ pub fn tier_defects(tiers: &[u64]) -> Vec<String> {
                 format!("tier {notes} is outside {MIN_TIER_NOTES}..={MAX_TIER_NOTES} notes")
             }),
     );
-    debug_assert!(
-        !tiers.is_empty() || !defects.is_empty(),
-        "an empty list is refused"
-    );
+    if tiers.is_empty() {
+        debug_assert!(!defects.is_empty(), "an empty list is refused");
+    }
     debug_assert!(
         super::count_of(distinct.iter()) <= super::count_of(tiers.iter()),
         "a set never holds more sizes than its list"

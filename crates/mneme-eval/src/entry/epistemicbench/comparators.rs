@@ -247,11 +247,25 @@ pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<Str
 }
 
 /// Why a comparator entry cannot stand, if it cannot. An entry must match
-/// its registered descriptor; an `Executed` entry must carry immutable
-/// adapter and runtime pins, a valid dataset digest, registered metrics and
-/// the receipt digest that binds them; an `Unavailable` entry must say why.
+/// its registered descriptor, its name first: an entry under another name
+/// is refused by name alone, before any of its untrusted fields is bound
+/// into a receipt. An `Executed` entry must carry immutable adapter and
+/// runtime pins, a valid dataset digest, registered metrics and the receipt
+/// digest that binds them; an `Unavailable` entry must say why.
 pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String> {
     let name = &comparator.name;
+    if *name != descriptor.name {
+        return Some(format!(
+            "{}: expected comparator {}",
+            name.escape_debug(),
+            descriptor.name
+        ));
+    }
+    debug_assert_eq!(*name, descriptor.name, "the entry is the registered one");
+    debug_assert!(
+        !descriptor.name.is_empty(),
+        "a registered comparator is named"
+    );
     if comparator.upstream != descriptor.upstream || comparator.runtime != descriptor.runtime {
         return Some(format!("{name}: does not match its registered descriptor"));
     }
@@ -306,6 +320,26 @@ const UNRECEIPTED: &str = "the receipt digest does not bind this comparator, its
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_comparator_under_another_name_is_refused_by_the_shared_checker() {
+        for (comparator, descriptor) in super::registry().into_iter().zip(super::DESCRIPTORS) {
+            assert_eq!(
+                super::defect(&comparator, &descriptor),
+                None,
+                "{}",
+                descriptor.name
+            );
+            let mut renamed = comparator;
+            renamed.name = "Impostor".to_owned();
+            let defect = super::defect(&renamed, &descriptor);
+            assert!(
+                defect.is_some_and(|defect| defect.contains("expected comparator")),
+                "{} under another name",
+                descriptor.name
+            );
+        }
+    }
+
     #[test]
     fn exact_pins_are_immutable() {
         for pin in [

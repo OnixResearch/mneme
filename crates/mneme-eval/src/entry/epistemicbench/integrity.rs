@@ -16,7 +16,11 @@
 //! their own execution status inside a successful result: an answer that is
 //! `Partial`, `Timeout`, `Cancelled` or `Failed`, or that serves a stale
 //! build, is a failed read even though it arrived as `Ok`, because an
-//! incomplete answer cannot establish that something is absent. Refusals are
+//! incomplete answer cannot establish that something is absent. What such
+//! an answer returned is still inspected wherever a dimension looks for a
+//! disclosure: an incomplete answer that carries a forbidden byte or
+//! identity counts the failed read and the disclosure both, and only a
+//! complete answer earns a hit or establishes an absence. Refusals are
 //! classified against the request: a read of the current revision accepts no
 //! refusal at all, and only a read deliberately pinned to an earlier revision
 //! may be refused as stale or by the erasure barrier. A failed read is never
@@ -45,10 +49,34 @@ mod retraction;
 enum Observed<T> {
     /// The read returned a value.
     Read(T),
+    /// The answer arrived but did not run to completion for the revision it
+    /// was asked about; it was counted as a failed observation, and what it
+    /// returned is kept so its disclosures are still inspected.
+    Incomplete(T),
     /// The engine refused the read in the way it documents for it.
     Refused,
     /// The read failed some other way; it was counted as a failed observation.
     Failed,
+}
+
+impl<T> Observed<T> {
+    /// The value, when the read returned one and it was complete.
+    fn complete(self) -> Option<T> {
+        if let Observed::Read(value) = self {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// Whatever the read returned, complete or not.
+    fn returned(&self) -> Option<&T> {
+        if let Observed::Read(value) | Observed::Incomplete(value) = self {
+            Some(value)
+        } else {
+            None
+        }
+    }
 }
 
 /// An answer that carries its own execution status.
@@ -119,11 +147,7 @@ impl Tally {
 
     /// A read that has no documented refusal.
     fn read<T, E>(&mut self, result: Result<T, E>) -> Option<T> {
-        if let Observed::Read(value) = self.read_or_refusal(result, |_error| false) {
-            Some(value)
-        } else {
-            None
-        }
+        self.read_or_refusal(result, |_error| false).complete()
     }
 
     /// A read whose documented refusals `is_refusal` recognises.
@@ -144,15 +168,19 @@ impl Tally {
 
     /// An answer that has no documented refusal and must be complete.
     fn answer<T: Executed, E>(&mut self, result: Result<T, E>) -> Option<T> {
-        if let Observed::Read(value) = self.answer_or_refusal(result, |_error| false) {
-            Some(value)
-        } else {
-            None
-        }
+        self.answered(result).complete()
+    }
+
+    /// An answer that has no documented refusal, kept whether or not it
+    /// completed, so every payload it returned can be inspected for
+    /// disclosures; an incomplete one is a failed read.
+    fn answered<T: Executed, E>(&mut self, result: Result<T, E>) -> Observed<T> {
+        self.answer_or_refusal(result, |_error| false)
     }
 
     /// An answer whose documented refusals `is_refusal` recognises; an
-    /// answer that arrived but did not complete is a failed read.
+    /// answer that arrived but did not complete is a failed read whose
+    /// payload is kept.
     fn answer_or_refusal<T: Executed, E>(
         &mut self,
         result: Result<T, E>,
@@ -160,9 +188,9 @@ impl Tally {
     ) -> Observed<T> {
         match self.read_or_refusal(result, is_refusal) {
             Observed::Read(value) if value.is_complete() => Observed::Read(value),
-            Observed::Read(_incomplete) => {
+            Observed::Read(incomplete) => {
                 self.violation(super::roster::OBSERVATION_FAILED, 1);
-                Observed::Failed
+                Observed::Incomplete(incomplete)
             }
             unread => unread,
         }
@@ -534,6 +562,23 @@ mod tests {
             assert!(answered.is_none(), "{status:?} is not an answer");
         }
         assert_eq!(failed_observations(tally)?, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_answer_is_a_failed_read_whose_payload_is_still_inspected() -> Result {
+        let (_bench, response) = recalled()?;
+        let mut tally = clean_tally();
+        let mut partial = response;
+        partial.status = mneme_recall::Execution::Partial;
+        let observed = tally.answered(Ok::<_, &str>(partial.clone()));
+        assert_eq!(
+            observed.returned().map(|returned| format!("{returned:?}")),
+            Some(format!("{partial:?}")),
+            "what the partial answer returned is kept"
+        );
+        assert!(observed.complete().is_none(), "it establishes nothing");
+        assert_eq!(failed_observations(tally)?, 1);
         Ok(())
     }
 

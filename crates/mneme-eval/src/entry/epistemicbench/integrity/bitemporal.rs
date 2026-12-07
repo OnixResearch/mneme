@@ -196,7 +196,7 @@ fn offices(
     office.valid_time = mneme_core::ValidTime::since(at(RECORDED_MOVE));
     office.cited = bench.cite(registry, "Paris")?;
     let paris = office.accept(bench)?;
-    let recorded = bench.revision()?;
+    let recorded = bench.last_commit();
     let before = tally.read(bench.view_as_of(recorded));
     let between = tally.belief_set(before.as_ref(), home, BETWEEN_MOVES);
     tally.control(between == Some(Ids::from([berlin])));
@@ -211,7 +211,7 @@ fn offices(
     let corrected_berlin = office.accept(bench)?;
     bench.supersede(home, berlin, corrected_berlin)?;
     bench.supersede(home, paris, corrected_paris)?;
-    let corrected = bench.revision()?;
+    let corrected = bench.last_commit();
     office.value = "Lisbon";
     office.valid_time = mneme_core::ValidTime::since(at(LISBON_FROM));
     office.cited = bench.cite(filing, "Lisbon")?;
@@ -224,7 +224,7 @@ fn offices(
         corrected_berlin,
         corrected_paris,
         lisbon,
-        revisions: [recorded, corrected, bench.revision()?],
+        revisions: [recorded, corrected, bench.last_commit()],
     })
 }
 

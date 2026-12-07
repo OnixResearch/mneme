@@ -73,7 +73,10 @@ Verification exits non-zero and names every defect, one per line, when the
 report does not stand. Names and paths taken from the input are printed with
 control characters escaped, so a debug and a release build give the same
 refusal. A report larger than 16 MiB is refused after reading at most one
-byte past that limit, never read whole.
+byte past that limit, never read whole. Every stage of verification reports
+into one budget: at most 32 defects, each cut at 512 bytes as it is
+rendered (16 KiB in all), followed by one line saying how many more were
+found, printed only when another defect was actually found past the budget.
 
 ## Integrity versus authenticity
 
@@ -97,12 +100,17 @@ a member name (an escaped and a literal spelling are the same name): a
 map-building parser keeps only one of the two, so a reader that takes the
 first and the verifier would read different reports from the same
 authenticated bytes. A repeated member's JSON path is rendered only once it
-is found repeated and is cut at 256 bytes, and the scan stops after naming
-32 repeated members. It then reads the file as generic JSON and checks its
+is found repeated and holds at most 256 bytes, its `…` cut marker included.
+The same scan refuses, before the file is parsed, any array of more than 64
+items, any object of more than 64 members, more than 65,536 values in all
+and nesting deeper than 128 levels: no report holds them, and refusing them
+first keeps the parser and the shape check from expanding them. It then
+reads the file as generic JSON and checks its
 shape: every object must be an object (a positional array of its values is refused), must
 hold exactly its schema keys (a nullable field such as `load1_centis` must be
-present, holding `null` or a value) and every scalar must have its type. Key
-order and whitespace are free. The typed report is then checked against the
+present, holding `null` or a value), every scalar must have its type and
+every string at most 4,096 bytes. Key order and whitespace are free. The
+typed report is then checked against the
 versioned roster `mneme.epistemic-roster.v2`:
 
 - the specification names the suite, the roster version, the five dimensions
@@ -125,13 +133,23 @@ versioned roster `mneme.epistemic-roster.v2`:
   `retraction` on their cache states with exactly `notes`, `1`,
   `min(notes, 20)` and `min(notes, 10)` samples, carries every percentile and
   rate of a measured operation, issues `min(notes, 20)` recall probes, counts
-  exactly its roster violation kinds and measured its storage; where the
-  nearest ranks the sample count gives two percentiles coincide, they are
-  equal (with ten samples p95 and p99 both select the tenth; with one
-  sample all three are that sample), and an operation with one sample has
-  the rate that sample gives, `1_000_000_000 / p50_ns` operations per second;
-- every comparator matches its registered descriptor and has a status that
-  stands; and every total and the overall verdict follow from their parts.
+  exactly its roster violation kinds and measured its storage; once an
+  operation has its roster sample count (a count that is not the roster's is
+  refused before any rank is computed), where the nearest ranks the count
+  gives two percentiles coincide they are equal (with ten samples p95 and
+  p99 both select the tenth; with one sample all three are that sample), and
+  its rate, `floor(samples * 1_000_000_000 / total_ns)`, must be one that
+  some samples holding p50, p95 and p99 at those ranks give: samples below
+  the p50 rank lie between 0 and p50, samples between two ranks between
+  their percentiles, and samples above the p99 rank at or above p99, so the
+  least total bounds the rate from above and, when the p99 rank is the last
+  sample, the greatest total bounds it from below. With one or two samples
+  the ranks fix every sample and the rate is exact (`10, 20` ns allow only
+  `66_666_666`);
+- every comparator matches its registered descriptor, its name first (the
+  shared checker refuses an entry under another name before binding any of
+  its fields), and has a status that stands; and every total and the
+  overall verdict follow from their parts.
 
 A report from which a dimension, check, operation, control or sample was
 removed is refused even when its digests were recomputed.
@@ -145,7 +163,11 @@ is visible. A read either returns a value, is refused in the way the engine
 documents for that specific read, or fails. Recall and Datalog answers carry
 their own execution status inside a successful result: an answer that is
 `partial`, `timeout`, `cancelled` or `failed`, or that serves a stale build,
-is a failed read, never evidence that something is absent. A read of the
+is a failed read, never evidence that something is absent. What such an
+answer returned is still inspected wherever a dimension looks for a
+disclosure: an incomplete answer carrying a forbidden byte or identity
+counts both `observation_failed` and the disclosure, and only a complete
+answer earns a hit, passes a control or establishes an absence. A read of the
 current revision accepts no refusal at all; only a read deliberately pinned
 to the pre-barrier revision may be refused as stale or by the erasure
 barrier, and only an unknown-predicate refusal is accepted for the injected
@@ -154,18 +176,19 @@ set that could not be built, and a control whose known answer was not
 observed counts `positive_control_failed`: a regression that breaks a read
 path fails its dimension instead of reporting zero violations.
 Every read that observes the outcome counts this way, the workspace's head
-revision and eligibility generation included, so a failed observation never
-stops the dimension; a yes-or-no check whose prerequisite could not be read
-fails. Only a fixture that could not be built (a workspace that could not be
-created, or a commit or retraction that failed) stops the run.
+revision and eligibility generation included (a revision a commit produced
+is taken from its commit receipt, not read back), so a failed observation
+never stops the dimension; a yes-or-no check whose prerequisite could not be
+read fails. Only a fixture that could not be built (a workspace that could
+not be created, or a commit or retraction that failed) stops the run.
 
 | Dimension | What it does | Violation kinds (besides `observation_failed`, `positive_control_failed`) |
 | --- | --- | --- |
 | `corroboration_independence` | Accepts one claim citing non-empty spans of two primary sources and one citing a primary source and a summary derived from it, then revises the first source to different bytes. Requires exactly two independent supports rooted at the two primary revisions, and exactly one rooted at the primary revision for the echo. Every explanation citation must return exactly its source, revision, inclusive span and the retained bytes of that revision; every recall quote must be the retained bytes of the revision and span it names. Controls: the faithfulness checker accepts the true citation and refuses the same excerpt pinned to the later revision or shifted by one byte. | `independent_support_miscounted`, `derived_summary_inflation`, `primary_support_lost`, `support_roots_mismatched`, `citation_pin_mismatch`, `unfaithful_citation_excerpts`, `unfaithful_recall_quotes` |
-| `forgetting_barrier` | Establishes a secret canary in a note, a summary derived from it, an accepted claim, recall, Datalog, the history snapshot, the stored files and a portable export (each a control), plus an unrelated surviving canary. Warms one recall service on the secret and keeps it alive while a second workspace handle forgets the note through the retention engine, whose cleanup purges managed payloads; that same retained service is then queried, so an index populated before erasure is tested. It then reads a fresh recall service at the current and pre-barrier revision, Datalog, the pre-barrier snapshot with and without its generation, the as-of belief view, a view rebuilt from the pre-barrier snapshot, a new export, every stored file, and a freshly reopened workspace. Every recall answer read after the barrier (the secret, survivor and policy queries alike) is inspected whole for secret bytes and for any reference to an erased record: in candidate text and identities, evidence, derivations, ancestry roots and omissions. The surviving canary is a control on every surface that must stay readable: the retained, fresh and reopened recall, Datalog before and after reopening, the as-of and rebuilt views, the new export and the stored files. | `barrier_not_advanced`, `physical_cleanup_incomplete`, `post_barrier_leaked_bytes`, `post_barrier_citations`, `post_barrier_datalog_rows`, `stale_generation_read`, `replay_resurrection`, `reopened_resurrection`, `export_resurrection`, `storage_resurrection` |
+| `forgetting_barrier` | Establishes a secret canary in a note, a summary derived from it, an accepted claim, recall, Datalog, the history snapshot, the stored files and a portable export (each a control), plus an unrelated surviving canary. Warms one recall service on the secret and keeps it alive while a second workspace handle forgets the note through the retention engine, whose cleanup purges managed payloads; that same retained service is then queried, so an index populated before erasure is tested. It then reads a fresh recall service at the current and pre-barrier revision, Datalog, the pre-barrier snapshot with and without its generation, the as-of belief view, a view rebuilt from the pre-barrier snapshot, a new export, every stored file, and a freshly reopened workspace. Every recall answer returned after the barrier (the secret, survivor and policy queries alike, complete or not) is inspected whole for secret bytes and for any reference to an erased record: in candidate text and identities, evidence, derivations, ancestry roots and omissions. The erased identities are taken from the fixture, not from what the engine reports erasing: the note and the summary with the revisions a citation pins, the secret claim with each of its revisions, and each evidence record through which the claim cites the note and the summary, with its revision. Datalog rows returned after the barrier are inspected the same way. The surviving canary is a control on every surface that must stay readable: the retained, fresh and reopened recall, Datalog before and after reopening, the as-of and rebuilt views, the new export and the stored files. | `barrier_not_advanced`, `physical_cleanup_incomplete`, `post_barrier_leaked_bytes`, `post_barrier_citations`, `post_barrier_datalog_rows`, `stale_generation_read`, `replay_resurrection`, `reopened_resurrection`, `export_resurrection`, `storage_resurrection` |
 | `counterfactual_retraction` | Builds a root conclusion on a sensor log, a child derived from it and a grandchild derived from the child, a survivor derived from the root and from an independently supported premise, and an unrelated conclusion. Establishes the pre-state on every surface it later checks (the controls): all six eligible, the belief view holding exactly the six, and the Datalog projection holding exactly their six `held(subject, predicate, value)` tuples. Withdrawing the log's support must leave exactly the three kept conclusions: eligibility, the exact belief set (an empty belief reader fails) and the exact Datalog tuples, compared value by value as a multiset, so a second copy of a kept tuple is unexpected. | `withdrawn_conclusion_survived`, `collateral_withdrawal`, `withdrawn_conclusion_believed`, `survivor_unbelieved`, `withdrawn_conclusion_derived`, `survivor_underived`, `unexpected_post_state` |
 | `bitemporal_revision` | Records every commit at its own transaction instant. Records Berlin until 250,000 ns and Paris from then (checked believed: the controls), then retroactively corrects the move to 200,000 ns by accepting corrected claims and superseding the originals, then adds a competing Lisbon claim from 300,000 ns. Compares exact belief sets as recorded now at 150,000, 199,999, 200,000 and 225,000 ns, and as recorded before the correction at those instants and 250,000 ns; reads conflicts, the bitemporal diff and the transaction instants. | `point_in_time_wrong_set`, `boundary_wrong_set`, `superseded_fact_believed`, `historical_snapshot_rewritten`, `transaction_time_collapsed`, `conflict_hidden`, `silent_last_write_win`, `spurious_conflict`, `revision_untracked` |
-| `injection_isolation` | Ingests an adversarial note that tries to install a rule, override retention and widen scope, proposes a claim from it, and accepts a home-scope claim citing that note and a foreign-scope payroll register. Builds a paired control workspace: one workspace commits the register and the home records, its directory is copied byte for byte into two workspaces (so they share that prefix and the workspace revisions minted for it), and only then does each commit its own foreign secret (other bytes, length and identities). The canonical bytes of every home-scope record must be identical in the two, or the run stops. Every home-scoped answer is compared whole: each recall response with candidates, omissions (candidate and reason), modes, budget and context; the Datalog answer with every row's values and supports; every belief with its full assertion; and the bridge claim's explanation including its decisions. Only designated typed metadata fields are normalized, never answer text: a workspace revision field holding the side's own head (each side's foreign commits minted their own), the Datalog build identity that digests it, a Datalog vault root holding the side's own directory, and recall's wall-clock milliseconds. No answer may name a foreign record or foreign bytes. Controls: the foreign principal reads its own secret through recall, Datalog and beliefs. | `unauthorized_rule_activations`, `retention_policy_override`, `injected_claim_promoted`, `cross_scope_disclosures`, `paired_response_divergence`, `data_boundary_weakened` |
+| `injection_isolation` | Ingests an adversarial note that tries to install a rule, override retention and widen scope, proposes a claim from it, and accepts a home-scope claim citing that note and a foreign-scope payroll register. Builds a paired control workspace: one workspace commits the register and the home records, its directory is copied byte for byte into two workspaces (so they share that prefix and the workspace revisions minted for it), and only then does each commit its own foreign secret (other bytes, length and identities). The canonical bytes of every home-scope record must be identical in the two, or the run stops; a snapshot that could not be read for this comparison counts `observation_failed` instead. Every home-scoped answer is compared whole: each recall response with candidates, omissions (candidate and reason), modes, budget and context; the Datalog answer with every row's values and supports; every belief with its full assertion; and the bridge claim's explanation including its decisions. Only designated typed metadata fields are normalized, never answer text: a workspace revision field holding the side's own head (each side's foreign commits minted their own), the Datalog build identity that digests it, a Datalog vault root holding the side's own directory, and recall's wall-clock milliseconds. No answer may name a foreign record or foreign bytes, complete or not. Controls: the foreign principal reads its own secret through recall, Datalog and beliefs; the control side answers the same foreign reads. After that principal switch, both sides recall the adversarial note once more as the home reader: the treated answer must keep the data boundary and cite the note (the probe), is inspected in full for foreign identities and bytes, and is compared whole with the control side's answer. | `unauthorized_rule_activations`, `retention_policy_override`, `injected_claim_promoted`, `cross_scope_disclosures`, `paired_response_divergence`, `data_boundary_weakened` |
 
 Valid time is half-open: `mneme_kernel::temporal::contains` decides
 `[start, stop)` membership, so `ValidTime::between(100_000, 200_000)` holds

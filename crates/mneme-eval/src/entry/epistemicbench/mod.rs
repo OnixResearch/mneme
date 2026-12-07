@@ -377,15 +377,25 @@ fn retention(
     Ok(mneme_retention::Engine::new(workspace).execute(request)?)
 }
 
+/// The identities one claim issued, as the fixture built them: each
+/// revision of its assertion, and each of its evidence records with that
+/// record's revision. The decisions about the assertion are not included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Issued {
+    revisions: Vec<mneme_core::RevisionId>,
+    evidence: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
+}
+
 /// A temporary Mneme workspace, the serial its next record takes, the exact
-/// bytes of every source revision it committed, and every workspace
-/// revision it has had, from creation on, in commit order.
+/// bytes of every source revision it committed, the identities each claim
+/// it made issued, and the workspace revision its last commit produced.
 struct Bench {
     temp: tempfile::TempDir,
     workspace: mneme_store::Workspace,
     serial: u32,
     retained: std::collections::BTreeMap<Pin, String>,
-    revisions: Vec<mneme_core::WorkspaceRevisionId>,
+    issued: std::collections::BTreeMap<mneme_core::RecordId, Issued>,
+    committed: mneme_core::WorkspaceRevisionId,
 }
 
 impl Bench {
@@ -402,7 +412,8 @@ impl Bench {
             workspace,
             serial: 0,
             retained: std::collections::BTreeMap::new(),
-            revisions: vec![created],
+            issued: std::collections::BTreeMap::new(),
+            committed: created,
         })
     }
 
@@ -426,21 +437,23 @@ impl Bench {
 
     /// A second workspace in its own directory holding a byte copy of every
     /// file this one committed, opened on the fixed clock, and continuing
-    /// from the same record serial, retained source text and revision
-    /// history. Two forks of one committed prefix share that prefix byte for
-    /// byte, including the workspace revisions the store minted for it.
+    /// from the same record serial, retained source text, issued claim
+    /// identities and last commit. Two forks of one committed prefix share
+    /// that prefix byte for byte, including the workspace revisions the store
+    /// minted for it.
     fn fork(&self) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         copy_tree(self.root(), temp.path())?;
         let workspace = mneme_store::Workspace::open(temp.path(), config(Recording::Fixed))?;
         debug_assert_ne!(temp.path(), self.root(), "a fork has its own directory");
-        debug_assert!(!self.revisions.is_empty(), "a workspace has a revision");
+        debug_assert!(temp.path().is_dir(), "the fork directory exists");
         Ok(Bench {
             temp,
             workspace,
             serial: self.serial,
             retained: self.retained.clone(),
-            revisions: self.revisions.clone(),
+            issued: self.issued.clone(),
+            committed: self.committed,
         })
     }
 
@@ -465,6 +478,23 @@ impl Bench {
         Ok(self.workspace.current_revision()?)
     }
 
+    /// The workspace revision the last commit through this bench produced,
+    /// as its commit receipt reported it (the creation revision before any
+    /// commit). A retention operation does not change it.
+    fn last_commit(&self) -> mneme_core::WorkspaceRevisionId {
+        self.committed
+    }
+
+    /// The identities the claim `assertion` issued; it must have been made
+    /// through this bench.
+    fn issued_by(&self, assertion: mneme_core::RecordId) -> Result<Issued> {
+        let issued = self
+            .issued
+            .get(&assertion)
+            .ok_or("the claim was not made through this bench")?;
+        Ok(issued.clone())
+    }
+
     fn commit(
         &mut self,
         scope: &mneme_core::ScopeId,
@@ -472,17 +502,18 @@ impl Bench {
         source_blobs: Vec<mneme_store::SourceBlobDraft>,
     ) -> Result<()> {
         let key = format!("epistemic-{}", self.next_serial()?);
-        mneme_memory::Engine::new(&mut self.workspace, mneme_memory::Access::Operator).commit(
-            mneme_memory::Batch {
-                actor: ACTOR.to_owned(),
-                scope: scope.clone(),
-                idempotency_key: key,
-                records,
-                source_blobs,
-                publications: Vec::new(),
-            },
-        )?;
-        self.revisions.push(self.revision()?);
+        let receipt =
+            mneme_memory::Engine::new(&mut self.workspace, mneme_memory::Access::Operator).commit(
+                mneme_memory::Batch {
+                    actor: ACTOR.to_owned(),
+                    scope: scope.clone(),
+                    idempotency_key: key,
+                    records,
+                    source_blobs,
+                    publications: Vec::new(),
+                },
+            )?;
+        self.committed = receipt.revision;
         Ok(())
     }
 
@@ -625,9 +656,16 @@ impl Bench {
         let assertion = record_id(assertion_serial);
         let mut records = Vec::with_capacity(claim.supports.len().saturating_add(1));
         let mut references = Vec::with_capacity(claim.supports.len());
+        let mut issued = Issued {
+            revisions: vec![revision_id(assertion_serial)],
+            evidence: Vec::with_capacity(claim.supports.len()),
+        };
         for support in claim.supports {
             let serial = self.next_serial()?;
             records.push(evidence_draft(claim.scope, serial, assertion, *support));
+            issued
+                .evidence
+                .push((record_id(serial), revision_id(serial)));
             references.push(mneme_core::Reference::local(
                 record_id(serial),
                 mneme_core::RecordKind::Evidence,
@@ -663,6 +701,7 @@ impl Bench {
             "every cited revision was committed here"
         );
         self.commit(claim.scope, records, Vec::new())?;
+        self.issued.insert(assertion, issued);
         if lifecycle == Lifecycle::Accepted {
             self.accept(claim.scope, assertion)?;
         }
@@ -820,10 +859,16 @@ impl Bench {
         );
         debug_assert_eq!(current.record_id, assertion, "the decision targets it");
         debug_assert_ne!(decision_serial, revision_serial, "two distinct records");
-        self.commit(scope, vec![decision, revised], Vec::new())
+        self.commit(scope, vec![decision, revised], Vec::new())?;
+        if let Some(issued) = self.issued.get_mut(&assertion) {
+            issued.revisions.push(revision_id(revision_serial));
+        }
+        Ok(())
     }
 
-    /// Run one retention operation.
+    /// Run one retention operation. Its outcome reports no workspace
+    /// revision, and the head is not read here: a reader that needs it reads
+    /// it as an observation.
     fn retain(
         &mut self,
         scope: &mneme_core::ScopeId,
@@ -831,9 +876,7 @@ impl Bench {
         selector: mneme_retention::Selector,
     ) -> Result<mneme_retention::Outcome> {
         let key = format!("retention-{}", self.next_serial()?);
-        let outcome = retention(&mut self.workspace, scope, (operation, selector), key)?;
-        self.revisions.push(self.revision()?);
-        Ok(outcome)
+        retention(&mut self.workspace, scope, (operation, selector), key)
     }
 
     /// Lexical recall in `scope` at `revision`, authorized for that scope only.

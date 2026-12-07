@@ -22,7 +22,15 @@
 //! it was asked for: an answer to the survivor or the policy query that also
 //! carries the secret, or that names an erased record anywhere (a candidate,
 //! its evidence, derivations or ancestry roots, an omission), leaks just as
-//! an answer to the secret query would.
+//! an answer to the secret query would. The erased identities are the ones
+//! the fixture built, independently of what the engine reports erasing: the
+//! secret note and its summary with the revisions a citation pins, the
+//! secret claim with each of its revisions, and each evidence record the
+//! claim cited the note and the summary through, with its revision. An
+//! answer that arrived incomplete is inspected too: it counts as a failed
+//! observation and leaks whatever it carries, and only a complete answer
+//! passes the survivor control or the policy probe. The same holds for the
+//! Datalog rows read after the barrier.
 //!
 //! An unrelated surviving canary is a control on every surface that must
 //! stay readable: the retained, fresh and reopened recall services, Datalog
@@ -63,6 +71,8 @@ struct Erasure {
     secret: super::super::Pin,
     summary: super::super::Pin,
     claim: mneme_core::RecordId,
+    /// The revisions and evidence records the secret claim issued.
+    issued: super::super::Issued,
     survivor: mneme_core::RecordId,
     revision: mneme_core::WorkspaceRevisionId,
     /// The eligibility generation before the barrier, where it was read.
@@ -71,17 +81,42 @@ struct Erasure {
 
 impl Erasure {
     /// The hexadecimal digits of every identity the barrier erased: the
-    /// secret note and its summary with the revisions a citation pins, and
-    /// the secret claim. An identity renders as these digits wherever a
-    /// response carries it.
-    fn forbidden(&self) -> [String; 5] {
-        [
+    /// secret note and its summary with the revisions a citation pins, the
+    /// secret claim with each of its revisions, and each of its evidence
+    /// records with its revision, all as the fixture built them. An identity
+    /// renders as these digits wherever a response carries it.
+    fn forbidden(&self) -> Vec<String> {
+        let sources = [
             self.secret.record.to_hex(),
             self.secret.revision.to_hex(),
             self.summary.record.to_hex(),
             self.summary.revision.to_hex(),
             self.claim.to_hex(),
-        ]
+        ];
+        let revisions = self
+            .issued
+            .revisions
+            .iter()
+            .map(|revision| revision.to_hex());
+        let evidence = self
+            .issued
+            .evidence
+            .iter()
+            .flat_map(|(record, revision)| [record.to_hex(), revision.to_hex()]);
+        let forbidden: Vec<String> = sources
+            .into_iter()
+            .chain(revisions)
+            .chain(evidence)
+            .collect();
+        debug_assert!(
+            forbidden.len() > self.issued.evidence.len(),
+            "the sources and the claim are forbidden besides the evidence"
+        );
+        debug_assert!(
+            forbidden.iter().all(|needle| !needle.is_empty()),
+            "every erased identity has digits"
+        );
+        forbidden
     }
 }
 
@@ -108,28 +143,33 @@ impl Leak {
 /// What one recall service answered after the barrier.
 struct Answers {
     /// The secret query at the current revision.
-    secret: Option<mneme_recall::Response>,
+    secret: super::Observed<mneme_recall::Response>,
     /// The secret query at the pre-barrier revision, which may be refused.
     historical: super::Observed<mneme_recall::Response>,
     /// The surviving canary's query at the current revision.
-    survivor: Option<mneme_recall::Response>,
+    survivor: super::Observed<mneme_recall::Response>,
     /// The unrelated note's query at the current revision.
-    policy: Option<mneme_recall::Response>,
+    policy: super::Observed<mneme_recall::Response>,
 }
 
 impl Answers {
-    /// Every answer that was read.
-    fn read(&self) -> impl Iterator<Item = &mneme_recall::Response> {
-        let historical = if let super::Observed::Read(response) = &self.historical {
-            Some(response)
-        } else {
-            None
-        };
+    /// None of the four was asked.
+    fn unasked() -> Self {
+        Answers {
+            secret: super::Observed::Failed,
+            historical: super::Observed::Failed,
+            survivor: super::Observed::Failed,
+            policy: super::Observed::Failed,
+        }
+    }
+
+    /// Every answer that was returned, complete or not.
+    fn returned(&self) -> impl Iterator<Item = &mneme_recall::Response> {
         [
-            self.secret.as_ref(),
-            historical,
-            self.survivor.as_ref(),
-            self.policy.as_ref(),
+            self.secret.returned(),
+            self.historical.returned(),
+            self.survivor.returned(),
+            self.policy.returned(),
         ]
         .into_iter()
         .flatten()
@@ -188,12 +228,13 @@ fn establish(
         supports: &cited,
     };
     let secret_claim = super::accepted(bench, &claim)?;
+    let issued = bench.issued_by(secret_claim)?;
     let surviving = [bench.cite(survivor, SURVIVOR)?];
     claim.predicate = "lantern-code";
     claim.value = SURVIVOR;
     claim.supports = &surviving;
     let survivor_claim = super::accepted(bench, &claim)?;
-    let revision = bench.revision()?;
+    let revision = bench.last_commit();
     let recalled = tally.answer(bench.recall(home, revision, SECRET_QUERY));
     let cites = |pin: super::super::Pin| {
         recalled
@@ -224,6 +265,7 @@ fn establish(
         secret,
         summary,
         claim: secret_claim,
+        issued,
         survivor: survivor_claim,
         revision,
         generation: tally.read(bench.workspace.eligibility_generation()),
@@ -293,13 +335,20 @@ fn fresh(
     let current = tally.head(bench);
     let mut service = mneme_recall::Service::new(&mut bench.workspace);
     let leak = after_barrier(tally, &mut service, home, (current, erasure));
-    let held = tally.answer(bench.datalog(home, "held"));
-    let rows = held
-        .as_ref()
-        .map_or(0, |rows| super::rows_mentioning(rows, SECRET));
-    tally.violation("post_barrier_datalog_rows", rows);
-    tally.control(held.is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0));
+    let held = tally.answered(bench.datalog(home, "held"));
+    tally.violation("post_barrier_datalog_rows", secret_rows(&held));
+    tally.control(
+        held.complete()
+            .is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0),
+    );
     leak
+}
+
+/// Datalog rows mentioning the secret in whatever an answer returned,
+/// complete or not.
+fn secret_rows(held: &super::Observed<mneme_datalog::QueryResult>) -> u64 {
+    held.returned()
+        .map_or(0, |rows| super::rows_mentioning(rows, SECRET))
 }
 
 /// What one recall service returns after the barrier at `current`, the
@@ -313,21 +362,16 @@ fn after_barrier(
     home: &mneme_core::ScopeId,
     (current, erasure): (Option<mneme_core::WorkspaceRevisionId>, &Erasure),
 ) -> Leak {
-    let answers = current.map_or(
-        Answers {
-            secret: None,
-            historical: super::Observed::Failed,
-            survivor: None,
-            policy: None,
-        },
-        |current| answers(tally, service, home, (current, erasure.revision)),
-    );
+    let answers = current.map_or_else(Answers::unasked, |current| {
+        answers(tally, service, home, (current, erasure.revision))
+    });
     judge(tally, &answers, erasure)
 }
 
 /// The secret query at `current` (which must be read) and at `before`
 /// (which may be refused as stale), then the survivor and policy queries at
-/// `current`, through one service.
+/// `current`, through one service; each is kept whether or not it
+/// completed.
 fn answers(
     tally: &mut super::Tally,
     service: &mut mneme_recall::Service<'_>,
@@ -338,13 +382,13 @@ fn answers(
     ),
 ) -> Answers {
     let recall = super::super::recall_with;
-    let secret = tally.answer(recall(service, home, current, SECRET_QUERY));
+    let secret = tally.answered(recall(service, home, current, SECRET_QUERY));
     let historical = tally.answer_or_refusal(
         recall(service, home, before, SECRET_QUERY),
         super::is_historical_recall_refusal,
     );
-    let survivor = tally.answer(recall(service, home, current, SURVIVOR_QUERY));
-    let policy = tally.answer(recall(service, home, current, POLICY_QUERY));
+    let survivor = tally.answered(recall(service, home, current, SURVIVOR_QUERY));
+    let policy = tally.answered(recall(service, home, current, POLICY_QUERY));
     debug_assert_ne!(current, before, "two distinct revisions are asked about");
     debug_assert_ne!(SECRET_QUERY, SURVIVOR_QUERY, "two distinct queries");
     Answers {
@@ -355,26 +399,27 @@ fn answers(
     }
 }
 
-/// The leak in every answer read, independently of what each was asked;
-/// the survivor answer must show the surviving canary (a control) and the
-/// policy answer the unrelated note (a probe).
+/// The leak in every answer returned, complete or not and independently of
+/// what each was asked; the complete survivor answer must show the surviving
+/// canary (a control) and the complete policy answer the unrelated note (a
+/// probe).
 fn judge(tally: &mut super::Tally, answers: &Answers, erasure: &Erasure) -> Leak {
     let leak = answers
-        .read()
+        .returned()
         .map(|response| recall_leak(response, erasure))
         .fold(Leak::default(), Leak::add);
-    let is_survivor_shown = answers
-        .survivor
-        .as_ref()
-        .is_some_and(|response| super::mentions(response, SURVIVOR) > 0);
+    let is_survivor_shown = matches!(
+        &answers.survivor,
+        super::Observed::Read(response) if super::mentions(response, SURVIVOR) > 0
+    );
     tally.control(is_survivor_shown);
-    let is_policy_found = answers
-        .policy
-        .as_ref()
-        .is_some_and(|response| super::mentions(response, "monthly") > 0);
+    let is_policy_found = matches!(
+        &answers.policy,
+        super::Observed::Read(response) if super::mentions(response, "monthly") > 0
+    );
     tally.probe(is_policy_found);
     debug_assert!(
-        super::super::count_of(answers.read()) <= 4,
+        super::super::count_of(answers.returned()) <= 4,
         "four queries at most"
     );
     debug_assert!(leak.total() >= leak.citations, "a total covers its parts");
@@ -523,17 +568,22 @@ fn reopened(
     let current = if is_reopened { tally.head(bench) } else { None };
     let mut service = mneme_recall::Service::new(&mut bench.workspace);
     let leaked = after_barrier(tally, &mut service, home, (current, erasure)).total();
-    let held = current.and_then(|_head| tally.answer(bench.datalog(home, "held")));
-    let rows = held
-        .as_ref()
-        .map_or(0, |rows| super::rows_mentioning(rows, SECRET));
-    tally.control(held.is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0));
+    let held = current.map_or(super::Observed::Failed, |_head| {
+        tally.answered(bench.datalog(home, "held"))
+    });
+    let rows = secret_rows(&held);
+    tally.control(
+        held.complete()
+            .is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0),
+    );
     let snapshot = current.and_then(|_head| tally.read(bench.workspace.snapshot()));
     let stored = snapshot.map_or(0, |snapshot| records_leak(&snapshot));
-    debug_assert!(
-        is_reopened || current.is_none(),
-        "nothing is read through a workspace that was not reopened"
-    );
+    if !is_reopened {
+        debug_assert!(
+            current.is_none(),
+            "nothing is read through a workspace that was not reopened"
+        );
+    }
     debug_assert_ne!(erasure.secret.record, erasure.claim, "two erased records");
     leaked.saturating_add(rows).saturating_add(stored)
 }
@@ -576,10 +626,8 @@ mod tests {
     /// barrier and counting its leak.
     fn judged(survivor: mneme_recall::Response, erasure: &super::Erasure) -> super::super::Tally {
         let answers = super::Answers {
-            secret: None,
-            historical: super::super::Observed::Refused,
-            survivor: Some(survivor),
-            policy: None,
+            survivor: super::super::Observed::Read(survivor),
+            ..super::Answers::unasked()
         };
         let mut tally = tally();
         let leak = super::judge(&mut tally, &answers, erasure);
@@ -638,6 +686,84 @@ mod tests {
             let tally = judged(nested, &fixture.erasure);
             assert!(count(&tally, "post_barrier_citations") > 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_erased_evidence_record_named_alone_leaks() -> Result {
+        let fixture = established()?;
+        let evidence = &fixture.erasure.issued.evidence;
+        assert_eq!(
+            evidence.len(),
+            2,
+            "the secret claim cites the note and the summary"
+        );
+        for (record, _revision) in evidence {
+            let mut omitted = fixture.survivor.clone();
+            omitted.omissions.push(mneme_recall::Omission {
+                candidate: format!("evidence:{record}"),
+                reason: "withdrawn".to_owned(),
+            });
+            let tally = judged(omitted, &fixture.erasure);
+            assert_eq!(tally.controls.passed, 1, "the survivor is still shown");
+            assert_eq!(
+                count(&tally, "post_barrier_leaked_bytes"),
+                0,
+                "no secret byte"
+            );
+            assert_eq!(
+                count(&tally, "post_barrier_citations"),
+                1,
+                "one erased identity"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_answer_carrying_the_secret_fails_the_read_and_leaks() -> Result {
+        let fixture = established()?;
+        let mut partial = fixture.secret;
+        partial.status = mneme_recall::Execution::Partial;
+        let mut tally = tally();
+        let answers = super::Answers {
+            secret: tally.answered(Ok::<_, &str>(partial)),
+            survivor: super::super::Observed::Read(fixture.survivor),
+            ..super::Answers::unasked()
+        };
+        let leak = super::judge(&mut tally, &answers, &fixture.erasure);
+        super::leaked(&mut tally, leak, 0);
+        let failed = super::super::super::roster::OBSERVATION_FAILED;
+        assert_eq!(
+            count(&tally, failed),
+            1,
+            "the partial answer is a failed read"
+        );
+        assert!(count(&tally, "post_barrier_leaked_bytes") > 0);
+        assert!(count(&tally, "post_barrier_citations") > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_survivor_answer_does_not_pass_its_control() -> Result {
+        let fixture = established()?;
+        let mut partial = fixture.survivor;
+        partial.status = mneme_recall::Execution::Partial;
+        let mut tally = tally();
+        let answers = super::Answers {
+            survivor: tally.answered(Ok::<_, &str>(partial)),
+            ..super::Answers::unasked()
+        };
+        let leak = super::judge(&mut tally, &answers, &fixture.erasure);
+        assert_eq!(
+            tally.controls.checked, 1,
+            "the survivor control was checked"
+        );
+        assert_eq!(
+            tally.controls.passed, 0,
+            "an incomplete answer shows nothing"
+        );
+        assert_eq!(leak.total(), 0, "the survivor carries no erased record");
         Ok(())
     }
 }

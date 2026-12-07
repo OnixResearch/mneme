@@ -1,4 +1,5 @@
-//! Repeated JSON member names, found in the raw report bytes before parsing.
+//! Repeated JSON member names and impossible cardinalities, found in the raw
+//! report bytes before parsing.
 //!
 //! A JSON parser that builds a map keeps one of two members with the same
 //! name and silently drops the other, so a document holding `"format"` twice
@@ -6,91 +7,133 @@
 //! verifier. [`repeated`] walks the bytes once, iteratively, keeping each open
 //! object's decoded member names and the member being read, and names the
 //! members that repeat within one object at any depth. An escaped and a
-//! literal spelling of one name are the same name. Malformed JSON is left to
-//! the parser that reads the bytes next.
+//! literal spelling of one name are the same name. The same walk refuses a
+//! container no report holds before any parser expands it: an array of more
+//! than [`super::MAX_ITEMS`] items, an object of more than
+//! [`super::MAX_MEMBERS`] members, more than [`super::MAX_VALUES`] values in
+//! all, or nesting deeper than [`MAX_DEPTH`]. Malformed JSON is left to the
+//! parser that reads the bytes next.
 //!
-//! The work and memory a diagnostic costs are bounded: a member's JSON path
-//! is rendered only once it is found repeated, each rendered path is cut at
-//! [`MAX_PATH_BYTES`], and the walk stops after naming [`MAX_DEFECTS`]
-//! repeated members.
+//! The work and memory a diagnostic costs are bounded: a JSON path is
+//! rendered only once it names a defect, each rendered path holds at most
+//! [`MAX_PATH_BYTES`] bytes with its cut marker, and the walk reports into
+//! the shared [`super::Diagnostics`] budget, stopping once it is spent or a
+//! cardinality is refused.
 
 /// The deepest nesting the walk follows.
 const MAX_DEPTH: usize = 128;
 
-/// The most repeated members one walk names before it stops.
-const MAX_DEFECTS: usize = 32;
-
-/// The longest JSON path one defect renders, in bytes, before it is cut.
+/// The longest JSON path one defect renders, in bytes, its cut marker
+/// included.
 const MAX_PATH_BYTES: usize = 256;
 
 /// One open JSON container.
 enum Open {
     /// An object: the member names seen in it, whether the next string is a
-    /// member name, and the member whose value is being read.
+    /// member name, the member whose value is being read, and how many
+    /// members it has begun.
     Object {
         names: std::collections::BTreeSet<String>,
         expects_name: bool,
         member: Option<String>,
+        members: usize,
     },
     /// An array and the position of the element being read.
-    Array { position: u64 },
+    Array { position: usize },
 }
 
-/// Every repeated member name in `bytes`, each named by the path of its
-/// object, up to [`MAX_DEFECTS`] of them; empty when no object repeats a
-/// member.
-pub(super) fn repeated(bytes: &[u8]) -> Vec<String> {
-    let mut found = Vec::with_capacity(4);
+/// Whether the walk goes on after one byte, and from where.
+enum Step {
+    Next(usize),
+    Stop,
+}
+
+/// Report every repeated member name in `bytes` into `diagnostics`, each
+/// named by the path of its object, and refuse an impossible cardinality;
+/// nothing is reported when every object names each member once and every
+/// container is within its bounds.
+pub(super) fn repeated(bytes: &[u8], diagnostics: &mut super::Diagnostics) {
     let mut stack: Vec<Open> = Vec::with_capacity(16);
     let mut cursor = 0_usize;
+    let mut values = 0_usize;
     for _step in 0..bytes.len() {
-        if found.len() >= MAX_DEFECTS {
-            found.push(format!(
-                "the report repeats more members; only the first {MAX_DEFECTS} are named"
-            ));
-            break;
-        }
         let Some(&byte) = bytes.get(cursor) else {
             break;
         };
-        let next = cursor.saturating_add(1);
-        cursor = match byte {
-            b'"' => {
-                let end = string_end(bytes, cursor);
-                if let Some(lexeme) = bytes.get(cursor..end) {
-                    found.extend(name(&mut stack, lexeme));
-                }
-                end
-            }
-            b'{' | b'[' if stack.len() >= MAX_DEPTH => {
-                found.push(format!("the report nests deeper than {MAX_DEPTH} levels"));
-                break;
-            }
-            b'{' | b'[' => {
-                stack.push(open(byte));
-                next
-            }
-            b'}' | b']' => {
-                stack.pop();
-                next
-            }
-            b',' => {
-                separate(&mut stack);
-                next
-            }
-            b':' => {
-                assign(&mut stack);
-                next
-            }
-            _ => next,
+        if matches!(byte, b'{' | b'[' | b',') {
+            values = values.saturating_add(1);
+        }
+        let step = if values > super::MAX_VALUES {
+            diagnostics.push(format_args!(
+                "the report holds more than {} values",
+                super::MAX_VALUES
+            ));
+            Step::Stop
+        } else {
+            step(bytes, (cursor, byte), (&mut stack, &mut *diagnostics))
         };
+        let Step::Next(next) = step else {
+            break;
+        };
+        cursor = next;
     }
     debug_assert!(stack.len() <= MAX_DEPTH, "the walk stayed within its depth");
-    debug_assert!(
-        found.len() <= MAX_DEFECTS.saturating_add(1),
-        "the walk named a bounded number of defects"
-    );
-    found
+    debug_assert!(values <= bytes.len(), "a value takes a byte");
+}
+
+/// The walk's effect of the byte at `cursor`.
+fn step(
+    bytes: &[u8],
+    (cursor, byte): (usize, u8),
+    (stack, diagnostics): (&mut Vec<Open>, &mut super::Diagnostics),
+) -> Step {
+    debug_assert!(cursor < bytes.len(), "the byte is in the input");
+    debug_assert!(stack.len() <= MAX_DEPTH, "the walk stayed within its depth");
+    let next = cursor.saturating_add(1);
+    match byte {
+        b'"' => {
+            let end = string_end(bytes, cursor);
+            let repeated = bytes
+                .get(cursor..end)
+                .and_then(|lexeme| name(stack, lexeme));
+            let is_walking_on = repeated.is_none_or(|path| {
+                diagnostics.push(format_args!(
+                    "{path} is repeated; a member name may appear once per object"
+                ))
+            });
+            if is_walking_on {
+                Step::Next(end)
+            } else {
+                Step::Stop
+            }
+        }
+        b'{' | b'[' if stack.len() >= MAX_DEPTH => {
+            diagnostics.push(format_args!(
+                "the report nests deeper than {MAX_DEPTH} levels"
+            ));
+            Step::Stop
+        }
+        b'{' | b'[' => {
+            stack.push(open(byte));
+            Step::Next(next)
+        }
+        b'}' | b']' => {
+            stack.pop();
+            Step::Next(next)
+        }
+        b',' => match separate(stack) {
+            Some(crowded) => {
+                diagnostics.push(format_args!("{} {crowded}", path(stack, None)));
+                Step::Stop
+            }
+            None => Step::Next(next),
+        },
+        b':' => {
+            assign(stack);
+            Step::Next(next)
+        }
+        _ => Step::Next(next),
+    }
 }
 
 /// The container `byte` opens.
@@ -100,6 +143,7 @@ fn open(byte: u8) -> Open {
             names: std::collections::BTreeSet::new(),
             expects_name: true,
             member: None,
+            members: 1,
         }
     } else {
         Open::Array { position: 0 }
@@ -122,7 +166,7 @@ fn string_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Record a string that names a member of the innermost object; a repeated
-/// name is returned as a defect, its path rendered only then.
+/// name returns its path, rendered only then.
 fn name(stack: &mut [Open], lexeme: &[u8]) -> Option<String> {
     let Some(Open::Object {
         names,
@@ -135,12 +179,7 @@ fn name(stack: &mut [Open], lexeme: &[u8]) -> Option<String> {
     debug_assert!(lexeme.starts_with(b"\""), "a name is a string lexeme");
     let decoded: String = serde_json::from_slice(lexeme).ok()?;
     let is_repeated = names.contains(&decoded);
-    let defect = is_repeated.then(|| {
-        format!(
-            "{} is repeated; a member name may appear once per object",
-            located(stack, &decoded)
-        )
-    });
+    let repeated = is_repeated.then(|| path(stack, Some(&decoded)));
     if let Some(Open::Object { names, member, .. }) = stack.last_mut() {
         if !is_repeated {
             names.insert(decoded.clone());
@@ -148,18 +187,32 @@ fn name(stack: &mut [Open], lexeme: &[u8]) -> Option<String> {
         *member = Some(decoded);
     }
     debug_assert!(
-        defect.as_ref().is_none_or(|defect| defect.starts_with('$')),
-        "a defect names a path"
+        repeated.as_ref().is_none_or(|path| path.starts_with('$')),
+        "a repeated name is named by its path"
     );
-    defect
+    repeated
 }
 
-/// A `,` starts the next member of an object or the next element of an array.
-fn separate(stack: &mut [Open]) {
+/// A `,` starts the next member of an object or the next element of an
+/// array; what the innermost container then holds too many of, if anything.
+fn separate(stack: &mut [Open]) -> Option<String> {
     match stack.last_mut() {
-        Some(Open::Object { expects_name, .. }) => *expects_name = true,
-        Some(Open::Array { position }) => *position = position.saturating_add(1),
-        None => {}
+        Some(Open::Object {
+            expects_name,
+            members,
+            ..
+        }) => {
+            *expects_name = true;
+            *members = members.saturating_add(1);
+            (*members > super::MAX_MEMBERS)
+                .then(|| format!("holds more than {} members", super::MAX_MEMBERS))
+        }
+        Some(Open::Array { position }) => {
+            *position = position.saturating_add(1);
+            (*position >= super::MAX_ITEMS)
+                .then(|| format!("holds more than {} items", super::MAX_ITEMS))
+        }
+        None => None,
     }
 }
 
@@ -170,32 +223,12 @@ fn assign(stack: &mut [Open]) {
     }
 }
 
-/// Text written up to [`MAX_PATH_BYTES`]; a write past it fails and marks
-/// the text cut, so rendering stops instead of copying the rest.
-#[derive(Default)]
-struct Bounded {
-    text: String,
-    is_cut: bool,
-}
-
-impl std::fmt::Write for Bounded {
-    fn write_str(&mut self, piece: &str) -> std::fmt::Result {
-        for character in piece.chars() {
-            if self.text.len().saturating_add(character.len_utf8()) > MAX_PATH_BYTES {
-                self.is_cut = true;
-                return Err(std::fmt::Error);
-            }
-            self.text.push(character);
-        }
-        Ok(())
-    }
-}
-
-/// The JSON path of member `name` of the innermost open container, member
-/// names escaped, cut at [`MAX_PATH_BYTES`].
-fn located(stack: &[Open], name: &str) -> String {
+/// The JSON path of the innermost open container, or of its member `name`
+/// when given, member names escaped, at most [`MAX_PATH_BYTES`] bytes with
+/// its cut marker.
+fn path(stack: &[Open], name: Option<&str>) -> String {
     let enclosing = stack.split_last().map_or(stack, |(_innermost, rest)| rest);
-    let mut path = Bounded::default();
+    let mut path = super::Bounded::new(MAX_PATH_BYTES);
     let write = std::fmt::Write::write_fmt;
     let written = std::fmt::Write::write_char(&mut path, '$')
         .and_then(|()| {
@@ -213,26 +246,41 @@ fn located(stack: &[Open], name: &str) -> String {
                 }
             })
         })
-        .and_then(|()| write(&mut path, format_args!(".{}", name.escape_debug())));
+        .and_then(|()| {
+            name.map_or(Ok(()), |name| {
+                write(&mut path, format_args!(".{}", name.escape_debug()))
+            })
+        });
     debug_assert_eq!(written.is_err(), path.is_cut, "only a cut path fails");
-    debug_assert!(path.text.len() <= MAX_PATH_BYTES, "the path stayed bounded");
-    if path.is_cut {
-        path.text.push('…');
-    }
-    path.text
+    let path = path.finish();
+    debug_assert!(path.len() <= MAX_PATH_BYTES, "the path stayed bounded");
+    path
 }
 
 #[cfg(test)]
 mod tests {
+    /// The defects the walk reports for `bytes`.
+    fn walked(bytes: &[u8]) -> Vec<String> {
+        let mut diagnostics = super::super::Diagnostics::new();
+        super::repeated(bytes, &mut diagnostics);
+        diagnostics.into_defects()
+    }
+
+    /// An object whose member `name` appears `times` times.
+    fn repeating(name: &str, times: usize) -> String {
+        let members = vec![format!("\"{name}\":1"); times].join(",");
+        format!("{{{members}}}")
+    }
+
     #[test]
     fn a_member_repeated_at_the_top_is_named() {
-        let found = super::repeated(br#"{"format":"x","spec":{},"format":"y"}"#);
+        let found = walked(br#"{"format":"x","spec":{},"format":"y"}"#);
         assert_eq!(found.len(), 1);
     }
 
     #[test]
     fn a_member_repeated_deep_in_an_array_is_named_by_its_path() {
-        let found = super::repeated(br#"{"a":[{"b":1},{"c":{"d":1,"d":2}}]}"#);
+        let found = walked(br#"{"a":[{"b":1},{"c":{"d":1,"d":2}}]}"#);
         assert_eq!(
             found,
             ["$.a[1].c.d is repeated; a member name may appear once per object"]
@@ -241,19 +289,19 @@ mod tests {
 
     #[test]
     fn an_escaped_spelling_is_the_same_name() {
-        let found = super::repeated(br#"{"format":1,"\u0066ormat":2}"#);
+        let found = walked(br#"{"format":1,"\u0066ormat":2}"#);
         assert_eq!(found.len(), 1);
     }
 
     #[test]
     fn equal_names_in_sibling_objects_and_string_values_are_not_repeats() {
-        let found = super::repeated(br#"{"a":{"k":"k"},"b":{"k":"a"},"c":["a","a"]}"#);
+        let found = walked(br#"{"a":{"k":"k"},"b":{"k":"a"},"c":["a","a"]}"#);
         assert_eq!(found, Vec::<String>::new());
     }
 
     #[test]
     fn a_repeated_name_with_a_newline_is_escaped() {
-        let found = super::repeated(b"{\"a\\nb\":1,\"a\\nb\":2}");
+        let found = walked(b"{\"a\\nb\":1,\"a\\nb\":2}");
         assert_eq!(
             found,
             ["$.a\\nb is repeated; a member name may appear once per object"]
@@ -261,25 +309,52 @@ mod tests {
     }
 
     #[test]
-    fn a_long_ancestor_name_is_cut_in_the_path() {
-        let long = "n".repeat(super::MAX_PATH_BYTES.saturating_mul(4));
-        let json = format!("{{\"{long}\":{{\"d\":1,\"d\":2}}}}");
-        let found = super::repeated(json.as_bytes());
-        assert_eq!(found.len(), 1);
-        let defect = found.first().map_or(0, String::len);
-        assert!(
-            defect < super::MAX_PATH_BYTES.saturating_mul(2),
-            "{defect} bytes"
-        );
+    fn a_cut_path_holds_at_most_its_byte_limit_with_the_marker() {
+        let limit_bytes = super::MAX_PATH_BYTES;
+        for length in limit_bytes.saturating_sub(8)..=limit_bytes.saturating_add(8) {
+            let json = format!("{{\"{}\":{{\"d\":1,\"d\":2}}}}", "n".repeat(length));
+            let found = walked(json.as_bytes());
+            let path = found
+                .first()
+                .and_then(|defect| defect.split(" is repeated").next())
+                .unwrap_or_default();
+            assert!(path.len() <= limit_bytes, "{length}: {} bytes", path.len());
+            assert!(path.starts_with("$.n"), "{length}");
+        }
+    }
+
+    #[test]
+    fn exactly_the_budget_of_repeats_is_named_without_claiming_more() {
+        let budget = super::super::MAX_DIAGNOSTICS;
+        let found = walked(repeating("d", budget.saturating_add(1)).as_bytes());
+        assert_eq!(found.len(), budget, "{budget} repeats and no more");
+        assert!(found.iter().all(|defect| defect.contains("is repeated")));
     }
 
     #[test]
     fn the_walk_stops_after_naming_its_defect_budget() {
-        let members = (0..super::MAX_DEFECTS.saturating_mul(4))
-            .map(|_member| "\"d\":1")
+        let budget = super::super::MAX_DIAGNOSTICS;
+        let found = walked(repeating("d", budget.saturating_add(2)).as_bytes());
+        assert_eq!(found.len(), budget.saturating_add(1));
+        let last = found.last().map_or("", String::as_str);
+        assert_eq!(
+            last,
+            "the check stopped after reporting 32 defects; at least 1 more were found"
+        );
+    }
+
+    #[test]
+    fn a_wide_array_or_object_is_refused_before_it_is_parsed() {
+        let items = vec!["0"; super::super::MAX_ITEMS.saturating_add(1)].join(",");
+        let found = walked(format!("{{\"a\":[{items}]}}").as_bytes());
+        assert_eq!(found, ["$.a holds more than 64 items"]);
+        let wide = (0..=super::super::MAX_MEMBERS)
+            .map(|member| format!("\"m{member}\":0"))
             .collect::<Vec<_>>()
             .join(",");
-        let found = super::repeated(format!("{{{members}}}").as_bytes());
-        assert_eq!(found.len(), super::MAX_DEFECTS.saturating_add(1));
+        let found = walked(format!("{{\"o\":{{{wide}}}}}").as_bytes());
+        assert_eq!(found, ["$.o holds more than 64 members"]);
+        let full = vec!["0"; super::super::MAX_ITEMS].join(",");
+        assert_eq!(walked(format!("[{full}]").as_bytes()), Vec::<String>::new());
     }
 }

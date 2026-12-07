@@ -11,8 +11,9 @@
 //! requires must be present exactly once with its required count, and every
 //! total and verdict must follow from its parts. Values that cannot follow
 //! from the reported run are refused: percentiles that differ where the
-//! nearest ranks of the operation's sample count coincide, a one-sample
-//! operation whose rate is not one per that sample's time, missed exact-set
+//! nearest ranks of the operation's sample count coincide, a rate that no
+//! samples with those percentiles at those ranks could give (exactly the
+//! rate their sum gives where the ranks fix every sample), missed exact-set
 //! probes the dimension does not count as violations, a harness version
 //! that is not exact SemVer, a harness digest that is not BLAKE3, an engine
 //! revision that is not a full commit, and unexecuted axes that disagree
@@ -440,17 +441,15 @@ fn operation_defects(
         operation.ops_per_sec,
     ];
     let is_ordered = operation.p50_ns <= operation.p95_ns && operation.p95_ns <= operation.p99_ns;
-    let is_derivable = operation.samples != 1 || is_single_sample_rate(operation);
+    // The rank checks trust the sample count only once it is the roster's.
+    let is_counted = operation.samples == samples;
     let checks = [
         (operation.operation == name, "is not the roster's operation"),
         (
             operation.cache == cache,
             "does not run on the roster's cache state",
         ),
-        (
-            operation.samples == samples,
-            "does not have the roster's sample count",
-        ),
+        (is_counted, "does not have the roster's sample count"),
         (samples > 0, "has no sample"),
         (
             figures.iter().all(Option::is_some),
@@ -458,12 +457,12 @@ fn operation_defects(
         ),
         (is_ordered, "has percentiles out of order"),
         (
-            is_rank_consistent(operation),
+            !is_counted || is_rank_consistent(operation),
             "has unequal percentiles where its sample count's nearest ranks coincide",
         ),
         (
-            is_derivable,
-            "has one sample, yet its rate is not one per that sample's time",
+            !is_counted || is_rate_possible(operation),
+            "has a rate no samples with its percentiles at their nearest ranks could give",
         ),
     ];
     let defects: Vec<String> = checks
@@ -476,30 +475,28 @@ fn operation_defects(
     defects
 }
 
-/// Whether a one-sample operation reports the rate one sample determines:
-/// one operation per its time.
-fn is_single_sample_rate(operation: &super::schema::OperationCost) -> bool {
-    let rate = operation
-        .p50_ns
-        .and_then(|nanos| NANOS_PER_SECOND.checked_div(nanos));
-    operation.ops_per_sec == rate
-}
-
 /// The 1-based nearest rank of the `per_mille` quantile among `count`
 /// samples: `max(1, ceil(count * per_mille / 1000))`, the rank
-/// [`crate::entry::scalingstages::profiler::nearest_rank`] selects.
-fn nearest_rank((count, per_mille): (u64, u64)) -> Option<u64> {
-    count
-        .checked_mul(per_mille)
-        .map(|scaled| scaled.div_ceil(1_000).max(1))
+/// [`crate::entry::scalingstages::profiler::nearest_rank`] selects. It is
+/// computed in `u128`, where the product cannot overflow for any `u64`
+/// count, so a higher quantile never gets a lower rank.
+fn nearest_rank((count, per_mille): (u64, u64)) -> u128 {
+    u128::from(count)
+        .saturating_mul(u128::from(per_mille))
+        .div_ceil(1_000)
+        .max(1)
+}
+
+/// The nearest ranks of p50, p95 and p99 among `count` samples.
+fn percentile_ranks(count: u64) -> [u128; 3] {
+    [500, 950, 990].map(|per_mille| nearest_rank((count, per_mille)))
 }
 
 /// Whether the percentiles agree wherever the nearest ranks the sample
 /// count gives them select the same sample: p50 and p95, and p95 and p99,
 /// must then be equal (with one sample, all three are that sample).
 fn is_rank_consistent(operation: &super::schema::OperationCost) -> bool {
-    let rank = |per_mille| nearest_rank((operation.samples, per_mille));
-    let ranks = [rank(500), rank(950), rank(990)];
+    let ranks = percentile_ranks(operation.samples);
     let figures = [operation.p50_ns, operation.p95_ns, operation.p99_ns];
     debug_assert!(
         ranks.is_sorted(),
@@ -510,6 +507,69 @@ fn is_rank_consistent(operation: &super::schema::OperationCost) -> bool {
         .windows(2)
         .zip(figures.windows(2))
         .all(|(ranks, figures)| ranks.first() != ranks.last() || figures.first() == figures.last())
+}
+
+/// The least and the greatest sum of `count` sorted samples that hold each
+/// `(rank, value)` of `anchors` (1-based ranks, ascending) at its rank:
+/// samples below the first rank lie in `[0, first value]`, samples between
+/// two ranks between their values, and samples above the last rank at or
+/// above its value, so the greatest sum is unbounded (`None`) unless the
+/// last rank is the last sample. Anchors sharing a rank count once.
+fn total_bounds(count: u64, anchors: [(u128, u128); 3]) -> (u128, Option<u128>) {
+    let [(first_rank, first), rest @ ..] = anchors;
+    let mut least = first;
+    let mut most = first_rank.saturating_mul(first);
+    let mut previous = (first_rank, first);
+    for (rank, value) in rest {
+        if rank == previous.0 {
+            continue;
+        }
+        let between = rank.saturating_sub(previous.0).saturating_sub(1);
+        least = least
+            .saturating_add(between.saturating_mul(previous.1))
+            .saturating_add(value);
+        most = most.saturating_add(between.saturating_add(1).saturating_mul(value));
+        previous = (rank, value);
+    }
+    let above = u128::from(count).saturating_sub(previous.0);
+    debug_assert!(previous.0 >= first_rank, "the ranks ascend");
+    debug_assert!(above <= u128::from(count), "no more samples than the count");
+    (
+        least.saturating_add(above.saturating_mul(previous.1)),
+        (above == 0).then_some(most),
+    )
+}
+
+/// Whether some samples with the reported percentiles at their nearest
+/// ranks give the reported rate, `floor(samples * 1e9 / total)`: the rate
+/// is at most the one the least total gives and, where the greatest total
+/// is bounded, at least the one it gives. Where the ranks fix every sample
+/// (one or two samples) the two bounds meet and the rate is exact. An
+/// operation lacking a figure is refused by another check.
+fn is_rate_possible(operation: &super::schema::OperationCost) -> bool {
+    let (Some(p50), Some(p95), Some(p99), Some(rate)) = (
+        operation.p50_ns,
+        operation.p95_ns,
+        operation.p99_ns,
+        operation.ops_per_sec,
+    ) else {
+        return true;
+    };
+    let [r50, r95, r99] = percentile_ranks(operation.samples);
+    debug_assert!(r50 <= r95, "the p95 rank is not below the p50 rank");
+    debug_assert!(r95 <= r99, "the p99 rank is not below the p95 rank");
+    let anchors =
+        [(r50, p50), (r95, p95), (r99, p99)].map(|(rank, nanos)| (rank, u128::from(nanos)));
+    let (least, most) = total_bounds(operation.samples, anchors);
+    let scaled = u128::from(operation.samples).saturating_mul(u128::from(NANOS_PER_SECOND));
+    let rate = u128::from(rate);
+    let is_below_ceiling = scaled
+        .checked_div(least)
+        .is_none_or(|ceiling| rate <= ceiling);
+    let is_above_floor = most
+        .and_then(|most| scaled.checked_div(most))
+        .is_none_or(|floor| rate >= floor);
+    is_below_ceiling && is_above_floor
 }
 
 /// Nanoseconds in one second.
@@ -609,19 +669,21 @@ fn one_comparator_defects(
     comparator: &super::comparators::Comparator,
     descriptor: &super::comparators::Descriptor,
 ) -> Vec<String> {
-    let name = &comparator.name;
-    // A comparator that is not the registered one is refused by name alone,
-    // before any of its untrusted fields is bound into a receipt.
-    if *name != descriptor.name {
-        return vec![format!(
-            "{}: expected comparator {}",
-            name.escape_debug(),
-            descriptor.name
-        )];
+    // `defect` refuses a comparator that is not the registered one by name
+    // alone; nothing else about it is then checked.
+    let defect = super::comparators::defect(comparator, descriptor);
+    if comparator.name != descriptor.name {
+        return defect.into_iter().collect();
     }
-    debug_assert!(!name.is_empty(), "a registered comparator is named");
-    debug_assert_eq!(name, descriptor.name, "the entry is the registered one");
-    super::comparators::defect(comparator, descriptor)
+    debug_assert!(
+        !descriptor.name.is_empty(),
+        "a registered comparator is named"
+    );
+    debug_assert_eq!(
+        comparator.name, descriptor.name,
+        "the entry is the registered one"
+    );
+    defect
         .into_iter()
         .chain(execution_defects(report, comparator))
         .collect()
@@ -687,14 +749,14 @@ mod tests {
     #[test]
     fn nearest_ranks_follow_the_profiler() -> Result<(), std::num::TryFromIntError> {
         let samples: Vec<u64> = (1..=101).collect();
-        for count in [1_u64, 2, 5, 10, 19, 20, 21, 100, 101] {
+        for count in 1..=101_u64 {
             let first = samples.get(..usize::try_from(count)?).unwrap_or_default();
             for per_mille in [500, 950, 990] {
                 let profiled =
                     crate::entry::scalingstages::profiler::nearest_rank(first, per_mille);
                 assert_eq!(
-                    super::nearest_rank((count, per_mille)),
-                    profiled,
+                    Some(super::nearest_rank((count, per_mille))),
+                    profiled.map(u128::from),
                     "{count} {per_mille}"
                 );
             }
@@ -725,5 +787,59 @@ mod tests {
     #[test]
     fn percentiles_of_distinct_ranks_may_differ() {
         assert!(super::is_rank_consistent(&operation(100, (50, 95, 99))));
+    }
+
+    /// The defects of a `samples`-sample operation reporting `rate` where
+    /// the roster requires `samples` samples.
+    fn rated(samples: u64, (percentiles, rate): ((u64, u64, u64), u64)) -> Vec<String> {
+        let mut rated = operation(samples, percentiles);
+        rated.ops_per_sec = Some(rate);
+        super::operation_defects("tier", &rated, (("retraction", "none"), samples))
+    }
+
+    #[test]
+    fn a_huge_untrusted_sample_count_is_refused_the_same_in_every_build() {
+        let huge = operation(u64::MAX, (1, 2, 3));
+        let defects = super::operation_defects("tier 5", &huge, (("retraction", "none"), 5));
+        assert_eq!(
+            defects,
+            ["tier 5 retraction: does not have the roster's sample count"]
+        );
+        assert!(super::is_rank_consistent(&huge), "distinct ranks, no panic");
+        assert!(
+            super::is_rate_possible(&huge),
+            "samples above the p99 rank are unbounded, so a slow rate is possible"
+        );
+    }
+
+    #[test]
+    fn two_samples_fix_the_rate_exactly() {
+        assert_eq!(rated(2, ((10, 20, 20), 66_666_666)), Vec::<String>::new());
+        assert_eq!(
+            rated(2, ((10, 20, 20), 1)),
+            [
+                "tier retraction: has a rate no samples with its percentiles at their nearest ranks could give"
+            ]
+        );
+        assert_eq!(rated(1, ((10, 10, 10), 100_000_000)), Vec::<String>::new());
+        assert_eq!(rated(1, ((10, 10, 10), 100_000_001)).len(), 1);
+    }
+
+    #[test]
+    fn a_five_sample_rate_must_lie_within_its_percentile_bounds() {
+        // Ranks 3, 5 and 5: totals lie in [3 + 3 + 5, 3 * 3 + 5 + 5] = [11, 19].
+        for rate in [263_157_894, 333_333_333, 454_545_454] {
+            assert_eq!(rated(5, ((3, 5, 5), rate)), Vec::<String>::new(), "{rate}");
+        }
+        for rate in [1, 263_157_893, 454_545_455] {
+            assert_eq!(rated(5, ((3, 5, 5), rate)).len(), 1, "{rate}");
+        }
+    }
+
+    #[test]
+    fn samples_above_the_p99_rank_leave_the_rate_unbounded_below() {
+        // With 101 samples the p99 rank is 100, so the last sample is unbounded.
+        assert_eq!(rated(101, ((50, 95, 99), 1)), Vec::<String>::new());
+        assert_eq!(rated(101, ((50, 95, 99), u64::MAX)).len(), 1);
     }
 }

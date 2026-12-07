@@ -508,6 +508,49 @@ fn key_order_and_whitespace_do_not_change_verification() -> Result {
 }
 
 #[test]
+fn a_wide_or_defect_heavy_report_is_refused_within_the_diagnostic_budget() -> Result {
+    let value = serde_json::to_value(report()?)?;
+    let mut wide = value.clone();
+    let comparators = wide
+        .pointer_mut("/comparators")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("no comparators")?;
+    let first = comparators.first().cloned().ok_or("no comparator")?;
+    comparators.resize(1_000, first);
+    let refused = verify_execution(&serde_json::to_vec(&wide)?, &[])?;
+    assert_eq!(refused.outcome, Outcome::Failed);
+    assert_eq!(refused.stderr.lines().count(), 1, "{}", refused.stderr);
+    assert!(
+        refused
+            .stderr
+            .contains("$.comparators holds more than 64 items")
+    );
+    let mut noisy = value;
+    let root = noisy.as_object_mut().ok_or("a report is an object")?;
+    for field in 0..40 {
+        root.insert(
+            format!("{field}{}", "\n".repeat(10_000)),
+            serde_json::Value::Null,
+        );
+    }
+    let refused = verify_execution(&serde_json::to_vec(&noisy)?, &[])?;
+    let lines: Vec<&str> = refused.stderr.lines().collect();
+    assert_eq!(
+        lines.len(),
+        33,
+        "32 defects and the line saying more were found"
+    );
+    let longest = lines.iter().map(|line| line.len()).max().unwrap_or(0);
+    assert!(longest < 1_024, "a defect line holds {longest} bytes");
+    assert!(
+        refused.stderr.len() < 32 * 1_024,
+        "{} bytes",
+        refused.stderr.len()
+    );
+    Ok(())
+}
+
+#[test]
 fn comparators_are_unavailable_and_an_unpinned_execution_is_refused() -> Result {
     let report = report()?;
     let names: Vec<&str> = report
@@ -868,7 +911,7 @@ fn a_single_sample_with_unequal_percentiles_or_rate_is_refused() -> Result {
     let cold = tier.operations.get_mut(1).ok_or("no cold recall")?;
     cold.ops_per_sec = cold.ops_per_sec.map(|rate| rate.saturating_add(1));
     assert!(
-        mentions(&refused_after_reseal(rated)?, "one sample"),
+        mentions(&refused_after_reseal(rated)?, "has a rate no samples"),
         "a rate one sample cannot give"
     );
     Ok(())

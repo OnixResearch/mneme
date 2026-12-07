@@ -408,10 +408,12 @@ fn run(arguments: &RunArgs) -> super::Result<Execution> {
         return Err(defects.join("; ").into());
     }
     let (json_destination, markdown_destination) = destinations(arguments)?;
-    debug_assert!(
-        json_destination.is_none() || json_destination != markdown_destination,
-        "two distinct destinations"
-    );
+    if json_destination.is_some() {
+        debug_assert_ne!(
+            json_destination, markdown_destination,
+            "two distinct destinations"
+        );
+    }
     let options = super::runner::RunOptions {
         tiers: arguments.tiers.clone(),
         seed: arguments.seed,
@@ -466,33 +468,42 @@ fn report_bytes(input: &std::path::Path) -> super::Result<Option<Vec<u8>>> {
 fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
     let input = &arguments.report;
     let bytes = report_bytes(input)?;
-    let (defects, digest) = match bytes.as_deref().map(super::shape::read_report) {
-        Some(Ok(report)) => {
-            let defects = arguments.expected_digest.as_deref().map_or_else(
-                || super::runner::verify(&report),
-                |trusted| super::runner::verify_against(&report, trusted),
-            );
-            (defects, report.report_digest)
-        }
-        Some(Err(defects)) => (defects, String::new()),
-        None => (
-            vec![format!(
+    // Every stage reports into one budget, so the defects and the stderr
+    // they become stay bounded whatever the report holds.
+    let mut diagnostics = super::shape::Diagnostics::new();
+    let report = match bytes.as_deref() {
+        Some(bytes) => super::shape::read_report_into(bytes, &mut diagnostics),
+        None => {
+            diagnostics.push(format_args!(
                 "the report is larger than {MAX_REPORT_BYTES} bytes and was not read"
-            )],
-            String::new(),
-        ),
+            ));
+            None
+        }
     };
+    let digest = report.map_or_else(String::new, |report| {
+        let verified = arguments.expected_digest.as_deref().map_or_else(
+            || super::runner::verify(&report),
+            |trusted| super::runner::verify_against(&report, trusted),
+        );
+        for defect in verified {
+            if !diagnostics.push(format_args!("{defect}")) {
+                break;
+            }
+        }
+        report.report_digest
+    });
+    let defects = diagnostics.into_defects();
     let shown = one_line(input);
     let stderr: String = defects
         .iter()
-        .map(|defect| format!("epistemic-benchmark: {shown}: {}\n", escaped(defect)))
+        .map(|defect| format!("epistemic-benchmark: {shown}: {defect}\n"))
         .collect();
     debug_assert!(!shown.contains('\n'), "the report path prints as one line");
-    debug_assert!(
-        defects.is_empty() || stderr.starts_with("epistemic-benchmark: "),
-        "every defect is reported"
-    );
     if !defects.is_empty() {
+        debug_assert!(
+            stderr.starts_with("epistemic-benchmark: "),
+            "every defect is reported"
+        );
         return Ok(Execution {
             outcome: Outcome::Failed,
             stdout: String::new(),
