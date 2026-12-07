@@ -122,9 +122,85 @@ candidates is established. Run with an unbounded-enough limit and check
 - [`fixtures/oracle-verdicts/workspace-command.json`](../fixtures/oracle-verdicts/workspace-command.json): shared v1 + v2 synthetic workspace asserted by the `oracle_verdict_*` tests in [`crates/mneme-cli/tests/cli.rs`](../crates/mneme-cli/tests/cli.rs).
 - [`fixtures/oracle-verdicts/causal-skeleton-scenarios.json`](../fixtures/oracle-verdicts/causal-skeleton-scenarios.json): adversarial v2 scenarios (conjunctive blockers, precondition-invalidating interventions, violated/unknown/omitted preconditions, transitive causal-path and failure-mode $S$-nodes, and Why-Not explanations) asserted in [`crates/mneme-cli/tests/causal_skeleton.rs`](../crates/mneme-cli/tests/causal_skeleton.rs).
 
-## Training export (follow-up)
+## Training export
 
-A read-only JSONL export of labeled `(hypothesis, bridge, verdict)` tuples for
-reranker training (#85) is not included: verdict metadata lives in entity
-`properties`, which Datalog does not expose, so it needs a record-reading command
-and ideally the typed `oracle_verdict` record from a later schema slice.
+`mneme memory export-oracle-verdicts` is a read-only JSONL export of labeled
+`(hypothesis, bridge, verdict)` tuples for reranker training (#85). Verdict
+metadata lives in entity `properties`, which Datalog does not expose, so the
+command reads the committed record set directly.
+
+```sh
+mneme memory export-oracle-verdicts <workspace> --scope project:oracle-lab \
+  [--output verdicts.jsonl] [--limit 10000] \
+  [--revision <workspace-revision>] [--as-of 2026-01-01T00:00:00Z]
+```
+
+`--scope` selects the one scope exported; other scopes are never read by the
+convention walk. `--revision` pins the historical content view and defaults to
+the workspace head. `--as-of` further limits that view to records recorded at or
+before the given RFC 3339 instant. `--limit` is between 1 and 100000 and bounds
+the tuples emitted, not the eligibility work. `--output` names a new file; an
+existing file is refused and never replaced.
+
+### Tuple contract
+
+Each line is one `mneme.oracle-verdict-export.v1` object, sorted by hypothesis
+record id, verdict record id, then bridge record id. A bridge is a `verifies`,
+`falsifies` or `inconclusive_for` relation from an `oracle_verdict` entity to a
+`hypothesis` entity. A bridge is exported only when all of these hold:
+
+- `oracle_kind` is an original string or symbol matching
+  `[a-z0-9][a-z0-9_.-]{0,63}` (lowercase, at most 64 bytes).
+- `artifact_digest` is an original string or symbol that is
+  `sha256:<64 lowercase hex>` or `blake3:<64 lowercase hex>`.
+- `outcome` is an original string or symbol equal to the bridge's label
+  (`verified`, `falsified`, or `inconclusive`); `boundary_conditions`, when
+  present, is text.
+- Every `artifact_source` target cited by the verdict in the pinned revision or
+  in the current workspace state is a present `source-revision` record in the
+  exported scope that no retention suppression has touched.
+
+Any other bridge is withheld and reported, never emitted.
+
+### Provenance and forgetting
+
+Retention eligibility is decided from authoritative current provenance, not
+from the `--revision`/`--as-of` view. The exporter reads the current
+`artifact_source` edges plus the retention suppression ledger
+(`workspace.active_suppressions()`), so a citation added *after* the verdict
+still binds a historical export: once the cited source is forgotten, an export
+from before the citation existed withholds the verdict instead of treating it
+as uncited. Provenance that cannot be resolved - the verdict is absent from the
+current state, a cited record is no longer present, is not a `source-revision`,
+is outside the exported scope, or is suppressed - withholds the bridge.
+`artifact_sources` in `provenance` are the authoritative edges, with the
+revision at which each was read.
+
+The pinned store snapshot API has no scope parameter (and no scope-constrained
+revision read exists), so the store loads the whole committed record set; the
+exporter drops every record outside `--scope` before validation and never
+retains or emits an out-of-scope payload. Withheld diagnostics name only
+endpoints present in the requested view.
+
+### Publication fence and output
+
+Both the historical and authoritative snapshots are pinned to one eligibility
+generation. The exporter holds the workspace handle, prepares the JSONL
+privately, and rechecks the generation and current revision immediately before
+publishing; a forget or unrelated commit that lands mid-export refuses the
+command. Nothing is written to stdout before the fence passes. `--output` is
+staged in a temporary file in the destination directory before the fence and
+published afterwards with one atomic no-clobber hard link, so an existing file
+is never replaced and a reader never sees a partial file.
+
+With `--output` the summary JSON is printed to stdout; without it the tuples go
+to stdout and the summary to stderr. The summary carries `schema`, `scope`,
+`workspaceRevision`, `eligibilityGeneration`, `asOf`, `output`, `tuples`,
+`truncated`, `withheldCount` (total withheld bridges), and `withheld` (at most
+1000 detailed diagnostics).
+
+### Future work
+
+A typed `oracle_verdict` record kind in `mneme-core` (with its schema-version
+bump) would replace the `properties` convention; the CLI export remains the
+compatibility surface until then.

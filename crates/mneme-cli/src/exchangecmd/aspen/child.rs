@@ -4,11 +4,48 @@
 //! (`memory query`, `memory discover-relations`) in a child process, so the
 //! relay enforces a hard wall-clock deadline by killing the child, caps the
 //! bytes it accepts back, and never lets an engine failure take the relay down.
+//!
+//! The child starts from an empty environment plus [`ENVIRONMENT_ALLOWLIST`]:
+//! it reads only its argv and the workspace, so nothing the relay inherited
+//! (credentials, proxies, loader variables) reaches it. A failed child is
+//! reported to the peer as a stable [`Diagnostic`] code; its stderr goes only
+//! to the relay's own log.
 
 use std::io::Read as _;
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 const MAX_STDERR_BYTES: usize = 4_096;
+/// The only variables passed through: the temporary directory SQLite and the
+/// engine may use, and the time zone. Nothing else is required.
+const ENVIRONMENT_ALLOWLIST: [&str; 2] = ["TMPDIR", "TZ"];
+
+/// Why a bounded child produced no answer, as reported to the peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Diagnostic {
+    SpawnFailed,
+    DeadlineExceeded,
+    Failed,
+    OutputTooLarge,
+    OutputInvalid,
+}
+
+impl Diagnostic {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::SpawnFailed => "child-spawn-failed",
+            Self::DeadlineExceeded => "child-deadline-exceeded",
+            Self::Failed => "child-failed",
+            Self::OutputTooLarge => "child-output-too-large",
+            Self::OutputInvalid => "child-output-invalid",
+        }
+    }
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "bounded child failed ({})", self.code())
+    }
+}
 
 /// Bounds on one child run.
 #[derive(Clone, Copy)]
@@ -21,26 +58,46 @@ pub(super) struct ChildBounds {
 pub(super) fn run_json(
     args: &[std::ffi::OsString],
     bounds: ChildBounds,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, Diagnostic> {
     let stdout = run(args, bounds)?;
-    serde_json::from_slice(&stdout).map_err(|error| format!("child output is not JSON: {error}"))
+    serde_json::from_slice(&stdout).map_err(|error| {
+        eprintln!("aspen relay: child output is not JSON: {error}");
+        Diagnostic::OutputInvalid
+    })
 }
 
-fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, String> {
-    let executable =
-        std::env::current_exe().map_err(|error| format!("locate mneme binary: {error}"))?;
-    let mut child = std::process::Command::new(executable)
+fn spawn(args: &[std::ffi::OsString]) -> Result<std::process::Child, Diagnostic> {
+    let executable = std::env::current_exe().map_err(|error| {
+        eprintln!("aspen relay: locate mneme binary: {error}");
+        Diagnostic::SpawnFailed
+    })?;
+    let mut command = std::process::Command::new(executable);
+    command.env_clear();
+    for name in ENVIRONMENT_ALLOWLIST {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|error| format!("spawn bounded child: {error}"))?;
+        .map_err(|error| {
+            eprintln!("aspen relay: spawn bounded child: {error}");
+            Diagnostic::SpawnFailed
+        })
+}
+
+fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, Diagnostic> {
+    let mut child = spawn(args)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
         stop(&mut child);
-        return Err("bounded child has no output pipes".to_owned());
+        eprintln!("aspen relay: bounded child has no output pipes");
+        return Err(Diagnostic::SpawnFailed);
     };
     let max_stdout = bounds.max_stdout_bytes;
     let stdout_reader = std::thread::spawn(move || read_capped(stdout, max_stdout));
@@ -50,16 +107,18 @@ fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, Stri
     let stderr = join_reader(stderr_reader)?;
     let status = status?;
     if !status.success() {
-        return Err(format!(
-            "child exited with {status}: {}",
+        eprintln!(
+            "aspen relay: child exited with {status}: {}",
             String::from_utf8_lossy(&stderr.bytes).trim()
-        ));
+        );
+        return Err(Diagnostic::Failed);
     }
     if stdout.overflowed {
-        return Err(format!(
-            "child output exceeds {} bytes",
+        eprintln!(
+            "aspen relay: child output exceeds {} bytes",
             bounds.max_stdout_bytes
-        ));
+        );
+        return Err(Diagnostic::OutputTooLarge);
     }
     Ok(stdout.bytes)
 }
@@ -67,25 +126,28 @@ fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, Stri
 fn wait_until(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
-) -> Result<std::process::ExitStatus, String> {
-    let deadline = std::time::Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| "child deadline overflows".to_owned())?;
+) -> Result<std::process::ExitStatus, Diagnostic> {
+    let Some(deadline) = std::time::Instant::now().checked_add(timeout) else {
+        stop(child);
+        return Err(Diagnostic::DeadlineExceeded);
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
             Err(error) => {
                 stop(child);
-                return Err(format!("wait for child: {error}"));
+                eprintln!("aspen relay: wait for child: {error}");
+                return Err(Diagnostic::Failed);
             }
         }
         if std::time::Instant::now() >= deadline {
             stop(child);
-            return Err(format!(
-                "child exceeded its {} ms deadline and was killed",
+            eprintln!(
+                "aspen relay: child exceeded its {} ms deadline and was killed",
                 timeout.as_millis()
-            ));
+            );
+            return Err(Diagnostic::DeadlineExceeded);
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -122,9 +184,15 @@ fn read_capped(reader: impl std::io::Read, cap: usize) -> std::io::Result<Captur
 
 fn join_reader(
     handle: std::thread::JoinHandle<std::io::Result<Captured>>,
-) -> Result<Captured, String> {
+) -> Result<Captured, Diagnostic> {
     handle
         .join()
-        .map_err(|_| "child output reader stopped unexpectedly".to_owned())?
-        .map_err(|error| format!("read child output: {error}"))
+        .map_err(|_| {
+            eprintln!("aspen relay: child output reader stopped unexpectedly");
+            Diagnostic::Failed
+        })?
+        .map_err(|error| {
+            eprintln!("aspen relay: read child output: {error}");
+            Diagnostic::Failed
+        })
 }

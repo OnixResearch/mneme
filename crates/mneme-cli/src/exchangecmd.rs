@@ -113,13 +113,22 @@ pub(crate) struct AspenServeArgs {
     /// Workspace answering recall, Datalog, and curator requests.
     #[arg(long)]
     workspace: Option<std::path::PathBuf>,
-    /// A scope requests may name, as class:local; repeat for several.
-    #[arg(long = "allowed-scope")]
-    allowed_scopes: Vec<String>,
-    /// An authority reference requests must carry; repeat for several. With
-    /// none, query RPC is refused and exchange requests need no reference.
-    #[arg(long = "authority")]
-    authorities: Vec<String>,
+    /// A grant `ref=<authority>;uid=<n|relay>;ops=<op,…>;scopes=<scope,…>`
+    /// binding an authority reference to the peer user (`SO_PEERCRED`), the
+    /// operations (or groups push, pull, query, curate, barrier) and the scopes
+    /// it may use; repeat for several. Without grants every request but
+    /// `health` is refused, unless legacy exchange is enabled.
+    #[arg(long = "grant")]
+    grants: Vec<String>,
+    /// `device=<64 hex>`: an exchange public key whose bundle manifests this
+    /// relay verifies; repeat for several. Once a barrier is recorded only
+    /// verified bundles are admitted or served.
+    #[arg(long = "trusted-peer")]
+    trusted_peers: Vec<String>,
+    /// Admit exchange operations (never query RPC) that present no authority
+    /// reference, from any local peer, for every scope.
+    #[arg(long)]
+    legacy_unauthenticated_exchange: bool,
 }
 
 /// The socket, scope, and authority every query RPC client names.
@@ -292,14 +301,14 @@ fn aspen_pull_report(
 }
 
 fn aspen_serve_report(args: &AspenServeArgs) -> Result<serde_json::Value, crate::CliError> {
-    let allowed_scopes = parse_scopes(&args.allowed_scopes)?;
     aspen::serve(aspen::ServeOptions {
         socket: &args.socket,
         store: &args.store,
         max_requests: args.max_requests,
         workspace: args.workspace.as_deref(),
-        allowed_scopes: &allowed_scopes,
-        authorities: &args.authorities,
+        grants: &args.grants,
+        trusted_peers: &args.trusted_peers,
+        legacy_exchange: args.legacy_unauthenticated_exchange,
     })
 }
 

@@ -1,44 +1,69 @@
 //! `mneme memory export-oracle-verdicts`: the read-only JSONL training export
 //! of labeled `(hypothesis, bridge, verdict)` tuples over the oracle-verdict
-//! fixture, its scope isolation, and its exclusion of forgotten artifacts.
-#![allow(clippy::expect_used)] // test/fixture code fails by panic, not a production path
+//! fixture, its scope isolation, its exclusion of forgotten artifacts, its
+//! authoritative-provenance rule, receipt validation, and derived-label
+//! isolation.
 
 const SCOPE: &str = "project:oracle-lab";
 
-fn run(args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(args)
-        .output()
-        .expect("run mneme binary")
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TupleKey = (String, String, String, String);
+
+fn invalid(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.to_owned())
 }
 
-fn succeed(args: &[&str]) -> std::process::Output {
-    let output = run(args);
+fn run(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(args)
+        .output()?)
+}
+
+fn succeed(args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let output = run(args)?;
     assert!(
         output.status.success(),
         "mneme {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    output
+    Ok(output)
 }
 
-fn report(args: &[&str]) -> serde_json::Value {
-    serde_json::from_slice(&succeed(args).stdout).expect("JSON report")
+fn report(args: &[&str]) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_slice(&succeed(args)?.stdout)?)
 }
 
-fn text(path: &std::path::Path) -> &str {
-    path.to_str().expect("utf8 path")
+fn text(path: &std::path::Path) -> Result<&str, Box<dyn std::error::Error>> {
+    path.to_str()
+        .ok_or_else(|| "path is not valid UTF-8".into())
 }
 
 fn id(number: u128) -> String {
     format!("{number:032x}")
 }
 
-fn head(root: &std::path::Path) -> String {
-    report(&["workspace", "status", text(root)])["revision"]
-        .as_str()
-        .expect("revision")
-        .to_owned()
+fn digest(algorithm: &str, unit: &str) -> String {
+    let mut digits = String::new();
+    while digits.len() < 64 {
+        digits.push_str(unit);
+    }
+    let digits = digits.get(..64).unwrap_or_default();
+    format!("{algorithm}:{digits}")
+}
+
+fn field<'a>(
+    value: &'a serde_json::Value,
+    path: &str,
+) -> Result<&'a str, Box<dyn std::error::Error>> {
+    value
+        .pointer(path)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| invalid(&format!("missing string at {path}")).into())
+}
+
+fn head(root: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+    let status = report(&["workspace", "status", text(root)?])?;
+    Ok(field(&status, "/revision")?.to_owned())
 }
 
 fn repository() -> std::path::PathBuf {
@@ -46,25 +71,27 @@ fn repository() -> std::path::PathBuf {
 }
 
 /// A workspace seeded from `fixtures/oracle-verdicts/workspace-command.json`.
-fn seeded(dir: &std::path::Path) -> std::path::PathBuf {
+fn seeded(dir: &std::path::Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let root = dir.join("workspace");
-    let genesis = report(&["workspace", "init", text(&root)])["revision"].clone();
-    let mut command: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            repository().join("fixtures/oracle-verdicts/workspace-command.json"),
-        )
-        .expect("fixture"),
-    )
-    .expect("fixture JSON");
+    let genesis = report(&["workspace", "init", text(&root)?])?["revision"].clone();
+    let mut command: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        repository().join("fixtures/oracle-verdicts/workspace-command.json"),
+    )?)?;
     command["baseRevision"] = genesis;
-    commit(&root, dir, "seed", &command);
-    root
+    commit(&root, dir, "seed", &command)?;
+    Ok(root)
 }
 
-fn commit(root: &std::path::Path, dir: &std::path::Path, name: &str, command: &serde_json::Value) {
+fn commit(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    command: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
     let file = dir.join(format!("{name}.json"));
-    std::fs::write(&file, command.to_string()).expect("command file");
-    succeed(&["workspace", "commit", text(root), text(&file)]);
+    std::fs::write(&file, command.to_string())?;
+    succeed(&["workspace", "commit", text(root)?, text(&file)?])?;
+    Ok(())
 }
 
 fn symbol(value: &str) -> serde_json::Value {
@@ -90,12 +117,15 @@ fn dictionary(entries: &[(&str, serde_json::Value)]) -> serde_json::Value {
 }
 
 fn properties(pairs: &[(&str, &str)]) -> serde_json::Value {
-    dictionary(
-        &pairs
-            .iter()
-            .map(|(key, value)| (*key, string(value)))
-            .collect::<Vec<_>>(),
-    )
+    let entries = pairs
+        .iter()
+        .map(|(key, value)| (*key, string(value)))
+        .collect::<Vec<_>>();
+    dictionary(&entries)
+}
+
+fn typed_properties(entries: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    dictionary(entries)
 }
 
 fn local_ref(target: &str, kind: &str) -> serde_json::Value {
@@ -133,12 +163,12 @@ fn record(
     )
 }
 
-fn entity(
+fn entity_with(
     number: u128,
     scope: (&str, &str),
     entity_type: &str,
     label: &str,
-    props: &[(&str, &str)],
+    properties: serde_json::Value,
 ) -> serde_json::Value {
     record(
         "entity",
@@ -147,9 +177,19 @@ fn entity(
         dictionary(&[
             ("entity-type", symbol(entity_type)),
             ("label", string(label)),
-            ("properties", properties(props)),
+            ("properties", properties),
         ]),
     )
+}
+
+fn entity(
+    number: u128,
+    scope: (&str, &str),
+    entity_type: &str,
+    label: &str,
+    props: &[(&str, &str)],
+) -> serde_json::Value {
+    entity_with(number, scope, entity_type, label, properties(props))
 }
 
 fn relation(
@@ -190,55 +230,55 @@ fn command(
 }
 
 /// Export one scope to stdout, returning the tuples and the stderr summary.
-fn export(root: &std::path::Path, scope: &str) -> (Vec<serde_json::Value>, serde_json::Value) {
+fn export(
+    root: &std::path::Path,
+    scope: &str,
+) -> Result<(Vec<serde_json::Value>, serde_json::Value), Box<dyn std::error::Error>> {
     let output = succeed(&[
         "memory",
         "export-oracle-verdicts",
-        text(root),
+        text(root)?,
         "--scope",
         scope,
-    ]);
-    let tuples = String::from_utf8(output.stdout)
-        .expect("utf8 JSONL")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
-        .collect();
-    let summary = serde_json::from_slice(&output.stderr).expect("summary JSON");
-    (tuples, summary)
+    ])?;
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut tuples = Vec::new();
+    for line in stdout.lines() {
+        tuples.push(serde_json::from_str(line)?);
+    }
+    let summary = serde_json::from_slice(&output.stderr)?;
+    Ok((tuples, summary))
 }
 
-fn ids(values: &serde_json::Value) -> Vec<String> {
-    values
-        .as_array()
-        .expect("array")
-        .iter()
-        .map(|value| value["id"].as_str().expect("id").to_owned())
-        .collect()
+fn ids(values: &serde_json::Value) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let array = values.as_array().ok_or_else(|| invalid("array"))?;
+    let mut ids = Vec::with_capacity(array.len());
+    for value in array {
+        ids.push(
+            value["id"]
+                .as_str()
+                .ok_or_else(|| invalid("id"))?
+                .to_owned(),
+        );
+    }
+    Ok(ids)
 }
 
 /// `(hypothesis, verdict, bridge, label)` of every tuple, in export order.
-fn keys(tuples: &[serde_json::Value]) -> Vec<(String, String, String, String)> {
-    tuples
-        .iter()
-        .map(|tuple| {
-            let field = |path: &str| {
-                tuple
-                    .pointer(path)
-                    .and_then(|v| v.as_str())
-                    .expect(path)
-                    .to_owned()
-            };
-            (
-                field("/hypothesis/id"),
-                field("/verdict/id"),
-                field("/bridge/id"),
-                field("/label"),
-            )
-        })
-        .collect()
+fn keys(tuples: &[serde_json::Value]) -> Result<Vec<TupleKey>, Box<dyn std::error::Error>> {
+    let mut keys = Vec::with_capacity(tuples.len());
+    for tuple in tuples {
+        keys.push((
+            field(tuple, "/hypothesis/id")?.to_owned(),
+            field(tuple, "/verdict/id")?.to_owned(),
+            field(tuple, "/bridge/id")?.to_owned(),
+            field(tuple, "/label")?.to_owned(),
+        ));
+    }
+    Ok(keys)
 }
 
-fn fixture_keys() -> Vec<(String, String, String, String)> {
+fn fixture_keys() -> Vec<TupleKey> {
     [
         (1, 0x28, 0x101, "falsified"),
         (2, 0x29, 0x103, "verified"),
@@ -252,65 +292,70 @@ fn fixture_keys() -> Vec<(String, String, String, String)> {
     .collect()
 }
 
+fn withheld<'a>(
+    summary: &'a serde_json::Value,
+    bridge: &str,
+) -> Result<&'a serde_json::Value, Box<dyn std::error::Error>> {
+    let items = summary["withheld"]
+        .as_array()
+        .ok_or_else(|| invalid("withheld array"))?;
+    items
+        .iter()
+        .find(|item| item["bridge"] == bridge)
+        .ok_or_else(|| invalid("withheld bridge").into())
+}
+
+fn now_rfc3339() -> Result<String, Box<dyn std::error::Error>> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    Ok(mneme_core::Timestamp::from_nanos(i64::try_from(nanos)?).to_rfc3339())
+}
+
 #[test]
-fn oracle_verdict_export_emits_exact_deterministic_tuples() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = seeded(temp.path());
-    let (tuples, summary) = export(&root, SCOPE);
-    assert_eq!(keys(&tuples), fixture_keys());
+fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(keys(&tuples)?, fixture_keys());
     assert_eq!(summary["schema"], "mneme.oracle-verdict-export.v1");
     assert_eq!(summary["tuples"], 4);
     assert_eq!(summary["withheld"], serde_json::json!([]));
-    assert_eq!(summary["workspaceRevision"], head(&root).as_str());
+    assert_eq!(summary["withheldCount"], 0);
+    assert_eq!(summary["workspaceRevision"], head(&root)?.as_str());
 
     // `falsified_under(H, C)`: exactly (H1, C30) and (H5, C31).
-    let falsified_under = tuples
-        .iter()
-        .flat_map(|tuple| {
-            ids(&tuple["derived"]["falsified_under"])
-                .into_iter()
-                .map(|context| {
-                    (
-                        tuple["hypothesis"]["id"].as_str().expect("id").to_owned(),
-                        context,
-                    )
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut falsified_under = Vec::new();
+    for tuple in &tuples {
+        for context in ids(&tuple["derived"]["falsified_under"])? {
+            falsified_under.push((field(tuple, "/hypothesis/id")?.to_owned(), context));
+        }
+    }
     assert_eq!(falsified_under, vec![(id(1), id(0x1e)), (id(5), id(0x1f))]);
 
     // `open_hypothesis`: only the inconclusive H3 among verdict-bearing ones.
-    let open = tuples
-        .iter()
-        .filter(|tuple| tuple["derived"]["open_hypothesis"] == true)
-        .map(|tuple| tuple["hypothesis"]["label"].as_str().expect("label"))
-        .collect::<Vec<_>>();
+    let mut open = Vec::new();
+    for tuple in &tuples {
+        if tuple["derived"]["open_hypothesis"] == true {
+            open.push(field(tuple, "/hypothesis/label")?.to_owned());
+        }
+    }
     assert_eq!(open, vec!["Cache eviction is neutral for retrieval"]);
 
     // `unblocked_retest_candidate(H, B, X)`: X2 already retested H1.
-    let candidates = tuples
-        .iter()
-        .flat_map(|tuple| {
-            tuple["derived"]["unblocked_retest_candidate"]
-                .as_array()
-                .expect("candidates")
-                .iter()
-                .map(|candidate| {
-                    (
-                        tuple["hypothesis"]["id"].as_str().expect("id").to_owned(),
-                        candidate["blocker"]["id"]
-                            .as_str()
-                            .expect("blocker")
-                            .to_owned(),
-                        candidate["unblocker"]["id"]
-                            .as_str()
-                            .expect("unblocker")
-                            .to_owned(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    for tuple in &tuples {
+        let items = tuple["derived"]["unblocked_retest_candidate"]
+            .as_array()
+            .ok_or_else(|| invalid("candidates"))?;
+        for candidate in items {
+            candidates.push((
+                field(tuple, "/hypothesis/id")?.to_owned(),
+                field(candidate, "/blocker/id")?.to_owned(),
+                field(candidate, "/unblocker/id")?.to_owned(),
+            ));
+        }
+    }
     assert_eq!(
         candidates,
         vec![(id(1), id(10), id(20)), (id(5), id(11), id(22))]
@@ -322,11 +367,11 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
     let revision = verdict
         .as_object_mut()
         .and_then(|object| object.remove("revision"))
-        .expect("verdict revision");
+        .ok_or_else(|| invalid("verdict revision"))?;
     assert!(
         first["provenance"]["revision_ids"]
             .as_array()
-            .expect("revision ids")
+            .ok_or_else(|| invalid("revision ids"))?
             .contains(&revision)
     );
     assert_eq!(
@@ -335,7 +380,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
             "id": id(0x28),
             "label": "Verdict 1",
             "oracle_kind": "counterexample-search",
-            "artifact_digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "artifact_digest": digest("sha256", "a1"),
             "outcome": "falsified",
             "boundary_conditions": "context length >= 1M tokens",
             "status": "unreviewed",
@@ -343,34 +388,24 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
     );
     assert_eq!(first["bridge"]["relation_type"], "falsifies");
     assert_eq!(first["bridge"]["status"], "accepted");
-    assert_eq!(ids(&first["boundary_condition"]), vec![id(0x1e)]);
-    assert_eq!(ids(&first["denied_because"]), vec![id(10), id(12)]);
-    assert_eq!(ids(&first["retested_with"]), vec![id(0x15)]);
-    assert_eq!(
-        first["precondition"][0]["mechanism"]["id"],
-        id(0x32).as_str()
-    );
-    assert_eq!(first["precondition"][0]["context"]["id"], id(0x1e).as_str());
-    assert_eq!(
-        first["failure_mode"][0]["failure_mode"]["id"],
-        id(0x33).as_str()
-    );
-    assert_eq!(first["mitigation"][0]["unblocker"]["id"], id(0x14).as_str());
-    let mitigates = first["mitigates"]
+    assert_eq!(ids(&first["boundary_condition"])?, vec![id(0x1e)]);
+    assert_eq!(ids(&first["denied_because"])?, vec![id(10), id(12)]);
+    assert_eq!(ids(&first["retested_with"])?, vec![id(0x15)]);
+    assert_eq!(first["precondition"][0]["mechanism"]["id"], id(0x32));
+    assert_eq!(first["precondition"][0]["context"]["id"], id(0x1e));
+    assert_eq!(first["failure_mode"][0]["failure_mode"]["id"], id(0x33));
+    assert_eq!(first["mitigation"][0]["unblocker"]["id"], id(0x14));
+    let mut mitigates = Vec::new();
+    for edge in first["mitigates"]
         .as_array()
-        .expect("mitigates")
-        .iter()
-        .map(|edge| {
-            edge["unblocker"]["id"]
-                .as_str()
-                .expect("unblocker")
-                .to_owned()
-        })
-        .collect::<Vec<_>>();
+        .ok_or_else(|| invalid("mitigates"))?
+    {
+        mitigates.push(field(edge, "/unblocker/id")?.to_owned());
+    }
     assert_eq!(mitigates, vec![id(0x14), id(0x15)]);
     let cited = first["provenance"]["record_ids"]
         .as_array()
-        .expect("record ids");
+        .ok_or_else(|| invalid("record ids"))?;
     for record in [1, 0x28, 0x101, 0x102, 0x107, 0x109, 0x10c, 0x110] {
         assert!(cited.contains(&id(record).into()), "{record:x} not cited");
     }
@@ -378,8 +413,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
         cited.len(),
         first["provenance"]["revision_ids"]
             .as_array()
-            .map(Vec::len)
-            .unwrap_or_default()
+            .map_or(0, Vec::len)
     );
 
     // Byte-identical on a second run, and `--output` writes the same lines to
@@ -387,39 +421,39 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
     let first_run = succeed(&[
         "memory",
         "export-oracle-verdicts",
-        text(&root),
+        text(&root)?,
         "--scope",
         SCOPE,
-    ]);
+    ])?;
     let second_run = succeed(&[
         "memory",
         "export-oracle-verdicts",
-        text(&root),
+        text(&root)?,
         "--scope",
         SCOPE,
-    ]);
+    ])?;
     assert_eq!(first_run.stdout, second_run.stdout);
     let file = temp.path().join("verdicts.jsonl");
     let written = report(&[
         "memory",
         "export-oracle-verdicts",
-        text(&root),
+        text(&root)?,
         "--scope",
         SCOPE,
         "--output",
-        text(&file),
-    ]);
+        text(&file)?,
+    ])?;
     assert_eq!(written["tuples"], 4);
-    assert_eq!(std::fs::read(&file).expect("output file"), first_run.stdout);
+    assert_eq!(std::fs::read(&file)?, first_run.stdout);
     let overwrite = run(&[
         "memory",
         "export-oracle-verdicts",
-        text(&root),
+        text(&root)?,
         "--scope",
         SCOPE,
         "--output",
-        text(&file),
-    ]);
+        text(&file)?,
+    ])?;
     assert!(
         !overwrite.status.success(),
         "an existing output must be refused"
@@ -428,29 +462,32 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() {
     let limited = succeed(&[
         "memory",
         "export-oracle-verdicts",
-        text(&root),
+        text(&root)?,
         "--scope",
         SCOPE,
         "--limit",
         "2",
-    ]);
-    let summary: serde_json::Value = serde_json::from_slice(&limited.stderr).expect("summary");
+    ])?;
+    let summary: serde_json::Value = serde_json::from_slice(&limited.stderr)?;
     assert_eq!(summary["truncated"], true);
     assert_eq!(String::from_utf8_lossy(&limited.stdout).lines().count(), 2);
+    Ok(())
 }
 
 #[test]
-fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = seeded(temp.path());
+fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
     let other = ("project", "other-lab");
     let hypothesis = || local_ref(&id(0x301), "entity");
+    let valid = digest("sha256", "d");
+    let valid_other = digest("sha256", "e");
     commit(
         &root,
         temp.path(),
         "other",
         &command(
-            &head(&root),
+            &head(&root)?,
             other,
             "other-lab-seed",
             vec![
@@ -462,7 +499,7 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() {
                     "Private verdict",
                     &[
                         ("oracle_kind", "lean-proof"),
-                        ("artifact_digest", "sha256:ff"),
+                        ("artifact_digest", valid.as_str()),
                         ("outcome", "verified"),
                         ("boundary_conditions", "none"),
                     ],
@@ -474,7 +511,7 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() {
                     "Mislabelled verdict",
                     &[
                         ("oracle_kind", "lean-proof"),
-                        ("artifact_digest", "sha256:ee"),
+                        ("artifact_digest", valid_other.as_str()),
                         ("outcome", "verified"),
                     ],
                 ),
@@ -494,15 +531,15 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() {
                 ),
             ],
         ),
-    );
+    )?;
 
-    let (tuples, summary) = export(&root, SCOPE);
-    assert_eq!(keys(&tuples), fixture_keys(), "another scope leaked in");
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(keys(&tuples)?, fixture_keys(), "another scope leaked in");
     assert_eq!(summary["withheld"], serde_json::json!([]));
 
-    let (other_tuples, other_summary) = export(&root, "project:other-lab");
+    let (other_tuples, other_summary) = export(&root, "project:other-lab")?;
     assert_eq!(
-        keys(&other_tuples),
+        keys(&other_tuples)?,
         vec![(id(0x301), id(0x302), id(0x304), "verified".to_owned())]
     );
     assert_eq!(other_tuples[0]["verdict"]["status"], "unreviewed");
@@ -516,27 +553,28 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() {
             "reason": "verdict outcome disagrees with its bridge relation type",
         }])
     );
+    assert_eq!(other_summary["withheldCount"], 1);
     assert!(
         other_tuples
             .iter()
             .all(|tuple| tuple["scope"] == "project:other-lab")
     );
+    Ok(())
 }
 
 #[test]
-fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = seeded(temp.path());
-    std::fs::create_dir_all(root.join("working/docs")).expect("working docs");
+fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    std::fs::create_dir_all(root.join("working/docs"))?;
     std::fs::write(
         root.join("working/docs/artifact.adoc"),
         "= Oracle artifact\n\nCounterexample transcript for verdict 5.\n",
-    )
-    .expect("artifact");
+    )?;
     let imported = report(&[
         "document",
         "import",
-        text(&root),
+        text(&root)?,
         "docs/artifact.adoc",
         "--scope",
         SCOPE,
@@ -544,10 +582,10 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
         "oracle-lab-author",
         "--idempotency-key",
         "artifact-import",
-    ]);
+    ])?;
     let source = imported["source"]
         .as_str()
-        .expect("source record")
+        .ok_or_else(|| invalid("source record"))?
         .to_owned();
     let lab = ("project", "oracle-lab");
     commit(
@@ -555,7 +593,7 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
         temp.path(),
         "artifact-link",
         &command(
-            &head(&root),
+            &head(&root)?,
             lab,
             "artifact-link",
             vec![relation(
@@ -566,10 +604,10 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
                 local_ref(&source, "source-revision"),
             )],
         ),
-    );
-    let (linked, _) = export(&root, SCOPE);
-    assert_eq!(keys(&linked), fixture_keys());
-    let h5 = linked.last().expect("H5 tuple");
+    )?;
+    let (linked, _) = export(&root, SCOPE)?;
+    assert_eq!(keys(&linked)?, fixture_keys());
+    let h5 = linked.last().ok_or_else(|| invalid("H5 tuple"))?;
     assert_eq!(
         h5["provenance"]["artifact_sources"],
         serde_json::json!([source])
@@ -577,14 +615,14 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
     assert!(
         h5["provenance"]["record_ids"]
             .as_array()
-            .expect("record ids")
+            .ok_or_else(|| invalid("record ids"))?
             .contains(&id(0x200).into())
     );
 
     let forgotten = report(&[
         "memory",
         "retain",
-        text(&root),
+        text(&root)?,
         "forget",
         "--scope",
         SCOPE,
@@ -594,15 +632,15 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
         "forget-artifact",
         "--source",
         &source,
-    ]);
+    ])?;
     assert_eq!(forgotten["operationKind"], "forget");
 
-    let (tuples, summary) = export(&root, SCOPE);
+    let (tuples, summary) = export(&root, SCOPE)?;
     assert_eq!(summary["eligibilityGeneration"], 2, "{summary}");
     let mut expected = fixture_keys();
     expected.pop();
     assert_eq!(
-        keys(&tuples),
+        keys(&tuples)?,
         expected,
         "a forgotten artifact's label was exported"
     );
@@ -615,9 +653,441 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() {
             "reason": "verdict artifact source is no longer present (forgotten or erased)",
         }])
     );
+    assert_eq!(summary["withheldCount"], 1);
     assert!(
         tuples
             .iter()
             .all(|tuple| tuple["eligibility_generation"] == 2)
     );
+    Ok(())
+}
+
+/// B3 + M11: a citation added after the verdict is authoritative even when the
+/// historical view predates it, so forgetting still withholds the label; a
+/// withheld `falsifies` bridge must not close the hypothesis.
+#[test]
+fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    std::fs::create_dir_all(root.join("working/docs"))?;
+    std::fs::write(
+        root.join("working/docs/artifact.adoc"),
+        "= Late oracle artifact\n\nCounterexample transcript added after verdict 5.\n",
+    )?;
+    let imported = report(&[
+        "document",
+        "import",
+        text(&root)?,
+        "docs/artifact.adoc",
+        "--scope",
+        SCOPE,
+        "--actor",
+        "oracle-lab-author",
+        "--idempotency-key",
+        "late-artifact-import",
+    ])?;
+    let source = imported["source"]
+        .as_str()
+        .ok_or_else(|| invalid("source record"))?
+        .to_owned();
+    let lab = ("project", "oracle-lab");
+    let observer_digest = digest("blake3", "6");
+    commit(
+        &root,
+        temp.path(),
+        "h5-observer",
+        &command(
+            &head(&root)?,
+            lab,
+            "h5-observer",
+            vec![
+                entity(
+                    0x406,
+                    lab,
+                    "oracle_verdict",
+                    "Observation receipt",
+                    &[
+                        ("oracle_kind", "counterexample-search"),
+                        ("artifact_digest", observer_digest.as_str()),
+                        ("outcome", "inconclusive"),
+                        ("boundary_conditions", "single sampled trace"),
+                    ],
+                ),
+                relation(
+                    0x416,
+                    lab,
+                    "inconclusive_for",
+                    local_ref(&id(0x406), "entity"),
+                    local_ref(&id(5), "entity"),
+                ),
+            ],
+        ),
+    )?;
+    // The observer exists in every historical view; the citation below does not.
+    let pre_citation = head(&root)?;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let as_of = now_rfc3339()?;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    commit(
+        &root,
+        temp.path(),
+        "artifact-link",
+        &command(
+            &head(&root)?,
+            lab,
+            "late-artifact-link",
+            vec![relation(
+                0x200,
+                lab,
+                "artifact_source",
+                local_ref(&id(0x2d), "entity"),
+                local_ref(&source, "source-revision"),
+            )],
+        ),
+    )?;
+
+    let expected = {
+        let mut keys = fixture_keys();
+        keys.push((id(5), id(0x406), id(0x416), "inconclusive".to_owned()));
+        keys
+    };
+    let historical = succeed(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        SCOPE,
+        "--revision",
+        &pre_citation,
+    ])?;
+    let as_of_run = succeed(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        SCOPE,
+        "--as-of",
+        &as_of,
+    ])?;
+    for output in [&historical, &as_of_run] {
+        let tuples = String::from_utf8(output.stdout.clone())?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        let summary: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+        assert_eq!(keys(&tuples)?, expected);
+        assert_eq!(summary["withheld"], serde_json::json!([]));
+        let h5 = tuples
+            .iter()
+            .find(|tuple| tuple["hypothesis"]["id"] == id(5) && tuple["label"] == "falsified")
+            .ok_or_else(|| invalid("H5 falsified tuple"))?;
+        assert_eq!(
+            h5["provenance"]["artifact_sources"],
+            serde_json::json!([source])
+        );
+        assert!(
+            h5["provenance"]["record_ids"]
+                .as_array()
+                .ok_or_else(|| invalid("record ids"))?
+                .contains(&id(0x200).into())
+        );
+        assert_eq!(h5["derived"]["open_hypothesis"], false);
+    }
+
+    let forgotten = report(&[
+        "memory",
+        "retain",
+        text(&root)?,
+        "forget",
+        "--scope",
+        SCOPE,
+        "--actor",
+        "oracle-lab-author",
+        "--idempotency-key",
+        "forget-late-artifact",
+        "--source",
+        &source,
+    ])?;
+    assert_eq!(forgotten["operationKind"], "forget");
+
+    for args in [
+        vec!["--revision", pre_citation.as_str()],
+        vec!["--as-of", as_of.as_str()],
+    ] {
+        let mut full = vec![
+            "memory",
+            "export-oracle-verdicts",
+            text(&root)?,
+            "--scope",
+            SCOPE,
+        ];
+        full.extend(args);
+        let output = succeed(&full)?;
+        let tuples = String::from_utf8(output.stdout)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        let summary: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+        let mut surviving = expected.clone();
+        surviving.retain(|(_, _, bridge, _)| bridge != &id(0x105));
+        assert_eq!(
+            keys(&tuples)?,
+            surviving,
+            "a forgotten artifact's label survived a historical filter"
+        );
+        assert_eq!(
+            summary["withheld"],
+            serde_json::json!([{
+                "bridge": id(0x105),
+                "verdict": id(0x2d),
+                "hypothesis": id(5),
+                "reason": "verdict artifact source is no longer present (forgotten or erased)",
+            }])
+        );
+        assert_eq!(summary["withheldCount"], 1);
+        let observer = tuples
+            .iter()
+            .find(|tuple| tuple["bridge"]["id"] == id(0x416))
+            .ok_or_else(|| invalid("observer tuple"))?;
+        assert_eq!(
+            observer["derived"]["open_hypothesis"], true,
+            "a withheld falsifies bridge closed the hypothesis"
+        );
+    }
+    Ok(())
+}
+
+/// M10 + M11: malformed receipts never become labels, and an invalid
+/// `verifies` bridge never closes a hypothesis.
+#[test]
+fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let lab = ("project", "oracle-lab");
+    let valid = digest("sha256", "d");
+    let unknown_algorithm = digest("md5", "a");
+    let hypothesis = || local_ref(&id(3), "entity");
+    commit(
+        &root,
+        temp.path(),
+        "invalid-receipts",
+        &command(
+            &head(&root)?,
+            lab,
+            "invalid-receipts",
+            vec![
+                entity(
+                    0x401,
+                    lab,
+                    "oracle_verdict",
+                    "Truncated digest",
+                    &[
+                        ("oracle_kind", "counterexample-search"),
+                        ("artifact_digest", "sha256:ff"),
+                        ("outcome", "verified"),
+                    ],
+                ),
+                relation(
+                    0x411,
+                    lab,
+                    "verifies",
+                    local_ref(&id(0x401), "entity"),
+                    hypothesis(),
+                ),
+                entity(
+                    0x402,
+                    lab,
+                    "oracle_verdict",
+                    "Unknown algorithm",
+                    &[
+                        ("oracle_kind", "lean-proof"),
+                        ("artifact_digest", unknown_algorithm.as_str()),
+                        ("outcome", "verified"),
+                    ],
+                ),
+                relation(
+                    0x412,
+                    lab,
+                    "verifies",
+                    local_ref(&id(0x402), "entity"),
+                    hypothesis(),
+                ),
+                entity_with(
+                    0x403,
+                    lab,
+                    "oracle_verdict",
+                    "Non-text kind",
+                    typed_properties(&[
+                        ("oracle_kind", serde_json::json!({ "t": "int", "v": "7" })),
+                        ("artifact_digest", string(valid.as_str())),
+                        ("outcome", string("verified")),
+                    ]),
+                ),
+                relation(
+                    0x413,
+                    lab,
+                    "verifies",
+                    local_ref(&id(0x403), "entity"),
+                    hypothesis(),
+                ),
+                entity(
+                    0x404,
+                    lab,
+                    "oracle_verdict",
+                    "Non-source citation",
+                    &[
+                        ("oracle_kind", "model-check"),
+                        ("artifact_digest", valid.as_str()),
+                        ("outcome", "inconclusive"),
+                    ],
+                ),
+                relation(
+                    0x414,
+                    lab,
+                    "inconclusive_for",
+                    local_ref(&id(0x404), "entity"),
+                    hypothesis(),
+                ),
+                relation(
+                    0x424,
+                    lab,
+                    "artifact_source",
+                    local_ref(&id(0x404), "entity"),
+                    local_ref(&id(1), "entity"),
+                ),
+                entity_with(
+                    0x405,
+                    lab,
+                    "oracle_verdict",
+                    "Non-text digest",
+                    typed_properties(&[
+                        ("oracle_kind", string("lean-proof")),
+                        (
+                            "artifact_digest",
+                            serde_json::json!({ "t": "int", "v": "9" }),
+                        ),
+                        ("outcome", string("verified")),
+                    ]),
+                ),
+                relation(
+                    0x415,
+                    lab,
+                    "verifies",
+                    local_ref(&id(0x405), "entity"),
+                    hypothesis(),
+                ),
+            ],
+        ),
+    )?;
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(keys(&tuples)?, fixture_keys());
+    assert_eq!(summary["withheldCount"], 5);
+    assert_eq!(
+        withheld(&summary, &id(0x411))?["reason"],
+        "verdict artifact_digest is not sha256:<64 lowercase hex> or blake3:<64 lowercase hex>"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x412))?["reason"],
+        "verdict artifact_digest is not sha256:<64 lowercase hex> or blake3:<64 lowercase hex>"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x413))?["reason"],
+        "verdict oracle_kind is not text"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x414))?["reason"],
+        "verdict artifact source is not a source-revision record in the export scope"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x415))?["reason"],
+        "verdict artifact_digest is not text"
+    );
+    let h3 = tuples
+        .iter()
+        .find(|tuple| tuple["hypothesis"]["id"] == id(3))
+        .ok_or_else(|| invalid("H3 tuple"))?;
+    assert_eq!(
+        h3["derived"]["open_hypothesis"], true,
+        "an invalid verifies bridge closed the hypothesis"
+    );
+    Ok(())
+}
+
+/// M9: a withheld bridge names only endpoints present in the requested scope.
+#[test]
+fn oracle_verdict_export_redacts_out_of_scope_bridge_endpoints() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let other = ("project", "other-lab");
+    let lab = ("project", "oracle-lab");
+    let other_digest = digest("sha256", "d");
+    commit(
+        &root,
+        temp.path(),
+        "other-endpoint",
+        &command(
+            &head(&root)?,
+            other,
+            "other-endpoint",
+            vec![entity(
+                0x301,
+                other,
+                "oracle_verdict",
+                "Private endpoint",
+                &[
+                    ("oracle_kind", "lean-proof"),
+                    ("artifact_digest", other_digest.as_str()),
+                    ("outcome", "verified"),
+                ],
+            )],
+        ),
+    )?;
+    commit(
+        &root,
+        temp.path(),
+        "cross-scope-bridge",
+        &command(
+            &head(&root)?,
+            lab,
+            "cross-scope-bridge",
+            vec![relation(
+                0x420,
+                lab,
+                "verifies",
+                local_ref(&id(0x301), "entity"),
+                local_ref(&id(1), "entity"),
+            )],
+        ),
+    )?;
+
+    let output = succeed(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        SCOPE,
+    ])?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        !stderr.contains(&id(0x301)),
+        "an out-of-scope endpoint leaked into diagnostics: {stderr}"
+    );
+    let summary: serde_json::Value = serde_json::from_str(&stderr)?;
+    let item = withheld(&summary, &id(0x420))?;
+    assert!(
+        item["verdict"].is_null(),
+        "out-of-scope verdict not redacted"
+    );
+    assert_eq!(item["hypothesis"], id(1));
+    assert_eq!(
+        item["reason"],
+        "bridge does not start at a present oracle_verdict entity"
+    );
+    let tuples = String::from_utf8(output.stdout)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<serde_json::Value>, _>>()?;
+    assert_eq!(keys(&tuples)?, fixture_keys());
+    Ok(())
 }

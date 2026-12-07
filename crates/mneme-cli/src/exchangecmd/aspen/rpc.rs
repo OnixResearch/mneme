@@ -1,12 +1,14 @@
 //! Bounded remote query, curator, and barrier RPC (`mneme.aspen-query-rpc.v1`).
 //!
 //! Every request names one `scope` and carries `authorityRefs`; the relay
-//! admits it only when every reference is in its configured allowlist and the
-//! scope is one it was granted. Nothing in a request widens that grant: unknown
-//! fields, and fields the named operation does not read, are refused. Recall
-//! and Datalog reads are read-only; curator dispatch commits only proposed
-//! records through `memory discover-relations` and runs only when the
-//! workspace revision moved past the last curated one.
+//! admits it only when every reference names a grant bound to the connecting
+//! peer's user, the grants cover the operation, and the scope is one of theirs
+//! (see [`super::access`]). Nothing in a request widens that grant: unknown
+//! fields, duplicate keys, and fields the named operation does not read are
+//! refused, even when sent as `null`. Recall and Datalog reads are read-only;
+//! curator dispatch commits only proposed records through
+//! `memory discover-relations`, pinned to the base revision the relay sampled,
+//! and runs only when the workspace revision moved past the last curated one.
 
 pub(crate) const QUERY_SCHEMA: &str = "mneme.aspen-query-rpc.v1";
 
@@ -34,6 +36,30 @@ const CHILD_STARTUP_SLACK_MS: u64 = 5_000;
 const MAX_CHILD_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const RELAY_ACTOR: &str = "aspen-relay";
 const CURATOR_ACTOR: &str = "aspen-curator";
+/// Fields every query request carries.
+const COMMON_FIELDS: [&str; 4] = ["schema", "op", "authorityRefs", "scope"];
+/// The optional fields each operation reads.
+const OPERATION_FIELDS: [(&str, &[&str]); 5] = [
+    (
+        "recall-lexical",
+        &["query", "limit", "maxBytes", "revision"],
+    ),
+    (
+        "query-datalog",
+        &[
+            "rulesJson",
+            "relation",
+            "limit",
+            "maxWork",
+            "maxRows",
+            "timeoutMs",
+            "revision",
+        ],
+    ),
+    ("dispatch-curator", &["timeoutMs"]),
+    ("put-barrier", &["eligibilityGeneration", "headDigest"]),
+    ("get-barrier", &[]),
+];
 
 /// One query RPC request.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -80,29 +106,6 @@ impl QueryRequest {
             ..Self::default()
         }
     }
-
-    /// The optional operation fields this request sets.
-    fn present_fields(&self) -> Vec<&'static str> {
-        [
-            ("query", self.query.is_some()),
-            ("limit", self.limit.is_some()),
-            ("maxBytes", self.max_bytes.is_some()),
-            ("revision", self.revision.is_some()),
-            ("rulesJson", self.rules_json.is_some()),
-            ("relation", self.relation.is_some()),
-            ("maxWork", self.max_work.is_some()),
-            ("maxRows", self.max_rows.is_some()),
-            ("timeoutMs", self.timeout_ms.is_some()),
-            (
-                "eligibilityGeneration",
-                self.eligibility_generation.is_some(),
-            ),
-            ("headDigest", self.head_digest.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, present)| present.then_some(name))
-        .collect()
-    }
 }
 
 /// One query RPC receipt.
@@ -135,42 +138,67 @@ fn refused(detail: String) -> QueryResponse {
     }
 }
 
-/// Serve one decoded query RPC request.
-pub(super) fn handle(relay: &super::Relay, value: serde_json::Value) -> QueryResponse {
-    let request = match serde_json::from_value::<QueryRequest>(value) {
+/// Serve one query RPC frame whose top-level keys are `keys`.
+pub(super) fn handle(
+    relay: &super::Relay,
+    peer_uid: Option<u32>,
+    frame: &str,
+    keys: &std::collections::BTreeSet<String>,
+) -> QueryResponse {
+    let request = match serde_json::from_str::<QueryRequest>(frame) {
         Ok(request) => request,
         Err(error) => return refused(format!("malformed query request: {error}")),
     };
-    match dispatch(relay, &request) {
+    match dispatch(relay, peer_uid, &request, keys) {
         Ok(result) => admitted(result),
         Err(detail) => refused(detail),
     }
 }
 
-fn dispatch(relay: &super::Relay, request: &QueryRequest) -> Result<serde_json::Value, String> {
+fn dispatch(
+    relay: &super::Relay,
+    peer_uid: Option<u32>,
+    request: &QueryRequest,
+    keys: &std::collections::BTreeSet<String>,
+) -> Result<serde_json::Value, String> {
     if request.schema != QUERY_SCHEMA {
         return Err(format!("unsupported schema {:?}", request.schema));
     }
-    relay.authorize_rpc(&request.authority_refs)?;
-    let scope = relay.granted_scope(request.scope.as_deref())?;
+    let (_, fields) = OPERATION_FIELDS
+        .iter()
+        .find(|(operation, _)| *operation == request.op)
+        .ok_or_else(|| format!("unknown query operation {:?}", request.op))?;
+    let access = relay
+        .policy
+        .authorize(peer_uid, &request.authority_refs, &request.op)?;
+    let text = request
+        .scope
+        .as_deref()
+        .ok_or_else(|| "missing scope".to_owned())?;
+    let scope = crate::parse_scope_id(text).map_err(|error| error.to_string())?;
+    access.require(&scope.to_string())?;
+    only_fields(&request.op, keys, fields)?;
     match request.op.as_str() {
         "recall-lexical" => recall(relay, &scope, request),
         "query-datalog" => query_datalog(relay, &scope, request),
         "dispatch-curator" => dispatch_curator(relay, &scope, request),
         "put-barrier" => put_barrier(relay, &scope, request),
-        "get-barrier" => get_barrier(relay, &scope, request),
+        "get-barrier" => get_barrier(relay, &scope),
         other => Err(format!("unknown query operation {other:?}")),
     }
 }
 
-/// Refuse any optional field the operation does not read.
-fn only_fields(request: &QueryRequest, allowed: &[&str]) -> Result<(), String> {
-    match request
-        .present_fields()
-        .into_iter()
-        .find(|field| !allowed.contains(field))
+/// Refuse any field, present even as `null`, that the operation does not read.
+fn only_fields(
+    operation: &str,
+    keys: &std::collections::BTreeSet<String>,
+    allowed: &[&str],
+) -> Result<(), String> {
+    match keys
+        .iter()
+        .find(|key| !COMMON_FIELDS.contains(&key.as_str()) && !allowed.contains(&key.as_str()))
     {
-        Some(field) => Err(format!("field {field:?} is not accepted by {}", request.op)),
+        Some(field) => Err(format!("field {field:?} is not accepted by {operation}")),
         None => Ok(()),
     }
 }
@@ -206,7 +234,6 @@ fn recall(
     scope: &mneme_core::ScopeId,
     request: &QueryRequest,
 ) -> Result<serde_json::Value, String> {
-    only_fields(request, &["query", "limit", "maxBytes", "revision"])?;
     let root = relay.workspace()?;
     let query = request.query.as_deref().unwrap_or_default().trim();
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
@@ -336,18 +363,6 @@ fn query_datalog(
     scope: &mneme_core::ScopeId,
     request: &QueryRequest,
 ) -> Result<serde_json::Value, String> {
-    only_fields(
-        request,
-        &[
-            "rulesJson",
-            "relation",
-            "limit",
-            "maxWork",
-            "maxRows",
-            "timeoutMs",
-            "revision",
-        ],
-    )?;
     let root = relay.workspace()?;
     let relation = valid_relation(request.relation.as_deref())?;
     let rules = request
@@ -402,7 +417,8 @@ fn query_datalog(
     if let Some(revision) = revision {
         args.extend(os_args(&["--at", &revision.to_hex()]));
     }
-    let mut result = super::child::run_json(&args, child_bounds(timeout_ms))?;
+    let mut result = super::child::run_json(&args, child_bounds(timeout_ms))
+        .map_err(|diagnostic| format!("query-datalog: {diagnostic}"))?;
     if result.get("relation").and_then(serde_json::Value::as_str) != Some(relation) {
         return Err("datalog child answered a different relation".to_owned());
     }
@@ -445,7 +461,6 @@ fn dispatch_curator(
     scope: &mneme_core::ScopeId,
     request: &QueryRequest,
 ) -> Result<serde_json::Value, String> {
-    only_fields(request, &["timeoutMs"])?;
     let root = relay.workspace()?;
     let timeout_ms = bounded(
         request.timeout_ms,
@@ -454,12 +469,8 @@ fn dispatch_curator(
         "timeoutMs",
     )?;
     let scope_text = scope.to_string();
-    let base = open_workspace(root)?
-        .current_revision()
-        .map_err(|error| format!("workspace revision: {error}"))?
-        .to_hex();
-    let mut state = super::state::RelayState::load(relay.store())?;
-    if state.curated(&scope_text) == Some(base.as_str()) {
+    let base = current_revision(root)?;
+    if relay.store.load_state()?.curated(&scope_text) == Some(base.as_str()) {
         return Ok(serde_json::json!({
             "scope": scope_text,
             "baseRevision": base,
@@ -470,17 +481,32 @@ fn dispatch_curator(
     }
     let mut args = os_args(&["memory", "discover-relations"]);
     args.push(root.as_os_str().to_owned());
-    args.extend(os_args(&["--scope", &scope_text, "--actor", CURATOR_ACTOR]));
-    let report = super::child::run_json(&args, child_bounds(timeout_ms))?;
-    let revision = report
-        .get("revision")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "curator report has no revision".to_owned())?;
-    parse_revision(revision)?;
+    args.extend(os_args(&[
+        "--scope",
+        &scope_text,
+        "--actor",
+        CURATOR_ACTOR,
+        "--expected-base",
+        &base,
+    ]));
+    let report = match super::child::run_json(&args, child_bounds(timeout_ms)) {
+        Ok(report) => report,
+        Err(diagnostic) => {
+            let now = current_revision(root)?;
+            if now != base {
+                return Err(format!(
+                    "dispatch-curator: workspace moved from {base} to {now} during curation; nothing was recorded, dispatch again"
+                ));
+            }
+            return Err(format!("dispatch-curator: {diagnostic}"));
+        }
+    };
+    let revision = pinned_curation(&report, &scope_text, &base)?;
     let new_entities = count(&report, "newEntities")?;
     let new_relations = count(&report, "newRelations")?;
-    state.set_curated(scope_text.clone(), revision.to_owned())?;
-    state.save(relay.store())?;
+    let mut state = relay.store.load_state()?;
+    state.set_curated(scope_text.clone(), revision.clone())?;
+    relay.store.save_state(&state)?;
     Ok(serde_json::json!({
         "scope": scope_text,
         "baseRevision": base,
@@ -491,6 +517,39 @@ fn dispatch_curator(
         "newEntities": new_entities,
         "newRelations": new_relations,
     }))
+}
+
+fn current_revision(root: &std::path::Path) -> Result<String, String> {
+    Ok(open_workspace(root)?
+        .current_revision()
+        .map_err(|error| format!("workspace revision: {error}"))?
+        .to_hex())
+}
+
+/// The child's post-curation revision, refused unless the child curated
+/// exactly `scope` from exactly the `base` the relay pinned.
+fn pinned_curation(report: &serde_json::Value, scope: &str, base: &str) -> Result<String, String> {
+    let text = |field: &str| {
+        report
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("curator report has no {field}"))
+    };
+    if text("scope")? != scope {
+        return Err(format!(
+            "curator report names scope {:?}, not {scope}",
+            text("scope")?
+        ));
+    }
+    if text("baseRevision")? != base {
+        return Err(format!(
+            "curator report started from {}, not the pinned base {base}",
+            text("baseRevision")?
+        ));
+    }
+    let revision = text("revision")?;
+    parse_revision(revision)?;
+    Ok(revision.to_owned())
 }
 
 fn count(report: &serde_json::Value, field: &str) -> Result<u64, String> {
@@ -505,7 +564,6 @@ fn put_barrier(
     scope: &mneme_core::ScopeId,
     request: &QueryRequest,
 ) -> Result<serde_json::Value, String> {
-    only_fields(request, &["eligibilityGeneration", "headDigest"])?;
     let head = super::state::ScopeHead {
         scope: scope.to_string(),
         eligibility_generation: request
@@ -517,11 +575,11 @@ fn put_barrier(
             .ok_or_else(|| "missing headDigest".to_owned())?,
     }
     .canonical()?;
-    let mut state = super::state::RelayState::load(relay.store())?;
+    let mut state = relay.store.load_state()?;
     let change = state.advance_barrier(head.clone())?;
     let advanced = change == super::state::BarrierChange::Advanced;
     if advanced {
-        state.save(relay.store())?;
+        relay.store.save_state(&state)?;
     }
     Ok(serde_json::json!({
         "scope": head.scope,
@@ -534,10 +592,8 @@ fn put_barrier(
 fn get_barrier(
     relay: &super::Relay,
     scope: &mneme_core::ScopeId,
-    request: &QueryRequest,
 ) -> Result<serde_json::Value, String> {
-    only_fields(request, &[])?;
-    let state = super::state::RelayState::load(relay.store())?;
+    let state = relay.store.load_state()?;
     let scope_text = scope.to_string();
     Ok(serde_json::json!({
         "scope": scope_text,
@@ -571,4 +627,22 @@ pub(crate) fn call(
         "decision": response.decision,
         "result": response.result,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curation_is_accepted_only_from_the_pinned_scope_and_base() {
+        let base = "1".repeat(32);
+        let after = "2".repeat(32);
+        let report = |scope: &str, from: &str| serde_json::json!({ "scope": scope, "baseRevision": from, "revision": after });
+        assert_eq!(
+            pinned_curation(&report("project:lab", &base), "project:lab", &base),
+            Ok(after.clone())
+        );
+        assert!(pinned_curation(&report("project:other", &base), "project:lab", &base).is_err());
+        assert!(pinned_curation(&report("project:lab", &after), "project:lab", &base).is_err());
+    }
 }

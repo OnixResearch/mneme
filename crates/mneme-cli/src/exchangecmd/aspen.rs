@@ -6,73 +6,107 @@
 //! transporting signed bundles and asset chunks over an Aspen node Unix socket.
 //!
 //! The same socket also serves the bounded query, curator, and barrier RPC
-//! (`mneme.aspen-query-rpc.v1`, see [`rpc`]). A relay configured with an
-//! authority allowlist refuses every request, of either schema, that does not
-//! carry only allowlisted `authorityRefs`; and once a scope barrier is
-//! recorded (see [`state`]) a bundle below it is refused on push and withheld
-//! on pull, so a stale peer cannot resurrect forgotten records.
+//! (`mneme.aspen-query-rpc.v1`, see [`rpc`]). Every request but `health` is
+//! authorized by [`access`]: each presented authority reference must name a
+//! grant bound to the connecting peer's user id, covering the operation and
+//! its scopes. Artifacts are named canonically and kind-disjointly
+//! ([`manifest`]), a pushed bundle carries a manifest signed with its device's
+//! exchange key that binds its bytes to the exported snapshot's scope heads,
+//! and put, list and get of any artifact are decided by the same eligibility
+//! check on its committed record ([`state`]), persisted durably by [`store`].
+//! Once a scope barrier is recorded, a bundle below it, or one whose manifest
+//! no trusted key verifies, is refused on push and withheld on pull, as are
+//! the chunks it names, so a stale peer cannot resurrect forgotten records.
 
+mod access;
 mod child;
+mod frame;
+mod manifest;
 pub(crate) mod rpc;
 mod state;
+mod store;
 
 use sha2::Digest as _;
-use std::io::{BufRead as _, Read as _, Write as _};
 
 pub(crate) const ENVELOPE_SCHEMA: &str = "mneme.aspen-exchange-envelope.v1";
-const MAX_FRAME_BYTES: u64 = 24 * 1024 * 1024;
+/// The most bytes one frame may span, its terminating newline included.
+const MAX_FRAME_BYTES: usize = 24 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+/// Most entries one listing page carries, and most chunks one manifest binds.
 const MAX_FILES_PER_SYNC: usize = 4_096;
-const MAX_AUTHORITY_REFS: usize = 32;
-const MAX_AUTHORITY_REF_BYTES: usize = 256;
-/// Server-side socket read/write bound for one request frame.
-const SERVER_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Client-side bound; it covers the longest relay-side operation deadline.
-const CLIENT_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+/// Most entries a pull accepts across all listing pages.
+const MAX_LISTED_ENTRIES: usize = 65_536;
+const MAX_CURSOR_BYTES: usize = 1_024;
+/// How often a push re-exports when the workspace moved during its export.
+const EXPORT_ATTEMPTS: usize = 3;
+/// Absolute bound on reading one request frame, and on writing its receipt.
+const SERVER_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// Absolute client bound for one request: it covers the longest relay-side
+/// operation deadline plus both frame transfers.
+const CLIENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(150);
+const EXCHANGE_OPERATIONS: [(&str, &[&str]); 6] = [
+    ("health", &[]),
+    (
+        "put-bundle",
+        &["device", "relPath", "sha256", "bytesBase64", "manifest"],
+    ),
+    ("put-chunk", &["device", "relPath", "sha256", "bytesBase64"]),
+    ("list-bundles", &["device", "after"]),
+    ("get-bundle", &["device", "relPath", "sha256"]),
+    ("get-chunk", &["device", "relPath", "sha256"]),
+];
+const EXCHANGE_COMMON_FIELDS: [&str; 3] = ["schema", "op", "authorityRefs"];
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExchangeRequest {
     pub(crate) schema: String,
     pub(crate) op: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) device: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rel_path: Option<String>,
-    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) authority_refs: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bytes_base64: Option<String>,
-    /// The `(scope, eligibility_generation, head_digest)` state a pushed
-    /// bundle was exported from; required once the relay records a barrier.
-    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
-    pub(crate) scope_heads: Vec<state::ScopeHead>,
+    /// A pushed bundle's signed manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) manifest: Option<manifest::SignedManifest>,
+    /// List only artifacts whose `device/relPath` key sorts after this cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) after: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BundleEntry {
     pub(crate) device: String,
     pub(crate) rel_path: String,
     pub(crate) sha256: String,
-    pub(crate) bytes: usize,
+    pub(crate) bytes: u64,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExchangeResponse {
     pub(crate) schema: String,
     pub(crate) decision: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) detail: Option<String>,
-    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) entries: Vec<BundleEntry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// For a listing: the cursor of the next page, absent on the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_after: Option<String>,
+    /// For a listing: how many committed artifacts are withheld from this peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) withheld: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bytes_base64: Option<String>,
 }
 
@@ -80,42 +114,12 @@ fn exchange_failure(error: mneme_desktop::notes::exchange::Error) -> crate::CliE
     crate::CliError::Message(error.to_string())
 }
 
+fn message(text: impl Into<String>) -> crate::CliError {
+    crate::CliError::Message(text.into())
+}
+
 fn staging_directory() -> Result<tempfile::TempDir, crate::CliError> {
-    tempfile::tempdir()
-        .map_err(|error| crate::CliError::Message(format!("staging tempdir: {error}")))
-}
-
-struct PushContext<'a> {
-    socket: &'a std::path::Path,
-    device: &'a str,
-    device_dir: &'a std::path::Path,
-    authority_refs: &'a [String],
-    scope_heads: &'a [state::ScopeHead],
-}
-
-struct PushTally {
-    bundles: usize,
-    chunks: usize,
-    bytes: usize,
-}
-
-impl PushTally {
-    const fn empty() -> Self {
-        Self {
-            bundles: 0,
-            chunks: 0,
-            bytes: 0,
-        }
-    }
-
-    fn record(&mut self, bytes: usize, is_chunk: bool) {
-        self.bytes = self.bytes.saturating_add(bytes);
-        if is_chunk {
-            self.chunks = self.chunks.saturating_add(1);
-        } else {
-            self.bundles = self.bundles.saturating_add(1);
-        }
-    }
+    tempfile::tempdir().map_err(|error| message(format!("staging tempdir: {error}")))
 }
 
 /// Named inputs for one signed-bundle push over an Aspen Unix socket.
@@ -128,199 +132,241 @@ pub(crate) struct PushOptions<'a> {
     pub(crate) authority_refs: &'a [String],
 }
 
+/// One consistent export: the staged files and the heads of the snapshot
+/// they were exported from.
+struct FencedExport {
+    staging: tempfile::TempDir,
+    report: serde_json::Value,
+    heads: Vec<state::ScopeHead>,
+}
+
+/// The staged artifacts of one export, by kind.
+struct Staged {
+    bundle: (String, Vec<u8>),
+    chunks: Vec<(String, Vec<u8>)>,
+}
+
 /// Export signed Mneme bundles + asset chunks into a staging dir and push them
-/// over an Aspen Unix socket with SHA-256 verification.
+/// over an Aspen Unix socket: the bundle first, with its signed manifest, then
+/// every chunk that manifest names.
 pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
     validate_segment(options.device, SegmentLabel::DEVICE)?;
-    let scope_heads = declared_heads(options.root, options.scopes)?;
-    let (staging, export_report) =
-        stage_export(options.config, options.root, options.device, options.scopes)?;
-    let device_dir = staging.path().join(options.device);
-    let context = PushContext {
-        socket: options.socket,
-        device: options.device,
-        device_dir: &device_dir,
-        authority_refs: options.authority_refs,
-        scope_heads: &scope_heads,
-    };
-    let tally = push_staged(&context)?;
-    Ok(push_report(
-        options.socket,
-        options.device,
-        tally,
-        export_report,
-        &scope_heads,
-    ))
+    let export = fenced_export(&options)?;
+    let secret = read_device_secret(options.config, options.device)?;
+    let staged = collect_staged(&export.staging.path().join(options.device))?;
+    let signed = manifest_for(&options, &export.heads, &staged)?
+        .sign(&secret)
+        .map_err(message)?;
+    let (bundle_rel, bundle_bytes) = &staged.bundle;
+    let bundle_sha = sha256_hex(bundle_bytes);
+    let mut request = put_request(&options, manifest::Kind::Bundle, bundle_rel, bundle_bytes);
+    request.manifest = Some(signed);
+    send_put(options.socket, &request, &bundle_sha)?;
+    let mut bytes_pushed = bundle_bytes.len();
+    for (rel, bytes) in &staged.chunks {
+        let request = put_request(&options, manifest::Kind::Chunk, rel, bytes);
+        send_put(options.socket, &request, &sha256_hex(bytes))?;
+        bytes_pushed = bytes_pushed.saturating_add(bytes.len());
+    }
+    Ok(serde_json::json!({
+        "schema": ENVELOPE_SCHEMA,
+        "socket": options.socket.display().to_string(),
+        "device": options.device,
+        "bundlesPushed": 1,
+        "chunksPushed": staged.chunks.len(),
+        "bytesPushed": bytes_pushed,
+        "scopeHeads": export.heads,
+        "export": export.report,
+    }))
+}
+
+/// Export with the workspace head sampled before and after: when both agree,
+/// nothing committed or forgot in between, so the export's snapshot is the
+/// sampled one and its heads describe exactly the exported bytes.
+fn fenced_export(options: &PushOptions<'_>) -> Result<FencedExport, crate::CliError> {
+    for _ in 0..EXPORT_ATTEMPTS {
+        let before = workspace_head(options.root)?;
+        let staging = staging_directory()?;
+        let report = mneme_desktop::notes::exchange::export(
+            options.config,
+            options.root,
+            staging.path(),
+            options.device,
+            options.scopes,
+        )
+        .map_err(exchange_failure)?;
+        let after = workspace_head(options.root)?;
+        if before == after {
+            let (generation, digest) = after;
+            let heads = options
+                .scopes
+                .iter()
+                .map(|scope| state::ScopeHead {
+                    scope: scope.to_string(),
+                    eligibility_generation: generation,
+                    head_digest: digest.clone(),
+                })
+                .collect::<Vec<_>>();
+            let heads = state::canonical_heads(&heads).map_err(message)?;
+            return Ok(FencedExport {
+                staging,
+                report,
+                heads,
+            });
+        }
+    }
+    Err(message(format!(
+        "workspace moved during each of {EXPORT_ATTEMPTS} export attempts; no consistent snapshot to push"
+    )))
 }
 
 /// The workspace's eligibility generation and head manifest digest.
 pub(crate) fn workspace_head(root: &std::path::Path) -> Result<(u64, String), crate::CliError> {
     let workspace = mneme_store::Workspace::open_read_only(root, crate::workspace_config())
-        .map_err(|error| crate::CliError::Message(format!("open workspace: {error}")))?;
+        .map_err(|error| message(format!("open workspace: {error}")))?;
     let generation = workspace
         .eligibility_generation()
-        .map_err(|error| crate::CliError::Message(format!("eligibility generation: {error}")))?;
+        .map_err(|error| message(format!("eligibility generation: {error}")))?;
     let digest = workspace
         .head_revision_digest()
-        .map_err(|error| crate::CliError::Message(format!("head revision digest: {error}")))?;
+        .map_err(|error| message(format!("head revision digest: {error}")))?;
     Ok((generation, digest.to_hex()))
 }
 
-/// One declared head per pushed scope, all at the workspace's current state.
-fn declared_heads(
-    root: &std::path::Path,
-    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
-) -> Result<Vec<state::ScopeHead>, crate::CliError> {
-    let (generation, digest) = workspace_head(root)?;
-    let heads = scopes
-        .iter()
-        .map(|scope| state::ScopeHead {
-            scope: scope.to_string(),
-            eligibility_generation: generation,
-            head_digest: digest.clone(),
-        })
-        .collect::<Vec<_>>();
-    state::canonical_heads(&heads).map_err(crate::CliError::Message)
-}
-
-fn stage_export(
-    config: &std::path::Path,
-    root: &std::path::Path,
-    device: &str,
-    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
-) -> Result<(tempfile::TempDir, serde_json::Value), crate::CliError> {
-    let staging = staging_directory()?;
-    let report =
-        mneme_desktop::notes::exchange::export(config, root, staging.path(), device, scopes)
-            .map_err(exchange_failure)?;
-    Ok((staging, report))
-}
-
-fn push_staged(context: &PushContext<'_>) -> Result<PushTally, crate::CliError> {
-    let mut tally = PushTally::empty();
-    for rel in collect_relative_files(context.device_dir)? {
-        push_one(context, &rel, &mut tally)?;
+/// The device's 32-byte exchange secret, which the export just used.
+fn read_device_secret(config: &std::path::Path, device: &str) -> Result<[u8; 32], crate::CliError> {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = config.join("devices").join(format!("{device}.key"));
+    let failure = |detail: String| message(format!("device secret {}: {detail}", path.display()));
+    let fd = rustix::fs::open(
+        &path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|error| failure(error.to_string()))?;
+    let file = std::fs::File::from(fd);
+    let metadata = file
+        .metadata()
+        .map_err(|error| failure(error.to_string()))?;
+    if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(failure("must be a private regular file".to_owned()));
     }
-    Ok(tally)
+    let mut bytes = Vec::new();
+    file.take(33)
+        .read_to_end(&mut bytes)
+        .map_err(|error| failure(error.to_string()))?;
+    bytes
+        .try_into()
+        .map_err(|_| failure("must hold exactly 32 bytes".to_owned()))
 }
 
-fn push_one(
-    context: &PushContext<'_>,
-    rel: &str,
-    tally: &mut PushTally,
-) -> Result<(), crate::CliError> {
-    let bytes = staged_bytes(context.device_dir, rel)?;
-    let digest = sha256_hex(&bytes);
-    let is_chunk = rel.starts_with("assets/");
-    send_put(
-        context,
-        std::path::Path::new(rel),
-        &bytes,
-        &digest,
-        is_chunk,
-    )?;
-    tally.record(bytes.len(), is_chunk);
-    Ok(())
+/// Read the staged export: exactly one bundle and the chunks beside it.
+fn collect_staged(device_dir: &std::path::Path) -> Result<Staged, crate::CliError> {
+    let mut bundles = Vec::new();
+    let mut chunks = Vec::new();
+    for rel in collect_relative_files(device_dir)? {
+        let kind = manifest::parse_name(&rel).map_err(message)?.kind();
+        let bytes = staged_bytes(device_dir, &rel)?;
+        match kind {
+            manifest::Kind::Bundle => bundles.push((rel, bytes)),
+            manifest::Kind::Chunk => chunks.push((rel, bytes)),
+        }
+    }
+    let bundle = match <[_; 1]>::try_from(bundles) {
+        Ok([bundle]) => bundle,
+        Err(bundles) => {
+            return Err(message(format!(
+                "export staged {} bundles; a push carries exactly one",
+                bundles.len()
+            )));
+        }
+    };
+    if chunks.len() > MAX_FILES_PER_SYNC {
+        return Err(message(format!(
+            "export staged {} chunks, exceeding limit {MAX_FILES_PER_SYNC}",
+            chunks.len()
+        )));
+    }
+    Ok(Staged { bundle, chunks })
+}
+
+fn manifest_for(
+    options: &PushOptions<'_>,
+    heads: &[state::ScopeHead],
+    staged: &Staged,
+) -> Result<manifest::ManifestBody, crate::CliError> {
+    let (rel, bytes) = &staged.bundle;
+    let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let body = manifest::ManifestBody {
+        schema: manifest::MANIFEST_SCHEMA.to_owned(),
+        device: options.device.to_owned(),
+        rel_path: rel.clone(),
+        sha256: sha256_hex(bytes),
+        bytes: length(bytes),
+        scope_heads: heads.to_vec(),
+        chunks: staged
+            .chunks
+            .iter()
+            .map(|(rel, bytes)| manifest::ChunkEntry {
+                rel_path: rel.clone(),
+                sha256: sha256_hex(bytes),
+                bytes: length(bytes),
+            })
+            .collect(),
+    };
+    body.validate(MAX_FILES_PER_SYNC).map_err(message)?;
+    Ok(body)
 }
 
 fn staged_bytes(device_dir: &std::path::Path, rel: &str) -> Result<Vec<u8>, crate::CliError> {
     let full = device_dir.join(rel);
     let bytes = std::fs::read(&full)
-        .map_err(|error| crate::CliError::Message(format!("read {}: {error}", full.display())))?;
+        .map_err(|error| message(format!("read {}: {error}", full.display())))?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
-        return Err(crate::CliError::Message(format!(
+        return Err(message(format!(
             "staged artifact {rel} exceeds {MAX_PAYLOAD_BYTES} byte limit"
         )));
     }
     Ok(bytes)
 }
 
-fn put_op(is_chunk: bool) -> &'static str {
-    if is_chunk { "put-chunk" } else { "put-bundle" }
-}
-
-fn send_put(
-    context: &PushContext<'_>,
-    rel: &std::path::Path,
-    bytes: &[u8],
-    digest: &str,
-    is_chunk: bool,
-) -> Result<(), crate::CliError> {
-    let request = put_request(context, rel, bytes, digest, is_chunk);
-    let response = send_request(context.socket, &request)?;
-    require_admitted(&response, put_op(is_chunk), rel)?;
-    require_receipt_digest(&response, rel, digest)
-}
-
 fn put_request(
-    context: &PushContext<'_>,
-    rel: &std::path::Path,
+    options: &PushOptions<'_>,
+    kind: manifest::Kind,
+    rel: &str,
     bytes: &[u8],
-    digest: &str,
-    is_chunk: bool,
 ) -> ExchangeRequest {
     ExchangeRequest {
         schema: ENVELOPE_SCHEMA.to_owned(),
-        op: put_op(is_chunk).to_owned(),
-        device: Some(context.device.to_owned()),
-        rel_path: Some(rel.display().to_string()),
-        authority_refs: context.authority_refs.to_vec(),
-        sha256: Some(digest.to_owned()),
+        op: kind.put_operation().to_owned(),
+        device: Some(options.device.to_owned()),
+        rel_path: Some(rel.to_owned()),
+        authority_refs: options.authority_refs.to_vec(),
+        sha256: Some(sha256_hex(bytes)),
         bytes_base64: Some(mneme_core::base64::encode(bytes)),
-        scope_heads: if is_chunk {
-            Vec::new()
-        } else {
-            context.scope_heads.to_vec()
-        },
+        ..ExchangeRequest::default()
     }
 }
 
-fn require_admitted(
-    response: &ExchangeResponse,
-    op: &str,
-    rel: &std::path::Path,
+fn send_put(
+    socket: &std::path::Path,
+    request: &ExchangeRequest,
+    digest: &str,
 ) -> Result<(), crate::CliError> {
+    let response = send_request(socket, request)?;
+    let rel = request.rel_path.as_deref().unwrap_or_default();
     if response.decision != "admitted" {
-        return Err(crate::CliError::Message(format!(
-            "aspen refused {op} for {}: {}",
-            rel.display(),
+        return Err(message(format!(
+            "aspen refused {} for {rel}: {}",
+            request.op,
             response.detail.as_deref().unwrap_or("no detail")
         )));
     }
-    Ok(())
-}
-
-fn require_receipt_digest(
-    response: &ExchangeResponse,
-    rel: &std::path::Path,
-    digest: &str,
-) -> Result<(), crate::CliError> {
     if response.sha256.as_deref() != Some(digest) {
-        return Err(crate::CliError::Message(format!(
-            "aspen receipt digest mismatch for {}",
-            rel.display()
-        )));
+        return Err(message(format!("aspen receipt digest mismatch for {rel}")));
     }
     Ok(())
-}
-
-fn push_report(
-    socket: &std::path::Path,
-    device: &str,
-    tally: PushTally,
-    export_report: serde_json::Value,
-    scope_heads: &[state::ScopeHead],
-) -> serde_json::Value {
-    serde_json::json!({
-        "schema": ENVELOPE_SCHEMA,
-        "socket": socket.display().to_string(),
-        "device": device,
-        "bundlesPushed": tally.bundles,
-        "chunksPushed": tally.chunks,
-        "bytesPushed": tally.bytes,
-        "scopeHeads": scope_heads,
-        "export": export_report,
-    })
 }
 
 struct FetchContext<'a> {
@@ -335,17 +381,6 @@ struct PullTally {
     bytes: usize,
 }
 
-impl PullTally {
-    const fn empty() -> Self {
-        Self { files: 0, bytes: 0 }
-    }
-
-    fn record(&mut self, bytes: usize) {
-        self.files = self.files.saturating_add(1);
-        self.bytes = self.bytes.saturating_add(bytes);
-    }
-}
-
 /// Named inputs for one signed-bundle pull over an Aspen Unix socket.
 pub(crate) struct PullOptions<'a> {
     pub(crate) config: &'a std::path::Path,
@@ -357,98 +392,88 @@ pub(crate) struct PullOptions<'a> {
 }
 
 /// Pull peer signed bundles + asset chunks from an Aspen Unix socket, verify
-/// SHA-256 digests and relative paths, and import via Mneme's trusted exchange path.
+/// SHA-256 digests and canonical names, and import via Mneme's trusted exchange path.
 pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
     validate_segment(options.device, SegmentLabel::DEVICE)?;
-    let entries = list_peer_entries(options.socket, options.device, options.authority_refs)?;
+    let (entries, withheld) =
+        list_peer_entries(options.socket, options.device, options.authority_refs)?;
     let staging = staging_directory()?;
-    let tally = fetch_pull_entries(&options, staging.path(), &entries)?;
-    let import_report = import_staged_exchange(&options, staging.path())?;
-    Ok(pull_report(
-        options.socket,
-        options.device,
-        tally,
-        import_report,
-    ))
-}
-
-fn import_staged_exchange(
-    options: &PullOptions<'_>,
-    staging: &std::path::Path,
-) -> Result<serde_json::Value, crate::CliError> {
-    mneme_desktop::notes::exchange::import(
-        options.config,
-        options.root,
-        staging,
-        options.device,
-        options.actor,
-    )
-    .map_err(exchange_failure)
-}
-
-fn fetch_pull_entries(
-    options: &PullOptions<'_>,
-    staging: &std::path::Path,
-    entries: &[BundleEntry],
-) -> Result<PullTally, crate::CliError> {
     let context = FetchContext {
         socket: options.socket,
         device: options.device,
         authority_refs: options.authority_refs,
-        staging,
+        staging: staging.path(),
     };
-    fetch_entries(&context, entries)
+    let mut tally = PullTally { files: 0, bytes: 0 };
+    for entry in &entries {
+        fetch_entry(&context, entry, &mut tally)?;
+    }
+    let import_report = mneme_desktop::notes::exchange::import(
+        options.config,
+        options.root,
+        staging.path(),
+        options.device,
+        options.actor,
+    )
+    .map_err(exchange_failure)?;
+    Ok(serde_json::json!({
+        "schema": ENVELOPE_SCHEMA,
+        "socket": options.socket.display().to_string(),
+        "device": options.device,
+        "filesFetched": tally.files,
+        "bytesFetched": tally.bytes,
+        "withheldByRelay": withheld,
+        "import": import_report,
+    }))
 }
 
-fn list_request(device: &str, authority_refs: &[String]) -> ExchangeRequest {
+fn list_request(device: &str, authority_refs: &[String], after: Option<String>) -> ExchangeRequest {
     ExchangeRequest {
         schema: ENVELOPE_SCHEMA.to_owned(),
         op: "list-bundles".to_owned(),
         device: Some(device.to_owned()),
-        rel_path: None,
         authority_refs: authority_refs.to_vec(),
-        sha256: None,
-        bytes_base64: None,
-        scope_heads: Vec::new(),
+        after,
+        ..ExchangeRequest::default()
     }
 }
 
+/// Every eligible entry, page by page, refusing a cursor that does not advance.
 fn list_peer_entries(
     socket: &std::path::Path,
     device: &str,
     authority_refs: &[String],
-) -> Result<Vec<BundleEntry>, crate::CliError> {
-    let request = list_request(device, authority_refs);
-    let response = send_request(socket, &request)?;
-    accept_list(response)
-}
-
-fn accept_list(response: ExchangeResponse) -> Result<Vec<BundleEntry>, crate::CliError> {
-    if response.decision != "admitted" {
-        return Err(crate::CliError::Message(format!(
-            "aspen refused list-bundles: {}",
-            response.detail.as_deref().unwrap_or("no detail")
-        )));
+) -> Result<(Vec<BundleEntry>, usize), crate::CliError> {
+    let mut entries = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let response = send_request(socket, &list_request(device, authority_refs, after.clone()))?;
+        if response.decision != "admitted" {
+            return Err(message(format!(
+                "aspen refused list-bundles: {}",
+                response.detail.as_deref().unwrap_or("no detail")
+            )));
+        }
+        if response.entries.len() > MAX_FILES_PER_SYNC {
+            return Err(message(format!(
+                "aspen listed {} entries in one page, exceeding limit {MAX_FILES_PER_SYNC}",
+                response.entries.len()
+            )));
+        }
+        entries.extend(response.entries);
+        if entries.len() > MAX_LISTED_ENTRIES {
+            return Err(message(format!(
+                "aspen listed more than {MAX_LISTED_ENTRIES} entries"
+            )));
+        }
+        let Some(next) = response.next_after else {
+            return Ok((entries, response.withheld.unwrap_or(0)));
+        };
+        if after.as_ref().is_some_and(|previous| *previous >= next) {
+            return Err(message("aspen listing cursor did not advance"));
+        }
+        after = Some(next);
     }
-    if response.entries.len() > MAX_FILES_PER_SYNC {
-        return Err(crate::CliError::Message(format!(
-            "aspen listed {} entries, exceeding limit {}",
-            response.entries.len(),
-            MAX_FILES_PER_SYNC
-        )));
-    }
-    Ok(response.entries)
-}
-
-fn fetch_entries(
-    context: &FetchContext<'_>,
-    entries: &[BundleEntry],
-) -> Result<PullTally, crate::CliError> {
-    let mut tally = PullTally::empty();
-    for entry in entries {
-        fetch_entry(context, entry, &mut tally)?;
-    }
-    Ok(tally)
 }
 
 fn fetch_entry(
@@ -460,128 +485,57 @@ fn fetch_entry(
         return Ok(());
     }
     validate_segment(&entry.device, SegmentLabel::PEER_DEVICE)?;
-    validate_rel_path(&entry.rel_path)?;
-    let bytes = fetched_bytes(context, entry)?;
-    verify_digest(entry, &bytes)?;
-    write_staged(context, entry, &bytes)?;
-    tally.record(bytes.len());
-    Ok(())
-}
-
-fn fetched_bytes(
-    context: &FetchContext<'_>,
-    entry: &BundleEntry,
-) -> Result<Vec<u8>, crate::CliError> {
-    let request = get_request(context, entry);
-    let response = send_request(context.socket, &request)?;
-    require_get_admitted(&response, entry)?;
-    let encoded = required_bytes_base64(&response, entry)?;
-    decode_fetched(encoded, entry)
-}
-
-fn get_request(context: &FetchContext<'_>, entry: &BundleEntry) -> ExchangeRequest {
-    ExchangeRequest {
+    let kind = manifest::parse_name(&entry.rel_path)
+        .map_err(message)?
+        .kind();
+    let request = ExchangeRequest {
         schema: ENVELOPE_SCHEMA.to_owned(),
-        op: entry_op(&entry.rel_path).to_owned(),
+        op: kind.get_operation().to_owned(),
         device: Some(entry.device.clone()),
         rel_path: Some(entry.rel_path.clone()),
         authority_refs: context.authority_refs.to_vec(),
         sha256: Some(entry.sha256.clone()),
-        bytes_base64: None,
-        scope_heads: Vec::new(),
-    }
-}
-
-fn entry_op(rel_path: &str) -> &'static str {
-    if rel_path.starts_with("assets/") {
-        "get-chunk"
-    } else {
-        "get-bundle"
-    }
-}
-
-fn require_get_admitted(
-    response: &ExchangeResponse,
-    entry: &BundleEntry,
-) -> Result<(), crate::CliError> {
+        ..ExchangeRequest::default()
+    };
+    let response = send_request(context.socket, &request)?;
+    let label = format!("{}/{}", entry.device, entry.rel_path);
     if response.decision != "admitted" {
-        return Err(crate::CliError::Message(format!(
-            "aspen refused {} for {}/{}: {}",
-            entry_op(&entry.rel_path),
-            entry.device,
-            entry.rel_path,
+        return Err(message(format!(
+            "aspen refused {} for {label}: {}",
+            request.op,
             response.detail.as_deref().unwrap_or("no detail")
         )));
     }
-    Ok(())
-}
-
-fn required_bytes_base64<'a>(
-    response: &'a ExchangeResponse,
-    entry: &BundleEntry,
-) -> Result<&'a str, crate::CliError> {
-    response.bytes_base64.as_deref().ok_or_else(|| {
-        crate::CliError::Message(format!(
-            "aspen {} response missing bytesBase64 for {}/{}",
-            entry_op(&entry.rel_path),
-            entry.device,
-            entry.rel_path
+    let encoded = response.bytes_base64.as_deref().ok_or_else(|| {
+        message(format!(
+            "aspen {} response missing bytesBase64 for {label}",
+            request.op
         ))
-    })
-}
-
-fn decode_fetched(encoded: &str, entry: &BundleEntry) -> Result<Vec<u8>, crate::CliError> {
+    })?;
     let bytes = mneme_core::base64::decode(encoded)
-        .map_err(|msg| crate::CliError::Message(format!("invalid base64 from aspen: {msg}")))?;
+        .map_err(|detail| message(format!("invalid base64 from aspen: {detail}")))?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
-        return Err(crate::CliError::Message(format!(
-            "fetched artifact {}/{} exceeds {} byte limit",
-            entry.device, entry.rel_path, MAX_PAYLOAD_BYTES
+        return Err(message(format!(
+            "fetched artifact {label} exceeds {MAX_PAYLOAD_BYTES} byte limit"
         )));
     }
-    Ok(bytes)
-}
-
-fn verify_digest(entry: &BundleEntry, bytes: &[u8]) -> Result<(), crate::CliError> {
-    let actual = sha256_hex(bytes);
+    let actual = sha256_hex(&bytes);
     if actual != entry.sha256 {
-        return Err(crate::CliError::Message(format!(
-            "digest mismatch fetching {}/{}: expected {}, got {actual}",
-            entry.device, entry.rel_path, entry.sha256
+        return Err(message(format!(
+            "digest mismatch fetching {label}: expected {}, got {actual}",
+            entry.sha256
         )));
     }
-    Ok(())
-}
-
-fn write_staged(
-    context: &FetchContext<'_>,
-    entry: &BundleEntry,
-    bytes: &[u8],
-) -> Result<(), crate::CliError> {
     let dest = context.staging.join(&entry.device).join(&entry.rel_path);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            crate::CliError::Message(format!("mkdir {}: {error}", parent.display()))
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| message(format!("mkdir {}: {error}", parent.display())))?;
     }
-    std::fs::write(&dest, bytes)
-        .map_err(|error| crate::CliError::Message(format!("write {}: {error}", dest.display())))
-}
-
-fn pull_report(
-    socket: &std::path::Path,
-    device: &str,
-    tally: PullTally,
-    import_report: serde_json::Value,
-) -> serde_json::Value {
-    serde_json::json!({
-        "schema": ENVELOPE_SCHEMA,
-        "socket": socket.display().to_string(),
-        "device": device,
-        "filesFetched": tally.files,
-        "bytesFetched": tally.bytes,
-        "import": import_report,
-    })
+    std::fs::write(&dest, &bytes)
+        .map_err(|error| message(format!("write {}: {error}", dest.display())))?;
+    tally.files = tally.files.saturating_add(1);
+    tally.bytes = tally.bytes.saturating_add(bytes.len());
+    Ok(())
 }
 
 /// Named inputs for one relay run.
@@ -592,47 +546,38 @@ pub(crate) struct ServeOptions<'a> {
     pub(crate) max_requests: Option<usize>,
     /// Workspace answering query RPC; `None` disables recall, Datalog and curation.
     pub(crate) workspace: Option<&'a std::path::Path>,
-    /// Scopes a query RPC or declared bundle head may name.
-    pub(crate) allowed_scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
-    /// Authority references a request must carry; empty disables query RPC.
-    pub(crate) authorities: &'a [String],
+    /// `ref=…;uid=…;ops=…;scopes=…` grants (see [`access`]).
+    pub(crate) grants: &'a [String],
+    /// `device=<64 hex>` exchange keys whose bundle manifests this relay verifies.
+    pub(crate) trusted_peers: &'a [String],
+    /// Admit exchange operations that present no authority reference.
+    pub(crate) legacy_exchange: bool,
 }
 
-/// One relay's canonical store, workspace, and grants.
+/// One relay's store, workspace, grants and trusted device keys.
 struct Relay {
-    store: std::path::PathBuf,
+    store: store::Store,
     workspace: Option<std::path::PathBuf>,
-    scopes: std::collections::BTreeSet<String>,
-    authorities: std::collections::BTreeSet<String>,
+    policy: access::Policy,
+    trusted: std::collections::BTreeMap<String, iroh::PublicKey>,
 }
 
 impl Relay {
     fn new(options: &ServeOptions<'_>) -> Result<Self, crate::CliError> {
-        let store = canonical_directory(options.store, "store")?;
+        let policy =
+            access::Policy::new(options.grants, options.legacy_exchange).map_err(message)?;
+        let trusted = parse_trusted_peers(options.trusted_peers)?;
         let workspace = options
             .workspace
             .map(|root| canonical_directory(root, "workspace"))
             .transpose()?;
-        let authorities = options
-            .authorities
-            .iter()
-            .map(|reference| valid_authority_ref(reference).map(str::to_owned))
-            .collect::<Result<_, _>>()
-            .map_err(crate::CliError::Message)?;
+        let store = store::Store::open(options.store).map_err(message)?;
         Ok(Self {
             store,
             workspace,
-            scopes: options
-                .allowed_scopes
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            authorities,
+            policy,
+            trusted,
         })
-    }
-
-    fn store(&self) -> &std::path::Path {
-        &self.store
     }
 
     fn workspace(&self) -> Result<&std::path::Path, String> {
@@ -640,90 +585,36 @@ impl Relay {
             .as_deref()
             .ok_or_else(|| "this relay serves no workspace".to_owned())
     }
-
-    /// Query RPC always needs an allowlist and allowlisted references.
-    fn authorize_rpc(&self, refs: &[String]) -> Result<(), String> {
-        if self.authorities.is_empty() {
-            return Err("this relay has no authority allowlist; query RPC is disabled".to_owned());
-        }
-        self.check_refs(refs)
-    }
-
-    /// Exchange operations need allowlisted references once an allowlist exists.
-    fn authorize_exchange(&self, refs: &[String]) -> Result<(), String> {
-        if self.authorities.is_empty() {
-            return Ok(());
-        }
-        self.check_refs(refs)
-    }
-
-    fn check_refs(&self, refs: &[String]) -> Result<(), String> {
-        if refs.is_empty() {
-            return Err("missing authorityRefs".to_owned());
-        }
-        if refs.len() > MAX_AUTHORITY_REFS {
-            return Err(format!(
-                "request carries {} authorityRefs, exceeding limit {MAX_AUTHORITY_REFS}",
-                refs.len()
-            ));
-        }
-        match refs
-            .iter()
-            .find(|reference| !self.authorities.contains(reference.as_str()))
-        {
-            Some(unknown) => Err(format!(
-                "authority ref {unknown:?} is not granted by this relay"
-            )),
-            None => Ok(()),
-        }
-    }
-
-    /// The one scope a query RPC names, refused unless this relay grants it.
-    fn granted_scope(&self, scope: Option<&str>) -> Result<mneme_core::ScopeId, String> {
-        let text = scope.ok_or_else(|| "missing scope".to_owned())?;
-        let scope = crate::parse_scope_id(text).map_err(|error| error.to_string())?;
-        if !self.scopes.contains(&scope.to_string()) {
-            return Err(format!("scope {scope} is not granted by this relay"));
-        }
-        Ok(scope)
-    }
-
-    /// Declared bundle heads may only name granted scopes when grants exist.
-    fn check_declared_scopes(&self, heads: &[state::ScopeHead]) -> Result<(), String> {
-        if self.scopes.is_empty() {
-            return Ok(());
-        }
-        match heads.iter().find(|head| !self.scopes.contains(&head.scope)) {
-            Some(head) => Err(format!(
-                "declared scope {} is not granted by this relay",
-                head.scope
-            )),
-            None => Ok(()),
-        }
-    }
 }
 
-fn valid_authority_ref(reference: &str) -> Result<&str, String> {
-    let valid = !reference.trim().is_empty()
-        && reference.len() <= MAX_AUTHORITY_REF_BYTES
-        && !reference.chars().any(char::is_control);
-    if !valid {
-        return Err(format!(
-            "authority ref {reference:?} must be non-empty printable text of at most {MAX_AUTHORITY_REF_BYTES} bytes"
-        ));
+fn parse_trusted_peers(
+    specs: &[String],
+) -> Result<std::collections::BTreeMap<String, iroh::PublicKey>, crate::CliError> {
+    let mut trusted = std::collections::BTreeMap::new();
+    for spec in specs {
+        let (device, key) = spec
+            .split_once('=')
+            .ok_or_else(|| message(format!("trusted peer {spec:?} must be device=<64 hex>")))?;
+        validate_segment(device, SegmentLabel::DEVICE)?;
+        let key = manifest::parse_public_key(key)
+            .map_err(|detail| message(format!("trusted peer {device}: {detail}")))?;
+        if trusted.insert(device.to_owned(), key).is_some() {
+            return Err(message(format!(
+                "trusted peer {device} is configured twice"
+            )));
+        }
     }
-    Ok(reference)
+    Ok(trusted)
 }
 
 fn canonical_directory(
     path: &std::path::Path,
     label: &str,
 ) -> Result<std::path::PathBuf, crate::CliError> {
-    let canonical = std::fs::canonicalize(path).map_err(|error| {
-        crate::CliError::Message(format!("{label} {}: {error}", path.display()))
-    })?;
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| message(format!("{label} {}: {error}", path.display())))?;
     if !canonical.is_dir() {
-        return Err(crate::CliError::Message(format!(
+        return Err(message(format!(
             "{label} {} is not a directory",
             canonical.display()
         )));
@@ -737,62 +628,78 @@ fn canonical_directory(
 /// indefinitely until terminated when `None`. Requests are served one at a
 /// time, so a query or curator run holds the socket until its deadline.
 pub(crate) fn serve(options: ServeOptions<'_>) -> Result<serde_json::Value, crate::CliError> {
-    prepare_store(options.socket, options.store)?;
     let relay = Relay::new(&options)?;
     let listener = bind_listener(options.socket)?;
-    let handled = accept_requests(listener, &relay, options.max_requests)?;
-    Ok(serve_report(options.socket, &relay, handled))
+    let handled = accept_requests(&listener, &relay, options.max_requests)?;
+    Ok(serde_json::json!({
+        "schema": ENVELOPE_SCHEMA,
+        "querySchema": rpc::QUERY_SCHEMA,
+        "socket": options.socket.display().to_string(),
+        "store": relay.store.path().display().to_string(),
+        "workspace": relay.workspace.as_ref().map(|root| root.display().to_string()),
+        "access": relay.policy.json(),
+        "trustedPeers": relay.trusted.keys().collect::<Vec<_>>(),
+        "requestsHandled": handled,
+    }))
 }
 
-fn prepare_store(
-    socket: &std::path::Path,
-    store_dir: &std::path::Path,
-) -> Result<(), crate::CliError> {
-    std::fs::create_dir_all(store_dir).map_err(|error| {
-        crate::CliError::Message(format!("create store {}: {error}", store_dir.display()))
-    })?;
-    remove_stale_socket(socket)?;
-    create_socket_parent(socket)
-}
-
-fn remove_stale_socket(socket: &std::path::Path) -> Result<(), crate::CliError> {
-    if !socket.exists() {
-        return Ok(());
-    }
-    std::fs::remove_file(socket).map_err(|error| {
-        crate::CliError::Message(format!("remove stale socket {}: {error}", socket.display()))
-    })
-}
-
-fn create_socket_parent(socket: &std::path::Path) -> Result<(), crate::CliError> {
-    let Some(parent) = socket.parent() else {
-        return Ok(());
-    };
-    if parent.as_os_str().is_empty() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(parent).map_err(|error| {
-        crate::CliError::Message(format!("create socket dir {}: {error}", parent.display()))
-    })
-}
-
+/// Bind in a private directory, replacing only a stale socket this user owns.
 fn bind_listener(
     socket: &std::path::Path,
 ) -> Result<std::os::unix::net::UnixListener, crate::CliError> {
-    std::os::unix::net::UnixListener::bind(socket).map_err(|error| {
-        crate::CliError::Message(format!("bind socket {}: {error}", socket.display()))
-    })
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+    let failure = |detail: String| message(format!("socket {}: {detail}", socket.display()));
+    let parent = socket
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if !parent.exists() {
+        std::fs::create_dir_all(parent)
+            .and_then(|()| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)))
+            .map_err(|error| failure(format!("create directory: {error}")))?;
+    }
+    let me = rustix::process::getuid().as_raw();
+    let directory = std::fs::symlink_metadata(parent)
+        .map_err(|error| failure(format!("inspect directory: {error}")))?;
+    if !directory.file_type().is_dir() || directory.uid() != me || directory.mode() & 0o022 != 0 {
+        return Err(failure(
+            "its directory must be a real directory owned by the relay user and not group- or world-writable".to_owned(),
+        ));
+    }
+    match std::fs::symlink_metadata(socket) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failure(format!("inspect: {error}"))),
+        Ok(existing) => {
+            if !existing.file_type().is_socket() {
+                return Err(failure(
+                    "exists and is not a socket; refusing to remove it".to_owned(),
+                ));
+            }
+            if existing.uid() != me {
+                return Err(failure("is a socket owned by another user".to_owned()));
+            }
+            match std::os::unix::net::UnixStream::connect(socket) {
+                Ok(_) => return Err(failure("a live relay is already listening".to_owned())),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(socket)
+                        .map_err(|error| failure(format!("remove stale socket: {error}")))?;
+                }
+                Err(error) => return Err(failure(format!("probe existing socket: {error}"))),
+            }
+        }
+    }
+    std::os::unix::net::UnixListener::bind(socket)
+        .map_err(|error| failure(format!("bind: {error}")))
 }
 
 fn accept_requests(
-    listener: std::os::unix::net::UnixListener,
+    listener: &std::os::unix::net::UnixListener,
     relay: &Relay,
     max_requests: Option<usize>,
 ) -> Result<usize, crate::CliError> {
     let mut handled = 0_usize;
     for stream_result in listener.incoming() {
-        let stream = stream_result
-            .map_err(|error| crate::CliError::Message(format!("accept error: {error}")))?;
+        let stream = stream_result.map_err(|error| message(format!("accept error: {error}")))?;
         handle_connection(stream, relay);
         handled = handled.saturating_add(1);
         if let Some(limit) = max_requests
@@ -802,19 +709,6 @@ fn accept_requests(
         }
     }
     Ok(handled)
-}
-
-fn serve_report(socket: &std::path::Path, relay: &Relay, handled: usize) -> serde_json::Value {
-    serde_json::json!({
-        "schema": ENVELOPE_SCHEMA,
-        "querySchema": rpc::QUERY_SCHEMA,
-        "socket": socket.display().to_string(),
-        "store": relay.store.display().to_string(),
-        "workspace": relay.workspace.as_ref().map(|root| root.display().to_string()),
-        "allowedScopes": relay.scopes,
-        "authorityRefsConfigured": relay.authorities.len(),
-        "requestsHandled": handled,
-    })
 }
 
 /// A receipt in whichever schema the request spoke.
@@ -832,122 +726,101 @@ impl RelayResponse {
     }
 }
 
-fn handle_connection(mut stream: std::os::unix::net::UnixStream, relay: &Relay) {
-    if let Err(error) = stream
-        .set_read_timeout(Some(SERVER_IO_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(SERVER_IO_TIMEOUT)))
-    {
-        eprintln!("aspen relay: set socket timeouts: {error}");
-        return;
-    }
-    let Some(response) = read_request(&mut stream, relay) else {
-        return;
-    };
-    write_response(&mut stream, &response);
+fn deadline_after(span: std::time::Duration) -> Option<std::time::Instant> {
+    std::time::Instant::now().checked_add(span)
 }
 
-fn read_request(
-    stream: &mut std::os::unix::net::UnixStream,
-    relay: &Relay,
-) -> Option<RelayResponse> {
-    let mut line = String::new();
-    let read_result = {
-        let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
-        reader.read_line(&mut line)
+fn handle_connection(mut stream: std::os::unix::net::UnixStream, relay: &Relay) {
+    let peer = access::peer_uid(&stream);
+    let Some(read_deadline) = deadline_after(SERVER_FRAME_DEADLINE) else {
+        return;
     };
-    match read_result {
-        Ok(0) => None,
-        Ok(_) => Some(respond(&line, relay)),
-        Err(error) => Some(RelayResponse::Exchange(refused(format!(
-            "read error: {error}"
-        )))),
+    let response = match frame::read(&mut stream, read_deadline, MAX_FRAME_BYTES) {
+        Ok(text) => respond(&text, relay, peer),
+        Err(frame::FrameError::Closed) => return,
+        Err(error) => RelayResponse::Exchange(refused(error.to_string())),
+    };
+    let Ok(encoded) = response.encode() else {
+        eprintln!("aspen relay: encode response failed");
+        return;
+    };
+    let Some(write_deadline) = deadline_after(SERVER_FRAME_DEADLINE) else {
+        return;
+    };
+    if let Err(error) = frame::write(&mut stream, write_deadline, &encoded, MAX_FRAME_BYTES) {
+        eprintln!("aspen relay: response write failed: {error}");
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SchemaProbe {
+    schema: Option<String>,
 }
 
 /// Route one frame by its declared schema; anything else is an exchange request.
-fn respond(line: &str, relay: &Relay) -> RelayResponse {
-    let value = match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(value) => value,
-        Err(error) => {
-            return RelayResponse::Exchange(refused(format!("malformed request JSON: {error}")));
+fn respond(text: &str, relay: &Relay, peer: Option<u32>) -> RelayResponse {
+    let keys = match frame::keys(text) {
+        Ok(keys) => keys,
+        Err(detail) => {
+            return RelayResponse::Exchange(refused(format!("malformed request JSON: {detail}")));
         }
     };
-    if value.get("schema").and_then(serde_json::Value::as_str) == Some(rpc::QUERY_SCHEMA) {
-        return RelayResponse::Query(rpc::handle(relay, value));
+    let schema = serde_json::from_str::<SchemaProbe>(text)
+        .ok()
+        .and_then(|probe| probe.schema);
+    if schema.as_deref() == Some(rpc::QUERY_SCHEMA) {
+        return RelayResponse::Query(rpc::handle(relay, peer, text, &keys));
     }
-    RelayResponse::Exchange(match serde_json::from_value::<ExchangeRequest>(value) {
-        Ok(request) => process_request(&request, relay),
+    RelayResponse::Exchange(match serde_json::from_str::<ExchangeRequest>(text) {
+        Ok(request) => process_request(&request, &keys, relay, peer),
         Err(error) => refused(format!("malformed request JSON: {error}")),
     })
 }
 
-fn write_response(stream: &mut std::os::unix::net::UnixStream, response: &RelayResponse) {
-    let Ok(mut encoded) = response.encode() else {
-        return;
-    };
-    encoded.push('\n');
-    let written = stream
-        .write_all(encoded.as_bytes())
-        .and_then(|()| stream.flush());
-    if let Err(error) = written {
-        eprintln!("aspen response write failed: {error}");
-    }
-}
-
-fn process_request(req: &ExchangeRequest, relay: &Relay) -> ExchangeResponse {
-    if req.schema != ENVELOPE_SCHEMA {
-        return refused(format!("unsupported schema {:?}", req.schema));
-    }
-    if req.op == "health" {
-        return admitted(None, Vec::new(), None, None);
-    }
-    if let Err(detail) = relay.authorize_exchange(&req.authority_refs) {
-        return refused(detail);
-    }
-    match req.op.as_str() {
-        "put-bundle" | "put-chunk" => handle_put(req, relay),
-        "list-bundles" => handle_list(relay.store()),
-        "get-bundle" | "get-chunk" => handle_get(req, relay.store()),
-        other => refused(format!("unknown operation {other:?}")),
-    }
-}
-
-struct PutInput<'a> {
-    device: &'a str,
-    rel_path: &'a str,
-    expected_sha: &'a str,
-    encoded: &'a str,
-}
-
-fn handle_put(req: &ExchangeRequest, relay: &Relay) -> ExchangeResponse {
-    match put_admitted(req, relay) {
-        Ok(actual) => admitted(None, Vec::new(), Some(actual), None),
+fn process_request(
+    req: &ExchangeRequest,
+    keys: &std::collections::BTreeSet<String>,
+    relay: &Relay,
+    peer: Option<u32>,
+) -> ExchangeResponse {
+    match admit_exchange(req, keys, relay, peer) {
+        Ok(response) => response,
         Err(detail) => refused(detail),
     }
 }
 
-/// Store one artifact; a bundle must first clear every recorded scope barrier.
-fn put_admitted(req: &ExchangeRequest, relay: &Relay) -> Result<String, String> {
-    let input = put_input(req)?;
-    let is_bundle = req.op == "put-bundle";
-    if !is_bundle && !req.scope_heads.is_empty() {
-        return Err("put-chunk takes no scopeHeads".to_owned());
+fn admit_exchange(
+    req: &ExchangeRequest,
+    keys: &std::collections::BTreeSet<String>,
+    relay: &Relay,
+    peer: Option<u32>,
+) -> Result<ExchangeResponse, String> {
+    if req.schema != ENVELOPE_SCHEMA {
+        return Err(format!("unsupported schema {:?}", req.schema));
     }
-    let heads = state::canonical_heads(&req.scope_heads)?;
-    relay.check_declared_scopes(&heads)?;
-    let mut relay_state = state::RelayState::load(relay.store())?;
-    if is_bundle {
-        relay_state.admits(&heads)?;
+    let (_, fields) = EXCHANGE_OPERATIONS
+        .iter()
+        .find(|(operation, _)| *operation == req.op)
+        .ok_or_else(|| format!("unknown operation {:?}", req.op))?;
+    if let Some(field) = keys.iter().find(|key| {
+        !EXCHANGE_COMMON_FIELDS.contains(&key.as_str()) && !fields.contains(&key.as_str())
+    }) {
+        return Err(format!("field {field:?} is not accepted by {}", req.op));
     }
-    let actual = store_put(&input, relay.store())?;
-    if is_bundle {
-        relay_state.record_bundle(state::bundle_key(input.device, input.rel_path), heads)?;
-        relay_state.save(relay.store())?;
+    if req.op == "health" {
+        return Ok(admitted(None, None));
     }
-    Ok(actual)
+    let access = relay.policy.authorize(peer, &req.authority_refs, &req.op)?;
+    match req.op.as_str() {
+        "put-bundle" => put_bundle(req, relay, &access),
+        "put-chunk" => put_chunk(req, relay, &access),
+        "list-bundles" => list(req, relay, &access),
+        _ => get(req, relay, &access),
+    }
 }
 
-fn required_paths(req: &ExchangeRequest) -> Result<(&str, &str), String> {
+/// The device and canonical artifact name a put or get addresses.
+fn addressed(req: &ExchangeRequest) -> Result<(&str, &str, manifest::Name), String> {
     let device = req
         .device
         .as_deref()
@@ -956,11 +829,14 @@ fn required_paths(req: &ExchangeRequest) -> Result<(&str, &str), String> {
         .rel_path
         .as_deref()
         .ok_or_else(|| "missing relPath".to_owned())?;
-    Ok((device, rel_path))
+    validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
+    let name = manifest::name_for(&req.op, rel_path)?;
+    Ok((device, rel_path, name))
 }
 
-fn required_payload(req: &ExchangeRequest) -> Result<(&str, &str), String> {
-    let expected_sha = req
+/// The pushed bytes, verified against the request's digest.
+fn payload(req: &ExchangeRequest) -> Result<(Vec<u8>, String), String> {
+    let expected = req
         .sha256
         .as_deref()
         .ok_or_else(|| "missing sha256".to_owned())?;
@@ -968,208 +844,227 @@ fn required_payload(req: &ExchangeRequest) -> Result<(&str, &str), String> {
         .bytes_base64
         .as_deref()
         .ok_or_else(|| "missing bytesBase64".to_owned())?;
-    Ok((expected_sha, encoded))
-}
-
-fn put_input(req: &ExchangeRequest) -> Result<PutInput<'_>, String> {
-    let (device, rel_path) = required_paths(req)?;
-    let (expected_sha, encoded) = required_payload(req)?;
-    validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
-    validate_rel_path(rel_path).map_err(|error| error.to_string())?;
-    Ok(PutInput {
-        device,
-        rel_path,
-        expected_sha,
-        encoded,
-    })
-}
-
-fn store_put(input: &PutInput<'_>, store_dir: &std::path::Path) -> Result<String, String> {
-    let bytes = decode_payload(input.encoded)?;
-    let actual = sha256_hex(&bytes);
-    if actual != input.expected_sha {
-        return Err(format!(
-            "sha256 mismatch: expected {}, got {actual}",
-            input.expected_sha
-        ));
-    }
-    write_artifact(store_dir, input, &bytes)?;
-    Ok(actual)
-}
-
-fn decode_payload(encoded: &str) -> Result<Vec<u8>, String> {
-    let bytes =
-        mneme_core::base64::decode(encoded).map_err(|msg| format!("invalid base64: {msg}"))?;
+    let bytes = mneme_core::base64::decode(encoded)
+        .map_err(|detail| format!("invalid base64: {detail}"))?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
         return Err(format!("payload exceeds {MAX_PAYLOAD_BYTES} bytes"));
     }
-    Ok(bytes)
-}
-
-fn write_artifact(
-    store_dir: &std::path::Path,
-    input: &PutInput<'_>,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let dest = store_dir.join(input.device).join(input.rel_path);
-    if let Some(parent) = dest.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        return Err(format!("create dir: {error}"));
-    }
-    if let Err(error) = std::fs::write(&dest, bytes) {
-        return Err(format!("write artifact: {error}"));
-    }
-    Ok(())
-}
-
-fn handle_list(store_dir: &std::path::Path) -> ExchangeResponse {
-    let relay_state = match state::RelayState::load(store_dir) {
-        Ok(relay_state) => relay_state,
-        Err(detail) => return refused(detail),
-    };
-    let Ok(read_dir) = std::fs::read_dir(store_dir) else {
-        return admitted(None, Vec::new(), None, None);
-    };
-    let mut entries = Vec::new();
-    for device in list_devices(read_dir) {
-        collect_device_entries(store_dir, &device, &mut entries);
-    }
-    let listed = entries.len();
-    entries.retain(|entry| bundle_is_current(&relay_state, entry));
-    let withheld = listed.saturating_sub(entries.len());
-    let detail = (withheld > 0)
-        .then(|| format!("withheld {withheld} bundle(s) below recorded scope barriers"));
-    admitted(detail, entries, None, None)
-}
-
-/// Chunks carry no records; a bundle is current when its declared heads clear
-/// every recorded barrier.
-fn bundle_is_current(relay_state: &state::RelayState, entry: &BundleEntry) -> bool {
-    if entry_op(&entry.rel_path) == "get-chunk" {
-        return true;
-    }
-    let key = state::bundle_key(&entry.device, &entry.rel_path);
-    relay_state.admits(relay_state.bundle_heads(&key)).is_ok()
-}
-
-fn list_devices(read_dir: std::fs::ReadDir) -> Vec<String> {
-    let mut devices = read_dir
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect::<Vec<_>>();
-    devices.sort();
-    devices
-}
-
-fn collect_device_entries(
-    store_dir: &std::path::Path,
-    device: &str,
-    entries: &mut Vec<BundleEntry>,
-) {
-    if validate_segment(device, SegmentLabel::DEVICE).is_err() {
-        return;
-    }
-    let device_dir = store_dir.join(device);
-    let Ok(rels) = collect_relative_files(&device_dir) else {
-        return;
-    };
-    collect_device_files(device, &device_dir, rels, entries);
-}
-
-fn collect_device_files(
-    device: &str,
-    device_dir: &std::path::Path,
-    rels: Vec<String>,
-    entries: &mut Vec<BundleEntry>,
-) {
-    for rel in rels {
-        if entries.len() >= MAX_FILES_PER_SYNC {
-            break;
-        }
-        let Ok(bytes) = std::fs::read(device_dir.join(&rel)) else {
-            continue;
-        };
-        entries.push(bundle_entry(device, rel, &bytes));
-    }
-}
-
-fn bundle_entry(device: &str, rel_path: String, bytes: &[u8]) -> BundleEntry {
-    BundleEntry {
-        device: device.to_owned(),
-        rel_path,
-        sha256: sha256_hex(bytes),
-        bytes: bytes.len(),
-    }
-}
-
-struct GetInput<'a> {
-    device: &'a str,
-    rel_path: &'a str,
-    expected_sha: Option<&'a str>,
-}
-
-fn handle_get(req: &ExchangeRequest, store_dir: &std::path::Path) -> ExchangeResponse {
-    let input = match get_input(req) {
-        Ok(input) => input,
-        Err(detail) => return refused(detail),
-    };
-    if req.op == "get-bundle"
-        && let Err(detail) = get_bundle_is_current(store_dir, &input)
-    {
-        return refused(detail);
-    }
-    match read_artifact(store_dir, &input) {
-        Err(detail) => refused(detail),
-        Ok(bytes) => accept_get(&input, bytes),
-    }
-}
-
-fn get_bundle_is_current(store_dir: &std::path::Path, input: &GetInput<'_>) -> Result<(), String> {
-    let relay_state = state::RelayState::load(store_dir)?;
-    let key = state::bundle_key(input.device, input.rel_path);
-    relay_state.admits(relay_state.bundle_heads(&key))
-}
-
-fn accept_get(input: &GetInput<'_>, bytes: Vec<u8>) -> ExchangeResponse {
-    let digest = sha256_hex(&bytes);
-    if let Err(detail) = verify_get_digest(input.expected_sha, &digest) {
-        return refused(detail);
-    }
-    admitted(
-        None,
-        Vec::new(),
-        Some(digest),
-        Some(mneme_core::base64::encode(&bytes)),
-    )
-}
-
-fn get_input(req: &ExchangeRequest) -> Result<GetInput<'_>, String> {
-    let (device, rel_path) = required_paths(req)?;
-    validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
-    validate_rel_path(rel_path).map_err(|error| error.to_string())?;
-    Ok(GetInput {
-        device,
-        rel_path,
-        expected_sha: req.sha256.as_deref(),
-    })
-}
-
-fn read_artifact(store_dir: &std::path::Path, input: &GetInput<'_>) -> Result<Vec<u8>, String> {
-    let path = store_dir.join(input.device).join(input.rel_path);
-    std::fs::read(&path).map_err(|error| format!("artifact not found: {error}"))
-}
-
-fn verify_get_digest(expected: Option<&str>, digest: &str) -> Result<(), String> {
-    if let Some(expected) = expected
-        && expected != digest
-    {
+    let actual = sha256_hex(&bytes);
+    if actual != expected {
         return Err(format!(
-            "digest mismatch: expected {expected}, got {digest}"
+            "sha256 mismatch: expected {expected}, got {actual}"
         ));
     }
+    Ok((bytes, actual))
+}
+
+fn byte_length(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
+/// Admit a bundle: its manifest must describe exactly these bytes, its scopes
+/// must be granted, and once any barrier exists it must be verified and clear
+/// every barrier. The bytes are staged before the manifest that names them is
+/// committed.
+fn put_bundle(
+    req: &ExchangeRequest,
+    relay: &Relay,
+    access: &access::Access,
+) -> Result<ExchangeResponse, String> {
+    let (device, rel_path, _) = addressed(req)?;
+    let (bytes, actual) = payload(req)?;
+    if manifest::bundle_name(&bytes) != rel_path {
+        return Err(format!(
+            "bundle name {rel_path:?} is not the digest of its bytes"
+        ));
+    }
+    let signed = req
+        .manifest
+        .as_ref()
+        .ok_or_else(|| "put-bundle needs a signed manifest".to_owned())?;
+    let body = &signed.body;
+    body.validate(MAX_FILES_PER_SYNC)?;
+    if body.device != device
+        || body.rel_path != rel_path
+        || body.sha256 != actual
+        || body.bytes != byte_length(&bytes)
+    {
+        return Err("manifest does not describe this bundle".to_owned());
+    }
+    let verified = match relay.trusted.get(device) {
+        Some(key) => {
+            signed.verify(key)?;
+            verify_coverage(device, key, body, &bytes)?;
+            true
+        }
+        None => false,
+    };
+    let stored = state::StoredBundle {
+        device: device.to_owned(),
+        rel_path: rel_path.to_owned(),
+        sha256: actual.clone(),
+        bytes: body.bytes,
+        scope_heads: body.scope_heads.clone(),
+        chunks: body.chunks.clone(),
+        verified,
+    };
+    let mut relay_state = relay.store.load_state()?;
+    relay_state.bundle_eligible(&stored, access)?;
+    relay.store.put_object(&actual, &bytes)?;
+    relay_state.record_bundle(stored)?;
+    relay.store.save_state(&relay_state)?;
+    Ok(admitted(Some(actual), None))
+}
+
+/// Authenticate the bundle with the device key against exactly the declared
+/// scopes, so every record, barrier and asset in it lies in a declared scope,
+/// and require every manifest chunk to be a chunk of one of its assets.
+fn verify_coverage(
+    device: &str,
+    key: &iroh::PublicKey,
+    body: &manifest::ManifestBody,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let scopes = body
+        .scope_heads
+        .iter()
+        .map(|head| crate::parse_scope_id(&head.scope).map_err(|error| error.to_string()))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
+        issuer: device.to_owned(),
+        public_key: *key.as_bytes(),
+        scopes,
+    }])
+    .map_err(|error| format!("trusted key for {device}: {error}"))?;
+    let bundle = mneme_memory::exchange::authenticate_json(bytes, &policy).map_err(|error| {
+        format!("bundle is not covered by its manifest's device key and declared scopes: {error}")
+    })?;
+    for chunk in &body.chunks {
+        let manifest::Name::Chunk { asset, index } = manifest::parse_name(&chunk.rel_path)? else {
+            return Err(format!(
+                "manifest chunk {:?} is not a chunk",
+                chunk.rel_path
+            ));
+        };
+        let named = bundle.assets().iter().any(|candidate| {
+            candidate.digest().to_hex() == asset && index < candidate.chunk_count()
+        });
+        if !named {
+            return Err(format!(
+                "manifest chunk {:?} is not a chunk of any asset the bundle signs",
+                chunk.rel_path
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Admit a chunk only while an eligible bundle of its device names it.
+fn put_chunk(
+    req: &ExchangeRequest,
+    relay: &Relay,
+    access: &access::Access,
+) -> Result<ExchangeResponse, String> {
+    let (device, rel_path, _) = addressed(req)?;
+    let (bytes, actual) = payload(req)?;
+    let chunk = state::StoredChunk {
+        device: device.to_owned(),
+        rel_path: rel_path.to_owned(),
+        sha256: actual.clone(),
+        bytes: byte_length(&bytes),
+    };
+    let mut relay_state = relay.store.load_state()?;
+    relay_state.chunk_eligible(&chunk, access)?;
+    relay.store.put_object(&actual, &bytes)?;
+    relay_state.record_chunk(chunk)?;
+    relay.store.save_state(&relay_state)?;
+    Ok(admitted(Some(actual), None))
+}
+
+/// One page of the artifacts eligible for this peer, in key order.
+fn list(
+    req: &ExchangeRequest,
+    relay: &Relay,
+    access: &access::Access,
+) -> Result<ExchangeResponse, String> {
+    if let Some(device) = req.device.as_deref() {
+        validate_segment(device, SegmentLabel::DEVICE).map_err(|error| error.to_string())?;
+    }
+    let after = req.after.as_deref();
+    if after.is_some_and(|cursor| cursor.len() > MAX_CURSOR_BYTES) {
+        return Err(format!("cursor exceeds {MAX_CURSOR_BYTES} bytes"));
+    }
+    let relay_state = relay.store.load_state()?;
+    let (eligible, withheld) = relay_state.eligible_artifacts(access);
+    let mut entries = Vec::new();
+    let mut next_after = None;
+    for (key, artifact) in eligible
+        .iter()
+        .filter(|(key, _)| after.is_none_or(|cursor| *key > cursor))
+    {
+        if entries.len() >= MAX_FILES_PER_SYNC {
+            next_after = entries
+                .last()
+                .map(|entry: &BundleEntry| state::artifact_key(&entry.device, &entry.rel_path));
+            break;
+        }
+        let (device, rel_path) = key
+            .split_once('/')
+            .ok_or_else(|| format!("relay state key {key:?} is malformed"))?;
+        entries.push(BundleEntry {
+            device: device.to_owned(),
+            rel_path: rel_path.to_owned(),
+            sha256: artifact.sha256().to_owned(),
+            bytes: artifact.bytes(),
+        });
+    }
+    let mut response = admitted(None, None);
+    response.entries = entries;
+    response.next_after = next_after;
+    response.withheld = Some(withheld);
+    if withheld > 0 {
+        response.detail = Some(format!(
+            "withheld {withheld} artifact(s): below a recorded scope barrier, unverified behind one, or named only by such a bundle"
+        ));
+    }
+    Ok(response)
+}
+
+/// Serve committed bytes, deciding eligibility exactly as put and list do.
+fn get(
+    req: &ExchangeRequest,
+    relay: &Relay,
+    access: &access::Access,
+) -> Result<ExchangeResponse, String> {
+    let (device, rel_path, name) = addressed(req)?;
+    let relay_state = relay.store.load_state()?;
+    let key = state::artifact_key(device, rel_path);
+    let artifact = relay_state
+        .artifact(&key)
+        .ok_or_else(|| format!("artifact {key} is not committed"))?;
+    let stored_kind = match artifact {
+        state::Stored::Bundle(_) => manifest::Kind::Bundle,
+        state::Stored::Chunk(_) => manifest::Kind::Chunk,
+    };
+    if stored_kind != name.kind() {
+        return Err(format!("{} cannot address the {key} artifact", req.op));
+    }
+    relay_state.eligible(&artifact, access)?;
+    if let Some(expected) = req.sha256.as_deref()
+        && expected != artifact.sha256()
+    {
+        return Err(format!(
+            "digest mismatch: expected {expected}, got {}",
+            artifact.sha256()
+        ));
+    }
+    let bytes = relay
+        .store
+        .read_object(artifact.sha256(), MAX_PAYLOAD_BYTES)?;
+    Ok(admitted(
+        Some(artifact.sha256().to_owned()),
+        Some(mneme_core::base64::encode(&bytes)),
+    ))
 }
 
 fn send_request(
@@ -1177,82 +1072,46 @@ fn send_request(
     req: &ExchangeRequest,
 ) -> Result<ExchangeResponse, crate::CliError> {
     let response: ExchangeResponse = exchange_line(socket, req)?;
-    verify_response_schema(&response)?;
-    Ok(response)
-}
-
-/// Send one newline-delimited JSON request and decode its one-line receipt.
-fn exchange_line<Request: serde::Serialize, Response: serde::de::DeserializeOwned>(
-    socket: &std::path::Path,
-    req: &Request,
-) -> Result<Response, crate::CliError> {
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| {
-        crate::CliError::Message(format!(
-            "connect aspen socket {}: {error}",
-            socket.display()
-        ))
-    })?;
-    stream
-        .set_read_timeout(Some(CLIENT_IO_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT)))
-        .map_err(|error| crate::CliError::Message(format!("set socket timeouts: {error}")))?;
-    write_request(&mut stream, req)?;
-    read_response(&mut stream)
-}
-
-fn write_request<Request: serde::Serialize>(
-    stream: &mut std::os::unix::net::UnixStream,
-    req: &Request,
-) -> Result<(), crate::CliError> {
-    let mut encoded = serde_json::to_string(req)
-        .map_err(|error| crate::CliError::Message(format!("encode request: {error}")))?;
-    encoded.push('\n');
-    stream
-        .write_all(encoded.as_bytes())
-        .and_then(|()| stream.flush())
-        .map_err(|error| crate::CliError::Message(format!("write aspen socket: {error}")))
-}
-
-fn read_response<Response: serde::de::DeserializeOwned>(
-    stream: &mut std::os::unix::net::UnixStream,
-) -> Result<Response, crate::CliError> {
-    let mut line = String::new();
-    let mut reader = std::io::BufReader::new(stream.take(MAX_FRAME_BYTES));
-    let n = reader
-        .read_line(&mut line)
-        .map_err(|error| crate::CliError::Message(format!("read aspen socket: {error}")))?;
-    if n == 0 {
-        return Err(crate::CliError::Message(
-            "aspen socket closed without response".to_owned(),
-        ));
-    }
-    serde_json::from_str(&line)
-        .map_err(|error| crate::CliError::Message(format!("decode aspen response: {error}")))
-}
-
-fn verify_response_schema(response: &ExchangeResponse) -> Result<(), crate::CliError> {
     if response.schema != ENVELOPE_SCHEMA {
-        return Err(crate::CliError::Message(format!(
+        return Err(message(format!(
             "unexpected aspen response schema {:?}",
             response.schema
         )));
     }
-    Ok(())
+    Ok(response)
 }
 
-fn admitted(
-    detail: Option<String>,
-    entries: Vec<BundleEntry>,
-    sha256: Option<String>,
-    bytes_base64: Option<String>,
-) -> ExchangeResponse {
+/// Send one request frame and decode its one-frame receipt, all before one
+/// absolute deadline.
+fn exchange_line<Request: serde::Serialize, Response: serde::de::DeserializeOwned>(
+    socket: &std::path::Path,
+    req: &Request,
+) -> Result<Response, crate::CliError> {
+    let deadline =
+        deadline_after(CLIENT_DEADLINE).ok_or_else(|| message("client deadline overflows"))?;
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|error| {
+        message(format!(
+            "connect aspen socket {}: {error}",
+            socket.display()
+        ))
+    })?;
+    let encoded =
+        serde_json::to_string(req).map_err(|error| message(format!("encode request: {error}")))?;
+    frame::write(&mut stream, deadline, &encoded, MAX_FRAME_BYTES)
+        .map_err(|error| message(format!("write aspen socket: {error}")))?;
+    let text = frame::read(&mut stream, deadline, MAX_FRAME_BYTES)
+        .map_err(|error| message(format!("read aspen socket: {error}")))?;
+    frame::keys(&text).map_err(|detail| message(format!("decode aspen response: {detail}")))?;
+    serde_json::from_str(&text).map_err(|error| message(format!("decode aspen response: {error}")))
+}
+
+fn admitted(sha256: Option<String>, bytes_base64: Option<String>) -> ExchangeResponse {
     ExchangeResponse {
         schema: ENVELOPE_SCHEMA.to_owned(),
         decision: "admitted".to_owned(),
-        detail,
-        entries,
         sha256,
         bytes_base64,
+        ..ExchangeResponse::default()
     }
 }
 
@@ -1261,20 +1120,12 @@ fn refused(detail: String) -> ExchangeResponse {
         schema: ENVELOPE_SCHEMA.to_owned(),
         decision: "refused".to_owned(),
         detail: Some(detail),
-        entries: Vec::new(),
-        sha256: None,
-        bytes_base64: None,
+        ..ExchangeResponse::default()
     }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = sha2::Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
-    }
-    hex
+    manifest::hex(&sha2::Sha256::digest(bytes))
 }
 
 /// The diagnostic label attached to one kind of validated path segment.
@@ -1284,83 +1135,30 @@ struct SegmentLabel(&'static str);
 impl SegmentLabel {
     const DEVICE: Self = Self("device");
     const PEER_DEVICE: Self = Self("peer device");
-    const PATH_SEGMENT: Self = Self("path segment");
 
     fn text(self) -> &'static str {
         self.0
     }
 }
 
+/// A device identifier: 1–128 of `[A-Za-z0-9._-]`, not starting with `.`.
 fn validate_segment(seg: &str, label: SegmentLabel) -> Result<(), crate::CliError> {
-    if seg.is_empty() || seg.len() > 128 {
-        return Err(invalid_segment(seg, label));
-    }
-    if segment_is_reserved(seg) || !segment_characters_are_valid(seg) {
-        return Err(invalid_segment(seg, label));
-    }
-    Ok(())
-}
-
-fn segment_is_reserved(seg: &str) -> bool {
-    // A leading dot is reserved: the relay keeps its own state under
-    // `.aspen-relay`, which no device or artifact path may name.
-    seg.starts_with('.')
-}
-
-fn segment_characters_are_valid(seg: &str) -> bool {
-    seg.bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-fn invalid_segment(seg: &str, label: SegmentLabel) -> crate::CliError {
-    crate::CliError::Message(format!("invalid {} identifier {seg:?}", label.text()))
-}
-
-fn rel_path_is_empty_or_contains_nul(rel: &str) -> bool {
-    rel.is_empty() || rel.contains('\0')
-}
-
-fn rel_path_is_rooted(rel: &str) -> bool {
-    rel.starts_with('/') || rel.starts_with('\\')
-}
-
-fn invalid_relative_path(rel: &str) -> crate::CliError {
-    crate::CliError::Message(format!("invalid relative path {rel:?}"))
-}
-
-fn validate_rel_path(rel: &str) -> Result<(), crate::CliError> {
-    if rel_path_is_empty_or_contains_nul(rel) || rel_path_is_rooted(rel) {
-        return Err(invalid_relative_path(rel));
-    }
-    let path = std::path::Path::new(rel);
-    let mut depth = 0_usize;
-    for component in path.components() {
-        depth = depth.saturating_add(component_depth(component, rel)?);
-    }
-    if depth == 0 || depth > 8 {
-        return Err(crate::CliError::Message(format!(
-            "path depth out of bounds in {rel:?}"
+    let valid = !seg.is_empty()
+        && seg.len() <= 128
+        && !seg.starts_with('.')
+        && seg
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if !valid {
+        return Err(message(format!(
+            "invalid {} identifier {seg:?}",
+            label.text()
         )));
     }
     Ok(())
 }
 
-fn component_depth(
-    component: std::path::Component<'_>,
-    rel: &str,
-) -> Result<usize, crate::CliError> {
-    let std::path::Component::Normal(part) = component else {
-        return Err(crate::CliError::Message(format!(
-            "disallowed path component in {rel:?}"
-        )));
-    };
-    let segment = part
-        .to_str()
-        .ok_or_else(|| crate::CliError::Message(format!("non-utf8 path segment in {rel:?}")))?;
-    validate_segment(segment, SegmentLabel::PATH_SEGMENT)?;
-    Ok(1)
-}
-
+/// Every regular file below `root`, as sorted `/`-joined relative names.
 fn collect_relative_files(root: &std::path::Path) -> Result<Vec<String>, crate::CliError> {
     let mut results = Vec::new();
     if !root.exists() {
@@ -1368,102 +1166,38 @@ fn collect_relative_files(root: &std::path::Path) -> Result<Vec<String>, crate::
     }
     let mut stack: Vec<(std::path::PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        for entry in sorted_entries(&dir)? {
-            visit_entry(entry, &prefix, &mut stack, &mut results)?;
+        let mut entries = std::fs::read_dir(&dir)
+            .map_err(|error| message(format!("read {}: {error}", dir.display())))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| message(format!("read {}: {error}", dir.display())))?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| message("non-utf8 filename in exchange directory"))?;
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let kind = entry
+                .file_type()
+                .map_err(|error| message(format!("file type for {rel}: {error}")))?;
+            if kind.is_dir() {
+                stack.push((entry.path(), rel));
+            } else if kind.is_file() {
+                results.push(rel);
+                if results.len() > MAX_FILES_PER_SYNC.saturating_add(1) {
+                    return Err(message(format!(
+                        "exchange tree exceeds {MAX_FILES_PER_SYNC} files"
+                    )));
+                }
+            } else {
+                return Err(message(format!("{rel} is neither a file nor a directory")));
+            }
         }
     }
     results.sort();
     Ok(results)
-}
-
-fn sorted_entries(directory: &std::path::Path) -> Result<Vec<std::fs::DirEntry>, crate::CliError> {
-    let mut entries = std::fs::read_dir(directory)
-        .map_err(|error| {
-            crate::CliError::Message(format!("read {}: {error}", directory.display()))
-        })?
-        .filter_map(Result::ok)
-        .collect::<Vec<_>>();
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    Ok(entries)
-}
-
-fn entry_relative_path(entry: &std::fs::DirEntry, prefix: &str) -> Result<String, crate::CliError> {
-    let name = entry.file_name().into_string().map_err(|_| {
-        crate::CliError::Message("non-utf8 filename in exchange directory".to_owned())
-    })?;
-    if prefix.is_empty() {
-        return Ok(name);
-    }
-    Ok(format!("{prefix}/{name}"))
-}
-
-fn visit_entry(
-    entry: std::fs::DirEntry,
-    prefix: &str,
-    stack: &mut Vec<(std::path::PathBuf, String)>,
-    results: &mut Vec<String>,
-) -> Result<(), crate::CliError> {
-    let rel = entry_relative_path(&entry, prefix)?;
-    let kind = entry
-        .file_type()
-        .map_err(|error| crate::CliError::Message(format!("file type for {rel}: {error}")))?;
-    if kind.is_dir() {
-        stack.push((entry.path(), rel));
-        return Ok(());
-    }
-    if !kind.is_file() {
-        return Ok(());
-    }
-    validate_rel_path(&rel)?;
-    record_relative_file(results, rel)
-}
-
-fn record_relative_file(results: &mut Vec<String>, rel: String) -> Result<(), crate::CliError> {
-    results.push(rel);
-    if results.len() > MAX_FILES_PER_SYNC {
-        return Err(crate::CliError::Message(format!(
-            "exchange tree exceeds {MAX_FILES_PER_SYNC} files"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-#[allow(clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_path_traversal_and_bad_digests() {
-        assert!(validate_rel_path("../escape.json").is_err());
-        assert!(validate_rel_path("/abs/path.json").is_err());
-        assert!(validate_rel_path(".aspen-relay/state.json").is_err());
-        assert!(validate_rel_path("assets/abc/0.chunk").is_ok());
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let relay = Relay {
-            store: dir.path().to_path_buf(),
-            workspace: None,
-            scopes: std::collections::BTreeSet::new(),
-            authorities: std::collections::BTreeSet::new(),
-        };
-        let req = ExchangeRequest {
-            schema: ENVELOPE_SCHEMA.to_owned(),
-            op: "put-bundle".to_owned(),
-            device: Some("dev-a".to_owned()),
-            rel_path: Some("bundle.json".to_owned()),
-            authority_refs: Vec::new(),
-            sha256: Some("0".repeat(64)),
-            bytes_base64: Some(mneme_core::base64::encode(b"tampered")),
-            scope_heads: Vec::new(),
-        };
-        let resp = process_request(&req, &relay);
-        assert_eq!(resp.decision, "refused");
-        assert!(
-            resp.detail
-                .as_deref()
-                .unwrap_or("")
-                .contains("sha256 mismatch")
-        );
-    }
 }

@@ -7,9 +7,44 @@ use std::io::{BufRead as _, Write as _};
 
 const ORACLE_SCOPE: &str = "project:oracle-lab";
 const LAB_AUTHORITY: &str = "ucan:oracle-lab-read";
+const ENVELOPE: &str = "mneme.aspen-exchange-envelope.v1";
 
 fn mneme() -> std::process::Command {
     std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+}
+
+fn serve_args<'a>(
+    socket: &'a std::path::Path,
+    store: &'a std::path::Path,
+    extra: &[&'a str],
+) -> Vec<&'a str> {
+    let mut args = vec![
+        "exchange",
+        "aspen-serve",
+        "--socket",
+        path_text(socket),
+        "--store",
+        path_text(store),
+    ];
+    args.extend_from_slice(extra);
+    args
+}
+
+/// A relay that must refuse to start; returns its stderr.
+fn serve_refusal(socket: &std::path::Path, store: &std::path::Path, extra: &[&str]) -> String {
+    refusal(&serve_args(socket, store, extra))
+}
+
+/// This test process's user id, as the relay's `SO_PEERCRED` check sees it.
+fn my_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+    let probe = tempfile::tempfile().expect("probe file");
+    probe.metadata().expect("probe metadata").uid()
+}
+
+/// A grant for the test user (`uid=relay`: relay and tests share it).
+fn grant(reference: &str, ops: &str, scopes: &str) -> String {
+    format!("ref={reference};uid=relay;ops={ops};scopes={scopes}")
 }
 
 fn run_mneme_with_config(
@@ -64,40 +99,59 @@ struct Relay {
 
 impl Relay {
     fn start(socket: &std::path::Path, store: &std::path::Path, extra: &[&str]) -> Self {
-        let mut args = vec![
-            "exchange",
-            "aspen-serve",
-            "--socket",
-            path_text(socket),
-            "--store",
-            path_text(store),
-        ];
-        args.extend_from_slice(extra);
-        let child = mneme().args(&args).spawn().expect("spawn aspen-serve");
-        for _ in 0..250 {
-            if socket.exists() {
-                break;
+        let child = mneme()
+            .args(serve_args(socket, store, extra))
+            .spawn()
+            .expect("spawn aspen-serve");
+        let relay = Self {
+            child,
+            socket: socket.to_path_buf(),
+        };
+        let health = serde_json::json!({ "schema": ENVELOPE, "op": "health" }).to_string();
+        for _ in 0..249 {
+            if relay.try_text(&health).is_some() {
+                return relay;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(socket.exists(), "aspen socket did not appear");
-        Self {
-            child,
-            socket: socket.to_path_buf(),
-        }
+        relay
+            .try_text(&health)
+            .expect("aspen relay did not answer health");
+        relay
     }
 
     fn socket(&self) -> &str {
         path_text(&self.socket)
     }
 
-    /// Send one raw request line and decode the one-line receipt.
+    fn try_text(&self, line: &str) -> Option<serde_json::Value> {
+        let mut stream = std::os::unix::net::UnixStream::connect(&self.socket).ok()?;
+        stream.write_all(format!("{line}\n").as_bytes()).ok()?;
+        let mut response = String::new();
+        std::io::BufReader::new(stream)
+            .read_line(&mut response)
+            .ok()?;
+        serde_json::from_str(&response).ok()
+    }
+
+    /// Send one raw request line verbatim and decode the one-line receipt.
+    fn raw_text(&self, line: &str) -> serde_json::Value {
+        self.try_text(line).expect("relay receipt")
+    }
+
+    /// Send one request and decode the one-line receipt.
     fn raw(&self, request: &serde_json::Value) -> serde_json::Value {
+        self.raw_text(&request.to_string())
+    }
+
+    /// Send bytes with no terminating newline, then close the write side.
+    fn unterminated(&self, bytes: &[u8]) -> serde_json::Value {
         let mut stream =
             std::os::unix::net::UnixStream::connect(&self.socket).expect("connect relay");
-        let mut line = request.to_string();
-        line.push('\n');
-        stream.write_all(line.as_bytes()).expect("write request");
+        stream.write_all(bytes).expect("write");
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write");
         let mut response = String::new();
         std::io::BufReader::new(stream)
             .read_line(&mut response)
@@ -259,7 +313,7 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
     let relay = Relay::start(
         &dir.path().join("aspen.sock"),
         &dir.path().join("aspen-store"),
-        &[],
+        &["--legacy-unauthenticated-exchange"],
     );
 
     let push = run_mneme_with_config(
@@ -274,8 +328,6 @@ fn aspen_push_and_pull_syncs_signed_records_between_two_workspaces() {
             "node-a",
             "--scope",
             "user:shared",
-            "--authority-ref",
-            "ucan:test-grant",
         ],
     )
     .expect("run mneme binary");
@@ -359,16 +411,21 @@ fn aspen_relay_answers_granted_recall_and_datalog_and_refuses_everything_else() 
         &dir.path().join("other-seed.json"),
     );
     let revision = head_revision(&root);
+    let lab_grant = grant(LAB_AUTHORITY, "query,pull,get-barrier", ORACLE_SCOPE);
+    let foreign_user = format!(
+        "ref=ucan:other-user;uid={};ops=query;scopes={ORACLE_SCOPE}",
+        my_uid().wrapping_add(1)
+    );
     let relay = Relay::start(
         &dir.path().join("relay.sock"),
         &dir.path().join("relay-store"),
         &[
             "--workspace",
             path_text(&root),
-            "--allowed-scope",
-            ORACLE_SCOPE,
-            "--authority",
-            LAB_AUTHORITY,
+            "--grant",
+            &lab_grant,
+            "--grant",
+            &foreign_user,
         ],
     );
     let target = lab_target(&relay);
@@ -484,17 +541,63 @@ fn aspen_relay_answers_granted_recall_and_datalog_and_refuses_everything_else() 
         )),
         "unknown query operation",
     );
-    // Exchange operations need an allowlisted reference once one is configured.
+    // An operation-foreign field is refused even as an explicit null.
+    let mut null_field = query_request("recall-lexical", ORACLE_SCOPE, &[LAB_AUTHORITY]);
+    null_field["query"] = "Sparse".into();
+    null_field["relation"] = serde_json::Value::Null;
+    assert_refused(&relay.raw(&null_field), "not accepted by recall-lexical");
+    // Duplicate keys never collapse into one value.
+    let duplicated = format!(
+        r#"{{"schema":"mneme.aspen-query-rpc.v1","op":"recall-lexical","scope":"{ORACLE_SCOPE}","authorityRefs":["{LAB_AUTHORITY}"],"query":"Sparse","query":"Other"}}"#
+    );
+    assert_refused(&relay.raw_text(&duplicated), "duplicate key");
+    let mut nested = query_request("query-datalog", ORACLE_SCOPE, &[LAB_AUTHORITY]);
+    nested["relation"] = "falsified_under".into();
+    let nested = nested
+        .to_string()
+        .replacen('{', r#"{"rulesJson":{"a":1,"a":2},"#, 1);
+    assert_refused(&relay.raw_text(&nested), "duplicate key");
+    // A frame must end in its newline within the cap.
+    let mut unterminated = query_request("recall-lexical", ORACLE_SCOPE, &[LAB_AUTHORITY]);
+    unterminated["query"] = "Sparse".into();
+    assert_refused(
+        &relay.unterminated(unterminated.to_string().as_bytes()),
+        "terminating newline",
+    );
+    // A reference grants only its operations, and only to its own user.
+    let mut barrier = query_request("put-barrier", ORACLE_SCOPE, &[LAB_AUTHORITY]);
+    barrier["eligibilityGeneration"] = 9.into();
+    barrier["headDigest"] = "a".repeat(64).into();
+    assert_refused(&relay.raw(&barrier), "operation put-barrier is not granted");
+    let mut other_user = query_request("recall-lexical", ORACLE_SCOPE, &["ucan:other-user"]);
+    other_user["query"] = "Sparse".into();
+    assert_refused(&relay.raw(&other_user), "not granted to this peer");
+    // Exchange operations need a granted reference; legacy access is opt-in.
     let listed = relay.raw(&serde_json::json!({
         "schema": "mneme.aspen-exchange-envelope.v1",
         "op": "list-bundles",
         "device": "node-x",
     }));
     assert_refused(&listed, "missing authorityRefs");
+    let granted_listing = relay.raw(&serde_json::json!({
+        "schema": "mneme.aspen-exchange-envelope.v1",
+        "op": "list-bundles",
+        "device": "node-x",
+        "authorityRefs": [LAB_AUTHORITY],
+    }));
+    assert_eq!(granted_listing["decision"], "admitted", "{granted_listing}");
+    let foreign_listing = serde_json::json!({
+        "schema": "mneme.aspen-exchange-envelope.v1",
+        "op": "list-bundles",
+        "device": "node-x",
+        "relPath": serde_json::Value::Null,
+        "authorityRefs": [LAB_AUTHORITY],
+    });
+    assert_refused(&relay.raw(&foreign_listing), "not accepted by list-bundles");
 }
 
 #[test]
-fn aspen_relay_without_an_authority_allowlist_refuses_query_rpc() {
+fn aspen_relay_without_grants_refuses_query_rpc_even_with_legacy_exchange() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = oracle_workspace(dir.path());
     let relay = Relay::start(
@@ -503,13 +606,15 @@ fn aspen_relay_without_an_authority_allowlist_refuses_query_rpc() {
         &[
             "--workspace",
             path_text(&root),
-            "--allowed-scope",
-            ORACLE_SCOPE,
+            "--legacy-unauthenticated-exchange",
         ],
     );
     let mut request = query_request("recall-lexical", ORACLE_SCOPE, &[LAB_AUTHORITY]);
     request["query"] = "Sparse".into();
-    assert_refused(&relay.raw(&request), "no authority allowlist");
+    assert_refused(&relay.raw(&request), "not granted to this peer");
+    let mut anonymous = query_request("recall-lexical", ORACLE_SCOPE, &[]);
+    anonymous["query"] = "Sparse".into();
+    assert_refused(&relay.raw(&anonymous), "no grants");
 }
 
 #[test]
@@ -535,17 +640,11 @@ fn aspen_curator_dispatch_runs_once_per_workspace_revision() {
         "kernel-notes",
     ]);
     let base = head_revision(&root);
+    let curator_grant = grant(LAB_AUTHORITY, "curate", ORACLE_SCOPE);
     let relay = Relay::start(
         &dir.path().join("curator.sock"),
         &dir.path().join("curator-store"),
-        &[
-            "--workspace",
-            path_text(&root),
-            "--allowed-scope",
-            ORACLE_SCOPE,
-            "--authority",
-            LAB_AUTHORITY,
-        ],
+        &["--workspace", path_text(&root), "--grant", &curator_grant],
     );
     let curate = with(&["exchange", "aspen-curate"], &lab_target(&relay));
 
@@ -587,6 +686,18 @@ fn aspen_curator_dispatch_runs_once_per_workspace_revision() {
     let rerun = report(&curate)["result"].clone();
     assert_eq!(rerun["skipped"], false, "{rerun}");
     assert_eq!(rerun["baseRevision"], advanced.as_str());
+
+    // The curator child refuses any head but the base the relay pinned.
+    let moved = refusal(&[
+        "memory",
+        "discover-relations",
+        path_text(&root),
+        "--scope",
+        ORACLE_SCOPE,
+        "--expected-base",
+        &base,
+    ]);
+    assert!(moved.contains("is not the expected base"), "{moved}");
 }
 
 #[test]
@@ -610,10 +721,37 @@ fn aspen_barriers_only_advance_and_fence_stale_bundles() {
         &dir.path().join("seed.json"),
     );
     let authority = "ucan:sync";
+    // The relay trusts node-a's exchange key, which a first export creates.
+    let identity = run_mneme_with_config(
+        &cfg_a,
+        &[
+            "exchange",
+            "export",
+            path_text(&root_a),
+            path_text(&dir.path().join("first-export")),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+        ],
+    )
+    .expect("export");
+    assert!(
+        identity.status.success(),
+        "{}",
+        String::from_utf8_lossy(&identity.stderr)
+    );
+    let identity: serde_json::Value =
+        serde_json::from_slice(&identity.stdout).expect("export json");
+    let trusted = format!(
+        "node-a={}",
+        identity["publicKey"].as_str().expect("publicKey")
+    );
+    let sync_grant = grant(authority, "push,pull,barrier", "user:shared,user:other");
     let relay = Relay::start(
         &dir.path().join("barrier.sock"),
         &dir.path().join("barrier-store"),
-        &["--allowed-scope", "user:shared", "--authority", authority],
+        &["--grant", &sync_grant, "--trusted-peer", &trusted],
     );
     let push_args = [
         "exchange",
@@ -646,6 +784,101 @@ fn aspen_barriers_only_advance_and_fence_stale_bundles() {
     let entries = before["entries"].as_array().expect("entries").clone();
     assert_eq!(entries.len(), 1, "{before}");
     let stored = &entries[0];
+    let bundle_rel = stored["relPath"].as_str().expect("relPath").to_owned();
+    let original = relay.raw(&serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "get-bundle",
+        "device": "node-a",
+        "relPath": bundle_rel,
+        "authorityRefs": [authority],
+    }));
+    assert_eq!(original["decision"], "admitted", "{original}");
+    let bundle_bytes = mneme_core::base64::decode(original["bytesBase64"].as_str().expect("bytes"))
+        .expect("base64");
+    let put = |op: &str, device: &str, rel: &str, bytes: &[u8]| {
+        serde_json::json!({
+            "schema": ENVELOPE,
+            "op": op,
+            "device": device,
+            "relPath": rel,
+            "sha256": sha256_hex(bytes),
+            "bytesBase64": mneme_core::base64::encode(bytes),
+            "authorityRefs": [authority],
+        })
+    };
+
+    // Bundle and chunk names are disjoint and canonical, whatever the op.
+    assert_refused(
+        &relay.raw(&put("put-chunk", "node-a", &bundle_rel, &bundle_bytes)),
+        "disjoint",
+    );
+    let as_chunk = serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "get-chunk",
+        "device": "node-a",
+        "relPath": bundle_rel,
+        "authorityRefs": [authority],
+    });
+    assert_refused(&relay.raw(&as_chunk), "disjoint");
+    assert_refused(
+        &relay.raw(&put(
+            "put-bundle",
+            "node-a",
+            &format!("./{bundle_rel}"),
+            &bundle_bytes,
+        )),
+        "invalid artifact name",
+    );
+    // A chunk no eligible manifest names is refused.
+    let stray = format!("assets/{}/0.chunk", "c".repeat(64));
+    assert_refused(
+        &relay.raw(&put("put-chunk", "node-a", &stray, b"stray")),
+        "not named by an eligible bundle manifest",
+    );
+    // A manifest must describe its bundle and be signed by the device key.
+    let body = |device: &str, scope: &str, generation: u64| {
+        format!(
+            r#"{{"schema":"mneme.aspen-bundle-manifest.v1","device":"{device}","relPath":"{bundle_rel}","sha256":"{}","bytes":{},"scopeHeads":[{{"scope":"{scope}","eligibilityGeneration":{generation},"headDigest":"{}"}}],"chunks":[]}}"#,
+            sha256_hex(&bundle_bytes),
+            bundle_bytes.len(),
+            "e".repeat(64),
+        )
+    };
+    let signed_put = |device: &str, body: &str, signature: String| {
+        let mut request = put("put-bundle", device, &bundle_rel, &bundle_bytes);
+        request["manifest"] = serde_json::json!({
+            "body": serde_json::from_str::<serde_json::Value>(body).expect("body"),
+            "signature": signature,
+        });
+        request
+    };
+    let secret: [u8; 32] = std::fs::read(cfg_a.join("mneme/exchange/devices/node-a.key"))
+        .expect("device key")
+        .try_into()
+        .expect("32-byte key");
+    let sign = |body: &str| {
+        use ed25519_dalek::Signer as _;
+        let mut message = b"mneme.aspen-bundle-manifest.v1\0".to_vec();
+        message.extend_from_slice(body.as_bytes());
+        ed25519_dalek::SigningKey::from_bytes(&secret)
+            .sign(&message)
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let honest = body("node-a", "user:shared", 1);
+    let tampered = body("node-a", "user:shared", 99);
+    assert_refused(
+        &relay.raw(&signed_put("node-a", &tampered, sign(&honest))),
+        "signature does not verify",
+    );
+    // Signed heads that do not cover the bundle's scopes are refused.
+    let uncovered = body("node-a", "user:other", 99);
+    assert_refused(
+        &relay.raw(&signed_put("node-a", &uncovered, sign(&uncovered))),
+        "not covered by its manifest",
+    );
 
     let target = [
         "exchange",
@@ -719,17 +952,17 @@ fn aspen_barriers_only_advance_and_fence_stale_bundles() {
         "{}",
         String::from_utf8_lossy(&stale.stderr)
     );
-    let payload = b"{}";
-    let undeclared = relay.raw(&serde_json::json!({
-        "schema": "mneme.aspen-exchange-envelope.v1",
-        "op": "put-bundle",
-        "device": "node-q",
-        "relPath": "undeclared.json",
-        "sha256": sha256_hex(payload),
-        "bytesBase64": mneme_core::base64::encode(payload),
-        "authorityRefs": [authority],
-    }));
-    assert_refused(&undeclared, "declares no scope heads");
+    assert_refused(
+        &relay.raw(&put("put-bundle", "node-q", &bundle_rel, &bundle_bytes)),
+        "needs a signed manifest",
+    );
+    // Behind a barrier, a manifest no trusted key verifies is refused, however
+    // current it claims to be.
+    let unverifiable = body("node-q", "user:shared", 99);
+    assert_refused(
+        &relay.raw(&signed_put("node-q", &unverifiable, "0".repeat(128))),
+        "unverifiable bundle",
+    );
 
     // Once the peer's own generation reaches the barrier it is admitted again.
     report(&["workspace", "barrier", path_text(&root_a)]);
@@ -748,6 +981,248 @@ fn aspen_barriers_only_advance_and_fence_stale_bundles() {
         Some(1),
         "{relisted}"
     );
+}
+
+/// Ingest a lab run whose summary is large enough to travel as chunks.
+fn seed_large_asset(dir: &std::path::Path, root: &std::path::Path) {
+    let run = dir.join("lab-run");
+    std::fs::create_dir_all(&run).expect("run dir");
+    std::fs::write(
+        run.join("inputs.json"),
+        r#"{"schema":"memory-lab.inputs.v1","suite_id":"s1","target_repo":"OnixResearch/mneme","target_rev":"b274a31000000000000000000000000000000000"}"#,
+    )
+    .expect("inputs");
+    std::fs::write(
+        run.join("results.json"),
+        r#"{"schema":"memory-lab.report.v1","suite_id":"s1","outcome":"verified","arms":[{"name":"a","passed":true}]}"#,
+    )
+    .expect("results");
+    let summary = (0..45_000)
+        .map(|line| format!("line {line} of filler text for an asset\n"))
+        .collect::<String>();
+    std::fs::write(run.join("summary.md"), format!("# big\n{summary}")).expect("summary");
+    std::fs::write(run.join("COMPLETE"), "").expect("complete");
+    let lock = dir.join("flake.lock");
+    std::fs::write(&lock, r#"{"nodes":{"root":{}},"version":7}"#).expect("lock");
+    report(&[
+        "lab",
+        "ingest",
+        path_text(root),
+        path_text(&run),
+        "--lab",
+        "memory-lab",
+        "--flake-lock",
+        path_text(&lock),
+        "--scope",
+        "user:shared",
+    ]);
+}
+
+#[test]
+fn aspen_chunks_travel_only_with_an_eligible_verified_bundle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_a = dir.path().join("ws-a");
+    let root_b = dir.path().join("ws-b");
+    let cfg_a = dir.path().join("cfg-a");
+    let cfg_b = dir.path().join("cfg-b");
+    std::fs::create_dir_all(&cfg_a).expect("cfg a");
+    std::fs::create_dir_all(&cfg_b).expect("cfg b");
+    init_workspace(&root_a);
+    init_workspace(&root_b);
+    seed_large_asset(dir.path(), &root_a);
+    let identity = run_mneme_with_config(
+        &cfg_a,
+        &[
+            "exchange",
+            "export",
+            path_text(&root_a),
+            path_text(&dir.path().join("first-export")),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+        ],
+    )
+    .expect("export");
+    let identity: serde_json::Value =
+        serde_json::from_slice(&identity.stdout).expect("export json");
+    let public_key = identity["publicKey"]
+        .as_str()
+        .expect("publicKey")
+        .to_owned();
+    let authority = "ucan:sync";
+    let sync_grant = grant(authority, "push,pull,barrier", "user:shared");
+    let trusted = format!("node-a={public_key}");
+    let relay = Relay::start(
+        &dir.path().join("chunks.sock"),
+        &dir.path().join("chunks-store"),
+        &["--grant", &sync_grant, "--trusted-peer", &trusted],
+    );
+
+    let pushed = run_mneme_with_config(
+        &cfg_a,
+        &[
+            "exchange",
+            "aspen-push",
+            path_text(&root_a),
+            "--socket",
+            relay.socket(),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+            "--authority-ref",
+            authority,
+        ],
+    )
+    .expect("push");
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+    let pushed: serde_json::Value = serde_json::from_slice(&pushed.stdout).expect("push json");
+    assert_eq!(pushed["bundlesPushed"], 1, "{pushed}");
+    assert_eq!(pushed["chunksPushed"], 2, "{pushed}");
+    let list = serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "list-bundles",
+        "device": "node-b",
+        "authorityRefs": [authority],
+    });
+    let listed = relay.raw(&list);
+    let entries = listed["entries"].as_array().expect("entries").clone();
+    assert_eq!(entries.len(), 3, "{listed}");
+    let chunk_rel = entries
+        .iter()
+        .filter_map(|entry| entry["relPath"].as_str())
+        .find(|rel| rel.starts_with("assets/"))
+        .expect("a chunk entry")
+        .to_owned();
+    // A manifest-named chunk with other bytes is not the named chunk.
+    let forged = b"forged chunk";
+    assert_refused(
+        &relay.raw(&serde_json::json!({
+            "schema": ENVELOPE,
+            "op": "put-chunk",
+            "device": "node-a",
+            "relPath": chunk_rel,
+            "sha256": sha256_hex(forged),
+            "bytesBase64": mneme_core::base64::encode(forged),
+            "authorityRefs": [authority],
+        })),
+        "not named by an eligible bundle manifest",
+    );
+
+    let trust = run_mneme_with_config(
+        &cfg_b,
+        &[
+            "exchange",
+            "trust",
+            "--issuer",
+            "node-a",
+            "--public-key",
+            &public_key,
+            "--scope",
+            "user:shared",
+        ],
+    )
+    .expect("trust");
+    assert!(
+        trust.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trust.stderr)
+    );
+    let pulled = run_mneme_with_config(
+        &cfg_b,
+        &[
+            "exchange",
+            "aspen-pull",
+            path_text(&root_b),
+            "--socket",
+            relay.socket(),
+            "--device",
+            "node-b",
+            "--authority-ref",
+            authority,
+        ],
+    )
+    .expect("pull");
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    let pulled: serde_json::Value = serde_json::from_slice(&pulled.stdout).expect("pull json");
+    assert_eq!(pulled["filesFetched"], 3, "{pulled}");
+    assert_eq!(
+        pulled["import"]["pendingAssets"].as_array().map(Vec::len),
+        Some(0),
+        "{pulled}"
+    );
+
+    // Behind a newer barrier the bundle and both of its chunks are withheld.
+    report(&[
+        "exchange",
+        "aspen-barrier",
+        "--socket",
+        relay.socket(),
+        "--scope",
+        "user:shared",
+        "--authority-ref",
+        authority,
+        "--generation",
+        "9",
+        "--head-digest",
+        &"a".repeat(64),
+    ]);
+    let fenced = relay.raw(&list);
+    assert_eq!(
+        fenced["entries"].as_array().map_or(0, Vec::len),
+        0,
+        "{fenced}"
+    );
+    assert_eq!(fenced["withheld"], 3, "{fenced}");
+    assert_refused(
+        &relay.raw(&serde_json::json!({
+            "schema": ENVELOPE,
+            "op": "get-chunk",
+            "device": "node-a",
+            "relPath": chunk_rel,
+            "authorityRefs": [authority],
+        })),
+        "not named by an eligible bundle manifest",
+    );
+}
+
+#[test]
+fn aspen_relay_owns_its_store_and_socket_exclusively_and_never_forgets_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    let socket = dir.path().join("relay.sock");
+    let relay = Relay::start(&socket, &store, &[]);
+
+    // A second relay may not share the store, nor take over a live socket.
+    let shared_store = serve_refusal(&dir.path().join("other.sock"), &store, &[]);
+    assert!(shared_store.contains("locked"), "{shared_store}");
+    let live = serve_refusal(&socket, &dir.path().join("store-2"), &[]);
+    assert!(live.contains("live relay"), "{live}");
+    // Something that is not a socket is never removed to make room.
+    let occupied = dir.path().join("occupied");
+    std::fs::write(&occupied, b"keep me").expect("occupied file");
+    let not_socket = serve_refusal(&occupied, &dir.path().join("store-3"), &[]);
+    assert!(not_socket.contains("not a socket"), "{not_socket}");
+    assert_eq!(std::fs::read(&occupied).expect("occupied"), b"keep me");
+
+    // A stale socket of this user is replaced on restart.
+    drop(relay);
+    let restarted = Relay::start(&socket, &store, &[]);
+    drop(restarted);
+
+    // Losing the state document is refused, never read as "no barriers".
+    std::fs::remove_file(store.join(".aspen-relay/state.json")).expect("remove state");
+    let lost = serve_refusal(&socket, &store, &[]);
+    assert!(lost.contains("lost"), "{lost}");
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
