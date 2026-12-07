@@ -111,8 +111,8 @@ pub(crate) struct OracleExportArgs {
     #[arg(long)]
     output: Option<std::path::PathBuf>,
     /// Most tuples to export, in sorted order.
-    #[arg(long, default_value_t = DEFAULT_LIMIT)]
-    limit: usize,
+    #[arg(long = "limit", default_value_t = DEFAULT_LIMIT)]
+    max_tuples: usize,
     /// Workspace revision to pin; defaults to the current head.
     #[arg(long)]
     revision: Option<String>,
@@ -123,11 +123,12 @@ pub(crate) struct OracleExportArgs {
 
 /// Execute one export.
 pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    if args.limit == 0 || args.limit > MAX_LIMIT {
+    if args.max_tuples == 0 || args.max_tuples > MAX_LIMIT {
         return Err(crate::CliError::Message(format!(
             "--limit must be between 1 and {MAX_LIMIT}"
         )));
     }
+    debug_assert!((1..=MAX_LIMIT).contains(&args.max_tuples));
     let scope = crate::parse_scope_id(&args.scope)?;
     let as_of = args
         .as_of
@@ -170,7 +171,8 @@ pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crat
     let suppressions = workspace.active_suppressions().map_err(store_error)?;
     let graph = Graph::new(&historical, &scope, as_of);
     let provenance = Provenance::new(&authoritative, &graph, &scope, suppressions);
-    let export = graph.export(&provenance, &historical, &scope, args.limit)?;
+    let export = graph.export(&provenance, &historical, &scope, args.max_tuples)?;
+    debug_assert!(export.lines.len() <= args.max_tuples);
     let summary = summary_json(&historical, &scope, &export, &args, export.lines.len());
     let text = rendered_lines(&export.lines);
 
@@ -274,6 +276,7 @@ struct Relation {
 /// bridge whose citation cannot be read must withhold that verdict, not vanish
 /// from the walk as if the verdict carried no citation.
 #[derive(Clone, Debug)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Endpoint {
     Typed(mneme_core::Reference),
     Malformed,
@@ -367,24 +370,21 @@ impl Suppressions {
     fn new(entries: Vec<mneme_store::RetentionSuppression>) -> Self {
         let mut suppressions = Self::default();
         for suppression in entries {
-            match suppression.revision {
-                Some(revision) => {
-                    insert_suppression(
-                        &mut suppressions.revisions,
-                        (suppression.target, revision),
-                        suppression.mode,
-                    );
-                }
-                None => {
-                    insert_suppression(
-                        &mut suppressions.identities,
-                        suppression.target,
-                        suppression.mode,
-                    );
-                }
-            }
+            suppressions.absorb(suppression);
         }
         suppressions
+    }
+
+    /// Record one suppression under the revision or identity it targets.
+    fn absorb(&mut self, suppression: mneme_store::RetentionSuppression) {
+        match suppression.revision {
+            Some(revision) => insert_suppression(
+                &mut self.revisions,
+                (suppression.target, revision),
+                suppression.mode,
+            ),
+            None => insert_suppression(&mut self.identities, suppression.target, suppression.mode),
+        }
     }
 
     /// The strongest suppression covering `record`, at `revision` when given.
@@ -452,6 +452,7 @@ struct Closure {
 /// Whether an admitted bridge is rendered, or only counted and remembered as
 /// closure evidence.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum BridgeDetail {
     Full,
     Summary,
@@ -500,6 +501,7 @@ struct Bridge<'a> {
 
 /// Which side of a bridge one endpoint occupies.
 #[derive(Clone, Copy)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum BridgeSide {
     Verdict,
     Hypothesis,
@@ -536,6 +538,7 @@ impl BridgeSide {
 }
 
 /// A typed `properties` entry; only strings and symbols are text.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Property {
     Text(String),
     Other,
@@ -585,8 +588,11 @@ impl Provenance {
         }
     }
 
-    /// Resolve a verdict's authoritative `artifact_source` edges.
-    fn resolve(&self, verdict: mneme_core::RecordId) -> Result<Vec<ArtifactSource>, &'static str> {
+    /// The verdict entity of this view's graph, present and not suppressed.
+    ///
+    /// Both [`Self::resolve`] and [`Self::check_sources`] need this same
+    /// authoritative gate before they read a verdict's citations.
+    fn eligible_verdict(&self, verdict: mneme_core::RecordId) -> Result<&Entity, &'static str> {
         let entity = self
             .graph
             .entities
@@ -602,13 +608,20 @@ impl Provenance {
                 return Err(VERDICT_WITHDRAWN_REASON);
             }
         }
+        Ok(entity)
+    }
+
+    /// Resolve a verdict's authoritative `artifact_source` edges.
+    fn resolve(&self, verdict: mneme_core::RecordId) -> Result<Vec<ArtifactSource>, &'static str> {
+        self.eligible_verdict(verdict)?;
         // A relation that names this verdict through an unresolved reference
         // is an identifiable citation the exporter cannot resolve: withhold
         // instead of exporting as if the verdict were uncited.
         if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
             return Err(UNRESOLVED_EDGE_REASON);
         }
-        let mut sources = Vec::new();
+        let max_sources = self.graph.edge_count(verdict, ARTIFACT_SOURCE);
+        let mut sources = Vec::with_capacity(max_sources);
         let mut seen = std::collections::BTreeSet::new();
         for edge in self.graph.relations_from(verdict, ARTIFACT_SOURCE) {
             self.check_edge_suppression(edge)?;
@@ -621,27 +634,15 @@ impl Provenance {
                 });
             }
         }
+        debug_assert_eq!(sources.len(), seen.len());
+        debug_assert!(sources.len() <= max_sources);
         Ok(sources)
     }
 
     /// Check every authoritative `artifact_source` edge of a verdict without
     /// collecting the sources a tuple `--limit` will not render.
     fn check_sources(&self, verdict: mneme_core::RecordId) -> Result<(), &'static str> {
-        let entity = self
-            .graph
-            .entities
-            .get(&verdict)
-            .filter(|entity| entity.entity_type == "oracle_verdict")
-            .ok_or(UNRESOLVED_PROVENANCE_REASON)?;
-        match self.suppressions.mode(verdict, Some(entity.revision)) {
-            None => {}
-            Some(mneme_store::SuppressionMode::Forgotten) => {
-                return Err(VERDICT_FORGOTTEN_REASON);
-            }
-            Some(mneme_store::SuppressionMode::Withdrawn) => {
-                return Err(VERDICT_WITHDRAWN_REASON);
-            }
-        }
+        self.eligible_verdict(verdict)?;
         if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
             return Err(UNRESOLVED_EDGE_REASON);
         }
@@ -659,6 +660,7 @@ impl Provenance {
         if reference.kind() != mneme_core::RecordKind::SourceRevision {
             return Err(NOT_SOURCE_REASON);
         }
+        debug_assert_eq!(reference.kind(), mneme_core::RecordKind::SourceRevision);
         let (target, revision) = match reference {
             mneme_core::Reference::Local { target, .. } => (*target, None),
             mneme_core::Reference::Pinned {
@@ -669,6 +671,10 @@ impl Provenance {
             }
         };
         self.check_source(target, revision)?;
+        debug_assert!(matches!(
+            self.graph.kinds.get(&target),
+            Some(mneme_core::RecordKind::SourceRevision)
+        ));
         if let Some(revision) = revision
             && !self.known_revisions.contains(&(target, revision))
         {
@@ -707,24 +713,39 @@ impl Provenance {
             Some(mneme_store::SuppressionMode::Forgotten) => Err(EDGE_FORGOTTEN_REASON),
             Some(mneme_store::SuppressionMode::Withdrawn) => Err(EDGE_WITHDRAWN_REASON),
         }?;
-        // An edge that pins the verdict revision it cites is only attributable
-        // while that revision is one the current workspace still knows.
-        if let Some(mneme_core::Reference::Pinned {
+        self.check_edge_pin(&edge.from)
+    }
+
+    /// An edge that pins the verdict revision it cites is only attributable
+    /// while that revision is one the current workspace still knows.
+    fn check_edge_pin(&self, from: &Endpoint) -> Result<(), &'static str> {
+        let Some(mneme_core::Reference::Pinned {
             target, revision, ..
-        }) = edge.from.typed()
-        {
-            match self.suppressions.mode(*target, Some(*revision)) {
-                None => {}
-                Some(mneme_store::SuppressionMode::Forgotten) => {
-                    return Err(VERDICT_FORGOTTEN_REASON);
-                }
-                Some(mneme_store::SuppressionMode::Withdrawn) => {
-                    return Err(VERDICT_WITHDRAWN_REASON);
-                }
+        }) = from.typed()
+        else {
+            return Ok(());
+        };
+        self.check_pinned_attribution(target, revision)
+    }
+
+    /// Require a pinned `(record, revision)` citation to stay attributable:
+    /// retention has not touched it and the current workspace still knows it.
+    fn check_pinned_attribution(
+        &self,
+        target: &mneme_core::RecordId,
+        revision: &mneme_core::RevisionId,
+    ) -> Result<(), &'static str> {
+        match self.suppressions.mode(*target, Some(*revision)) {
+            None => {}
+            Some(mneme_store::SuppressionMode::Forgotten) => {
+                return Err(VERDICT_FORGOTTEN_REASON);
             }
-            if !self.known_revisions.contains(&(*target, *revision)) {
-                return Err(UNRESOLVED_PROVENANCE_REASON);
+            Some(mneme_store::SuppressionMode::Withdrawn) => {
+                return Err(VERDICT_WITHDRAWN_REASON);
             }
+        }
+        if !self.known_revisions.contains(&(*target, *revision)) {
+            return Err(UNRESOLVED_PROVENANCE_REASON);
         }
         Ok(())
     }
@@ -758,21 +779,10 @@ impl Graph {
             &record.scope == scope && as_of.is_none_or(|limit| record.recorded.at() <= limit)
         });
         for record in visible {
-            graph.present.insert(record.record_id);
-            graph.kinds.insert(record.record_id, record.kind);
-            graph.revisions.insert(record.record_id, record.revision_id);
-            match record.kind {
-                mneme_core::RecordKind::Entity => {
-                    graph.entities.insert(record.record_id, entity(record));
-                }
-                mneme_core::RecordKind::Relation => {
-                    if let Some(relation) = relation(record) {
-                        graph.relations.push(relation);
-                    }
-                }
-                _ => {}
-            }
+            graph.index_record(record);
         }
+        debug_assert_eq!(graph.present.len(), graph.kinds.len());
+        debug_assert_eq!(graph.present.len(), graph.revisions.len());
         graph.relations.sort_by_key(|relation| relation.record);
         for (index, relation) in graph.relations.iter().enumerate() {
             if let Some(from) = relation.from.resolved_target() {
@@ -808,6 +818,29 @@ impl Graph {
         graph
     }
 
+    /// Index one visible record and the graph data its kind contributes.
+    ///
+    /// Only `Entity` and `Relation` records contribute data this export can
+    /// render. Every other declared kind (documents, source revisions,
+    /// episodes, assertions, evidence, derivations, checkpoints, proposals,
+    /// decisions, retention directives, document bindings, document anchors,
+    /// comments, recognition runs, recognition segments) is present in the
+    /// scope but contributes no graph data; every kind stays indexed by
+    /// identity for retention and presence checks.
+    fn index_record(&mut self, record: &mneme_core::RecordEnvelope) {
+        self.present.insert(record.record_id);
+        self.kinds.insert(record.record_id, record.kind);
+        self.revisions.insert(record.record_id, record.revision_id);
+        if record.kind == mneme_core::RecordKind::Entity {
+            self.entities.insert(record.record_id, entity(record));
+        }
+        if record.kind == mneme_core::RecordKind::Relation
+            && let Some(relation) = relation(record)
+        {
+            self.relations.push(relation);
+        }
+    }
+
     /// Whether a relation of `relation_type` names `from` through a typed
     /// unresolved reference.
     ///
@@ -836,7 +869,7 @@ impl Graph {
         provenance: &Provenance,
         snapshot: &mneme_store::Snapshot,
         scope: &mneme_core::ScopeId,
-        limit: usize,
+        max_tuples: usize,
     ) -> Result<Export, crate::CliError> {
         let mut bridges = self
             .relations
@@ -851,7 +884,7 @@ impl Graph {
             )
         });
 
-        let mut detailed = Vec::new();
+        let mut detailed = Vec::with_capacity(bridges.len().min(max_tuples));
         let mut withheld = Vec::new();
         let mut withheld_count = 0_usize;
         let mut admitted = 0_usize;
@@ -861,7 +894,7 @@ impl Graph {
             let Some(label) = bridge_label(&relation.relation_type) else {
                 continue;
             };
-            let detail = if admitted < limit {
+            let detail = if admitted < max_tuples {
                 BridgeDetail::Full
             } else {
                 BridgeDetail::Summary
@@ -901,6 +934,8 @@ impl Graph {
                     .map_err(|error| crate::CliError::Message(format!("encode tuple: {error}")))?,
             );
         }
+        debug_assert!(detailed.len() <= max_tuples);
+        debug_assert!(admitted >= detailed.len());
         Ok(Export {
             lines,
             admitted,
@@ -960,6 +995,7 @@ impl Graph {
         if !valid_oracle_kind(oracle_kind) {
             return Err("verdict oracle_kind has invalid syntax");
         }
+        debug_assert!(valid_oracle_kind(oracle_kind));
         let artifact_digest = match verdict.properties.get("artifact_digest") {
             Some(Property::Text(value)) => value.as_str(),
             Some(Property::Other) => return Err("verdict artifact_digest is not text"),
@@ -970,6 +1006,7 @@ impl Graph {
                 "verdict artifact_digest is not sha256:<64 lowercase hex> or blake3:<64 lowercase hex>",
             );
         }
+        debug_assert!(valid_artifact_digest(artifact_digest));
         let outcome = match verdict.properties.get("outcome") {
             Some(Property::Text(value)) => value.as_str(),
             Some(Property::Other) => return Err("verdict outcome is not text"),
@@ -990,15 +1027,7 @@ impl Graph {
                 Vec::new()
             }
         };
-        // A citation visible in the historical view is equally binding: it may
-        // not name a target the authoritative state cannot resolve.
-        if self.unresolved_citation(verdict_id, ARTIFACT_SOURCE) {
-            return Err(UNRESOLVED_EDGE_REASON);
-        }
-        for edge in self.relations_from(verdict_id, ARTIFACT_SOURCE) {
-            provenance.check_edge_suppression(edge)?;
-            provenance.eligible_source(&edge.to)?;
-        }
+        self.check_citation_binding(verdict_id, provenance)?;
         Ok(Bridge {
             relation,
             label,
@@ -1011,6 +1040,25 @@ impl Graph {
             boundary_conditions,
             artifact_sources,
         })
+    }
+
+    /// Require every citation of a verdict in either view to be binding.
+    ///
+    /// A citation visible in the historical view is equally binding: it may
+    /// not name a target the authoritative state cannot resolve.
+    fn check_citation_binding(
+        &self,
+        verdict: mneme_core::RecordId,
+        provenance: &Provenance,
+    ) -> Result<(), &'static str> {
+        if self.unresolved_citation(verdict, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
+        }
+        for edge in self.relations_from(verdict, ARTIFACT_SOURCE) {
+            provenance.check_edge_suppression(edge)?;
+            provenance.eligible_source(&edge.to)?;
+        }
+        Ok(())
     }
 
     /// Resolve one bridge endpoint to a present entity of the expected type,
@@ -1038,6 +1086,7 @@ impl Graph {
         if reference.kind() != mneme_core::RecordKind::Entity {
             return Err(UNRESOLVED_BRIDGE_REASON);
         }
+        debug_assert_eq!(reference.kind(), mneme_core::RecordKind::Entity);
         if let mneme_core::Reference::Pinned { revision, .. } = reference
             && let Some(visible) = self.revisions.get(&target)
             && visible != revision
@@ -1054,11 +1103,21 @@ impl Graph {
         {
             return Err(UNKNOWN_BRIDGE_REVISION_REASON);
         }
-        self.entities
+        let entity = self
+            .entities
             .get(&target)
             .filter(|entity| entity.entity_type == side.expected_type())
-            .map(|_entity| target)
-            .ok_or(side.missing_reason())
+            .ok_or(side.missing_reason())?;
+        debug_assert_eq!(entity.entity_type, side.expected_type());
+        Ok(target)
+    }
+
+    /// Number of relations of one type leaving `from`.
+    fn edge_count(&self, from: mneme_core::RecordId, relation_type: &str) -> usize {
+        self.from_edges
+            .get(&from)
+            .and_then(|types| types.get(relation_type))
+            .map_or(0, Vec::len)
     }
 
     /// All relations of one type leaving `from`, whether or not their target is
@@ -1139,48 +1198,23 @@ impl Graph {
         let verdict_id = bridge.verdict_id;
         citations.cite(bridge.relation.record, bridge.relation.revision);
         let closure = closed.get(&hypothesis_id);
-        if let Some(closure) = closure {
-            citations.cite(closure.bridge, closure.bridge_revision);
-            citations.cite(closure.verdict, closure.verdict_revision);
-        }
+        let closed_by = Self::closure_json(closure, &mut citations);
         let hypothesis = self.reference(hypothesis_id, &mut citations);
         let verdict_ref = self.reference(verdict_id, &mut citations);
         let boundary = self.linked(verdict_id, "boundary_condition", &mut citations);
         let causal = self.causal_skeleton(hypothesis_id, &mut citations);
         let retested = self.targets(hypothesis_id, "retested_with");
-        let retested_json = retested
-            .iter()
-            .map(|id| {
-                self.cite_edges(&mut citations, "retested_with", hypothesis_id, *id);
-                self.reference(*id, &mut citations)
-            })
-            .collect::<Vec<_>>();
+        let retested_json = self.retested_refs(hypothesis_id, &retested, &mut citations);
+        debug_assert_eq!(retested_json.len(), retested.len());
         let (denied, mitigates, candidates) =
             self.blockers(hypothesis_id, &retested, &mut citations);
-        let artifact_sources = bridge
-            .artifact_sources
-            .iter()
-            .map(|source| {
-                citations.cite(source.edge, source.revision);
-                source.target.to_hex()
-            })
-            .collect::<Vec<_>>();
+        let artifact_sources = Self::artifact_source_ids(bridge, &mut citations);
+        debug_assert_eq!(artifact_sources.len(), bridge.artifact_sources.len());
         let falsified_under = if bridge.label == "falsified" {
             boundary.clone()
         } else {
             Vec::new()
         };
-        let closed_by = closure
-            .map(|closure| {
-                serde_json::json!({
-                    "bridge": closure.bridge.to_hex(),
-                    "bridge_revision": closure.bridge_revision.to_hex(),
-                    "verdict": closure.verdict.to_hex(),
-                    "verdict_revision": closure.verdict_revision.to_hex(),
-                })
-            })
-            .into_iter()
-            .collect::<Vec<_>>();
         let mut provenance = citations.json();
         if let Some(object) = provenance.as_object_mut() {
             object.insert("artifact_sources".to_owned(), artifact_sources.into());
@@ -1226,6 +1260,54 @@ impl Graph {
         })
     }
 
+    /// The recorded closure of a hypothesis, cited; empty while it stays open.
+    fn closure_json(
+        closure: Option<&Closure>,
+        citations: &mut Citations,
+    ) -> Vec<serde_json::Value> {
+        closure
+            .map(|closure| {
+                citations.cite(closure.bridge, closure.bridge_revision);
+                citations.cite(closure.verdict, closure.verdict_revision);
+                serde_json::json!({
+                    "bridge": closure.bridge.to_hex(),
+                    "bridge_revision": closure.bridge_revision.to_hex(),
+                    "verdict": closure.verdict.to_hex(),
+                    "verdict_revision": closure.verdict_revision.to_hex(),
+                })
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Cite every retest target of a hypothesis and render its reference.
+    fn retested_refs(
+        &self,
+        hypothesis: mneme_core::RecordId,
+        retested: &[mneme_core::RecordId],
+        citations: &mut Citations,
+    ) -> Vec<serde_json::Value> {
+        retested
+            .iter()
+            .map(|id| {
+                self.cite_edges(citations, "retested_with", hypothesis, *id);
+                self.reference(*id, citations)
+            })
+            .collect()
+    }
+
+    /// Cite the artifact sources of a bridge and render their identities.
+    fn artifact_source_ids(bridge: &Bridge<'_>, citations: &mut Citations) -> Vec<String> {
+        bridge
+            .artifact_sources
+            .iter()
+            .map(|source| {
+                citations.cite(source.edge, source.revision);
+                source.target.to_hex()
+            })
+            .collect()
+    }
+
     /// References to `from`'s present relation targets of one type, cited.
     fn linked(
         &self,
@@ -1262,6 +1344,8 @@ impl Graph {
             failure_modes.extend(self.targets(mechanism, "causes_failure"));
             failure_modes.sort();
             failure_modes.dedup();
+            debug_assert!(failure_modes.is_sorted());
+            debug_assert!(failure_modes.windows(2).all(|pair| pair[0] != pair[1]));
             for failure in failure_modes {
                 self.cite_edges(citations, "failure_mode", mechanism, failure);
                 self.cite_edges(citations, "causes_failure", mechanism, failure);
@@ -1291,17 +1375,23 @@ impl Graph {
         Vec<serde_json::Value>,
         Vec<serde_json::Value>,
     ) {
-        let mut denied = Vec::new();
-        let mut mitigates = Vec::new();
-        let mut candidates = Vec::new();
-        for blocker in self.targets(hypothesis, "denied_because") {
-            self.cite_edges(citations, "denied_because", hypothesis, blocker);
-            let blocker_ref = self.reference(blocker, citations);
+        let blockers = self.targets(hypothesis, "denied_because");
+        let unblocker_ids = blockers
+            .iter()
+            .map(|blocker| self.sources(*blocker, "mitigates"))
+            .collect::<Vec<_>>();
+        let max_mitigations = unblocker_ids.iter().map(Vec::len).sum::<usize>();
+        let mut denied = Vec::with_capacity(blockers.len());
+        let mut mitigates = Vec::with_capacity(max_mitigations);
+        let mut candidates = Vec::with_capacity(max_mitigations);
+        for (blocker, blocker_unblockers) in blockers.iter().zip(&unblocker_ids) {
+            self.cite_edges(citations, "denied_because", hypothesis, *blocker);
+            let blocker_ref = self.reference(*blocker, citations);
             denied.push(blocker_ref.clone());
-            for unblocker in self.sources(blocker, "mitigates") {
-                self.cite_edges(citations, "mitigates", unblocker, blocker);
-                let unblocker_ref = self.reference(unblocker, citations);
-                if !retested.contains(&unblocker) {
+            for unblocker in blocker_unblockers {
+                self.cite_edges(citations, "mitigates", *unblocker, *blocker);
+                let unblocker_ref = self.reference(*unblocker, citations);
+                if !retested.contains(unblocker) {
                     candidates.push(serde_json::json!({
                         "blocker": blocker_ref, "unblocker": unblocker_ref,
                     }));
@@ -1311,6 +1401,8 @@ impl Graph {
                 }));
             }
         }
+        debug_assert_eq!(denied.len(), blockers.len());
+        debug_assert_eq!(mitigates.len(), max_mitigations);
         (denied, mitigates, candidates)
     }
 }
@@ -1416,15 +1508,22 @@ fn properties(record: &mneme_core::RecordEnvelope) -> std::collections::BTreeMap
     };
     entries
         .iter()
-        .filter_map(|(key, value)| {
-            let key = value_text(key)?;
-            let property = match value_text(value) {
-                Some(text) => Property::Text(text),
-                None => Property::Other,
-            };
-            Some((key, property))
-        })
+        .filter_map(|(key, value)| property_entry(key, value))
         .collect()
+}
+
+/// One `properties` entry, when its key is text; a non-text value is
+/// [`Property::Other`].
+fn property_entry(
+    key: &mneme_core::Value,
+    value: &mneme_core::Value,
+) -> Option<(String, Property)> {
+    let key = value_text(key)?;
+    let property = match value_text(value) {
+        Some(text) => Property::Text(text),
+        None => Property::Other,
+    };
+    Some((key, property))
 }
 
 /// Bytes staged privately beside their destination, not yet published.
@@ -1445,11 +1544,13 @@ struct StagedFile {
 ///
 /// The directory is created `create_new` and opened `O_NOFOLLOW`; every later
 /// operation on it or on the file inside uses the held descriptors. Dropping
-/// it unlinks the staged file and removes the directory.
+/// it unlinks the staged file, but only once this stage created that file
+/// exclusively, and removes the (then empty) directory.
 struct NamedStage {
     directory: std::fs::File,
     path: std::path::PathBuf,
-    name: &'static str,
+    /// Whether this stage created [`STAGE_FILE`] (`O_EXCL`) and so owns it.
+    has_payload: bool,
 }
 
 /// The one file a fallback stage holds inside its private directory.
@@ -1457,8 +1558,10 @@ const STAGE_FILE: &str = "payload";
 
 impl Drop for NamedStage {
     fn drop(&mut self) {
-        let _unlinked =
-            rustix::fs::unlinkat(&self.directory, self.name, rustix::fs::AtFlags::empty());
+        if self.has_payload {
+            let _unlinked =
+                rustix::fs::unlinkat(&self.directory, STAGE_FILE, rustix::fs::AtFlags::empty());
+        }
         let _removed =
             rustix::fs::unlinkat(rustix::fs::CWD, &self.path, rustix::fs::AtFlags::REMOVEDIR);
     }
@@ -1485,7 +1588,7 @@ impl StagedFile {
                 // process replaced cannot publish a different object.
                 let entry = rustix::fs::statat(
                     &stage.directory,
-                    stage.name,
+                    STAGE_FILE,
                     rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
                 )
                 .map_err(failure_errno)?;
@@ -1497,6 +1600,7 @@ impl StagedFile {
                         destination.display()
                     )));
                 }
+                debug_assert!(same_inode(&held, &entry));
                 link_named(&self.file, stage, destination)
             }
             None => link_unnamed(&self.file, destination),
@@ -1508,17 +1612,17 @@ impl StagedFile {
             }
             Err(error) => return Err(failure(error)),
         }
-        // The link names the held inode by construction; a mismatch means the
-        // name was replaced after publication, which must not be left
-        // attributed to this export.
+        // The link names the held inode by construction; a mismatch means
+        // another writer replaced the name after publication. That entry is
+        // theirs, not this export's: it is reported, never removed.
         let published = rustix::fs::lstat(destination).map_err(failure_errno)?;
         if !same_inode(&held, &published) {
-            let _removed = std::fs::remove_file(destination);
             return Err(crate::CliError::Message(format!(
-                "{}: published file is not the staged inode",
+                "{}: published file is not the staged inode (another writer replaced it; it was left in place)",
                 destination.display()
             )));
         }
+        debug_assert!(rustix::fs::FileType::from_raw_mode(published.st_mode).is_file());
         Ok(())
     }
 }
@@ -1547,7 +1651,7 @@ fn stage_new_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile, 
 fn destination_directory(path: &std::path::Path) -> &std::path::Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => std::path::Path::new("."),
+        Some(_) | None => std::path::Path::new("."),
     }
 }
 
@@ -1578,7 +1682,9 @@ fn create_named_stage(
 ) -> Result<(NamedStage, std::fs::File), crate::CliError> {
     let directory = destination_directory(path);
     for attempt in 0_u32..100_u32 {
+        debug_assert!(attempt < 100_u32);
         let candidate = directory.join(staging_name(attempt)?);
+        debug_assert_eq!(candidate.parent(), Some(directory));
         match rustix::fs::mkdirat(
             rustix::fs::CWD,
             &candidate,
@@ -1624,10 +1730,10 @@ fn open_named_stage(
     )
     .map(std::fs::File::from)
     .map_err(failure)?;
-    let stage = NamedStage {
+    let mut stage = NamedStage {
         directory,
         path: entry.to_path_buf(),
-        name: STAGE_FILE,
+        has_payload: false,
     };
     let directory_meta = rustix::fs::fstat(&stage.directory).map_err(failure)?;
     if !rustix::fs::FileType::from_raw_mode(directory_meta.st_mode).is_dir()
@@ -1638,6 +1744,7 @@ fn open_named_stage(
             entry.display()
         )));
     }
+    debug_assert_eq!(directory_meta.st_mode & 0o077, 0);
     let file = rustix::fs::openat(
         &stage.directory,
         STAGE_FILE,
@@ -1650,6 +1757,8 @@ fn open_named_stage(
     )
     .map(std::fs::File::from)
     .map_err(failure)?;
+    // Created exclusively by this call: from here the stage owns the entry.
+    stage.has_payload = true;
     let file_meta = rustix::fs::fstat(&file).map_err(failure)?;
     // The file is created by this call, so it carries our effective owner; a
     // staging directory that does not share that owner was substituted under
@@ -1663,6 +1772,8 @@ fn open_named_stage(
             entry.display()
         )));
     }
+    debug_assert_eq!(file_meta.st_mode & 0o077, 0);
+    debug_assert_eq!(file_meta.st_uid, directory_meta.st_uid);
     Ok((stage, file))
 }
 
@@ -1674,6 +1785,7 @@ fn write_stage(file: &std::fs::File, payload: &[u8]) -> std::io::Result<()> {
 }
 
 /// A random private staging directory name; `attempt` separates retries.
+#[allow(unknown_lints, ambient_random)] // an unguessable name keeps another process from pre-creating the stage
 fn staging_name(attempt: u32) -> Result<String, crate::CliError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
@@ -1708,6 +1820,16 @@ fn open_unnamed(_directory: &std::path::Path) -> Option<std::fs::File> {
 /// Link the held inode under `destination`, refusing an existing name.
 #[cfg(target_os = "linux")]
 fn link_unnamed(file: &std::fs::File, destination: &std::path::Path) -> Result<(), std::io::Error> {
+    link_held_inode(file, destination)
+}
+
+/// Link the held descriptor's inode under `destination`, refusing an existing
+/// name, with an empty-path link that needs no `/proc` name.
+#[cfg(target_os = "linux")]
+fn link_held_inode(
+    file: &std::fs::File,
+    destination: &std::path::Path,
+) -> Result<(), std::io::Error> {
     rustix::fs::linkat(
         file,
         "",
@@ -1748,14 +1870,7 @@ fn link_named(
         Ok(()) => Ok(()),
         // A proc-less environment cannot name the held descriptor; an
         // empty-path link links the same held inode without `/proc`.
-        Err(_proc_unavailable) => rustix::fs::linkat(
-            file,
-            "",
-            rustix::fs::CWD,
-            destination,
-            rustix::fs::AtFlags::EMPTY_PATH,
-        )
-        .map_err(std::io::Error::from),
+        Err(_proc_unavailable) => link_held_inode(file, destination),
     }
 }
 
@@ -1771,7 +1886,7 @@ fn link_named(
 ) -> Result<(), std::io::Error> {
     rustix::fs::linkat(
         &stage.directory,
-        stage.name,
+        STAGE_FILE,
         rustix::fs::CWD,
         destination,
         rustix::fs::AtFlags::empty(),
@@ -1786,13 +1901,6 @@ fn same_inode(left: &rustix::fs::Stat, right: &rustix::fs::Stat) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ARTIFACT_SOURCE, BridgeSide, Endpoint, Graph, Provenance, UNKNOWN_SOURCE_REVISION_REASON,
-        UNRESOLVED_BRIDGE_REASON, UNRESOLVED_EDGE_REASON, UNRESOLVED_SOURCE_REASON,
-        publication_guard, stage_named_file, stage_new_file,
-    };
-    use std::time::Duration;
-
     fn workspace_config() -> mneme_store::WorkspaceConfig {
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
@@ -1807,10 +1915,11 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut workspace = mneme_store::Workspace::create(temp.path(), workspace_config())?;
         let pinned = workspace.snapshot()?;
-        let guard = publication_guard(&workspace, &pinned).map_err(|error| error.to_string())?;
+        let guard =
+            super::publication_guard(&workspace, &pinned).map_err(|error| error.to_string())?;
         drop(guard);
         workspace.advance_eligibility_barrier()?;
-        match publication_guard(&workspace, &pinned) {
+        match super::publication_guard(&workspace, &pinned) {
             Ok(_guard) => Err("a moved eligibility generation must refuse publication".into()),
             Err(error) => {
                 assert!(
@@ -1829,7 +1938,8 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let workspace = mneme_store::Workspace::create(temp.path(), workspace_config())?;
         let pinned = workspace.snapshot()?;
-        let guard = publication_guard(&workspace, &pinned).map_err(|error| error.to_string())?;
+        let guard =
+            super::publication_guard(&workspace, &pinned).map_err(|error| error.to_string())?;
         let root = temp.path().to_path_buf();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let barrier = std::thread::spawn(move || -> Result<u64, String> {
@@ -1841,7 +1951,7 @@ mod tests {
             let _sent = sender.send(advanced);
             Ok(advanced)
         });
-        match receiver.recv_timeout(Duration::from_millis(250)) {
+        match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(error) => return Err(error.into()),
             Ok(advanced) => {
@@ -1851,7 +1961,7 @@ mod tests {
             }
         }
         drop(guard);
-        let advanced = receiver.recv_timeout(Duration::from_secs(10))?;
+        let advanced = receiver.recv_timeout(std::time::Duration::from_secs(10))?;
         assert_eq!(advanced, pinned.eligibility_generation.saturating_add(1));
         barrier
             .join()
@@ -1867,9 +1977,10 @@ mod tests {
         let output_dir = temp.path().join("out");
         std::fs::create_dir(&output_dir)?;
         let path = output_dir.join("verdicts.jsonl");
-        let staged = stage_new_file(&path, b"tuples\n").map_err(|error| error.to_string())?;
+        let staged =
+            super::stage_new_file(&path, b"tuples\n").map_err(|error| error.to_string())?;
         workspace.advance_eligibility_barrier()?;
-        match publication_guard(&workspace, &pinned) {
+        match super::publication_guard(&workspace, &pinned) {
             Ok(_guard) => return Err("a moved generation must refuse publication".into()),
             Err(_error) => {}
         }
@@ -1884,7 +1995,7 @@ mod tests {
     fn publication_never_replaces_an_existing_file() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("verdicts.jsonl");
-        let first = stage_new_file(&path, b"first\n").map_err(|error| error.to_string())?;
+        let first = super::stage_new_file(&path, b"first\n").map_err(|error| error.to_string())?;
         first.publish(&path).map_err(|error| error.to_string())?;
         assert_eq!(std::fs::read(&path)?, b"first\n");
         // The published file is linked from the private staging inode, so no
@@ -1895,7 +2006,8 @@ mod tests {
             let mode = std::fs::metadata(&path)?.permissions().mode();
             assert_eq!(mode & 0o077, 0, "published output is not private: {mode:o}");
         }
-        let second = stage_new_file(&path, b"second\n").map_err(|error| error.to_string())?;
+        let second =
+            super::stage_new_file(&path, b"second\n").map_err(|error| error.to_string())?;
         match second.publish(&path) {
             Ok(()) => return Err("an existing output must be refused".into()),
             Err(error) => assert!(
@@ -1917,7 +2029,8 @@ mod tests {
         let output = temp.path().join("out");
         std::fs::create_dir(&output)?;
         let path = output.join("verdicts.jsonl");
-        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let staged =
+            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
         let stage = staged.named.as_ref().ok_or("named stage")?;
         let entry = stage.path.join(super::STAGE_FILE);
         assert_eq!(std::fs::read(&entry)?, b"tuple\n");
@@ -1948,7 +2061,8 @@ mod tests {
         let output = temp.path().join("out");
         std::fs::create_dir(&output)?;
         let path = output.join("verdicts.jsonl");
-        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let staged =
+            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
         let directory = staged.named.as_ref().ok_or("named stage")?.path.clone();
         assert!(directory.is_dir());
         #[cfg(unix)]
@@ -1968,6 +2082,32 @@ mod tests {
         Ok(())
     }
 
+    /// A stage that did not create its payload entry never removes it: an
+    /// entry already present (another writer's) survives the refused stage.
+    #[test]
+    fn named_stage_never_removes_a_payload_it_did_not_create()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let candidate = temp.path().join("stage");
+        std::fs::create_dir(&candidate)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let foreign = candidate.join(super::STAGE_FILE);
+        std::fs::write(&foreign, b"another writer\n")?;
+        match super::open_named_stage(&candidate) {
+            Ok(_) => return Err("an existing payload entry was adopted".into()),
+            Err(error) => assert!(
+                error.to_string().contains("exists"),
+                "unexpected staging error: {error}"
+            ),
+        }
+        assert_eq!(std::fs::read(&foreign)?, b"another writer\n");
+        Ok(())
+    }
+
     /// The named fallback publishes the held inode through its descriptor and
     /// removes the staging directory afterwards.
     #[test]
@@ -1976,7 +2116,8 @@ mod tests {
         let output = temp.path().join("out");
         std::fs::create_dir(&output)?;
         let path = output.join("verdicts.jsonl");
-        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let staged =
+            super::stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
         staged.publish(&path).map_err(|error| error.to_string())?;
         assert_eq!(std::fs::read(&path)?, b"tuple\n");
         #[cfg(unix)]
@@ -2029,7 +2170,10 @@ mod tests {
 
     fn source_edge(from: mneme_core::RecordId, to: mneme_core::Value) -> mneme_core::Payload {
         let mut payload = mneme_core::Payload::new([]);
-        payload.insert("relation-type", mneme_core::Value::symbol(ARTIFACT_SOURCE));
+        payload.insert(
+            "relation-type",
+            mneme_core::Value::symbol(super::ARTIFACT_SOURCE),
+        );
         payload.insert(
             "from",
             mneme_core::Reference::local(from, mneme_core::RecordKind::Entity).to_value(),
@@ -2038,7 +2182,7 @@ mod tests {
         payload
     }
 
-    fn entity_payload(entity_type: &str, label: &str) -> mneme_core::Payload {
+    fn entity_payload(entity_type: &str, label: String) -> mneme_core::Payload {
         let mut payload = mneme_core::Payload::new([]);
         payload.insert("entity-type", mneme_core::Value::symbol(entity_type));
         payload.insert("label", mneme_core::Value::string(label));
@@ -2047,7 +2191,7 @@ mod tests {
     }
 
     fn verdict_entity(properties: mneme_core::Payload) -> mneme_core::Payload {
-        let mut payload = entity_payload("oracle_verdict", "Pinned verdict");
+        let mut payload = entity_payload("oracle_verdict", "Pinned verdict".to_owned());
         payload.insert("properties", properties.to_value());
         payload
     }
@@ -2086,16 +2230,16 @@ mod tests {
         to: mneme_core::RecordId,
     ) -> Result<mneme_core::Payload, &'static str> {
         let mut payload = mneme_core::Payload::new([]);
-        payload.insert("relation-type", mneme_core::Value::symbol(ARTIFACT_SOURCE));
         payload.insert(
-            "from",
-            mneme_core::Reference::unresolved(
-                from,
-                mneme_core::RecordKind::Entity,
-                "archive reference cannot be resolved",
-            )?
-            .to_value(),
+            "relation-type",
+            mneme_core::Value::symbol(super::ARTIFACT_SOURCE),
         );
+        let unresolved = mneme_core::Reference::unresolved(
+            from,
+            mneme_core::RecordKind::Entity,
+            "archive reference cannot be resolved",
+        )?;
+        payload.insert("from", unresolved.to_value());
         payload.insert(
             "to",
             mneme_core::Reference::local(to, mneme_core::RecordKind::SourceRevision).to_value(),
@@ -2160,11 +2304,11 @@ mod tests {
             known_revision
         ));
         let snapshot = snapshot(records, index);
-        let graph = Graph::new(&snapshot, &scope, None);
-        let provenance = Provenance::new(&snapshot, &graph, &scope, Vec::new());
+        let graph = super::Graph::new(&snapshot, &scope, None);
+        let provenance = super::Provenance::new(&snapshot, &graph, &scope, Vec::new());
         assert_eq!(
             provenance.resolve(unknown_verdict),
-            Err(UNKNOWN_SOURCE_REVISION_REASON)
+            Err(super::UNKNOWN_SOURCE_REVISION_REASON)
         );
         let sources = provenance.resolve(known_verdict)?;
         assert_eq!(sources.len(), 1);
@@ -2208,18 +2352,24 @@ mod tests {
             ),
         ];
         let snapshot = snapshot(records, mneme_core::SnapshotIndex::new());
-        let graph = Graph::new(&snapshot, &scope, None);
-        let provenance = Provenance::new(&snapshot, &graph, &scope, Vec::new());
-        assert!(graph.unresolved_citation(cited, ARTIFACT_SOURCE));
+        let graph = super::Graph::new(&snapshot, &scope, None);
+        let provenance = super::Provenance::new(&snapshot, &graph, &scope, Vec::new());
+        assert!(graph.unresolved_citation(cited, super::ARTIFACT_SOURCE));
         assert!(
             graph
-                .relations_from(cited, ARTIFACT_SOURCE)
+                .relations_from(cited, super::ARTIFACT_SOURCE)
                 .next()
                 .is_none(),
             "an unresolved citation became a resolved graph link"
         );
-        assert_eq!(provenance.resolve(cited), Err(UNRESOLVED_EDGE_REASON));
-        assert_eq!(provenance.check_sources(cited), Err(UNRESOLVED_EDGE_REASON));
+        assert_eq!(
+            provenance.resolve(cited),
+            Err(super::UNRESOLVED_EDGE_REASON)
+        );
+        assert_eq!(
+            provenance.check_sources(cited),
+            Err(super::UNRESOLVED_EDGE_REASON)
+        );
         assert_eq!(provenance.resolve(uncited), Ok(Vec::new()));
         Ok(())
     }
@@ -2239,7 +2389,7 @@ mod tests {
                     mneme_core::RecordKind::Entity,
                     0x75,
                     &scope,
-                    entity_payload("hypothesis", "Unresolved historical hypothesis"),
+                    entity_payload("hypothesis", "Unresolved historical hypothesis".to_owned()),
                 ),
                 record(
                     mneme_core::RecordKind::Entity,
@@ -2262,7 +2412,7 @@ mod tests {
                     mneme_core::RecordKind::Entity,
                     0x75,
                     &scope,
-                    entity_payload("hypothesis", "Unresolved historical hypothesis"),
+                    entity_payload("hypothesis", "Unresolved historical hypothesis".to_owned()),
                 ),
                 record(
                     mneme_core::RecordKind::Entity,
@@ -2291,8 +2441,8 @@ mod tests {
             ],
             mneme_core::SnapshotIndex::new(),
         );
-        let graph = Graph::new(&historical, &scope, None);
-        let provenance = Provenance::new(&authoritative, &graph, &scope, Vec::new());
+        let graph = super::Graph::new(&historical, &scope, None);
+        let provenance = super::Provenance::new(&authoritative, &graph, &scope, Vec::new());
         let export = graph
             .export(&provenance, &historical, &scope, 10)
             .map_err(|error| error.to_string())?;
@@ -2302,7 +2452,7 @@ mod tests {
         );
         assert_eq!(export.withheld_count, 1);
         assert_eq!(export.withheld[0]["bridge"], bridge.to_hex());
-        assert_eq!(export.withheld[0]["reason"], UNRESOLVED_EDGE_REASON);
+        assert_eq!(export.withheld[0]["reason"], super::UNRESOLVED_EDGE_REASON);
         Ok(())
     }
 
@@ -2311,19 +2461,19 @@ mod tests {
     fn unresolvable_endpoints_are_withheld() -> Result<(), Box<dyn std::error::Error>> {
         let scope = scope()?;
         let snapshot = snapshot(Vec::new(), mneme_core::SnapshotIndex::new());
-        let graph = Graph::new(&snapshot, &scope, None);
-        let provenance = Provenance::new(&snapshot, &graph, &scope, Vec::new());
+        let graph = super::Graph::new(&snapshot, &scope, None);
+        let provenance = super::Provenance::new(&snapshot, &graph, &scope, Vec::new());
         let external_source = mneme_core::Reference::external(
             "https://example.invalid/oracle",
             mneme_core::RecordKind::SourceRevision,
         )?;
         assert_eq!(
-            provenance.eligible_source(&Endpoint::Typed(external_source)),
-            Err(UNRESOLVED_SOURCE_REASON)
+            provenance.eligible_source(&super::Endpoint::Typed(external_source)),
+            Err(super::UNRESOLVED_SOURCE_REASON)
         );
         assert_eq!(
-            provenance.eligible_source(&Endpoint::Malformed),
-            Err(UNRESOLVED_SOURCE_REASON)
+            provenance.eligible_source(&super::Endpoint::Malformed),
+            Err(super::UNRESOLVED_SOURCE_REASON)
         );
         let external_verdict = mneme_core::Reference::external(
             "https://example.invalid/verdict",
@@ -2331,11 +2481,11 @@ mod tests {
         )?;
         assert_eq!(
             graph.resolve_bridge_endpoint(
-                &Endpoint::Typed(external_verdict),
-                BridgeSide::Verdict,
+                &super::Endpoint::Typed(external_verdict),
+                super::BridgeSide::Verdict,
                 &provenance,
             ),
-            Err(UNRESOLVED_BRIDGE_REASON)
+            Err(super::UNRESOLVED_BRIDGE_REASON)
         );
         Ok(())
     }

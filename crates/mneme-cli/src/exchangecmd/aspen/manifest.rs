@@ -6,16 +6,16 @@
 //! Any other spelling, including filesystem-equivalent ones such as `./x` or
 //! `a//b`, is refused, so one artifact has exactly one name and kind.
 //!
-//! A pushed bundle carries a [`SignedManifest`]: the device, the bundle's name,
+//! A pushed bundle carries a [`Signed`] manifest: the device, the bundle's name,
 //! digest and length, the complete `(scope, eligibility_generation,
-//! head_digest)` set of the exported snapshot, the [`Lineage`] binding that
+//! head_digest)` set of the exported snapshot, the [`TreeHead`] binding that
 //! head into the workspace's history tree, and every chunk travelling with
 //! it, signed with the device's exchange key under a domain separator.
 //! A relay that trusts that key verifies the signature and authenticates the
 //! bundle itself against exactly the declared scopes, so the declared heads
 //! are bound to the bytes and cover every record, barrier and asset in them.
 //!
-//! [`Lineage`]: super::lineage::Lineage
+//! [`TreeHead`]: super::lineage::TreeHead
 
 pub(crate) const MANIFEST_SCHEMA: &str = "mneme.aspen-bundle-manifest.v1";
 const SIGNATURE_DOMAIN: &[u8] = b"mneme.aspen-bundle-manifest.v1\0";
@@ -27,6 +27,7 @@ const MAX_CHUNK_INDEX: u32 = 1_000_000;
 
 /// The two artifact kinds a relay stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Kind {
     Bundle,
     Chunk,
@@ -59,6 +60,7 @@ impl Kind {
 
 /// A canonically named artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Name {
     /// `<digest>.json`.
     Bundle { digest: String },
@@ -84,45 +86,60 @@ pub(crate) fn is_digest_hex(text: &str) -> bool {
 
 /// Parse a relative artifact name, refusing every non-canonical spelling.
 pub(crate) fn parse_name(rel: &str) -> Result<Name, String> {
-    let invalid = || {
-        format!(
-            "invalid artifact name {rel:?}: expected <digest>.json or assets/<digest>/<index>.chunk"
-        )
-    };
     if let Some(digest) = rel.strip_suffix(BUNDLE_SUFFIX) {
         if !is_digest_hex(digest) {
-            return Err(invalid());
+            return Err(invalid_name(rel));
         }
         return Ok(Name::Bundle {
             digest: digest.to_owned(),
         });
     }
-    let mut parts = rel.split('/');
-    let (Some(directory), Some(asset), Some(file), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(invalid());
-    };
-    let index = file.strip_suffix(CHUNK_SUFFIX).ok_or_else(invalid)?;
-    let canonical_index = !index.is_empty()
-        && index.bytes().all(|byte| byte.is_ascii_digit())
-        && (index == "0" || !index.starts_with('0'));
-    if directory != CHUNK_DIRECTORY || !is_digest_hex(asset) || !canonical_index {
-        return Err(invalid());
-    }
-    let index = index
+    parse_chunk_name(rel)
+}
+
+fn invalid_name(rel: &str) -> String {
+    format!(
+        "invalid artifact name {rel:?}: expected <digest>.json or assets/<digest>/<index>.chunk"
+    )
+}
+
+fn parse_chunk_name(rel: &str) -> Result<Name, String> {
+    let (asset, index_text) = chunk_parts(rel).ok_or_else(|| invalid_name(rel))?;
+    let index = index_text
         .parse::<u32>()
         .ok()
         .filter(|index| *index <= MAX_CHUNK_INDEX)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid_name(rel))?;
     Ok(Name::Chunk {
         asset: asset.to_owned(),
         index,
     })
 }
 
+/// The asset digest and canonical chunk index text of a chunk name, if `rel`
+/// names a chunk at all.
+fn chunk_parts(rel: &str) -> Option<(&str, &str)> {
+    let mut parts = rel.split('/');
+    let (Some(directory), Some(asset), Some(file), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let index_text = file.strip_suffix(CHUNK_SUFFIX)?;
+    let is_canonical_index = !index_text.is_empty()
+        && index_text.bytes().all(|byte| byte.is_ascii_digit())
+        && (index_text == "0" || !index_text.starts_with('0'));
+    let is_chunk_name = directory == CHUNK_DIRECTORY && is_digest_hex(asset) && is_canonical_index;
+    is_chunk_name.then_some((asset, index_text))
+}
+
+/// An exchange operation name (`put-bundle`, `get-chunk`, …), typed so it
+/// cannot be swapped with the artifact name it addresses.
+#[derive(Clone, Copy)]
+pub(crate) struct Operation<'a>(pub(crate) &'a str);
+
 /// The kind `operation` addresses, refused unless `rel` names that kind.
-pub(crate) fn name_for(operation: &str, rel: &str) -> Result<Name, String> {
+pub(crate) fn name_for(Operation(operation): Operation<'_>, rel: &str) -> Result<Name, String> {
     let expected = Kind::of_operation(operation)
         .ok_or_else(|| format!("operation {operation} addresses no artifact"))?;
     let name = parse_name(rel)?;
@@ -154,7 +171,7 @@ pub(crate) struct ChunkEntry {
 /// The signed body of a bundle manifest.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ManifestBody {
+pub(crate) struct Body {
     pub(crate) schema: String,
     pub(crate) device: String,
     pub(crate) rel_path: String,
@@ -163,21 +180,21 @@ pub(crate) struct ManifestBody {
     pub(crate) scope_heads: Vec<super::state::ScopeHead>,
     /// The exported head's place in the workspace history, which lets the
     /// relay verify that it descends from a recorded barrier head.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) lineage: Option<super::lineage::Lineage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lineage: Option<super::lineage::TreeHead>,
     pub(crate) chunks: Vec<ChunkEntry>,
 }
 
 /// A manifest body and the device key's Ed25519 signature over it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SignedManifest {
-    pub(crate) body: ManifestBody,
+pub(crate) struct Signed {
+    pub(crate) body: Body,
     /// 128 lowercase hexadecimal digits.
     pub(crate) signature: String,
 }
 
-impl ManifestBody {
+impl Body {
     fn signing_message(&self) -> Result<Vec<u8>, String> {
         let encoded =
             serde_json::to_vec(self).map_err(|error| format!("encode manifest: {error}"))?;
@@ -189,6 +206,12 @@ impl ManifestBody {
 
     /// Validate the body's own shape: schema, names, digests, canonical order.
     pub(crate) fn validate(&self, max_chunks: usize) -> Result<(), String> {
+        self.validate_shape()?;
+        self.validate_heads()?;
+        self.validate_chunks(max_chunks)
+    }
+
+    fn validate_shape(&self) -> Result<(), String> {
         if self.schema != MANIFEST_SCHEMA {
             return Err(format!("unsupported manifest schema {:?}", self.schema));
         }
@@ -198,6 +221,10 @@ impl ManifestBody {
         if self.scope_heads.is_empty() {
             return Err("manifest declares no scope heads".to_owned());
         }
+        Ok(())
+    }
+
+    fn validate_heads(&self) -> Result<(), String> {
         if super::state::canonical_heads(&self.scope_heads)? != self.scope_heads {
             return Err("manifest scope heads are not in canonical order".to_owned());
         }
@@ -208,18 +235,31 @@ impl ManifestBody {
                     .map_err(|detail| format!("manifest lineage for {}: {detail}", head.scope))?;
             }
         }
+        Ok(())
+    }
+
+    fn validate_chunks(&self, max_chunks: usize) -> Result<(), String> {
+        self.check_chunk_limit(max_chunks)?;
+        let is_ordered = self.chunks.windows(2).all(|pair| {
+            pair.first().map(|chunk| &chunk.rel_path) < pair.get(1).map(|chunk| &chunk.rel_path)
+        });
+        if !is_ordered {
+            return Err("manifest chunks are not unique and sorted by name".to_owned());
+        }
+        self.validate_chunk_entries()
+    }
+
+    fn check_chunk_limit(&self, max_chunks: usize) -> Result<(), String> {
         if self.chunks.len() > max_chunks {
             return Err(format!(
                 "manifest binds {} chunks, exceeding limit {max_chunks}",
                 self.chunks.len()
             ));
         }
-        let ordered = self.chunks.windows(2).all(|pair| {
-            pair.first().map(|chunk| &chunk.rel_path) < pair.get(1).map(|chunk| &chunk.rel_path)
-        });
-        if !ordered {
-            return Err("manifest chunks are not unique and sorted by name".to_owned());
-        }
+        Ok(())
+    }
+
+    fn validate_chunk_entries(&self) -> Result<(), String> {
         for chunk in &self.chunks {
             if parse_name(&chunk.rel_path)?.kind() != Kind::Chunk || !is_digest_hex(&chunk.sha256) {
                 return Err(format!("manifest chunk {:?} is malformed", chunk.rel_path));
@@ -229,19 +269,19 @@ impl ManifestBody {
     }
 
     /// Sign with the device's 32-byte exchange secret.
-    pub(crate) fn sign(self, secret: &[u8; 32]) -> Result<SignedManifest, String> {
+    pub(crate) fn sign(self, secret: &[u8; 32]) -> Result<Signed, String> {
         let message = self.signing_message()?;
         let signature = iroh::SecretKey::from_bytes(secret)
             .sign(&message)
             .to_bytes();
-        Ok(SignedManifest {
+        Ok(Signed {
             body: self,
             signature: hex(&signature),
         })
     }
 }
 
-impl SignedManifest {
+impl Signed {
     /// Verify the signature against a trusted device key.
     pub(crate) fn verify(&self, key: &iroh::PublicKey) -> Result<(), String> {
         let bytes = decode_hex::<64>(&self.signature)
@@ -288,9 +328,9 @@ pub(crate) fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 
 fn nibble(byte: u8) -> Option<u8> {
     match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
+        b'0'..=b'9' => Some(byte.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(byte.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(byte.saturating_sub(b'A').saturating_add(10)),
         _ => None,
     }
 }
@@ -325,18 +365,18 @@ mod tests {
         ] {
             assert!(parse_name(&bad).is_err(), "{bad}");
         }
-        assert!(name_for("put-chunk", &bundle).is_err());
-        assert!(name_for("get-bundle", &chunk).is_err());
-        assert!(name_for("put-bundle", &bundle).is_ok());
+        assert!(name_for(Operation("put-chunk"), &bundle).is_err());
+        assert!(name_for(Operation("get-bundle"), &chunk).is_err());
+        assert!(name_for(Operation("put-bundle"), &bundle).is_ok());
     }
 
     #[test]
-    fn a_signed_manifest_verifies_only_unaltered() -> Result<(), String> {
+    fn a_signed_body_verifies_only_unaltered() -> Result<(), String> {
         let secret = [7_u8; 32];
         let key = parse_public_key(&hex(iroh::SecretKey::from_bytes(&secret)
             .public()
             .as_bytes()))?;
-        let body = ManifestBody {
+        let body = Body {
             schema: MANIFEST_SCHEMA.to_owned(),
             device: "node-a".to_owned(),
             rel_path: format!("{}.json", digest('a')),

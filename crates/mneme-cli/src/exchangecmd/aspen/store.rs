@@ -76,7 +76,7 @@ pub(super) struct Swept {
 }
 
 /// An open relay store.
-pub(super) struct Store {
+pub(super) struct Root {
     path: std::path::PathBuf,
     relay: std::os::fd::OwnedFd,
     objects: std::os::fd::OwnedFd,
@@ -85,25 +85,11 @@ pub(super) struct Store {
     _lock: std::fs::File,
 }
 
-impl Store {
+impl Root {
     /// Initialize a new store at `path`, which must be absent or empty.
     pub(super) fn initialize(path: &std::path::Path) -> Result<(), String> {
         let root = open_root(path, true)?;
-        match rustix::fs::openat(
-            &root,
-            RELAY_DIRECTORY,
-            directory_flags(),
-            rustix::fs::Mode::empty(),
-        ) {
-            Ok(_) => {
-                return Err(format!(
-                    "relay store {} is already initialized",
-                    path.display()
-                ));
-            }
-            Err(rustix::io::Errno::NOENT) => {}
-            Err(error) => return Err(failure("inspect .aspen-relay", error)),
-        }
+        ensure_uninitialized(&root, path)?;
         if let Some(name) = foreign_entry(&root)? {
             return Err(format!(
                 "relay store {} is not empty (it holds {name:?}); initialize an empty or absent directory",
@@ -116,41 +102,12 @@ impl Store {
     /// Open and lock the initialized store at `path`, removing crash orphans.
     pub(super) fn open(path: &std::path::Path) -> Result<Self, String> {
         let root = open_root(path, false)?;
-        let relay = match rustix::fs::openat(
-            &root,
-            RELAY_DIRECTORY,
-            directory_flags(),
-            rustix::fs::Mode::empty(),
-        ) {
-            Ok(relay) => relay,
-            Err(rustix::io::Errno::NOENT) => {
-                if let Some(name) = foreign_entry(&root)? {
-                    return Err(legacy_layout(path, &name));
-                }
-                return Err(format!(
-                    "relay store {} is not initialized (no .aspen-relay): if it was never initialized run `mneme exchange aspen-init-store --store {}` once; if its state was lost, the relay refuses to serve without its barriers",
-                    path.display(),
-                    path.display()
-                ));
-            }
-            Err(error) => {
-                return Err(failure(
-                    "open .aspen-relay (it must be a real directory)",
-                    error,
-                ));
-            }
-        };
+        let relay = open_relay_directory(&root, path)?;
         if let Some(name) = foreign_entry(&root)? {
             return Err(legacy_layout(path, &name));
         }
-        let lock = lock_store(&relay)?;
-        let objects = rustix::fs::openat(
-            &relay,
-            OBJECTS_DIRECTORY,
-            directory_flags(),
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|error| failure("open objects directory (lost or replaced store)", error))?;
+        let lock = acquire_lock(&relay)?;
+        let objects = open_objects(&relay)?;
         let mut store = Self {
             path: path.to_path_buf(),
             relay,
@@ -172,7 +129,7 @@ impl Store {
     }
 
     /// Read the relay state; a missing document is lost state, not empty state.
-    pub(super) fn load_state(&self) -> Result<super::state::RelayState, String> {
+    pub(super) fn load_state(&self) -> Result<super::state::Ledger, String> {
         let bytes = match read_regular(&self.relay, STATE_FILE, super::state::MAX_STATE_BYTES) {
             Ok(bytes) => bytes,
             Err(ReadFailure::Missing) => {
@@ -183,11 +140,11 @@ impl Store {
             }
             Err(ReadFailure::Other(detail)) => return Err(format!("relay state: {detail}")),
         };
-        super::state::RelayState::decode(&bytes)
+        super::state::Ledger::decode(&bytes)
     }
 
     /// Durably replace the relay state, refusing one it could not read back.
-    pub(super) fn save_state(&self, state: &super::state::RelayState) -> Result<(), String> {
+    pub(super) fn save_state(&self, state: &super::state::Ledger) -> Result<(), String> {
         self.save_encoded(&state.encode(super::state::MAX_STATE_BYTES)?)
     }
 
@@ -230,30 +187,88 @@ impl Store {
     /// Remove every object no committed record names, and every abandoned
     /// temporary, inspecting at most [`MAX_SWEEP_ENTRIES`] entries. The store
     /// lock is held, so nothing in flight can be mistaken for an orphan.
-    fn sweep(&self, state: &super::state::RelayState) -> Result<Swept, String> {
+    fn sweep(&self, state: &super::state::Ledger) -> Result<Swept, String> {
         let referenced = state.referenced_objects();
-        let mut orphans = 0_u64;
-        for (directory, holds_objects) in [(&self.objects, true), (&self.relay, false)] {
-            let names = entry_names(directory, MAX_SWEEP_ENTRIES)?;
-            for name in names {
-                let is_temporary = name.starts_with('.') && name.ends_with(".tmp");
-                let is_orphan_object = holds_objects && !referenced.contains(name.as_str());
-                if !(is_temporary || is_orphan_object) {
-                    continue;
-                }
-                match rustix::fs::unlinkat(directory, name.as_str(), rustix::fs::AtFlags::empty()) {
-                    Ok(()) | Err(rustix::io::Errno::NOENT) => {
-                        orphans = orphans.saturating_add(1);
-                    }
-                    Err(error) => return Err(failure(&format!("remove orphan {name}"), error)),
-                }
-            }
-        }
+        let objects = sweep_directory(&self.objects, &referenced, MAX_SWEEP_ENTRIES, true)?;
+        let temporary = sweep_directory(&self.relay, &referenced, MAX_SWEEP_ENTRIES, false)?;
+        let orphans = objects.saturating_add(temporary);
         if orphans > 0 {
             rustix::fs::fsync(&self.objects).map_err(|error| failure("sync objects", error))?;
         }
         Ok(Swept { orphans })
     }
+}
+
+/// Refuse a store root that already holds `.aspen-relay`.
+fn ensure_uninitialized(root: &std::os::fd::OwnedFd, path: &std::path::Path) -> Result<(), String> {
+    match open_directory(root, RELAY_DIRECTORY) {
+        Ok(_) => Err(format!(
+            "relay store {} is already initialized",
+            path.display()
+        )),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(failure("inspect .aspen-relay", error)),
+    }
+}
+
+fn open_directory(
+    handle: &std::os::fd::OwnedFd,
+    name: &str,
+) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    rustix::fs::openat(handle, name, directory_flags(), rustix::fs::Mode::empty())
+}
+
+/// Open `.aspen-relay`, refusing a root that was never initialized or that
+/// still holds the phase-1 layout.
+fn open_relay_directory(
+    root: &std::os::fd::OwnedFd,
+    path: &std::path::Path,
+) -> Result<std::os::fd::OwnedFd, String> {
+    match open_directory(root, RELAY_DIRECTORY) {
+        Ok(relay) => Ok(relay),
+        Err(rustix::io::Errno::NOENT) => match foreign_entry(root)? {
+            Some(name) => Err(legacy_layout(path, &name)),
+            None => Err(format!(
+                "relay store {} is not initialized (no .aspen-relay): if it was never initialized run `mneme exchange aspen-init-store --store {}` once; if its state was lost, the relay refuses to serve without its barriers",
+                path.display(),
+                path.display()
+            )),
+        },
+        Err(error) => Err(failure(
+            "open .aspen-relay (it must be a real directory)",
+            error,
+        )),
+    }
+}
+
+fn open_objects(relay: &std::os::fd::OwnedFd) -> Result<std::os::fd::OwnedFd, String> {
+    open_directory(relay, OBJECTS_DIRECTORY)
+        .map_err(|error| failure("open objects directory (lost or replaced store)", error))
+}
+
+/// Remove abandoned temporaries (and, in the objects directory, every object
+/// `referenced` does not name) from one directory.
+fn sweep_directory(
+    directory: &std::os::fd::OwnedFd,
+    referenced: &std::collections::BTreeSet<&str>,
+    max_entries: usize,
+    holds_objects: bool,
+) -> Result<u64, String> {
+    let mut orphans = 0_u64;
+    for name in entry_names(directory, max_entries)? {
+        let is_temporary = name.starts_with('.') && name.ends_with(".tmp");
+        let is_orphan_object = holds_objects && !referenced.contains(name.as_str());
+        if !(is_temporary || is_orphan_object) {
+            continue;
+        }
+        match rustix::fs::unlinkat(directory, name.as_str(), rustix::fs::AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => {
+                orphans = orphans.saturating_add(1);
+            }
+            Err(error) => return Err(failure(&format!("remove orphan {name}"), error)),
+        }
+    }
+    Ok(orphans)
 }
 
 fn legacy_layout(path: &std::path::Path, name: &str) -> String {
@@ -347,67 +362,121 @@ fn open_root(path: &std::path::Path, create: bool) -> Result<std::os::fd::OwnedF
     let mut pending = walk_names(path, path)?;
     let mut followed = 0_usize;
     while let Some(name) = pending.pop_front() {
-        let name = name.as_os_str();
-        let next = match rustix::fs::openat(
-            &current,
-            name,
-            lookup_flags(),
-            rustix::fs::Mode::empty(),
-        ) {
-            Ok(next) => next,
-            Err(rustix::io::Errno::NOENT) if create => {
-                rustix::fs::mkdirat(&current, name, private_mode())
-                    .map_err(|error| failure("create store directory", error))?;
-                rustix::fs::fsync(readable(&current)?)
-                    .map_err(|error| failure("sync created directory's parent", error))?;
-                rustix::fs::openat(&current, name, lookup_flags(), rustix::fs::Mode::empty())
-                    .map_err(|error| failure("open created store directory", error))?
-            }
-            Err(rustix::io::Errno::NOENT) => {
-                return Err(format!(
-                    "relay store {} does not exist; initialize it with `mneme exchange aspen-init-store --store {}`",
-                    path.display(),
-                    path.display()
-                ));
-            }
-            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
-                if root_placed_link(&current, name) =>
-            {
-                followed = followed.saturating_add(1);
-                if followed > MAX_FOLLOWED_LINKS {
-                    return Err(format!(
-                        "relay store path {} follows more than {MAX_FOLLOWED_LINKS} links",
-                        path.display()
-                    ));
-                }
-                let target = rustix::fs::readlinkat(&current, name, Vec::new())
-                    .map_err(|error| failure("read root-placed store path link", error))?;
-                let target = std::path::PathBuf::from(
-                    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
-                        target.into_bytes(),
-                    ),
-                );
-                let mut resolved = walk_names(&target, path)?;
-                resolved.append(&mut pending);
-                pending = resolved;
-                if target.is_absolute() {
-                    current = walk_start(&target)?;
-                }
-                // A relative target resolves from the link's own directory,
-                // which `current` still is.
-                continue;
-            }
-            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-                return Err(format!(
-                    "relay store path {}: component {name:?} is a symlink or not a directory; only links root placed in a root-owned, non-shared directory are followed",
-                    path.display()
-                ));
-            }
-            Err(error) => return Err(failure("open store path", error)),
-        };
-        current = next;
+        let step = walk_step(
+            &mut current,
+            name.as_os_str(),
+            WalkTarget { path, create },
+            &mut pending,
+            &mut followed,
+        )?;
+        if let Some(next) = step {
+            current = next;
+        }
     }
     readable(&current)
+}
+
+/// The store path being walked, and whether missing components are created.
+#[derive(Clone, Copy)]
+struct WalkTarget<'a> {
+    path: &'a std::path::Path,
+    create: bool,
+}
+
+/// Advance the walk of `path` over one component: enter the directory it
+/// names, create it when `create` allows, or follow a root-placed link (which
+/// updates `current` and `pending` itself). `None` means the link was
+/// followed and the walk continues from the updated state.
+fn walk_step(
+    current: &mut std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    WalkTarget { path, create }: WalkTarget<'_>,
+    pending: &mut std::collections::VecDeque<std::ffi::OsString>,
+    followed: &mut usize,
+) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    match rustix::fs::openat(&*current, name, lookup_flags(), rustix::fs::Mode::empty()) {
+        Ok(next) => Ok(Some(next)),
+        Err(rustix::io::Errno::NOENT) if create => {
+            Ok(Some(create_missing_directory(current, name)?))
+        }
+        Err(rustix::io::Errno::NOENT) => Err(missing_root(path)),
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
+            if root_placed_link(current, name) =>
+        {
+            follow_root_placed_link(current, name, path, pending, followed)?;
+            Ok(None)
+        }
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => Err(untrusted_link(path, name)),
+        Err(error) => Err(failure("open store path", error)),
+    }
+}
+
+fn missing_root(path: &std::path::Path) -> String {
+    format!(
+        "relay store {} does not exist; initialize it with `mneme exchange aspen-init-store --store {}`",
+        path.display(),
+        path.display()
+    )
+}
+
+fn untrusted_link(path: &std::path::Path, name: &std::ffi::OsStr) -> String {
+    format!(
+        "relay store path {}: component {name:?} is a symlink or not a directory; only links root placed in a root-owned, non-shared directory are followed",
+        path.display()
+    )
+}
+
+/// Create the missing directory `name` beneath `current` privately, sync its
+/// parent, and open it as the next walk handle.
+fn create_missing_directory(
+    current: &std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+) -> Result<std::os::fd::OwnedFd, String> {
+    rustix::fs::mkdirat(current, name, private_mode())
+        .map_err(|error| failure("create store directory", error))?;
+    rustix::fs::fsync(readable(current)?)
+        .map_err(|error| failure("sync created directory's parent", error))?;
+    rustix::fs::openat(current, name, lookup_flags(), rustix::fs::Mode::empty())
+        .map_err(|error| failure("open created store directory", error))
+}
+
+/// Follow a link root placed: read its target, splice the target's components
+/// into `pending`, and restart the walk at `/` when the target is absolute. A
+/// relative target resolves from the link's own directory, which `current`
+/// still is.
+fn follow_root_placed_link(
+    current: &mut std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    path: &std::path::Path,
+    pending: &mut std::collections::VecDeque<std::ffi::OsString>,
+    followed: &mut usize,
+) -> Result<(), String> {
+    *followed = followed.saturating_add(1);
+    if *followed > MAX_FOLLOWED_LINKS {
+        return Err(format!(
+            "relay store path {} follows more than {MAX_FOLLOWED_LINKS} links",
+            path.display()
+        ));
+    }
+    let target = root_placed_link_target(current, name)?;
+    let mut resolved = walk_names(&target, path)?;
+    resolved.append(pending);
+    *pending = resolved;
+    if target.is_absolute() {
+        *current = walk_start(&target)?;
+    }
+    Ok(())
+}
+
+fn root_placed_link_target(
+    current: &std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+) -> Result<std::path::PathBuf, String> {
+    let target = rustix::fs::readlinkat(current, name, Vec::new())
+        .map_err(|error| failure("read root-placed store path link", error))?;
+    Ok(std::path::PathBuf::from(
+        <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(target.into_bytes()),
+    ))
 }
 
 /// The names in `directory`, other than `.` and `..`, refusing more than `max`.
@@ -463,7 +532,7 @@ fn build_initial(root: &std::os::fd::OwnedFd, staging: &str) -> Result<(), Strin
         .map_err(|error| failure("open initialization directory", error))?;
     rustix::fs::mkdirat(&directory, OBJECTS_DIRECTORY, private_mode())
         .map_err(|error| failure("create objects directory", error))?;
-    let initial = super::state::RelayState::default().encode(super::state::MAX_STATE_BYTES)?;
+    let initial = super::state::Ledger::default().encode(super::state::MAX_STATE_BYTES)?;
     replace_durably(&directory, STATE_FILE, &initial)?;
     rustix::fs::fsync(&directory).map_err(|error| failure("sync initialization directory", error))
 }
@@ -473,39 +542,42 @@ fn discard_initial(root: &std::os::fd::OwnedFd, staging: &str) {
     if let Ok(directory) =
         rustix::fs::openat(root, staging, directory_flags(), rustix::fs::Mode::empty())
     {
-        for name in [STATE_FILE, LOCK_FILE] {
-            if let Err(error) = rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty())
-                && error != rustix::io::Errno::NOENT
-            {
-                eprintln!("aspen relay: discard {staging}/{name}: {error}");
-            }
-        }
-        if let Err(error) = rustix::fs::unlinkat(
-            &directory,
-            OBJECTS_DIRECTORY,
-            rustix::fs::AtFlags::REMOVEDIR,
-        ) && error != rustix::io::Errno::NOENT
-        {
-            eprintln!("aspen relay: discard {staging}/{OBJECTS_DIRECTORY}: {error}");
-        }
+        discard_entries(&directory, staging);
     }
     if let Err(error) = rustix::fs::unlinkat(root, staging, rustix::fs::AtFlags::REMOVEDIR) {
         eprintln!("aspen relay: discard {staging}: {error}");
     }
 }
 
-fn lock_store(relay: &std::os::fd::OwnedFd) -> Result<std::fs::File, String> {
-    let fd = rustix::fs::openat(
-        relay,
-        LOCK_FILE,
-        rustix::fs::OFlags::RDWR
-            | rustix::fs::OFlags::CREATE
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::CLOEXEC,
-        file_mode(),
-    )
-    .map_err(|error| failure("open store lock", error))?;
+fn discard_entries(directory: &std::os::fd::OwnedFd, staging: &str) {
+    for (name, flags) in [
+        (STATE_FILE, rustix::fs::AtFlags::empty()),
+        (LOCK_FILE, rustix::fs::AtFlags::empty()),
+        (OBJECTS_DIRECTORY, rustix::fs::AtFlags::REMOVEDIR),
+    ] {
+        if let Err(error) = rustix::fs::unlinkat(directory, name, flags)
+            && error != rustix::io::Errno::NOENT
+        {
+            eprintln!("aspen relay: discard {staging}/{name}: {error}");
+        }
+    }
+}
+
+fn lock_flags() -> rustix::fs::OFlags {
+    rustix::fs::OFlags::RDWR
+        | rustix::fs::OFlags::CREATE
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::NONBLOCK
+        | rustix::fs::OFlags::CLOEXEC
+}
+
+fn acquire_lock(relay: &std::os::fd::OwnedFd) -> Result<std::fs::File, String> {
+    let fd = rustix::fs::openat(relay, LOCK_FILE, lock_flags(), file_mode())
+        .map_err(|error| failure("open store lock", error))?;
+    lock_regular_file(fd)
+}
+
+fn lock_regular_file(fd: std::os::fd::OwnedFd) -> Result<std::fs::File, String> {
     let file = std::fs::File::from(fd);
     let is_file = file
         .metadata()
@@ -536,18 +608,7 @@ fn replace_durably(
     bytes: &[u8],
 ) -> Result<(), String> {
     let temporary = format!(".{name}.{}.{}.tmp", std::process::id(), next_counter());
-    let fd = rustix::fs::openat(
-        directory,
-        temporary.as_str(),
-        rustix::fs::OFlags::WRONLY
-            | rustix::fs::OFlags::CREATE
-            | rustix::fs::OFlags::EXCL
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC,
-        file_mode(),
-    )
-    .map_err(|error| failure("create temporary", error))?;
-    let mut file = std::fs::File::from(fd);
+    let mut file = create_temporary(directory, &temporary)?;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.sync_all())
@@ -557,16 +618,34 @@ fn replace_durably(
                 .map_err(|error| failure("rename into place", error))
         });
     if let Err(detail) = written {
-        if let Err(error) =
-            rustix::fs::unlinkat(directory, temporary.as_str(), rustix::fs::AtFlags::empty())
-        {
-            eprintln!("aspen relay: remove {temporary}: {error}");
-        }
+        remove_temporary(directory, &temporary);
         return Err(detail);
     }
     rustix::fs::fsync(directory).map_err(|error| failure("sync directory", error))
 }
 
+fn create_temporary(directory: &std::os::fd::OwnedFd, name: &str) -> Result<std::fs::File, String> {
+    let fd = rustix::fs::openat(
+        directory,
+        name,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        file_mode(),
+    )
+    .map_err(|error| failure("create temporary", error))?;
+    Ok(std::fs::File::from(fd))
+}
+
+fn remove_temporary(directory: &std::os::fd::OwnedFd, name: &str) {
+    if let Err(error) = rustix::fs::unlinkat(directory, name, rustix::fs::AtFlags::empty()) {
+        eprintln!("aspen relay: remove {name}: {error}");
+    }
+}
+
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum ReadFailure {
     Missing,
     Other(String),
@@ -580,34 +659,9 @@ fn read_regular(
     name: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ReadFailure> {
-    let fd = match rustix::fs::openat(
-        directory,
-        name,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::NOCTTY
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Err(ReadFailure::Missing),
-        Err(error) => return Err(ReadFailure::Other(format!("open {name}: {error}"))),
-    };
-    let file = std::fs::File::from(fd);
-    let metadata = file
-        .metadata()
-        .map_err(|error| ReadFailure::Other(format!("inspect {name}: {error}")))?;
-    if !metadata.file_type().is_file() {
-        return Err(ReadFailure::Other(format!("{name} is not a regular file")));
-    }
     let cap = u64::try_from(max_bytes)
         .map_err(|error| ReadFailure::Other(format!("read limit for {name}: {error}")))?;
-    if metadata.len() > cap {
-        return Err(ReadFailure::Other(format!(
-            "{name} exceeds {max_bytes} bytes"
-        )));
-    }
+    let file = open_regular(directory, name, cap)?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -618,6 +672,42 @@ fn read_regular(
         )));
     }
     Ok(bytes)
+}
+
+fn object_flags() -> rustix::fs::OFlags {
+    rustix::fs::OFlags::RDONLY
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::NONBLOCK
+        | rustix::fs::OFlags::NOCTTY
+        | rustix::fs::OFlags::CLOEXEC
+}
+
+fn open_regular(
+    directory: &std::os::fd::OwnedFd,
+    name: &str,
+    cap: u64,
+) -> Result<std::fs::File, ReadFailure> {
+    let fd = rustix::fs::openat(directory, name, object_flags(), rustix::fs::Mode::empty());
+    let file = match fd {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Err(ReadFailure::Missing),
+        Err(error) => return Err(ReadFailure::Other(format!("open {name}: {error}"))),
+    };
+    if regular_len(&file, name)? > cap {
+        return Err(ReadFailure::Other(format!("{name} exceeds {cap} bytes")));
+    }
+    Ok(file)
+}
+
+/// The length of `file`, refusing anything that is not a regular file.
+fn regular_len(file: &std::fs::File, name: &str) -> Result<u64, ReadFailure> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| ReadFailure::Other(format!("inspect {name}: {error}")))?;
+    if !metadata.file_type().is_file() {
+        return Err(ReadFailure::Other(format!("{name} is not a regular file")));
+    }
+    Ok(metadata.len())
 }
 
 #[cfg(test)]
@@ -658,17 +748,20 @@ mod tests {
     }
 
     #[test]
-    fn a_store_is_initialized_explicitly_locked_durable_and_refuses_lost_state_and_links()
+    fn a_relay_root_is_initialized_explicitly_locked_durable_and_refuses_lost_state_and_links()
     -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(text)?;
         let path = dir.path().join("store");
-        assert!(Store::open(&path).is_err_and(|detail| detail.contains("aspen-init-store")));
-        Store::initialize(&path)?;
-        assert!(Store::initialize(&path).is_err_and(|detail| detail.contains("already")));
-        let store = Store::open(&path)?;
-        assert!(Store::open(&path).is_err_and(|detail| detail.contains("locked")));
+        assert!(Root::open(&path).is_err_and(|detail| detail.contains("aspen-init-store")));
+        Root::initialize(&path)?;
+        assert!(Root::initialize(&path).is_err_and(|detail| detail.contains("already")));
+        let store = Root::open(&path)?;
+        assert!(Root::open(&path).is_err_and(|detail| detail.contains("locked")));
         let mut state = store.load_state()?;
-        state.set_curated("user:shared".to_owned(), "0".repeat(32))?;
+        state.set_curated(
+            crate::parse_scope_id("user:shared").map_err(|error| error.to_string())?,
+            "0".repeat(32),
+        )?;
         store.save_state(&state)?;
         let bytes = b"artifact";
         let digest = super::super::sha256_hex(bytes);
@@ -677,7 +770,7 @@ mod tests {
         drop(store);
 
         // An object no committed record names is a crash orphan: removed.
-        let reopened = Store::open(&path)?;
+        let reopened = Root::open(&path)?;
         assert_eq!(reopened.swept().orphans, 1);
         assert!(reopened.read_object(&digest, 64).is_err());
         assert_eq!(
@@ -690,7 +783,7 @@ mod tests {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::write(&elsewhere, b"secret").map_err(text)?;
         let linked = super::super::sha256_hex(b"secret");
-        let store = Store::open(&path)?;
+        let store = Root::open(&path)?;
         std::os::unix::fs::symlink(&elsewhere, objects.join(&linked)).map_err(text)?;
         assert!(store.read_object(&linked, 64).is_err());
         drop(store);
@@ -698,9 +791,9 @@ mod tests {
 
         // Losing the relay directory, or only its state, is never a reset.
         std::fs::remove_file(path.join(RELAY_DIRECTORY).join(STATE_FILE)).map_err(text)?;
-        assert!(Store::open(&path).is_err_and(|detail| detail.contains("lost")));
+        assert!(Root::open(&path).is_err_and(|detail| detail.contains("lost")));
         std::fs::remove_dir_all(path.join(RELAY_DIRECTORY)).map_err(text)?;
-        assert!(Store::open(&path).is_err_and(|detail| detail.contains("not initialized")));
+        assert!(Root::open(&path).is_err_and(|detail| detail.contains("not initialized")));
         Ok(())
     }
 
@@ -708,7 +801,7 @@ mod tests {
     fn a_fifo_never_blocks_the_relay_and_a_symlinked_ancestor_is_refused() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(text)?;
         let path = dir.path().join("store");
-        Store::initialize(&path)?;
+        Root::initialize(&path)?;
         let digest = "a".repeat(64);
         let fifo = path
             .join(RELAY_DIRECTORY)
@@ -729,7 +822,7 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(dir.path(), &link).map_err(text)?;
         assert!(
-            Store::open(&link.join("store"))
+            Root::open(&link.join("store"))
                 .is_err_and(|detail| detail.contains("symlink or not a directory"))
         );
         Ok(())
@@ -741,8 +834,8 @@ mod tests {
         let path = dir.path().join("store");
         std::fs::create_dir_all(path.join("node-a")).map_err(text)?;
         std::fs::write(path.join("node-a").join("bundle.json"), b"{}").map_err(text)?;
-        assert!(Store::open(&path).is_err_and(|detail| detail.contains("phase-1")));
-        assert!(Store::initialize(&path).is_err_and(|detail| detail.contains("not empty")));
+        assert!(Root::open(&path).is_err_and(|detail| detail.contains("phase-1")));
+        assert!(Root::initialize(&path).is_err_and(|detail| detail.contains("not empty")));
         Ok(())
     }
 }

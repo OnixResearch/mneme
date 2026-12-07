@@ -3,6 +3,7 @@
 //! fixture, its scope isolation, its exclusion of forgotten artifacts, its
 //! authoritative-provenance rule, receipt validation, and derived-label
 //! isolation.
+#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 const SCOPE: &str = "project:oracle-lab";
 
@@ -42,10 +43,13 @@ fn id(number: u128) -> String {
     format!("{number:032x}")
 }
 
-fn digest(algorithm: &str, unit: &str) -> String {
+/// The repeating unit of a synthetic digest body.
+struct Unit<'a>(&'a str);
+
+fn digest(algorithm: &str, unit: Unit<'_>) -> String {
     let mut digits = String::new();
     while digits.len() < 64 {
-        digits.push_str(unit);
+        digits.push_str(unit.0);
     }
     let digits = digits.get(..64).unwrap_or_default();
     format!("{algorithm}:{digits}")
@@ -128,31 +132,57 @@ fn typed_properties(entries: &[(&str, serde_json::Value)]) -> serde_json::Value 
     dictionary(entries)
 }
 
-fn local_ref(target: &str, kind: &str) -> serde_json::Value {
-    named(
-        "local-ref",
-        vec![named("record-id", vec![string(target)]), symbol(kind)],
-    )
+/// The reference kind a local, pinned, or unresolved ref names.
+#[derive(Clone, Copy)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum RefKind {
+    Entity,
+    SourceRevision,
 }
 
-fn pinned_ref(target: &str, revision: &str, kind: &str) -> serde_json::Value {
+impl RefKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Entity => "entity",
+            Self::SourceRevision => "source-revision",
+        }
+    }
+}
+
+fn local_ref(target: &str, kind: RefKind) -> serde_json::Value {
     named(
-        "pinned-ref",
+        "local-ref",
         vec![
             named("record-id", vec![string(target)]),
-            named("revision-id", vec![string(revision)]),
-            symbol(kind),
+            symbol(kind.as_str()),
         ],
     )
 }
 
-fn unresolved_ref(target: &str, kind: &str, reason: &str) -> serde_json::Value {
+/// The revision a pinned ref names.
+struct Revision<'a>(&'a str);
+
+fn pinned_ref(target: &str, revision: Revision<'_>, kind: RefKind) -> serde_json::Value {
+    named(
+        "pinned-ref",
+        vec![
+            named("record-id", vec![string(target)]),
+            named("revision-id", vec![string(revision.0)]),
+            symbol(kind.as_str()),
+        ],
+    )
+}
+
+/// Why an unresolved ref cannot resolve.
+struct Reason<'a>(&'a str);
+
+fn unresolved_ref(target: &str, kind: RefKind, reason: Reason<'_>) -> serde_json::Value {
     named(
         "unresolved-ref",
         vec![
             named("record-id", vec![string(target)]),
-            symbol(kind),
-            string(reason),
+            symbol(kind.as_str()),
+            string(reason.0),
         ],
     )
 }
@@ -185,11 +215,14 @@ fn record(
     )
 }
 
+/// A human label for a seeded entity, a typed role beside the ids.
+struct Label<'a>(&'a str);
+
 fn entity_with(
     number: u128,
     scope: (&str, &str),
     entity_type: &str,
-    label: &str,
+    label: Label<'_>,
     properties: serde_json::Value,
 ) -> serde_json::Value {
     record(
@@ -198,7 +231,7 @@ fn entity_with(
         scope,
         dictionary(&[
             ("entity-type", symbol(entity_type)),
-            ("label", string(label)),
+            ("label", string(label.0)),
             ("properties", properties),
         ]),
     )
@@ -208,20 +241,22 @@ fn entity(
     number: u128,
     scope: (&str, &str),
     entity_type: &str,
-    label: &str,
+    label: Label<'_>,
     props: &[(&str, &str)],
 ) -> serde_json::Value {
     entity_with(number, scope, entity_type, label, properties(props))
 }
 
-/// Reuse a record's envelope with a new revision that names `predecessor`.
-fn revised_record(
-    mut record: serde_json::Value,
+/// The newest revision of a record and the revision it supersedes.
+struct RevisionChange {
     revision: u128,
     predecessor: u128,
-) -> serde_json::Value {
-    record["fields"][3] = named("revision-id", vec![string(&id(revision))]);
-    record["fields"][4] = named("revision-id", vec![string(&id(predecessor))]);
+}
+
+/// Reuse a record's envelope with a new revision that names `predecessor`.
+fn revised_record(mut record: serde_json::Value, change: RevisionChange) -> serde_json::Value {
+    record["fields"][3] = named("revision-id", vec![string(&id(change.revision))]);
+    record["fields"][4] = named("revision-id", vec![string(&id(change.predecessor))]);
     record
 }
 
@@ -245,10 +280,13 @@ fn relation(
     )
 }
 
+/// The idempotency key of a seeded workspace command.
+struct IdempotencyKey<'a>(&'a str);
+
 fn command(
     base: &str,
     (class, local): (&str, &str),
-    key: &str,
+    key: IdempotencyKey<'_>,
     records: Vec<serde_json::Value>,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -257,7 +295,7 @@ fn command(
         "baseRevision": base,
         "actor": "oracle-lab-author",
         "scope": { "class": class, "local": local },
-        "idempotencyKey": key,
+        "idempotencyKey": key.0,
         "records": records,
     })
 }
@@ -275,7 +313,7 @@ fn export(
         scope,
     ])?;
     let stdout = String::from_utf8(output.stdout)?;
-    let mut tuples = Vec::new();
+    let mut tuples = Vec::with_capacity(stdout.lines().count());
     for line in stdout.lines() {
         tuples.push(serde_json::from_str(line)?);
     }
@@ -285,29 +323,29 @@ fn export(
 
 fn ids(values: &serde_json::Value) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let array = values.as_array().ok_or_else(|| invalid("array"))?;
-    let mut ids = Vec::with_capacity(array.len());
-    for value in array {
-        ids.push(
-            value["id"]
-                .as_str()
-                .ok_or_else(|| invalid("id"))?
-                .to_owned(),
-        );
-    }
+    let ids = array
+        .iter()
+        .map(|value| -> Result<String, Box<dyn std::error::Error>> {
+            let text = value["id"].as_str().ok_or_else(|| invalid("id"))?;
+            Ok(text.to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(ids)
 }
 
 /// `(hypothesis, verdict, bridge, label)` of every tuple, in export order.
 fn keys(tuples: &[serde_json::Value]) -> Result<Vec<TupleKey>, Box<dyn std::error::Error>> {
-    let mut keys = Vec::with_capacity(tuples.len());
-    for tuple in tuples {
-        keys.push((
-            field(tuple, "/hypothesis/id")?.to_owned(),
-            field(tuple, "/verdict/id")?.to_owned(),
-            field(tuple, "/bridge/id")?.to_owned(),
-            field(tuple, "/label")?.to_owned(),
-        ));
-    }
+    let keys = tuples
+        .iter()
+        .map(|tuple| -> Result<TupleKey, Box<dyn std::error::Error>> {
+            Ok((
+                field(tuple, "/hypothesis/id")?.to_owned(),
+                field(tuple, "/verdict/id")?.to_owned(),
+                field(tuple, "/bridge/id")?.to_owned(),
+                field(tuple, "/label")?.to_owned(),
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(keys)
 }
 
@@ -372,7 +410,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
     assert_eq!(summary["workspaceRevision"], head(&root)?.as_str());
 
     // `falsified_under(H, C)`: exactly (H1, C30) and (H5, C31).
-    let mut falsified_under = Vec::new();
+    let mut falsified_under = Vec::with_capacity(tuples.len());
     for tuple in &tuples {
         for context in ids(&tuple["derived"]["falsified_under"])? {
             falsified_under.push((field(tuple, "/hypothesis/id")?.to_owned(), context));
@@ -381,7 +419,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
     assert_eq!(falsified_under, vec![(id(1), id(0x1e)), (id(5), id(0x1f))]);
 
     // `open_hypothesis`: only the inconclusive H3 among verdict-bearing ones.
-    let mut open = Vec::new();
+    let mut open = Vec::with_capacity(tuples.len());
     for tuple in &tuples {
         if tuple["derived"]["open_hypothesis"] == true {
             open.push(field(tuple, "/hypothesis/label")?.to_owned());
@@ -390,7 +428,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
     assert_eq!(open, vec!["Cache eviction is neutral for retrieval"]);
 
     // `unblocked_retest_candidate(H, B, X)`: X2 already retested H1.
-    let mut candidates = Vec::new();
+    let mut candidates = Vec::with_capacity(tuples.len());
     for tuple in &tuples {
         let items = tuple["derived"]["unblocked_retest_candidate"]
             .as_array()
@@ -427,7 +465,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
             "id": id(0x28),
             "label": "Verdict 1",
             "oracle_kind": "counterexample-search",
-            "artifact_digest": digest("sha256", "a1"),
+            "artifact_digest": digest("sha256", Unit("a1")),
             "outcome": "falsified",
             "boundary_conditions": "context length >= 1M tokens",
             "status": "unreviewed",
@@ -442,11 +480,11 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
     assert_eq!(first["precondition"][0]["context"]["id"], id(0x1e));
     assert_eq!(first["failure_mode"][0]["failure_mode"]["id"], id(0x33));
     assert_eq!(first["mitigation"][0]["unblocker"]["id"], id(0x14));
-    let mut mitigates = Vec::new();
-    for edge in first["mitigates"]
+    let edges = first["mitigates"]
         .as_array()
-        .ok_or_else(|| invalid("mitigates"))?
-    {
+        .ok_or_else(|| invalid("mitigates"))?;
+    let mut mitigates = Vec::with_capacity(edges.len());
+    for edge in edges {
         mitigates.push(field(edge, "/unblocker/id")?.to_owned());
     }
     assert_eq!(mitigates, vec![id(0x14), id(0x15)]);
@@ -526,9 +564,9 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() -
     let temp = tempfile::tempdir()?;
     let root = seeded(temp.path())?;
     let other = ("project", "other-lab");
-    let hypothesis = || local_ref(&id(0x301), "entity");
-    let valid = digest("sha256", "d");
-    let valid_other = digest("sha256", "e");
+    let hypothesis = || local_ref(&id(0x301), RefKind::Entity);
+    let valid = digest("sha256", Unit("d"));
+    let valid_other = digest("sha256", Unit("e"));
     commit(
         &root,
         temp.path(),
@@ -536,14 +574,14 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() -
         &command(
             &head(&root)?,
             other,
-            "other-lab-seed",
+            IdempotencyKey("other-lab-seed"),
             vec![
-                entity(0x301, other, "hypothesis", "Private hypothesis", &[]),
+                entity(0x301, other, "hypothesis", Label("Private hypothesis"), &[]),
                 entity(
                     0x302,
                     other,
                     "oracle_verdict",
-                    "Private verdict",
+                    Label("Private verdict"),
                     &[
                         ("oracle_kind", "lean-proof"),
                         ("artifact_digest", valid.as_str()),
@@ -555,7 +593,7 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() -
                     0x303,
                     other,
                     "oracle_verdict",
-                    "Mislabelled verdict",
+                    Label("Mislabelled verdict"),
                     &[
                         ("oracle_kind", "lean-proof"),
                         ("artifact_digest", valid_other.as_str()),
@@ -566,14 +604,14 @@ fn oracle_verdict_export_reads_only_its_scope_and_withholds_invalid_verdicts() -
                     0x304,
                     other,
                     "verifies",
-                    local_ref(&id(0x302), "entity"),
+                    local_ref(&id(0x302), RefKind::Entity),
                     hypothesis(),
                 ),
                 relation(
                     0x305,
                     other,
                     "falsifies",
-                    local_ref(&id(0x303), "entity"),
+                    local_ref(&id(0x303), RefKind::Entity),
                     hypothesis(),
                 ),
             ],
@@ -642,13 +680,13 @@ fn oracle_verdict_export_excludes_labels_whose_artifact_was_forgotten() -> TestR
         &command(
             &head(&root)?,
             lab,
-            "artifact-link",
+            IdempotencyKey("artifact-link"),
             vec![relation(
                 0x200,
                 lab,
                 "artifact_source",
-                local_ref(&id(0x2d), "entity"),
-                local_ref(&source, "source-revision"),
+                local_ref(&id(0x2d), RefKind::Entity),
+                local_ref(&source, RefKind::SourceRevision),
             )],
         ),
     )?;
@@ -738,7 +776,7 @@ fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> T
         .ok_or_else(|| invalid("source record"))?
         .to_owned();
     let lab = ("project", "oracle-lab");
-    let observer_digest = digest("blake3", "6");
+    let observer_digest = digest("blake3", Unit("6"));
     commit(
         &root,
         temp.path(),
@@ -746,13 +784,13 @@ fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> T
         &command(
             &head(&root)?,
             lab,
-            "h5-observer",
+            IdempotencyKey("h5-observer"),
             vec![
                 entity(
                     0x406,
                     lab,
                     "oracle_verdict",
-                    "Observation receipt",
+                    Label("Observation receipt"),
                     &[
                         ("oracle_kind", "counterexample-search"),
                         ("artifact_digest", observer_digest.as_str()),
@@ -764,8 +802,8 @@ fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> T
                     0x416,
                     lab,
                     "inconclusive_for",
-                    local_ref(&id(0x406), "entity"),
-                    local_ref(&id(5), "entity"),
+                    local_ref(&id(0x406), RefKind::Entity),
+                    local_ref(&id(5), RefKind::Entity),
                 ),
             ],
         ),
@@ -780,13 +818,13 @@ fn oracle_verdict_export_decides_forgetting_from_authoritative_provenance() -> T
         &command(
             &head(&root)?,
             lab,
-            "late-artifact-link",
+            IdempotencyKey("late-artifact-link"),
             vec![relation(
                 0x200,
                 lab,
                 "artifact_source",
-                local_ref(&id(0x2d), "entity"),
-                local_ref(&source, "source-revision"),
+                local_ref(&id(0x2d), RefKind::Entity),
+                local_ref(&source, RefKind::SourceRevision),
             )],
         ),
     )?;
@@ -909,9 +947,9 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = seeded(temp.path())?;
     let lab = ("project", "oracle-lab");
-    let valid = digest("sha256", "d");
-    let unknown_algorithm = digest("md5", "a");
-    let hypothesis = || local_ref(&id(3), "entity");
+    let valid = digest("sha256", Unit("d"));
+    let unknown_algorithm = digest("md5", Unit("a"));
+    let hypothesis = || local_ref(&id(3), RefKind::Entity);
     commit(
         &root,
         temp.path(),
@@ -919,13 +957,13 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
         &command(
             &head(&root)?,
             lab,
-            "invalid-receipts",
+            IdempotencyKey("invalid-receipts"),
             vec![
                 entity(
                     0x401,
                     lab,
                     "oracle_verdict",
-                    "Truncated digest",
+                    Label("Truncated digest"),
                     &[
                         ("oracle_kind", "counterexample-search"),
                         ("artifact_digest", "sha256:ff"),
@@ -936,14 +974,14 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
                     0x411,
                     lab,
                     "verifies",
-                    local_ref(&id(0x401), "entity"),
+                    local_ref(&id(0x401), RefKind::Entity),
                     hypothesis(),
                 ),
                 entity(
                     0x402,
                     lab,
                     "oracle_verdict",
-                    "Unknown algorithm",
+                    Label("Unknown algorithm"),
                     &[
                         ("oracle_kind", "lean-proof"),
                         ("artifact_digest", unknown_algorithm.as_str()),
@@ -954,14 +992,14 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
                     0x412,
                     lab,
                     "verifies",
-                    local_ref(&id(0x402), "entity"),
+                    local_ref(&id(0x402), RefKind::Entity),
                     hypothesis(),
                 ),
                 entity_with(
                     0x403,
                     lab,
                     "oracle_verdict",
-                    "Non-text kind",
+                    Label("Non-text kind"),
                     typed_properties(&[
                         ("oracle_kind", serde_json::json!({ "t": "int", "v": "7" })),
                         ("artifact_digest", string(valid.as_str())),
@@ -972,14 +1010,14 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
                     0x413,
                     lab,
                     "verifies",
-                    local_ref(&id(0x403), "entity"),
+                    local_ref(&id(0x403), RefKind::Entity),
                     hypothesis(),
                 ),
                 entity(
                     0x404,
                     lab,
                     "oracle_verdict",
-                    "Non-source citation",
+                    Label("Non-source citation"),
                     &[
                         ("oracle_kind", "model-check"),
                         ("artifact_digest", valid.as_str()),
@@ -990,21 +1028,21 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
                     0x414,
                     lab,
                     "inconclusive_for",
-                    local_ref(&id(0x404), "entity"),
+                    local_ref(&id(0x404), RefKind::Entity),
                     hypothesis(),
                 ),
                 relation(
                     0x424,
                     lab,
                     "artifact_source",
-                    local_ref(&id(0x404), "entity"),
-                    local_ref(&id(1), "entity"),
+                    local_ref(&id(0x404), RefKind::Entity),
+                    local_ref(&id(1), RefKind::Entity),
                 ),
                 entity_with(
                     0x405,
                     lab,
                     "oracle_verdict",
-                    "Non-text digest",
+                    Label("Non-text digest"),
                     typed_properties(&[
                         ("oracle_kind", string("lean-proof")),
                         (
@@ -1018,7 +1056,7 @@ fn oracle_verdict_export_rejects_invalid_receipts() -> TestResult {
                     0x415,
                     lab,
                     "verifies",
-                    local_ref(&id(0x405), "entity"),
+                    local_ref(&id(0x405), RefKind::Entity),
                     hypothesis(),
                 ),
             ],
@@ -1066,7 +1104,7 @@ fn oracle_verdict_export_redacts_out_of_scope_bridge_endpoints() -> TestResult {
     let root = seeded(temp.path())?;
     let other = ("project", "other-lab");
     let lab = ("project", "oracle-lab");
-    let other_digest = digest("sha256", "d");
+    let other_digest = digest("sha256", Unit("d"));
     commit(
         &root,
         temp.path(),
@@ -1074,12 +1112,12 @@ fn oracle_verdict_export_redacts_out_of_scope_bridge_endpoints() -> TestResult {
         &command(
             &head(&root)?,
             other,
-            "other-endpoint",
+            IdempotencyKey("other-endpoint"),
             vec![entity(
                 0x301,
                 other,
                 "oracle_verdict",
-                "Private endpoint",
+                Label("Private endpoint"),
                 &[
                     ("oracle_kind", "lean-proof"),
                     ("artifact_digest", other_digest.as_str()),
@@ -1095,13 +1133,13 @@ fn oracle_verdict_export_redacts_out_of_scope_bridge_endpoints() -> TestResult {
         &command(
             &head(&root)?,
             lab,
-            "cross-scope-bridge",
+            IdempotencyKey("cross-scope-bridge"),
             vec![relation(
                 0x420,
                 lab,
                 "verifies",
-                local_ref(&id(0x301), "entity"),
-                local_ref(&id(1), "entity"),
+                local_ref(&id(0x301), RefKind::Entity),
+                local_ref(&id(1), RefKind::Entity),
             )],
         ),
     )?;
@@ -1177,13 +1215,17 @@ fn oracle_verdict_export_checks_revision_pinned_citations() -> TestResult {
         &command(
             &head(&root)?,
             lab,
-            "pinned-artifact-link",
+            IdempotencyKey("pinned-artifact-link"),
             vec![relation(
                 0x210,
                 lab,
                 "artifact_source",
-                local_ref(&id(0x2d), "entity"),
-                pinned_ref(&source, &source_revision, "source-revision"),
+                local_ref(&id(0x2d), RefKind::Entity),
+                pinned_ref(
+                    &source,
+                    Revision(source_revision.as_str()),
+                    RefKind::SourceRevision,
+                ),
             )],
         ),
     )?;
@@ -1216,13 +1258,17 @@ fn oracle_verdict_export_checks_revision_pinned_citations() -> TestResult {
         &command(
             &head(&root)?,
             lab,
-            "second-pinned-artifact-link",
+            IdempotencyKey("second-pinned-artifact-link"),
             vec![relation(
                 0x211,
                 lab,
                 "artifact_source",
-                local_ref(&id(0x2a), "entity"),
-                pinned_ref(&source, &source_revision, "source-revision"),
+                local_ref(&id(0x2a), RefKind::Entity),
+                pinned_ref(
+                    &source,
+                    Revision(source_revision.as_str()),
+                    RefKind::SourceRevision,
+                ),
             )],
         ),
     )?;
@@ -1292,14 +1338,14 @@ fn oracle_verdict_export_withholds_a_bridge_pinned_to_another_revision() -> Test
     let lab = ("project", "oracle-lab");
     let first_revision = 0x311 | 0xe000_0000;
     let second_revision = 0x312 | 0xe000_0000;
-    let first_digest = digest("sha256", "f");
-    let second_digest = digest("sha256", "9");
+    let first_digest = digest("sha256", Unit("f"));
+    let second_digest = digest("sha256", Unit("9"));
     let verdict = |digest: &str| {
         entity(
             0x311,
             lab,
             "oracle_verdict",
-            "Pinned verdict",
+            Label("Pinned verdict"),
             &[
                 ("oracle_kind", "model-check"),
                 ("artifact_digest", digest),
@@ -1314,16 +1360,26 @@ fn oracle_verdict_export_withholds_a_bridge_pinned_to_another_revision() -> Test
         &command(
             &head(&root)?,
             lab,
-            "pinned-bridge",
+            IdempotencyKey("pinned-bridge"),
             vec![
-                entity(0x62, lab, "hypothesis", "Pinned bridge hypothesis", &[]),
+                entity(
+                    0x62,
+                    lab,
+                    "hypothesis",
+                    Label("Pinned bridge hypothesis"),
+                    &[],
+                ),
                 verdict(first_digest.as_str()),
                 relation(
                     0x510,
                     lab,
                     "verifies",
-                    pinned_ref(&id(0x311), &id(first_revision), "entity"),
-                    local_ref(&id(0x62), "entity"),
+                    pinned_ref(
+                        &id(0x311),
+                        Revision(id(first_revision).as_str()),
+                        RefKind::Entity,
+                    ),
+                    local_ref(&id(0x62), RefKind::Entity),
                 ),
             ],
         ),
@@ -1349,14 +1405,21 @@ fn oracle_verdict_export_withholds_a_bridge_pinned_to_another_revision() -> Test
     // bridge still pins the old receipt, so exact attribution is impossible.
     let revised = revised_record(
         verdict(second_digest.as_str()),
-        second_revision,
-        first_revision,
+        RevisionChange {
+            revision: second_revision,
+            predecessor: first_revision,
+        },
     );
     commit(
         &root,
         temp.path(),
         "revised-verdict",
-        &command(&head(&root)?, lab, "revised-verdict", vec![revised]),
+        &command(
+            &head(&root)?,
+            lab,
+            IdempotencyKey("revised-verdict"),
+            vec![revised],
+        ),
     )?;
 
     let (tuples, summary) = export(&root, SCOPE)?;
@@ -1383,27 +1446,27 @@ fn unresolved_provenance_citations_are_refused_at_admission() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = seeded(temp.path())?;
     let lab = ("project", "oracle-lab");
-    let verdict_digest = digest("sha256", "e");
+    let verdict_digest = digest("sha256", Unit("e"));
     let file = temp.path().join("unresolved-admission.json");
     std::fs::write(
         &file,
         command(
             &head(&root)?,
             lab,
-            "unresolved-admission",
+            IdempotencyKey("unresolved-admission"),
             vec![
                 entity(
                     0x63,
                     lab,
                     "hypothesis",
-                    "Unresolved admission hypothesis",
+                    Label("Unresolved admission hypothesis"),
                     &[],
                 ),
                 entity(
                     0x313,
                     lab,
                     "oracle_verdict",
-                    "Unresolved admission verdict",
+                    Label("Unresolved admission verdict"),
                     &[
                         ("oracle_kind", "model-check"),
                         ("artifact_digest", verdict_digest.as_str()),
@@ -1414,8 +1477,12 @@ fn unresolved_provenance_citations_are_refused_at_admission() -> TestResult {
                     0x520,
                     lab,
                     "artifact_source",
-                    unresolved_ref(&id(0x313), "entity", "archive reference cannot be resolved"),
-                    local_ref(&id(0x63), "entity"),
+                    unresolved_ref(
+                        &id(0x313),
+                        RefKind::Entity,
+                        Reason("archive reference cannot be resolved"),
+                    ),
+                    local_ref(&id(0x63), RefKind::Entity),
                 ),
             ],
         )
@@ -1441,8 +1508,8 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
     let temp = tempfile::tempdir()?;
     let root = seeded(temp.path())?;
     let lab = ("project", "oracle-lab");
-    let inconclusive_digest = digest("sha256", "c");
-    let falsified_digest = digest("blake3", "b");
+    let inconclusive_digest = digest("sha256", Unit("c"));
+    let falsified_digest = digest("blake3", Unit("b"));
     commit(
         &root,
         temp.path(),
@@ -1450,14 +1517,14 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
         &command(
             &head(&root)?,
             lab,
-            "closure",
+            IdempotencyKey("closure"),
             vec![
-                entity(0x60, lab, "hypothesis", "Closure hypothesis", &[]),
+                entity(0x60, lab, "hypothesis", Label("Closure hypothesis"), &[]),
                 entity(
                     0x470,
                     lab,
                     "oracle_verdict",
-                    "Inconclusive observation",
+                    Label("Inconclusive observation"),
                     &[
                         ("oracle_kind", "model-check"),
                         ("artifact_digest", inconclusive_digest.as_str()),
@@ -1468,7 +1535,7 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
                     0x471,
                     lab,
                     "oracle_verdict",
-                    "Falsifying run",
+                    Label("Falsifying run"),
                     &[
                         ("oracle_kind", "counterexample-search"),
                         ("artifact_digest", falsified_digest.as_str()),
@@ -1479,15 +1546,15 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
                     0x480,
                     lab,
                     "inconclusive_for",
-                    local_ref(&id(0x470), "entity"),
-                    local_ref(&id(0x60), "entity"),
+                    local_ref(&id(0x470), RefKind::Entity),
+                    local_ref(&id(0x60), RefKind::Entity),
                 ),
                 relation(
                     0x481,
                     lab,
                     "falsifies",
-                    local_ref(&id(0x471), "entity"),
-                    local_ref(&id(0x60), "entity"),
+                    local_ref(&id(0x471), RefKind::Entity),
+                    local_ref(&id(0x60), RefKind::Entity),
                 ),
             ],
         ),

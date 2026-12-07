@@ -28,6 +28,11 @@
 #     curatedScopes = [ "project:lab" ];
 #   };
 #
+# Then provision the relay store once, explicitly, before the relay can start:
+#
+#   systemctl start mneme-aspen-init-store.service
+#   systemctl start mneme-aspen-relay.service
+#
 # Authority references are public names, not secrets: the relay binds each one
 # to the peer's kernel-reported user id (`uid`, where "relay" is the relay's
 # own dynamic user, which the curator unit shares), and to explicit operations
@@ -47,20 +52,23 @@
 # every request is still checked against the peer's `SO_PEERCRED` uid and its
 # grant. The state directory stays `0700` beneath systemd's root-only
 # `/var/lib/private`, so the group gains no access to the store or workspace.
+# The socket must be a direct child of the runtime directory: the relay
+# creates any missing socket parent `0700`, which the group could not
+# traverse, so nested socket paths are refused at evaluation time.
 #
-# Store initialization is a first-install step, never a restart side effect.
-# The relay unit initializes the store automatically only on a genuinely
-# fresh install: when neither the store nor the workspace exists. The store
-# is initialized before the workspace, so an interrupted first start is still
-# fresh on the next one. If the workspace exists but the store path is gone
-# (lost, deleted, or a changed `store` option), the relay refuses to start
-# rather than silently re-initializing and forgetting its barriers (the
-# acknowledged eligibility floor). Recover by restoring the store from backup;
-# or, deliberately accepting an empty store, run
+# Store initialization is an explicit operator step, never a start or restart
+# side effect. The relay unit never creates a store: whenever the store path
+# is absent it refuses to start, because a missing store cannot tell a first
+# installation from the loss of the whole state directory (store and
+# workspace both live under it), and silently initializing one would forget
+# every recorded barrier (the acknowledged eligibility floor). Provision a new
+# relay, or deliberately accept an empty store after a loss, with
 # `systemctl start mneme-aspen-init-store.service` (it refuses an existing,
-# non-empty store), then `systemctl restart mneme-aspen-relay.service` and
-# re-push from every device. If the store exists but its relay state is gone,
-# the relay likewise refuses to start; move the store aside before using the
+# non-empty store), then `systemctl start mneme-aspen-relay.service`; after a
+# loss, re-push from every device. Otherwise recover by restoring the store
+# from backup. The relay initializes only an absent workspace, and only once
+# the store exists. If the store exists but its relay state is gone, the
+# relay likewise refuses to start; move the store aside before using the
 # init unit.
 {
   config,
@@ -198,23 +206,20 @@ let
     cfg.store
   ];
 
-  # Fresh install only: both the store and the workspace are absent. The
-  # store is initialized first, so a start interrupted after it is still
-  # completed by the workspace step and never re-initializes the store.
+  # Never initializes the store: an absent store is refused on every start,
+  # first installation included (provision it with the init unit). Only an
+  # absent workspace is initialized, and only beside an existing store.
   prepareState = pkgs.writeShellScript "mneme-aspen-prepare" ''
     set -eu
     store=${lib.escapeShellArg cfg.store}
     workspace=${lib.escapeShellArg cfg.workspace}
     if [ ! -e "$store" ]; then
-      if [ -e "$workspace" ]; then
-        echo "mneme-aspen: relay store $store is missing but workspace $workspace exists." >&2
-        echo "mneme-aspen: refusing to re-initialize the store on restart: that would forget every recorded barrier." >&2
-        echo "mneme-aspen: restore the store from backup, or deliberately initialize an empty one with" >&2
-        echo "mneme-aspen:   systemctl start mneme-aspen-init-store.service" >&2
-        echo "mneme-aspen: then restart mneme-aspen-relay.service and re-push from every device." >&2
-        exit 1
-      fi
-      ${lib.escapeShellArg mneme} exchange aspen-init-store --store "$store" > /dev/null
+      echo "mneme-aspen: relay store $store does not exist; the relay never initializes one on start." >&2
+      echo "mneme-aspen: a missing store cannot be told apart from lost state, and a new one would forget every recorded barrier." >&2
+      echo "mneme-aspen: restore the store from backup, or provision (or deliberately reset to) an empty one with" >&2
+      echo "mneme-aspen:   systemctl start mneme-aspen-init-store.service" >&2
+      echo "mneme-aspen: then start mneme-aspen-relay.service; after a loss, re-push from every device." >&2
+      exit 1
     fi
     if [ ! -e "$workspace" ]; then
       ${lib.escapeShellArg mneme} workspace init "$workspace" > /dev/null
@@ -294,7 +299,11 @@ in
     socket = lib.mkOption {
       type = lib.types.str;
       default = "${runtimeRoot}/aspen.sock";
-      description = "Unix socket the relay listens on: a normalized path strictly below `${runtimeRoot}`.";
+      description = ''
+        Unix socket the relay listens on: a single normalized name directly
+        inside `${runtimeRoot}` (no subdirectory, whose `0700` parent would
+        keep `socketGroup` members out).
+      '';
     };
 
     grants = lib.mkOption {
@@ -428,8 +437,10 @@ in
             message = "services.mneme.aspenCurator workspace and store must be disjoint (neither may contain the other)";
           }
           {
-            assertion = isBelow runtimeRoot cfg.socket;
-            message = "services.mneme.aspenCurator.socket must be a normalized path strictly below ${runtimeRoot}";
+            # A nested socket's missing parents are created `0700` by the
+            # relay, which `socketGroup` members cannot traverse.
+            assertion = builtins.match "${lib.escapeRegex runtimeRoot}/${component}" cfg.socket != null;
+            message = "services.mneme.aspenCurator.socket must be a direct child of ${runtimeRoot} (one normalized name, no subdirectory)";
           }
           {
             assertion = cfg.grants != [ ] || cfg.legacyUnauthenticatedExchange;
@@ -479,8 +490,9 @@ in
               RuntimeDirectory = "mneme-aspen";
               RuntimeDirectoryMode = if cfg.socketGroup != null then "0710" else "0700";
               # A shell script, so its arguments are shell-escaped; the unit
-              # line names only the script's store path. It initializes state
-              # only on a fresh install and refuses a lost store.
+              # line names only the script's store path. It refuses an absent
+              # store on every start (provisioning uses the init unit) and
+              # initializes only an absent workspace.
               ExecStartPre = prepareState;
               ExecStart = relayCommand;
               Restart = "on-failure";
@@ -491,11 +503,12 @@ in
             };
         };
 
-        # The explicit, operator-started store initialization for recovery:
-        # never pulled in by another unit. `aspen-init-store` refuses a store
-        # that already holds anything, so it cannot reset a live store.
+        # The explicit, operator-started store initialization, for first
+        # provisioning and for deliberate recovery: never pulled in by another
+        # unit. `aspen-init-store` refuses a store that already holds
+        # anything, so it cannot reset a live store.
         systemd.services.mneme-aspen-init-store = {
-          description = "Initialize an empty Mneme Aspen relay store (explicit recovery step)";
+          description = "Initialize an empty Mneme Aspen relay store (explicit provisioning and recovery step)";
           conflicts = [ "mneme-aspen-relay.service" ];
           serviceConfig = hardening // {
             Type = "oneshot";

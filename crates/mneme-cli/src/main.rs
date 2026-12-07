@@ -1589,9 +1589,9 @@ fn now_rfc3339() -> Option<String> {
     clock::wall_rfc3339()
 }
 
-/// The CLI's one ambient-clock boundary: report timestamps read the wall
-/// clock here, and relay frame, connect and child deadlines read the
-/// monotonic clock here. Nothing else in the CLI reads either clock directly.
+/// The CLI's shared ambient-clock boundary: report timestamps read the wall
+/// clock here, and the relay's frame, connect and child deadlines and the
+/// page-conversion tool timeout read the monotonic clock here.
 pub(crate) mod clock {
     /// The wall-clock instant as RFC 3339, or `None` before the Unix epoch.
     #[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
@@ -1603,8 +1603,9 @@ pub(crate) mod clock {
         Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
     }
 
-    /// The monotonic instant deadlines are measured against.
-    #[allow(unknown_lints, ambient_clock)] // relay deadline clock boundary
+    /// The monotonic instant deadlines are measured against: relay frame,
+    /// connect and child deadlines, and the page-conversion tool timeout.
+    #[allow(unknown_lints, ambient_clock)] // the CLI's one monotonic deadline clock boundary
     pub(crate) fn monotonic_now() -> std::time::Instant {
         std::time::Instant::now()
     }

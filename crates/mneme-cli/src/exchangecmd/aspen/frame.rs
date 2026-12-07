@@ -17,14 +17,15 @@ const READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Why a frame could not be read or written.
 #[derive(Debug)]
-pub(super) enum FrameError {
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub(super) enum Fault {
     /// The peer closed the connection before sending any byte.
     Closed,
     /// The frame was refused; the detail names why.
     Refused(String),
 }
 
-impl std::fmt::Display for FrameError {
+impl std::fmt::Display for Fault {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Closed => formatter.write_str("connection closed before a frame"),
@@ -33,12 +34,64 @@ impl std::fmt::Display for FrameError {
     }
 }
 
-fn remaining(deadline: std::time::Instant) -> Result<std::time::Duration, FrameError> {
+fn remaining(deadline: std::time::Instant) -> Result<std::time::Duration, Fault> {
     let left = deadline.saturating_duration_since(crate::clock::monotonic_now());
     if left.is_zero() {
-        return Err(FrameError::Refused("frame deadline expired".to_owned()));
+        return Err(Fault::Refused("frame deadline expired".to_owned()));
     }
     Ok(left)
+}
+
+fn expired(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn ended_early(frame: &[u8]) -> Fault {
+    if frame.is_empty() {
+        Fault::Closed
+    } else {
+        Fault::Refused("frame ended without its terminating newline".to_owned())
+    }
+}
+
+fn unterminated(max_bytes: usize) -> Fault {
+    Fault::Refused(format!("frame is not terminated within {max_bytes} bytes"))
+}
+
+/// The bytes of `received` before a terminating newline, if it carries one
+/// and nothing after it.
+fn body_before_newline(received: &[u8], read: usize) -> Option<Result<&[u8], Fault>> {
+    let newline = received.iter().position(|byte| *byte == b'\n')?;
+    if newline.saturating_add(1) != read {
+        return Some(Err(Fault::Refused(
+            "bytes follow the frame's terminating newline".to_owned(),
+        )));
+    }
+    Some(Ok(received.get(..newline).unwrap_or_default()))
+}
+
+fn read_some(
+    stream: &mut std::os::unix::net::UnixStream,
+    chunk: &mut [u8],
+    deadline: std::time::Instant,
+) -> Result<usize, Fault> {
+    loop {
+        let left = remaining(deadline)?;
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|error| Fault::Refused(format!("arm read deadline: {error}")))?;
+        match stream.read(chunk) {
+            Ok(read) => return Ok(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if expired(&error) => {
+                return Err(Fault::Refused("frame deadline expired".to_owned()));
+            }
+            Err(error) => return Err(Fault::Refused(format!("read error: {error}"))),
+        }
+    }
 }
 
 /// Read exactly one newline-terminated frame (without its newline).
@@ -46,62 +99,54 @@ pub(super) fn read(
     stream: &mut std::os::unix::net::UnixStream,
     deadline: std::time::Instant,
     max_bytes: usize,
-) -> Result<String, FrameError> {
+) -> Result<String, Fault> {
     let mut frame = Vec::new();
     let mut chunk = vec![0_u8; READ_CHUNK_BYTES];
     loop {
-        let left = remaining(deadline)?;
-        stream
-            .set_read_timeout(Some(left))
-            .map_err(|error| FrameError::Refused(format!("arm read deadline: {error}")))?;
-        let read = match stream.read(&mut chunk) {
-            Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Err(FrameError::Refused("frame deadline expired".to_owned()));
-            }
-            Err(error) => return Err(FrameError::Refused(format!("read error: {error}"))),
-        };
+        let read = read_some(stream, &mut chunk, deadline)?;
         if read == 0 {
-            if frame.is_empty() {
-                return Err(FrameError::Closed);
-            }
-            return Err(FrameError::Refused(
-                "frame ended without its terminating newline".to_owned(),
-            ));
+            return Err(ended_early(&frame));
         }
         let received = chunk.get(..read).unwrap_or_default();
-        if let Some(newline) = received.iter().position(|byte| *byte == b'\n') {
-            if newline.saturating_add(1) != read {
-                return Err(FrameError::Refused(
-                    "bytes follow the frame's terminating newline".to_owned(),
-                ));
-            }
-            frame.extend_from_slice(received.get(..newline).unwrap_or_default());
+        if let Some(body) = body_before_newline(received, read) {
+            frame.extend_from_slice(body?);
             return finish(frame, max_bytes);
         }
         frame.extend_from_slice(received);
         if frame.len() >= max_bytes {
-            return Err(FrameError::Refused(format!(
-                "frame is not terminated within {max_bytes} bytes"
-            )));
+            return Err(unterminated(max_bytes));
         }
     }
 }
 
-fn finish(frame: Vec<u8>, max_bytes: usize) -> Result<String, FrameError> {
+fn finish(frame: Vec<u8>, max_bytes: usize) -> Result<String, Fault> {
     // The cap counts the terminating newline.
     if frame.len() >= max_bytes {
-        return Err(FrameError::Refused(format!(
-            "frame is not terminated within {max_bytes} bytes"
-        )));
+        return Err(unterminated(max_bytes));
     }
-    String::from_utf8(frame).map_err(|_| FrameError::Refused("frame is not UTF-8 text".to_owned()))
+    String::from_utf8(frame).map_err(|_| Fault::Refused("frame is not UTF-8 text".to_owned()))
+}
+
+fn write_some(
+    stream: &mut std::os::unix::net::UnixStream,
+    bytes: &[u8],
+    deadline: std::time::Instant,
+) -> Result<usize, Fault> {
+    loop {
+        let left = remaining(deadline)?;
+        stream
+            .set_write_timeout(Some(left))
+            .map_err(|error| Fault::Refused(format!("arm write deadline: {error}")))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(Fault::Refused("peer stopped reading".to_owned())),
+            Ok(written) => return Ok(written),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if expired(&error) => {
+                return Err(Fault::Refused("frame deadline expired".to_owned()));
+            }
+            Err(error) => return Err(Fault::Refused(format!("write error: {error}"))),
+        }
+    }
 }
 
 /// Write one frame plus its newline before `deadline`.
@@ -110,40 +155,24 @@ pub(super) fn write(
     deadline: std::time::Instant,
     frame: &str,
     max_bytes: usize,
-) -> Result<(), FrameError> {
+) -> Result<(), Fault> {
     if frame.contains('\n') || frame.len() >= max_bytes {
-        return Err(FrameError::Refused(format!(
+        return Err(Fault::Refused(format!(
             "outgoing frame must be one line under {max_bytes} bytes"
         )));
     }
     let mut pending = Vec::with_capacity(frame.len().saturating_add(1));
     pending.extend_from_slice(frame.as_bytes());
     pending.push(b'\n');
-    let mut offset = 0_usize;
-    while offset < pending.len() {
-        let left = remaining(deadline)?;
-        stream
-            .set_write_timeout(Some(left))
-            .map_err(|error| FrameError::Refused(format!("arm write deadline: {error}")))?;
-        let rest = pending.get(offset..).unwrap_or_default();
-        match stream.write(rest) {
-            Ok(0) => return Err(FrameError::Refused("peer stopped reading".to_owned())),
-            Ok(written) => offset = offset.saturating_add(written),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Err(FrameError::Refused("frame deadline expired".to_owned()));
-            }
-            Err(error) => return Err(FrameError::Refused(format!("write error: {error}"))),
-        }
+    let mut offset_bytes = 0_usize;
+    while offset_bytes < pending.len() {
+        let rest = pending.get(offset_bytes..).unwrap_or_default();
+        let written = write_some(stream, rest, deadline)?;
+        offset_bytes = offset_bytes.saturating_add(written);
     }
     stream
         .flush()
-        .map_err(|error| FrameError::Refused(format!("flush error: {error}")))
+        .map_err(|error| Fault::Refused(format!("flush error: {error}")))
 }
 
 /// The top-level object keys of `text`, refusing a duplicate key at any depth.
@@ -268,7 +297,7 @@ mod tests {
         drop(reader);
         trickle.join().map_err(|_| "trickle thread panicked")?;
         assert!(
-            matches!(&outcome, Err(FrameError::Refused(detail)) if detail.contains("deadline")),
+            matches!(&outcome, Err(Fault::Refused(detail)) if detail.contains("deadline")),
             "{outcome:?}"
         );
         assert!(
@@ -295,7 +324,7 @@ mod tests {
             drop(writer);
             let outcome = read(&mut reader, far, 16);
             assert!(
-                matches!(&outcome, Err(FrameError::Refused(detail)) if detail.contains(expected)),
+                matches!(&outcome, Err(Fault::Refused(detail)) if detail.contains(expected)),
                 "{bytes:?}: {outcome:?}"
             );
         }

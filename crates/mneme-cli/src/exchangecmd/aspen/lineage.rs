@@ -3,7 +3,7 @@
 //! Every committed workspace revision appends one leaf
 //! `(sequence, revision, manifest digest, eligibility generation)` to the
 //! workspace's append-only RFC 6962 history tree (`mneme-store`). A
-//! [`Lineage`] names a tree of `treeSize` leaves by its root and carries the
+//! [`TreeHead`] (a lineage) names a tree of `treeSize` leaves by its root and carries the
 //! audit path proving that the tree's last leaf is exactly one declared
 //! head digest, committed at `tipGeneration`; the declared eligibility
 //! generation may be higher, since a barrier advances the generation without
@@ -24,9 +24,10 @@ const MAX_TIP_GENERATION_SEARCH: u64 = 65_536;
 /// A workspace history tree, bound to the head at its tip.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Lineage {
-    /// Leaves (committed revisions) in the tree.
-    pub(crate) tree_size: u64,
+pub(crate) struct TreeHead {
+    /// Leaves (committed revisions) in the tree (`treeSize` on the wire).
+    #[serde(rename = "treeSize")]
+    pub(crate) leaf_count: u64,
     /// The tree's 32-byte root, as 64 lowercase hexadecimal digits.
     pub(crate) root: String,
     /// The tip revision, as 32 hexadecimal digits.
@@ -38,17 +39,29 @@ pub(crate) struct Lineage {
     pub(crate) tip_path: Vec<String>,
 }
 
-/// A consistency proof that the tree of `old_size` leaves is a prefix of the
-/// tree of `new_size` leaves.
+/// A consistency proof that the tree of `old_leaf_count` leaves (`oldSize`) is
+/// a prefix of the tree of `new_leaf_count` leaves (`newSize`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Ancestry {
-    pub(crate) old_size: u64,
-    pub(crate) new_size: u64,
+    #[serde(rename = "oldSize")]
+    pub(crate) old_leaf_count: u64,
+    #[serde(rename = "newSize")]
+    pub(crate) new_leaf_count: u64,
     pub(crate) nodes: Vec<String>,
 }
 
-fn digest_bytes(text: &str, label: &str) -> Result<[u8; 32], String> {
+/// The diagnostic name a digest or proof is reported under.
+#[derive(Clone, Copy)]
+struct Label(&'static str);
+
+impl std::fmt::Display for Label {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+fn digest_bytes(text: &str, label: Label) -> Result<[u8; 32], String> {
     if !super::manifest::is_digest_hex(text) {
         return Err(format!("{label} must be 64 lowercase hexadecimal digits"));
     }
@@ -56,7 +69,7 @@ fn digest_bytes(text: &str, label: &str) -> Result<[u8; 32], String> {
         .ok_or_else(|| format!("{label} must be 64 lowercase hexadecimal digits"))
 }
 
-fn proof_nodes(nodes: &[String], label: &str) -> Result<Vec<[u8; 32]>, String> {
+fn proof_nodes(nodes: &[String], label: Label) -> Result<Vec<[u8; 32]>, String> {
     if nodes.len() > MAX_PROOF_NODES {
         return Err(format!(
             "{label} carries {} nodes, exceeding limit {MAX_PROOF_NODES}",
@@ -71,7 +84,7 @@ fn manifest_digest(head_digest: &str) -> Result<mneme_core::ContentDigest, Strin
         mneme_core::HashAlgorithm::Sha256,
         mneme_core::EncodingProfile::CanonicalBinaryV1,
         mneme_core::ValueBoundary::Payload,
-        digest_bytes(head_digest, "head digest")?,
+        digest_bytes(head_digest, Label("head digest"))?,
     )
     .map_err(|detail| format!("head digest: {detail}"))
 }
@@ -107,7 +120,7 @@ fn tip_generation(
         })
 }
 
-impl Lineage {
+impl TreeHead {
     /// The lineage of `workspace`'s current head, with that head.
     ///
     /// The tree head, head digest and tip path are read separately, so the
@@ -128,6 +141,7 @@ impl Lineage {
             .tree_size
             .checked_sub(1)
             .ok_or_else(|| "workspace history is empty".to_owned())?;
+        debug_assert!(tree.tree_size >= 1, "a tree with a tip leaf has leaves");
         let proof = workspace
             .history_inclusion_proof(tip, tree.tree_size)
             .map_err(|error| format!("history inclusion proof: {error}"))?;
@@ -140,8 +154,12 @@ impl Lineage {
             &digest,
             tree.eligibility_generation,
         )?;
+        debug_assert!(
+            tip_generation <= tree.eligibility_generation,
+            "the tip generation is searched at or below the head's generation"
+        );
         let lineage = Self {
-            tree_size: tree.tree_size,
+            leaf_count: tree.tree_size,
             root: super::manifest::hex(&tree.root),
             head_revision: tree.head_revision.to_hex(),
             tip_generation,
@@ -158,7 +176,7 @@ impl Lineage {
     }
 
     pub(crate) fn root_bytes(&self) -> Result<[u8; 32], String> {
-        digest_bytes(&self.root, "lineage root")
+        digest_bytes(&self.root, Label("lineage root"))
     }
 
     /// Verify that this tree's last leaf is exactly the head `head_digest`,
@@ -171,22 +189,30 @@ impl Lineage {
             ));
         }
         let tip = self
-            .tree_size
+            .leaf_count
             .checked_sub(1)
             .ok_or_else(|| "lineage names an empty history tree".to_owned())?;
+        debug_assert!(
+            self.leaf_count >= 1,
+            "a tree that has a tip leaf is not empty"
+        );
         let revision = mneme_core::WorkspaceRevisionId::from_hex(&self.head_revision)
             .map_err(|_| "lineage head revision must be 32 hexadecimal digits".to_owned())?;
         let proof = mneme_store::InclusionProof {
             leaf_index: tip,
-            tree_size: self.tree_size,
+            tree_size: self.leaf_count,
             leaf_digest: mneme_store::hash_history_leaf(
                 tip,
                 revision,
                 manifest_digest(head_digest)?,
                 self.tip_generation,
             ),
-            audit_path: proof_nodes(&self.tip_path, "lineage tip path")?,
+            audit_path: proof_nodes(&self.tip_path, Label("lineage tip path"))?,
         };
+        debug_assert!(
+            proof.audit_path.len() <= MAX_PROOF_NODES,
+            "proof_nodes bounds the audit path"
+        );
         if !proof.verify(self.root_bytes()?) {
             return Err(
                 "lineage tip path does not bind the declared head to the lineage root".to_owned(),
@@ -199,8 +225,8 @@ impl Lineage {
 impl Ancestry {
     pub(crate) fn from_proof(proof: &mneme_store::ConsistencyProof) -> Self {
         Self {
-            old_size: proof.old_size,
-            new_size: proof.new_size,
+            old_leaf_count: proof.old_size,
+            new_leaf_count: proof.new_size,
             nodes: proof
                 .nodes
                 .iter()
@@ -210,17 +236,17 @@ impl Ancestry {
     }
 
     /// Verify that `older` is a prefix of `newer`.
-    pub(crate) fn proves(&self, older: &Lineage, newer: &Lineage) -> Result<(), String> {
-        if self.old_size != older.tree_size || self.new_size != newer.tree_size {
+    pub(crate) fn proves(&self, older: &TreeHead, newer: &TreeHead) -> Result<(), String> {
+        if self.old_leaf_count != older.leaf_count || self.new_leaf_count != newer.leaf_count {
             return Err(format!(
                 "ancestry proof spans {}..{}, not {}..{}",
-                self.old_size, self.new_size, older.tree_size, newer.tree_size
+                self.old_leaf_count, self.new_leaf_count, older.leaf_count, newer.leaf_count
             ));
         }
         let proof = mneme_store::ConsistencyProof {
-            old_size: self.old_size,
-            new_size: self.new_size,
-            nodes: proof_nodes(&self.nodes, "ancestry proof")?,
+            old_size: self.old_leaf_count,
+            new_size: self.new_leaf_count,
+            nodes: proof_nodes(&self.nodes, Label("ancestry proof"))?,
         };
         if !proof.verify(older.root_bytes()?, newer.root_bytes()?) {
             return Err("ancestry proof does not verify: the histories diverge".to_owned());
@@ -228,26 +254,26 @@ impl Ancestry {
         Ok(())
     }
 
-    /// The proof that `workspace`'s first `older.tree_size` revisions are
+    /// The proof that `workspace`'s first `older.leaf_count` revisions are
     /// `older`, up to `newer`; `None` when this workspace's history does not
     /// contain `older` (another lineage, or not yet reached).
     pub(crate) fn between(
         workspace: &mneme_store::Workspace,
-        older: &Lineage,
-        newer: &Lineage,
+        older: &TreeHead,
+        newer: &TreeHead,
     ) -> Option<Self> {
-        if older.tree_size == 0 || older.tree_size > newer.tree_size {
+        if older.leaf_count == 0 || older.leaf_count > newer.leaf_count {
             return None;
         }
         let proof = workspace
-            .history_consistency_proof(older.tree_size, newer.tree_size)
+            .history_consistency_proof(older.leaf_count, newer.leaf_count)
             .ok()?;
         let ancestry = Self::from_proof(&proof);
         ancestry.proves(older, newer).ok().map(|()| ancestry)
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        proof_nodes(&self.nodes, "ancestry proof").map(|_| ())
+        proof_nodes(&self.nodes, Label("ancestry proof")).map(|_| ())
     }
 }
 
@@ -261,20 +287,13 @@ mod tests {
         digests: &[[u8; 32]],
     ) -> Result<(mneme_store::HistoryTreeDb, Vec<[u8; 32]>), String> {
         let tree = mneme_store::HistoryTreeDb::open_in_memory().map_err(|e| e.to_string())?;
-        let mut leaves = Vec::new();
+        let mut leaves = Vec::with_capacity(digests.len());
         for (index, digest) in digests.iter().enumerate() {
             let sequence = u64::try_from(index).map_err(|e| e.to_string())?;
-            let manifest = mneme_core::ContentDigest::from_parts(
-                mneme_core::HashAlgorithm::Sha256,
-                mneme_core::EncodingProfile::CanonicalBinaryV1,
-                mneme_core::ValueBoundary::Payload,
-                *digest,
-            )
-            .map_err(str::to_owned)?;
             let leaf = mneme_store::hash_history_leaf(
                 sequence,
                 revision()?,
-                manifest,
+                leaf_manifest(digest)?,
                 sequence.saturating_add(1),
             );
             tree.append(sequence, leaf).map_err(|e| e.to_string())?;
@@ -283,18 +302,35 @@ mod tests {
         Ok((tree, leaves))
     }
 
+    fn leaf_manifest(digest: &[u8; 32]) -> Result<mneme_core::ContentDigest, String> {
+        mneme_core::ContentDigest::from_parts(
+            mneme_core::HashAlgorithm::Sha256,
+            mneme_core::EncodingProfile::CanonicalBinaryV1,
+            mneme_core::ValueBoundary::Payload,
+            *digest,
+        )
+        .map_err(str::to_owned)
+    }
+
     fn revision() -> Result<mneme_core::WorkspaceRevisionId, String> {
         mneme_core::WorkspaceRevisionId::from_hex(&"1".repeat(32)).map_err(str::to_owned)
     }
 
-    fn lineage_at(tree: &mneme_store::HistoryTreeDb, size: u64) -> Result<Lineage, String> {
-        let tip = size.saturating_sub(1);
-        let proof = tree.inclusion_proof(tip, size).map_err(|e| e.to_string())?;
-        Ok(Lineage {
-            tree_size: size,
-            root: super::super::manifest::hex(&tree.root_at(size).map_err(|e| e.to_string())?),
+    fn tree_head_at(
+        tree: &mneme_store::HistoryTreeDb,
+        leaf_count: u64,
+    ) -> Result<TreeHead, String> {
+        let tip = leaf_count.saturating_sub(1);
+        let proof = tree
+            .inclusion_proof(tip, leaf_count)
+            .map_err(|e| e.to_string())?;
+        Ok(TreeHead {
+            leaf_count,
+            root: super::super::manifest::hex(
+                &tree.root_at(leaf_count).map_err(|e| e.to_string())?,
+            ),
             head_revision: revision()?.to_hex(),
-            tip_generation: size,
+            tip_generation: leaf_count,
             tip_path: proof
                 .audit_path
                 .iter()
@@ -304,11 +340,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lineage_binds_only_its_tip_head_and_ancestry_only_true_prefixes() -> Result<(), String> {
+    fn a_tree_head_binds_only_its_tip_head_and_ancestry_only_true_prefixes() -> Result<(), String> {
         let digests = [[0xaa; 32], [0xbb; 32], [0xcc; 32], [0xdd; 32], [0xee; 32]];
         let (tree, _) = history(&digests)?;
-        let at_three = lineage_at(&tree, 3)?;
-        let at_five = lineage_at(&tree, 5)?;
+        let at_three = tree_head_at(&tree, 3)?;
+        let at_five = tree_head_at(&tree, 5)?;
         at_three.binds(3, &super::super::manifest::hex(&[0xcc; 32]))?;
         // A barrier since the tip's commit raises the head's generation.
         at_three.binds(5, &super::super::manifest::hex(&[0xcc; 32]))?;
@@ -338,7 +374,7 @@ mod tests {
         // head at leaf 3 is not a descendant.
         let forked = [[0xaa; 32], [0xbb; 32], [0x11; 32], [0xdd; 32], [0xee; 32]];
         let (other, _) = history(&forked)?;
-        let other_five = lineage_at(&other, 5)?;
+        let other_five = tree_head_at(&other, 5)?;
         let other_proof = other.consistency_proof(3, 5).map_err(|e| e.to_string())?;
         assert!(
             Ancestry::from_proof(&other_proof)

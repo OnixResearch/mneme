@@ -57,6 +57,7 @@ const MAX_REF_BYTES: usize = 256;
 
 /// The user a grant is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum GrantUser {
     /// The user the relay process runs as.
     Relay,
@@ -75,41 +76,21 @@ pub(super) struct Grant {
 impl Grant {
     /// Parse `ref=…;uid=…;ops=…;scopes=…`.
     pub(super) fn parse(spec: &str) -> Result<Self, String> {
-        let mut fields = std::collections::BTreeMap::new();
-        for part in spec.split(';') {
-            let (key, value) = part
-                .split_once('=')
-                .ok_or_else(|| format!("grant {spec:?}: {part:?} is not key=value"))?;
-            if !matches!(key, "ref" | "uid" | "ops" | "scopes") {
-                return Err(format!("grant {spec:?}: unknown key {key:?}"));
-            }
-            if fields.insert(key, value).is_some() {
-                return Err(format!("grant {spec:?}: key {key:?} appears twice"));
-            }
-        }
+        let fields = grant_fields(spec)?;
         let field = |key: &str| {
             fields
                 .get(key)
                 .copied()
+                .map(|text| GrantField { spec, text })
                 .ok_or_else(|| format!("grant {spec:?}: missing {key}="))
         };
-        let reference = valid_reference(field("ref")?)?.to_owned();
-        let user = match field("uid")? {
-            "relay" => GrantUser::Relay,
-            text => GrantUser::Uid(
-                text.parse::<u32>()
-                    .map_err(|_| format!("grant {spec:?}: uid must be a number or `relay`"))?,
-            ),
-        };
-        let operations = parse_operations(spec, field("ops")?)?;
-        let scopes = field("scopes")?
-            .split(',')
-            .map(|text| {
-                crate::parse_scope_id(text)
-                    .map(|scope| scope.to_string())
-                    .map_err(|error| format!("grant {spec:?}: {error}"))
-            })
-            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+        let reference = valid_reference(field("ref")?.text)?.to_owned();
+        let user = parse_user(field("uid")?)?;
+        let operations = parse_operations(field("ops")?)?;
+        let scopes = parse_scopes(field("scopes")?)?;
+        // `split(',')` yields at least one item and every item was validated.
+        debug_assert!(!operations.is_empty(), "a grant names an operation");
+        debug_assert!(!scopes.is_empty(), "a grant names a scope");
         Ok(Self {
             reference,
             user,
@@ -131,31 +112,82 @@ impl Grant {
     }
 }
 
+/// One grant field's value, with the spec it came from for diagnostics.
+#[derive(Clone, Copy)]
+struct GrantField<'a> {
+    spec: &'a str,
+    text: &'a str,
+}
+
+impl GrantField<'_> {
+    fn quoted_error(self, detail: impl std::fmt::Display) -> String {
+        format!("grant {:?}: {detail}", self.spec)
+    }
+}
+
+/// The `key=value` fields of a grant spec, each name at most once.
+fn grant_fields(spec: &str) -> Result<std::collections::BTreeMap<&str, &str>, String> {
+    let mut fields = std::collections::BTreeMap::new();
+    for part in spec.split(';') {
+        let (key, value) = part
+            .split_once('=')
+            .ok_or_else(|| format!("grant {spec:?}: {part:?} is not key=value"))?;
+        if !matches!(key, "ref" | "uid" | "ops" | "scopes") {
+            return Err(format!("grant {spec:?}: unknown key {key:?}"));
+        }
+        if fields.insert(key, value).is_some() {
+            return Err(format!("grant {spec:?}: key {key:?} appears twice"));
+        }
+    }
+    Ok(fields)
+}
+
+fn parse_user(field: GrantField<'_>) -> Result<GrantUser, String> {
+    match field.text {
+        "relay" => Ok(GrantUser::Relay),
+        other => other
+            .parse::<u32>()
+            .map(GrantUser::Uid)
+            .map_err(|_| field.quoted_error("uid must be a number or `relay`")),
+    }
+}
+
 fn parse_operations(
-    spec: &str,
-    text: &str,
+    field: GrantField<'_>,
 ) -> Result<std::collections::BTreeSet<&'static str>, String> {
     let mut operations = std::collections::BTreeSet::new();
-    for name in text.split(',') {
+    for name in field.text.split(',') {
         if let Some((_, members)) = GROUPS.iter().find(|(group, _)| *group == name) {
             operations.extend(members.iter().copied());
         } else if let Some(operation) = OPERATIONS.iter().find(|operation| **operation == name) {
             operations.insert(*operation);
         } else {
-            return Err(format!("grant {spec:?}: unknown operation {name:?}"));
+            return Err(field.quoted_error(format!("unknown operation {name:?}")));
         }
     }
     Ok(operations)
 }
 
+fn parse_scopes(field: GrantField<'_>) -> Result<std::collections::BTreeSet<String>, String> {
+    field
+        .text
+        .split(',')
+        .map(|text| {
+            crate::parse_scope_id(text)
+                .map(|scope| scope.to_string())
+                .map_err(|error| field.quoted_error(error))
+        })
+        .collect()
+}
+
 /// An authority reference: printable, bounded, and free of grant separators.
 pub(super) fn valid_reference(reference: &str) -> Result<&str, String> {
-    let valid = !reference.trim().is_empty()
+    let is_valid = !reference.trim().is_empty()
         && reference.len() <= MAX_REF_BYTES
         && !reference
             .chars()
             .any(|character| character.is_control() || matches!(character, ';' | ','));
-    if !valid {
+    if !is_valid {
         return Err(format!(
             "authority ref {reference:?} must be non-empty printable text of at most {MAX_REF_BYTES} bytes without ';' or ','"
         ));
@@ -172,14 +204,15 @@ pub(super) struct Policy {
 
 /// What one admitted request may touch.
 #[derive(Debug)]
-pub(super) enum Access {
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub(super) enum Admission {
     /// Unauthenticated legacy exchange: every scope.
     Legacy,
     /// The union of the presented grants' scopes.
     Scoped(std::collections::BTreeSet<String>),
 }
 
-impl Access {
+impl Admission {
     pub(super) fn permits(&self, scope: &str) -> bool {
         match self {
             Self::Legacy => true,
@@ -189,12 +222,12 @@ impl Access {
 
     /// Whether every one of `scopes` is permitted (and there is at least one).
     pub(super) fn permits_all<'a>(&self, mut scopes: impl Iterator<Item = &'a str>) -> bool {
-        let mut any = false;
-        let all = scopes.all(|scope| {
-            any = true;
+        let mut has_any = false;
+        let is_all_permitted = scopes.all(|scope| {
+            has_any = true;
             self.permits(scope)
         });
-        any && all
+        has_any && is_all_permitted
     }
 
     pub(super) fn require(&self, scope: &str) -> Result<(), String> {
@@ -207,20 +240,7 @@ impl Access {
 
 impl Policy {
     pub(super) fn new(specs: &[String], legacy_exchange: bool) -> Result<Self, String> {
-        if specs.len() > MAX_GRANTS {
-            return Err(format!("at most {MAX_GRANTS} grants may be configured"));
-        }
-        let mut grants = std::collections::BTreeMap::new();
-        for spec in specs {
-            let grant = Grant::parse(spec)?;
-            if grants.contains_key(&grant.reference) {
-                return Err(format!(
-                    "authority ref {:?} is granted twice",
-                    grant.reference
-                ));
-            }
-            grants.insert(grant.reference.clone(), grant);
-        }
+        let grants = parse_grants(specs)?;
         Ok(Self {
             grants,
             relay_uid: rustix::process::getuid().as_raw(),
@@ -257,28 +277,43 @@ impl Policy {
         peer_uid: Option<u32>,
         refs: &[String],
         operation: &str,
-    ) -> Result<Access, String> {
+    ) -> Result<Admission, String> {
         if refs.is_empty() {
-            if self.legacy_exchange && EXCHANGE_OPERATIONS.contains(&operation) {
-                return Ok(Access::Legacy);
-            }
-            if self.grants.is_empty() {
-                return Err(format!(
-                    "this relay has no grants; {operation} needs an authority grant"
-                ));
-            }
-            return Err("missing authorityRefs".to_owned());
+            return self.admit_legacy(operation);
         }
-        if refs.len() > MAX_REFS_PER_REQUEST {
-            return Err(format!(
-                "request carries {} authorityRefs, exceeding limit {MAX_REFS_PER_REQUEST}",
-                refs.len()
-            ));
-        }
+        check_ref_count(refs)?;
         let peer_uid =
             peer_uid.ok_or_else(|| "peer credentials are unavailable on this socket".to_owned())?;
+        let (scopes, is_permitted) = self.scopes_for(peer_uid, refs, operation)?;
+        if !is_permitted {
+            return Err(format!("operation {operation} is not granted to this peer"));
+        }
+        Ok(Admission::Scoped(scopes))
+    }
+
+    /// Admit a request that presents no references, if the relay allows it.
+    fn admit_legacy(&self, operation: &str) -> Result<Admission, String> {
+        if self.legacy_exchange && EXCHANGE_OPERATIONS.contains(&operation) {
+            return Ok(Admission::Legacy);
+        }
+        if self.grants.is_empty() {
+            return Err(format!(
+                "this relay has no grants; {operation} needs an authority grant"
+            ));
+        }
+        Err("missing authorityRefs".to_owned())
+    }
+
+    /// The union of the presented grants' scopes, and whether any of them
+    /// permits `operation` at all.
+    fn scopes_for(
+        &self,
+        peer_uid: u32,
+        refs: &[String],
+        operation: &str,
+    ) -> Result<(std::collections::BTreeSet<String>, bool), String> {
         let mut scopes = std::collections::BTreeSet::new();
-        let mut permitted = false;
+        let mut is_permitted = false;
         for reference in refs {
             let grant = self
                 .grants
@@ -288,15 +323,50 @@ impl Policy {
                     format!("authority ref {reference:?} is not granted to this peer")
                 })?;
             if grant.operations.contains(operation) {
-                permitted = true;
+                is_permitted = true;
                 scopes.extend(grant.scopes.iter().cloned());
             }
         }
-        if !permitted {
-            return Err(format!("operation {operation} is not granted to this peer"));
-        }
-        Ok(Access::Scoped(scopes))
+        Ok((scopes, is_permitted))
     }
+}
+
+/// Parse every configured grant, refusing more than [`MAX_GRANTS`] or a
+/// reference granted twice.
+fn parse_grants(specs: &[String]) -> Result<std::collections::BTreeMap<String, Grant>, String> {
+    let too_many = || format!("at most {MAX_GRANTS} grants may be configured");
+    if specs.len() > MAX_GRANTS {
+        return Err(too_many());
+    }
+    let mut grants = std::collections::BTreeMap::new();
+    for spec in specs {
+        if grants.len() >= MAX_GRANTS {
+            return Err(too_many());
+        }
+        let grant = Grant::parse(spec)?;
+        if grants.contains_key(&grant.reference) {
+            return Err(format!(
+                "authority ref {:?} is granted twice",
+                grant.reference
+            ));
+        }
+        grants.insert(grant.reference.clone(), grant);
+    }
+    // Every spec parsed into its own reference: duplicates were refused.
+    debug_assert_eq!(grants.len(), specs.len());
+    debug_assert!(grants.len() <= MAX_GRANTS);
+    Ok(grants)
+}
+
+/// Refuse a request presenting more references than one request may carry.
+fn check_ref_count(refs: &[String]) -> Result<(), String> {
+    if refs.len() > MAX_REFS_PER_REQUEST {
+        return Err(format!(
+            "request carries {} authorityRefs, exceeding limit {MAX_REFS_PER_REQUEST}",
+            refs.len()
+        ));
+    }
+    Ok(())
 }
 
 /// The connecting peer's user id, from the kernel (`SO_PEERCRED`).
@@ -339,7 +409,7 @@ mod tests {
         let read = vec!["ucan:read".to_owned()];
         assert!(matches!(
             policy.authorize(Some(me), &read, "recall-lexical"),
-            Ok(Access::Scoped(_))
+            Ok(Admission::Scoped(_))
         ));
         assert!(policy.authorize(Some(me), &read, "put-barrier").is_err());
         assert!(
@@ -396,7 +466,7 @@ mod tests {
         let legacy = Policy::new(&[], true)?;
         assert!(matches!(
             legacy.authorize(None, &[], "list-bundles"),
-            Ok(Access::Legacy)
+            Ok(Admission::Legacy)
         ));
         assert!(legacy.authorize(None, &[], "recall-lexical").is_err());
         let closed = Policy::new(&[], false)?;

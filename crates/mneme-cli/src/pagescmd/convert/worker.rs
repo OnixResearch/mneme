@@ -159,11 +159,6 @@ fn version_token_in_line(line: &str) -> Option<String> {
         .map(|word| word.trim_end_matches(',').to_owned())
 }
 
-#[allow(unknown_lints, ambient_clock)] // subprocess execution enforces a wall-clock timeout boundary
-fn monotonic_now() -> std::time::Instant {
-    std::time::Instant::now()
-}
-
 fn run_bounded_tool(
     exe: &std::path::Path,
     args: &[std::ffi::OsString],
@@ -215,11 +210,11 @@ fn wait_for_exit(
     child: &mut std::process::Child,
     exe: &std::path::Path,
 ) -> Result<std::process::ExitStatus, String> {
-    let deadline = monotonic_now() + std::time::Duration::from_secs(MAX_TOOL_SECONDS);
+    let deadline = crate::clock::monotonic_now() + std::time::Duration::from_secs(MAX_TOOL_SECONDS);
     let reason = loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if monotonic_now() >= deadline => {
+            Ok(None) if crate::clock::monotonic_now() >= deadline => {
                 break format!("{} exceeded {MAX_TOOL_SECONDS}s timeout", exe.display());
             }
             Ok(None) => std::thread::sleep(POLL_INTERVAL),

@@ -339,7 +339,7 @@ fn aspen_serve_report(args: &AspenServeArgs) -> Result<serde_json::Value, crate:
 }
 
 fn query_request(op: &str, target: &AspenTarget) -> aspen::rpc::QueryRequest {
-    aspen::rpc::QueryRequest::new(op, &target.scope, &target.authority_refs)
+    aspen::rpc::QueryRequest::new(op, target.scope.clone(), &target.authority_refs)
 }
 
 fn aspen_recall_report(args: AspenRecallArgs) -> Result<serde_json::Value, crate::CliError> {
@@ -371,9 +371,9 @@ fn read_rules(path: &std::path::Path) -> Result<serde_json::Value, crate::CliErr
     file.take(MAX_RULES_FILE_BYTES.saturating_add(1))
         .read_to_string(&mut text)
         .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
-    let length = u64::try_from(text.len())
+    let length_bytes = u64::try_from(text.len())
         .map_err(|error| crate::CliError::Message(format!("rules {}: {error}", path.display())))?;
-    if length > MAX_RULES_FILE_BYTES {
+    if length_bytes > MAX_RULES_FILE_BYTES {
         return Err(crate::CliError::Message(format!(
             "rules {} exceed {MAX_RULES_FILE_BYTES} bytes",
             path.display()

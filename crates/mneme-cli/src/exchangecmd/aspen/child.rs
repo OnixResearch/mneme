@@ -21,6 +21,7 @@ const ENVIRONMENT_ALLOWLIST: [&str; 2] = ["TMPDIR", "TZ"];
 
 /// Why a bounded child produced no answer, as reported to the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum Diagnostic {
     SpawnFailed,
     DeadlineExceeded,
@@ -49,7 +50,7 @@ impl std::fmt::Display for Diagnostic {
 
 /// Bounds on one child run.
 #[derive(Clone, Copy)]
-pub(super) struct ChildBounds {
+pub(super) struct Bounds {
     pub(super) timeout: std::time::Duration,
     pub(super) max_stdout_bytes: usize,
 }
@@ -57,7 +58,7 @@ pub(super) struct ChildBounds {
 /// Run `mneme <args>` under `bounds` and return its stdout as JSON.
 pub(super) fn run_json(
     args: &[std::ffi::OsString],
-    bounds: ChildBounds,
+    bounds: Bounds,
 ) -> Result<serde_json::Value, Diagnostic> {
     let stdout = run(args, bounds)?;
     serde_json::from_slice(&stdout).map_err(|error| {
@@ -73,11 +74,7 @@ fn spawn(args: &[std::ffi::OsString]) -> Result<std::process::Child, Diagnostic>
     })?;
     let mut command = std::process::Command::new(executable);
     command.env_clear();
-    for name in ENVIRONMENT_ALLOWLIST {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
+    command.envs(allowed_environment());
     command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -90,22 +87,45 @@ fn spawn(args: &[std::ffi::OsString]) -> Result<std::process::Child, Diagnostic>
         })
 }
 
-fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, Diagnostic> {
+#[allow(unknown_lints, ambient_env)] // the child environment is exactly this allowlist, read from the relay process
+fn allowed_environment() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    ENVIRONMENT_ALLOWLIST
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (*name, value)))
+}
+
+fn run(args: &[std::ffi::OsString], bounds: Bounds) -> Result<Vec<u8>, Diagnostic> {
     let mut child = spawn(args)?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-        stop(&mut child);
-        eprintln!("aspen relay: bounded child has no output pipes");
-        return Err(Diagnostic::SpawnFailed);
-    };
-    let max_stdout = bounds.max_stdout_bytes;
-    let stdout_reader = std::thread::spawn(move || read_capped(stdout, max_stdout));
+    let (stdout, stderr) = take_pipes(&mut child)?;
+    let max_stdout_bytes = bounds.max_stdout_bytes;
+    let stdout_reader = std::thread::spawn(move || read_capped(stdout, max_stdout_bytes));
     let stderr_reader = std::thread::spawn(move || read_capped(stderr, MAX_STDERR_BYTES));
     let status = wait_until(&mut child, bounds.timeout);
     let stdout = join_reader(stdout_reader)?;
     let stderr = join_reader(stderr_reader)?;
     let status = status?;
+    check_output(status, stdout, stderr, max_stdout_bytes)
+}
+
+fn take_pipes(
+    child: &mut std::process::Child,
+) -> Result<(std::process::ChildStdout, std::process::ChildStderr), Diagnostic> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+        stop(child);
+        eprintln!("aspen relay: bounded child has no output pipes");
+        return Err(Diagnostic::SpawnFailed);
+    };
+    Ok((stdout, stderr))
+}
+
+fn check_output(
+    status: std::process::ExitStatus,
+    stdout: Captured,
+    stderr: Captured,
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, Diagnostic> {
     if !status.success() {
         eprintln!(
             "aspen relay: child exited with {status}: {}",
@@ -113,10 +133,10 @@ fn run(args: &[std::ffi::OsString], bounds: ChildBounds) -> Result<Vec<u8>, Diag
         );
         return Err(Diagnostic::Failed);
     }
-    if stdout.overflowed {
+    if stdout.has_overflowed {
         eprintln!(
             "aspen relay: child output exceeds {} bytes",
-            bounds.max_stdout_bytes
+            max_stdout_bytes
         );
         return Err(Diagnostic::OutputTooLarge);
     }
@@ -135,22 +155,28 @@ fn wait_until(
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(error) => {
-                stop(child);
-                eprintln!("aspen relay: wait for child: {error}");
-                return Err(Diagnostic::Failed);
-            }
+            Err(error) => return Err(wait_failed(child, error)),
         }
         if crate::clock::monotonic_now() >= deadline {
-            stop(child);
-            eprintln!(
-                "aspen relay: child exceeded its {} ms deadline and was killed",
-                timeout.as_millis()
-            );
-            return Err(Diagnostic::DeadlineExceeded);
+            return Err(deadline_exceeded(child, timeout));
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+fn wait_failed(child: &mut std::process::Child, error: std::io::Error) -> Diagnostic {
+    stop(child);
+    eprintln!("aspen relay: wait for child: {error}");
+    Diagnostic::Failed
+}
+
+fn deadline_exceeded(child: &mut std::process::Child, timeout: std::time::Duration) -> Diagnostic {
+    stop(child);
+    eprintln!(
+        "aspen relay: child exceeded its {} ms deadline and was killed",
+        timeout.as_millis()
+    );
+    Diagnostic::DeadlineExceeded
 }
 
 /// Kill and reap a child; a child that already exited is not an error.
@@ -165,23 +191,26 @@ fn stop(child: &mut std::process::Child) {
 
 struct Captured {
     bytes: Vec<u8>,
-    overflowed: bool,
+    has_overflowed: bool,
 }
 
 /// Keep at most `cap` bytes and drain the rest, so the child never blocks on
 /// a full pipe while the relay waits for it.
 fn read_capped(reader: impl std::io::Read, cap: usize) -> std::io::Result<Captured> {
-    let limit = u64::try_from(cap)
+    let max_read_bytes = u64::try_from(cap)
         .map_err(std::io::Error::other)?
         .saturating_add(1);
-    let mut limited = reader.take(limit);
+    let mut limited = reader.take(max_read_bytes);
     let mut bytes = Vec::new();
     limited.read_to_end(&mut bytes)?;
-    let overflowed = bytes.len() > cap;
+    let has_overflowed = bytes.len() > cap;
     bytes.truncate(cap);
     let mut rest = limited.into_inner();
     std::io::copy(&mut rest, &mut std::io::sink())?;
-    Ok(Captured { bytes, overflowed })
+    Ok(Captured {
+        bytes,
+        has_overflowed,
+    })
 }
 
 fn join_reader(
