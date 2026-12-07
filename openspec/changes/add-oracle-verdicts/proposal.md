@@ -35,16 +35,15 @@ None.
 
 ## Impact
 
-Documentation, one example rule bundle, one fixture and CLI tests. Mneme-core is
+Documentation, one example rule bundle, one fixture, CLI tests, and the
+read-only `mneme memory export-oracle-verdicts` JSONL export. Mneme-core is
 untouched.
 
 ## Follow-up (not in this slice)
 
 - A typed `oracle_verdict` record kind / schema version bump.
-- A read-only JSONL export of labeled `(hypothesis, bridge, verdict)` tuples for
-  reranker training (#85). Entity `properties` are not Datalog extents, so the
-  export needs a record-reading command rather than a rule; see
-  [the convention doc](../../../docs/oracle-verdicts.md#training-export-follow-up).
+- Promotion of the `entities.properties` convention into that typed record; see
+  [the training export contract](../../../docs/oracle-verdicts.md#training-export).
 
 ## Dependencies
 

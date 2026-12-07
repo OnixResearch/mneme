@@ -1,5 +1,7 @@
 //! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
+pub(crate) mod oracleexport;
+
 /// Execute one memory inspection command.
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
@@ -57,6 +59,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         crate::MemoryCmd::ReviewConsolidation { root, options } => {
             crate::gwcmd::run_review_consolidation(root, options)
         }
+        crate::MemoryCmd::ExportOracleVerdicts(args) => oracleexport::run(args),
     }
 }
 

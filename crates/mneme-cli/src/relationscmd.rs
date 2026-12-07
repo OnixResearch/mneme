@@ -64,6 +64,10 @@ pub(crate) struct DiscoverOptions {
     /// Repeat the option to attach multiple vaults.
     #[arg(long = "attach", value_name = "VAULT_ROOT:SCOPE")]
     pub(crate) attach: Vec<String>,
+    /// Refuse unless the workspace head is exactly this revision; the commit
+    /// then uses it as its base, so a move before the commit is refused too.
+    #[arg(long, value_name = "REVISION")]
+    pub(crate) expected_base: Option<String>,
 }
 
 struct CollectedEntities {
@@ -209,6 +213,7 @@ pub(crate) fn run(
     let base_revision = workspace
         .current_revision()
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    require_expected_base(base_revision, options.expected_base.as_deref())?;
 
     let existing_entities = collect_entities_indexed(&workspace, &scope)?;
     let documents =
@@ -269,6 +274,29 @@ fn open_discovery_workspace(
     } else {
         crate::open_workspace(root)
     }
+}
+
+/// Refuse to discover against any head but the one a caller pinned.
+fn require_expected_base(
+    base: mneme_core::WorkspaceRevisionId,
+    expected: Option<&str>,
+) -> Result<(), crate::CliError> {
+    let Some(text) = expected else {
+        return Ok(());
+    };
+    let expected = mneme_core::WorkspaceRevisionId::from_hex(text).map_err(|_| {
+        crate::CliError::Message(format!(
+            "--expected-base {text:?} is not a 32-digit workspace revision"
+        ))
+    })?;
+    if base != expected {
+        return Err(crate::CliError::Message(format!(
+            "workspace head {} is not the expected base {}",
+            base.to_hex(),
+            expected.to_hex()
+        )));
+    }
+    Ok(())
 }
 
 fn discovery_plan(

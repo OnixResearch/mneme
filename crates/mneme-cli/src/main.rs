@@ -349,6 +349,15 @@ pub(crate) enum MemoryCmd {
         #[command(flatten)]
         options: gwcmd::ReviewConsolidationOptions,
     },
+    /// Export labeled `(hypothesis, bridge, verdict)` oracle-verdict tuples of
+    /// one scope as deterministic, read-only JSONL (`mneme.oracle-verdict-export.v1`).
+    ///
+    /// The exporter loads the complete authoritative snapshot (and the complete
+    /// historical snapshot when one is requested) and filters by scope
+    /// afterwards, so an unreadable payload in another scope can prevent the
+    /// export. Scope-limited past-snapshot reads are a mneme-core limitation
+    /// queued for Wave 2.
+    ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1576,13 +1585,30 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
     }
 }
 
-#[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
 fn now_rfc3339() -> Option<String> {
-    let duration = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    let nanos = i64::try_from(duration.as_nanos()).ok()?;
-    Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
+    clock::wall_rfc3339()
+}
+
+/// The CLI's shared ambient-clock boundary: report timestamps read the wall
+/// clock here, and the relay's frame, connect and child deadlines and the
+/// page-conversion tool timeout read the monotonic clock here.
+pub(crate) mod clock {
+    /// The wall-clock instant as RFC 3339, or `None` before the Unix epoch.
+    #[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
+    pub(crate) fn wall_rfc3339() -> Option<String> {
+        let duration = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let nanos = i64::try_from(duration.as_nanos()).ok()?;
+        Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
+    }
+
+    /// The monotonic instant deadlines are measured against: relay frame,
+    /// connect and child deadlines, and the page-conversion tool timeout.
+    #[allow(unknown_lints, ambient_clock)] // the CLI's one monotonic deadline clock boundary
+    pub(crate) fn monotonic_now() -> std::time::Instant {
+        std::time::Instant::now()
+    }
 }
 
 #[derive(Debug)]

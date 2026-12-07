@@ -33,7 +33,7 @@ iroh.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs", "net"] }
 rodio.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
