@@ -349,6 +349,9 @@ pub(crate) enum MemoryCmd {
         #[command(flatten)]
         options: gwcmd::ReviewConsolidationOptions,
     },
+    /// Export labeled `(hypothesis, bridge, verdict)` oracle-verdict tuples of
+    /// one scope as deterministic, read-only JSONL (`mneme.oracle-verdict-export.v1`).
+    ExportOracleVerdicts(memorycmd::oracle_export::OracleExportArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
