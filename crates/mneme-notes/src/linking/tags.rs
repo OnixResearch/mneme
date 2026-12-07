@@ -350,41 +350,46 @@ fn is_item(trimmed: &str) -> bool {
 }
 
 /// `line` up to a YAML comment: a `#` outside quotes at its start or after a
-/// space or tab. A quote opens a scalar only at the start of `line` or after
-/// a blank or a `[`, `{`, `,`, `:`, `-` or `?` indicator, so the `'` of a tag
-/// `!x'y`, an anchor `&a'b` or a word `it's` opens none. Inside double
-/// quotes a backslash escapes the next character; inside single quotes `''`
-/// is a quote.
+/// space or tab. A token starts at the start of `line` or after a blank or a
+/// `[`, `{`, `,` or `:` indicator; a `-` or `?` indicator needs a blank after
+/// it, so `-'x'` is a plain scalar. Only at a token start does a quote open a
+/// scalar, so the `'` of a word `it's` opens none, and an anchor or tag
+/// there is skipped whole, so no `'` or `#` inside `!x'y`, `!-'y` or `&a:b'c`
+/// opens a quote or a comment. Inside double quotes a backslash escapes the
+/// next character; inside single quotes `''` is a quote.
 fn without_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
     let mut previous: Option<char> = None;
-    let mut characters = line.char_indices().peekable();
-    while let Some((index, character)) = characters.next() {
-        match quote {
-            Some('"') if character == '\\' => {
+    let mut flow = 0_usize;
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        if let Some(open) = quote {
+            if open == '"' && character == '\\' {
                 let _escaped = characters.next();
-            }
-            Some(open) if character == open => {
-                let is_doubled =
-                    open == '\'' && characters.next_if(|(_, next)| *next == '\'').is_some();
-                if !is_doubled {
-                    quote = None;
-                }
-            }
-            Some(_) => {}
-            None if matches!(character, '"' | '\'')
-                && previous.is_none_or(|before| {
-                    matches!(before, ' ' | '\t' | '[' | '{' | ',' | ':' | '-' | '?')
-                }) =>
+            } else if character == open && !(open == '\'' && characters.next_if_eq(&'\'').is_some())
             {
-                quote = Some(character);
+                quote = None;
             }
-            None if character == '#'
-                && previous.is_none_or(|before| matches!(before, ' ' | '\t')) =>
-            {
-                return line.get(..index).unwrap_or(line);
+            previous = Some(character);
+            continue;
+        }
+        let is_token_start =
+            previous.is_none_or(|before| matches!(before, ' ' | '\t' | '[' | '{' | ',' | ':'));
+        match character {
+            '#' if previous.is_none_or(|before| matches!(before, ' ' | '\t')) => {
+                // The comment is this `#` and every character after it.
+                let comment = characters
+                    .map(char::len_utf8)
+                    .fold(character.len_utf8(), usize::saturating_add);
+                return line
+                    .get(..line.len().saturating_sub(comment))
+                    .unwrap_or(line);
             }
-            None => {}
+            '"' | '\'' if is_token_start => quote = Some(character),
+            '&' | '!' if is_token_start => skip_property(character, &mut characters, flow > 0),
+            '[' | '{' if is_token_start => flow = flow.saturating_add(1),
+            ']' | '}' => flow = flow.saturating_sub(1),
+            _ => {}
         }
         previous = Some(character);
     }
@@ -1385,6 +1390,9 @@ mod tests {
             "---\n'it''s # : [c]': |\n  [openxxx\ntags: [real]\n---",
             // A quote inside a tag or a word opens no quoted scalar.
             "---\n!x'y 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
+            "---\n!-'y 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
+            "---\n!:'y 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
+            "---\n&a:b'c 'a # : [c]': |\n  [openxxx\ntags: [real]\n---",
             "---\nk: it's # [\ntags: [real]\n---",
             "---\nk: it's # \"a: [c]\ntags: [real]\n---",
         ] {
