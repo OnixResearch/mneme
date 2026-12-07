@@ -146,6 +146,17 @@ fn pinned_ref(target: &str, revision: &str, kind: &str) -> serde_json::Value {
     )
 }
 
+fn unresolved_ref(target: &str, kind: &str, reason: &str) -> serde_json::Value {
+    named(
+        "unresolved-ref",
+        vec![
+            named("record-id", vec![string(target)]),
+            symbol(kind),
+            string(reason),
+        ],
+    )
+}
+
 /// One record in `(class, local)` with a fresh record and revision identity.
 fn record(
     kind: &str,
@@ -201,6 +212,17 @@ fn entity(
     props: &[(&str, &str)],
 ) -> serde_json::Value {
     entity_with(number, scope, entity_type, label, properties(props))
+}
+
+/// Reuse a record's envelope with a new revision that names `predecessor`.
+fn revised_record(
+    mut record: serde_json::Value,
+    revision: u128,
+    predecessor: u128,
+) -> serde_json::Value {
+    record["fields"][3] = named("revision-id", vec![string(&id(revision))]);
+    record["fields"][4] = named("revision-id", vec![string(&id(predecessor))]);
+    record
 }
 
 fn relation(
@@ -1257,6 +1279,158 @@ fn oracle_verdict_export_checks_revision_pinned_citations() -> TestResult {
         "verdict artifact source is no longer present (forgotten or erased)"
     );
     assert_eq!(summary["withheldCount"], 2);
+    Ok(())
+}
+
+/// A bridge that pins a verdict revision other than the one the export reads
+/// must withhold: the rendered values cannot be attributed to the pinned
+/// receipt.
+#[test]
+fn oracle_verdict_export_withholds_a_bridge_pinned_to_another_revision() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let lab = ("project", "oracle-lab");
+    let first_revision = 0x311 | 0xe000_0000;
+    let second_revision = 0x312 | 0xe000_0000;
+    let first_digest = digest("sha256", "f");
+    let second_digest = digest("sha256", "9");
+    let verdict = |digest: &str| {
+        entity(
+            0x311,
+            lab,
+            "oracle_verdict",
+            "Pinned verdict",
+            &[
+                ("oracle_kind", "model-check"),
+                ("artifact_digest", digest),
+                ("outcome", "verified"),
+            ],
+        )
+    };
+    commit(
+        &root,
+        temp.path(),
+        "pinned-bridge",
+        &command(
+            &head(&root)?,
+            lab,
+            "pinned-bridge",
+            vec![
+                entity(0x62, lab, "hypothesis", "Pinned bridge hypothesis", &[]),
+                verdict(first_digest.as_str()),
+                relation(
+                    0x510,
+                    lab,
+                    "verifies",
+                    pinned_ref(&id(0x311), &id(first_revision), "entity"),
+                    local_ref(&id(0x62), "entity"),
+                ),
+            ],
+        ),
+    )?;
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(summary["withheld"], serde_json::json!([]));
+    let mut expected = fixture_keys();
+    expected.push((id(0x62), id(0x311), id(0x510), "verified".to_owned()));
+    assert_eq!(
+        keys(&tuples)?,
+        expected,
+        "a bridge pinned to the visible revision was withheld"
+    );
+    let tuple = tuples
+        .iter()
+        .find(|tuple| tuple["bridge"]["id"] == id(0x510))
+        .ok_or_else(|| invalid("pinned bridge tuple"))?;
+    assert_eq!(tuple["verdict"]["revision"], id(first_revision));
+    assert_eq!(tuple["verdict"]["artifact_digest"], first_digest);
+
+    // A new verdict revision changes the values the export reads while the
+    // bridge still pins the old receipt, so exact attribution is impossible.
+    let revised = revised_record(
+        verdict(second_digest.as_str()),
+        second_revision,
+        first_revision,
+    );
+    commit(
+        &root,
+        temp.path(),
+        "revised-verdict",
+        &command(&head(&root)?, lab, "revised-verdict", vec![revised]),
+    )?;
+
+    let (tuples, summary) = export(&root, SCOPE)?;
+    assert_eq!(
+        keys(&tuples)?,
+        fixture_keys(),
+        "a bridge pinned to another verdict revision was exported"
+    );
+    assert_eq!(
+        withheld(&summary, &id(0x510))?["reason"],
+        "bridge pins a revision other than the revision this export reads"
+    );
+    assert_eq!(summary["withheldCount"], 1);
+    Ok(())
+}
+
+/// B3 admission gate: `workspace commit` refuses an `artifact_source` whose
+/// `from` is a typed unresolved reference, so the exporter's fail-closed
+/// withholding (unit-tested as `unresolved_provenance_citation_withholds` and
+/// `unresolved_historical_citation_withholds`) cannot be reached through this
+/// producer.
+#[test]
+fn unresolved_provenance_citations_are_refused_at_admission() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = seeded(temp.path())?;
+    let lab = ("project", "oracle-lab");
+    let verdict_digest = digest("sha256", "e");
+    let file = temp.path().join("unresolved-admission.json");
+    std::fs::write(
+        &file,
+        command(
+            &head(&root)?,
+            lab,
+            "unresolved-admission",
+            vec![
+                entity(
+                    0x63,
+                    lab,
+                    "hypothesis",
+                    "Unresolved admission hypothesis",
+                    &[],
+                ),
+                entity(
+                    0x313,
+                    lab,
+                    "oracle_verdict",
+                    "Unresolved admission verdict",
+                    &[
+                        ("oracle_kind", "model-check"),
+                        ("artifact_digest", verdict_digest.as_str()),
+                        ("outcome", "verified"),
+                    ],
+                ),
+                relation(
+                    0x520,
+                    lab,
+                    "artifact_source",
+                    unresolved_ref(&id(0x313), "entity", "archive reference cannot be resolved"),
+                    local_ref(&id(0x63), "entity"),
+                ),
+            ],
+        )
+        .to_string(),
+    )?;
+    let output = run(&["workspace", "commit", text(&root)?, text(&file)?])?;
+    assert!(
+        !output.status.success(),
+        "an unresolved provenance citation was admitted"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not permit a typed unresolved reference"),
+        "unexpected admission error: {stderr}"
+    );
     Ok(())
 }
 

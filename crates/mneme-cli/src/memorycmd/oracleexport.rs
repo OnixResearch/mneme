@@ -11,19 +11,25 @@
 //! (`pinned-ref`) citation is checked against the revisions the current
 //! workspace still knows instead of being discarded: an endpoint that is
 //! external, unresolved, undecodable, or pinned to an unknown revision
-//! withholds the tuple with a diagnostic. `--revision` and `--as-of` therefore
-//! only select which bridges and records are rendered; they can never hide a
+//! withholds the tuple with a diagnostic. A bridge endpoint pinned to a
+//! revision other than the one this export renders also withholds, because the
+//! rendered values would otherwise be attributed to a different receipt. An
+//! `artifact_source` relation whose `from` is an identifiable unresolved
+//! reference still names its verdict: it is indexed for withholding, never
+//! treated as a resolved graph link. `--revision` and `--as-of` therefore only
+//! select which bridges and records are rendered; they can never hide a
 //! citation that a later revision added, so a forget still withholds a label
 //! exported from before its citation existed.
 //!
 //! The pinned snapshot API has no scope parameter (and no scope-constrained
-//! revision read exists in the pinned store), so the store loads the whole
-//! committed record set and verifies every payload in it; this module drops
-//! every record outside the requested scope before validating anything.
-//! Nothing out of scope is retained by [`Graph`] or [`Provenance`], and
-//! withheld diagnostics name only records present in the requested view. A
-//! corrupt or missing payload anywhere in the workspace still fails the store
-//! read as an integrity failure, before this module sees a record.
+//! past-snapshot read exists in the pinned store; that is a mneme-core
+//! limitation queued for Wave 2), so the exporter loads the complete
+//! authoritative snapshot, and the complete historical snapshot when one is
+//! requested, and filters by scope afterwards. Nothing out of scope is
+//! retained by [`Graph`] or [`Provenance`], and withheld diagnostics name only
+//! records present in the requested view, but an unreadable payload anywhere
+//! in the workspace still fails the store read as an integrity failure before
+//! this module sees a record.
 //!
 //! Between the pinned reads and publication the exporter holds the workspace
 //! handle read-write, prepares the output privately, and takes the store's
@@ -32,22 +38,23 @@
 //! exclusive workspace lock, so it either waits for the guarded publication or
 //! advances the generation first and makes the guard acquisition fail; the
 //! current revision is rechecked while the guard is held. `--output` is staged
-//! in a private inode in the destination directory *before* that fence - an
-//! unnamed `O_TMPFILE` inode where the platform supports it, otherwise a
-//! random `0600` `create_new` name - and published afterwards by linking the
-//! held inode with one atomic no-clobber link. Stdout receives no bytes before
-//! the fence passes, and its publication is complete only once every byte is
-//! written and flushed while the guard is held; bytes a downstream reader has
-//! already consumed cannot be recalled, because stdout is a stream rather than
-//! an atomic publish.
+//! in a private staging location in the destination directory *before* that
+//! fence - an unnamed `O_TMPFILE` inode where the platform supports it,
+//! otherwise a private `0700` directory holding one `0600` file - and
+//! published afterwards by linking the held inode with one atomic no-clobber
+//! link. The staging location owns its cleanup from the moment it exists, so a
+//! refused fence, a failed write, or a failed publication removes it, and
+//! publication never reopens a name another process could have replaced.
+//! Stdout receives no bytes before the fence passes, and its publication is
+//! complete only once every byte is written and flushed while the guard is
+//! held; bytes a downstream reader has already consumed cannot be recalled,
+//! because stdout is a stream rather than an atomic publish.
 //!
 //! A bridge is one `verifies`, `falsifies` or `inconclusive_for` relation from
 //! an `oracle_verdict` entity to a `hypothesis` entity (see
 //! `docs/oracle-verdicts.md`). A verdict that fails the convention, or whose
 //! cited `artifact_source` cannot be resolved to an eligible source record, is
 //! withheld and reported, never exported.
-
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const EXPORT_SCHEMA: &str = "mneme.oracle-verdict-export.v1";
 const DEFAULT_LIMIT: usize = 10_000;
@@ -64,6 +71,8 @@ const NOT_SOURCE_REASON: &str =
 const NOT_PRESENT_REASON: &str = "verdict artifact source is not present in the export scope";
 const UNRESOLVED_PROVENANCE_REASON: &str =
     "verdict provenance cannot be resolved in the current workspace state";
+const UNRESOLVED_EDGE_REASON: &str =
+    "verdict artifact source relation names the verdict through an unresolved reference";
 const UNRESOLVED_SOURCE_REASON: &str =
     "verdict artifact source is not a resolvable local or pinned reference";
 const UNKNOWN_SOURCE_REVISION_REASON: &str =
@@ -72,6 +81,8 @@ const UNRESOLVED_BRIDGE_REASON: &str =
     "bridge reference is not a resolvable local or pinned record";
 const UNKNOWN_BRIDGE_REVISION_REASON: &str =
     "bridge reference revision is not present in the current workspace state";
+const PINNED_BRIDGE_REVISION_REASON: &str =
+    "bridge pins a revision other than the revision this export reads";
 const VERDICT_FORGOTTEN_REASON: &str = "verdict was forgotten by retention";
 const VERDICT_WITHDRAWN_REASON: &str = "verdict was withdrawn by retention";
 const HYPOTHESIS_FORGOTTEN_REASON: &str = "hypothesis was forgotten by retention";
@@ -89,7 +100,9 @@ const BRIDGE_TYPES: [(&str, &str); 3] = [
 pub(crate) struct OracleExportArgs {
     root: std::path::PathBuf,
     /// The one scope to export, as class:local; records of other scopes are
-    /// dropped before validation.
+    /// dropped before validation. The complete snapshot is loaded first, so
+    /// an unreadable payload in another scope can still fail the export
+    /// (scope-limited past-snapshot reads are a mneme-core Wave 2 limitation).
     #[arg(long)]
     scope: String,
     /// New JSONL file to write; an existing file is refused and the published
@@ -242,7 +255,7 @@ struct Entity {
     revision: mneme_core::RevisionId,
     entity_type: String,
     label: String,
-    properties: BTreeMap<String, Property>,
+    properties: std::collections::BTreeMap<String, Property>,
 }
 
 /// One binary relation of the exported scope.
@@ -277,7 +290,8 @@ impl Endpoint {
     /// The referenced identity, when the reference names one.
     ///
     /// An unresolved reference still names the identity retention tracks, so it
-    /// is used for diagnostics; it is never used for resolution or indexing.
+    /// is used for diagnostics and for fail-closed withholding; it is never
+    /// used for resolution.
     fn target(&self) -> Option<mneme_core::RecordId> {
         self.typed().and_then(mneme_core::Reference::target)
     }
@@ -303,17 +317,29 @@ impl Endpoint {
 
 /// The scope's entities and relations, indexed for the convention walk.
 struct Graph {
-    entities: BTreeMap<mneme_core::RecordId, Entity>,
+    entities: std::collections::BTreeMap<mneme_core::RecordId, Entity>,
     relations: Vec<Relation>,
     /// Every record of the scope present in the pinned snapshot.
-    present: BTreeSet<mneme_core::RecordId>,
+    present: std::collections::BTreeSet<mneme_core::RecordId>,
     /// The record kind of every record present in the requested view.
-    kinds: BTreeMap<mneme_core::RecordId, mneme_core::RecordKind>,
+    kinds: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordKind>,
     /// The revision of every record present in the requested view.
-    revisions: BTreeMap<mneme_core::RecordId, mneme_core::RevisionId>,
+    revisions: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RevisionId>,
     /// Edge indexes by `(from, relation-type)` and `(to, relation-type)`.
-    from_edges: BTreeMap<mneme_core::RecordId, BTreeMap<String, Vec<usize>>>,
-    to_edges: BTreeMap<mneme_core::RecordId, BTreeMap<String, Vec<usize>>>,
+    from_edges: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeMap<String, Vec<usize>>,
+    >,
+    to_edges: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeMap<String, Vec<usize>>,
+    >,
+    /// Edge indexes of relations whose `from` endpoint names a record through
+    /// a typed unresolved reference: identifiable, but never a graph link.
+    unresolved_from: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeMap<String, Vec<usize>>,
+    >,
 }
 
 /// Authoritative provenance and retention state, independent of `--revision`
@@ -323,16 +349,18 @@ struct Provenance {
     suppressions: Suppressions,
     /// Every `(record, revision)` pin reference in either view that the
     /// authoritative snapshot index still knows.
-    known_revisions: BTreeSet<(mneme_core::RecordId, mneme_core::RevisionId)>,
+    known_revisions: std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RevisionId)>,
 }
 
 /// The retention suppression ledger, keeping revision-scoped entries distinct
 /// from identity-wide ones.
 #[derive(Default)]
 struct Suppressions {
-    identities: BTreeMap<mneme_core::RecordId, mneme_store::SuppressionMode>,
-    revisions:
-        BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), mneme_store::SuppressionMode>,
+    identities: std::collections::BTreeMap<mneme_core::RecordId, mneme_store::SuppressionMode>,
+    revisions: std::collections::BTreeMap<
+        (mneme_core::RecordId, mneme_core::RevisionId),
+        mneme_store::SuppressionMode,
+    >,
 }
 
 impl Suppressions {
@@ -388,7 +416,7 @@ impl Suppressions {
 /// Record one suppression, keeping the stronger mode when several target the
 /// same identity or revision.
 fn insert_suppression<K: Ord>(
-    map: &mut BTreeMap<K, mneme_store::SuppressionMode>,
+    map: &mut std::collections::BTreeMap<K, mneme_store::SuppressionMode>,
     key: K,
     mode: mneme_store::SuppressionMode,
 ) {
@@ -441,7 +469,7 @@ struct Export {
 
 /// The records one tuple cites, with the revision each was read at.
 #[derive(Default)]
-struct Citations(BTreeMap<mneme_core::RecordId, mneme_core::RevisionId>);
+struct Citations(std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RevisionId>);
 
 impl Citations {
     fn cite(&mut self, record: mneme_core::RecordId, revision: mneme_core::RevisionId) {
@@ -540,7 +568,7 @@ impl Provenance {
         // A pin names a (record, revision) pair. The authoritative index knows
         // every revision of a record this snapshot contains except revisions a
         // forget removed, so it answers whether the citation is still readable.
-        let mut known_revisions = BTreeSet::new();
+        let mut known_revisions = std::collections::BTreeSet::new();
         for reference in graph.pins().chain(historical.pins()) {
             if let mneme_core::Reference::Pinned {
                 target, revision, ..
@@ -574,8 +602,14 @@ impl Provenance {
                 return Err(VERDICT_WITHDRAWN_REASON);
             }
         }
+        // A relation that names this verdict through an unresolved reference
+        // is an identifiable citation the exporter cannot resolve: withhold
+        // instead of exporting as if the verdict were uncited.
+        if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
+        }
         let mut sources = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         for edge in self.graph.relations_from(verdict, ARTIFACT_SOURCE) {
             self.check_edge_suppression(edge)?;
             let target = self.eligible_source(&edge.to)?;
@@ -607,6 +641,9 @@ impl Provenance {
             Some(mneme_store::SuppressionMode::Withdrawn) => {
                 return Err(VERDICT_WITHDRAWN_REASON);
             }
+        }
+        if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
         }
         for edge in self.graph.relations_from(verdict, ARTIFACT_SOURCE) {
             self.check_edge_suppression(edge)?;
@@ -708,13 +745,14 @@ impl Graph {
         as_of: Option<mneme_core::Timestamp>,
     ) -> Self {
         let mut graph = Self {
-            entities: BTreeMap::new(),
+            entities: std::collections::BTreeMap::new(),
             relations: Vec::new(),
-            present: BTreeSet::new(),
-            kinds: BTreeMap::new(),
-            revisions: BTreeMap::new(),
-            from_edges: BTreeMap::new(),
-            to_edges: BTreeMap::new(),
+            present: std::collections::BTreeSet::new(),
+            kinds: std::collections::BTreeMap::new(),
+            revisions: std::collections::BTreeMap::new(),
+            from_edges: std::collections::BTreeMap::new(),
+            to_edges: std::collections::BTreeMap::new(),
+            unresolved_from: std::collections::BTreeMap::new(),
         };
         let visible = snapshot.records.iter().filter(|record| {
             &record.scope == scope && as_of.is_none_or(|limit| record.recorded.at() <= limit)
@@ -745,6 +783,17 @@ impl Graph {
                     .entry(relation.relation_type.clone())
                     .or_default()
                     .push(index);
+            } else if let Some(from) = relation.from.target() {
+                // A typed unresolved reference still names the record it
+                // cites. It never becomes a graph link, but the verdict it
+                // names must withhold instead of appearing uncited.
+                graph
+                    .unresolved_from
+                    .entry(from)
+                    .or_default()
+                    .entry(relation.relation_type.clone())
+                    .or_default()
+                    .push(index);
             }
             if let Some(to) = relation.to.resolved_target() {
                 graph
@@ -757,6 +806,18 @@ impl Graph {
             }
         }
         graph
+    }
+
+    /// Whether a relation of `relation_type` names `from` through a typed
+    /// unresolved reference.
+    ///
+    /// Such a citation is identifiable but cannot resolve, so the record it
+    /// names withholds rather than exporting as if the citation were absent.
+    fn unresolved_citation(&self, from: mneme_core::RecordId, relation_type: &str) -> bool {
+        self.unresolved_from
+            .get(&from)
+            .and_then(|types| types.get(relation_type))
+            .is_some_and(|indexes| !indexes.is_empty())
     }
 
     /// Every revision-pinned reference named by any relation of this view.
@@ -794,7 +855,8 @@ impl Graph {
         let mut withheld = Vec::new();
         let mut withheld_count = 0_usize;
         let mut admitted = 0_usize;
-        let mut closed: BTreeMap<mneme_core::RecordId, Closure> = BTreeMap::new();
+        let mut closed: std::collections::BTreeMap<mneme_core::RecordId, Closure> =
+            std::collections::BTreeMap::new();
         for relation in bridges {
             let Some(label) = bridge_label(&relation.relation_type) else {
                 continue;
@@ -930,6 +992,9 @@ impl Graph {
         };
         // A citation visible in the historical view is equally binding: it may
         // not name a target the authoritative state cannot resolve.
+        if self.unresolved_citation(verdict_id, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
+        }
         for edge in self.relations_from(verdict_id, ARTIFACT_SOURCE) {
             provenance.check_edge_suppression(edge)?;
             provenance.eligible_source(&edge.to)?;
@@ -950,6 +1015,11 @@ impl Graph {
 
     /// Resolve one bridge endpoint to a present entity of the expected type,
     /// verifying a pinned revision against the authoritative index.
+    ///
+    /// The exporter renders the values of exactly one revision of an entity:
+    /// the revision this view holds. A bridge that pins any other revision
+    /// would attribute the rendered values to a different receipt, so it
+    /// withholds instead of resolving to the visible record.
     fn resolve_bridge_endpoint(
         &self,
         endpoint: &Endpoint,
@@ -967,6 +1037,12 @@ impl Graph {
         };
         if reference.kind() != mneme_core::RecordKind::Entity {
             return Err(UNRESOLVED_BRIDGE_REASON);
+        }
+        if let mneme_core::Reference::Pinned { revision, .. } = reference
+            && let Some(visible) = self.revisions.get(&target)
+            && visible != revision
+        {
+            return Err(PINNED_BRIDGE_REVISION_REASON);
         }
         match provenance.suppressions.mode(target, revision) {
             None => {}
@@ -1054,7 +1130,7 @@ impl Graph {
     fn tuple(
         &self,
         bridge: &Bridge<'_>,
-        closed: &BTreeMap<mneme_core::RecordId, Closure>,
+        closed: &std::collections::BTreeMap<mneme_core::RecordId, Closure>,
         snapshot: &mneme_store::Snapshot,
         scope: &mneme_core::ScopeId,
     ) -> serde_json::Value {
@@ -1330,13 +1406,13 @@ fn value_text(value: &mneme_core::Value) -> Option<String> {
 }
 
 /// `properties` entries keyed by text; a non-text value is `Property::Other`.
-fn properties(record: &mneme_core::RecordEnvelope) -> BTreeMap<String, Property> {
+fn properties(record: &mneme_core::RecordEnvelope) -> std::collections::BTreeMap<String, Property> {
     let Some(entries) = record
         .payload
         .get("properties")
         .and_then(mneme_core::Value::as_dictionary)
     else {
-        return BTreeMap::new();
+        return std::collections::BTreeMap::new();
     };
     entries
         .iter()
@@ -1351,17 +1427,41 @@ fn properties(record: &mneme_core::RecordEnvelope) -> BTreeMap<String, Property>
         .collect()
 }
 
-/// Bytes staged privately beside their destination, not yet visible.
+/// Bytes staged privately beside their destination, not yet published.
 ///
 /// The stage is an unnamed `O_TMPFILE` inode where the platform supports one,
-/// otherwise a random `0600` name created with `create_new`. Publication links
-/// the held inode, never a name that could have been replaced, and dropping the
-/// stage removes any fallback name, so a refused fence or a failed publication
-/// leaves no partial output behind.
+/// otherwise a private `0700` directory beside the destination holding one
+/// `0600` file. Publication links the held inode, never a name that another
+/// process could have replaced, and the stage owns its cleanup from the moment
+/// it exists, so a refused fence, a failed write, or a failed publication
+/// removes it.
 struct StagedFile {
     file: std::fs::File,
-    /// The private `0600` name of a fallback stage, removed on drop.
-    named: Option<std::path::PathBuf>,
+    /// The private staging directory of a fallback stage.
+    named: Option<NamedStage>,
+}
+
+/// A private `0700` staging directory holding one `0600` file.
+///
+/// The directory is created `create_new` and opened `O_NOFOLLOW`; every later
+/// operation on it or on the file inside uses the held descriptors. Dropping
+/// it unlinks the staged file and removes the directory.
+struct NamedStage {
+    directory: std::fs::File,
+    path: std::path::PathBuf,
+    name: &'static str,
+}
+
+/// The one file a fallback stage holds inside its private directory.
+const STAGE_FILE: &str = "payload";
+
+impl Drop for NamedStage {
+    fn drop(&mut self) {
+        let _unlinked =
+            rustix::fs::unlinkat(&self.directory, self.name, rustix::fs::AtFlags::empty());
+        let _removed =
+            rustix::fs::unlinkat(rustix::fs::CWD, &self.path, rustix::fs::AtFlags::REMOVEDIR);
+    }
 }
 
 impl StagedFile {
@@ -1370,41 +1470,56 @@ impl StagedFile {
         let failure = |error: std::io::Error| {
             crate::CliError::Message(format!("{}: {error}", destination.display()))
         };
-        let staged = self.file.metadata().map_err(failure)?;
-        match self.named.as_ref() {
-            Some(name) => {
-                match std::fs::hard_link(name, destination) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        return Err(already_exists(destination));
-                    }
-                    Err(error) => return Err(failure(error)),
-                }
-                let published = std::fs::metadata(destination).map_err(failure)?;
-                if !same_inode(&staged, &published) {
+        let failure_errno = |error: rustix::io::Errno| failure(std::io::Error::from(error));
+        let held = rustix::fs::fstat(&self.file).map_err(failure_errno)?;
+        if !rustix::fs::FileType::from_raw_mode(held.st_mode).is_file() {
+            return Err(crate::CliError::Message(format!(
+                "{}: staged output is not a regular file",
+                destination.display()
+            )));
+        }
+        let linked = match self.named.as_ref() {
+            Some(stage) => {
+                // Verify the staging name against the held inode before
+                // linking, and link from the descriptor: even a name another
+                // process replaced cannot publish a different object.
+                let entry = rustix::fs::statat(
+                    &stage.directory,
+                    stage.name,
+                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                )
+                .map_err(failure_errno)?;
+                if !rustix::fs::FileType::from_raw_mode(entry.st_mode).is_file()
+                    || !same_inode(&held, &entry)
+                {
                     return Err(crate::CliError::Message(format!(
-                        "{}: published file is not the staged inode",
+                        "{}: staging entry is not the staged inode",
                         destination.display()
                     )));
                 }
-                Ok(())
+                link_named(&self.file, stage, destination)
             }
-            None => match link_unnamed(&self.file, destination) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(already_exists(destination))
-                }
-                Err(error) => Err(failure(error)),
-            },
+            None => link_unnamed(&self.file, destination),
+        };
+        match linked {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(already_exists(destination));
+            }
+            Err(error) => return Err(failure(error)),
         }
-    }
-}
-
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        if let Some(name) = &self.named {
-            let _cleanup = std::fs::remove_file(name);
+        // The link names the held inode by construction; a mismatch means the
+        // name was replaced after publication, which must not be left
+        // attributed to this export.
+        let published = rustix::fs::lstat(destination).map_err(failure_errno)?;
+        if !same_inode(&held, &published) {
+            let _removed = std::fs::remove_file(destination);
+            return Err(crate::CliError::Message(format!(
+                "{}: published file is not the staged inode",
+                destination.display()
+            )));
         }
+        Ok(())
     }
 }
 
@@ -1412,48 +1527,143 @@ fn already_exists(destination: &std::path::Path) -> crate::CliError {
     crate::CliError::Message(format!("{}: output already exists", destination.display()))
 }
 
-/// Write `payload` to a private inode in `path`'s directory and sync it.
+/// Write `payload` to a private stage beside `path` and sync it.
 ///
 /// Nothing is linked into place here: the caller publishes only after the
 /// eligibility fence passes.
 fn stage_new_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile, crate::CliError> {
     let failure =
         |error: std::io::Error| crate::CliError::Message(format!("{}: {error}", path.display()));
-    let directory = match path.parent() {
+    let directory = destination_directory(path);
+    if let Some(file) = open_unnamed(directory) {
+        let staged = StagedFile { file, named: None };
+        write_stage(&staged.file, payload).map_err(failure)?;
+        return Ok(staged);
+    }
+    stage_named_file(path, payload)
+}
+
+/// The directory an output path is staged and published in.
+fn destination_directory(path: &std::path::Path) -> &std::path::Path {
+    match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
-    };
-    if let Some(file) = open_unnamed(directory) {
-        write_stage(&file, payload).map_err(failure)?;
-        return Ok(StagedFile { file, named: None });
     }
+}
+
+/// The named fallback: a private directory holding the staged file.
+///
+/// The stage owns cleanup before the first byte is written, so a failed write
+/// or sync cannot leak the staging file.
+fn stage_named_file(path: &std::path::Path, payload: &[u8]) -> Result<StagedFile, crate::CliError> {
+    let failure =
+        |error: std::io::Error| crate::CliError::Message(format!("{}: {error}", path.display()));
+    let (stage, file) = create_named_stage(path)?;
+    let staged = StagedFile {
+        file,
+        named: Some(stage),
+    };
+    write_stage(&staged.file, payload).map_err(failure)?;
+    Ok(staged)
+}
+
+/// Create the private staging directory and the file inside it.
+///
+/// The directory is created `create_new` and verified through its held
+/// descriptor (a directory with no group or other permission bits); the file
+/// is created `O_EXCL|O_NOFOLLOW` and verified the same way. Every error after
+/// the directory exists drops the stage, which removes both.
+fn create_named_stage(
+    path: &std::path::Path,
+) -> Result<(NamedStage, std::fs::File), crate::CliError> {
+    let directory = destination_directory(path);
     for attempt in 0_u32..100_u32 {
-        let candidate = directory.join(stage_name(attempt)?);
-        let opened = rustix::fs::open(
+        let candidate = directory.join(staging_name(attempt)?);
+        match rustix::fs::mkdirat(
+            rustix::fs::CWD,
             &candidate,
-            rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::EXCL
-                | rustix::fs::OFlags::WRONLY
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::from_raw_mode(0o600),
-        );
-        match opened {
-            Ok(fd) => {
-                let file = std::fs::File::from(fd);
-                write_stage(&file, payload).map_err(failure)?;
-                return Ok(StagedFile {
-                    file,
-                    named: Some(candidate),
-                });
+            rustix::fs::Mode::from_raw_mode(0o700),
+        ) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::EXIST) => continue,
+            Err(error) => {
+                return Err(crate::CliError::Message(format!(
+                    "{}: {error}",
+                    path.display()
+                )));
             }
-            Err(error) if error == rustix::io::Errno::EXIST => {}
-            Err(error) => return Err(failure(std::io::Error::from(error))),
+        }
+        match open_named_stage(&candidate) {
+            Ok(staged) => return Ok(staged),
+            Err(error) => {
+                let _removed = std::fs::remove_dir(&candidate);
+                return Err(error);
+            }
         }
     }
     Err(crate::CliError::Message(format!(
-        "{}: could not stage a private temporary file",
+        "{}: could not stage a private temporary directory",
         path.display()
     )))
+}
+
+fn open_named_stage(
+    entry: &std::path::Path,
+) -> Result<(NamedStage, std::fs::File), crate::CliError> {
+    let failure = |error: rustix::io::Errno| {
+        crate::CliError::Message(format!("{}: {error}", entry.display()))
+    };
+    let directory = rustix::fs::openat(
+        rustix::fs::CWD,
+        entry,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(failure)?;
+    let stage = NamedStage {
+        directory,
+        path: entry.to_path_buf(),
+        name: STAGE_FILE,
+    };
+    let directory_meta = rustix::fs::fstat(&stage.directory).map_err(failure)?;
+    if !rustix::fs::FileType::from_raw_mode(directory_meta.st_mode).is_dir()
+        || directory_meta.st_mode & 0o077 != 0
+    {
+        return Err(crate::CliError::Message(format!(
+            "{}: staging directory is not private",
+            entry.display()
+        )));
+    }
+    let file = rustix::fs::openat(
+        &stage.directory,
+        STAGE_FILE,
+        rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .map(std::fs::File::from)
+    .map_err(failure)?;
+    let file_meta = rustix::fs::fstat(&file).map_err(failure)?;
+    // The file is created by this call, so it carries our effective owner; a
+    // staging directory that does not share that owner was substituted under
+    // the created name and is refused.
+    if !rustix::fs::FileType::from_raw_mode(file_meta.st_mode).is_file()
+        || file_meta.st_mode & 0o077 != 0
+        || file_meta.st_uid != directory_meta.st_uid
+    {
+        return Err(crate::CliError::Message(format!(
+            "{}: staging file is not private",
+            entry.display()
+        )));
+    }
+    Ok((stage, file))
 }
 
 fn write_stage(file: &std::fs::File, payload: &[u8]) -> std::io::Result<()> {
@@ -1463,13 +1673,13 @@ fn write_stage(file: &std::fs::File, payload: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// A random private staging name; `attempt` separates retries of one run.
-fn stage_name(attempt: u32) -> Result<String, crate::CliError> {
+/// A random private staging directory name; `attempt` separates retries.
+fn staging_name(attempt: u32) -> Result<String, crate::CliError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|error| crate::CliError::Message(format!("stage name: {error}")))?;
     Ok(format!(
-        ".mneme-oracle-export.{}.{attempt}.tmp",
+        ".mneme-oracle-export.{}.{attempt}.stage",
         mneme_core::RecordId::from_bytes(bytes).to_hex()
     ))
 }
@@ -1516,23 +1726,70 @@ fn link_unnamed(
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
-/// Whether two metadata reads name the same inode on one device.
-#[cfg(unix)]
-fn same_inode(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    left.dev() == right.dev() && left.ino() == right.ino()
+/// Link a named fallback stage under `destination`, refusing an existing name.
+///
+/// The link is made from the held descriptor, so a staging name another
+/// process replaced after verification cannot be published.
+#[cfg(target_os = "linux")]
+fn link_named(
+    file: &std::fs::File,
+    _stage: &NamedStage,
+    destination: &std::path::Path,
+) -> Result<(), std::io::Error> {
+    use std::os::fd::AsRawFd as _;
+    let descriptor = format!("/proc/self/fd/{}", file.as_raw_fd());
+    match rustix::fs::linkat(
+        rustix::fs::CWD,
+        descriptor.as_str(),
+        rustix::fs::CWD,
+        destination,
+        rustix::fs::AtFlags::SYMLINK_FOLLOW,
+    ) {
+        Ok(()) => Ok(()),
+        // A proc-less environment cannot name the held descriptor; an
+        // empty-path link links the same held inode without `/proc`.
+        Err(_proc_unavailable) => rustix::fs::linkat(
+            file,
+            "",
+            rustix::fs::CWD,
+            destination,
+            rustix::fs::AtFlags::EMPTY_PATH,
+        )
+        .map_err(std::io::Error::from),
+    }
 }
 
-#[cfg(not(unix))]
-fn same_inode(_left: &std::fs::Metadata, _right: &std::fs::Metadata) -> bool {
-    true
+/// Link a named fallback stage under `destination`, refusing an existing name.
+///
+/// The entry lives in the private `0700` directory and is linked relative to
+/// its held descriptor, so an unprivileged process cannot replace it.
+#[cfg(not(target_os = "linux"))]
+fn link_named(
+    _file: &std::fs::File,
+    stage: &NamedStage,
+    destination: &std::path::Path,
+) -> Result<(), std::io::Error> {
+    rustix::fs::linkat(
+        &stage.directory,
+        stage.name,
+        rustix::fs::CWD,
+        destination,
+        rustix::fs::AtFlags::empty(),
+    )
+    .map_err(std::io::Error::from)
+}
+
+/// Whether two metadata reads name the same inode on one device.
+fn same_inode(left: &rustix::fs::Stat, right: &rustix::fs::Stat) -> bool {
+    left.st_dev == right.st_dev && left.st_ino == right.st_ino
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         ARTIFACT_SOURCE, BridgeSide, Endpoint, Graph, Provenance, UNKNOWN_SOURCE_REVISION_REASON,
-        UNRESOLVED_BRIDGE_REASON, UNRESOLVED_SOURCE_REASON, publication_guard, stage_new_file,
+        UNRESOLVED_BRIDGE_REASON, UNRESOLVED_EDGE_REASON, UNRESOLVED_SOURCE_REASON,
+        publication_guard, stage_named_file, stage_new_file,
     };
     use std::time::Duration;
 
@@ -1652,6 +1909,87 @@ mod tests {
         Ok(())
     }
 
+    /// The named fallback publishes the held inode, never the staging name: a
+    /// replaced entry is refused before the link, and nothing is published.
+    #[test]
+    fn named_stage_never_publishes_a_replaced_entry() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        let path = output.join("verdicts.jsonl");
+        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let stage = staged.named.as_ref().ok_or("named stage")?;
+        let entry = stage.path.join(super::STAGE_FILE);
+        assert_eq!(std::fs::read(&entry)?, b"tuple\n");
+        std::fs::remove_file(&entry)?;
+        std::fs::write(&entry, b"replacement\n")?;
+        match staged.publish(&path) {
+            Ok(()) => return Err("a replaced staging entry was published".into()),
+            Err(error) => assert!(
+                error.to_string().contains("not the staged inode"),
+                "unexpected publication error: {error}"
+            ),
+        }
+        assert!(!path.exists(), "a refused publication left output");
+        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            entries.len(),
+            0,
+            "a refused publication left a staging name"
+        );
+        Ok(())
+    }
+
+    /// The named fallback stages privately and owns cleanup from creation, so
+    /// dropping an unpublished stage removes the file and its directory.
+    #[test]
+    fn named_stage_drop_removes_the_private_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        let path = output.join("verdicts.jsonl");
+        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        let directory = staged.named.as_ref().ok_or("named stage")?.path.clone();
+        assert!(directory.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&directory)?.permissions().mode();
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "staging directory is not private: {mode:o}"
+            );
+        }
+        drop(staged);
+        assert!(!directory.exists(), "the staging directory survived");
+        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(entries.len(), 0, "the staging directory was left behind");
+        Ok(())
+    }
+
+    /// The named fallback publishes the held inode through its descriptor and
+    /// removes the staging directory afterwards.
+    #[test]
+    fn named_stage_publishes_the_held_inode() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("out");
+        std::fs::create_dir(&output)?;
+        let path = output.join("verdicts.jsonl");
+        let staged = stage_named_file(&path, b"tuple\n").map_err(|error| error.to_string())?;
+        staged.publish(&path).map_err(|error| error.to_string())?;
+        assert_eq!(std::fs::read(&path)?, b"tuple\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path)?.permissions().mode();
+            assert_eq!(mode & 0o077, 0, "published output is not private: {mode:o}");
+        }
+        let entries = std::fs::read_dir(&output)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(entries.len(), 1, "a staging entry was left behind");
+        Ok(())
+    }
+
     fn scope() -> Result<mneme_core::ScopeId, &'static str> {
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "oracle-lab")
     }
@@ -1700,11 +2038,69 @@ mod tests {
         payload
     }
 
-    fn verdict_entity(properties: mneme_core::Payload) -> mneme_core::Payload {
-        let mut payload = properties;
-        payload.insert("entity-type", mneme_core::Value::symbol("oracle_verdict"));
-        payload.insert("label", mneme_core::Value::string("Pinned verdict"));
+    fn entity_payload(entity_type: &str, label: &str) -> mneme_core::Payload {
+        let mut payload = mneme_core::Payload::new([]);
+        payload.insert("entity-type", mneme_core::Value::symbol(entity_type));
+        payload.insert("label", mneme_core::Value::string(label));
+        payload.insert("properties", mneme_core::Payload::new([]).to_value());
         payload
+    }
+
+    fn verdict_entity(properties: mneme_core::Payload) -> mneme_core::Payload {
+        let mut payload = entity_payload("oracle_verdict", "Pinned verdict");
+        payload.insert("properties", properties.to_value());
+        payload
+    }
+
+    fn verdict_properties(outcome: &str) -> mneme_core::Payload {
+        let mut payload = mneme_core::Payload::new([]);
+        payload.insert("oracle_kind", mneme_core::Value::symbol("model-check"));
+        payload.insert(
+            "artifact_digest",
+            mneme_core::Value::string(format!("sha256:{}", "a".repeat(64))),
+        );
+        payload.insert("outcome", mneme_core::Value::symbol(outcome));
+        payload
+    }
+
+    fn bridge_payload(
+        from: mneme_core::RecordId,
+        to: mneme_core::RecordId,
+        relation_type: &str,
+    ) -> mneme_core::Payload {
+        let mut payload = mneme_core::Payload::new([]);
+        payload.insert("relation-type", mneme_core::Value::symbol(relation_type));
+        payload.insert(
+            "from",
+            mneme_core::Reference::local(from, mneme_core::RecordKind::Entity).to_value(),
+        );
+        payload.insert(
+            "to",
+            mneme_core::Reference::local(to, mneme_core::RecordKind::Entity).to_value(),
+        );
+        payload
+    }
+
+    fn unresolved_source_edge(
+        from: mneme_core::RecordId,
+        to: mneme_core::RecordId,
+    ) -> Result<mneme_core::Payload, &'static str> {
+        let mut payload = mneme_core::Payload::new([]);
+        payload.insert("relation-type", mneme_core::Value::symbol(ARTIFACT_SOURCE));
+        payload.insert(
+            "from",
+            mneme_core::Reference::unresolved(
+                from,
+                mneme_core::RecordKind::Entity,
+                "archive reference cannot be resolved",
+            )?
+            .to_value(),
+        );
+        payload.insert(
+            "to",
+            mneme_core::Reference::local(to, mneme_core::RecordKind::SourceRevision).to_value(),
+        );
+        Ok(payload)
     }
 
     /// B3: a pin to a revision the authoritative index does not know withholds
@@ -1773,6 +2169,140 @@ mod tests {
         let sources = provenance.resolve(known_verdict)?;
         assert_eq!(sources.len(), 1);
         assert_eq!(sources.first().map(|source| source.target), Some(source));
+        Ok(())
+    }
+
+    /// B3: an `artifact_source` whose `from` names the verdict through an
+    /// identifiable unresolved reference withholds that verdict; it is never
+    /// treated as an uncited verdict or as a resolved graph link.
+    #[test]
+    fn unresolved_provenance_citation_withholds() -> Result<(), Box<dyn std::error::Error>> {
+        let scope = scope()?;
+        let cited = mneme_core::RecordId::from_bytes([0x71; 16]);
+        let uncited = mneme_core::RecordId::from_bytes([0x72; 16]);
+        let source = mneme_core::RecordId::from_bytes([0x73; 16]);
+        let records = vec![
+            record(
+                mneme_core::RecordKind::Entity,
+                0x71,
+                &scope,
+                verdict_entity(mneme_core::Payload::new([])),
+            ),
+            record(
+                mneme_core::RecordKind::Entity,
+                0x72,
+                &scope,
+                verdict_entity(mneme_core::Payload::new([])),
+            ),
+            record(
+                mneme_core::RecordKind::SourceRevision,
+                0x73,
+                &scope,
+                mneme_core::Payload::new([]),
+            ),
+            record(
+                mneme_core::RecordKind::Relation,
+                0x74,
+                &scope,
+                unresolved_source_edge(cited, source)?,
+            ),
+        ];
+        let snapshot = snapshot(records, mneme_core::SnapshotIndex::new());
+        let graph = Graph::new(&snapshot, &scope, None);
+        let provenance = Provenance::new(&snapshot, &graph, &scope, Vec::new());
+        assert!(graph.unresolved_citation(cited, ARTIFACT_SOURCE));
+        assert!(
+            graph
+                .relations_from(cited, ARTIFACT_SOURCE)
+                .next()
+                .is_none(),
+            "an unresolved citation became a resolved graph link"
+        );
+        assert_eq!(provenance.resolve(cited), Err(UNRESOLVED_EDGE_REASON));
+        assert_eq!(provenance.check_sources(cited), Err(UNRESOLVED_EDGE_REASON));
+        assert_eq!(provenance.resolve(uncited), Ok(Vec::new()));
+        Ok(())
+    }
+
+    /// B3: a citation visible only in the historical view withholds the bridge
+    /// as well, so a stale view cannot hide an unresolved citation.
+    #[test]
+    fn unresolved_historical_citation_withholds() -> Result<(), Box<dyn std::error::Error>> {
+        let scope = scope()?;
+        let hypothesis = mneme_core::RecordId::from_bytes([0x75; 16]);
+        let verdict = mneme_core::RecordId::from_bytes([0x76; 16]);
+        let source = mneme_core::RecordId::from_bytes([0x77; 16]);
+        let bridge = mneme_core::RecordId::from_bytes([0x78; 16]);
+        let authoritative = snapshot(
+            vec![
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x75,
+                    &scope,
+                    entity_payload("hypothesis", "Unresolved historical hypothesis"),
+                ),
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x76,
+                    &scope,
+                    verdict_entity(verdict_properties("verified")),
+                ),
+                record(
+                    mneme_core::RecordKind::SourceRevision,
+                    0x77,
+                    &scope,
+                    mneme_core::Payload::new([]),
+                ),
+            ],
+            mneme_core::SnapshotIndex::new(),
+        );
+        let historical = snapshot(
+            vec![
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x75,
+                    &scope,
+                    entity_payload("hypothesis", "Unresolved historical hypothesis"),
+                ),
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x76,
+                    &scope,
+                    verdict_entity(verdict_properties("verified")),
+                ),
+                record(
+                    mneme_core::RecordKind::SourceRevision,
+                    0x77,
+                    &scope,
+                    mneme_core::Payload::new([]),
+                ),
+                record(
+                    mneme_core::RecordKind::Relation,
+                    0x78,
+                    &scope,
+                    bridge_payload(verdict, hypothesis, "verifies"),
+                ),
+                record(
+                    mneme_core::RecordKind::Relation,
+                    0x79,
+                    &scope,
+                    unresolved_source_edge(verdict, source)?,
+                ),
+            ],
+            mneme_core::SnapshotIndex::new(),
+        );
+        let graph = Graph::new(&historical, &scope, None);
+        let provenance = Provenance::new(&authoritative, &graph, &scope, Vec::new());
+        let export = graph
+            .export(&provenance, &historical, &scope, 10)
+            .map_err(|error| error.to_string())?;
+        assert!(
+            export.lines.is_empty(),
+            "an unresolved historical citation was exported"
+        );
+        assert_eq!(export.withheld_count, 1);
+        assert_eq!(export.withheld[0]["bridge"], bridge.to_hex());
+        assert_eq!(export.withheld[0]["reason"], UNRESOLVED_EDGE_REASON);
         Ok(())
     }
 

@@ -301,25 +301,53 @@ fn root_placed_link(directory: &std::os::fd::OwnedFd, name: &std::ffi::OsStr) ->
         && holder.st_mode & 0o022 == 0
 }
 
-/// Open the store root by walking `path` one component at a time through
-/// held handles, never following a link a non-root user could have placed;
-/// with `create`, missing components are created privately and their parents
-/// synced.
-fn open_root(path: &std::path::Path, create: bool) -> Result<std::os::fd::OwnedFd, String> {
+/// Most root-placed links one store path resolution follows.
+const MAX_FOLLOWED_LINKS: usize = 32;
+
+/// The lookup handle a walk of `path` starts from: `/` or the working directory.
+fn walk_start(path: &std::path::Path) -> Result<std::os::fd::OwnedFd, String> {
     let start = if path.is_absolute() { "/" } else { "." };
-    let mut current = rustix::fs::open(start, lookup_flags(), rustix::fs::Mode::empty())
-        .map_err(|error| failure("open starting directory", error))?;
+    rustix::fs::open(start, lookup_flags(), rustix::fs::Mode::empty())
+        .map_err(|error| failure("open starting directory", error))
+}
+
+/// The names `path` walks through, refusing `..` (and prefixes) so every
+/// step stays beneath a handle the walk already checked.
+fn walk_names(
+    path: &std::path::Path,
+    shown: &std::path::Path,
+) -> Result<std::collections::VecDeque<std::ffi::OsString>, String> {
+    let mut names = std::collections::VecDeque::new();
     for component in path.components() {
-        let name = match component {
-            std::path::Component::RootDir | std::path::Component::CurDir => continue,
-            std::path::Component::Normal(name) => name,
+        match component {
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => names.push_back(name.to_os_string()),
             std::path::Component::ParentDir | std::path::Component::Prefix(_) => {
                 return Err(format!(
-                    "relay store path {} must not contain `..`",
+                    "relay store path {} must not contain `..`, including in a link target ({})",
+                    shown.display(),
                     path.display()
                 ));
             }
-        };
+        }
+    }
+    Ok(names)
+}
+
+/// Open the store root by walking `path` one component at a time through
+/// held `O_NOFOLLOW` handles, never following a link a non-root user could
+/// have placed. A link root placed in a root-owned, non-shared directory
+/// (systemd `DynamicUser=`'s `/var/lib/<name>` → `private/<name>`) is not
+/// followed by the kernel: its target is read and walked under exactly the
+/// same per-component policy, so a further link in a less trusted directory
+/// is refused. With `create`, missing components are created privately and
+/// their parents synced.
+fn open_root(path: &std::path::Path, create: bool) -> Result<std::os::fd::OwnedFd, String> {
+    let mut current = walk_start(path)?;
+    let mut pending = walk_names(path, path)?;
+    let mut followed = 0_usize;
+    while let Some(name) = pending.pop_front() {
+        let name = name.as_os_str();
         let next = match rustix::fs::openat(
             &current,
             name,
@@ -345,13 +373,29 @@ fn open_root(path: &std::path::Path, create: bool) -> Result<std::os::fd::OwnedF
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
                 if root_placed_link(&current, name) =>
             {
-                rustix::fs::openat(
-                    &current,
-                    name,
-                    lookup_flags() & !rustix::fs::OFlags::NOFOLLOW,
-                    rustix::fs::Mode::empty(),
-                )
-                .map_err(|error| failure("open root-placed store path link", error))?
+                followed = followed.saturating_add(1);
+                if followed > MAX_FOLLOWED_LINKS {
+                    return Err(format!(
+                        "relay store path {} follows more than {MAX_FOLLOWED_LINKS} links",
+                        path.display()
+                    ));
+                }
+                let target = rustix::fs::readlinkat(&current, name, Vec::new())
+                    .map_err(|error| failure("read root-placed store path link", error))?;
+                let target = std::path::PathBuf::from(
+                    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+                        target.into_bytes(),
+                    ),
+                );
+                let mut resolved = walk_names(&target, path)?;
+                resolved.append(&mut pending);
+                pending = resolved;
+                if target.is_absolute() {
+                    current = walk_start(&target)?;
+                }
+                // A relative target resolves from the link's own directory,
+                // which `current` still is.
+                continue;
             }
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
                 return Err(format!(
@@ -584,6 +628,35 @@ mod tests {
         error.to_string()
     }
 
+    /// Make a FIFO at `path`: `mknodat` where rustix offers it, the system
+    /// `mkfifo` utility on Apple targets, where it does not.
+    #[cfg(not(target_vendor = "apple"))]
+    fn make_fifo(path: &std::path::Path) -> Result<(), String> {
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .map_err(text)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn make_fifo(path: &std::path::Path) -> Result<(), String> {
+        let status = std::process::Command::new("mkfifo")
+            .arg("-m")
+            .arg("600")
+            .arg(path)
+            .status()
+            .map_err(text)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("mkfifo {} failed: {status}", path.display()))
+        }
+    }
+
     #[test]
     fn a_store_is_initialized_explicitly_locked_durable_and_refuses_lost_state_and_links()
     -> Result<(), String> {
@@ -641,14 +714,7 @@ mod tests {
             .join(RELAY_DIRECTORY)
             .join(OBJECTS_DIRECTORY)
             .join(&digest);
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .map_err(text)?;
+        make_fifo(&fifo)?;
         let objects = rustix::fs::open(
             path.join(RELAY_DIRECTORY).join(OBJECTS_DIRECTORY),
             directory_flags(),

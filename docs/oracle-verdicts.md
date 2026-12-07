@@ -136,18 +136,21 @@ mneme memory export-oracle-verdicts <workspace> --scope project:oracle-lab \
 ```
 
 `--scope` selects the one scope exported. The pinned store has no
-scope-constrained snapshot or record read, so the store loads and
-integrity-checks the whole committed record set; the exporter then drops every
-record outside `--scope` before validation, and an out-of-scope record never
-contributes a tuple, a citation, or a diagnostic. A corrupt or missing payload
-anywhere in the workspace still fails that load as a store integrity failure,
-before the exporter sees any record. `--revision` pins the historical content
-view and defaults to the workspace head. `--as-of` further limits that view to
-records recorded at or before the given RFC 3339 instant. `--limit` is between
-1 and 100000; it bounds the detailed tuples emitted, not the eligibility work,
-and closure evidence (below) is retained for every admitted bridge even when
-its tuple is truncated. `--output` names a new file; an existing file is
-refused and never replaced.
+scope-constrained snapshot or record read (a `mneme-core` limitation queued
+for Wave 2), so the exporter loads and integrity-checks the complete
+authoritative snapshot, and the complete historical snapshot when one is
+requested, and only then drops every record outside `--scope` before
+validation. An out-of-scope record never contributes a tuple, a citation, or a
+diagnostic, but the scope filter runs after the all-scope load: an unreadable
+payload in another scope can still prevent the export, and a corrupt or
+missing payload anywhere in the workspace fails that load as a store integrity
+failure before the exporter sees any record. `--revision` pins the historical
+content view and defaults to the workspace head. `--as-of` further limits that
+view to records recorded at or before the given RFC 3339 instant. `--limit` is
+between 1 and 100000; it bounds the detailed tuples emitted, not the
+eligibility work, and closure evidence (below) is retained for every admitted
+bridge even when its tuple is truncated. `--output` names a new file; an
+existing file is refused and never replaced.
 
 ### Tuple contract
 
@@ -167,7 +170,11 @@ record id, verdict record id, then bridge record id. A bridge is a `verifies`,
   the core typed reference decoder. A `local-ref` resolves to a record in the
   exported view; a `pinned-ref` additionally requires the named record
   revision to be one the current workspace still knows (a revision removed by
-  retention is unknown), and its declared kind must match the record's kind.
+  retention is unknown), and its declared kind must match the record's kind. A
+  bridge endpoint that pins a revision other than the revision the exported
+  view holds withholds the bridge: the exporter renders exactly one revision
+  of an entity, so rendering the visible values under an older pin would
+  attribute them to a different receipt.
 - Every `artifact_source` target cited by the verdict in the pinned revision or
   in the current workspace state is a present `source-revision` record in the
   exported scope that no retention suppression has touched.
@@ -175,7 +182,12 @@ record id, verdict record id, then bridge record id. A bridge is a `verifies`,
 Any other bridge is withheld and reported, never emitted. That includes an
 endpoint that is external, typed unresolved, undecodable, or pinned to an
 unknown revision: such a citation withholds the verdict instead of disappearing
-from the walk as if the verdict carried no citation.
+from the walk as if the verdict carried no citation. An `artifact_source`
+relation whose `from` is an identifiable typed unresolved reference still names
+its verdict, so that verdict is withheld rather than exported with an empty
+source list. The strict `workspace commit` path refuses such a relation at
+admission; the exporter fails closed anyway for records written by another
+producer.
 
 ### Provenance and forgetting
 
@@ -212,13 +224,19 @@ makes the guard acquisition fail; a stale generation or a revision moved by an
 ordinary commit refuses the command. A workspace this process cannot open
 read-write is refused rather than published without the fence.
 
-`--output` is staged before the fence in the destination directory as a
-private inode: an unnamed `O_TMPFILE` inode where the platform supports it,
-otherwise a random `0600` name created with `create_new`. Publication hard-links
-the held inode (never a reopened name) with one atomic no-clobber link; the
-published file therefore keeps the private `0600` staging mode (or a stricter
-one the umask imposed), an existing file is never replaced, and a refused fence
-removes the staging inode or name.
+`--output` is staged before the fence beside the destination as a private
+inode: an unnamed `O_TMPFILE` inode where the platform supports it, otherwise a
+private `0700` staging directory holding one `0600` file created
+`O_EXCL|O_NOFOLLOW`. The stage owns its cleanup from the moment it exists, so a
+refused fence, a failed write, or a failed sync removes the staging file and
+its directory. Publication makes one atomic no-clobber hard link of the held
+inode - on Linux by linking the held descriptor through `/proc/self/fd`,
+falling back to an empty-path link, and never by reopening the staging name -
+after verifying that the staging entry still names that inode. A staging name
+another process replaced therefore cannot be published; a post-link identity
+mismatch unlinks the name and fails. The published file keeps the private
+`0600` staging mode (or a stricter one the umask imposed), an existing file is
+never replaced, and a refused fence leaves no staging entry behind.
 
 Stdout receives no bytes before the fence passes. With stdout, publication is
 complete only once every byte has been written and flushed while the shared
@@ -235,4 +253,6 @@ to stdout and the summary to stderr. The summary carries `schema`, `scope`,
 
 A typed `oracle_verdict` record kind in `mneme-core` (with its schema-version
 bump) would replace the `properties` convention; the CLI export remains the
-compatibility surface until then.
+compatibility surface until then. Scope-limited historical reads (Wave 2)
+would let the exporter avoid loading the complete snapshot before filtering;
+today an unreadable payload outside `--scope` can still fail the export.

@@ -9,13 +9,29 @@
 //! - the peer must be granted every scope the bundle declares;
 //! - a bundle counts as verified only while the key that verified its signed
 //!   manifest is still the device's trusted key, so removing or rotating a key
-//!   withdraws everything it admitted;
+//!   withdraws everything it admitted — for every peer, including explicit
+//!   legacy exchange: a bundle verified under a key the relay no longer
+//!   trusts is *revoked*, never demoted to "unverified", and re-putting the
+//!   same bytes without a currently trusted key keeps it revoked;
 //! - scoped (granted) access serves only verified bundles; unverified bundles
-//!   exist only for explicit legacy exchange, and only before any barrier;
+//!   (never verified by any key) exist only for explicit legacy exchange, and
+//!   only before any barrier;
 //! - for each declared scope with a barrier, the bundle's head must be the
-//!   barrier head itself, or its signed [`Lineage`] must be proven by a stored
-//!   [`Ancestry`] to descend from the barrier's lineage. A higher generation
-//!   number alone proves nothing: without the proof the bundle is withheld.
+//!   barrier head or verifiably descend from it. When the barrier carries a
+//!   [`Lineage`], the bundle must carry a lineage too, even for the exact
+//!   barrier head: either the same history tree, or one a stored
+//!   [`Ancestry`] proves extends the barrier's. Only a barrier without a
+//!   lineage admits its exact head on generation and digest alone. A higher
+//!   generation number alone proves nothing: without the proof the bundle is
+//!   withheld.
+//!
+//! What this does *not* prove: that the bundle's records and suppressions are
+//! the ones in the proved snapshot. The pinned `mneme-memory` `SignedBundle`
+//! does not commit to a workspace head, so the binding between the bundle
+//! digest and the proved head is the trusted device key's signed manifest
+//! (which names both). Until `SignedBundle` commits to the workspace head,
+//! retention correctness of the bundle contents relies on that trusted signer;
+//! an unsigned or untrusted peer cannot forge it.
 //!
 //! A chunk is eligible only while an eligible bundle of its device names it,
 //! digest and all. A barrier only ever moves to a verifiable descendant of
@@ -302,14 +318,31 @@ impl RelayState {
     }
 
     /// Whether `bundle` counts as verified under the currently trusted keys.
-    fn verified(
+    fn verification(
         bundle: &StoredBundle,
         trusted: &std::collections::BTreeMap<String, String>,
-    ) -> bool {
-        bundle
-            .verified_key
-            .as_ref()
-            .is_some_and(|key| trusted.get(&bundle.device) == Some(key))
+    ) -> Verification {
+        match &bundle.verified_key {
+            None => Verification::Never,
+            Some(key) if trusted.get(&bundle.device) == Some(key) => Verification::Current,
+            Some(_) => Verification::Revoked,
+        }
+    }
+
+    /// Keep a revocation sticky: a re-put of committed bytes that no
+    /// currently trusted key verifies inherits the committed record's
+    /// verifying key, so bytes once verified under a since-removed or rotated
+    /// key stay revoked rather than becoming merely "unverified".
+    pub(super) fn carry_verification(&self, bundle: &mut StoredBundle) {
+        if bundle.verified_key.is_some() {
+            return;
+        }
+        let key = artifact_key(&bundle.device, &bundle.rel_path);
+        if let Some(existing) = self.bundles.get(&key)
+            && existing.sha256 == bundle.sha256
+        {
+            bundle.verified_key.clone_from(&existing.verified_key);
+        }
     }
 
     /// Whether `bundle` may be served to or admitted from `viewer`, apart from
@@ -318,8 +351,15 @@ impl RelayState {
         if bundle.scope_heads.is_empty() {
             return Err("bundle declares no scope heads".to_owned());
         }
-        if !Self::verified(bundle, viewer.trusted) {
-            match viewer.access {
+        match Self::verification(bundle, viewer.trusted) {
+            Verification::Current => {}
+            Verification::Revoked => {
+                return Err(format!(
+                    "bundle from {} was verified under a device key the relay no longer trusts (removed or rotated); it stays withdrawn for every peer, including legacy exchange, until the device re-pushes it under its current key",
+                    bundle.device
+                ));
+            }
+            Verification::Never => match viewer.access {
                 super::access::Access::Scoped(_) => {
                     return Err(format!(
                         "bundle from {} is not verified by a currently trusted device key; scoped exchange serves only verified bundles",
@@ -333,7 +373,7 @@ impl RelayState {
                     );
                 }
                 super::access::Access::Legacy => {}
-            }
+            },
         }
         for head in &bundle.scope_heads {
             if let Some(barrier) = self.barriers.get(&head.scope) {
@@ -507,6 +547,17 @@ struct SchemaProbe {
     schema: String,
 }
 
+/// How a committed bundle stands against the currently trusted keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verification {
+    /// Verified by the device's currently trusted key.
+    Current,
+    /// No trusted key ever verified it.
+    Never,
+    /// Verified by a key the relay no longer trusts for that device.
+    Revoked,
+}
+
 /// Whether a new barrier with `lineage` provably descends from `current`.
 fn descends(
     current: &Barrier,
@@ -530,24 +581,32 @@ fn clears(barrier: &Barrier, head: &ScopeHead, bundle: &StoredBundle) -> Result<
             head.scope, head.eligibility_generation, barrier.eligibility_generation
         ));
     }
-    if head.eligibility_generation == barrier.eligibility_generation
-        && head.head_digest == barrier.head_digest
-    {
-        return Ok(());
-    }
+    let exact = head.eligibility_generation == barrier.eligibility_generation
+        && head.head_digest == barrier.head_digest;
     let unproven = |reason: &str| {
         format!(
             "bundle head for {} is neither the scope barrier head nor a verifiable descendant of it: {reason}",
             head.scope
         )
     };
-    let older = barrier.lineage.as_ref().ok_or_else(|| {
-        unproven("the barrier has no lineage, so only its exact head is eligible")
+    let Some(older) = barrier.lineage.as_ref() else {
+        return if exact {
+            Ok(())
+        } else {
+            Err(unproven(
+                "the barrier has no lineage, so only its exact head is eligible",
+            ))
+        };
+    };
+    // The barrier has a lineage: whatever the head, the bundle's lineage
+    // (bound to its heads when the manifest was validated) must be the
+    // barrier's own history tree or proven to extend it.
+    let newer = bundle.lineage.as_ref().ok_or_else(|| {
+        unproven("the barrier carries a lineage and the bundle carries none to check against it")
     })?;
-    let newer = bundle
-        .lineage
-        .as_ref()
-        .ok_or_else(|| unproven("the bundle carries no lineage"))?;
+    if newer.tree_size == older.tree_size && newer.root == older.root {
+        return Ok(());
+    }
     let proof = bundle
         .ancestry
         .iter()
@@ -703,6 +762,83 @@ mod tests {
             trusted: &trusted,
         };
         assert!(state.admits(&bundle(true, head(1, 'c')), &removed).is_err());
+    }
+
+    #[test]
+    fn a_bundle_verified_under_a_revoked_key_is_refused_even_for_legacy_exchange()
+    -> Result<(), String> {
+        let mut state = RelayState::default();
+        let legacy = super::super::access::Access::Legacy;
+        let mut trusted = trusted();
+        state.record_bundle(bundle(true, head(1, 'c')))?;
+        trusted.insert("node-a".to_owned(), "5".repeat(64));
+        let rotated = Viewer {
+            access: &legacy,
+            trusted: &trusted,
+        };
+        assert!(
+            state
+                .admits(&bundle(true, head(1, 'c')), &rotated)
+                .is_err_and(|detail| detail.contains("no longer trusts"))
+        );
+        // Never verified remains the explicit legacy path.
+        assert_eq!(state.admits(&bundle(false, head(1, 'c')), &rotated), Ok(()));
+        // Re-putting the same bytes without a trusted key keeps them revoked.
+        let mut reput = bundle(false, head(1, 'c'));
+        state.carry_verification(&mut reput);
+        assert_eq!(reput.verified_key.as_deref(), Some(KEY));
+        assert!(state.admits(&reput, &rotated).is_err());
+        trusted.clear();
+        let removed = Viewer {
+            access: &legacy,
+            trusted: &trusted,
+        };
+        assert!(state.admits(&reput, &removed).is_err());
+        Ok(())
+    }
+
+    fn lineage(tree_size: u64, root: char) -> super::super::lineage::Lineage {
+        super::super::lineage::Lineage {
+            tree_size,
+            root: std::iter::repeat_n(root, 64).collect(),
+            head_revision: "6".repeat(32),
+            tip_generation: 1,
+            tip_path: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_barrier_lineage_is_checked_even_for_its_exact_head() {
+        let mut state = RelayState::default();
+        let barrier_head = head(3, 'a');
+        state.barriers.insert(
+            barrier_head.scope.clone(),
+            Barrier {
+                scope: barrier_head.scope.clone(),
+                eligibility_generation: barrier_head.eligibility_generation,
+                head_digest: barrier_head.head_digest.clone(),
+                lineage: Some(lineage(4, 'b')),
+            },
+        );
+        let trusted = trusted();
+        let access = shared();
+        let viewer = Viewer {
+            access: &access,
+            trusted: &trusted,
+        };
+        // The exact head without a lineage no longer clears a barrier that has one.
+        assert!(
+            state
+                .admits(&bundle(true, head(3, 'a')), &viewer)
+                .is_err_and(|detail| detail.contains("carries none"))
+        );
+        // Nor does the exact head on another history tree.
+        let mut diverged = bundle(true, head(3, 'a'));
+        diverged.lineage = Some(lineage(4, 'c'));
+        assert!(state.admits(&diverged, &viewer).is_err());
+        let mut same = bundle(true, head(3, 'a'));
+        same.lineage = Some(lineage(4, 'b'));
+        assert_eq!(state.admits(&same, &viewer), Ok(()));
     }
 
     #[test]

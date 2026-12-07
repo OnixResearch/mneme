@@ -20,7 +20,9 @@
 #       { authorityRef = "ucan:lab-curator"; operations = [ "curate" ]; scopes = [ "project:lab" ]; }
 #       { authorityRef = "ucan:lab-reader"; uid = 991; operations = [ "query" "pull" ]; scopes = [ "project:lab" ]; }
 #     ];
-#     # uid 991 must be able to reach the socket: make it a member of this group.
+#     # uid 991 must be able to reach the socket: make it a member of this
+#     # (statically declared) group, e.g.
+#     #   users.groups.mneme-aspen-clients.members = [ "lab-reader" ];
 #     socketGroup = "mneme-aspen-clients";
 #     curatorAuthority = "ucan:lab-curator";
 #     curatedScopes = [ "project:lab" ];
@@ -34,18 +36,32 @@
 #
 # Socket reachability: the units run with `UMask=0077` in a private runtime
 # directory, so by default only the relay's own (dynamic) user can connect.
-# A grant naming a numeric `uid` is reachable only when `socketGroup` is set:
-# the relay then hands the runtime directory (search only, `0710`) and the
-# socket (`0660`) to that group, whose members are the users allowed to
-# connect. Connecting is not authority: every request is still checked
-# against the peer's `SO_PEERCRED` uid and its grant.
+# A grant naming a numeric `uid` is reachable only when `socketGroup` is set.
+# The units then run with that (statically allocated) group as their primary
+# `Group=`, so systemd itself creates the runtime directory owned by it with
+# mode `0710` (search only), and the socket the relay binds is born owned by
+# it — no `chown`/`chgrp` is ever executed, which the `~@privileged` system
+# call filter (it contains `@chown`) would refuse. The only post-start step
+# is `chmod 0660` on the socket (`fchmodat` is not privileged), so members of
+# the group are the users allowed to connect. Connecting is not authority:
+# every request is still checked against the peer's `SO_PEERCRED` uid and its
+# grant. The state directory stays `0700` beneath systemd's root-only
+# `/var/lib/private`, so the group gains no access to the store or workspace.
 #
-# The relay store is initialized exactly once, by `mneme exchange
-# aspen-init-store`, and only when the store directory does not exist yet.
-# If the directory exists but its relay state is gone, the relay refuses to
-# start rather than re-initializing and forgetting its barriers; recover by
-# restoring the store from backup, or deliberately move it aside so it is
-# re-initialized empty and re-push from every device.
+# Store initialization is a first-install step, never a restart side effect.
+# The relay unit initializes the store automatically only on a genuinely
+# fresh install: when neither the store nor the workspace exists. The store
+# is initialized before the workspace, so an interrupted first start is still
+# fresh on the next one. If the workspace exists but the store path is gone
+# (lost, deleted, or a changed `store` option), the relay refuses to start
+# rather than silently re-initializing and forgetting its barriers (the
+# acknowledged eligibility floor). Recover by restoring the store from backup;
+# or, deliberately accepting an empty store, run
+# `systemctl start mneme-aspen-init-store.service` (it refuses an existing,
+# non-empty store), then `systemctl restart mneme-aspen-relay.service` and
+# re-push from every device. If the store exists but its relay state is gone,
+# the relay likewise refuses to start; move the store aside before using the
+# init unit.
 {
   config,
   lib,
@@ -156,7 +172,9 @@ let
   foreignUidGrants = lib.any (grant: grant.uid != "relay") cfg.grants;
 
   coreutils = "${pkgs.coreutils}/bin";
-  # Hand the socket to `socketGroup` once the relay has bound it.
+  # Open the socket to its group once the relay has bound it. The socket is
+  # already group-owned by `socketGroup` (the units' primary group), so this
+  # is a mode change only: no chown, which `~@privileged` refuses.
   shareSocket = pkgs.writeShellScript "mneme-aspen-share-socket" ''
     set -eu
     socket=${lib.escapeShellArg cfg.socket}
@@ -169,15 +187,47 @@ let
       fi
       ${coreutils}/sleep 0.1
     done
-    ${coreutils}/chgrp ${lib.escapeShellArg (toString cfg.socketGroup)} ${lib.escapeShellArg runtimeRoot} "$socket"
-    ${coreutils}/chmod 0710 ${lib.escapeShellArg runtimeRoot}
     ${coreutils}/chmod 0660 "$socket"
+  '';
+
+  storeInitCommand = utils.escapeSystemdExecArgs [
+    mneme
+    "exchange"
+    "aspen-init-store"
+    "--store"
+    cfg.store
+  ];
+
+  # Fresh install only: both the store and the workspace are absent. The
+  # store is initialized first, so a start interrupted after it is still
+  # completed by the workspace step and never re-initializes the store.
+  prepareState = pkgs.writeShellScript "mneme-aspen-prepare" ''
+    set -eu
+    store=${lib.escapeShellArg cfg.store}
+    workspace=${lib.escapeShellArg cfg.workspace}
+    if [ ! -e "$store" ]; then
+      if [ -e "$workspace" ]; then
+        echo "mneme-aspen: relay store $store is missing but workspace $workspace exists." >&2
+        echo "mneme-aspen: refusing to re-initialize the store on restart: that would forget every recorded barrier." >&2
+        echo "mneme-aspen: restore the store from backup, or deliberately initialize an empty one with" >&2
+        echo "mneme-aspen:   systemctl start mneme-aspen-init-store.service" >&2
+        echo "mneme-aspen: then restart mneme-aspen-relay.service and re-push from every device." >&2
+        exit 1
+      fi
+      ${lib.escapeShellArg mneme} exchange aspen-init-store --store "$store" > /dev/null
+    fi
+    if [ ! -e "$workspace" ]; then
+      ${lib.escapeShellArg mneme} workspace init "$workspace" > /dev/null
+    fi
   '';
 
   hardening = {
     DynamicUser = true;
     User = "mneme-aspen";
-    Group = "mneme-aspen";
+    # With `socketGroup`, that existing group is the units' primary group
+    # (systemd uses a static group of that name instead of allocating one),
+    # so the runtime directory and socket are born group-owned by it.
+    Group = if cfg.socketGroup != null then cfg.socketGroup else "mneme-aspen";
     UMask = "0077";
     NoNewPrivileges = true;
     PrivateTmp = true;
@@ -316,9 +366,12 @@ in
       description = ''
         Group whose members may connect to the relay socket. Unset (the
         default), only the relay's own user can connect, so every grant must
-        use `uid = "relay"`. Set, the relay joins this group and gives it
-        search access to the runtime directory and read/write access to the
-        socket; grants still bind each request to the peer's uid.
+        use `uid = "relay"`. Set, it must name an existing (statically
+        allocated) group: the units run with it as their primary group, so
+        systemd creates the runtime directory owned by it (mode `0710`) and
+        the relay's socket is born owned by it, then opened to it (`0660`)
+        without any ownership change; grants still bind each request to the
+        peer's uid.
       '';
     };
 
@@ -408,6 +461,12 @@ in
             assertion = cfg.socketGroup == null || isGrantText cfg.socketGroup;
             message = "services.mneme.aspenCurator.socketGroup must be a plain group name";
           }
+          {
+            # A Group= that names no static group would make systemd allocate
+            # a dynamic group of that name, with no members: unreachable.
+            assertion = cfg.socketGroup == null || builtins.hasAttr cfg.socketGroup config.users.groups;
+            message = "services.mneme.aspenCurator.socketGroup must name a group declared in users.groups (its members are the users allowed to connect)";
+          }
         ];
 
         systemd.services.mneme-aspen-relay = {
@@ -418,27 +477,30 @@ in
             // {
               Type = "simple";
               RuntimeDirectory = "mneme-aspen";
-              RuntimeDirectoryMode = "0700";
+              RuntimeDirectoryMode = if cfg.socketGroup != null then "0710" else "0700";
               # A shell script, so its arguments are shell-escaped; the unit
-              # line names only the script's store path. The relay store is
-              # initialized only when its directory does not exist at all.
-              ExecStartPre = pkgs.writeShellScript "mneme-aspen-init" ''
-                set -eu
-                if [ ! -e ${lib.escapeShellArg cfg.workspace} ]; then
-                  ${lib.escapeShellArg mneme} workspace init ${lib.escapeShellArg cfg.workspace} > /dev/null
-                fi
-                if [ ! -e ${lib.escapeShellArg cfg.store} ]; then
-                  ${lib.escapeShellArg mneme} exchange aspen-init-store --store ${lib.escapeShellArg cfg.store} > /dev/null
-                fi
-              '';
+              # line names only the script's store path. It initializes state
+              # only on a fresh install and refuses a lost store.
+              ExecStartPre = prepareState;
               ExecStart = relayCommand;
               Restart = "on-failure";
               RestartSec = "5s";
             }
             // lib.optionalAttrs (cfg.socketGroup != null) {
-              SupplementaryGroups = [ cfg.socketGroup ];
               ExecStartPost = shareSocket;
             };
+        };
+
+        # The explicit, operator-started store initialization for recovery:
+        # never pulled in by another unit. `aspen-init-store` refuses a store
+        # that already holds anything, so it cannot reset a live store.
+        systemd.services.mneme-aspen-init-store = {
+          description = "Initialize an empty Mneme Aspen relay store (explicit recovery step)";
+          conflicts = [ "mneme-aspen-relay.service" ];
+          serviceConfig = hardening // {
+            Type = "oneshot";
+            ExecStart = storeInitCommand;
+          };
         };
       }
       (lib.mkIf curating {

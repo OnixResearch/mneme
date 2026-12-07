@@ -135,10 +135,19 @@ pub(crate) struct AspenServeArgs {
     /// `device=<64 hex>`: an exchange public key whose bundle manifests this
     /// relay verifies; repeat for several. Granted (scoped) exchange admits
     /// and serves only bundles a currently configured key verified.
+    /// A bundle verified under a key no longer configured for its device is
+    /// revoked for every peer, legacy exchange included. The relay proves the
+    /// declared head's place in the workspace history, not that the bundle's
+    /// records belong to that head's snapshot: until mneme-core's
+    /// `SignedBundle` commits to the workspace head, that binding is the
+    /// trusted device key's signed manifest, so retention correctness of
+    /// bundle contents relies on trusting that signer.
     #[arg(long = "trusted-peer")]
     trusted_peers: Vec<String>,
     /// Admit exchange operations (never query RPC) that present no authority
-    /// reference, from any local peer, for every scope.
+    /// reference, from any local peer, for every scope. Never-verified
+    /// bundles are served this way only while no barrier exists; revoked
+    /// bundles never are.
     #[arg(long)]
     legacy_unauthenticated_exchange: bool,
 }

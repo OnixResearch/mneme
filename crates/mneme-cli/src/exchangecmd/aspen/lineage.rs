@@ -80,6 +80,12 @@ fn manifest_digest(head_digest: &str) -> Result<mneme_core::ContentDigest, Strin
 /// expose it, so it is recovered from the leaf itself, searching down from
 /// the current generation (a barrier advances the generation without a
 /// revision, so the two differ only by barriers since the last commit).
+///
+/// The search is bounded by [`MAX_TIP_GENERATION_SEARCH`]: a workspace with
+/// more barrier-only advances than that since its last committed revision
+/// has a valid head this relay client cannot place, and the diagnostic says
+/// so and how to recover (commit a revision, which records a fresh leaf at
+/// the current generation). This fails closed, never open.
 fn tip_generation(
     proof: &mneme_store::InclusionProof,
     revision: mneme_core::WorkspaceRevisionId,
@@ -94,7 +100,11 @@ fn tip_generation(
             mneme_store::hash_history_leaf(proof.leaf_index, revision, manifest, *generation)
                 == proof.leaf_digest
         })
-        .ok_or_else(|| "the tip leaf does not record the current head".to_owned())
+        .ok_or_else(|| {
+            format!(
+                "the history tip leaf does not record the current head at any eligibility generation from {floor} to {current}: either the workspace moved while it was read (retry), or more than {MAX_TIP_GENERATION_SEARCH} barrier-only generation advances happened since the last committed revision; commit a revision to record a fresh history leaf at the current generation, then retry"
+            )
+        })
 }
 
 impl Lineage {
@@ -129,8 +139,7 @@ impl Lineage {
             tree.head_revision,
             &digest,
             tree.eligibility_generation,
-        )
-        .map_err(moved)?;
+        )?;
         let lineage = Self {
             tree_size: tree.tree_size,
             root: super::manifest::hex(&tree.root),

@@ -1171,7 +1171,7 @@ fn put_bundle(
         None => None,
     };
     let ancestry = canonical_ancestry(&req.ancestry)?;
-    let stored = state::StoredBundle {
+    let mut stored = state::StoredBundle {
         device: device.to_owned(),
         rel_path: rel_path.to_owned(),
         sha256: actual.clone(),
@@ -1183,6 +1183,7 @@ fn put_bundle(
         verified_key,
     };
     let mut relay_state = relay.store.load_state()?;
+    relay_state.carry_verification(&mut stored);
     relay_state.bundle_eligible(&stored, &relay.viewer(access))?;
     relay_state.record_bundle(stored)?;
     let encoded = relay_state.encode(state::MAX_STATE_BYTES)?;
