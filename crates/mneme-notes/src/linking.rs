@@ -222,8 +222,8 @@ pub fn wiki_links(source: &str, format: crate::Format) -> Vec<WikiLink> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Region {
     Text,
-    /// Markdown fenced code that the given marker closes.
-    Fence(&'static str),
+    /// Markdown fenced code.
+    Fence(crate::fence::Fence),
     /// An AsciiDoc listing or literal block.
     Listing,
     /// An AsciiDoc comment block.
@@ -232,23 +232,19 @@ enum Region {
 
 /// The region after a line and whether the line itself is text.
 ///
-/// Markdown fenced code opens and closes with three backticks or three tildes.
-/// AsciiDoc listing (`----`) and literal (`....`) blocks render as code and
-/// comment blocks (`////`) are hidden, so a `[[...]]` inside either is not a
-/// link.
+/// Markdown fenced code opens and closes as [`crate::fence`] decides. AsciiDoc
+/// listing (`----`) and literal (`....`) blocks render as code and comment
+/// blocks (`////`) are hidden, so a `[[...]]` inside either is not a link.
 fn next_region(format: crate::Format, region: Region, trimmed: &str) -> (Region, bool) {
     match format {
-        crate::Format::Markdown => {
-            let marker = ["```", "~~~"]
-                .into_iter()
-                .find(|marker| trimmed.starts_with(marker));
-            match (region, marker) {
-                (Region::Fence(open), Some(found)) if open == found => (Region::Text, false),
-                (Region::Text, Some(found)) => (Region::Fence(found), false),
-                (Region::Text, None) => (Region::Text, true),
-                (other, _) => (other, false),
-            }
-        }
+        crate::Format::Markdown => match region {
+            Region::Fence(fence) if fence.closes(trimmed) => (Region::Text, false),
+            Region::Text => match crate::fence::Fence::open(trimmed) {
+                Some(fence) => (Region::Fence(fence), false),
+                None => (Region::Text, true),
+            },
+            other => (other, false),
+        },
         crate::Format::AsciiDoc => {
             if trimmed.starts_with("////") && region != Region::Listing {
                 let next = if region == Region::Comment {
@@ -269,6 +265,18 @@ fn next_region(format: crate::Format, region: Region, trimmed: &str) -> (Region,
     }
 }
 
+/// Every line of `source`, with its line break, and whether it is text that
+/// links, tags and embeds come from rather than Markdown fenced code, an
+/// AsciiDoc listing, literal or comment block, or one of their delimiters.
+pub fn text_lines(source: &str, format: crate::Format) -> impl Iterator<Item = (&str, bool)> {
+    let mut region = Region::Text;
+    source.split_inclusive('\n').map(move |line| {
+        let (next, is_text) = next_region(format, region, line.trim());
+        region = next;
+        (line, is_text)
+    })
+}
+
 /// The byte range of the text between `[[` and `]]` of every wiki-link
 /// candidate outside code and comments, in source order.
 ///
@@ -278,15 +286,12 @@ fn next_region(format: crate::Format, region: Region, trimmed: &str) -> (Region,
 pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
     // Every candidate starts at a `[[`.
     let mut spans = Vec::with_capacity(source.matches("[[").count());
-    let mut region = Region::Text;
     let mut offset = 0_usize;
-    for line in source.split_inclusive('\n') {
+    for (line, is_text) in text_lines(source, format) {
         let start = offset;
         offset = offset.saturating_add(line.len());
-        let content = line.trim_end_matches(['\n', '\r']);
-        let (next, is_text) = next_region(format, region, content.trim());
-        region = next;
         if is_text {
+            let content = line.trim_end_matches(['\n', '\r']);
             // An AsciiDoc `[[id]]` that runs into the text it starts is that
             // block's anchor, not a link.
             let anchor = match format {

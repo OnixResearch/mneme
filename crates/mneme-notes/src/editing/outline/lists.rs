@@ -186,7 +186,7 @@ pub(crate) fn innermost(lines: &[&str], code: &[bool], line: usize) -> Option<It
 pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
     let mut code = Vec::with_capacity(lines.len());
     let mut is_front = lines.first().is_some_and(|first| first.trim_end() == "---");
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<crate::fence::Fence> = None;
     for (index, text) in lines.iter().enumerate() {
         let trimmed = text.trim();
         if is_front {
@@ -195,9 +195,9 @@ pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
             continue;
         }
         match fence {
-            Some((character, length)) => {
+            Some(open) => {
                 code.push(true);
-                if trimmed.len() >= length && trimmed.bytes().all(|byte| byte == character) {
+                if open.closes(trimmed) {
                     fence = None;
                 }
             }

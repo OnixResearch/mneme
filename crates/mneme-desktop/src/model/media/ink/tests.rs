@@ -343,7 +343,66 @@ fn embed_update_leaves_citations_code_and_other_embeds_unchanged() {
         "![drawing]({new})\n[exact citation]({old})\n`![literal]({old})`\n```md\n![code]({old})\n```\nimage::{new}[drawing]\n"
     );
     assert_eq!(
-        replace_embeds(&source, old, new).as_deref(),
+        replace_embeds(&source, mneme_notes::Format::Markdown, old, new).as_deref(),
         Some(expected.as_str())
+    );
+}
+
+const OLD_INK: &str = "mneme-ink:11111111111111111111111111111111/22222222222222222222222222222222";
+const NEW_INK: &str = "mneme-ink:11111111111111111111111111111111/33333333333333333333333333333333";
+
+/// `source` with every `OLD` replaced by the old target and every `NEW` by the new one.
+fn with_targets(source: &str) -> String {
+    source.replace("OLD", OLD_INK).replace("NEW", NEW_INK)
+}
+
+fn markdown_embeds(source: &str) -> Option<String> {
+    replace_embeds(
+        &with_targets(source),
+        mneme_notes::Format::Markdown,
+        OLD_INK,
+        NEW_INK,
+    )
+}
+
+#[test]
+fn a_markdown_thematic_break_is_not_code() {
+    assert_eq!(
+        markdown_embeds("![first](OLD)\n\n----\n\n![second](OLD)\n"),
+        Some(with_targets("![first](NEW)\n\n----\n\n![second](NEW)\n"))
+    );
+    assert_eq!(
+        markdown_embeds("Intro\n\n----\n\n![drawing](OLD)\n"),
+        Some(with_targets("Intro\n\n----\n\n![drawing](NEW)\n"))
+    );
+}
+
+#[test]
+fn markdown_fenced_code_follows_the_shared_fence_rule() {
+    assert_eq!(
+        markdown_embeds("````md\n```\n![code](OLD)\n```\n![code](OLD)\n````\n"),
+        None
+    );
+    assert_eq!(
+        markdown_embeds("~~~\n```\n![code](OLD)\n~~~\n![prose](OLD)\n"),
+        Some(with_targets("~~~\n```\n![code](OLD)\n~~~\n![prose](NEW)\n"))
+    );
+    assert_eq!(
+        markdown_embeds("```\n~~~\n![code](OLD)\n``` not a closer\n![code](OLD)\n"),
+        None
+    );
+}
+
+#[test]
+fn asciidoc_listing_literal_and_comment_blocks_keep_their_embeds() {
+    let source = with_targets(
+        "image::OLD[drawing]\n----\nimage::OLD[listing]\n----\n....\nimage::OLD[literal]\n....\n////\nimage::OLD[comment]\n////\n",
+    );
+    let expected = with_targets(
+        "image::NEW[drawing]\n----\nimage::OLD[listing]\n----\n....\nimage::OLD[literal]\n....\n////\nimage::OLD[comment]\n////\n",
+    );
+    assert_eq!(
+        replace_embeds(&source, mneme_notes::Format::AsciiDoc, OLD_INK, NEW_INK),
+        Some(expected)
     );
 }

@@ -6,8 +6,8 @@
 //! [`Format`](crate::Format). In AsciiDoc, listing (`----`), literal (`....`)
 //! and passthrough (`++++`) blocks are verbatim, and comment blocks (`////`)
 //! are comments, until the same delimiter closes them. In Markdown, fenced code
-//! is verbatim until a fence of the same character at least as long closes it,
-//! and front matter between `---` lines on the first line is an attribute
+//! is verbatim from the fence [`crate::fence`] opens to the one that closes
+//! it, and front matter between `---` lines on the first line is an attribute
 //! block. Every marker the scanner looks for is ASCII, so every range starts
 //! and ends on a character boundary.
 
@@ -169,29 +169,26 @@ fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
     (markdown_line(line), state.after(None))
 }
 
-/// A code fence: three or more backticks or tildes, then an optional info string.
+/// The code fence `line` opens, when it opens one.
 fn markdown_fence(line: &str) -> Option<Fence> {
-    let trimmed = line.trim_start().as_bytes();
-    let character = *trimmed.first().filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = trimmed
-        .iter()
-        .take_while(|byte| **byte == character)
-        .count();
-    (length >= 3).then_some(Fence {
-        character,
-        length,
+    crate::fence::Fence::open(line).map(|fence| Fence {
+        character: fence.character,
+        length: fence.length,
         category: Category::Verbatim,
     })
 }
 
 /// Whether `line` closes `fence`: front matter closes at `---` or `...`, code
-/// at a run of the fence character at least as long and nothing else.
+/// where [`crate::fence::Fence::closes`] says.
 fn markdown_closes(fence: Fence, line: &str) -> bool {
-    let trimmed = line.trim();
     if fence.category == Category::Attribute {
-        return trimmed == "---" || trimmed == "...";
+        return matches!(line.trim(), "---" | "...");
     }
-    trimmed.len() >= fence.length && trimmed.bytes().all(|byte| byte == fence.character)
+    crate::fence::Fence {
+        character: fence.character,
+        length: fence.length,
+    }
+    .closes(line)
 }
 
 /// Highlight a Markdown line outside fenced code and front matter.

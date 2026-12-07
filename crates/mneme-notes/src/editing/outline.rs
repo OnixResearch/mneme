@@ -194,17 +194,11 @@ fn next_content<'a>(lines: &[&'a str], from: usize) -> Option<(usize, &'a str)> 
         .map(|(index, line)| (index, *line))
 }
 
-/// A Markdown code fence opening: three or more backticks or tildes, indented
-/// at most three spaces; its character and length.
-fn markdown_fence(line: &str) -> Option<(u8, usize)> {
+/// The Markdown code fence `line` opens, when it is indented at most three
+/// spaces.
+fn markdown_fence(line: &str) -> Option<crate::fence::Fence> {
     let indent = line.len() - line.trim_start().len();
-    let trimmed = line.trim_start().as_bytes();
-    let character = *trimmed.first().filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = trimmed
-        .iter()
-        .take_while(|byte| **byte == character)
-        .count();
-    (indent <= 3 && length >= 3).then_some((character, length))
+    crate::fence::Fence::open(line).filter(|_| indent <= 3)
 }
 
 pub(crate) fn is_markdown_heading(line: &str) -> bool {
@@ -239,11 +233,8 @@ fn markdown_part_end(lines: &[&str], start: usize) -> usize {
     if start == 0 && line.trim_end() == "---" {
         return closing(lines, 1, |line| matches!(line.trim(), "---" | "..."));
     }
-    if let Some((character, length)) = markdown_fence(line) {
-        return closing(lines, start + 1, |line| {
-            let trimmed = line.trim();
-            trimmed.len() >= length && trimmed.bytes().all(|byte| byte == character)
-        });
+    if let Some(fence) = markdown_fence(line) {
+        return closing(lines, start + 1, |line| fence.closes(line));
     }
     if line.trim_start().starts_with("<!--") && !line.contains("-->") {
         return closing(lines, start + 1, |line| line.contains("-->"));

@@ -60,20 +60,18 @@ pub fn encode(document: &mneme_notes::ink::Document) -> Result<Vec<u8>, String> 
 }
 
 /// Update ink embeds only. A bare target, ordinary hyperlink, quoted citation,
-/// or target inside code remains pinned to its exact original revision.
-pub fn replace_embeds(source: &str, old: &str, new: &str) -> Option<String> {
+/// or target inside code remains pinned to its exact original revision. Code
+/// is what the notes core says it is in `format`: Markdown fenced code, or an
+/// AsciiDoc listing, literal or comment block.
+pub fn replace_embeds(
+    source: &str,
+    format: mneme_notes::Format,
+    old: &str,
+    new: &str,
+) -> Option<String> {
     let mut output = String::with_capacity(source.len());
-    let mut is_fenced = false;
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```")
-            || trimmed.starts_with("~~~")
-            || trimmed.trim_end() == "----"
-            || trimmed.trim_end() == "...."
-        {
-            is_fenced = !is_fenced;
-        }
-        if !is_fenced {
+    for (line, is_text) in mneme_notes::linking::text_lines(source, format) {
+        if is_text {
             let mut line_copied = 0;
             for (at, _) in line.match_indices(old) {
                 let before = &line[..at];

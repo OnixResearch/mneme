@@ -26,8 +26,7 @@ pub(super) fn parse(source: &str) -> super::RawParse {
 
 /// An open fenced code block.
 struct Fence {
-    character: u8,
-    length: usize,
+    marker: mneme_notes::fence::Fence,
     language: Option<String>,
     lines: Vec<String>,
 }
@@ -156,9 +155,7 @@ impl Reader {
         let Some(fence) = self.fence.as_mut() else {
             return false;
         };
-        let is_close =
-            trimmed.len() >= fence.length && trimmed.bytes().all(|byte| byte == fence.character);
-        if !is_close {
+        if !fence.marker.closes(trimmed) {
             fence.lines.push(line.to_owned());
             return true;
         }
@@ -428,29 +425,18 @@ fn footnote_definition(line: &str) -> Option<(String, String)> {
     Some((label.to_owned(), text.trim().to_owned()))
 }
 
-/// A code fence opening: three or more backticks or tildes and an optional
-/// language.
+/// A code fence opening, as the notes core's [`mneme_notes::fence`] rule
+/// decides, and the language its info string names.
 fn fence_open(trimmed: &str) -> Option<Fence> {
-    let character = *trimmed
-        .as_bytes()
-        .first()
-        .filter(|byte| matches!(byte, b'`' | b'~'))?;
-    let length = trimmed
-        .bytes()
-        .take_while(|byte| *byte == character)
-        .count();
-    if length < 3 {
-        return None;
-    }
-    let info = trimmed[length..].trim();
+    let marker = mneme_notes::fence::Fence::open(trimmed)?;
+    let info = trimmed.get(marker.length..).unwrap_or_default().trim();
     let language = info
         .split_whitespace()
         .next()
         .filter(|language| !language.is_empty())
         .map(|language| language.chars().take(32).collect());
     Some(Fence {
-        character,
-        length,
+        marker,
         language,
         lines: Vec::new(),
     })
