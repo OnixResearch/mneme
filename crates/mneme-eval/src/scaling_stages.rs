@@ -1,26 +1,44 @@
-//! First-journey stage profiler and the frozen flat-curve scaling rule (#169).
+//! First-journey stage profiler and the frozen flat-curve scaling gate (#169).
 //!
-//! [`seed_vault`] writes a deterministic synthetic Markdown folder and imports
-//! it through the desktop's own folder sync. [`measure_vault`] times the five
-//! first-journey operations through the desktop's `Vault` and
-//! `WorkspaceController`, and attributes each call to stages. [`ScalingRule`]
-//! scores a scaled tier against the 1,000-note baseline. The command and the
-//! frozen thresholds are documented in `docs/benchmarks.md`
-//! (section "Flat-curve scaling gate (#169)").
+//! [`seed_vault`] writes a deterministic synthetic Markdown folder, imports it
+//! through the desktop's own folder sync, and binds the result in a seed
+//! receipt written beside the vault. [`measure_vault`] refuses a vault whose
+//! committed revision differs from that receipt, then times the five
+//! first-journey operations through the desktop's `Vault` and the
+//! `WorkspaceController` that `Vault::open_note` returned. [`ScalingRule`]
+//! validates one report of each of the three tiers from their raw calls and
+//! returns one combined verdict. The command and the frozen thresholds are
+//! documented in `docs/benchmarks.md` (section "Flat-curve scaling gate
+//! (#169)").
 //!
-//! Stage sources are explicit. A `hook` stage is bounded by the engine's own
-//! clock reads and fault points, which fire inside the timed save. A `replay`
-//! stage re-runs, right after the timed call and outside its clock, the public
-//! engine calls the desktop makes for that operation; its snapshot count is
-//! exact for those calls. Engine-internal snapshots inside a save are not
-//! observable through public hooks and are reported as unobserved.
+//! Every duration is an integer count of nanoseconds and every load is an
+//! integer count of hundredths, so no gate decision rounds. Each timed call
+//! records what the engine observed inside it; the pinned engine exposes no
+//! hook that counts snapshot materializations, so that count is reported as
+//! [`SnapshotCount::UnknownPendingEngineHook`], never as zero. Stage
+//! breakdowns are diagnostics taken after every timed call has finished, for
+//! the median call of each operation, and say how they were obtained and what
+//! they leave out.
+//!
+//! This module reads no clock of its own: monotonic instants come from the
+//! crate's experiment latency boundary and the wall-clock timestamp from the
+//! engine's system clock. The executable to identify is passed in by the
+//! caller, and the build identity is compiled in by `build.rs`.
 
-/// The report format name.
+/// The measurement report format name.
 pub const REPORT_FORMAT: &str = "mneme.first-journey-stages";
-/// The seed receipt format name.
+/// The measurement report format version.
+pub const REPORT_VERSION: u32 = 2;
+/// The seed run receipt format name.
 pub const SEED_FORMAT: &str = "mneme.first-journey-seed";
-/// The report format version.
-pub const REPORT_VERSION: u32 = 1;
+/// The format name of the seed binding written beside a seeded vault.
+pub const SEED_BINDING_FORMAT: &str = "mneme.first-journey-seed-binding";
+/// The seed binding and generator schema version.
+pub const SEED_SCHEMA_VERSION: u32 = 1;
+/// The combined gate verdict format name.
+pub const GATE_FORMAT: &str = "mneme.first-journey-gate";
+/// The combined gate verdict format version.
+pub const GATE_VERSION: u32 = 1;
 /// The largest supported vault: the desktop note index cap.
 pub const MAX_NOTES: u64 = 100_000;
 /// The five first-journey operations, in report order.
@@ -31,11 +49,19 @@ pub const OPERATIONS: [&str; 5] = [
     "refresh",
     "history_page",
 ];
+/// The timed endpoint of each operation, in [`OPERATIONS`] order.
+pub const ENDPOINTS: [&str; 5] = [
+    "Vault::ensure_folder",
+    "Vault::open_note",
+    "WorkspaceController::apply(SaveDraft)",
+    "WorkspaceController::apply(Refresh)",
+    "Vault::history_page",
+];
 /// Revisions every history note receives after its import.
 pub const HISTORY_REVISIONS: u64 = 3;
 /// Approximate number of notes with extra history, independent of vault size.
 const HISTORY_SET_SIZE: u64 = 1_000;
-/// Stride over the history set that selects measured targets.
+/// The first stride tried over the history set when selecting targets.
 const TARGET_STRIDE: u64 = 397;
 /// Notes are spread over this many folders.
 const AREAS: u64 = 64;
@@ -43,6 +69,9 @@ const ACTOR: &str = "first-journey-stages";
 const SCOPE_NAME: &str = "first-journey";
 const ENGINE_SOURCE: &str = "git+https://github.com/OnixResearch/mneme-core.git?rev=";
 const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+const SEED_BINDING_SUFFIX: &str = ".first-journey-seed.json";
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+const NANOS_PER_MILLI: u64 = 1_000_000;
 
 const WORDS: [&str; 48] = [
     "garden", "ledger", "river", "lantern", "harbor", "orchard", "signal", "meadow", "copper",
@@ -55,87 +84,148 @@ const WORDS: [&str; 48] = [
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
-/// Where a stage's duration came from.
+// ---------------------------------------------------------------------------
+// Report types.
+
+/// Full snapshot materializations inside one timed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotCount {
+    /// Counted by an engine hook inside the timed call.
+    Observed(u64),
+    /// The pinned engine exposes no hook that counts them; the count is
+    /// unknown, not zero.
+    UnknownPendingEngineHook,
+}
+
+/// Where a diagnostic stage's duration came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageSource {
-    /// Bounded by engine clock reads and fault points inside the timed call.
+    /// Bounded by engine clock reads and fault points inside a hooked save.
     Hook,
-    /// Re-run public engine calls right after the timed call.
+    /// A public engine call re-run on its own.
     Replay,
 }
 
-/// One stage of one call.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// How a stage diagnostic was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticMethod {
+    /// The public engine calls the desktop makes, re-run after all timed calls.
+    Replay,
+    /// One extra save on a separately opened, hooked controller after all
+    /// timed calls.
+    HookedSave,
+}
+
+/// One stage of a diagnostic.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageTiming {
     pub stage: String,
     pub source: StageSource,
     pub calls: u64,
-    pub ms: f64,
+    pub elapsed_ns: u64,
+}
+
+/// The stage breakdown taken for the median call of one operation.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageDiagnostic {
+    /// The median call this diagnostic describes.
+    pub sample: u64,
+    pub method: DiagnosticMethod,
+    /// The diagnostic's own duration, not the timed call's.
+    pub elapsed_ns: u64,
+    pub stages: Vec<StageTiming>,
+    /// Replayed public calls that read a full snapshot by the pinned engine's
+    /// contract (`Workspace::recover`, `Workspace::snapshot`,
+    /// `Documents::current_reads`); `None` when the diagnostic cannot tell.
+    pub replayed_snapshot_reads: Option<u64>,
+    /// What the diagnostic leaves out of the timed call.
+    pub omissions: Vec<String>,
 }
 
 /// One timed call of one operation.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallRecord {
+    /// The call's position among all calls of its operation, warmups first.
     pub sample: u64,
     pub warmup: bool,
-    pub ms: f64,
-    /// One-minute load average read just before the call.
-    pub load1: Option<f64>,
-    pub stages: Vec<StageTiming>,
-    /// Full snapshot materializations the stages performed; `None` when they
-    /// happen inside the engine where no public hook observes them.
-    pub snapshot_builds: Option<u64>,
+    pub elapsed_ns: u64,
+    /// One-minute load average read just before the call, in hundredths and
+    /// rounded down; `None` when the host does not report it.
+    pub load1_centis: Option<u64>,
+    /// The vault-relative note the call targeted.
+    pub target: Option<String>,
+    pub snapshot_builds: SnapshotCount,
 }
 
-/// The stage breakdown of the call at the nearest-rank median.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MedianCall {
-    pub sample: u64,
-    pub ms: f64,
-    pub stages: Vec<StageTiming>,
-    pub snapshot_builds: Option<u64>,
-}
-
-/// Every call of one operation and its measured percentiles.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Every call of one operation and the summary derived from them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationReport {
     pub operation: String,
     pub endpoint: String,
-    /// Measured (non-warmup) durations in call order.
-    pub samples_ms: Vec<f64>,
-    pub p50_ms: Option<f64>,
-    pub p95_ms: Option<f64>,
+    /// Nearest-rank p50 of the measured (non-warmup) calls.
+    pub p50_ns: u64,
+    /// Nearest-rank p95 of the measured calls.
+    pub p95_ns: u64,
+    /// The `sample` of the measured call at the nearest-rank median.
+    pub median_sample: u64,
     /// Calls, warmups included, that started below the admission load.
     pub admitted_calls: u64,
-    pub median_call: Option<MedianCall>,
     pub calls: Vec<CallRecord>,
+    pub diagnostic: Option<StageDiagnostic>,
 }
 
-/// Host and build identity of one run.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// What a build compiled in, bound to the executable digest.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HostMetadata {
-    pub timestamp_unix_s: u64,
-    pub load1: Option<f64>,
-    /// HEAD of the source checkout the driver was built from, read at run time.
-    pub app_rev: String,
-    /// Whether tracked files of that checkout differ from HEAD.
-    pub app_dirty: Option<bool>,
-    /// The engine revision pinned by the lockfile the driver was built with.
-    pub engine_rev: String,
-    pub filesystem: Option<String>,
-    pub platform: String,
-    pub executable_blake3: String,
+pub struct BuildIdentity {
+    /// SHA-256 of the executable that ran.
+    pub executable_sha256: String,
+    /// The mneme-core revision the compiled lockfile pins.
+    pub compiled_engine_rev: String,
+    /// Git HEAD when the build script last ran for this build.
+    pub build_source_rev: String,
+    /// Whether tracked files differed from that HEAD at the same time.
+    pub build_source_dirty: Option<bool>,
+    /// BLAKE3 of the lockfile the build compiled against.
     pub cargo_lock_blake3: String,
 }
 
+/// Host and build identity of one run.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostMetadata {
+    pub timestamp_unix_s: u64,
+    pub load1_centis: Option<u64>,
+    pub filesystem: Option<String>,
+    pub platform: String,
+    pub build: BuildIdentity,
+}
+
+/// The deterministic binding between a seeded vault and its generator.
+///
+/// `seed` writes it beside the vault; `measure` refuses a vault whose
+/// committed revision differs from `vault_starting_revision`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeedBinding {
+    pub format: String,
+    pub schema_version: u32,
+    pub generator_seed: u64,
+    pub note_count: u64,
+    pub history_notes: u64,
+    pub history_revisions: u64,
+    pub vault_starting_revision: String,
+}
+
 /// One `measure` run.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeasureReport {
     pub format: String,
@@ -143,14 +233,17 @@ pub struct MeasureReport {
     pub notes: u64,
     pub warmup: u64,
     pub samples: u64,
-    pub admission_load1: f64,
+    /// Every timed call must start below this one-minute load, in hundredths.
+    pub admission_load1_centis: u64,
+    pub seed: SeedBinding,
+    /// SHA-256 of the canonical seed binding bytes.
+    pub seed_binding_sha256: String,
     pub host: HostMetadata,
-    pub load1_end: Option<f64>,
+    pub load1_end_centis: Option<u64>,
     /// Every timed call of every operation started below the admission load.
     pub admitted: bool,
     pub operations: Vec<OperationReport>,
     pub unmeasured: Vec<String>,
-    pub scaling: Option<ScalingVerdict>,
 }
 
 impl MeasureReport {
@@ -163,19 +256,17 @@ impl MeasureReport {
 }
 
 /// One `seed` run.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedReceipt {
     pub format: String,
-    pub notes: u64,
-    pub seed: u64,
-    pub history_notes: u64,
-    pub history_revisions: u64,
+    pub binding: SeedBinding,
+    pub binding_path: String,
+    pub binding_sha256: String,
     pub import_commits_bound: u64,
-    pub revision: String,
-    pub write_ms: f64,
-    pub import_ms: f64,
-    pub history_ms: f64,
+    pub write_ns: u64,
+    pub import_ns: u64,
+    pub history_ns: u64,
     pub host: HostMetadata,
 }
 
@@ -185,6 +276,8 @@ pub struct SeedOptions {
     pub vault: std::path::PathBuf,
     pub notes: u64,
     pub seed: u64,
+    /// The running executable, identified in the receipt.
+    pub executable: std::path::PathBuf,
 }
 
 /// What `measure` times.
@@ -193,6 +286,8 @@ pub struct MeasureOptions {
     pub vault: std::path::PathBuf,
     pub warmup: u64,
     pub samples: u64,
+    /// The running executable, identified in the report.
+    pub executable: std::path::PathBuf,
 }
 
 // ---------------------------------------------------------------------------
@@ -219,16 +314,14 @@ impl SplitMix64 {
     }
 
     fn word(&mut self) -> &'static str {
-        let index = usize::try_from(self.below(48)).unwrap_or(0);
-        WORDS.get(index).copied().unwrap_or("note")
+        // The draw is below 48, so its low byte is the whole value.
+        let [index, ..] = self.below(48).to_le_bytes();
+        WORDS.get(usize::from(index)).copied().unwrap_or("note")
     }
 
     fn sentence(&mut self, links: Option<u64>) -> String {
         let length = 8 + self.below(10);
-        let mut words = Vec::with_capacity(usize::try_from(length).unwrap_or(0) + 1);
-        for _ in 0..length {
-            words.push(self.word().to_owned());
-        }
+        let mut words: Vec<String> = (0..length).map(|_| self.word().to_owned()).collect();
         if let Some(notes) = links
             && self.below(3) == 0
         {
@@ -315,19 +408,40 @@ pub fn history_notes(notes: u64) -> u64 {
     notes.div_ceil(history_every(notes))
 }
 
+fn gcd(mut left: u64, mut right: u64) -> u64 {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left
+}
+
+/// The stride over a history set of `members` notes: the first value from
+/// [`TARGET_STRIDE`] up that is coprime to `members`, so the targets visit
+/// every member once before any repeats.
+pub fn target_stride(members: u64) -> u64 {
+    let mut stride = TARGET_STRIDE;
+    while gcd(stride, members) != 1 {
+        stride += 1;
+    }
+    stride
+}
+
 /// The distinct history-set notes `measure` targets, in call order.
 pub fn target_indices(notes: u64, count: u64) -> Result<Vec<u64>> {
     let members = history_notes(notes);
     if count > members {
-        return Err(format!("{count} targets exceed the {members} history notes").into());
+        return Err(format!(
+            "--warmup plus --samples asks for {count} target notes, but the {notes}-note vault \
+             has {members} history notes"
+        )
+        .into());
     }
+    let stride = target_stride(members);
     let mut seen = std::collections::BTreeSet::new();
     let mut targets = Vec::with_capacity(usize::try_from(count)?);
     for step in 0..count {
-        let member = step
-            .checked_mul(TARGET_STRIDE)
-            .ok_or("target stride overflows")?
-            % members;
+        let member =
+            u64::try_from(u128::from(step) * u128::from(stride) % u128::from(members.max(1)))?;
         if !seen.insert(member) {
             return Err("deterministic target notes repeat".into());
         }
@@ -349,6 +463,70 @@ fn ensure_vault(folder: &std::path::Path) -> Result<mneme_desktop::notes::Vault>
         return Err(format!("startup recovery failed: {failure}").into());
     }
     Ok(vault)
+}
+
+/// The committed revision of a folder vault, read from its ledger without
+/// recovery, publication or any other write.
+pub fn committed_revision(folder: &std::path::Path) -> Result<String> {
+    let workspace = mneme_store::Workspace::open(
+        folder.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY),
+        mneme_store::WorkspaceConfig::default(),
+    )?;
+    Ok(workspace.current_revision()?.to_hex())
+}
+
+/// Where `seed` writes the binding of the vault folder `vault`: beside it, as
+/// `<folder name>.first-journey-seed.json`.
+pub fn seed_binding_path(vault: &std::path::Path) -> Result<std::path::PathBuf> {
+    let name = vault
+        .file_name()
+        .ok_or("the vault path must end in a folder name")?;
+    let mut file = name.to_os_string();
+    file.push(SEED_BINDING_SUFFIX);
+    Ok(vault.with_file_name(file))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+impl SeedBinding {
+    /// The canonical bytes written beside the vault: pretty JSON in field
+    /// order with a trailing newline.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    /// SHA-256 of [`SeedBinding::canonical_bytes`].
+    pub fn sha256(&self) -> Result<String, serde_json::Error> {
+        Ok(sha256_hex(&self.canonical_bytes()?))
+    }
+
+    /// Problems with the binding's format and its generator parameters.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.format != SEED_BINDING_FORMAT || self.schema_version != SEED_SCHEMA_VERSION {
+            problems.push(format!(
+                "seed binding {} version {} is not {SEED_BINDING_FORMAT} version \
+                 {SEED_SCHEMA_VERSION}",
+                self.format, self.schema_version
+            ));
+        }
+        if self.note_count == 0 || self.note_count > MAX_NOTES {
+            problems.push(format!(
+                "seed binding note count {} is outside 1..={MAX_NOTES}",
+                self.note_count
+            ));
+        }
+        if self.history_notes != history_notes(self.note_count)
+            || self.history_revisions != HISTORY_REVISIONS
+        {
+            problems.push("seed binding history parameters differ from the generator".to_owned());
+        }
+        problems
+    }
 }
 
 fn write_note(folder: &std::path::Path, index: u64, source: &str) -> Result<()> {
@@ -387,7 +565,8 @@ fn require_clean(
     Ok(())
 }
 
-/// Write and import a synthetic vault of `notes` notes into an empty folder.
+/// Write and import a synthetic vault of `notes` notes into an empty folder,
+/// then write its seed binding beside it.
 ///
 /// The desktop's folder sync imports the files in its own bounded commits of
 /// at most 500 files. Every history-set note then receives
@@ -396,12 +575,16 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
     if options.notes == 0 || options.notes > MAX_NOTES {
         return Err(format!("--notes must be between 1 and {MAX_NOTES}").into());
     }
+    let binding_path = seed_binding_path(&options.vault)?;
+    if binding_path.exists() {
+        return Err(format!("{} already exists", binding_path.display()).into());
+    }
     std::fs::create_dir_all(&options.vault)?;
     if std::fs::read_dir(&options.vault)?.next().is_some() {
         return Err("the seed folder must be empty".into());
     }
-    let host = HostMetadata::capture(&options.vault)?;
-    let ((), write_ms) = timed(|| {
+    let host = HostMetadata::capture(&options.vault, &options.executable)?;
+    let ((), write_ns) = timed(|| {
         for index in 0..options.notes {
             write_note(
                 &options.vault,
@@ -411,7 +594,7 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
         }
         Ok(())
     })?;
-    let (mut scan, import_ms) = timed(|| {
+    let (mut scan, import_ns) = timed(|| {
         let vault = ensure_vault(&options.vault)?;
         let report = vault.sync_folder(&mneme_desktop::notes::folder::Scan::empty())?;
         require_clean(&report, options.notes, 0)?;
@@ -419,7 +602,7 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
     })?;
     let every = history_every(options.notes);
     let members = history_notes(options.notes);
-    let (revision, history_ms) = timed(|| {
+    let ((), history_ns) = timed(|| {
         let vault = ensure_vault(&options.vault)?;
         for edit in 1..=HISTORY_REVISIONS {
             for member in 0..members {
@@ -434,50 +617,73 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
             require_clean(&report, 0, members)?;
             scan = report.scan;
         }
-        let catalog = vault.catalog()?;
-        if u64::try_from(catalog.notes.len())? != options.notes {
+        if u64::try_from(vault.catalog()?.notes.len())? != options.notes {
             return Err("the committed catalog differs from the generated note count".into());
         }
-        Ok(catalog.key.revision.to_hex())
+        Ok(())
     })?;
-    Ok(SeedReceipt {
-        format: SEED_FORMAT.to_owned(),
-        notes: options.notes,
-        seed: options.seed,
+    let binding = SeedBinding {
+        format: SEED_BINDING_FORMAT.to_owned(),
+        schema_version: SEED_SCHEMA_VERSION,
+        generator_seed: options.seed,
+        note_count: options.notes,
         history_notes: members,
         history_revisions: HISTORY_REVISIONS,
+        vault_starting_revision: committed_revision(&options.vault)?,
+    };
+    let bytes = binding.canonical_bytes()?;
+    std::fs::write(&binding_path, &bytes)?;
+    Ok(SeedReceipt {
+        format: SEED_FORMAT.to_owned(),
+        binding_sha256: sha256_hex(&bytes),
+        binding,
+        binding_path: binding_path.display().to_string(),
         import_commits_bound: options.notes.div_ceil(500)
             + HISTORY_REVISIONS * members.div_ceil(500),
-        revision,
-        write_ms,
-        import_ms,
-        history_ms,
+        write_ns,
+        import_ns,
+        history_ns,
         host,
     })
+}
+
+/// Read and check the binding beside `vault`, and require the vault to still
+/// be at the revision it binds.
+fn verified_binding(vault: &std::path::Path) -> Result<(SeedBinding, String)> {
+    let path = seed_binding_path(vault)?;
+    let bytes = std::fs::read(&path).map_err(|error| {
+        format!(
+            "{} is not readable ({error}); measure needs a vault seeded by `seed`",
+            path.display()
+        )
+    })?;
+    let binding: SeedBinding = serde_json::from_slice(&bytes)?;
+    let problems = binding.problems();
+    if !problems.is_empty() {
+        return Err(problems.join("; ").into());
+    }
+    if binding.canonical_bytes()? != bytes {
+        return Err(format!("{} is not in canonical form", path.display()).into());
+    }
+    Ok((binding, sha256_hex(&bytes)))
 }
 
 // ---------------------------------------------------------------------------
 // Timing and stage attribution.
 
-#[allow(unknown_lints, ambient_clock)] // measurement brackets one production call
+/// A monotonic instant from the crate's experiment latency boundary.
 fn now() -> std::time::Instant {
-    std::time::Instant::now()
+    crate::reader::experiment::measure::start()
 }
 
-/// Milliseconds at microsecond resolution, so reports keep short decimals that
-/// parse back to the same value.
-fn round_micros(ms: f64) -> f64 {
-    (ms * 1_000.0).round() / 1_000.0
+fn nanos_between(start: std::time::Instant, end: std::time::Instant) -> u64 {
+    crate::reader::experiment::measure::saturate(end.saturating_duration_since(start).as_nanos())
 }
 
-fn millis(duration: std::time::Duration) -> f64 {
-    round_micros(duration.as_secs_f64() * 1_000.0)
-}
-
-fn timed<T>(action: impl FnOnce() -> Result<T>) -> Result<(T, f64)> {
+fn timed<T>(action: impl FnOnce() -> Result<T>) -> Result<(T, u64)> {
     let start = now();
     let value = action()?;
-    Ok((value, millis(start.elapsed())))
+    Ok((value, nanos_between(start, now())))
 }
 
 /// One engine boundary observed through the workspace configuration.
@@ -530,19 +736,19 @@ impl mneme_store::FaultInjector for ProbeFaults {
     }
 }
 
-fn add_stage(stages: &mut Vec<StageTiming>, stage: &str, source: StageSource, ms: f64) {
+fn add_stage(stages: &mut Vec<StageTiming>, stage: &str, source: StageSource, elapsed_ns: u64) {
     if let Some(existing) = stages
         .iter_mut()
         .find(|existing| existing.stage == stage && existing.source == source)
     {
         existing.calls = existing.calls.saturating_add(1);
-        existing.ms = round_micros(existing.ms + ms);
+        existing.elapsed_ns = existing.elapsed_ns.saturating_add(elapsed_ns);
     } else {
         stages.push(StageTiming {
             stage: stage.to_owned(),
             source,
             calls: 1,
-            ms,
+            elapsed_ns,
         });
     }
 }
@@ -586,7 +792,7 @@ fn hook_stages(
             &mut stages,
             stage,
             StageSource::Hook,
-            millis(at.saturating_duration_since(previous)),
+            nanos_between(previous, *at),
         );
         previous = *at;
     }
@@ -594,31 +800,45 @@ fn hook_stages(
         &mut stages,
         "save.finish",
         StageSource::Hook,
-        millis(end.saturating_duration_since(previous)),
+        nanos_between(previous, end),
     );
     stages
 }
 
-/// Public engine calls re-run after a timed call, with their snapshot count.
+/// Public engine calls re-run as a diagnostic, with the snapshot reads they
+/// make by the pinned engine's contract.
 #[derive(Default)]
 struct Replay {
     stages: Vec<StageTiming>,
-    snapshots: u64,
+    snapshot_reads: u64,
 }
 
 impl Replay {
     fn stage<T>(
         &mut self,
         stage: &str,
-        snapshot: bool,
+        reads_snapshot: bool,
         action: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let (value, ms) = timed(action)?;
-        add_stage(&mut self.stages, stage, StageSource::Replay, ms);
-        if snapshot {
-            self.snapshots = self.snapshots.saturating_add(1);
+        let (value, elapsed_ns) = timed(action)?;
+        add_stage(&mut self.stages, stage, StageSource::Replay, elapsed_ns);
+        if reads_snapshot {
+            self.snapshot_reads = self.snapshot_reads.saturating_add(1);
         }
         Ok(value)
+    }
+
+    fn into_diagnostic(self, sample: u64, omissions: &[&str]) -> StageDiagnostic {
+        StageDiagnostic {
+            sample,
+            method: DiagnosticMethod::Replay,
+            elapsed_ns: self.stages.iter().fold(0, |total: u64, stage| {
+                total.saturating_add(stage.elapsed_ns)
+            }),
+            stages: self.stages,
+            replayed_snapshot_reads: Some(self.snapshot_reads),
+            omissions: omissions.iter().map(|text| (*text).to_owned()).collect(),
+        }
     }
 }
 
@@ -627,7 +847,8 @@ fn replay_startup(vault: &mneme_desktop::notes::Vault) -> Result<Replay> {
     let mut workspace = replay.stage("workspace_open", false, || {
         Ok(vault.open_workspace_handle()?)
     })?;
-    replay.stage("recovery", false, || Ok(workspace.recover()?))?;
+    // `Workspace::recover` re-reads the whole snapshot from disk every time.
+    replay.stage("recovery", true, || Ok(workspace.recover()?))?;
     Ok(replay)
 }
 
@@ -641,7 +862,9 @@ fn replay_document(
         Ok(vault.open_workspace_handle()?)
     })?;
     if publications {
-        replay.stage("recovery", false, || Ok(workspace.publish_pending()?))?;
+        replay.stage("publication_recovery", false, || {
+            Ok(workspace.publish_pending()?)
+        })?;
     }
     let reads = replay.stage("snapshot", true, || {
         Ok(mneme_doc::Documents::new(&mut workspace).current_reads()?)
@@ -673,176 +896,282 @@ fn replay_history(
     Ok(replay)
 }
 
+/// One extra save of `document` on a separately opened controller whose
+/// clock and fault injector only observe, split at the engine's boundaries.
+fn hooked_save(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    sample: u64,
+) -> Result<StageDiagnostic> {
+    let probe = Probe::default();
+    let mut controller = mneme_desktop::model::WorkspaceController::open_with_config(
+        vault.root(),
+        vault.actor(),
+        vault.scope().clone(),
+        document,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(ProbeClock(probe.clone())),
+            Box::new(ProbeFaults(probe.clone())),
+        ),
+    )?;
+    let edited = format!("{}\nDiagnostic edit.\n", controller.draft_source());
+    controller.set_draft(edited.as_str())?;
+    drop(probe.take());
+    let start = now();
+    let outcome = controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft);
+    let end = now();
+    let outcome = outcome?.ok_or("the diagnostic save returned no outcome")?;
+    if outcome.status != "committed" || outcome.publication != "published" {
+        return Err("the diagnostic save did not commit and publish".into());
+    }
+    Ok(StageDiagnostic {
+        sample,
+        method: DiagnosticMethod::HookedSave,
+        elapsed_ns: nanos_between(start, end),
+        stages: hook_stages(start, end, &probe.take()),
+        replayed_snapshot_reads: None,
+        omissions: vec![
+            "an extra save after every timed call, not the timed save".to_owned(),
+            "its controller is opened by WorkspaceController::open_with_config: own record \
+             cache and startup recovery, not the vault's shared cache"
+                .to_owned(),
+            "snapshot builds inside the save are not counted (no engine hook)".to_owned(),
+        ],
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Measurement.
 
-/// The one-minute load average, where the host reports it.
-pub fn load1() -> Option<f64> {
-    std::fs::read_to_string("/proc/loadavg")
+/// A load average as integer hundredths, rounded down: `"3.999"` is `399`.
+pub fn parse_load_centis(text: &str) -> Option<u64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut digits = fraction.bytes().map(|byte| u64::from(byte - b'0'));
+    let tenths = digits.next().unwrap_or(0);
+    let hundredths = digits.next().unwrap_or(0);
+    whole
+        .parse::<u64>()
         .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+        .checked_mul(100)?
+        .checked_add(tenths * 10 + hundredths)
 }
 
-/// Calls of one operation as they accumulate.
-struct Operation {
-    name: &'static str,
-    endpoint: &'static str,
-    calls: Vec<CallRecord>,
+/// The one-minute load average in hundredths, where the host reports it.
+pub fn load1_centis() -> Option<u64> {
+    parse_load_centis(
+        std::fs::read_to_string("/proc/loadavg")
+            .ok()?
+            .split_whitespace()
+            .next()?,
+    )
 }
 
-impl Operation {
-    fn new(name: &'static str, endpoint: &'static str) -> Self {
-        Operation {
-            name,
-            endpoint,
-            calls: Vec::new(),
-        }
-    }
-
-    fn push(
-        &mut self,
-        warmup: bool,
-        ms: f64,
-        load: Option<f64>,
-        stages: Vec<StageTiming>,
-        snapshot_builds: Option<u64>,
-    ) -> Result<()> {
-        self.calls.push(CallRecord {
-            sample: u64::try_from(self.calls.len())?,
-            warmup,
-            ms,
-            load1: load,
-            stages,
-            snapshot_builds,
-        });
-        Ok(())
-    }
-
-    fn push_replay(
-        &mut self,
-        warmup: bool,
-        ms: f64,
-        load: Option<f64>,
-        replay: Replay,
-    ) -> Result<()> {
-        let snapshots = replay.snapshots;
-        self.push(warmup, ms, load, replay.stages, Some(snapshots))
-    }
-
-    fn report(self, admission: f64) -> Result<OperationReport> {
-        let measured: Vec<&CallRecord> = self.calls.iter().filter(|call| !call.warmup).collect();
-        let samples_ms: Vec<f64> = measured.iter().map(|call| call.ms).collect();
-        let median_call = nearest_rank_index(&samples_ms, 500)
-            .and_then(|position| measured.get(position))
-            .map(|call| MedianCall {
-                sample: call.sample,
-                ms: call.ms,
-                stages: call.stages.clone(),
-                snapshot_builds: call.snapshot_builds,
-            });
-        let admitted_calls = self
-            .calls
-            .iter()
-            .filter(|call| is_admitted(call.load1, admission))
-            .count();
-        Ok(OperationReport {
-            operation: self.name.to_owned(),
-            endpoint: self.endpoint.to_owned(),
-            p50_ms: nearest_rank(&samples_ms, 500),
-            p95_ms: nearest_rank(&samples_ms, 950),
-            samples_ms,
-            admitted_calls: u64::try_from(admitted_calls)?,
-            median_call,
-            calls: self.calls,
-        })
-    }
-}
-
-fn is_admitted(load: Option<f64>, limit: f64) -> bool {
-    load.is_some_and(|load| load < limit)
+fn is_admitted(load: Option<u64>, limit_centis: u64) -> bool {
+    load.is_some_and(|load| load < limit_centis)
 }
 
 /// The position, in call order, of the nearest-rank quantile of `samples`.
 ///
 /// The quantile is given in thousandths (`500` is the median, `950` the 95th
-/// percentile). The nearest rank of `n` samples is `ceil(n * q / 1000)`.
-fn nearest_rank_index(samples: &[f64], per_mille: u64) -> Option<usize> {
+/// percentile). The nearest rank of `n` samples is `ceil(n * q / 1000)`;
+/// equal samples keep their call order.
+fn nearest_rank_position(samples: &[u64], per_mille: u64) -> Option<usize> {
     let count = u64::try_from(samples.len()).ok()?;
     if count == 0 || per_mille == 0 || per_mille > 1_000 {
         return None;
     }
     let rank = count.checked_mul(per_mille)?.div_ceil(1_000).max(1);
     let mut order: Vec<usize> = (0..samples.len()).collect();
-    order.sort_by(|left, right| {
-        let (Some(left), Some(right)) = (samples.get(*left), samples.get(*right)) else {
-            return std::cmp::Ordering::Equal;
-        };
-        left.total_cmp(right)
-    });
+    order.sort_by_key(|position| (samples.get(*position).copied(), *position));
     order.get(usize::try_from(rank - 1).ok()?).copied()
 }
 
 /// The nearest-rank quantile of `samples`, given in thousandths.
-pub fn nearest_rank(samples: &[f64], per_mille: u64) -> Option<f64> {
-    nearest_rank_index(samples, per_mille).and_then(|index| samples.get(index).copied())
+pub fn nearest_rank(samples: &[u64], per_mille: u64) -> Option<u64> {
+    nearest_rank_position(samples, per_mille).and_then(|index| samples.get(index).copied())
 }
 
-/// Time the five first-journey operations against a seeded vault.
+/// The summary fields of an [`OperationReport`], derived from its calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Summary {
+    p50_ns: u64,
+    p95_ns: u64,
+    median_sample: u64,
+    admitted_calls: u64,
+}
+
+fn summarize(calls: &[CallRecord], admission_centis: u64) -> std::result::Result<Summary, String> {
+    let measured: Vec<&CallRecord> = calls.iter().filter(|call| !call.warmup).collect();
+    let samples: Vec<u64> = measured.iter().map(|call| call.elapsed_ns).collect();
+    let median = nearest_rank_position(&samples, 500)
+        .and_then(|position| measured.get(position))
+        .ok_or("no measured calls")?;
+    let p95_ns = nearest_rank(&samples, 950).ok_or("no measured calls")?;
+    let admitted = calls
+        .iter()
+        .filter(|call| is_admitted(call.load1_centis, admission_centis))
+        .count();
+    Ok(Summary {
+        p50_ns: median.elapsed_ns,
+        p95_ns,
+        median_sample: median.sample,
+        admitted_calls: u64::try_from(admitted).map_err(|error| error.to_string())?,
+    })
+}
+
+impl OperationReport {
+    /// The report of `operation` with its summary derived from `calls`.
+    pub fn from_calls(
+        operation: &str,
+        calls: Vec<CallRecord>,
+        diagnostic: Option<StageDiagnostic>,
+    ) -> std::result::Result<Self, String> {
+        let endpoint = endpoint(operation)
+            .ok_or_else(|| format!("{operation} is not a first-journey operation"))?;
+        let summary = summarize(&calls, FROZEN_RULE.max_load1_centis)?;
+        Ok(OperationReport {
+            operation: operation.to_owned(),
+            endpoint: endpoint.to_owned(),
+            p50_ns: summary.p50_ns,
+            p95_ns: summary.p95_ns,
+            median_sample: summary.median_sample,
+            admitted_calls: summary.admitted_calls,
+            calls,
+            diagnostic,
+        })
+    }
+
+    fn median_target(&self) -> Option<&str> {
+        self.calls
+            .iter()
+            .find(|call| call.sample == self.median_sample)
+            .and_then(|call| call.target.as_deref())
+    }
+}
+
+/// The timed endpoint of one operation.
+pub fn endpoint(operation: &str) -> Option<&'static str> {
+    OPERATIONS
+        .iter()
+        .position(|name| *name == operation)
+        .and_then(|index| ENDPOINTS.get(index).copied())
+}
+
+/// Timed calls of one operation as they accumulate.
+struct Operation {
+    name: &'static str,
+    calls: Vec<CallRecord>,
+}
+
+impl Operation {
+    fn new(name: &'static str, capacity: usize) -> Self {
+        Operation {
+            name,
+            calls: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn push(
+        &mut self,
+        warmup: bool,
+        elapsed_ns: u64,
+        load: Option<u64>,
+        target: Option<&str>,
+    ) -> Result<()> {
+        self.calls.push(CallRecord {
+            sample: u64::try_from(self.calls.len())?,
+            warmup,
+            elapsed_ns,
+            load1_centis: load,
+            target: target.map(str::to_owned),
+            snapshot_builds: SnapshotCount::UnknownPendingEngineHook,
+        });
+        Ok(())
+    }
+
+    fn report(self) -> Result<OperationReport> {
+        Ok(OperationReport::from_calls(self.name, self.calls, None)?)
+    }
+}
+
+/// Time the five first-journey operations against a freshly seeded vault.
 ///
-/// The vault is edited: every measured save adds a revision to its target.
+/// The vault must still be at the revision its seed binding records; the
+/// count of calls is checked against the history set before anything is
+/// timed. The vault is edited: every timed save, and the save diagnostic,
+/// adds a revision to its target, so a measured vault cannot be measured
+/// again.
 pub fn measure_vault(options: &MeasureOptions) -> Result<MeasureReport> {
     if options.samples == 0 {
         return Err("--samples must be at least 1".into());
     }
-    let ledger = options
-        .vault
-        .join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
-        .join(mneme_store::LEDGER_FILE);
-    if !ledger.is_file() {
-        return Err("the vault is not a seeded Mneme folder workspace".into());
-    }
-    let host = HostMetadata::capture(&options.vault)?;
     let total = options
         .warmup
         .checked_add(options.samples)
         .ok_or("too many calls")?;
-    let mut startup = Operation::new("startup_recovery", "Vault::ensure_folder");
+    let (binding, binding_sha256) = verified_binding(&options.vault)?;
+    let targets = target_indices(binding.note_count, total)?;
+    let revision = committed_revision(&options.vault)?;
+    if revision != binding.vault_starting_revision {
+        return Err(format!(
+            "the vault is at revision {revision}, but its seed binding records {}: it changed \
+             after seeding (a measured vault cannot be measured again); seed a fresh vault",
+            binding.vault_starting_revision
+        )
+        .into());
+    }
+    let host = HostMetadata::capture(&options.vault, &options.executable)?;
+    let capacity = usize::try_from(total)?;
+    let mut startup = Operation::new("startup_recovery", capacity);
     let mut vault = None;
     for call in 0..total {
-        let load = load1();
-        let (opened, ms) = timed(|| ensure_vault(&options.vault))?;
-        let replay = replay_startup(&opened)?;
-        startup.push_replay(call < options.warmup, ms, load, replay)?;
+        let load = load1_centis();
+        let (opened, elapsed_ns) = timed(|| ensure_vault(&options.vault))?;
+        startup.push(call < options.warmup, elapsed_ns, load, None)?;
         vault = Some(opened);
     }
     let vault = vault.ok_or("no startup call ran")?;
     let catalog = vault.catalog()?;
     let notes = u64::try_from(catalog.notes.len())?;
+    if notes != binding.note_count {
+        return Err(format!(
+            "the catalog has {notes} notes; the seed binding records {}",
+            binding.note_count
+        )
+        .into());
+    }
     let by_path: std::collections::BTreeMap<String, mneme_core::RecordId> = catalog
         .notes
         .iter()
         .filter_map(|note| note.path.clone().map(|path| (path, note.document)))
         .collect();
     drop(catalog);
-    let mut journey = Journey::new(&vault, &options.vault);
-    for (call, index) in target_indices(notes, total)?.into_iter().enumerate() {
+    let mut journey = Journey::new(&vault, &options.vault, capacity);
+    for (call, index) in targets.into_iter().enumerate() {
         let path = note_path(index);
         let document = *by_path
             .get(&path)
             .ok_or_else(|| format!("the catalog is missing {path}"))?;
-        let warmup = u64::try_from(call)? < options.warmup;
-        journey.run(warmup, &path, document)?;
+        journey.run(u64::try_from(call)? < options.warmup, &path, document)?;
     }
-    let admission = FROZEN_RULE.max_load1;
-    let mut operations = vec![startup.report(admission)?];
+    let mut operations = vec![startup.report()?];
     for operation in journey.into_operations() {
-        operations.push(operation.report(admission)?);
+        operations.push(operation.report()?);
+    }
+    for operation in &mut operations {
+        operation.diagnostic = Some(diagnose(&vault, &by_path, operation)?);
     }
     let admitted = operations.iter().all(|operation| {
-        operation.admitted_calls == u64::try_from(operation.calls.len()).unwrap_or(u64::MAX)
+        operation
+            .calls
+            .iter()
+            .all(|call| is_admitted(call.load1_centis, FROZEN_RULE.max_load1_centis))
     });
     Ok(MeasureReport {
         format: REPORT_FORMAT.to_owned(),
@@ -850,22 +1179,85 @@ pub fn measure_vault(options: &MeasureOptions) -> Result<MeasureReport> {
         notes,
         warmup: options.warmup,
         samples: options.samples,
-        admission_load1: admission,
+        admission_load1_centis: FROZEN_RULE.max_load1_centis,
+        seed: binding,
+        seed_binding_sha256: binding_sha256,
         host,
-        load1_end: load1(),
+        load1_end_centis: load1_centis(),
         admitted,
         operations,
         unmeasured: vec![
-            "engine-internal snapshot builds inside a save (no public hook)".to_owned(),
-            "replay stages are re-run after the timed call, not inside it".to_owned(),
+            "snapshot materializations inside timed calls: the pinned engine exposes no counting \
+             hook (snapshot_builds is unknown_pending_engine_hook)"
+                .to_owned(),
+            "stage breakdowns are diagnostics taken after every timed call, not inside the timed \
+             calls; each lists its omissions"
+                .to_owned(),
             "kernel page cache state (no global cache drop)".to_owned(),
             "host CPU and I/O contention beyond the sampled one-minute load".to_owned(),
         ],
-        scaling: None,
+    })
+}
+
+/// The stage diagnostic of one operation's median call.
+fn diagnose(
+    vault: &mneme_desktop::notes::Vault,
+    by_path: &std::collections::BTreeMap<String, mneme_core::RecordId>,
+    operation: &OperationReport,
+) -> Result<StageDiagnostic> {
+    let sample = operation.median_sample;
+    let document = || -> Result<mneme_core::RecordId> {
+        let path = operation
+            .median_target()
+            .ok_or("the median call names no target")?;
+        Ok(*by_path
+            .get(path)
+            .ok_or_else(|| format!("the catalog is missing {path}"))?)
+    };
+    let after = "re-run after every timed call, on the vault's shared record cache";
+    Ok(match operation.operation.as_str() {
+        "startup_recovery" => replay_startup(vault)?.into_diagnostic(
+            sample,
+            &[
+                after,
+                "replays Workspace::open and Workspace::recover only; folder protection and vault \
+                 setup in Vault::ensure_folder are not replayed",
+            ],
+        ),
+        "open_note" => replay_document(vault, document()?, true)?.into_diagnostic(
+            sample,
+            &[
+                after,
+                "omits the scope check and entity projection of WorkspaceController::open_from",
+                "reads the note after its timed save, not the revision the timed open read",
+            ],
+        ),
+        "refresh" => replay_document(vault, document()?, false)?.into_diagnostic(
+            sample,
+            &[
+                after,
+                "uses a vault workspace handle, not the timed controller's own handle",
+                "omits the scope check and entity projection of the controller reload",
+            ],
+        ),
+        "history_page" => replay_history(vault, document()?)?.into_diagnostic(
+            sample,
+            &[
+                after,
+                "makes one record_revision_commits lookup; the page also looks up each retained \
+                 source pin",
+            ],
+        ),
+        "save" => hooked_save(vault, document()?, sample)?,
+        other => return Err(format!("no diagnostic for {other}").into()),
     })
 }
 
 /// The open, save, refresh and history-page loop over distinct target notes.
+///
+/// One controller serves each note's open, save and refresh: the one
+/// `Vault::open_note` returned, with the vault's shared record cache and its
+/// publication recovery.
 struct Journey<'a> {
     vault: &'a mneme_desktop::notes::Vault,
     folder: &'a std::path::Path,
@@ -876,14 +1268,18 @@ struct Journey<'a> {
 }
 
 impl<'a> Journey<'a> {
-    fn new(vault: &'a mneme_desktop::notes::Vault, folder: &'a std::path::Path) -> Self {
+    fn new(
+        vault: &'a mneme_desktop::notes::Vault,
+        folder: &'a std::path::Path,
+        capacity: usize,
+    ) -> Self {
         Journey {
             vault,
             folder,
-            open: Operation::new("open_note", "Vault::open_note"),
-            save: Operation::new("save", "WorkspaceController::apply(SaveDraft)"),
-            refresh: Operation::new("refresh", "WorkspaceController::apply(Refresh)"),
-            history: Operation::new("history_page", "Vault::history_page"),
+            open: Operation::new("open_note", capacity),
+            save: Operation::new("save", capacity),
+            refresh: Operation::new("refresh", capacity),
+            history: Operation::new("history_page", capacity),
         }
     }
 
@@ -893,9 +1289,9 @@ impl<'a> Journey<'a> {
 
     fn run(&mut self, warmup: bool, path: &str, document: mneme_core::RecordId) -> Result<()> {
         let working = self.folder.join(path);
-        let load = load1();
-        let (opened, ms) = timed(|| Ok(self.vault.open_note(document)?))?;
-        let state = opened.state();
+        let load = load1_centis();
+        let (mut controller, elapsed_ns) = timed(|| Ok(self.vault.open_note(document)?))?;
+        let state = controller.state();
         if state.document != document
             || state.unavailable.is_some()
             || state.recovery.is_some()
@@ -903,31 +1299,16 @@ impl<'a> Journey<'a> {
         {
             return Err(format!("open_note returned the wrong source for {path}").into());
         }
-        drop(opened);
-        let replay = replay_document(self.vault, document, true)?;
-        self.open.push_replay(warmup, ms, load, replay)?;
+        self.open.push(warmup, elapsed_ns, load, Some(path))?;
 
-        let probe = Probe::default();
-        let mut controller = mneme_desktop::model::WorkspaceController::open_with_config(
-            self.vault.root(),
-            self.vault.actor(),
-            self.vault.scope().clone(),
-            document,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(ProbeClock(probe.clone())),
-                Box::new(ProbeFaults(probe.clone())),
-            ),
-        )?;
         let sample = self.save.calls.len();
         let edited = format!("{}\nMeasured edit {sample}.\n", controller.draft_source());
         controller.set_draft(edited.as_str())?;
-        drop(probe.take());
-        let load = load1();
-        let start = now();
-        let outcome = controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft);
-        let end = now();
-        let outcome = outcome?.ok_or("save returned no outcome")?;
-        let stages = hook_stages(start, end, &probe.take());
+        let load = load1_centis();
+        let (outcome, elapsed_ns) = timed(|| {
+            Ok(controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft)?)
+        })?;
+        let outcome = outcome.ok_or("save returned no outcome")?;
         if outcome.status != "committed"
             || outcome.publication != "published"
             || controller.state().revision != outcome.revision
@@ -935,72 +1316,72 @@ impl<'a> Journey<'a> {
         {
             return Err(format!("save did not commit and publish {path}").into());
         }
-        self.save.push(
-            warmup,
-            millis(end.saturating_duration_since(start)),
-            load,
-            stages,
-            None,
-        )?;
+        self.save.push(warmup, elapsed_ns, load, Some(path))?;
 
-        let load = load1();
-        let (_, ms) = timed(|| {
-            Ok(controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh)?)
+        let load = load1_centis();
+        let ((), elapsed_ns) = timed(|| {
+            controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh)?;
+            Ok(())
         })?;
         if controller.state().revision != outcome.revision || controller.state().source != edited {
             return Err(format!("refresh did not reload the saved revision of {path}").into());
         }
-        let replay = replay_document(self.vault, document, false)?;
-        self.refresh.push_replay(warmup, ms, load, replay)?;
+        self.refresh.push(warmup, elapsed_ns, load, Some(path))?;
+        drop(controller);
 
-        let load = load1();
-        let (page, ms) = timed(|| Ok(self.vault.history_page(document, None)?))?;
+        let load = load1_centis();
+        let (page, elapsed_ns) = timed(|| Ok(self.vault.history_page(document, None)?))?;
         if u64::try_from(page.entries.len())? < HISTORY_REVISIONS
             || page.revision != outcome.revision
         {
             return Err(format!("history page of {path} lacks its seeded revisions").into());
         }
-        let replay = replay_history(self.vault, document)?;
-        self.history.push_replay(warmup, ms, load, replay)?;
+        self.history.push(warmup, elapsed_ns, load, Some(path))?;
         Ok(())
     }
 }
 
 // ---------------------------------------------------------------------------
-// Host identity.
+// Host and build identity.
 
-impl HostMetadata {
-    /// Capture the host and build identity for a run against `vault`.
-    pub fn capture(vault: &std::path::Path) -> Result<Self> {
-        let (app_rev, app_dirty) = app_revision();
-        Ok(HostMetadata {
-            timestamp_unix_s: unix_seconds(),
-            load1: load1(),
-            app_rev,
-            app_dirty,
-            engine_rev: engine_revision().unwrap_or("unknown").to_owned(),
-            filesystem: filesystem_type(vault),
-            platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
-            executable_blake3: executable_digest()?,
+impl BuildIdentity {
+    /// The identity of `executable` and of the build compiled into this crate.
+    pub fn of_executable(executable: &std::path::Path) -> Result<Self> {
+        let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+        std::io::copy(&mut std::fs::File::open(executable)?, &mut hasher)?;
+        let (build_source_rev, build_source_dirty) = compiled_source();
+        Ok(BuildIdentity {
+            executable_sha256: format!("{:x}", sha2::Digest::finalize(hasher)),
+            compiled_engine_rev: engine_revision().unwrap_or("unknown").to_owned(),
+            build_source_rev: build_source_rev.to_owned(),
+            build_source_dirty,
             cargo_lock_blake3: env!("MNEME_BUILD_LOCK_BLAKE3").to_owned(),
         })
     }
 }
 
-#[allow(unknown_lints, ambient_clock)] // the receipt records when the run started
-fn unix_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+/// The git HEAD and tracked-file cleanliness `build.rs` compiled in.
+pub fn compiled_source() -> (&'static str, Option<bool>) {
+    let dirty = match env!("MNEME_BUILD_SOURCE_DIRTY") {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    };
+    (env!("MNEME_BUILD_SOURCE_REV"), dirty)
 }
 
-#[allow(unknown_lints, ambient_env)] // the receipt names the running executable
-fn executable_digest() -> Result<String> {
-    let digest = blake3::Hasher::new()
-        .update_reader(std::fs::File::open(std::env::current_exe()?)?)?
-        .finalize();
-    Ok(digest.to_string())
+impl HostMetadata {
+    /// Capture the host identity for a run of `executable` against `vault`.
+    pub fn capture(vault: &std::path::Path, executable: &std::path::Path) -> Result<Self> {
+        let nanos = mneme_store::Clock::now(&mneme_store::SystemClock).nanos();
+        Ok(HostMetadata {
+            timestamp_unix_s: nanos.max(0).unsigned_abs() / NANOS_PER_SECOND,
+            load1_centis: load1_centis(),
+            filesystem: filesystem_type(vault),
+            platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+            build: BuildIdentity::of_executable(executable)?,
+        })
+    }
 }
 
 /// The mneme-core revision the build's lockfile pins.
@@ -1011,28 +1392,6 @@ pub fn engine_revision() -> Option<&'static str> {
         let hash = rest.get(rest.find('#')? + 1..)?;
         hash.split('"').next()
     })
-}
-
-#[allow(unknown_lints, ambient_process)] // the receipt names the measured source revision
-fn app_revision() -> (String, Option<bool>) {
-    let checkout = env!("CARGO_MANIFEST_DIR");
-    let git = |arguments: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(checkout)
-            .args(arguments)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-    };
-    let revision = git(&["rev-parse", "HEAD"])
-        .map(|revision| revision.trim().to_owned())
-        .filter(|revision| !revision.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned());
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
-        .map(|status| !status.trim().is_empty());
-    (revision, dirty)
 }
 
 /// The file system type of the mount holding `path`, from Linux mountinfo.
@@ -1055,172 +1414,486 @@ pub fn filesystem_type(path: &std::path::Path) -> Option<String> {
     best.map(|(_, kind)| kind)
 }
 
-// ---------------------------------------------------------------------------
-// The frozen flat-curve rule.
+/// A duration in milliseconds with three decimals, for display only.
+pub fn display_ms(nanos: u64) -> String {
+    format!(
+        "{}.{:03}",
+        nanos / NANOS_PER_MILLI,
+        nanos % NANOS_PER_MILLI / 1_000
+    )
+}
 
-/// The flat-curve thresholds a scaled tier must meet.
-#[derive(Clone, Copy, Debug, PartialEq)]
+// ---------------------------------------------------------------------------
+// The frozen flat-curve gate.
+
+/// The flat-curve thresholds the three tiers must meet together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScalingRule {
-    pub baseline_notes: u64,
-    pub scaled_notes: u64,
-    /// `p50(scaled) <= max_p50_ratio * p50(baseline)` for every operation.
-    pub max_p50_ratio: f64,
-    pub save_p95_limit_ms: f64,
+    /// The required tiers, in order: baseline, middle, scaled.
+    pub tiers: [u64; 3],
+    /// `p50(scaled) <= max_p50_multiple * p50(baseline)` for every operation.
+    pub max_p50_multiple: u64,
+    pub save_p95_limit_ns: u64,
     pub save_p95_tiers: [u64; 2],
-    /// Every timed call must start below this one-minute load.
-    pub max_load1: f64,
+    /// The file system a save-tail result must come from to qualify.
+    pub save_p95_filesystem: &'static str,
+    /// Every timed call must start below this one-minute load, in hundredths.
+    pub max_load1_centis: u64,
 }
 
 /// The #169 rule, frozen before any 100,000-note measurement.
 pub const FROZEN_RULE: ScalingRule = ScalingRule {
-    baseline_notes: 1_000,
-    scaled_notes: 100_000,
-    max_p50_ratio: 2.0,
-    save_p95_limit_ms: 50.0,
+    tiers: [1_000, 10_000, 100_000],
+    max_p50_multiple: 2,
+    save_p95_limit_ns: 50_000_000,
     save_p95_tiers: [10_000, 100_000],
-    max_load1: 4.0,
+    save_p95_filesystem: "zfs",
+    max_load1_centis: 400,
 };
 
-/// Whether one check passed, failed, or does not apply to these tiers.
+/// Whether one check passed, failed, or met its threshold under conditions
+/// that do not qualify.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleStatus {
     Pass,
     Fail,
-    NotApplicable,
+    /// Within the threshold, but not a qualifying result (for example a save
+    /// tail measured off ZFS). The gate does not pass on it.
+    Diagnostic,
 }
 
-/// One threshold check.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// One check of the gate.
+///
+/// `observed` and `limit` are integers: nanoseconds for `p50_ratio` (the
+/// scaled p50 against twice the baseline p50) and `save_p95`, hundredths of a
+/// load for `admission` (the peak against an exclusive limit).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleOutcome {
     pub rule: String,
     pub operation: Option<String>,
-    pub notes: u64,
-    pub observed: Option<f64>,
-    pub limit: f64,
+    pub notes: Option<u64>,
+    pub observed: Option<u64>,
+    pub limit: Option<u64>,
     pub status: RuleStatus,
+    pub detail: String,
 }
 
-/// The rule's verdict on a scaled tier against the baseline tier.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The one combined verdict over all three tiers.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ScalingVerdict {
-    pub baseline_notes: u64,
-    pub current_notes: u64,
+pub struct GateVerdict {
+    pub format: String,
+    pub version: u32,
+    pub tiers: [u64; 3],
     pub outcomes: Vec<RuleOutcome>,
-    /// No check failed and at least one tier threshold applied.
+    /// Every check passed.
     pub passed: bool,
 }
 
-fn status(applies: bool, passes: bool) -> RuleStatus {
-    match (applies, passes) {
-        (false, _) => RuleStatus::NotApplicable,
-        (true, true) => RuleStatus::Pass,
-        (true, false) => RuleStatus::Fail,
+/// One tier's report as the gate received it.
+#[derive(Clone, Copy, Debug)]
+pub enum TierInput<'a> {
+    Missing,
+    Unreadable(&'a str),
+    Report(&'a MeasureReport),
+}
+
+fn outcome(
+    rule: &str,
+    operation: Option<&str>,
+    notes: Option<u64>,
+    status: RuleStatus,
+    detail: String,
+) -> RuleOutcome {
+    RuleOutcome {
+        rule: rule.to_owned(),
+        operation: operation.map(str::to_owned),
+        notes,
+        observed: None,
+        limit: None,
+        status,
+        detail,
     }
 }
 
+/// The values two tiers must share to be compared.
+fn comparison_fields(report: &MeasureReport) -> [(&'static str, String); 13] {
+    let build = &report.host.build;
+    [
+        ("executable_sha256", build.executable_sha256.clone()),
+        ("compiled_engine_rev", build.compiled_engine_rev.clone()),
+        ("build_source_rev", build.build_source_rev.clone()),
+        (
+            "build_source_dirty",
+            format!("{:?}", build.build_source_dirty),
+        ),
+        ("cargo_lock_blake3", build.cargo_lock_blake3.clone()),
+        ("platform", report.host.platform.clone()),
+        ("version", report.version.to_string()),
+        ("warmup", report.warmup.to_string()),
+        ("samples", report.samples.to_string()),
+        (
+            "admission_load1_centis",
+            report.admission_load1_centis.to_string(),
+        ),
+        ("generator_seed", report.seed.generator_seed.to_string()),
+        (
+            "seed_schema_version",
+            report.seed.schema_version.to_string(),
+        ),
+        (
+            "history_revisions",
+            report.seed.history_revisions.to_string(),
+        ),
+    ]
+}
+
 impl ScalingRule {
-    /// Score `current` against `baseline`, which must be the baseline tier.
-    pub fn evaluate(
+    /// Every reason `report` is not a well-formed `notes`-note tier: its
+    /// format, its operations and their raw calls, and every summary field,
+    /// which must equal the value derived from those calls.
+    pub fn validate(
         &self,
-        baseline: &MeasureReport,
-        current: &MeasureReport,
-    ) -> std::result::Result<ScalingVerdict, String> {
-        if baseline.notes != self.baseline_notes {
-            return Err(format!(
-                "the baseline report has {} notes; the rule needs the {}-note tier",
-                baseline.notes, self.baseline_notes
+        report: &MeasureReport,
+        notes: u64,
+    ) -> std::result::Result<(), Vec<String>> {
+        let mut problems = Vec::new();
+        if report.format != REPORT_FORMAT || report.version != REPORT_VERSION {
+            problems.push(format!(
+                "report {} version {} is not {REPORT_FORMAT} version {REPORT_VERSION}",
+                report.format, report.version
             ));
         }
-        let mut outcomes = Vec::with_capacity(OPERATIONS.len() + 4);
-        for operation in OPERATIONS {
-            let ratio = baseline
-                .operation(operation)
-                .and_then(|report| report.p50_ms)
-                .zip(
-                    current
-                        .operation(operation)
-                        .and_then(|report| report.p50_ms),
-                )
-                .filter(|(base, _)| *base > 0.0)
-                .map(|(base, scaled)| (scaled / base * 1e6).round() / 1e6);
-            outcomes.push(RuleOutcome {
-                rule: "p50_ratio".to_owned(),
-                operation: Some(operation.to_owned()),
-                notes: current.notes,
-                observed: ratio,
-                limit: self.max_p50_ratio,
-                status: status(
-                    current.notes == self.scaled_notes,
-                    ratio.is_some_and(|ratio| ratio <= self.max_p50_ratio),
-                ),
-            });
+        if report.notes != notes || report.seed.note_count != notes {
+            problems.push(format!(
+                "report has {} notes and binds {}; this tier needs {notes}",
+                report.notes, report.seed.note_count
+            ));
         }
-        for report in [baseline, current] {
-            let p95 = report.operation("save").and_then(|save| save.p95_ms);
-            let applies = self.save_p95_tiers.contains(&report.notes);
-            if applies || std::ptr::eq(report, current) {
-                outcomes.push(RuleOutcome {
-                    rule: "save_p95_ms".to_owned(),
-                    operation: Some("save".to_owned()),
-                    notes: report.notes,
-                    observed: p95,
-                    limit: self.save_p95_limit_ms,
-                    status: status(
-                        applies,
-                        p95.is_some_and(|p95| p95 <= self.save_p95_limit_ms),
-                    ),
-                });
+        problems.extend(report.seed.problems());
+        match report.seed.sha256() {
+            Ok(digest) if digest == report.seed_binding_sha256 => {}
+            _ => problems.push("seed_binding_sha256 does not match the seed binding".to_owned()),
+        }
+        if report.admission_load1_centis != self.max_load1_centis {
+            problems.push(format!(
+                "admission load {} differs from the frozen {}",
+                report.admission_load1_centis, self.max_load1_centis
+            ));
+        }
+        let total = report.warmup.checked_add(report.samples);
+        if report.samples == 0 || total.is_none() {
+            problems.push("the sampling protocol has no measured calls".to_owned());
+        }
+        for name in OPERATIONS {
+            let count = report
+                .operations
+                .iter()
+                .filter(|operation| operation.operation == name)
+                .count();
+            if count != 1 {
+                problems.push(format!("operation {name} appears {count} times"));
             }
         }
-        for report in [baseline, current] {
-            outcomes.push(self.admission(report));
+        let mut admitted = true;
+        for operation in &report.operations {
+            problems.extend(self.operation_problems(report, operation, total));
+            admitted &= operation
+                .calls
+                .iter()
+                .all(|call| is_admitted(call.load1_centis, self.max_load1_centis));
         }
-        let failed = outcomes
-            .iter()
-            .any(|outcome| outcome.status == RuleStatus::Fail);
-        let applied = outcomes
-            .iter()
-            .any(|outcome| outcome.rule != "admission" && outcome.status == RuleStatus::Pass);
-        Ok(ScalingVerdict {
-            baseline_notes: baseline.notes,
-            current_notes: current.notes,
-            outcomes,
-            passed: applied && !failed,
-        })
+        if report.admitted != admitted {
+            problems.push(format!(
+                "admitted is {} but the calls say {admitted}",
+                report.admitted
+            ));
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+
+    fn operation_problems(
+        &self,
+        report: &MeasureReport,
+        operation: &OperationReport,
+        total: Option<u64>,
+    ) -> Vec<String> {
+        let name = operation.operation.as_str();
+        let Some(endpoint) = endpoint(name) else {
+            return vec![format!("unknown operation {name}")];
+        };
+        let mut problems = Vec::new();
+        if operation.endpoint != endpoint {
+            problems.push(format!("{name} endpoint is {}", operation.endpoint));
+        }
+        if total != u64::try_from(operation.calls.len()).ok() {
+            problems.push(format!(
+                "{name} has {} calls; the protocol needs {} warmup and {} measured",
+                operation.calls.len(),
+                report.warmup,
+                report.samples
+            ));
+        }
+        for (position, call) in (0u64..).zip(&operation.calls) {
+            if call.sample != position || call.warmup != (position < report.warmup) {
+                problems.push(format!(
+                    "{name} call {position} has sample {} and warmup {}",
+                    call.sample, call.warmup
+                ));
+                break;
+            }
+            if call.target.is_some() == (name == "startup_recovery") {
+                problems.push(format!("{name} call {position} has the wrong target"));
+                break;
+            }
+        }
+        match summarize(&operation.calls, self.max_load1_centis) {
+            Ok(summary) => {
+                let recorded = Summary {
+                    p50_ns: operation.p50_ns,
+                    p95_ns: operation.p95_ns,
+                    median_sample: operation.median_sample,
+                    admitted_calls: operation.admitted_calls,
+                };
+                if recorded != summary {
+                    problems.push(format!(
+                        "{name} summary {recorded:?} contradicts its calls, which give {summary:?}"
+                    ));
+                }
+            }
+            Err(error) => problems.push(format!("{name}: {error}")),
+        }
+        problems
+    }
+
+    /// The checks one valid tier answers on its own: its save tail, where the
+    /// rule sets one, and its admission. `measure` prints these as per-tier
+    /// diagnostics; only [`ScalingRule::evaluate`] decides the gate.
+    pub fn tier_checks(&self, report: &MeasureReport) -> Vec<RuleOutcome> {
+        let mut outcomes = Vec::with_capacity(2);
+        if self.save_p95_tiers.contains(&report.notes) {
+            outcomes.push(self.save_tail(report));
+        }
+        outcomes.push(self.admission(report));
+        outcomes
+    }
+
+    fn save_tail(&self, report: &MeasureReport) -> RuleOutcome {
+        let p95 = report.operation("save").map(|save| save.p95_ns);
+        let filesystem = report.host.filesystem.as_deref();
+        let within = p95.is_some_and(|p95| p95 <= self.save_p95_limit_ns);
+        let qualifies = filesystem == Some(self.save_p95_filesystem);
+        let (status, detail) = match (within, qualifies) {
+            (false, _) => (RuleStatus::Fail, "save p95 exceeds the limit".to_owned()),
+            (true, true) => (RuleStatus::Pass, "save p95 within the limit".to_owned()),
+            (true, false) => (
+                RuleStatus::Diagnostic,
+                format!(
+                    "within the limit on {}, but only a {} result qualifies",
+                    filesystem.unwrap_or("an unknown file system"),
+                    self.save_p95_filesystem
+                ),
+            ),
+        };
+        RuleOutcome {
+            observed: p95,
+            limit: Some(self.save_p95_limit_ns),
+            ..outcome("save_p95", Some("save"), Some(report.notes), status, detail)
+        }
     }
 
     fn admission(&self, report: &MeasureReport) -> RuleOutcome {
-        let loads: Vec<Option<f64>> = OPERATIONS
+        let calls = report
+            .operations
             .iter()
-            .flat_map(|name| {
-                report
-                    .operation(name)
-                    .map(|operation| operation.calls.as_slice())
-                    .unwrap_or(&[])
-            })
-            .map(|call| call.load1)
-            .collect();
-        let complete = OPERATIONS.iter().all(|name| {
-            report
-                .operation(name)
-                .is_some_and(|operation| !operation.calls.is_empty())
+            .flat_map(|operation| operation.calls.iter());
+        let peak = calls.clone().try_fold(0, |peak: u64, call| {
+            call.load1_centis.map(|load| peak.max(load))
         });
-        let peak = loads.iter().try_fold(f64::NEG_INFINITY, |peak, load| {
-            load.map(|load| peak.max(load))
-        });
+        let admitted = calls
+            .clone()
+            .all(|call| is_admitted(call.load1_centis, self.max_load1_centis));
+        let (status, detail) = if admitted {
+            (
+                RuleStatus::Pass,
+                "every call started below the admission load",
+            )
+        } else {
+            (
+                RuleStatus::Fail,
+                "a call started at or above the admission load, or without a load reading",
+            )
+        };
         RuleOutcome {
-            rule: "admission".to_owned(),
-            operation: None,
-            notes: report.notes,
-            observed: peak.filter(|peak| peak.is_finite()),
-            limit: self.max_load1,
-            status: status(
-                true,
-                complete && loads.iter().all(|load| is_admitted(*load, self.max_load1)),
-            ),
+            observed: peak,
+            limit: Some(self.max_load1_centis),
+            ..outcome(
+                "admission",
+                None,
+                Some(report.notes),
+                status,
+                detail.to_owned(),
+            )
+        }
+    }
+
+    fn p50_ratio(
+        &self,
+        operation: &str,
+        baseline: Option<&MeasureReport>,
+        scaled: Option<&MeasureReport>,
+    ) -> RuleOutcome {
+        let [base_notes, _, scaled_notes] = self.tiers;
+        let p50 = |report: Option<&MeasureReport>| {
+            report
+                .and_then(|report| report.operation(operation))
+                .map(|report| report.p50_ns)
+        };
+        let Some((base, current)) = p50(baseline).zip(p50(scaled)) else {
+            return outcome(
+                "p50_ratio",
+                Some(operation),
+                Some(scaled_notes),
+                RuleStatus::Fail,
+                format!("needs valid {base_notes}- and {scaled_notes}-note reports"),
+            );
+        };
+        let limit = u128::from(base) * u128::from(self.max_p50_multiple);
+        let (status, verb) = if u128::from(current) <= limit {
+            (RuleStatus::Pass, "within")
+        } else {
+            (RuleStatus::Fail, "exceeds")
+        };
+        RuleOutcome {
+            observed: Some(current),
+            limit: u64::try_from(limit).ok(),
+            ..outcome(
+                "p50_ratio",
+                Some(operation),
+                Some(scaled_notes),
+                status,
+                format!(
+                    "p50 {current} ns {verb} {} x the {base_notes}-note p50 of {base} ns",
+                    self.max_p50_multiple
+                ),
+            )
+        }
+    }
+
+    fn comparability(&self, valid: &[Option<&MeasureReport>; 3]) -> RuleOutcome {
+        let [Some(first), Some(second), Some(third)] = *valid else {
+            return outcome(
+                "comparable",
+                None,
+                None,
+                RuleStatus::Fail,
+                "comparison needs a valid report of every tier".to_owned(),
+            );
+        };
+        let reference = comparison_fields(first);
+        let mut differences = Vec::new();
+        for other in [second, third] {
+            for ((field, expected), (_, value)) in reference.iter().zip(comparison_fields(other)) {
+                if *expected != value {
+                    differences.push(format!(
+                        "{field}: {expected} at {} notes, {value} at {} notes",
+                        first.notes, other.notes
+                    ));
+                }
+            }
+        }
+        if differences.is_empty() {
+            outcome(
+                "comparable",
+                None,
+                None,
+                RuleStatus::Pass,
+                "one build and one sampling protocol across the tiers".to_owned(),
+            )
+        } else {
+            outcome(
+                "comparable",
+                None,
+                None,
+                RuleStatus::Fail,
+                differences.join("; "),
+            )
+        }
+    }
+
+    /// The one combined verdict over the baseline, middle and scaled tiers.
+    ///
+    /// Each tier must be present and valid ([`ScalingRule::validate`]); the
+    /// three must share one build and one sampling protocol; every
+    /// operation's p50 must stay within the multiple of the baseline at the
+    /// scaled tier; the save tail must stay within its limit, on ZFS, at both
+    /// save-tail tiers; and every call of every tier must be admitted. The
+    /// gate passes only if every check passes.
+    pub fn evaluate(&self, inputs: [TierInput<'_>; 3]) -> GateVerdict {
+        let mut outcomes = Vec::with_capacity(16);
+        let mut valid: [Option<&MeasureReport>; 3] = [None; 3];
+        for ((notes, input), slot) in self.tiers.iter().zip(inputs).zip(valid.iter_mut()) {
+            let (status, detail) = match input {
+                TierInput::Missing => (RuleStatus::Fail, "no report for this tier".to_owned()),
+                TierInput::Unreadable(error) => {
+                    (RuleStatus::Fail, format!("unreadable report: {error}"))
+                }
+                TierInput::Report(report) => match self.validate(report, *notes) {
+                    Ok(()) => {
+                        *slot = Some(report);
+                        (
+                            RuleStatus::Pass,
+                            "raw calls validated; summaries recomputed".to_owned(),
+                        )
+                    }
+                    Err(problems) => (RuleStatus::Fail, problems.join("; ")),
+                },
+            };
+            outcomes.push(outcome("report_valid", None, Some(*notes), status, detail));
+        }
+        outcomes.push(self.comparability(&valid));
+        let [baseline, _, scaled] = valid;
+        for operation in OPERATIONS {
+            outcomes.push(self.p50_ratio(operation, baseline, scaled));
+        }
+        for (notes, report) in self.tiers.iter().zip(valid) {
+            match report {
+                Some(report) => outcomes.extend(self.tier_checks(report)),
+                None => {
+                    if self.save_p95_tiers.contains(notes) {
+                        outcomes.push(outcome(
+                            "save_p95",
+                            Some("save"),
+                            Some(*notes),
+                            RuleStatus::Fail,
+                            "no valid report for this tier".to_owned(),
+                        ));
+                    }
+                    outcomes.push(outcome(
+                        "admission",
+                        None,
+                        Some(*notes),
+                        RuleStatus::Fail,
+                        "no valid report for this tier".to_owned(),
+                    ));
+                }
+            }
+        }
+        let passed = outcomes
+            .iter()
+            .all(|outcome| outcome.status == RuleStatus::Pass);
+        GateVerdict {
+            format: GATE_FORMAT.to_owned(),
+            version: GATE_VERSION,
+            tiers: self.tiers,
+            outcomes,
+            passed,
         }
     }
 }

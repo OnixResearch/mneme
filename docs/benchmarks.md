@@ -394,84 +394,123 @@ The tracked driver `crates/mneme-eval/examples/first_journey_stages.rs` (logic
 and tests in `crates/mneme-eval/src/scaling_stages.rs` and
 `crates/mneme-eval/tests/first_journey_stages.rs`) is the tracked successor
 to the scratch stage harness above; unlike it, it does not patch the engine.
-It seeds a synthetic folder vault of any size up to the
-100,000-note index cap, then times the five first-journey operations through
-the desktop's own `Vault` and `WorkspaceController`. Seed and measure each
-tier in its own empty folder; `measure` adds one saved revision to each target
-note, so a gate run uses a freshly seeded vault.
+It seeds a synthetic folder vault of any size up to the 100,000-note index
+cap, times the five first-journey operations through the desktop's own
+`Vault` and `WorkspaceController`, and scores one report of each of the
+1,000-, 10,000- and 100,000-note tiers in a single combined gate. Seed and
+measure each tier in its own empty folder: `measure` adds saved revisions to
+its target notes and refuses a vault that has changed since it was seeded.
 
 ```bash
+set -eu
+cargo build --locked --release -p mneme-eval --example first-journey-stages
+driver="${CARGO_TARGET_DIR:-target}/release/examples/first-journey-stages"
 for N in 1000 10000 100000; do
-  cargo run --locked --release -p mneme-eval --example first-journey-stages -- \
-    seed --vault "/path/vault-$N" --notes "$N" --seed 169 --json "seed-$N.json"
+  "$driver" seed --vault "/path/vault-$N" --notes "$N" --seed 169 --json "seed-$N.json"
 done
-cargo run --locked --release -p mneme-eval --example first-journey-stages -- \
-  measure --vault /path/vault-1000 --warmup 2 --samples 10 --json measure-1000.json
-cargo run --locked --release -p mneme-eval --example first-journey-stages -- \
-  measure --vault /path/vault-10000 --warmup 2 --samples 10 --json measure-10000.json \
-  --enforce-thresholds measure-1000.json
-cargo run --locked --release -p mneme-eval --example first-journey-stages -- \
-  measure --vault /path/vault-100000 --warmup 2 --samples 10 --json measure-100000.json \
-  --enforce-thresholds measure-1000.json
+for N in 1000 10000 100000; do
+  "$driver" measure --vault "/path/vault-$N" --warmup 2 --samples 10 \
+    --json "measure-$N.json"
+done
+"$driver" gate --tier-1k measure-1000.json --tier-10k measure-10000.json \
+  --tier-100k measure-100000.json --json gate.json
 ```
+
+The last command's exit status is the gate's one verdict.
 
 `seed` writes deterministic notes (SplitMix64 from `--seed`): YAML front
 matter with tags, a title, headings, prose and wiki-links, spread over 64
 folders. The desktop's folder sync imports them in its own commits of at most
 500 files. A history set of about 1,000 notes (every note below 1,000 notes,
 every `N / 1000`-th note above) then receives three edits, each imported by
-another folder sync, so every tier carries the same history work.
+another folder sync, so every tier carries the same history work. `seed` then
+writes the seed binding beside the vault, `/path/vault-$N.first-journey-seed.json`:
+canonical JSON with the binding schema version, the generator seed, the note
+count, the history parameters and `vault_starting_revision`, the vault's
+committed revision read from its ledger.
 
-`measure` runs `--warmup` plus `--samples` calls of each operation and reports
-nearest-rank p50 and p95 over the measured calls, with every sample:
+Before it opens the vault or times anything, `measure` checks that the binding
+is canonical, that `--warmup` plus `--samples` does not exceed the history set
+(targets step through the set with a stride coprime to its size, so none
+repeats), and that the vault's committed revision, read from its ledger
+without recovery, still equals `vault_starting_revision`. A vault that an
+earlier `measure` edited is refused. The report records the binding and its
+SHA-256. It then runs `--warmup` plus `--samples` calls of each operation:
 
 | Operation | Timed call |
 | --- | --- |
 | `startup_recovery` | `Vault::ensure_folder` on the seeded folder, including startup recovery |
 | `open_note` | `Vault::open_note` of a distinct history-set note |
-| `save` | `WorkspaceController::apply(SaveDraft)` of a one-line edit, to `committed` and `published` |
-| `refresh` | `WorkspaceController::apply(Refresh)` after that save |
+| `save` | `WorkspaceController::apply(SaveDraft)` of a one-line edit, on the controller `open_note` returned, to `committed` and `published` |
+| `refresh` | `WorkspaceController::apply(Refresh)` on the same controller after that save |
 | `history_page` | `Vault::history_page` of the first page of that note |
 
 Each result is checked after its clock stops: the open source equals the
 working file, the save published the edited bytes, refresh and history see
-the saved revision. The one-minute load is read before every call.
+the saved revision. Every call records its duration in integer nanoseconds,
+the one-minute load read just before it (integer hundredths, rounded down),
+its target note and `snapshot_builds`. The pinned engine has no hook that
+counts snapshot materializations inside a call, so `snapshot_builds` is
+`unknown_pending_engine_hook`, never `0`. The p50 and p95 are nearest-rank
+over the measured calls.
 
-The median call carries a stage breakdown with call counts. Save stages are
-`hook` stages: the save's controller is opened with
-`WorkspaceController::open_with_config` and a clock and fault injector that
-only observe, so the engine's own first clock read and its fault points
-(`AfterBlobStaging`, `BeforeCommitTransaction`, `AfterCommit`,
-`BeforeFileReplace`, `AfterFileReplace`) split the timed call into
+Stage breakdowns are diagnostics, taken after every timed call has finished,
+for the median call of each operation; each names its method and lists what
+it leaves out. `startup_recovery`, `open_note`, `refresh` and `history_page`
+replay the public engine calls the desktop makes (`workspace_open`,
+`recovery`, `publication_recovery`, `snapshot`, `read`, `suppressions`,
+`history_lookup`, `recheck`) and count the replayed calls that read a full
+snapshot by the pinned engine's contract; `Workspace::recover` always re-reads
+the snapshot from disk. The replays omit, among other work, the controller's
+scope check and entity projection and the history page's lookups per
+retained source pin. The `save` diagnostic is one extra save of the median
+call's note on a controller opened with `WorkspaceController::open_with_config`
+and a clock and fault injector that only observe, so the engine's first clock
+read and its fault points (`AfterBlobStaging`, `BeforeCommitTransaction`,
+`AfterCommit`, `BeforeFileReplace`, `AfterFileReplace`) split it into
 `save.document`, `commit.prepare`, `commit.manifest`, `commit.transaction`,
-`publication.prepare`, `publication.replace` and `save.finish`. The read
-operations have no engine hooks, so their stages are `replay` stages: right
-after the timed call, outside its clock, the driver re-runs the public engine
-calls the desktop code makes (`workspace_open`, `recovery`, `snapshot`,
-`read`, `suppressions`, `history_lookup`, `recheck`) and counts the full
-snapshots those calls build. Snapshots built inside a save are not observable
-without engine instrumentation and are reported as unobserved. The report
-also records the app checkout revision and whether it was dirty, the engine
-revision pinned in `Cargo.lock`, the file system type, the executable BLAKE3,
-and the timestamp.
+`publication.prepare`, `publication.replace` and `save.finish`. That
+controller has its own record cache and runs startup recovery, unlike the
+timed save's, and the diagnostic does not count snapshot builds.
+
+The report's `host.build` binds the executable to its source.
+`executable_sha256` is the digest of the binary that ran;
+`compiled_engine_rev`, `build_source_rev`, `build_source_dirty` and
+`cargo_lock_blake3` are compiled into that binary by
+`crates/mneme-eval/build.rs`. `build_source_rev` and `build_source_dirty` are
+the git HEAD and whether tracked files differed from it when the build script
+last ran; the script reruns on any change under `crates/` and to
+`Cargo.toml`, `Cargo.lock`, HEAD, the branch ref or the index. The report
+also records the file system type, the platform and the timestamp.
 
 ### Frozen scaling rule
 
 The rule is `FROZEN_RULE` in `scaling_stages.rs`, fixed before any
-100,000-note measurement. `--enforce-thresholds` scores the run against a
-1,000-note baseline report and exits non-zero unless every applicable check
-passes and at least one tier threshold applied.
+100,000-note measurement. `measure` prints the checks its own tier answers as
+diagnostics and exits zero whenever the measurement ran; only `gate` decides
+the rule. `gate` takes one report per tier and exits zero only if every check
+below passes. A missing, unreadable or invalid tier fails the gate, so a
+passing 100,000-note tier cannot mask a failing or absent 10,000-note one.
 
 | Check | Threshold |
 | --- | --- |
-| p50 ratio, each of the five operations | `p50(100,000) <= 2.0 × p50(1,000)` |
-| Save tail | save p95 `<= 50 ms` at 10,000 and at 100,000 notes |
-| Admission | one-minute load `< 4.0` before every timed call, warmups included, in both reports |
+| Valid report, each tier | format and version; the tier's note count; the seed binding and its digest; all five operations exactly once, with their endpoints; `warmup + samples` calls each, with contiguous sample indices and the warmups first; p50, p95, median sample, admitted counts and `admitted` equal to the values recomputed from the calls |
+| Comparable tiers | the same `executable_sha256`, engine, build source, lockfile and platform, and the same warmup, samples, admission load, generator seed and seed schema in all three reports |
+| p50 ratio, each of the five operations | `p50_ns(100,000) <= 2 × p50_ns(1,000)` |
+| Save tail | save `p95_ns <= 50,000,000` (50 ms) at 10,000 and at 100,000 notes, measured on ZFS; within the limit on another or an unknown file system is `diagnostic`, not a pass |
+| Admission | one-minute load `< 4.00` before every call of all three tiers, warmups included |
 
-### Baseline at app `95cca75e`, engine `50aa72f2`
+Every comparison is on integers (nanoseconds and hundredths of a load); only
+printed values are rounded.
+
+### Diagnostic receipts at app `95cca75e`, engine `50aa72f2`
+
+These receipts came from the driver as first committed (report version 1),
+before the corrections above, and are kept as diagnostics. They do not
+satisfy the gate, which refuses them as an older report version.
 
 The driver commit `95cca75e` sits on app `6cc53bb6`, which pins engine
-`50aa72f2`. The clean release build (SHA-256
+`50aa72f2`. A release binary (SHA-256
 `0f1f0791a2df54ea2760809031173acc87b353195cd7b4937c9d5472961a8ae7`) ran on
 2026-12-07 against ZFS vaults with two warmups and ten samples. Seeding took
 7.7 s for 1,000 notes and 72.8 s for 10,000. Every timed call at both sizes
@@ -486,29 +525,68 @@ was admitted; the one-minute load ranged from 2.65 to 3.37.
 | `history_page` | 56 / 71 ms | 711 / 761 ms | 12.6× |
 
 The 10,000-note run **fails** the save-tail check: p95 is 2,779 ms against
-50 ms. Its p50 ratio checks do not apply at 10,000 notes. At 1,000 notes the
-save p95 is already 254 ms.
+50 ms. At 1,000 notes the save p95 is already 254 ms.
 
-Median-call stages at 10,000 notes, with 1,000 notes in parentheses:
+**Errata.** The retained receipt bytes are unchanged; read them with these
+corrections:
 
-- `open_note`, `refresh` and `history_page` each replay exactly one full
-  snapshot: 670 (52), 705 (53) and 613 (50) ms. The history lookup itself is
+- `startup_recovery` reports `snapshot_builds: 0`. That is wrong:
+  `Workspace::recover` at `50aa72f2` calls `snapshot_from_disk()`
+  unconditionally (`mneme-store/src/coordinator/publishing.rs:79`), so every
+  startup recovery reads at least one full snapshot.
+- The snapshot counts and stages of the read operations came from replays
+  made right after each timed call, not from the timed calls. The replays
+  omitted the controller's scope check and entity projection and the history
+  page's lookups per retained source pin, and they warmed the shared record
+  cache between timed calls.
+- `save` and `refresh` were timed on a second controller the driver opened
+  with `open_with_config` (its own record cache, full startup recovery), not
+  on the controller `open_note` returned, so they did not time the desktop's
+  path.
+- `app_rev` and `app_dirty` were read from the checkout at run time. The
+  binary digest identifies what ran, but the binary's modification time
+  precedes the `95cca75e` commit, so the receipts do not establish that it
+  was built from a clean `95cca75e`.
+
+Median-call stages at 10,000 notes, with 1,000 notes in parentheses (replays
+and hooked-save intervals of the old driver, subject to the errata):
+
+- `open_note`, `refresh` and `history_page` each replay one full snapshot
+  read: 670 (52), 705 (53) and 613 (50) ms. The history lookup itself is
   0.22 (0.11) ms.
 - `startup_recovery` replays `Workspace::recover` at 972 (104) ms.
 - `save`: `save.document` 699 (56) ms, `commit.prepare` 17 (3.3) ms,
   `commit.manifest` 244 (29) ms, `commit.transaction` 159 (26) ms,
   `publication.prepare` 0.6 (0.5) ms, `publication.replace` 1.9 (0.9) ms and
-  `save.finish` 1,564 (122) ms. Working-file publication stays flat.
-  `save.document` is about one replayed snapshot long and `save.finish`
-  about two; that they are snapshot builds is an inference from the
-  replayed snapshot cost, not an observed count.
+  `save.finish` 1,564 (122) ms. Working-file replacement stayed below 2 ms at
+  both measured sizes; whether it stays flat is for the 100,000-note tier to
+  show. `save.document` is about one replayed snapshot long and `save.finish`
+  about two; that they are snapshot builds is an inference from the replayed
+  snapshot cost, not an observed count.
 
 The receipts are in `first-journey-profile/gate-169` under the local
 `mneme-bench` cache: `measure-1000.json` (SHA-256
 `6933982169effdd3a28ba1afa3c797717cd127cea7cda7393569d82fc9a30a27`),
 `measure-10000.json`
 (`b55ec2f2e458f2e242b48a1e841ef8eb816635059dd4f26cbde8710594779dda`), the seed
-receipts and the binary.
+receipts and the binary. They are local files, not published artifacts.
+
+The 1,000- and 10,000-note tiers have not been measured again with the
+corrected driver: the host's one-minute load stayed above the 4.00 admission
+limit (4.23 and 7.10 when checked), so no admitted run was possible.
+
+### 100,000-note tier: unmeasured at `50aa72f2`
+
+No 100,000-note result exists for engine `50aa72f2`, and this document claims
+no three-tier coverage. At inspection, a 100,000-note seeding attempt had
+imported 69,000 documents and left neither a seed receipt nor a measurement.
+Each commit at `50aa72f2` costs time linear in the whole record set, because
+the manifest is flat, so importing a vault in bounded commits grows
+quadratically with its size; mneme-core#56 tracks commits in
+O(changed · log N). The driver supports the tier: `MAX_NOTES` is 100,000,
+`gate` requires its report, and the tests exercise the gate's 100,000-note
+checks with synthetic reports. The #169 verdict waits on a seeded, admitted
+100,000-note run by the same binary as the other two tiers.
 
 ## What is measured
 
