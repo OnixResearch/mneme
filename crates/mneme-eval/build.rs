@@ -8,14 +8,17 @@
 //!
 //! - `MNEME_BUILD_SOURCE_REV` and `MNEME_BUILD_SOURCE_DIRTY`: the app's git
 //!   HEAD and whether its working tree differed from it: a modified tracked
-//!   file or an untracked file that is not ignored, outside `vendor/` (which
-//!   the app ignores and the rats reading covers).
+//!   file, an untracked file, or an ignored file that is not build or tool
+//!   output, outside `vendor/` (which the rats reading covers).
 //! - `MNEME_BUILD_RATS_REV` and `MNEME_BUILD_RATS_DIRTY`: the same for the
 //!   whole `vendor/rats` working tree: every tracked file, so sources a rats
 //!   crate compiles from outside its own directory (such as `themes/` and
-//!   `meteorite/`) are covered, and every untracked file that is not
-//!   ignored, so a source Cargo would compile but the revision does not hold
-//!   (such as a new `ratcore/build.rs`) reads as dirty.
+//!   `meteorite/`) are covered, and every untracked file, ignored or not, so
+//!   a source Cargo would compile but the revision does not hold (such as a
+//!   new `ratcore/build.rs`, even one `.git/info/exclude` lists) reads as
+//!   dirty. Only ignored build and tool output is exempt: a directory named
+//!   in [`ARTIFACT_DIRECTORIES`] or a `nix build` result link, outside every
+//!   directory Cargo discovers targets in and holding no `Cargo.toml`.
 //! - `MNEME_BUILD_RATS_PIN`: the rats revision `flake.nix` pins.
 //! - `MNEME_BUILD_SOURCE_ORIGIN`: `git` when the revisions were read from the
 //!   checkouts' own repositories, `build_input` when a builder supplied them
@@ -36,10 +39,11 @@
 //! manifest, the lockfile, `flake.nix`, anything under a top-level
 //! `vendor/rats` entry that is not ignored, tracked or untracked (the whole
 //! tree where it has no repository of its own), either repository's HEAD,
-//! branch ref or index, or either override changes, so the recorded state
-//! describes the sources this build compiled. A new top-level rats entry is
-//! not watched until something else reruns the script; Cargo compiles none
-//! without a watched change to the manifests that name its packages.
+//! branch ref, index or `info/exclude`, or either override changes, so the
+//! recorded state describes the sources this build compiled. A new top-level
+//! rats entry is not watched until something else reruns the script; Cargo
+//! compiles none without a watched change to the manifests that name its
+//! packages.
 
 const UNKNOWN: &str = "unknown";
 const APP_REV_INPUT: &str = "MNEME_APP_REV";
@@ -50,6 +54,20 @@ const ENGINE_SOURCE: &str = "git+https://github.com/OnixResearch/mneme-core.git?
 /// The app's pathspec for `vendor/`, which its `.gitignore` excludes and
 /// whose `vendor/rats` tree has its own reading.
 const APP_STATUS_EXCLUDE: &str = ":(exclude)vendor";
+/// Ignored directories that hold build or tool output rather than sources.
+const ARTIFACT_DIRECTORIES: [&str; 6] = [
+    "target",
+    "node_modules",
+    ".direnv",
+    ".lake",
+    ".mneme-loop",
+    ".pi",
+];
+/// The name of the link `nix build` leaves; further outputs add a `-` suffix.
+const NIX_RESULT_LINK: &str = "result";
+/// Directories Cargo discovers targets in: an ignored entry beneath one of
+/// them may be compiled whatever its name.
+const TARGET_SOURCE_DIRECTORIES: [&str; 4] = ["src", "examples", "tests", "benches"];
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -100,9 +118,7 @@ fn is_own_repository(root: &std::path::Path) -> bool {
 }
 
 /// The HEAD of the repository at `root` and whether its working tree, apart
-/// from the `excluded` pathspecs, differs from it: a modified tracked file or
-/// an untracked file its ignore rules do not exclude (build output such as
-/// `target/` is ignored).
+/// from the `excluded` pathspecs, differs from it.
 fn git_tree(root: &std::path::Path, excluded: &[&str]) -> Tree {
     if !is_own_repository(root) {
         return Tree {
@@ -115,13 +131,51 @@ fn git_tree(root: &std::path::Path, excluded: &[&str]) -> Tree {
     Tree { rev, dirty }
 }
 
-/// Whether `git status` lists anything outside the `excluded` pathspecs,
-/// untracked files its ignore rules do not exclude included.
+/// Whether `git status` lists anything outside the `excluded` pathspecs other
+/// than ignored build or tool output. Ignored files count: Cargo compiles a
+/// file whatever git's ignore rules say, so an ignored `ratcore/build.rs`
+/// (listed in `.git/info/exclude`, say) is a source the revision does not hold.
 fn is_dirty(root: &std::path::Path, excluded: &[&str]) -> Option<bool> {
-    let mut status = vec!["status", "--porcelain", "--untracked-files=normal"];
-    status.extend(["--", "."]);
+    let mut status = vec!["status", "--porcelain", "-z", "--untracked-files=normal"];
+    status.extend(["--ignored=matching", "--", "."]);
     status.extend_from_slice(excluded);
-    git(root, &status).map(|status| !status.is_empty())
+    let status = git(root, &status)?;
+    let is_dirty = status
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            entry
+                .strip_prefix("!! ")
+                .is_none_or(|path| !is_artifact(root, path))
+        });
+    Some(is_dirty)
+}
+
+/// Whether the ignored `path` git reports is build or tool output: a
+/// directory named in [`ARTIFACT_DIRECTORIES`] or a `nix build` result link,
+/// beneath no directory Cargo discovers targets in, and holding no
+/// `Cargo.toml` a workspace member glob could pick up.
+fn is_artifact(root: &std::path::Path, path: &str) -> bool {
+    let (entry, is_directory) = match path.strip_suffix('/') {
+        Some(directory) => (directory, true),
+        None => (path, false),
+    };
+    let mut components = entry.split('/').rev();
+    let name = components.next().unwrap_or_default();
+    let is_in_target_sources = components.any(|parent| TARGET_SOURCE_DIRECTORIES.contains(&parent));
+    let on_disk = root.join(entry);
+    let is_output = if is_directory {
+        ARTIFACT_DIRECTORIES.contains(&name)
+    } else {
+        let is_result_name = name == NIX_RESULT_LINK
+            || name
+                .strip_prefix(NIX_RESULT_LINK)
+                .is_some_and(|suffix| suffix.starts_with('-'));
+        is_result_name
+            && std::fs::symlink_metadata(&on_disk)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    };
+    is_output && !is_in_target_sources && !on_disk.join("Cargo.toml").exists()
 }
 
 /// The revision a builder supplied in `name`, if it supplied one.
@@ -207,7 +261,7 @@ fn engine_revision(lock: &str) -> Option<&str> {
     })
 }
 
-/// Rerun when a repository's HEAD, branch ref or index moves.
+/// Rerun when a repository's HEAD, branch ref, index or `info/exclude` moves.
 fn watch_repository(root: &std::path::Path) {
     if !is_own_repository(root) {
         return;
@@ -216,6 +270,7 @@ fn watch_repository(root: &std::path::Path) {
         "HEAD".to_owned(),
         "index".to_owned(),
         "packed-refs".to_owned(),
+        "info/exclude".to_owned(),
     ];
     watched.extend(git(root, &["symbolic-ref", "-q", "HEAD"]));
     for name in watched {

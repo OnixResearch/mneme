@@ -1610,6 +1610,38 @@ fn a_mount_beneath_the_vault_splits_its_storage() -> Result {
     )
 }
 
+/// Version 5 drivers recorded `storage_split` without scanning for a mount
+/// beneath the vault or its ledger, so three unedited reports from one such
+/// driver match each other and would otherwise qualify on storage they never
+/// checked.
+#[test]
+fn version_five_reports_from_before_the_nested_mount_scan_are_rejected() -> Result {
+    require(
+        mneme_eval::entry::scalingstages::schema::REPORT_VERSION == 6,
+        "the nested-mount scan is report version 6",
+    )?;
+    let mut tiers = flat()?;
+    for report in &mut tiers {
+        report.version = 5;
+    }
+    let verdict = gate(&tiers);
+    let invalid: Vec<_> = failed(&verdict)
+        .into_iter()
+        .filter(|(rule, _, _)| rule == "report_valid")
+        .map(|(_, _, notes)| notes)
+        .collect();
+    require(
+        !verdict.passed && invalid == vec![Some(1_000), Some(10_000), Some(100_000)],
+        "every version 5 tier is an invalid report",
+    )?;
+    require(
+        problems(&tiers[2])
+            .iter()
+            .any(|problem| problem.contains("version 5 is not") && problem.contains("version 6")),
+        "the refusal names the old and the current version",
+    )
+}
+
 #[test]
 fn an_observed_snapshot_count_is_rejected() -> Result {
     let [baseline, middle, scaled] = flat()?;

@@ -497,17 +497,21 @@ is compiled into that binary by `crates/mneme-eval/build.rs`:
 - `compiled_engine_rev` and `cargo_lock_blake3`: the engine revision the
   lockfile pins, and the lockfile's BLAKE3.
 - `build_source_rev` and `build_source_dirty`: the app's git HEAD and whether
-  its working tree differed from it: a modified tracked file or an untracked
-  file that is not ignored, outside `vendor/` (which the app ignores and the
-  rats reading below covers).
+  its working tree differed from it: a modified tracked file, an untracked
+  file, or an ignored file that is not build or tool output, outside
+  `vendor/` (which the rats reading below covers).
 - `rats_rev` and `rats_dirty`: the same for the `vendor/rats` repository the
   desktop's path dependencies compile from, over its whole working tree:
   every tracked file, including `themes/` and `meteorite/`, which rats
   crates compile from outside their own directories, and every untracked
-  file that is not ignored, so a source Cargo would compile that the pinned
-  revision does not hold (such as a new `ratcore/build.rs`) makes the tree
-  dirty. Ignored build output such as `target/` does not. The app's reading
-  alone does not cover them.
+  file, ignored or not, so a source Cargo would compile that the pinned
+  revision does not hold (such as a new `ratcore/build.rs`, even one listed
+  in `.git/info/exclude`) makes the tree dirty: Cargo compiles a file
+  whatever git's ignore rules say. Only ignored build and tool output does
+  not: a `target/`, `node_modules/`, `.direnv/`, `.lake/`, `.mneme-loop/` or
+  `.pi/` directory, or a `nix build` `result` link, that sits beneath no
+  `src/`, `examples/`, `tests/` or `benches/` directory and holds no
+  `Cargo.toml`. The app's reading alone does not cover them.
 - `rats_pinned_rev`: the rats revision `flake.nix` pins.
 - `source_origin`: `git` when the revisions were read from the checkouts' own
   repositories, `build_input` when the builder supplied them and each
@@ -519,17 +523,17 @@ The script reruns on any change under `crates/`, to `Cargo.toml`,
 `Cargo.lock` or `flake.nix`, to anything, tracked or untracked, under a
 top-level `vendor/rats` entry that is not ignored or a symlink (anything
 under `vendor/rats` when it has no repository of its own), to either
-repository's HEAD, branch ref or index, and to either override below. A
-builder that compiles immutable inputs without git, such as a Nix sandbox,
-sets `MNEME_APP_REV` and `MNEME_RATS_REV` to the full revisions those inputs
-were fixed by; both must be set together, each must be a full lowercase
-revision, and where git is also available each must equal that repository's
-clean HEAD, or the build fails. Where git is not available the script cannot
-check the source bytes against the supplied revision: it records that tree's
-cleanliness as `unknown` and `source_origin` as `unverified_build_input`, so
-the build's provenance is a diagnostic, never confirmed clean source. A build
-without git and without both overrides records every revision and
-cleanliness reading as `unknown`.
+repository's HEAD, branch ref, index or `info/exclude`, and to either
+override below. A builder that compiles immutable inputs without git, such
+as a Nix sandbox, sets `MNEME_APP_REV` and `MNEME_RATS_REV` to the full
+revisions those inputs were fixed by; both must be set together, each must
+be a full lowercase revision, and where git is also available each must
+equal that repository's clean HEAD, or the build fails. Where git is not
+available the script cannot check the source bytes against the supplied
+revision: it records that tree's cleanliness as `unknown` and `source_origin`
+as `unverified_build_input`, so the build's provenance is a diagnostic, never
+confirmed clean source. A build without git and without both overrides
+records every revision and cleanliness reading as `unknown`.
 
 The report also records `host.host_id`, the SHA-256 of a tool-specific prefix
 and the host's `/etc/machine-id` (so reports from one host match without
@@ -544,7 +548,11 @@ tool-specific prefix and the file system type and source (for ZFS, the
 dataset) of both mounts, so tiers on one storage layout match without
 publishing a dataset name; the platform; and the timestamp. `seed` captures
 them after the import, once the ledger exists. The current report version
-is 5.
+is 6, the first whose driver scans for a mount beneath the vault root or its
+ledger when it records `host.storage_split`. The gate refuses version 5 and
+earlier reports: their split bit misses a child mount such as a dataset at
+`.mneme/blobs`, so three of them from one driver would match each other on
+storage they never checked.
 
 ### Frozen scaling rule
 

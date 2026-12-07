@@ -4,8 +4,11 @@
 /// The measurement report format name.
 pub const REPORT_FORMAT: &str = "mneme.first-journey-stages";
 
-/// The measurement report format version.
-pub const REPORT_VERSION: u32 = 5;
+/// The measurement report format version. Version 6 is the first whose driver
+/// scans for a mount beneath the vault root or its ledger when recording
+/// `host.storage_split`; the gate refuses earlier versions, whose split bit a
+/// child mount such as a dataset at `.mneme/blobs` does not set.
+pub const REPORT_VERSION: u32 = 6;
 
 /// The five first-journey operations, in report order.
 pub const OPERATIONS: [&str; 5] = [
