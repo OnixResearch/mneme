@@ -332,13 +332,15 @@ fn outcome_json(probe: &str, outcome: &super::relay::ProbeOutcome) -> serde_json
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Observation {
     /// The probe endpoint's home relay or a connection path used a relay
-    /// outside the private list.
+    /// positively identified as one of Iroh's public n0 relays.
     Observed,
     /// No relay was probed and no Iroh endpoint was bound: the doctor made
     /// no network contact of any kind.
     None,
     /// Relays were probed or a probe endpoint ran, and nothing showed a
-    /// public relay, which does not prove none was contacted.
+    /// public relay, which does not prove none was contacted. A relay the
+    /// doctor cannot classify, such as a peer's privately operated relay
+    /// absent from the private list, is no evidence either way.
     Unknown,
 }
 
@@ -508,15 +510,12 @@ async fn dial_peer(
     let dial = match connected {
         Ok(Ok(connection)) => {
             let handshake = crate::clock::monotonic_now().saturating_duration_since(dial_started);
-            let dial = connected_dial(plan, node.endpoint(), &connection, handshake);
+            let dial = connected_dial(node.endpoint(), &connection, handshake);
             connection.close(iroh::endpoint::VarInt::from_u32(0), b"doctor");
             dial
         }
-        Ok(Err(error)) => failed(
-            format!("connect: {error}"),
-            observe(plan, node.endpoint(), None),
-        ),
-        Err(_) => failed("timed out".to_owned(), observe(plan, node.endpoint(), None)),
+        Ok(Err(error)) => failed(format!("connect: {error}"), observe(node.endpoint(), None)),
+        Err(_) => failed("timed out".to_owned(), observe(node.endpoint(), None)),
     };
     if tokio::time::timeout_at(deadline, node.shutdown())
         .await
@@ -548,7 +547,6 @@ async fn bind_probe_node(
 }
 
 fn connected_dial(
-    plan: &super::route::TransportPlan,
     endpoint: &iroh::Endpoint,
     connection: &iroh::endpoint::Connection,
     handshake: std::time::Duration,
@@ -564,16 +562,13 @@ fn connected_dial(
         status,
         rtt_micros: Some(super::relay::micros(rtt)),
         reason: None,
-        observed: observe(plan, endpoint, Some(connection)),
+        observed: observe(endpoint, Some(connection)),
     }
 }
 
 /// Classify the relays the bound probe endpoint shows in use: its home
-/// relay and the relay paths of `connection`. A relay outside the private
-/// list is `Observed`; anything else is `Unknown`, because a bound endpoint
-/// can contact relays in ways it does not report.
+/// relay and the relay paths of `connection`, as [`classify`] does.
 fn observe(
-    plan: &super::route::TransportPlan,
     endpoint: &iroh::Endpoint,
     connection: Option<&iroh::endpoint::Connection>,
 ) -> Observation {
@@ -581,12 +576,17 @@ fn observe(
     if let Some(connection) = connection {
         seen.extend(connection_relays(connection));
     }
-    let private = |url: &iroh::RelayUrl| {
-        plan.preference
-            .as_ref()
-            .is_some_and(|preference| preference.allows(url))
-    };
-    if seen.iter().any(|url| !private(url)) {
+    classify(&seen)
+}
+
+/// `Observed` when a relay in `seen` is positively identified as one of
+/// Iroh's public n0 relays; `Unknown` otherwise. A relay outside the
+/// private list is not thereby public: under `private-preferred` a peer
+/// route may name a second, privately operated relay. And a bound endpoint
+/// can contact relays in ways it does not report, so no public relay seen
+/// is still `Unknown`, never `None`.
+fn classify(seen: &[iroh::RelayUrl]) -> Observation {
+    if seen.iter().any(super::relay::is_public) {
         Observation::Observed
     } else {
         Observation::Unknown
@@ -687,5 +687,26 @@ fn children<'report>(
         | serde_json::Value::Null
         | serde_json::Value::Bool(_)
         | serde_json::Value::Number(_) => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_public_n0_relay_is_observed_contact() -> Result<(), iroh::RelayUrlParseError> {
+        let unlisted_private: iroh::RelayUrl = "https://relay.peer.example/private/".parse()?;
+        let public: iroh::RelayUrl = "https://use1-1.relay.n0.iroh.link./".parse()?;
+        let lookalike: iroh::RelayUrl = "https://n0.iroh.link.example/".parse()?;
+        assert_eq!(
+            super::classify(std::slice::from_ref(&unlisted_private)),
+            super::Observation::Unknown
+        );
+        assert_eq!(super::classify(&[lookalike]), super::Observation::Unknown);
+        assert_eq!(
+            super::classify(&[unlisted_private, public]),
+            super::Observation::Observed
+        );
+        assert_eq!(super::classify(&[]), super::Observation::Unknown);
+        Ok(())
     }
 }

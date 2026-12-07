@@ -24,6 +24,10 @@
 /// The public relay domain Iroh's default relays live under. A private relay
 /// list naming one of them is refused.
 const PUBLIC_RELAY_DOMAIN: &str = "n0.iroh.link";
+/// Most header fields an upgrade answer may carry: the response decoder of
+/// Iroh's relay client (`tokio-websockets` 0.13.3) has exactly 25 header
+/// slots and refuses an answer with more.
+const MAX_UPGRADE_ANSWER_HEADERS: usize = 25;
 /// Most `--relay-url`s one command accepts; every one is probed at once, so
 /// this also bounds probe fan-out.
 const MAX_RELAY_URLS: usize = 8;
@@ -212,11 +216,6 @@ impl Preference {
             .iter()
             .find(|allowed| DialTarget::of(allowed) == wanted)
     }
-
-    /// Whether `url` is one of the private relays, compared by [`DialTarget`].
-    pub(crate) fn allows(&self, url: &iroh::RelayUrl) -> bool {
-        self.configured(url).is_some()
-    }
 }
 
 fn mode_name(mode: ModeArg) -> &'static str {
@@ -278,14 +277,21 @@ fn private_url(index: usize, text: &str) -> Result<iroh::RelayUrl, String> {
         text,
     };
     let url = parse_url(&arg)?;
-    let domain = DialTarget::of(&url).host;
-    if domain == PUBLIC_RELAY_DOMAIN || domain.ends_with(&format!(".{PUBLIC_RELAY_DOMAIN}")) {
+    if is_public(&url) {
         return Err(format!(
             "{} names a public n0 relay, not a private one",
             arg.position()
         ));
     }
     Ok(url)
+}
+
+/// Whether `url` is one of Iroh's public n0 relays: its host is
+/// [`PUBLIC_RELAY_DOMAIN`] or a subdomain of it, compared without regard to
+/// case or a trailing `.`.
+pub(super) fn is_public(url: &iroh::RelayUrl) -> bool {
+    let domain = DialTarget::of(url).host;
+    domain == PUBLIC_RELAY_DOMAIN || domain.ends_with(&format!(".{PUBLIC_RELAY_DOMAIN}"))
 }
 
 /// A relay URL: `http` or `https`, a host, and no credentials, query or
@@ -704,52 +710,106 @@ fn transport_request(
 
 /// Why `response` is not an Iroh relay accepting this upgrade, or `None`
 /// when it is. All of RFC 6455 §4.2.2's acceptance is required: status `101
-/// Switching Protocols`, `Upgrade: websocket`, a `Connection` header whose
-/// token list includes `upgrade` (both compared without regard to case), a
-/// `Sec-WebSocket-Accept` equal to `expected_accept`, the value derived from
-/// this request's key, and a `Sec-WebSocket-Protocol` naming exactly one of
-/// [`OFFERED_RELAY_PROTOCOLS`].
+/// Switching Protocols`, a single `Upgrade: websocket`, a `Connection`
+/// header whose token list includes `upgrade` (both compared without regard
+/// to case), a single `Sec-WebSocket-Accept` equal to `expected_accept`, the
+/// value derived from this request's key, a single `Sec-WebSocket-Protocol`
+/// naming one of [`OFFERED_RELAY_PROTOCOLS`], and no
+/// `Sec-WebSocket-Extensions`, since the probe offers none. The answer may
+/// carry at most [`MAX_UPGRADE_ANSWER_HEADERS`] header fields, the most
+/// Iroh's relay client parses, so the probe accepts no answer that client
+/// would refuse.
 fn upgrade_refusal(response: &reqwest::Response, expected_accept: &str) -> Option<String> {
     let status = response.status();
     if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
         return Some(format!("relay upgrade answered HTTP {}", status.as_u16()));
     }
-    handshake_refusal(response.headers(), expected_accept)
-        .or_else(|| protocol_refusal(response.headers()))
+    let headers = response.headers();
+    handshake_check(headers, expected_accept)
+        .and_then(|()| protocol_check(headers))
+        .err()
 }
 
-/// Why the RFC 6455 §4.2.2 handshake headers do not accept this request's
-/// upgrade, or `None` when they do.
-fn handshake_refusal(
+/// Whether the header count and the RFC 6455 §4.2.2 handshake headers
+/// accept this request's upgrade, or why not.
+fn handshake_check(
     headers: &reqwest::header::HeaderMap,
     expected_accept: &str,
-) -> Option<String> {
-    let header =
-        |name: reqwest::header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
-    let is_websocket = header(reqwest::header::UPGRADE)
-        .is_some_and(|upgrade| upgrade.trim().eq_ignore_ascii_case("websocket"));
+) -> Result<(), String> {
+    debug_assert_eq!(
+        expected_accept.len(),
+        28,
+        "a SHA-1 accept encodes as 28 base64 characters"
+    );
+    // `HeaderMap::len` counts every field, a repeated name once per field.
+    let field_count = headers.len();
+    debug_assert!(
+        headers.keys_len() <= field_count,
+        "every header name holds at least one field"
+    );
+    if field_count > MAX_UPGRADE_ANSWER_HEADERS {
+        return Err(format!(
+            "relay upgrade answer has {field_count} headers, more than the \
+             {MAX_UPGRADE_ANSWER_HEADERS} Iroh's relay client parses"
+        ));
+    }
+    let upgrade = sole_value(headers, &reqwest::header::UPGRADE, "Upgrade")?;
+    let is_websocket =
+        upgrade.is_some_and(|upgrade| upgrade.trim().eq_ignore_ascii_case("websocket"));
     if !is_websocket {
-        return Some("relay upgrade answer lacks Upgrade: websocket".to_owned());
+        return Err("relay upgrade answer lacks Upgrade: websocket".to_owned());
     }
     if !has_connection_upgrade(headers) {
-        return Some("relay upgrade answer lacks Connection: upgrade".to_owned());
+        return Err("relay upgrade answer lacks Connection: upgrade".to_owned());
     }
-    if header(reqwest::header::SEC_WEBSOCKET_ACCEPT) != Some(expected_accept) {
-        return Some("relay upgrade answer has the wrong Sec-WebSocket-Accept".to_owned());
+    let accept = sole_value(
+        headers,
+        &reqwest::header::SEC_WEBSOCKET_ACCEPT,
+        "Sec-WebSocket-Accept",
+    )?;
+    if accept != Some(expected_accept) {
+        return Err("relay upgrade answer has the wrong Sec-WebSocket-Accept".to_owned());
     }
-    None
+    Ok(())
 }
 
-/// Why the upgrade answer selects no protocol the probe offered, or `None`
-/// when it names exactly one of [`OFFERED_RELAY_PROTOCOLS`].
-fn protocol_refusal(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    let protocol = headers
-        .get(reqwest::header::SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|value| value.to_str().ok());
+/// Whether the upgrade answer selects exactly one protocol the probe
+/// offered, from [`OFFERED_RELAY_PROTOCOLS`], and no extension, or why not.
+fn protocol_check(headers: &reqwest::header::HeaderMap) -> Result<(), String> {
+    if headers.contains_key(reqwest::header::SEC_WEBSOCKET_EXTENSIONS) {
+        return Err(
+            "relay upgrade answer selects a Sec-WebSocket-Extensions the probe never offered"
+                .to_owned(),
+        );
+    }
+    let protocol = sole_value(
+        headers,
+        &reqwest::header::SEC_WEBSOCKET_PROTOCOL,
+        "Sec-WebSocket-Protocol",
+    )?;
     let is_offered_protocol =
         protocol.is_some_and(|protocol| OFFERED_RELAY_PROTOCOLS.contains(&protocol));
-    (!is_offered_protocol)
-        .then(|| "relay upgrade answer selects no offered iroh-relay protocol".to_owned())
+    if !is_offered_protocol {
+        return Err("relay upgrade answer selects no offered iroh-relay protocol".to_owned());
+    }
+    Ok(())
+}
+
+/// The value of the header `name`, spelled `label` in a refusal: `None`
+/// when it is absent or not visible ASCII, a refusal when the answer
+/// carries the field more than once, since a client that reads another of
+/// the copies would see a different answer.
+fn sole_value<'a>(
+    headers: &'a reqwest::header::HeaderMap,
+    name: &reqwest::header::HeaderName,
+    label: &str,
+) -> Result<Option<&'a str>, String> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(format!("relay upgrade answer repeats {label}"));
+    }
+    Ok(first.and_then(|value| value.to_str().ok()))
 }
 
 /// Whether some `Connection` header's comma-separated token list holds

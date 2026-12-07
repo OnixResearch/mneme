@@ -182,6 +182,61 @@ fn answer_without_connection(stream: std::net::TcpStream, _held: &mut Vec<std::n
     respond(stream, Some(answer));
 }
 
+/// Accept the upgrade with an offered protocol, then repeat the field with
+/// one nobody offered, which Iroh's client, reading the last copy, refuses.
+fn answer_repeated_protocol(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        extra: "Sec-WebSocket-Protocol: iroh-relay-v99\r\n",
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade with the right accept value, then repeat the field
+/// with another one.
+fn answer_repeated_accept(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        extra: "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n",
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade selecting a WebSocket extension the probe never
+/// offered.
+fn answer_unoffered_extension(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        extra: "Sec-WebSocket-Extensions: permessage-deflate\r\n",
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Header fields in a sound upgrade answer before any filler.
+const SOUND_ANSWER_HEADERS: u8 = 4;
+/// Most header fields Iroh's relay client parses in an upgrade answer.
+const RELAY_CLIENT_HEADER_SLOTS: u8 = 25;
+
+/// Accept the upgrade soundly with exactly as many header fields as Iroh's
+/// relay client parses.
+fn answer_at_header_limit(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        filler: RELAY_CLIENT_HEADER_SLOTS - SOUND_ANSWER_HEADERS,
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
+/// Accept the upgrade soundly but with one header field more than Iroh's
+/// relay client parses, as a proxy adding metadata headers might.
+fn answer_past_header_limit(stream: std::net::TcpStream, _held: &mut Vec<std::net::TcpStream>) {
+    let answer = UpgradeAnswer {
+        filler: RELAY_CLIENT_HEADER_SLOTS - SOUND_ANSWER_HEADERS + 1,
+        ..UpgradeAnswer::SOUND
+    };
+    respond(stream, Some(answer));
+}
+
 /// The `/ping` answer of an Iroh relay.
 const PING_OK: &str = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
@@ -196,6 +251,10 @@ struct UpgradeAnswer {
     has_upgrade_header: bool,
     /// Whether it sends a `Connection` header listing `Upgrade`.
     has_connection_header: bool,
+    /// Raw header lines sent after the sound ones.
+    extra: &'static str,
+    /// How many `X-Filler-<n>` metadata header fields it adds.
+    filler: u8,
 }
 
 impl UpgradeAnswer {
@@ -205,6 +264,8 @@ impl UpgradeAnswer {
         stale_key: None,
         has_upgrade_header: true,
         has_connection_header: true,
+        extra: "",
+        filler: 0,
     };
 }
 
@@ -237,9 +298,14 @@ fn upgrade_answer(request: &str, answer: UpgradeAnswer) -> String {
         head.push_str("Connection: keep-alive, Upgrade\r\n");
     }
     head.push_str(&format!(
-        "Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+        "Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {}\r\n",
         answer.protocol
     ));
+    head.push_str(answer.extra);
+    for filler in 0..answer.filler {
+        head.push_str(&format!("X-Filler-{filler}: 1\r\n"));
+    }
+    head.push_str("\r\n");
     head
 }
 
@@ -587,15 +653,20 @@ fn the_handshake_values_match_the_rfc_6455_example() {
     );
 }
 
-/// List a relay answering the upgrade with `flawed`, then a sound relay,
-/// and require the flawed one to fail transport verification for a reason
-/// naming `defect` and the selection to fail over to the sound one.
-fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
+/// The doctor's report on a relay answering the upgrade with `first`,
+/// listed before a sound relay, and the sound relay's URL.
+fn probe_before_sound(
+    first: Answer,
+) -> Result<(serde_json::Value, String), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("vault");
     init_workspace(&root)?;
-    let flawed = Listener::spawn(flawed)?;
+    let first = Listener::spawn(first)?;
     let sound = Listener::spawn(answer_relay)?;
+    assert_ne!(
+        first.url, sound.url,
+        "the two relays listen on distinct ports"
+    );
     let report = succeed(&[
         "sync",
         "doctor",
@@ -603,13 +674,25 @@ fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
         "--relay-mode",
         "private-only",
         "--relay-url",
-        &flawed.url,
+        &first.url,
         "--relay-url",
         &sound.url,
         "--probe-timeout-ms",
         "1500",
         "--json",
     ])?;
+    assert!(
+        report["relay"]["relayUrls"].is_array(),
+        "the report lists the probed relays"
+    );
+    Ok((report, sound.url.clone()))
+}
+
+/// List a relay answering the upgrade with `flawed`, then a sound relay,
+/// and require the flawed one to fail transport verification for a reason
+/// naming `defect` and the selection to fail over to the sound one.
+fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
+    let (report, sound_url) = probe_before_sound(flawed)?;
     let probes = &report["relay"]["relayUrls"];
     assert_eq!(probes[0]["httpPingOk"], true);
     assert_eq!(probes[0]["relayTransportVerified"], false);
@@ -622,7 +705,7 @@ fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
     assert_eq!(probes[1]["selected"], true);
     assert_eq!(
         trimmed(&report["relay"]["selectedRelay"]),
-        Some(sound.url.as_str())
+        Some(sound_url.as_str())
     );
     Ok(())
 }
@@ -645,6 +728,36 @@ fn an_upgrade_answer_without_upgrade_header_fails_over() -> TestResult {
 #[test]
 fn an_upgrade_answer_without_connection_header_fails_over() -> TestResult {
     assert_fails_over(answer_without_connection, "Connection: upgrade")
+}
+
+#[test]
+fn a_repeated_relay_protocol_fails_over() -> TestResult {
+    assert_fails_over(answer_repeated_protocol, "repeats Sec-WebSocket-Protocol")
+}
+
+#[test]
+fn a_repeated_accept_fails_over() -> TestResult {
+    assert_fails_over(answer_repeated_accept, "repeats Sec-WebSocket-Accept")
+}
+
+#[test]
+fn an_unoffered_extension_fails_over() -> TestResult {
+    assert_fails_over(answer_unoffered_extension, "Sec-WebSocket-Extensions")
+}
+
+#[test]
+fn an_answer_past_the_relay_client_header_limit_fails_over() -> TestResult {
+    assert_fails_over(answer_past_header_limit, "26 headers")
+}
+
+#[test]
+fn an_answer_at_the_relay_client_header_limit_is_selected() -> TestResult {
+    let (report, _) = probe_before_sound(answer_at_header_limit)?;
+    let probes = &report["relay"]["relayUrls"];
+    assert_eq!(probes[0]["relayTransportVerified"], true);
+    assert_eq!(probes[0]["selected"], true);
+    assert_eq!(probes[1]["selected"], false);
+    Ok(())
 }
 
 #[test]

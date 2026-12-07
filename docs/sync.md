@@ -100,14 +100,19 @@ sync state, as text or with `--json`.
     endpoint, `<relay>/relay`, accepts an RFC 6455 upgrade offering
     `iroh-relay-v2` and `iroh-relay-v1`, sent with a `Sec-WebSocket-Key`
     from a fresh random nonce. The answer must carry all of: `101 Switching
-    Protocols`; `Upgrade: websocket`; a `Connection` header whose token list
-    includes `upgrade` (both without regard to case); the
-    `Sec-WebSocket-Accept` derived from this request's key; and a
-    `Sec-WebSocket-Protocol` of exactly `iroh-relay-v2` or `iroh-relay-v1`.
-    A cached or replayed answer, or one selecting a version Iroh cannot
-    speak, fails, and selection moves on to the next listed relay. The probe
-    presents no key and stops at the upgrade, so it uses no identity and a
-    key-admitted relay answers it too; the QUIC relay path is not probed.
+    Protocols`; exactly one `Upgrade: websocket`; a `Connection` header
+    whose token list includes `upgrade` (both without regard to case);
+    exactly one `Sec-WebSocket-Accept`, the one derived from this request's
+    key; exactly one `Sec-WebSocket-Protocol`, of `iroh-relay-v2` or
+    `iroh-relay-v1`; no `Sec-WebSocket-Extensions`, since the probe offers
+    none; and at most 25 header fields, the most Iroh's relay client
+    parses. A cached or replayed answer, one selecting a version or
+    extension Iroh cannot speak, one repeating a handshake field (Iroh's
+    client may read a different copy than the probe), or one Iroh's client
+    would refuse for its size fails, and selection moves on to the next
+    listed relay. The probe presents no key and stops at the upgrade, so it
+    uses no identity and a key-admitted relay answers it too; the QUIC relay
+    path is not probed.
 
   A relay is `usable`, and may be selected, only when both `httpPingOk` and
   `relayTransportVerified` hold, so a healthy `/ping` in front of a broken
@@ -134,8 +139,11 @@ sync state, as text or with `--json`.
   result `unknown`. Once a `--peer` probe binds an endpoint, Iroh's egress
   is opaque (a failed handshake leaves no connection to inspect, and net
   reports and relay dials are not reported), so the result is `observed`
-  when its home relay or a connection path used a relay outside the private
-  list and `unknown` otherwise, never `none`.
+  only when its home relay or a connection path used a relay positively
+  identified as public, one of Iroh's n0 relays under `n0.iroh.link`, and
+  `unknown` otherwise, never `none`. A relay outside the private list is not
+  thereby public: under `private-preferred` a peer route may name its own
+  privately operated relay, and contact with it reports `unknown`.
 
 Rejected relay URLs are named by option, position and component (scheme,
 host, credentials, query or fragment), never repeated, so a password or token
