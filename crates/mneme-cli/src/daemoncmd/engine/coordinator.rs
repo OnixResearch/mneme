@@ -273,6 +273,9 @@ struct Core {
     // thread holding a later lock never takes an earlier one.
     session: std::path::PathBuf,
     root: std::path::PathBuf,
+    /// Watches `root` for a payload or key tree appearing or vanishing, from
+    /// before the first manifest is captured.
+    sentinel: super::payloads::Sentinel,
     cache: mneme_store::SharedRecordCache,
     /// Stands for the caller's request identity inside cached encodings.
     placeholder: String,
@@ -373,7 +376,7 @@ impl Daemon {
             match answer.recv_timeout(REPLY_POLL) {
                 Ok(response) => return response,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return refused(&writer_unavailable());
+                    return abandoned(&state);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if call.deadline.passed() => {
                     return withdraw(&state);
@@ -449,6 +452,7 @@ impl Core {
         );
         Ok(Self {
             session: session.to_path_buf(),
+            sentinel: super::payloads::Sentinel::watch(&root),
             root,
             cache,
             placeholder,
@@ -606,7 +610,7 @@ impl Core {
         let unmoved = payloads.filter(|before| {
             response.ok
                 && after == stamp
-                && super::payloads::Manifest::capture(&self.root, call.deadline).as_ref()
+                && super::payloads::Manifest::capture(&self.sentinel, call.deadline).as_ref()
                     == Some(&**before)
         });
         let stored = match (key, unmoved) {
@@ -631,17 +635,20 @@ impl Core {
     /// before the writer's own client hears the outcome.
     ///
     /// A job whose budget passed while it was queued is expired here before
-    /// it starts; a job its caller expired first is skipped. The write is
-    /// authorized again when it starts, not when it was queued.
+    /// it starts; a job the watchdog or its caller expired first is answered
+    /// as not executed without starting. The write is authorized again when
+    /// it starts, not when it was queued.
     fn write_loop(&self, queue: &std::sync::mpsc::Receiver<WriteJob>) {
         for job in queue {
             if job.deadline.passed() {
-                if job.state.expire() && job.reply.send(refused(&not_executed())).is_err() {
+                let _decided = job.state.expire();
+            }
+            // Whichever side expired it, an expired job is never started.
+            if !job.state.start() {
+                debug_assert!(job.state.is_expired(), "a job not started expired");
+                if job.reply.send(refused(&not_executed())).is_err() {
                     eprintln!("mnemed: an expired writer's client left before its answer");
                 }
-                continue;
-            }
-            if !job.state.start() {
                 continue;
             }
             let response = match self.admit(&job.scope) {
@@ -789,7 +796,7 @@ impl Core {
             let entry = warm.entries.get(key)?.clone();
             (entry, std::sync::Arc::clone(warm.payloads.as_ref()?))
         };
-        let current = super::payloads::Manifest::capture(&self.root, call.deadline);
+        let current = super::payloads::Manifest::capture(&self.sentinel, call.deadline);
         if current.as_ref() == Some(&*held) {
             return Some(entry.addressed(call.command.request_id()));
         }
@@ -821,7 +828,7 @@ impl Core {
         stamp: Stamp,
         deadline: &super::wire::Deadline,
     ) -> Option<std::sync::Arc<super::payloads::Manifest>> {
-        let captured = super::payloads::Manifest::capture(&self.root, deadline)?;
+        let captured = super::payloads::Manifest::capture(&self.sentinel, deadline)?;
         let mut warm = self.warm();
         if warm.observed != Some(stamp) {
             return None;
@@ -1096,13 +1103,22 @@ fn oversized() -> (String, bool) {
 /// Withdraw a write whose deadline passed, reporting whether it may run.
 fn withdraw(state: &super::wire::Job) -> mneme_api::CallResponse {
     // Expired here, by the watchdog or by the writer: it never runs.
-    if state.expire() || !state.is_started() {
+    if state.expire() || state.is_expired() {
         return refused(&not_executed());
     }
     refused(&mneme_api::ApiError::new(
         mneme_api::ApiErrorCode::Unavailable,
         "the write deadline passed while it was executing; it may have committed",
     ))
+}
+
+/// The answer to a write whose reply channel closed unanswered: a job that
+/// expired (whichever side won) was not executed; otherwise the queue failed.
+fn abandoned(state: &super::wire::Job) -> mneme_api::CallResponse {
+    if state.is_expired() {
+        return refused(&not_executed());
+    }
+    refused(&writer_unavailable())
 }
 
 fn refused(error: &mneme_api::ApiError) -> mneme_api::CallResponse {

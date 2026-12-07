@@ -94,6 +94,11 @@ impl Job {
         self.0.load(std::sync::atomic::Ordering::Acquire) == STARTED
     }
 
+    /// Whether the job expired (by whichever side won): it never runs.
+    pub(super) fn is_expired(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == EXPIRED
+    }
+
     /// Move a queued job to `outcome`; whether this call decided it.
     fn settle(&self, outcome: u8) -> bool {
         debug_assert_ne!(outcome, QUEUED, "a job only leaves the queued state");
@@ -124,7 +129,9 @@ struct Budget {
 ///
 /// Expiring the budget also expires the queued [`Job`] registered with it, on
 /// the same atomic the job's executor starts it with, so the expiry that
-/// actually fires is one side of that job's single decision.
+/// actually fires is one side of that job's single decision. The job is
+/// settled, and the budget only then marked spent, under the registration
+/// lock, so no observer sees the budget spent while its job is still queued.
 #[derive(Clone, Default)]
 pub(super) struct Deadline(std::sync::Arc<Budget>);
 
@@ -134,14 +141,17 @@ impl Deadline {
         self.0.passed.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Mark the budget spent and expire the registered job if still queued.
+    /// Expire the registered job if still queued, then mark the budget spent,
+    /// both under the registration lock.
     pub(super) fn expire(&self) {
+        let registered = self.registered();
+        if let Some(job) = registered.as_deref() {
+            let _decided = job.expire();
+        }
         self.0
             .passed
             .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(job) = self.registered().as_deref() {
-            let _decided = job.expire();
-        }
+        drop(registered);
     }
 
     /// Register `job` as the one this budget's expiry withdraws; a budget
@@ -149,8 +159,8 @@ impl Deadline {
     pub(super) fn register(&self, job: &std::sync::Arc<Job>) {
         let mut registered = self.registered();
         *registered = Some(std::sync::Arc::clone(job));
-        // Checked under the lock the expiry takes after setting the flag, so
-        // either the expiry sees this job or this sees the flag.
+        // The flag is only ever set under this lock, so either the expiry
+        // already ran (and this sees the flag) or it will see this job.
         if self.passed() {
             let _decided = job.expire();
         }

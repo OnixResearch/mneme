@@ -100,3 +100,22 @@ fn expiry_and_start_of_a_queued_job_are_one_decision() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_spent_budget_is_never_observed_before_its_job_is_settled() -> TestResult {
+    for _ in 0..1000 {
+        let deadline = super::Deadline::default();
+        let job = std::sync::Arc::new(super::Job::queued());
+        deadline.register(&job);
+        let expiring = deadline.clone();
+        let watchdog = std::thread::spawn(move || expiring.expire());
+        while !deadline.passed() {
+            std::hint::spin_loop();
+        }
+        // A writer that sees the budget spent can no longer start its job.
+        assert!(!job.start(), "a job started after its budget read as spent");
+        assert!(job.is_expired(), "a spent budget left its job queued");
+        watchdog.join().map_err(|_| "the watchdog stopped")?;
+    }
+    Ok(())
+}

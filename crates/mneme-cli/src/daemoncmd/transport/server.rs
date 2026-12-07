@@ -3,7 +3,11 @@
 //! The socket lives in a directory owned by the daemon user with no group or
 //! world permissions, which the daemon holds open and treats as its own
 //! namespace: every name it creates, inspects or removes there is resolved
-//! relative to that directory descriptor, never through the path again.
+//! relative to that directory descriptor, never through the path again; the
+//! probe's `connect` and the `bind`, which take a path, reach the name through
+//! the held descriptor's `/proc/self/fd` entry, and the socket's permissions
+//! are set with `fchmodat` on that descriptor, so a renamed or replaced
+//! ancestor can never redirect them to another directory.
 //! Startup takes an exclusive advisory lock on `<socket>.lock`, held for the
 //! daemon's lifetime; the lock file is only opened and locked, never
 //! truncated or written, so an operator file at that name keeps its bytes. A
@@ -33,6 +37,9 @@ use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _};
 
 /// Most Unix socket connections served at once.
 const MAX_CONNECTIONS: u32 = 64;
+
+/// Most bytes a Unix socket address path holds, before its terminating NUL.
+const MAX_SOCKET_PATH_BYTES: u32 = 107;
 
 /// A name this daemon created in a private directory it holds open,
 /// removed at shutdown through that directory only while the name still
@@ -456,7 +463,6 @@ fn reply(stream: &mut std::os::unix::net::UnixStream, frame: &serde_json::Value)
 fn bind(
     socket: &std::path::Path,
 ) -> Result<(std::os::unix::net::UnixListener, std::fs::File, Owned), super::DaemonError> {
-    use std::os::unix::fs::PermissionsExt as _;
     let failure =
         |detail: String| super::DaemonError::new(format!("socket {}: {detail}", socket.display()));
     let parent = socket
@@ -470,17 +476,46 @@ fn bind(
     debug_assert!(!name.is_empty(), "the socket names a file");
     let directory = private_directory(parent).map_err(failure)?;
     let lock = lock_socket_name(&directory, &name).map_err(failure)?;
-    remove_dead_socket(&directory, &name, socket).map_err(failure)?;
+    let address = anchored(&directory, &name).map_err(failure)?;
+    debug_assert!(
+        address.ends_with(&name),
+        "the anchored address names the socket"
+    );
+    remove_dead_socket(&directory, &name, &address).map_err(failure)?;
     // Never replaces: a name taken since the probe fails here instead.
-    let listener = std::os::unix::net::UnixListener::bind(socket)
+    let listener = std::os::unix::net::UnixListener::bind(&address)
         .map_err(|error| failure(format!("bind: {error}")))?;
     let bound = identify(&directory.descriptor, &name)
         .map_err(|error| failure(format!("inspect bound socket: {error}")))?;
-    debug_assert!(bound.file_type().is_socket(), "the bound name is a socket");
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| failure(format!("restrict: {error}")))?;
+    if !bound.file_type().is_socket() {
+        return Err(failure("the bound name is no longer a socket".to_owned()));
+    }
+    rustix::fs::chmodat(
+        directory.descriptor(),
+        &name,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        rustix::fs::AtFlags::empty(),
+    )
+    .map_err(|error| failure(format!("restrict: {error}")))?;
     let owned = Owned::new(&directory, name, &bound, None);
     Ok((listener, lock, owned))
+}
+
+/// The path that reaches `name` through the held `directory` descriptor
+/// itself, for the calls that take a socket address path; refused when it
+/// does not fit a Unix socket address.
+fn anchored(directory: &Private, name: &std::ffi::OsStr) -> Result<std::path::PathBuf, String> {
+    let descriptor = std::os::fd::AsRawFd::as_raw_fd(&*directory.descriptor);
+    let path = std::path::Path::new(&format!("/proc/self/fd/{descriptor}")).join(name);
+    let is_within_limit =
+        u32::try_from(path.as_os_str().len()).is_ok_and(|length| length <= MAX_SOCKET_PATH_BYTES);
+    if !is_within_limit {
+        return Err(format!(
+            "the anchored address {} exceeds a Unix socket address",
+            path.display()
+        ));
+    }
+    Ok(path)
 }
 
 /// What one probe of an existing socket found.
@@ -496,13 +531,14 @@ enum Probe {
 }
 
 /// Remove a socket already named `name` in `directory` only when it is this
-/// user's, nothing listens on it, and the name still refers to it after the
+/// user's, nothing listens on it (probed at `anchored`, the same name reached
+/// through the held descriptor), and the name still refers to it after the
 /// probe; the caller holds the startup lock. An absent or vanished name is
 /// left for the non-replacing `bind`.
 fn remove_dead_socket(
     directory: &Private,
     name: &std::ffi::OsStr,
-    socket: &std::path::Path,
+    anchored: &std::path::Path,
 ) -> Result<(), String> {
     let existing = match identify(&directory.descriptor, name) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -521,7 +557,7 @@ fn remove_dead_socket(
         "a checked name is a socket"
     );
     debug_assert!(is_owned, "the checked socket belongs to this user");
-    match probe(socket)? {
+    match probe(anchored)? {
         Probe::Vanished => return Ok(()),
         Probe::Listening => {
             return Err(format!(

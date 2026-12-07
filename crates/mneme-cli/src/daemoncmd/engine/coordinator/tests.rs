@@ -150,3 +150,43 @@ fn an_expired_write_is_never_admitted_or_started() -> TestResult {
     assert_eq!(revision(&fixture.root)?, before);
     Ok(())
 }
+
+#[test]
+fn a_write_the_watchdog_expired_is_reported_not_executed() -> TestResult {
+    let fixture = fixture()?;
+    let before = revision(&fixture.root)?;
+    let cancelled = super::refused(&super::not_executed()).value;
+    // The watchdog fires first: it settles the registered job itself, so
+    // the writer's own expiry finds nothing left to decide.
+    let deadline = super::super::wire::Deadline::default();
+    let state = std::sync::Arc::new(super::super::wire::Job::queued());
+    deadline.register(&state);
+    deadline.expire();
+    assert!(!state.expire(), "the watchdog did not win the job");
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let job = super::WriteJob {
+        scope: cedar()?,
+        command: mneme_api::ApiCommand::Record {
+            request_id: "watchdog".to_owned(),
+            scope: cedar()?,
+            base: before,
+            key: "watchdog".to_owned(),
+            records: Vec::new(),
+            sources: Vec::new(),
+        },
+        deadline,
+        state: std::sync::Arc::clone(&state),
+        reply,
+    };
+    fixture
+        .coordinator
+        .writer
+        .send(job)
+        .map_err(|_| "the write queue closed")?;
+    let answered = answer.recv_timeout(std::time::Duration::from_secs(30))?;
+    assert_eq!(answered.value, cancelled);
+    // A caller whose reply channel closed instead reports the same.
+    assert_eq!(super::abandoned(&state).value, cancelled);
+    assert_eq!(revision(&fixture.root)?, before);
+    Ok(())
+}

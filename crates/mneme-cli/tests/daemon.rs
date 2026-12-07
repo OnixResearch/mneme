@@ -1681,7 +1681,8 @@ fn a_key_tree_removed_behind_the_ledger_refuses_the_next_encrypted_read() -> Tes
     let refusal = field(&engine.value, "error").ok_or_else(|| fail("no engine error"))?;
     assert_eq!(field(&served, "error"), Some(refusal), "{text}");
     let after = daemon_status(&vault.socket)?;
-    assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
+    assert_eq!(counter(&after, "warmEntries")?, 0, "{after}");
+    assert_eq!(counter(&after, "warmHits")?, 0, "{after}");
     assert_eq!(after["state"], warm["state"], "the ledger moved");
     Ok(())
 }
