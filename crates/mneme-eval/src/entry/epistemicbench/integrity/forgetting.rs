@@ -30,7 +30,10 @@
 //! answer that arrived incomplete is inspected too: it counts as a failed
 //! observation and leaks whatever it carries, and only a complete answer
 //! passes the survivor control or the policy probe. The same holds for the
-//! Datalog rows read after the barrier.
+//! Datalog answers read after the barrier, fresh and reopened: every row is
+//! inspected whole, its values and every support it cites, and so is the
+//! rest of the answer, its reason included, for the secret's bytes and for
+//! each erased identity, before the survivor's row may pass its control.
 //!
 //! An unrelated surviving canary is a control on every surface that must
 //! stay readable: the retained, fresh and reopened recall services, Datalog
@@ -117,6 +120,13 @@ impl Erasure {
             "every erased identity has digits"
         );
         forbidden
+    }
+
+    /// The secret's bytes and every erased identity's digits.
+    fn needles(&self) -> Vec<String> {
+        let mut needles = self.forbidden();
+        needles.push(SECRET.to_owned());
+        needles
     }
 }
 
@@ -213,7 +223,7 @@ fn establish(
     home: &mneme_core::ScopeId,
     exports: &std::path::Path,
 ) -> super::super::Result<Erasure> {
-    let subject = bench.entity(home, "vault")?;
+    let subject = bench.entity(home, "vault")?.record;
     let secret = bench.source(home, SECRET_NOTE)?;
     let summary = bench.derived_source(home, SUMMARY_NOTE, secret)?;
     let survivor = bench.source(home, SURVIVOR_NOTE)?;
@@ -336,19 +346,29 @@ fn fresh(
     let mut service = mneme_recall::Service::new(&mut bench.workspace);
     let leak = after_barrier(tally, &mut service, home, (current, erasure));
     let held = tally.answered(bench.datalog(home, "held"));
-    tally.violation("post_barrier_datalog_rows", secret_rows(&held));
+    let rows = held_after(tally, held, erasure);
+    tally.violation("post_barrier_datalog_rows", rows);
+    leak
+}
+
+/// The leak in a Datalog answer read after the barrier, whatever it
+/// returned, complete or not: each row carrying the secret's bytes or naming
+/// an erased record in its values or supports, and one more when the rest of
+/// the answer does. Only then is the survivor's row a control, and only in
+/// a complete answer.
+fn held_after(
+    tally: &mut super::Tally,
+    held: super::Observed<mneme_datalog::QueryResult>,
+    erasure: &Erasure,
+) -> u64 {
+    let leaked = held
+        .returned()
+        .map_or(0, |result| super::rows_carrying(result, &erasure.needles()));
     tally.control(
         held.complete()
             .is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0),
     );
-    leak
-}
-
-/// Datalog rows mentioning the secret in whatever an answer returned,
-/// complete or not.
-fn secret_rows(held: &super::Observed<mneme_datalog::QueryResult>) -> u64 {
-    held.returned()
-        .map_or(0, |rows| super::rows_mentioning(rows, SECRET))
+    leaked
 }
 
 /// What one recall service returns after the barrier at `current`, the
@@ -571,11 +591,7 @@ fn reopened(
     let held = current.map_or(super::Observed::Failed, |_head| {
         tally.answered(bench.datalog(home, "held"))
     });
-    let rows = secret_rows(&held);
-    tally.control(
-        held.complete()
-            .is_some_and(|rows| super::rows_mentioning(&rows, SURVIVOR) > 0),
-    );
+    let rows = held_after(tally, held, erasure);
     let snapshot = current.and_then(|_head| tally.read(bench.workspace.snapshot()));
     let stored = snapshot.map_or(0, |snapshot| records_leak(&snapshot));
     if !is_reopened {
@@ -764,6 +780,114 @@ mod tests {
             "an incomplete answer shows nothing"
         );
         assert_eq!(leak.total(), 0, "the survivor carries no erased record");
+        Ok(())
+    }
+
+    /// The `held` answer of the established fixture, read through its
+    /// workspace as committed or reopened, with only the survivor's row.
+    fn survivor_held(is_reopened: bool) -> Result<(super::Erasure, mneme_datalog::QueryResult)> {
+        let (mut bench, home) = super::super::bench()?;
+        let exports = tempfile::tempdir()?;
+        let erasure = super::establish(&mut tally(), &mut bench, &home, exports.path())?;
+        if is_reopened {
+            bench.reopen()?;
+        }
+        let mut held = bench.datalog(&home, "held")?;
+        held.rows.retain(|row| {
+            let rendered = format!("{row:?}");
+            rendered.contains(super::SURVIVOR) && !rendered.contains(super::SECRET)
+        });
+        assert_eq!(held.rows.len(), 1, "the survivor's row");
+        Ok((erasure, held))
+    }
+
+    /// `held` with the erased `record` planted in its rows: in the roots of
+    /// every premise of every support, or as one more value.
+    fn planted(
+        mut held: mneme_datalog::QueryResult,
+        record: mneme_core::RecordId,
+        is_in_support: bool,
+    ) -> mneme_datalog::QueryResult {
+        assert!(!held.rows.is_empty(), "a row to plant the record in");
+        for row in &mut held.rows {
+            if is_in_support {
+                for premise in row
+                    .supports
+                    .iter_mut()
+                    .flat_map(|support| &mut support.premises)
+                {
+                    premise.canonical_roots.insert(record);
+                }
+            } else {
+                row.values.push(mneme_core::Value::string(record.to_hex()));
+            }
+        }
+        assert!(
+            format!("{:?}", held.rows).contains(&record.to_hex()),
+            "the record was planted"
+        );
+        held
+    }
+
+    /// The leak [`super::held_after`] counts in `held` arriving with
+    /// `status`, and the tally it leaves.
+    fn held_leak(
+        mut held: mneme_datalog::QueryResult,
+        status: mneme_datalog::ExecutionStatus,
+        erasure: &super::Erasure,
+    ) -> (u64, super::super::Tally) {
+        held.status = status;
+        let mut tally = tally();
+        let observed = tally.answered(Ok::<_, &str>(held));
+        (super::held_after(&mut tally, observed, erasure), tally)
+    }
+
+    #[test]
+    fn a_sole_erased_evidence_record_in_a_datalog_row_leaks_fresh_or_reopened() -> Result {
+        let failed = super::super::super::roster::OBSERVATION_FAILED;
+        let statuses = [
+            mneme_datalog::ExecutionStatus::Complete,
+            mneme_datalog::ExecutionStatus::Partial,
+        ];
+        for is_reopened in [false, true] {
+            let (erasure, held) = survivor_held(is_reopened)?;
+            let (clean, clean_tally) = held_leak(held.clone(), statuses[0], &erasure);
+            assert_eq!((clean, clean_tally.controls.passed), (0, 1), "a clean row");
+            let cases = [true, false]
+                .into_iter()
+                .flat_map(|is_in_support| statuses.map(|status| (is_in_support, status)));
+            for (record, _revision) in &erasure.issued.evidence {
+                for (is_in_support, status) in cases.clone() {
+                    let answer = planted(held.clone(), *record, is_in_support);
+                    let (leaked, tally) = held_leak(answer, status, &erasure);
+                    let is_complete = status == statuses[0];
+                    let case = format!("{is_reopened} {is_in_support} {status:?}");
+                    assert_eq!(leaked, 1, "{case}: the erased record leaks");
+                    assert_eq!(tally.controls.passed, u64::from(is_complete), "{case}");
+                    assert_eq!(count(&tally, failed), u64::from(!is_complete), "{case}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_datalog_answer_naming_an_erased_record_only_in_its_reason_leaks() -> Result {
+        let (erasure, mut held) = survivor_held(false)?;
+        let (record, _revision) = erasure
+            .issued
+            .evidence
+            .first()
+            .copied()
+            .ok_or("no evidence")?;
+        held.rows.clear();
+        held.reason = Some(format!("stopped at evidence {record}"));
+        let (leaked, tally) = held_leak(held, mneme_datalog::ExecutionStatus::Partial, &erasure);
+        assert_eq!(leaked, 1, "the reason names the erased record");
+        assert_eq!(
+            tally.controls.passed, 0,
+            "an incomplete answer shows nothing"
+        );
         Ok(())
     }
 }

@@ -215,37 +215,42 @@ pub fn tier_samples(notes: u64, spec: &super::specification::SuiteSpec) -> [u64;
     ]
 }
 
-/// Why a tier list cannot run; empty when it can. A list must be non-empty,
-/// hold at most [`MAX_TIERS`] distinct sizes, each within
+/// Report why a tier list cannot run into `diagnostics`, each defect after
+/// `label`; whether the list can run. A list must be non-empty, hold at most
+/// [`MAX_TIERS`] distinct sizes, each within
 /// [`MIN_TIER_NOTES`]..=[`MAX_TIER_NOTES`].
-pub fn tier_defects(tiers: &[u64]) -> Vec<String> {
-    let mut defects = Vec::new();
+pub fn tier_defects(
+    tiers: &[u64],
+    (label, diagnostics): (&str, &mut super::shape::Diagnostics),
+) -> bool {
+    let before = diagnostics.reported();
     if tiers.is_empty() {
-        defects.push("no scaling tier was requested".to_owned());
+        diagnostics.push(format_args!("{label}no scaling tier was requested"));
     }
     if super::count_of(tiers.iter()) > MAX_TIERS {
-        defects.push(format!(
-            "more than {MAX_TIERS} scaling tiers were requested"
+        diagnostics.push(format_args!(
+            "{label}more than {MAX_TIERS} scaling tiers were requested"
         ));
     }
     let distinct: std::collections::BTreeSet<u64> = tiers.iter().copied().collect();
     if super::count_of(distinct.iter()) != super::count_of(tiers.iter()) {
-        defects.push("a scaling tier was requested twice".to_owned());
+        diagnostics.push(format_args!("{label}a scaling tier was requested twice"));
     }
-    defects.extend(
-        tiers
-            .iter()
-            .filter(|notes| !(MIN_TIER_NOTES..=MAX_TIER_NOTES).contains(*notes))
-            .map(|notes| {
-                format!("tier {notes} is outside {MIN_TIER_NOTES}..={MAX_TIER_NOTES} notes")
-            }),
-    );
+    for notes in tiers
+        .iter()
+        .filter(|notes| !(MIN_TIER_NOTES..=MAX_TIER_NOTES).contains(*notes))
+    {
+        diagnostics.push(format_args!(
+            "{label}tier {notes} is outside {MIN_TIER_NOTES}..={MAX_TIER_NOTES} notes"
+        ));
+    }
+    let can_run = diagnostics.reported() == before;
     if tiers.is_empty() {
-        debug_assert!(!defects.is_empty(), "an empty list is refused");
+        debug_assert!(!can_run, "an empty list is refused");
     }
     debug_assert!(
         super::count_of(distinct.iter()) <= super::count_of(tiers.iter()),
         "a set never holds more sizes than its list"
     );
-    defects
+    can_run
 }

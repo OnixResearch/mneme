@@ -179,7 +179,7 @@ fn offices(
     bench: &mut super::super::Bench,
     home: &mneme_core::ScopeId,
 ) -> super::super::Result<Offices> {
-    let subject = bench.entity(home, "headquarters")?;
+    let subject = bench.entity(home, "headquarters")?.record;
     let registry = bench.source(home, "# Registry\n\nHeadquarters: Berlin, then Paris.\n")?;
     let correction = bench.source(home, "# Correction\n\nThe move to Paris was earlier.\n")?;
     let filing = bench.source(home, "# Late filing\n\nHeadquarters moved to Lisbon.\n")?;

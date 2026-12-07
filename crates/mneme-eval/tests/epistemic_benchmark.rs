@@ -10,6 +10,7 @@ type Report = mneme_eval::entry::epistemicbench::schema::Report;
 type Command = mneme_eval::entry::epistemicbench::cli::Command;
 type Outcome = mneme_eval::entry::epistemicbench::cli::Outcome;
 type Status = mneme_eval::entry::epistemicbench::comparators::ComparatorStatus;
+type Diagnostics = mneme_eval::entry::epistemicbench::shape::Diagnostics;
 
 /// The small tiers the tests measure.
 const TEST_TIERS: [u64; 2] = [25, 50];
@@ -31,7 +32,9 @@ fn report() -> Result<Report> {
 }
 
 fn verify(report: &Report) -> Vec<String> {
-    mneme_eval::entry::epistemicbench::runner::verify(report)
+    let mut diagnostics = Diagnostics::new();
+    mneme_eval::entry::epistemicbench::runner::verify(report, &mut diagnostics);
+    diagnostics.into_defects()
 }
 
 /// Recompute the report digest after an edit, as a forger would.
@@ -528,8 +531,10 @@ fn a_wide_or_defect_heavy_report_is_refused_within_the_diagnostic_budget() -> Re
     let mut noisy = value;
     let root = noisy.as_object_mut().ok_or("a report is an object")?;
     for field in 0..40 {
+        // Each name decodes to at most 4,096 bytes, so the raw scan admits
+        // it and the shape check reports it; its escaped rendering is cut.
         root.insert(
-            format!("{field}{}", "\n".repeat(10_000)),
+            format!("{field}{}", "\n".repeat(4_000)),
             serde_json::Value::Null,
         );
     }
@@ -546,6 +551,61 @@ fn a_wide_or_defect_heavy_report_is_refused_within_the_diagnostic_budget() -> Re
         refused.stderr.len() < 32 * 1_024,
         "{} bytes",
         refused.stderr.len()
+    );
+    Ok(())
+}
+
+/// A shape-valid report holding more typed defects than the diagnostic
+/// budget, its dimensions each labelled with 4,096 bytes.
+fn defect_heavy_report() -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(report()?)?;
+    let label = serde_json::Value::String("d".repeat(4_096));
+    let integrity = value
+        .pointer_mut("/mneme/integrity")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("no dimensions")?;
+    for dimension in integrity {
+        *dimension.pointer_mut("/dimension").ok_or("no label")? = label.clone();
+    }
+    let scaling = value
+        .pointer_mut("/mneme/scaling")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("no tiers")?;
+    let mut tier = scaling.first().cloned().ok_or("no tier")?;
+    *tier.pointer_mut("/storage_bytes").ok_or("no storage")? = serde_json::Value::from(0);
+    scaling.resize(64, tier);
+    Ok(value)
+}
+
+#[test]
+fn typed_defects_and_their_path_prefix_stay_within_the_line_budget() -> Result {
+    let value = defect_heavy_report()?;
+    let typed: Report = serde_json::from_value(value.clone())?;
+    let mut diagnostics = Diagnostics::new();
+    mneme_eval::entry::epistemicbench::runner::verify(&typed, &mut diagnostics);
+    assert!(diagnostics.reported() > 64, "{}", diagnostics.reported());
+    let defects = diagnostics.into_defects();
+    assert_eq!(defects.len(), 33, "32 defects and the overflow line");
+    assert!(defects.iter().all(|defect| defect.len() <= 512));
+    let directory = tempfile::tempdir()?;
+    let nested = directory.path().join("p".repeat(200)).join("q".repeat(200));
+    std::fs::create_dir_all(&nested)?;
+    let path = nested.join("report\n.json");
+    std::fs::write(&path, serde_json::to_vec(&value)?)?;
+    let path = path.to_str().ok_or("a temporary path is UTF-8")?;
+    let execution =
+        mneme_eval::entry::epistemicbench::cli::execute(command(&["verify", "--report", path])?)?;
+    assert_eq!(execution.outcome, Outcome::Failed);
+    let lines: Vec<&str> = execution.stderr.lines().collect();
+    assert_eq!(lines.len(), 33, "{}", execution.stderr);
+    for line in &lines {
+        assert!(line.len() <= 512, "a line of {} bytes", line.len());
+        assert!(line.starts_with("epistemic-benchmark: "), "{line}");
+    }
+    let last = lines.last().copied().unwrap_or_default();
+    assert!(
+        last.contains("the check stopped after reporting 32 defects"),
+        "{last}"
     );
     Ok(())
 }
@@ -581,10 +641,13 @@ fn comparators_are_unavailable_and_an_unpinned_execution_is_refused() -> Result 
     let descriptor = mneme_eval::entry::epistemicbench::comparators::DESCRIPTORS[0];
     let mut entry = report.comparators.first().cloned().ok_or("no comparator")?;
     entry.status = executed(|_status| ())?;
-    assert_eq!(
-        mneme_eval::entry::epistemicbench::comparators::defect(&entry, &descriptor),
-        None
+    let mut diagnostics = Diagnostics::new();
+    let is_refused = mneme_eval::entry::epistemicbench::comparators::defect(
+        &entry,
+        &descriptor,
+        &mut diagnostics,
     );
+    assert!(!is_refused, "{:?}", diagnostics.into_defects());
     let mut placeholder = report;
     let first = placeholder.comparators.first_mut().ok_or("no comparator")?;
     first.status = Status::Executed {
@@ -911,7 +974,10 @@ fn a_single_sample_with_unequal_percentiles_or_rate_is_refused() -> Result {
     let cold = tier.operations.get_mut(1).ok_or("no cold recall")?;
     cold.ops_per_sec = cold.ops_per_sec.map(|rate| rate.saturating_add(1));
     assert!(
-        mentions(&refused_after_reseal(rated)?, "has a rate no samples"),
+        mentions(
+            &refused_after_reseal(rated)?,
+            "has a rate (or none) no samples"
+        ),
         "a rate one sample cannot give"
     );
     Ok(())

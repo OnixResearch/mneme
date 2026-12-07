@@ -276,19 +276,17 @@ fn emit_lock_digest(workspace: &std::path::Path) -> Result<()> {
 fn emit_sources(workspace: &std::path::Path) -> Result<()> {
     let rats = workspace.join("vendor/rats");
     let sources = sources(workspace, &rats)?;
-    debug_assert!(
-        [&sources.app, &sources.rats]
-            .iter()
-            .all(|tree| tree.dirty.is_none() || tree.rev.is_some()),
-        "a cleanliness reading needs its revision"
-    );
-    debug_assert!(
-        sources.origin != "build_input"
-            || [&sources.app, &sources.rats]
-                .iter()
-                .all(|tree| tree.dirty == Some(false)),
-        "a confirmed build input is clean"
-    );
+    for tree in [&sources.app, &sources.rats] {
+        if tree.dirty.is_some() {
+            debug_assert!(
+                tree.rev.is_some(),
+                "a cleanliness reading needs its revision"
+            );
+        }
+        if sources.origin == "build_input" {
+            debug_assert_eq!(tree.dirty, Some(false), "a confirmed build input is clean");
+        }
+    }
     watch_sources(workspace, &rats);
     println!(
         "cargo::rustc-env=MNEME_BUILD_SOURCE_ORIGIN={}",

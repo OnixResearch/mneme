@@ -407,6 +407,29 @@ fn rows_mentioning(result: &mneme_datalog::QueryResult, needle: &str) -> u64 {
     )
 }
 
+/// What in a Datalog answer holds any of `needles`: each row whose whole
+/// rendering does (its values, every support with its premises, their
+/// canonical records, roots and sources, and its epistemic status), plus one
+/// when the rest of the answer does (its reason, coverage and context).
+/// Identities render as their hexadecimal digits, so a needle naming one is
+/// found wherever the answer carries it.
+fn rows_carrying(result: &mneme_datalog::QueryResult, needles: &[String]) -> u64 {
+    let carries = |text: &str| needles.iter().any(|needle| text.contains(needle.as_str()));
+    let rows = super::count_of(
+        result
+            .rows
+            .iter()
+            .filter(|row| carries(&format!("{row:?}"))),
+    );
+    let mut rest = result.clone();
+    rest.rows.clear();
+    debug_assert!(
+        needles.iter().all(|needle| !needle.is_empty()),
+        "every needle names something"
+    );
+    rows.saturating_add(u64::from(carries(&format!("{rest:?}"))))
+}
+
 /// A set of record identities.
 type Ids = std::collections::BTreeSet<mneme_core::RecordId>;
 

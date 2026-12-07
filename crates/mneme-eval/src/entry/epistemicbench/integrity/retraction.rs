@@ -195,7 +195,7 @@ fn chain(
     bench: &mut super::super::Bench,
     home: &mneme_core::ScopeId,
 ) -> super::super::Result<Chain> {
-    let subject = bench.entity(home, "pump")?;
+    let subject = bench.entity(home, "pump")?.record;
     let log = bench.source(
         home,
         "# Sensor log\n\nThe pump failed on Tuesday from bearing wear.\n",

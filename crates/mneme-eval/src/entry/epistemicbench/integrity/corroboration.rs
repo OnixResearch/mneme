@@ -71,7 +71,7 @@ fn fixture(
     bench: &mut super::super::Bench,
     home: &mneme_core::ScopeId,
 ) -> super::super::Result<Fixture> {
-    let subject = bench.entity(home, "prototype")?;
+    let subject = bench.entity(home, "prototype")?.record;
     let first = bench.source(home, REPORT)?;
     let second = bench.source(home, AUDIT)?;
     let derived = bench.derived_source(home, DIGEST, first)?;

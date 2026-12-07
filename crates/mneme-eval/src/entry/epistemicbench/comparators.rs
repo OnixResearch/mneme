@@ -246,20 +246,26 @@ pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<Str
     Some(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
 }
 
-/// Why a comparator entry cannot stand, if it cannot. An entry must match
-/// its registered descriptor, its name first: an entry under another name
-/// is refused by name alone, before any of its untrusted fields is bound
-/// into a receipt. An `Executed` entry must carry immutable adapter and
-/// runtime pins, a valid dataset digest, registered metrics and the receipt
-/// digest that binds them; an `Unavailable` entry must say why.
-pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String> {
+/// Report why a comparator entry cannot stand, if it cannot, into
+/// `diagnostics`, rendered within its budget; whether a defect was reported.
+/// An entry must match its registered descriptor, its name first: an entry
+/// under another name is refused by name alone, before any of its untrusted
+/// fields is bound into a receipt. An `Executed` entry must carry immutable
+/// adapter and runtime pins, a valid dataset digest, registered metrics and
+/// the receipt digest that binds them; an `Unavailable` entry must say why.
+pub fn defect(
+    comparator: &Comparator,
+    descriptor: &Descriptor,
+    diagnostics: &mut super::shape::Diagnostics,
+) -> bool {
     let name = &comparator.name;
     if *name != descriptor.name {
-        return Some(format!(
+        diagnostics.push(format_args!(
             "{}: expected comparator {}",
             name.escape_debug(),
             descriptor.name
         ));
+        return true;
     }
     debug_assert_eq!(*name, descriptor.name, "the entry is the registered one");
     debug_assert!(
@@ -267,7 +273,10 @@ pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String
         "a registered comparator is named"
     );
     if comparator.upstream != descriptor.upstream || comparator.runtime != descriptor.runtime {
-        return Some(format!("{name}: does not match its registered descriptor"));
+        diagnostics.push(format_args!(
+            "{name}: does not match its registered descriptor"
+        ));
+        return true;
     }
     let problem = if let ComparatorStatus::Unavailable { reason } = &comparator.status {
         reason
@@ -277,7 +286,10 @@ pub fn defect(comparator: &Comparator, descriptor: &Descriptor) -> Option<String
     } else {
         executed_defect(comparator)
     };
-    problem.map(|problem| format!("{name}: {problem}"))
+    if let Some(problem) = problem {
+        diagnostics.push(format_args!("{name}: {problem}"));
+    }
+    problem.is_some()
 }
 
 /// Why an `Executed` status cannot stand, if it cannot.
@@ -320,23 +332,35 @@ const UNRECEIPTED: &str = "the receipt digest does not bind this comparator, its
 
 #[cfg(test)]
 mod tests {
+    /// The defects [`super::defect`] reports for `comparator`.
+    fn defects(comparator: &super::Comparator, descriptor: &super::Descriptor) -> Vec<String> {
+        let mut diagnostics = super::super::shape::Diagnostics::new();
+        let is_refused = super::defect(comparator, descriptor, &mut diagnostics);
+        let defects = diagnostics.into_defects();
+        assert_eq!(is_refused, !defects.is_empty(), "the verdict is the report");
+        defects
+    }
+
     #[test]
     fn a_comparator_under_another_name_is_refused_by_the_shared_checker() {
         for (comparator, descriptor) in super::registry().into_iter().zip(super::DESCRIPTORS) {
             assert_eq!(
-                super::defect(&comparator, &descriptor),
-                None,
+                defects(&comparator, &descriptor),
+                Vec::<String>::new(),
                 "{}",
                 descriptor.name
             );
             let mut renamed = comparator;
             renamed.name = "Impostor".to_owned();
-            let defect = super::defect(&renamed, &descriptor);
+            let found = defects(&renamed, &descriptor);
             assert!(
-                defect.is_some_and(|defect| defect.contains("expected comparator")),
+                found
+                    .iter()
+                    .all(|defect| defect.contains("expected comparator")),
                 "{} under another name",
                 descriptor.name
             );
+            assert_eq!(found.len(), 1, "{}: one defect", descriptor.name);
         }
     }
 

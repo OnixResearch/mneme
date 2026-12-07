@@ -95,10 +95,9 @@ fn parse_tier(text: &str) -> Result<u64, String> {
         .trim()
         .parse::<u64>()
         .map_err(|_error| format!("{text:?} is not an unsigned integer"))?;
-    match super::roster::tier_defects(&[notes]).into_iter().next() {
-        Some(defect) => Err(defect),
-        None => Ok(notes),
-    }
+    super::admit_tiers(&[notes])
+        .map(|()| notes)
+        .map_err(|refused| refused.to_string())
 }
 
 /// Run or verify, as `command` asks.
@@ -403,10 +402,7 @@ fn publish(destination: &Destination, text: &str, overwrite: bool) -> super::Res
 }
 
 fn run(arguments: &RunArgs) -> super::Result<Execution> {
-    let defects = super::roster::tier_defects(&arguments.tiers);
-    if !defects.is_empty() {
-        return Err(defects.join("; ").into());
-    }
+    super::admit_tiers(&arguments.tiers)?;
     let (json_destination, markdown_destination) = destinations(arguments)?;
     if json_destination.is_some() {
         debug_assert_ne!(
@@ -468,9 +464,14 @@ fn report_bytes(input: &std::path::Path) -> super::Result<Option<Vec<u8>>> {
 fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
     let input = &arguments.report;
     let bytes = report_bytes(input)?;
-    // Every stage reports into one budget, so the defects and the stderr
-    // they become stay bounded whatever the report holds.
-    let mut diagnostics = super::shape::Diagnostics::new();
+    // Every stage, the typed checks included, renders into one budget, each
+    // line with its escaped path prefix within the line limit, so the
+    // defects and the stderr they become stay bounded whatever the report
+    // holds.
+    let mut diagnostics = super::shape::Diagnostics::prefixed(format_args!(
+        "epistemic-benchmark: {}: ",
+        input.display()
+    ));
     let report = match bytes.as_deref() {
         Some(bytes) => super::shape::read_report_into(bytes, &mut diagnostics),
         None => {
@@ -481,24 +482,14 @@ fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
         }
     };
     let digest = report.map_or_else(String::new, |report| {
-        let verified = arguments.expected_digest.as_deref().map_or_else(
-            || super::runner::verify(&report),
-            |trusted| super::runner::verify_against(&report, trusted),
-        );
-        for defect in verified {
-            if !diagnostics.push(format_args!("{defect}")) {
-                break;
-            }
+        match arguments.expected_digest.as_deref() {
+            Some(trusted) => super::runner::verify_against(&report, trusted, &mut diagnostics),
+            None => super::runner::verify(&report, &mut diagnostics),
         }
         report.report_digest
     });
     let defects = diagnostics.into_defects();
-    let shown = one_line(input);
-    let stderr: String = defects
-        .iter()
-        .map(|defect| format!("epistemic-benchmark: {shown}: {defect}\n"))
-        .collect();
-    debug_assert!(!shown.contains('\n'), "the report path prints as one line");
+    let stderr: String = defects.iter().map(|line| format!("{line}\n")).collect();
     if !defects.is_empty() {
         debug_assert!(
             stderr.starts_with("epistemic-benchmark: "),
@@ -515,6 +506,8 @@ fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
     } else {
         "is self-consistent; pass --expected-digest to authenticate it"
     };
+    let shown = one_line(input);
+    debug_assert!(!shown.contains('\n'), "the report path prints as one line");
     Ok(Execution {
         outcome: Outcome::Passed,
         stdout: format!("{shown}: verified {digest}; the report {authenticity}\n"),

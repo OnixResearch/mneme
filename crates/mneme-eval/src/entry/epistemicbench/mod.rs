@@ -135,6 +135,16 @@ fn count_of<I: IntoIterator>(items: I) -> u64 {
         .fold(0_u64, |total, _item| total.saturating_add(1))
 }
 
+/// Refuse a tier list [`roster::tier_defects`] refuses, with its defects
+/// joined into one error.
+fn admit_tiers(tiers: &[u64]) -> Result<()> {
+    let mut refused = shape::Diagnostics::new();
+    if roster::tier_defects(tiers, ("", &mut refused)) {
+        return Ok(());
+    }
+    Err(refused.into_defects().join("; ").into())
+}
+
 /// The directories and regular files under a root.
 struct Tree {
     directories: Vec<std::path::PathBuf>,
@@ -233,7 +243,8 @@ fn storage_bytes(root: &std::path::Path) -> Result<u64> {
     Ok(total)
 }
 
-/// One retained source revision: its record and the revision a citation pins.
+/// One committed record revision: its record and the revision a citation
+/// pins, or that names the record's first revision (an entity's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Pin {
     record: mneme_core::RecordId,
@@ -517,8 +528,8 @@ impl Bench {
         Ok(())
     }
 
-    /// Commit one entity a claim can be about.
-    fn entity(&mut self, scope: &mneme_core::ScopeId, label: &str) -> Result<mneme_core::RecordId> {
+    /// Commit one entity a claim can be about; its record and revision.
+    fn entity(&mut self, scope: &mneme_core::ScopeId, label: &str) -> Result<Pin> {
         let serial = self.next_serial()?;
         let payload = mneme_core::Payload::new([
             (
@@ -546,7 +557,10 @@ impl Bench {
         debug_assert_eq!(&draft.scope, scope, "the entity lives in the asked scope");
         debug_assert_eq!(draft.predecessor, None, "an entity starts a record");
         self.commit(scope, vec![draft], Vec::new())?;
-        Ok(record_id(serial))
+        Ok(Pin {
+            record: record_id(serial),
+            revision: revision_id(serial),
+        })
     }
 
     /// Commit one primary Markdown source.

@@ -226,10 +226,7 @@ fn completed(
 
 /// Run one tier. The tier size must be within the roster's supported range.
 pub fn run_tier(options: &TierOptions) -> super::Result<super::schema::TierResult> {
-    let defects = super::roster::tier_defects(&[options.notes]);
-    if !defects.is_empty() {
-        return Err(defects.join("; ").into());
-    }
+    super::admit_tiers(&[options.notes])?;
     let load1_centis = super::load1_centis();
     let rss_before = super::current_rss_bytes();
     let start = super::now();
@@ -362,7 +359,7 @@ fn retract(
     options: &TierOptions,
     pins: &[super::Pin],
 ) -> super::Result<(Vec<u64>, u64)> {
-    let subject = bench.entity(home, "corpus")?;
+    let subject = bench.entity(home, "corpus")?.record;
     let targets = options.targets(options.retractions);
     let mut claims = Vec::with_capacity(targets.len());
     for index in targets {
@@ -410,10 +407,7 @@ fn retract(
 /// Run every tier in order. The tier list must pass
 /// [`super::roster::tier_defects`]; it is checked before any tier runs.
 pub fn run(tiers: &[u64], seed: u64) -> super::Result<Vec<super::schema::TierResult>> {
-    let defects = super::roster::tier_defects(tiers);
-    if !defects.is_empty() {
-        return Err(defects.join("; ").into());
-    }
+    super::admit_tiers(tiers)?;
     tiers
         .iter()
         .map(|notes| {

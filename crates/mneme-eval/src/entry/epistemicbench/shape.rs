@@ -6,7 +6,9 @@
 //! reports from the same authenticated bytes. The same pass over the raw
 //! bytes refuses a cardinality no report has (an array of more than
 //! [`MAX_ITEMS`] items, an object of more than [`MAX_MEMBERS`] members, more
-//! than [`MAX_VALUES`] values in all), so the parser never expands one. Only
+//! than [`MAX_VALUES`] values in all) and a member name or string value whose
+//! decoded text is longer than [`MAX_TEXT_BYTES`], measured before any
+//! string is decoded, so the parser never expands or allocates one. Only
 //! then are the bytes parsed into a generic JSON value and checked against
 //! [`REPORT`], one value at a time: every object must be an object (not an
 //! array of its values), must hold exactly its schema keys (a nullable field
@@ -172,6 +174,11 @@ const MAX_DIAGNOSTICS: usize = 32;
 /// The most bytes one reported defect holds, its cut marker included.
 const MAX_DEFECT_BYTES: usize = 512;
 
+/// The most bytes a line prefix takes of a reported defect's
+/// [`MAX_DEFECT_BYTES`], its cut marker included; the rest is left for the
+/// defect.
+const MAX_PREFIX_BYTES: usize = 256;
+
 /// The most bytes every reported defect holds together.
 const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1_024;
 
@@ -245,18 +252,33 @@ impl std::fmt::Write for Bounded {
 
 /// The defects every stage of one verification found, under one budget: at
 /// most [`MAX_DIAGNOSTICS`] defects and [`MAX_DIAGNOSTIC_BYTES`] bytes, each
-/// defect cut at [`MAX_DEFECT_BYTES`] as it is rendered. A defect past the
-/// budget is not rendered; the list then ends with one line saying so.
+/// defect rendered as one line after the sink's prefix, the two together cut
+/// at [`MAX_DEFECT_BYTES`] as they are rendered. A defect past the budget is
+/// not rendered; it sets the overflow flag, and the list then ends with one
+/// more line, kept apart from the budgeted defects, saying so.
 #[derive(Debug, Default)]
 pub struct Diagnostics {
+    prefix: String,
     found: Vec<String>,
     bytes: usize,
     reported: u64,
+    is_overflowed: bool,
 }
 
 impl Diagnostics {
     pub fn new() -> Self {
         Diagnostics::default()
+    }
+
+    /// A sink whose every line starts with `prefix`, itself rendered within
+    /// [`MAX_PREFIX_BYTES`] with control characters escaped, so a long
+    /// prefix still leaves room for the defect; the prefix counts against
+    /// each line's [`MAX_DEFECT_BYTES`].
+    pub fn prefixed(prefix: std::fmt::Arguments<'_>) -> Self {
+        Diagnostics {
+            prefix: render(MAX_PREFIX_BYTES, format_args!("{prefix}")),
+            ..Diagnostics::default()
+        }
     }
 
     /// Report one defect, rendering it within the budget; `false` once the
@@ -265,15 +287,11 @@ impl Diagnostics {
         self.reported = self.reported.saturating_add(1);
         let room = MAX_DIAGNOSTIC_BYTES.saturating_sub(self.bytes);
         if self.is_full() || room == 0 {
+            self.is_overflowed = true;
             return false;
         }
-        let mut text = Bounded::new(room.min(MAX_DEFECT_BYTES));
-        // A write past the limit fails only to stop rendering; the cut text
-        // is kept.
-        if std::fmt::write(&mut text, defect).is_err() {
-            debug_assert!(text.is_cut, "only a cut stops rendering");
-        }
-        let text = text.finish();
+        let prefix = self.prefix.as_str();
+        let text = render(room.min(MAX_DEFECT_BYTES), format_args!("{prefix}{defect}"));
         self.bytes = self.bytes.saturating_add(text.len());
         self.found.push(text);
         debug_assert!(
@@ -297,18 +315,40 @@ impl Diagnostics {
         self.reported
     }
 
-    /// The kept defects, then one line when more were reported than kept:
-    /// only a defect actually found past the budget is announced.
+    /// The kept defects, then one line, prefixed and within
+    /// [`MAX_DEFECT_BYTES`] too, when a defect was found past the budget:
+    /// only a defect actually found and dropped is announced.
     pub fn into_defects(mut self) -> Vec<String> {
         let kept = super::count_of(self.found.iter());
-        if self.reported > kept {
-            self.found.push(format!(
-                "the check stopped after reporting {kept} defects; at least {} more were found",
-                self.reported.saturating_sub(kept)
+        if self.is_overflowed {
+            let dropped = self.reported.saturating_sub(kept);
+            let prefix = self.prefix.as_str();
+            self.found.push(render(
+                MAX_DEFECT_BYTES,
+                format_args!(
+                    "{prefix}the check stopped after reporting {kept} defects; at least {dropped} more were found"
+                ),
             ));
         }
+        debug_assert_eq!(
+            self.is_overflowed,
+            self.reported > kept,
+            "only a dropped defect overflows"
+        );
         self.found
     }
+}
+
+/// `text` rendered as one line of at most `limit_bytes` bytes, control
+/// characters escaped, cut with [`CUT`] when it does not fit.
+fn render(limit_bytes: usize, text: std::fmt::Arguments<'_>) -> String {
+    let mut bounded = Bounded::new(limit_bytes);
+    // A write past the limit fails only to stop rendering; the cut text is
+    // kept.
+    if std::fmt::write(&mut bounded, text).is_err() {
+        debug_assert!(bounded.is_cut, "only a cut stops rendering");
+    }
+    bounded.finish()
 }
 
 /// One value still to check: the value, its expected node and its JSON path.
