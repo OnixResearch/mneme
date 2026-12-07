@@ -213,11 +213,12 @@ impl Custody {
 
     /// Why `current`, read now, no longer serves this custody, if it does
     /// not. The reason names what moved, never its values. A move of the
-    /// workspace, retention or key state is a withholding refusal; a key
-    /// tree that was absent both times while the workspace directory changed
-    /// between, with nothing else moved, is not: no key was seen to change,
-    /// but the view's key custody cannot be confirmed, so the view itself is
-    /// refused and nothing else.
+    /// workspace, retention or key state is a withholding refusal, and so is
+    /// a key tree now seen to be invalid where a valid one (or none) was. A
+    /// key tree read the same both times while only the workspace directory
+    /// holding it changed between, with nothing else moved, is not: no key
+    /// was seen to change, but the view's key custody cannot be confirmed,
+    /// so the view itself is refused and nothing else.
     fn moved_to(&self, current: &Custody) -> Option<super::super::UiError> {
         if current == self {
             return None;
@@ -241,21 +242,21 @@ impl Custody {
         if !is_retained {
             return conflict("the retention state changed since the time-travel view was read");
         }
-        if keys::is_unconfirmed_absence(&self.keys, &current.keys) {
+        if keys::is_unconfirmed(&self.keys, &current.keys) {
             return Some(super::super::UiError::State(KEYS_UNCONFIRMED.to_owned()));
         }
         debug_assert!(current.keys != self.keys);
-        debug_assert!(!keys::is_unconfirmed_absence(&self.keys, &current.keys));
+        debug_assert!(!keys::is_unconfirmed(&self.keys, &current.keys));
         conflict("the encryption key tree changed since the time-travel view was read")
     }
 }
 
 /// The refusal when the erasure generation moved under a view.
 const GENERATION_MOVED: &str = "the erasure generation moved since the time-travel view was read";
-/// The refusal when the key tree was absent at both reads but the workspace
-/// directory that would hold it changed between them.
-const KEYS_UNCONFIRMED: &str = "the workspace directory changed while it held no encryption key \
-                                tree, so the time-travel view's key custody cannot be confirmed";
+/// The refusal when the key tree read the same at both reads but the
+/// workspace directory that holds it changed between them.
+const KEYS_UNCONFIRMED: &str = "the workspace directory changed around its encryption key tree, \
+                                so the time-travel view's key custody cannot be confirmed";
 /// The refusal for any other failure the engine means as withholding.
 const WITHHELD: &str = "the workspace withheld the time-travel view";
 /// The refusal when the ledger cannot be opened as a workspace this reader
@@ -305,6 +306,9 @@ fn explored(
 ) -> Result<Exploration, super::super::UiError> {
     let workspace = reader.read_only_handle()?;
     let custody = Custody::read(&workspace, &reader.scope, workspace.current_sequence()?)?;
+    if let Some(refusal) = custody.keys.invalid() {
+        return Err(refusal);
+    }
     if custody.is_restore_pending {
         return Err(super::super::UiError::Conflict(
             "a restore is pending: the time-travel view is withheld until it is applied".to_owned(),
@@ -363,7 +367,8 @@ fn rechecked(
         ));
     }
     let fresh = reader.read_only_handle()?;
-    let current = Custody::read(&fresh, &reader.scope, custody.head_sequence)?;
+    let mut current = Custody::read(&fresh, &reader.scope, custody.head_sequence)?;
+    current.keys = keys::settled(fresh.root(), &custody.keys, current.keys)?;
     match custody.moved_to(&current) {
         Some(refusal) => Err(refusal),
         None => Ok(()),

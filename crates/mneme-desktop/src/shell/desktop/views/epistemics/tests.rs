@@ -674,16 +674,25 @@ fn deliver_late_withholding(state: &mut State, replaced: u64) {
 }
 
 #[test]
-fn a_late_withholding_answer_for_a_replaced_view_keeps_the_view_on_screen() {
-    let (_temp, mut state) = noteless_view();
+fn a_late_withholding_answer_keeps_a_view_read_after_a_forget_and_revokes_older_caches() {
+    let (temp, mut state) = noteless_view();
     let replaced = state.epistemics.shown;
+    forget(temp.path(), "Alpha");
     run(&mut state, "Scrub Earlier");
+    assert!(
+        is_historical(&state),
+        "the newer view was read after the forget"
+    );
+    assert!(
+        state.index.is_some(),
+        "the pre-forget index is still installed"
+    );
     deliver_late_withholding(&mut state, replaced);
     assert!(
         state.epistemics.exploration.is_some(),
         "the newer view passed its own recheck"
     );
-    assert!(state.index.is_some(), "no shell-wide withholding ran");
+    assert!(state.index.is_none(), "the pre-forget index was revoked");
 }
 
 #[test]
@@ -923,12 +932,36 @@ fn an_unconfirmed_key_tree_absence_withdraws_only_the_explorer_until_a_re_read()
     assert_eq!(
         state.epistemics.message,
         "time-travel view withdrawn: its custody could not be checked (UI state: the workspace \
-         directory changed while it held no encryption key tree, so the time-travel view's key \
+         directory changed around its encryption key tree, so the time-travel view's key \
          custody cannot be confirmed); scrub or reopen to re-read"
     );
     let _task = update(&mut state, Action::Live);
     assert!(
         state.epistemics.exploration.is_some(),
         "a fresh read confirms the absence again"
+    );
+}
+
+#[test]
+fn a_regular_file_replacing_a_valid_key_tree_clears_the_graph_and_the_index() {
+    let (temp, mut state) = three_note_state();
+    let keys = temp.path().join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    std::fs::create_dir(&keys).expect("a key tree");
+    run(&mut state, OPEN);
+    state.controller = None;
+    assert!(state.epistemics.exploration.is_some());
+    assert!(state.index.is_some(), "the note index is installed");
+    std::fs::remove_dir(&keys).expect("the key tree goes");
+    std::fs::write(&keys, b"not a tree").expect("a file takes its place");
+    tick(&mut state);
+    assert!(
+        state.epistemics.exploration.is_none(),
+        "the graph is cleared"
+    );
+    assert!(state.index.is_none(), "the note index is cleared");
+    assert_eq!(
+        state.epistemics.message,
+        "time-travel view withheld: the workspace no longer vouches for it; scrub or reopen to \
+         re-read"
     );
 }

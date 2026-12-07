@@ -262,14 +262,18 @@ fn admitted(fixture: &Fixture, records: Vec<mneme_core::RecordEnvelope>, bound: 
         generation: snapshot.eligibility_generation,
         withheld: &withheld,
     };
-    Admitted::of(&snapshot, &window, bound)
+    let budget = super::super::Budget {
+        records: bound,
+        ..super::super::Budget::default()
+    };
+    Admitted::of(&snapshot, &window, &budget)
 }
 
 #[test]
 fn a_zero_record_bound_admits_nothing_and_reports_the_one_left_out() {
     let fixture = fixture();
     let none = admitted(&fixture, vec![numbered(&fixture.scope, 1)], 0);
-    assert!(none.records.is_empty());
+    assert!(none.ids.is_empty());
     assert!(none.is_cut);
 }
 
@@ -278,7 +282,7 @@ fn records_exactly_filling_the_bound_read_complete() {
     let fixture = fixture();
     let two = vec![numbered(&fixture.scope, 1), numbered(&fixture.scope, 2)];
     let exact = admitted(&fixture, two, 2);
-    assert_eq!(exact.records.len(), 2);
+    assert_eq!(exact.ids.len(), 2);
     assert!(!exact.is_cut);
 }
 
@@ -287,7 +291,7 @@ fn exactly_one_record_over_the_bound_is_reported_cut() {
     let fixture = fixture();
     let two = vec![numbered(&fixture.scope, 1), numbered(&fixture.scope, 2)];
     let one_over = admitted(&fixture, two, 1);
-    assert_eq!(one_over.records.len(), 1);
+    assert_eq!(one_over.ids.len(), 1);
     assert!(one_over.is_cut, "the second record was left out");
 }
 
@@ -301,8 +305,7 @@ fn a_record_whose_heads_straddle_the_bound_is_withheld_whole() {
         straddling,
     ];
     let cut = admitted(&fixture, records, 2);
-    let ids: Vec<mneme_core::RecordId> =
-        cut.records.iter().map(|record| record.record_id).collect();
+    let ids: Vec<mneme_core::RecordId> = cut.ids.iter().copied().collect();
     assert_eq!(ids, vec![mneme_core::RecordId::from_bytes([1; 16])]);
     assert!(cut.is_cut);
 }
@@ -335,10 +338,10 @@ fn an_episode_whose_heads_straddle_the_record_bound_is_never_shown_as_undisputed
     assert!(out.truncated);
 }
 
-#[test]
-fn an_episode_wider_than_the_bound_is_cut_before_it_is_parsed() {
-    let fixture = fixture();
-    let template = source_of(&fixture);
+/// The demo source's scope with an episode relating 64 local records and
+/// one external one: one more dependency than the standard bound.
+fn over_wide_episode(fixture: &Fixture) -> mneme_core::RecordEnvelope {
+    let template = source_of(fixture);
     let mut related: Vec<mneme_core::Reference> = (0..64_u8)
         .map(|index| {
             let identity = mneme_core::RecordId::from_bytes([index; 16]);
@@ -347,7 +350,36 @@ fn an_episode_wider_than_the_bound_is_cut_before_it_is_parsed() {
         .collect();
     let external = mneme_core::Reference::external("elsewhere", mneme_core::RecordKind::Entity);
     related.push(external.expect("an external reference"));
-    let wide = episode_relating(&template, &fixture.scope, 1, &related);
+    episode_relating(&template, &fixture.scope, 1, &related)
+}
+
+#[test]
+fn an_episode_wider_than_the_bound_is_described_at_admission_and_never_moved() {
+    let fixture = fixture();
+    let wide = over_wide_episode(&fixture);
+    let mut snapshot = mneme_store::Snapshot {
+        records: vec![numbered(&fixture.scope, 1), wide.clone()],
+        ..fixture.snapshot.clone()
+    };
+    let admission = admitted(&fixture, snapshot.records.clone(), 4);
+    assert!(!admission.ids.contains(&wide.record_id));
+    let description = admission.cut.get(&wide.record_id).expect("a cut marker");
+    let node = description.node.as_ref().expect("one head, so a node");
+    assert_eq!(node.id, super::super::node_id(wide.record_id));
+    let moved = admission.take(&mut snapshot, &fixture.scope);
+    assert!(snapshot.records.is_empty(), "the snapshot was moved out of");
+    let ids: Vec<mneme_core::RecordId> = moved.iter().map(|record| record.record_id).collect();
+    assert_eq!(
+        ids,
+        vec![mneme_core::RecordId::from_bytes([1; 16])],
+        "the over-wide episode's payload never entered the admitted view"
+    );
+}
+
+#[test]
+fn an_episode_wider_than_the_bound_is_cut_before_it_is_parsed() {
+    let fixture = fixture();
+    let wide = over_wide_episode(&fixture);
     let parsed = mneme_memory::EpisodeView::parse(wide.clone());
     assert!(parsed.is_err(), "a full parse refuses the external member");
     let mut snapshot = fixture.snapshot.clone();

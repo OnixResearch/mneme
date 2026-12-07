@@ -171,3 +171,62 @@ fn a_withdrawal_naming_one_revision_leaves_the_others_eligible() {
         "forgetting stays identity-wide"
     );
 }
+
+/// A workspace with one note in `project:cedar`, and a reader of it.
+fn vault() -> (tempfile::TempDir, super::super::runtime::ViewReader) {
+    let temp = tempfile::tempdir().expect("temp");
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    mneme_store::Workspace::create(temp.path(), config).expect("workspace");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    let vault = crate::notes::Vault::open(temp.path(), "ui-test", scope);
+    vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    let reader = vault.view_reader();
+    (temp, reader)
+}
+
+#[test]
+fn a_usable_key_tree_present_only_while_a_view_was_collected_refuses_its_publication() {
+    let (temp, reader) = vault();
+    let keys = temp.path().join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    std::fs::create_dir(&keys).expect("an empty key tree");
+    let view = explore(&reader, &Request::default()).expect("a view under the empty tree");
+    let original = temp.path().join("keytree-original");
+    std::fs::rename(&keys, &original).expect("the empty tree steps aside");
+    std::fs::create_dir(&keys).expect("a usable tree takes its place");
+    std::fs::write(keys.join("scope.sqlite3"), b"key").expect("its key database");
+    std::fs::remove_dir_all(&keys).expect("the usable tree goes");
+    std::fs::rename(&original, &keys).expect("the original empty tree returns");
+    let refusal = recheck(&reader, view.custody()).expect_err("publication is refused");
+    assert!(!crate::notes::catalog::withholds_index(&refusal));
+    assert_eq!(
+        refusal.to_string(),
+        "UI state: the workspace directory changed around its encryption key tree, so the \
+         time-travel view's key custody cannot be confirmed"
+    );
+}
+
+#[test]
+fn a_key_tree_replaced_by_a_regular_file_is_withheld_with_fixed_words() {
+    let (temp, reader) = vault();
+    let keys = temp.path().join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    std::fs::create_dir(&keys).expect("a key tree");
+    let view = explore(&reader, &Request::default()).expect("a view under the key tree");
+    std::fs::remove_dir(&keys).expect("the key tree goes");
+    std::fs::write(&keys, b"not a tree").expect("a file takes its place");
+    let refusal = recheck(&reader, view.custody()).expect_err("the view is withheld");
+    assert!(crate::notes::catalog::withholds_index(&refusal));
+    assert_eq!(
+        refusal.to_string(),
+        "conflict: the encryption key tree changed since the time-travel view was read"
+    );
+    let cold = explore(&reader, &Request::default()).expect_err("a cold read refuses");
+    assert_eq!(
+        cold.to_string(),
+        "UI state: time-travel custody: the key tree is not a plain directory"
+    );
+}

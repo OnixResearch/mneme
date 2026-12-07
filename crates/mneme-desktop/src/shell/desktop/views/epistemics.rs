@@ -173,12 +173,12 @@ pub(in crate::shell::desktop) fn poll(state: &mut State) -> iced::Task<Message> 
 }
 
 /// Act on one custody check of the view `shown` named. A withholding
-/// refusal of the view on screen revokes shell-wide; one that arrives after
+/// refusal of the view on screen revokes shell-wide. One that arrives after
 /// a newer view replaced the one it checked says nothing about the newer
-/// view, which passed its own checks after it, so the view on screen is
-/// rechecked at once instead and its own answer is acted on. Any other
-/// failure withdraws the view it checked, since its custody could not be
-/// established.
+/// view, which passed its own checks after it, but everything else the
+/// shell holds may have been read under the custody it refused
+/// ([`revoke_superseded`]). Any other failure withdraws the view it
+/// checked, since its custody could not be established.
 fn polled(
     state: &mut State,
     shown: u64,
@@ -188,7 +188,7 @@ fn polled(
     let is_current = shown == state.epistemics.shown;
     match result {
         Some(Err(reads::NotesFailure::Withheld(_))) if is_current => withhold(state),
-        Some(Err(reads::NotesFailure::Withheld(_))) => return poll(state),
+        Some(Err(reads::NotesFailure::Withheld(_))) => return revoke_superseded(state),
         Some(Err(reads::NotesFailure::Failed(error))) if is_current => {
             purge(&mut state.epistemics);
             state.epistemics.message = format!(
@@ -200,6 +200,35 @@ fn polled(
     }
     debug_assert!(!state.epistemics.is_polling);
     iced::Task::none()
+}
+
+/// Revoke every shell cache read under a custody a late answer refused,
+/// keeping only the view on screen: the note index, panels and reads in
+/// flight go through the shell's withholding path, and the kept view, which
+/// the refusal says nothing about, is rechecked at once and stays only if
+/// its own check passes.
+fn revoke_superseded(state: &mut State) -> iced::Task<Message> {
+    let panel = &mut state.epistemics;
+    let kept = (
+        std::mem::take(&mut panel.timeline),
+        panel.exploration.take(),
+        panel.selected.take(),
+        panel.is_previewing,
+        std::mem::take(&mut panel.message),
+    );
+    invalidate_content_caches(state, "a replaced time-travel view was withheld");
+    let panel = &mut state.epistemics;
+    debug_assert!(panel.exploration.is_none());
+    (
+        panel.timeline,
+        panel.exploration,
+        panel.selected,
+        panel.is_previewing,
+        panel.message,
+    ) = kept;
+    panel.shown = panel.shown.wrapping_add(1);
+    debug_assert!(!panel.is_polling);
+    poll(state)
 }
 
 fn purge(panel: &mut Panel) {

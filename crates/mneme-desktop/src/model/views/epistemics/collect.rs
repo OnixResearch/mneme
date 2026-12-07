@@ -35,8 +35,10 @@
 //! bound would split is withheld whole) before their histories are read,
 //! and a roster, premise list or episode wider than the graph's bounds is cut
 //! before it is copied, expanded or scanned; an episode's width is read from
-//! its borrowed payload before it is parsed. When the collection was cut, a
-//! record could not be read or a disputed record was withheld, an omitted
+//! its borrowed payload at admission, so an over-wide one is described there
+//! and never moved into the view. Admitted records are moved out of the
+//! snapshot, never cloned. When the collection was cut, a record could not
+//! be read or a disputed record was withheld, an omitted
 //! record could support any conclusion, so no conclusion is ever reported as
 //! collapsing: every supported node is left partial.
 //!
@@ -122,42 +124,138 @@ struct Admission<'a> {
     budget: &'a super::Budget,
 }
 
-/// The scope's visible records admitted under the record bound. Every
-/// concurrent head of a record is one admitted envelope, and a record is
-/// admitted with all of its heads or not at all.
+/// The scope's visible records admitted under the record bound, decided on
+/// the borrowed snapshot before anything is copied. Every concurrent head of
+/// a record counts against the bound, and a record is admitted with all of
+/// its heads or not at all. A record one head of which is an episode naming
+/// more dependencies than the dependency bound is admitted only as a bounded
+/// description ([`CutEpisode`]): none of its heads is moved into the view,
+/// so its related set is never copied.
 struct Admitted {
+    /// The records whose heads are moved into the view.
     ids: std::collections::BTreeSet<mneme_core::RecordId>,
-    records: Vec<mneme_core::RecordEnvelope>,
+    cut: std::collections::BTreeMap<mneme_core::RecordId, CutEpisode>,
     is_cut: bool,
 }
 
+/// What a view shows of a record admitted with an over-wide episode head,
+/// read from its borrowed payload.
+struct CutEpisode {
+    /// The episode's node; `None` when the record has several concurrent
+    /// heads and is withheld as disputed.
+    node: Option<mneme_notes::direction::epistemics::support::Node>,
+}
+
 impl Admitted {
-    /// Admit up to `bound` envelopes, reading exactly one more only to tell
-    /// whether any were left out. The engine lists a snapshot's records by
-    /// identity, so a record's heads are adjacent: when the envelope past
-    /// the bound is another head of a record already admitted, that record
-    /// is withheld whole, since the heads admitted could not speak for the
-    /// one left out.
-    fn of(snapshot: &mneme_store::Snapshot, window: &super::Window<'_>, bound: u32) -> Self {
-        let mut visible = snapshot
-            .records
-            .iter()
-            .filter(|record| record.scope == *window.scope)
-            .filter(|record| !window.withheld.is_forgotten(record.record_id));
-        let mut records: Vec<mneme_core::RecordEnvelope> =
-            (0..bound).map_while(|_| visible.next().cloned()).collect();
+    /// Admit up to the budget's record bound of envelopes, reading exactly
+    /// one more only to tell whether any were left out, and cut every record
+    /// with an episode head naming more than its dependency bound. The
+    /// engine lists a snapshot's records by identity, so a record's heads
+    /// are adjacent: when the envelope past the bound is another head of a
+    /// record already admitted, that record is withheld whole, since the
+    /// heads admitted could not speak for the one left out.
+    fn of(
+        snapshot: &mneme_store::Snapshot,
+        window: &super::Window<'_>,
+        budget: &super::Budget,
+    ) -> Self {
+        let mut visible = visible(snapshot, window);
+        let mut heads: std::collections::BTreeMap<_, Vec<&mneme_core::RecordEnvelope>> =
+            std::collections::BTreeMap::new();
+        for record in (0..budget.records).map_while(|_| visible.next()) {
+            heads.entry(record.record_id).or_default().push(record);
+        }
         let next = visible.next();
         if let Some(boundary) = next {
-            records.retain(|record| record.record_id != boundary.record_id);
+            heads.remove(&boundary.record_id);
         }
-        let is_cut = next.is_some();
-        debug_assert!(fits_within(records.len(), bound));
-        debug_assert!(records.iter().all(|record| record.scope == *window.scope));
+        let (cut, whole): (std::collections::BTreeMap<_, _>, _) =
+            heads.into_iter().partition(|(_, heads)| {
+                heads
+                    .iter()
+                    .any(|record| is_over_wide(record, budget.limits.dependencies))
+            });
+        let cut: std::collections::BTreeMap<_, _> = cut
+            .into_iter()
+            .map(|(id, heads)| (id, CutEpisode::of(&heads, window.withheld)))
+            .collect();
+        let ids: std::collections::BTreeSet<_> = whole.into_keys().collect();
+        debug_assert!(fits_within(ids.len(), budget.records));
+        debug_assert!(cut.keys().all(|id| !ids.contains(id)));
         Admitted {
-            ids: records.iter().map(|record| record.record_id).collect(),
-            is_cut,
-            records,
+            ids,
+            cut,
+            is_cut: next.is_some(),
         }
+    }
+
+    /// Move the admitted records' heads out of `snapshot`, dropping the
+    /// rest; nothing is cloned.
+    fn take(
+        &self,
+        snapshot: &mut mneme_store::Snapshot,
+        scope: &mneme_core::ScopeId,
+    ) -> Vec<mneme_core::RecordEnvelope> {
+        let records: Vec<mneme_core::RecordEnvelope> = std::mem::take(&mut snapshot.records)
+            .into_iter()
+            .filter(|record| record.scope == *scope && self.ids.contains(&record.record_id))
+            .collect();
+        debug_assert!(records.iter().all(|record| record.scope == *scope));
+        debug_assert!(self.ids.len() <= records.len());
+        records
+    }
+}
+
+/// The scope's records `window` lets a view see, in snapshot order.
+fn visible<'a>(
+    snapshot: &'a mneme_store::Snapshot,
+    window: &'a super::Window<'_>,
+) -> impl Iterator<Item = &'a mneme_core::RecordEnvelope> {
+    snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *window.scope)
+        .filter(|record| !window.withheld.is_forgotten(record.record_id))
+}
+
+/// Whether `record` is an episode naming more than `dependencies`
+/// dependencies, read from its borrowed payload.
+fn is_over_wide(record: &mneme_core::RecordEnvelope, dependencies: u32) -> bool {
+    record.kind == mneme_core::RecordKind::Episode
+        && !fits_within(episode_width(record), dependencies)
+}
+
+impl CutEpisode {
+    /// The bounded description of the record with these `heads`, built
+    /// from the borrowed payload of its one head; a disputed record is
+    /// described by nothing but its dispute.
+    fn of(heads: &[&mneme_core::RecordEnvelope], withheld: &super::Withheld) -> Self {
+        let [record] = heads else {
+            debug_assert!(heads.len() > 1);
+            return CutEpisode { node: None };
+        };
+        let id = node_id(record.record_id);
+        let label = match record
+            .payload
+            .get("summary")
+            .and_then(mneme_core::Value::as_string)
+        {
+            Some(summary) => format!("episode: {summary}"),
+            None => format!("episode {}", short(record.record_id)),
+        };
+        let grounding = if record.payload.get("source").is_some() {
+            mneme_notes::direction::epistemics::support::Grounding::Supported
+        } else {
+            mneme_notes::direction::epistemics::support::Grounding::Observation
+        };
+        let kind = mneme_notes::direction::epistemics::support::NodeKind::Episode;
+        let node = mneme_notes::direction::epistemics::support::Node {
+            grounding,
+            eligible: !withheld.is_withdrawn(record),
+            ..supported(kind, &id, label)
+        };
+        debug_assert!(node.label.len() <= LABEL_BYTES);
+        CutEpisode { node: Some(node) }
     }
 }
 
@@ -167,26 +265,29 @@ impl Admitted {
 /// note), so the record bound is what bounds that I/O here.
 fn read_view(
     workspace: &mneme_store::Workspace,
-    snapshot: mneme_store::Snapshot,
+    mut snapshot: mneme_store::Snapshot,
     suppressions: Vec<mneme_store::RetentionSuppression>,
     window: &super::Window<'_>,
     admission: &Admission<'_>,
 ) -> Result<Collector, crate::model::UiError> {
-    let admitted = Admitted::of(&snapshot, window, admission.budget.records);
-    debug_assert!(admitted.ids.len() <= admitted.records.len());
+    let budget = admission.budget;
+    let admitted = Admitted::of(&snapshot, window, budget);
     let history: std::collections::BTreeMap<_, _> = workspace
         .record_histories_of(&snapshot, &admitted.ids)?
         .into_values()
         .flatten()
         .map(|record| ((record.record_id, record.revision_id), record))
         .collect();
-    let wanted = wanted_revisions(
-        snapshot.revision,
-        admitted.records.iter().chain(history.values()),
+    let records = admitted.take(&mut snapshot, window.scope);
+    debug_assert!(
+        records
+            .iter()
+            .all(|record| !admitted.cut.contains_key(&record.record_id))
     );
+    let wanted = wanted_revisions(snapshot.revision, records.iter().chain(history.values()));
     let sequences = workspace.revision_sequences_for(&wanted)?;
     let scoped = mneme_store::Snapshot {
-        records: admitted.records,
+        records,
         ..snapshot
     };
     let view = mneme_memory::View::with_retention(
@@ -197,9 +298,9 @@ fn read_view(
         suppressions,
     )
     .with_access(mneme_memory::Access::scopes([window.scope.clone()]));
-    let reading = Reading::new(&view, window, &sequences, admission.valid_at);
-    let collected = reading.collect(admission.budget.limits);
-    debug_assert!(collected.node_count <= admission.budget.limits.nodes);
+    let reading = Reading::new(&view, window, &sequences, admission.valid_at, &admitted.cut);
+    let collected = reading.collect(budget.limits);
+    debug_assert!(collected.node_count <= budget.limits.nodes);
     Ok(collected.cut_if(admitted.is_cut).finish())
 }
 
@@ -240,6 +341,8 @@ struct Reading<'a> {
     /// Every admitted head of the scope's records, by identity; a disputed
     /// record has more than one.
     heads: std::collections::BTreeMap<mneme_core::RecordId, Vec<&'a mneme_core::RecordEnvelope>>,
+    /// The records admitted only as a bounded description, by identity.
+    cut: &'a std::collections::BTreeMap<mneme_core::RecordId, CutEpisode>,
 }
 
 /// The bounded nodes and justifications one view discloses, collected under
@@ -590,6 +693,7 @@ impl<'a> Reading<'a> {
         window: &'a super::Window<'a>,
         sequences: &'a std::collections::BTreeMap<mneme_core::WorkspaceRevisionId, u64>,
         valid_at: Option<i64>,
+        cut: &'a std::collections::BTreeMap<mneme_core::RecordId, CutEpisode>,
     ) -> Self {
         let mut heads: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
         let visible = view
@@ -618,24 +722,35 @@ impl<'a> Reading<'a> {
             valid_at,
             records,
             heads,
+            cut,
         }
     }
 
     /// Collect in record order, stopping once the node bound is reached. A
     /// record with several concurrent heads is collected by
-    /// [`Reading::add_disputed`], never as one of its heads.
+    /// [`Reading::add_disputed`], never as one of its heads, and a record
+    /// admitted only as a bounded description by [`add_cut`].
     fn collect(&self, limits: mneme_notes::direction::epistemics::support::Limits) -> Collector {
         let mut out = Collector::new(limits);
-        for heads in self.heads.values() {
-            if out.is_full() && heads.iter().any(|record| is_epistemic(record.kind)) {
+        let ids: std::collections::BTreeSet<mneme_core::RecordId> =
+            self.heads.keys().chain(self.cut.keys()).copied().collect();
+        for id in ids {
+            let heads = self.heads.get(&id).map_or(&[][..], Vec::as_slice);
+            let cut = self.cut.get(&id);
+            let is_epistemic_record =
+                cut.is_some() || heads.iter().any(|record| is_epistemic(record.kind));
+            if out.is_full() && is_epistemic_record {
                 out.truncated = true;
                 break;
             }
-            match heads.as_slice() {
-                [record] => self.add_record(&mut out, record),
-                disputed => self.add_disputed(&mut out, disputed),
+            match (cut, heads) {
+                (Some(cut), _) => add_cut(&mut out, cut),
+                (None, [record]) => self.add_record(&mut out, record),
+                (None, disputed) => self.add_disputed(&mut out, disputed),
             }
         }
+        debug_assert!(out.node_count <= limits.nodes);
+        debug_assert!(out.nodes.len() == out.present.len());
         out
     }
 
@@ -840,9 +955,10 @@ impl<'a> Reading<'a> {
         if self.withheld.is_forgotten(record) {
             return Dependency::Forgotten;
         }
-        match self.records.get(&record) {
-            Some(envelope) => self.dependency_on(out, envelope),
-            None => {
+        match (self.records.get(&record), self.cut.get(&record)) {
+            (Some(envelope), _) => self.dependency_on(out, envelope),
+            (None, Some(CutEpisode { node: Some(node) })) => Dependency::Shown(node.id.clone()),
+            (None, Some(CutEpisode { node: None }) | None) => {
                 out.undisclose();
                 Dependency::Fenced
             }
@@ -1097,14 +1213,10 @@ impl<'a> Reading<'a> {
     /// corroboration, without one it is its own observation once its related
     /// records stand. Any dependency that may not transmit support (such as
     /// an unaccepted claim) leaves it ineligible. Its width is read from the
-    /// borrowed payload first: one wider than the bound is cut before it is
-    /// copied or parsed ([`Reading::add_cut_episode`]).
+    /// borrowed payload at admission: one wider than the bound never reaches
+    /// here, and is shown from its admitted description ([`add_cut`]).
     fn add_episode(&self, out: &mut Collector, record: &mneme_core::RecordEnvelope) {
-        if !fits_within(episode_width(record), out.limits.dependencies) {
-            out.truncated = true;
-            self.add_cut_episode(out, record);
-            return;
-        }
+        debug_assert!(!is_over_wide(record, out.limits.dependencies));
         let Ok(episode) = mneme_memory::EpisodeView::parse(record.clone()) else {
             out.unreadable = out.unreadable.saturating_add(1);
             return;
@@ -1128,41 +1240,10 @@ impl<'a> Reading<'a> {
         debug_assert!(out.justification_count <= out.limits.justifications);
     }
 
-    /// An episode wider than the dependency bound, shown from its borrowed
-    /// payload without parsing it: its support exists but cannot be shown,
-    /// so it is partial, and no dependency of it is read.
-    fn add_cut_episode(&self, out: &mut Collector, record: &mneme_core::RecordEnvelope) {
-        let id = node_id(record.record_id);
-        let label = match record
-            .payload
-            .get("summary")
-            .and_then(mneme_core::Value::as_string)
-        {
-            Some(summary) => format!("episode: {summary}"),
-            None => format!("episode {}", short(record.record_id)),
-        };
-        let grounding = if record.payload.get("source").is_some() {
-            mneme_notes::direction::epistemics::support::Grounding::Supported
-        } else {
-            mneme_notes::direction::epistemics::support::Grounding::Observation
-        };
-        let kind = mneme_notes::direction::epistemics::support::NodeKind::Episode;
-        let node = mneme_notes::direction::epistemics::support::Node {
-            grounding,
-            eligible: !self.withheld.is_withdrawn(record),
-            ..supported(kind, &id, label)
-        };
-        if out.add(node) {
-            out.apply(Plan::cut(), &id);
-        }
-        debug_assert!(out.truncated);
-        debug_assert!(out.node_count <= out.limits.nodes);
-    }
-
     /// The one justification of an episode with dependencies, if it has
     /// any: its source as the premise it is credited through, its related
     /// records as requirements. Its width was checked on the borrowed
-    /// payload before it was parsed; the parsed width is never wider.
+    /// payload at admission; the parsed width is never wider.
     fn episode_plan(
         &self,
         out: &mut Collector,
@@ -1211,6 +1292,21 @@ impl<'a> Reading<'a> {
             out.counts.decisions = out.counts.decisions.saturating_add(1);
         }
     }
+}
+
+/// A record admitted only as a bounded description: an over-wide episode,
+/// whose support exists but cannot be shown, so it is partial and no
+/// dependency of it is read; or a disputed record holding one, withheld.
+fn add_cut(out: &mut Collector, cut: &CutEpisode) {
+    let Some(node) = &cut.node else {
+        out.disputed = out.disputed.saturating_add(1);
+        return;
+    };
+    out.truncated = true;
+    if out.add(node.clone()) {
+        out.apply(Plan::cut(), &node.id);
+    }
+    debug_assert!(out.node_count <= out.limits.nodes);
 }
 
 /// What `record`, listed on `claim`'s evidence roster, contributes.
