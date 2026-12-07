@@ -722,6 +722,34 @@ test('a bare URL is an opaque autolink, so underscores inside it are never empha
   ]);
 });
 
+test('a bare URL host may start with any non-ASCII letter, digit or symbol, but not punctuation', async (t) => {
+  const f = await fixture(t);
+  await f.write('docs/a.md', '# A\n');
+  // GitHub links all but `http://«x`: its host test is cmark-gfm's
+  // is_valid_hostchar, which rejects only whitespace and punctuation, and a
+  // non-ASCII first character ends its byte-wise domain check at once, so the
+  // `_` in `é_x.y` never rejects the link.
+  await f.write('docs/notes.md', [
+    '## Visit http://école.fr/_one_',
+    '',
+    '## W www.école.fr/_two_',
+    '',
+    '## Under http://é_x.y/_three_',
+    '',
+    '## Euro http://€x/_four_',
+    '',
+    '## Quote http://«x/_five_',
+    '',
+  ].join('\n'));
+  const rendered = ['visit-httpécolefr_one_', 'w-wwwécolefr_two_', 'under-httpé_xy_three_', 'euro-httpx_four_', 'quote-httpxfive'];
+  await f.write('README.md', anchorLinks('docs/notes.md', rendered));
+  succeeds(f.run());
+
+  const misread = ['visit-httpécolefrone', 'w-wwwécolefrtwo', 'under-httpé_xythree', 'euro-httpxfour', 'quote-httpx_five_'];
+  await f.write('README.md', anchorLinks('docs/notes.md', misread));
+  missingAnchors(f.run(), 'docs/notes.md', misread);
+});
+
 test('an encoded newline is label text, not a line break, so its footnote reference stays literal', async (t) => {
   const f = await fixture(t);
   await f.write('docs/a.md', '# A\n');

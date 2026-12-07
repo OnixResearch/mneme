@@ -656,12 +656,17 @@ const isAsciiSpace = (char) => /^[ \t\n\v\f\r]$/.test(char ?? '');
 // cmark-gfm's is_valid_hostchar for an ASCII character: neither whitespace
 // nor punctuation.
 const isHostChar = (char) => !/^[\t\n\f\r !-/:-@[-`{-~]$/.test(char);
+// is_valid_hostchar for any character: cmark-gfm's Unicode whitespace and
+// punctuation exclude symbols, so `€` is a host character and `«` is not.
+const isHostCodePoint = (char) => (char < '\x80' ? isHostChar(char) : !/^[\p{Zs}\p{P}]$/u.test(char));
 
 // cmark-gfm's check_domain over `subject` from `start`: the domain length, or
 // 0 when it has `_` in one of its last two segments (unless it has more than
 // ten) or, unless `allowShort`, no `.`. Like cmark-gfm, which reads bytes, it
-// stops at the first non-ASCII character and never examines the last one.
+// stops at the first non-ASCII character and never examines the first or the
+// last one; a non-ASCII first character stops it at once, on its second byte.
 function domainLength(subject, start, allowShort) {
+  if (subject[start] > '\x7f') return allowShort ? 1 : 0;
   const size = subject.length - start;
   let dots = 0;
   let underscores = 0;
@@ -718,7 +723,8 @@ function extendedAutolink(state) {
     if (subject.length - pos < 4 || subject[pos + 1] !== '/' || subject[pos + 2] !== '/') return false;
     while (from > 0 && isAsciiAlpha(subject[from - 1])) from--;
     const scheme = subject.slice(from, pos + 3).toLowerCase();
-    if (!['http://', 'https://', 'ftp://'].includes(scheme) || !/^[A-Za-z0-9]$/.test(subject[pos + 3] ?? '')) return false;
+    const host = String.fromCodePoint(subject.codePointAt(pos + 3));
+    if (!['http://', 'https://', 'ftp://'].includes(scheme) || !isHostCodePoint(host)) return false;
     const domain = domainLength(subject, pos + 3, true);
     if (domain === 0) return false;
     length = 3 + domain;
