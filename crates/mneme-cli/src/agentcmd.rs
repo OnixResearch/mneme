@@ -7,7 +7,9 @@
 
 use std::io::{BufRead, Read, Write};
 
+mod context;
 mod domain;
+mod reasoning;
 mod repl;
 mod typed;
 

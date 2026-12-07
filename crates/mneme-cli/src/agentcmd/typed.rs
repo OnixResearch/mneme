@@ -10,24 +10,33 @@ const CONTRACT_VERSION: u64 = 1;
 
 /// Whether `name` is one of this module's operation-specific tools.
 pub(super) fn is_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "mneme_recall"
-            | "mneme_explain"
-            | "mneme_resume"
-            | "mneme_proposal_inspect"
-            | "mneme_record"
-            | "mneme_accept"
-            | "mneme_revise"
-            | "mneme_forget"
-    )
+    name == super::context::TOOL_NAME
+        || super::reasoning::is_tool(name)
+        || matches!(
+            name,
+            "mneme_recall"
+                | "mneme_explain"
+                | "mneme_resume"
+                | "mneme_proposal_inspect"
+                | "mneme_record"
+                | "mneme_accept"
+                | "mneme_revise"
+                | "mneme_forget"
+        )
 }
 
-/// Lower one MCP call and execute it through the regular service.
+/// Lower one MCP call and execute it through the regular service, or hand the
+/// context compiler and bounded reasoning tools to their own modules.
 pub(super) fn call(
     server: &super::Server<'_>,
     input: super::ToolCall<'_>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
+    if input.name == super::context::TOOL_NAME {
+        return super::context::call(server, input);
+    }
+    if super::reasoning::is_tool(input.name) {
+        return super::reasoning::call(server, input);
+    }
     let command = match decode_call(input) {
         Ok(command) => command,
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
@@ -890,7 +899,7 @@ impl<'de> Visitor<'de> for UniqueVisitor {
 
 /// The schemas exposed by `tools/list` identify each typed contract version.
 pub(super) fn tools() -> Vec<serde_json::Value> {
-    vec![
+    let mut tools = vec![
         recall_tool(),
         explain_tool(),
         resume_tool(),
@@ -899,7 +908,10 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         accept_tool(),
         revise_tool(),
         forget_tool(),
-    ]
+        super::context::tool(),
+    ];
+    tools.extend(super::reasoning::tools());
+    tools
 }
 
 fn recall_tool() -> serde_json::Value {
