@@ -135,10 +135,20 @@ fn count_of<I: IntoIterator>(items: I) -> u64 {
         .fold(0_u64, |total, _item| total.saturating_add(1))
 }
 
-/// Every regular file under `root`, without following symbolic links, up to
-/// [`MAX_WALKED_ENTRIES`] entries.
-fn regular_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
-    let mut files = Vec::with_capacity(64);
+/// The directories and regular files under a root.
+struct Tree {
+    directories: Vec<std::path::PathBuf>,
+    files: Vec<std::path::PathBuf>,
+}
+
+/// Every directory and regular file under `root`, without following symbolic
+/// links, up to [`MAX_WALKED_ENTRIES`] entries. Directories come before
+/// anything they contain.
+fn tree(root: &std::path::Path) -> Result<Tree> {
+    let mut walked = Tree {
+        directories: Vec::with_capacity(16),
+        files: Vec::with_capacity(64),
+    };
     let mut pending = Vec::with_capacity(16);
     pending.push(root.to_path_buf());
     let mut visited = 0_usize;
@@ -151,15 +161,45 @@ fn regular_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
             let path = entry?.path();
             let kind = std::fs::symlink_metadata(&path)?.file_type();
             if kind.is_dir() {
+                walked.directories.push(path.clone());
                 pending.push(path);
             } else if kind.is_file() {
-                files.push(path);
+                walked.files.push(path);
             }
         }
     }
     debug_assert!(pending.is_empty(), "every directory was walked");
     debug_assert!(visited <= MAX_WALKED_ENTRIES, "the walk stayed bounded");
-    Ok(files)
+    Ok(walked)
+}
+
+/// Every regular file under `root`, as [`tree`] finds them.
+fn regular_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    Ok(tree(root)?.files)
+}
+
+/// Copy every directory and regular file under `from` to the same relative
+/// place under the empty directory `to`.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+    let walked = tree(from)?;
+    for directory in &walked.directories {
+        std::fs::create_dir(to.join(directory.strip_prefix(from)?))?;
+    }
+    for file in &walked.files {
+        std::fs::copy(file, to.join(file.strip_prefix(from)?))?;
+    }
+    debug_assert!(
+        walked
+            .directories
+            .iter()
+            .all(|directory| directory.starts_with(from)),
+        "every directory lies under the copied root"
+    );
+    debug_assert!(
+        walked.files.iter().all(|file| file.starts_with(from)),
+        "every file lies under the copied root"
+    );
+    Ok(())
 }
 
 /// Whether the file at `path` exists and its bytes contain `needle`.
@@ -294,6 +334,13 @@ fn recall_with(
     service.recall(recall_request(scope, revision, query))
 }
 
+/// Whether a recall answer ran to completion for the revision it was asked
+/// about and serves no stale build, so an empty answer is evidence of
+/// absence and its cost is the cost of a successful recall.
+fn is_complete_recall(response: &mneme_recall::Response) -> bool {
+    response.status == mneme_recall::Execution::Complete && !response.context.stale
+}
+
 /// One retention operation and the records it selects.
 type Retention = (mneme_retention::OperationKind, mneme_retention::Selector);
 
@@ -377,6 +424,26 @@ impl Bench {
         )?)
     }
 
+    /// A second workspace in its own directory holding a byte copy of every
+    /// file this one committed, opened on the fixed clock, and continuing
+    /// from the same record serial, retained source text and revision
+    /// history. Two forks of one committed prefix share that prefix byte for
+    /// byte, including the workspace revisions the store minted for it.
+    fn fork(&self) -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        copy_tree(self.root(), temp.path())?;
+        let workspace = mneme_store::Workspace::open(temp.path(), config(Recording::Fixed))?;
+        debug_assert_ne!(temp.path(), self.root(), "a fork has its own directory");
+        debug_assert!(!self.revisions.is_empty(), "a workspace has a revision");
+        Ok(Bench {
+            temp,
+            workspace,
+            serial: self.serial,
+            retained: self.retained.clone(),
+            revisions: self.revisions.clone(),
+        })
+    }
+
     fn root(&self) -> &std::path::Path {
         self.temp.path()
     }
@@ -396,10 +463,6 @@ impl Bench {
 
     fn revision(&self) -> Result<mneme_core::WorkspaceRevisionId> {
         Ok(self.workspace.current_revision()?)
-    }
-
-    fn generation(&self) -> Result<u64> {
-        Ok(self.workspace.eligibility_generation()?)
     }
 
     fn commit(

@@ -161,15 +161,10 @@ fn is_pinned(text: &str) -> bool {
 
 /// Whether `text` is `blake3:` or `sha256:` followed by 64 lower-case hex digits.
 pub fn is_digest(text: &str) -> bool {
-    let hex = text
-        .strip_prefix("blake3:")
-        .or_else(|| text.strip_prefix("sha256:"));
-    hex.is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    let is_sha256 = text
+        .strip_prefix("sha256:")
+        .is_some_and(super::specification::is_hex_digest);
+    super::specification::is_blake3_digest(text) || is_sha256
 }
 
 /// Whether `name` is a metric contract name: lower-case ASCII letters,
@@ -219,7 +214,8 @@ struct ReceiptBinding<'a> {
 
 /// The `blake3:` digest of the canonical JSON of what `comparator`'s
 /// execution binds; an `Executed` status must carry exactly this receipt
-/// digest. `None` for a status that did not execute.
+/// digest. `None` for a status that did not execute and for an empty
+/// comparator name, which no receipt can bind.
 pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<String> {
     let ComparatorStatus::Executed {
         adapter_version,
@@ -231,6 +227,9 @@ pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<Str
     else {
         return None;
     };
+    if comparator.is_empty() {
+        return None;
+    }
     let binding = ReceiptBinding {
         comparator,
         adapter_version,
@@ -238,9 +237,12 @@ pub fn receipt_digest(comparator: &str, status: &ComparatorStatus) -> Option<Str
         dataset_digest,
         metrics,
     };
-    debug_assert!(!comparator.is_empty(), "a receipt names its comparator");
     let bytes = serde_json::to_vec(&binding).ok()?;
     debug_assert!(bytes.starts_with(b"{"), "the binding is one JSON object");
+    debug_assert!(
+        bytes.ends_with(b"}"),
+        "the binding is one closed JSON object"
+    );
     Some(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
 }
 
@@ -279,11 +281,11 @@ fn executed_defect(comparator: &Comparator) -> Option<&'static str> {
     let is_pinned_run = is_pinned(adapter_version) && is_pinned(runtime_version);
     let is_bound = is_digest(dataset_digest) && is_digest(receipt);
     let expected = receipt_digest(&comparator.name, &comparator.status);
-    debug_assert!(expected.is_some(), "an executed status has a receipt");
     debug_assert!(
-        expected.as_ref() != Some(dataset_digest),
-        "a receipt binds more than its dataset"
+        matches!(comparator.status, ComparatorStatus::Executed { .. }),
+        "only an executed status is checked here"
     );
+    debug_assert!(!METRIC_UNITS.is_empty(), "metric units are registered");
     let unpinned = (!is_pinned_run).then_some(UNPINNED);
     unpinned
         .or_else(|| (!is_bound).then_some(UNBOUND))

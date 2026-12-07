@@ -443,18 +443,44 @@ fn run(arguments: &RunArgs) -> super::Result<Execution> {
     Ok(execution)
 }
 
+/// The largest report the verifier reads: 16 MiB.
+const MAX_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The bytes of the report at `input`, or `None` when it holds more than
+/// [`MAX_REPORT_BYTES`]. At most one byte past the limit is read, so an
+/// oversized file or stream is refused without being read whole.
+fn report_bytes(input: &std::path::Path) -> super::Result<Option<Vec<u8>>> {
+    let file = std::fs::File::open(input)?;
+    let mut bounded = std::io::Read::take(file, MAX_REPORT_BYTES.saturating_add(1));
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    let read = std::io::Read::read_to_end(&mut bounded, &mut bytes)?;
+    let is_within = u64::try_from(read).is_ok_and(|read| read <= MAX_REPORT_BYTES);
+    debug_assert_eq!(read, bytes.len(), "every byte read was kept");
+    debug_assert!(
+        u64::try_from(read).is_ok_and(|read| read <= MAX_REPORT_BYTES.saturating_add(1)),
+        "the read stopped one byte past the limit"
+    );
+    Ok(is_within.then_some(bytes))
+}
+
 fn verify(arguments: &VerifyArgs) -> super::Result<Execution> {
     let input = &arguments.report;
-    let bytes = std::fs::read(input)?;
-    let (defects, digest) = match super::shape::read_report(&bytes) {
-        Ok(report) => {
+    let bytes = report_bytes(input)?;
+    let (defects, digest) = match bytes.as_deref().map(super::shape::read_report) {
+        Some(Ok(report)) => {
             let defects = arguments.expected_digest.as_deref().map_or_else(
                 || super::runner::verify(&report),
                 |trusted| super::runner::verify_against(&report, trusted),
             );
             (defects, report.report_digest)
         }
-        Err(defects) => (defects, String::new()),
+        Some(Err(defects)) => (defects, String::new()),
+        None => (
+            vec![format!(
+                "the report is larger than {MAX_REPORT_BYTES} bytes and was not read"
+            )],
+            String::new(),
+        ),
     };
     let shown = one_line(input);
     let stderr: String = defects

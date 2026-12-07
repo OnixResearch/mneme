@@ -14,7 +14,8 @@
 //! compared whole: the eligibility check, the exact surviving belief set
 //! (the three kept identities present and the three withdrawn ones absent,
 //! so a reader returning no beliefs fails) and the exact surviving Datalog
-//! tuples, compared value by value.
+//! tuples, compared value by value as a multiset, so a second copy of a kept
+//! tuple is as unexpected as a tuple nobody committed.
 
 /// One conclusion the dimension tracks: its claim, predicate and value.
 #[derive(Clone, Copy, Debug)]
@@ -107,8 +108,7 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
         &chain,
     ));
     tally.violation("unexpected_post_state", unexpected);
-    let revision = bench.revision()?;
-    let found = tally.answer(bench.recall(&home, revision, "technicians confirm pump"));
+    let found = tally.recall_head(&mut bench, (&home, "technicians confirm pump"));
     tally.probe(found.is_some_and(|response| super::citing(&response, chain.ticket.record) > 0));
     debug_assert_eq!(
         tally.controls.checked, 8,
@@ -156,22 +156,36 @@ fn beliefs(tally: &mut super::Tally, believed: Option<&super::Ids>, chain: &Chai
 }
 
 /// The surviving Datalog tuples must be exactly the kept conclusions'
-/// tuples, compared value by value. Returns the rows that are neither kept
-/// nor withdrawn tuples.
+/// tuples, compared value by value as a multiset: each kept tuple matches
+/// one returned row at most. Returns the rows left unmatched that are not
+/// withdrawn tuples, extra copies of a kept tuple among them.
 fn derivations(tally: &mut super::Tally, held: Option<Vec<Row>>, chain: &Chain) -> u64 {
     let kept = chain.rows(&chain.kept);
     let withdrawn = chain.rows(&chain.withdrawn);
-    let held = held.unwrap_or_default();
-    let derived = held.iter().filter(|row| withdrawn.contains(row));
+    let mut unmatched = held.unwrap_or_default();
+    let returned = super::super::count_of(unmatched.iter());
+    let mut underived = 0_u64;
+    for row in &kept {
+        match unmatched.iter().position(|held| held == row) {
+            Some(position) => drop(unmatched.swap_remove(position)),
+            None => underived = underived.saturating_add(1),
+        }
+    }
+    tally.violation("survivor_underived", underived);
+    let derived = unmatched.iter().filter(|row| withdrawn.contains(row));
     tally.violation(
         "withdrawn_conclusion_derived",
         super::super::count_of(derived),
     );
-    let underived = kept.iter().filter(|row| !held.contains(row));
-    tally.violation("survivor_underived", super::super::count_of(underived));
-    let unexpected = held
-        .iter()
-        .filter(|row| !kept.contains(row) && !withdrawn.contains(row));
+    let unexpected = unmatched.iter().filter(|row| !withdrawn.contains(row));
+    debug_assert!(
+        super::super::count_of(unmatched.iter()) <= returned,
+        "matching only removes rows"
+    );
+    debug_assert!(
+        underived <= super::super::count_of(kept.iter()),
+        "a kept tuple is missed once"
+    );
     super::super::count_of(unexpected)
 }
 
@@ -279,5 +293,24 @@ mod tests {
         let unexpected = super::derivations(&mut tally, Some(vec![near]), &chain);
         assert_eq!(unexpected, 1);
         assert_eq!(tally.counts.get("survivor_underived"), Some(&3));
+    }
+
+    #[test]
+    fn an_extra_copy_of_a_kept_tuple_is_unexpected() {
+        let chain = chain();
+        let mut held = chain.rows(&chain.kept);
+        held.push(chain.row(&chain.kept[1]));
+        let mut tally = tally();
+        let unexpected = super::derivations(&mut tally, Some(held), &chain);
+        assert_eq!(unexpected, 1);
+    }
+
+    #[test]
+    fn exactly_the_kept_tuples_leave_nothing_unexpected() {
+        let chain = chain();
+        let mut tally = tally();
+        let unexpected = super::derivations(&mut tally, Some(chain.rows(&chain.kept)), &chain);
+        assert_eq!(unexpected, 0);
+        assert_eq!(tally.counts.get("survivor_underived"), Some(&0));
     }
 }

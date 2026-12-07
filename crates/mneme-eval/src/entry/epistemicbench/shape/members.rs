@@ -4,13 +4,24 @@
 //! name and silently drops the other, so a document holding `"format"` twice
 //! would be read one way by a first-member reader and another way by the
 //! verifier. [`repeated`] walks the bytes once, iteratively, keeping each open
-//! object's decoded member names and its JSON path, and names every member
-//! that repeats within one object at any depth. An escaped and a literal
-//! spelling of one name are the same name. Malformed JSON is left to the
-//! parser that reads the bytes next.
+//! object's decoded member names and the member being read, and names the
+//! members that repeat within one object at any depth. An escaped and a
+//! literal spelling of one name are the same name. Malformed JSON is left to
+//! the parser that reads the bytes next.
+//!
+//! The work and memory a diagnostic costs are bounded: a member's JSON path
+//! is rendered only once it is found repeated, each rendered path is cut at
+//! [`MAX_PATH_BYTES`], and the walk stops after naming [`MAX_DEFECTS`]
+//! repeated members.
 
 /// The deepest nesting the walk follows.
 const MAX_DEPTH: usize = 128;
+
+/// The most repeated members one walk names before it stops.
+const MAX_DEFECTS: usize = 32;
+
+/// The longest JSON path one defect renders, in bytes, before it is cut.
+const MAX_PATH_BYTES: usize = 256;
 
 /// One open JSON container.
 enum Open {
@@ -26,12 +37,19 @@ enum Open {
 }
 
 /// Every repeated member name in `bytes`, each named by the path of its
-/// object; empty when no object repeats a member.
+/// object, up to [`MAX_DEFECTS`] of them; empty when no object repeats a
+/// member.
 pub(super) fn repeated(bytes: &[u8]) -> Vec<String> {
     let mut found = Vec::with_capacity(4);
     let mut stack: Vec<Open> = Vec::with_capacity(16);
     let mut cursor = 0_usize;
     for _step in 0..bytes.len() {
+        if found.len() >= MAX_DEFECTS {
+            found.push(format!(
+                "the report repeats more members; only the first {MAX_DEFECTS} are named"
+            ));
+            break;
+        }
         let Some(&byte) = bytes.get(cursor) else {
             break;
         };
@@ -69,8 +87,8 @@ pub(super) fn repeated(bytes: &[u8]) -> Vec<String> {
     }
     debug_assert!(stack.len() <= MAX_DEPTH, "the walk stayed within its depth");
     debug_assert!(
-        cursor <= bytes.len().saturating_add(1),
-        "the walk stayed in the bytes"
+        found.len() <= MAX_DEFECTS.saturating_add(1),
+        "the walk named a bounded number of defects"
     );
     found
 }
@@ -104,28 +122,35 @@ fn string_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Record a string that names a member of the innermost object; a repeated
-/// name is returned as a defect.
+/// name is returned as a defect, its path rendered only then.
 fn name(stack: &mut [Open], lexeme: &[u8]) -> Option<String> {
-    let path = path(stack);
     let Some(Open::Object {
         names,
         expects_name: true,
-        member,
-    }) = stack.last_mut()
+        ..
+    }) = stack.last()
     else {
         return None;
     };
     debug_assert!(lexeme.starts_with(b"\""), "a name is a string lexeme");
     let decoded: String = serde_json::from_slice(lexeme).ok()?;
-    let is_new = names.insert(decoded.clone());
-    let defect = (!is_new).then(|| {
+    let is_repeated = names.contains(&decoded);
+    let defect = is_repeated.then(|| {
         format!(
-            "{path}.{} is repeated; a member name may appear once per object",
-            decoded.escape_debug()
+            "{} is repeated; a member name may appear once per object",
+            located(stack, &decoded)
         )
     });
-    debug_assert!(names.contains(&decoded), "every name is remembered");
-    *member = Some(decoded);
+    if let Some(Open::Object { names, member, .. }) = stack.last_mut() {
+        if !is_repeated {
+            names.insert(decoded.clone());
+        }
+        *member = Some(decoded);
+    }
+    debug_assert!(
+        defect.as_ref().is_none_or(|defect| defect.starts_with('$')),
+        "a defect names a path"
+    );
     defect
 }
 
@@ -145,23 +170,56 @@ fn assign(stack: &mut [Open]) {
     }
 }
 
-/// The JSON path of the innermost open container, member names escaped.
-fn path(stack: &[Open]) -> String {
-    let enclosing = stack.split_last().map_or(stack, |(_innermost, rest)| rest);
-    enclosing.iter().fold("$".to_owned(), |mut path, open| {
-        if let Open::Array { position } = open {
-            path.push_str(&format!("[{position}]"));
-        } else if let Open::Object {
-            member: Some(member),
-            ..
-        } = open
-        {
-            path.push_str(&format!(".{}", member.escape_debug()));
-        } else {
-            path.push_str(".?");
+/// Text written up to [`MAX_PATH_BYTES`]; a write past it fails and marks
+/// the text cut, so rendering stops instead of copying the rest.
+#[derive(Default)]
+struct Bounded {
+    text: String,
+    is_cut: bool,
+}
+
+impl std::fmt::Write for Bounded {
+    fn write_str(&mut self, piece: &str) -> std::fmt::Result {
+        for character in piece.chars() {
+            if self.text.len().saturating_add(character.len_utf8()) > MAX_PATH_BYTES {
+                self.is_cut = true;
+                return Err(std::fmt::Error);
+            }
+            self.text.push(character);
         }
-        path
-    })
+        Ok(())
+    }
+}
+
+/// The JSON path of member `name` of the innermost open container, member
+/// names escaped, cut at [`MAX_PATH_BYTES`].
+fn located(stack: &[Open], name: &str) -> String {
+    let enclosing = stack.split_last().map_or(stack, |(_innermost, rest)| rest);
+    let mut path = Bounded::default();
+    let write = std::fmt::Write::write_fmt;
+    let written = std::fmt::Write::write_char(&mut path, '$')
+        .and_then(|()| {
+            enclosing.iter().try_for_each(|open| {
+                if let Open::Array { position } = open {
+                    write(&mut path, format_args!("[{position}]"))
+                } else if let Open::Object {
+                    member: Some(member),
+                    ..
+                } = open
+                {
+                    write(&mut path, format_args!(".{}", member.escape_debug()))
+                } else {
+                    std::fmt::Write::write_str(&mut path, ".?")
+                }
+            })
+        })
+        .and_then(|()| write(&mut path, format_args!(".{}", name.escape_debug())));
+    debug_assert_eq!(written.is_err(), path.is_cut, "only a cut path fails");
+    debug_assert!(path.text.len() <= MAX_PATH_BYTES, "the path stayed bounded");
+    if path.is_cut {
+        path.text.push('…');
+    }
+    path.text
 }
 
 #[cfg(test)]
@@ -200,5 +258,28 @@ mod tests {
             found,
             ["$.a\\nb is repeated; a member name may appear once per object"]
         );
+    }
+
+    #[test]
+    fn a_long_ancestor_name_is_cut_in_the_path() {
+        let long = "n".repeat(super::MAX_PATH_BYTES.saturating_mul(4));
+        let json = format!("{{\"{long}\":{{\"d\":1,\"d\":2}}}}");
+        let found = super::repeated(json.as_bytes());
+        assert_eq!(found.len(), 1);
+        let defect = found.first().map_or(0, String::len);
+        assert!(
+            defect < super::MAX_PATH_BYTES.saturating_mul(2),
+            "{defect} bytes"
+        );
+    }
+
+    #[test]
+    fn the_walk_stops_after_naming_its_defect_budget() {
+        let members = (0..super::MAX_DEFECTS.saturating_mul(4))
+            .map(|_member| "\"d\":1")
+            .collect::<Vec<_>>()
+            .join(",");
+        let found = super::repeated(format!("{{{members}}}").as_bytes());
+        assert_eq!(found.len(), super::MAX_DEFECTS.saturating_add(1));
     }
 }

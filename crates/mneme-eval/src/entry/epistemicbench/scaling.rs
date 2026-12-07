@@ -16,6 +16,11 @@
 //! `retracted_conclusion_survived` when a claim stays eligible. Every
 //! duration is an integer count of nanoseconds and the percentiles are
 //! nearest-rank; a percentile of an unmeasured operation is absent.
+//!
+//! Only a successful recall is timed: a recall that returns `Partial`,
+//! `Timeout`, `Cancelled` or `Failed`, or that serves a stale build, is not a
+//! recall the tier can report the cost of, and it fails the tier instead of
+//! contributing a latency sample.
 
 /// The tiers a fast run measures.
 pub const FAST_TIERS: [u64; 2] = [100, 500];
@@ -198,6 +203,27 @@ struct RecallSeries {
     rebuilt: u64,
 }
 
+/// `response` when it is a successful recall of `query`; otherwise why the
+/// tier cannot report it.
+fn completed(
+    response: mneme_recall::Response,
+    query: &str,
+) -> super::Result<mneme_recall::Response> {
+    if super::is_complete_recall(&response) {
+        return Ok(response);
+    }
+    let status = response.status;
+    let stale = if response.context.stale {
+        ", stale"
+    } else {
+        ""
+    };
+    Err(format!(
+        "the recall of {query:?} did not complete ({status:?}{stale}); its cost is not a recall's"
+    )
+    .into())
+}
+
 /// Run one tier. The tier size must be within the roster's supported range.
 pub fn run_tier(options: &TierOptions) -> super::Result<super::schema::TierResult> {
     let defects = super::roster::tier_defects(&[options.notes]);
@@ -285,9 +311,11 @@ fn recall(
     let targets = options.targets(options.recall_queries);
     let first = *targets.first().ok_or("a tier has at least one note")?;
     let mut service = mneme_recall::Service::new(&mut bench.workspace);
+    let first_marker = marker(first);
     let start = super::now();
-    let cold = service.recall(super::recall_request(home, revision, &marker(first)))?;
+    let cold = service.recall(super::recall_request(home, revision, &first_marker))?;
     let cold_ns = super::nanos_since(start);
+    let cold = completed(cold, &first_marker)?;
     let mut series = RecallSeries {
         cold: vec![cold_ns],
         warm: Vec::with_capacity(targets.len()),
@@ -301,9 +329,12 @@ fn recall(
         let target = pins
             .get(usize::try_from(index)?)
             .ok_or("a recall target is outside the tier")?;
+        let query = marker(index);
         let start = super::now();
-        let response = service.recall(super::recall_request(home, revision, &marker(index)))?;
-        series.warm.push(super::nanos_since(start));
+        let response = service.recall(super::recall_request(home, revision, &query))?;
+        let elapsed = super::nanos_since(start);
+        let response = completed(response, &query)?;
+        series.warm.push(elapsed);
         if index == first {
             let is_rebuilt = response.budget.work_used >= cold.budget.work_used;
             series.rebuilt = series.rebuilt.saturating_add(u64::from(is_rebuilt));
@@ -394,4 +425,39 @@ pub fn run(tiers: &[u64], seed: u64) -> super::Result<Vec<super::schema::TierRes
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// A complete recall in a workspace holding one note.
+    fn recalled() -> super::super::Result<mneme_recall::Response> {
+        let mut bench = super::super::Bench::new()?;
+        let home = super::super::scope(super::super::HOME_SCOPE)?;
+        bench.source(&home, &super::Corpus { seed: 1 }.note(0))?;
+        let revision = bench.revision()?;
+        Ok(bench.recall(&home, revision, &super::marker(0))?)
+    }
+
+    #[test]
+    fn only_a_complete_current_recall_is_timed() -> super::super::Result<()> {
+        let response = recalled()?;
+        assert!(
+            super::completed(response.clone(), "q").is_ok(),
+            "a complete recall"
+        );
+        for status in [
+            mneme_recall::Execution::Partial,
+            mneme_recall::Execution::Timeout,
+            mneme_recall::Execution::Cancelled,
+            mneme_recall::Execution::Failed,
+        ] {
+            let mut incomplete = response.clone();
+            incomplete.status = status;
+            assert!(super::completed(incomplete, "q").is_err(), "{status:?}");
+        }
+        let mut stale = response;
+        stale.context.stale = true;
+        assert!(super::completed(stale, "q").is_err(), "a stale recall");
+        Ok(())
+    }
 }

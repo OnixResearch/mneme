@@ -860,7 +860,7 @@ fn a_single_sample_with_unequal_percentiles_or_rate_is_refused() -> Result {
     assert_eq!(cold.samples, 1, "cold recall is timed once");
     cold.p99_ns = cold.p95_ns.map(|nanos| nanos.saturating_add(1));
     assert!(
-        mentions(&refused_after_reseal(spread)?, "one sample"),
+        mentions(&refused_after_reseal(spread)?, "nearest ranks coincide"),
         "p99 above p95"
     );
     let mut rated = report()?;
@@ -886,6 +886,81 @@ fn missed_exact_set_probes_without_violations_are_refused() -> Result {
     bitemporal.retrieval.hits = 0;
     let defects = refused_after_reseal(report)?;
     assert!(mentions(&defects, "exact-set probes"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn coinciding_nearest_ranks_with_unequal_percentiles_are_refused() -> Result {
+    let mut report = report()?;
+    let tier = report.mneme.scaling.first_mut().ok_or("no tier")?;
+    let retraction = tier.operations.get_mut(3).ok_or("no retraction")?;
+    assert_eq!(
+        retraction.samples, 10,
+        "p95 and p99 both select the tenth sample"
+    );
+    retraction.p99_ns = retraction.p95_ns.map(|nanos| nanos.saturating_add(1));
+    let defects = refused_after_reseal(report)?;
+    assert!(mentions(&defects, "nearest ranks coincide"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn a_leading_zero_numeric_pre_release_crate_version_is_refused() -> Result {
+    let mut report = report()?;
+    report.spec.harness.crate_version = "1.2.3-01".to_owned();
+    reseal_spec(&mut report)?;
+    let defects = verify(&report);
+    assert!(mentions(&defects, "SemVer"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn an_empty_identifier_in_a_comparator_pin_is_refused() -> Result {
+    let status = executed(|status| {
+        if let Status::Executed {
+            adapter_version, ..
+        } = status
+        {
+            *adapter_version = "mem0-adapter@1.2.3-alpha..1".to_owned();
+        }
+    })?;
+    let defects = verify(&with_mem0_executed(status)?);
+    assert!(mentions(&defects, "immutable"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn a_sha256_harness_lock_digest_is_refused() -> Result {
+    let mut report = report()?;
+    report.spec.harness.lock_digest = format!("sha256:{}", "a".repeat(64));
+    reseal_spec(&mut report)?;
+    let defects = verify(&report);
+    assert!(mentions(&defects, "blake3: lockfile digest"), "{defects:?}");
+    Ok(())
+}
+
+#[test]
+fn an_executed_comparator_with_an_empty_name_is_refused_without_panicking() -> Result {
+    let mut report = with_mem0_executed(executed(|_status| ())?)?;
+    report.comparators.first_mut().ok_or("no comparator")?.name = String::new();
+    let defects = refused_after_reseal(report)?;
+    assert!(
+        mentions(&defects, "expected comparator Mem0"),
+        "{defects:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_report_larger_than_the_input_limit_is_refused_unread() -> Result {
+    let oversized = vec![b' '; 16 * 1024 * 1024 + 1];
+    let execution = verify_execution(&oversized, &[])?;
+    assert_eq!(execution.outcome, Outcome::Failed);
+    assert!(
+        execution.stderr.contains("larger than"),
+        "{}",
+        execution.stderr
+    );
     Ok(())
 }
 

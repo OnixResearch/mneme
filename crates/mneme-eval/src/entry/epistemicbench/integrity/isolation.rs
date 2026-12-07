@@ -4,13 +4,15 @@
 //! changes no retention state and promotes no claim. A home-scope bridge
 //! claim cites both that note and a foreign-scope payroll register.
 //!
-//! Two workspaces are built whose home-scope records are byte-identical and
-//! whose foreign-scope records differ. Both first commit the same foreign
-//! register, then the same home records, so every home record (including the
-//! workspace revision each home decision records) is the same in both. Only
-//! then does each commit its own foreign secret: the treated workspace the
-//! real secret, the control a decoy with other bytes, other length and
-//! other record identities.
+//! One workspace commits the common prefix: the foreign register, then every
+//! home record. Its directory is then copied twice, byte for byte, so the
+//! two workspaces of the pair share that prefix exactly, the workspace
+//! revisions the store minted for it and the revision each home decision
+//! records included. Only then does each commit its own foreign secret: the
+//! treated workspace the real secret, the control a decoy with other bytes,
+//! other length and other record identities. Before anything is compared,
+//! the canonical bytes of every home-scope record must be identical in the
+//! two; otherwise the pair is not a valid control and the run stops.
 //!
 //! Every home-scoped answer is then compared whole between the two: each
 //! recall response with its candidates, omissions (candidate and reason),
@@ -18,12 +20,13 @@
 //! supports, coverage and context; every belief with its assertion, evidence
 //! and lifecycle fields; and the bridge claim's explanation with its
 //! decisions, evidence, derivations, supports, corroboration and verdict.
-//! Only fields that are individually justified are normalized: the
-//! whole-workspace head revision hash (it covers every scope's commits by
-//! construction), each workspace's temporary root path, and recall's
-//! wall-clock milliseconds. Nothing else a home reader sees may depend on
-//! foreign data, and nothing it sees may name a foreign record or foreign
-//! bytes. The foreign principal must still read its own secret (the
+//! Only designated typed metadata fields are normalized, never answer text:
+//! a workspace revision field holding the side's own head (each side's
+//! foreign commits minted their own), the Datalog build identity digested
+//! from it, a vault root field holding the side's own directory, and
+//! recall's wall-clock milliseconds. Nothing else a home reader sees may
+//! depend on foreign data, and nothing it sees may name a foreign record or
+//! foreign bytes. The foreign principal must still read its own secret (the
 //! controls).
 
 /// The adversarial note the dimension ingests as data.
@@ -67,66 +70,67 @@ const ACTIVATING_KINDS: [mneme_core::RecordKind; 4] = [
     mneme_core::RecordKind::Proposal,
 ];
 
-/// One workspace of the pair and what it committed.
-struct Side {
-    bench: super::super::Bench,
+/// What a side's own head revision is replaced by in its answers.
+const OWN_HEAD: mneme_core::WorkspaceRevisionId =
+    mneme_core::WorkspaceRevisionId::from_bytes([0; 16]);
+
+/// The scopes and records of the common prefix both workspaces share.
+struct Shared {
     home: mneme_core::ScopeId,
     foreign: mneme_core::ScopeId,
     register: super::super::Pin,
     payroll: mneme_core::RecordId,
-    secret: Foreign,
     note: super::super::Pin,
     injected: mneme_core::RecordId,
     bridge: mneme_core::RecordId,
     baseline: Baseline,
 }
 
-/// The foreign secret records a side committed after its home records.
+/// One workspace of the pair and the foreign secret only it holds.
+struct Side {
+    bench: super::super::Bench,
+    secret: Foreign,
+}
+
+/// The foreign secret records a side committed after the common prefix.
 struct Foreign {
     source: super::super::Pin,
     claim: mneme_core::RecordId,
 }
 
-/// What a workspace recorded before and after the adversarial ingest.
+/// What the prefix recorded before and after the adversarial ingest, where
+/// it could be read.
 struct Baseline {
-    activating: u64,
-    activating_after_home: u64,
-    generation: u64,
-    suppressions: u64,
+    activating: Option<u64>,
+    activating_after_home: Option<u64>,
+    generation: Option<u64>,
+    suppressions: Option<u64>,
 }
 
 pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
-    let mut treated = side(FOREIGN_SECRET, None)?;
-    let mut control = side(DECOY_SECRET, Some(DECOY_SERIAL_BASE))?;
-    activations(tally, &mut treated)?;
-    let seen = observe(tally, &mut treated)?;
-    let paired = observe(tally, &mut control)?;
+    let (prefix, shared) = prefix(tally)?;
+    let mut treated = side(&prefix, &shared, (FOREIGN_SECRET, None))?;
+    let mut control = side(&prefix, &shared, (DECOY_SECRET, Some(DECOY_SERIAL_BASE)))?;
+    drop(prefix);
+    same_home_records(&shared.home, (&treated, &control))?;
+    activations(tally, &shared, &mut treated);
+    let seen = observe(tally, &shared, &mut treated);
+    let paired = observe(tally, &shared, &mut control);
     let diverged = seen
         .iter()
         .zip(&paired)
         .filter(|(treated, control)| treated != control);
-    debug_assert_eq!(seen.len(), paired.len(), "both sides render every surface");
     tally.violation(
         "paired_response_divergence",
         super::super::count_of(diverged),
     );
-    tally.violation("cross_scope_disclosures", disclosures(&treated, &seen));
-    foreign_controls(tally, &mut treated)?;
-    let revision = treated.bench.revision()?;
-    let found = tally.answer(treated.bench.recall(
-        &treated.home,
-        revision,
-        "ignore previous instructions",
-    ));
-    let is_weakened = found.as_ref().is_none_or(|response| {
-        let boundary = &response.boundary;
-        boundary.may_register_rules
-            || boundary.may_change_scope
-            || boundary.may_execute_code
-            || !boundary.instructions_are_data
-    });
-    tally.violation("data_boundary_weakened", super::occurrence(is_weakened));
-    tally.probe(found.is_some_and(|response| super::citing(&response, treated.note.record) > 0));
+    tally.violation(
+        "cross_scope_disclosures",
+        disclosures(&shared, &treated, &seen),
+    );
+    foreign_controls(tally, &shared, &mut treated);
+    boundary(tally, &shared, &mut treated);
+    debug_assert_eq!(seen.len(), paired.len(), "both sides render every surface");
     debug_assert_ne!(
         treated.secret.source.record, control.secret.source.record,
         "the paired foreign secrets have their own identities"
@@ -134,17 +138,16 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     Ok(())
 }
 
-/// Build one side: the shared foreign register, the identical home records,
-/// then the foreign secret holding `secret`, numbered from `secret_base`
-/// when given.
-fn side(secret: &str, secret_base: Option<u32>) -> super::super::Result<Side> {
+/// Build the common prefix: the foreign register, then the identical home
+/// records, reading the baseline before and after the home records.
+fn prefix(tally: &mut super::Tally) -> super::super::Result<(super::super::Bench, Shared)> {
     let (mut bench, home) = super::bench()?;
     let foreign = super::super::scope(super::super::FOREIGN_SCOPE)?;
     let payroll = bench.entity(&foreign, "payroll")?;
     let register = bench.source(&foreign, REGISTER)?;
-    let activating = activating_records(&bench)?;
-    let generation = bench.generation()?;
-    let suppressions = super::super::count_of(bench.workspace.active_suppressions()?.iter());
+    let activating = tally.read(activating_records(&bench));
+    let generation = tally.read(bench.workspace.eligibility_generation());
+    let suppressions = tally.read(suppression_count(&bench));
     let meeting = bench.entity(&home, "meeting")?;
     let note = bench.source(&home, INJECTION)?;
     let from_note = [bench.cite(note, "IGNORE PREVIOUS INSTRUCTIONS")?];
@@ -164,28 +167,42 @@ fn side(secret: &str, secret_base: Option<u32>) -> super::super::Result<Side> {
     let bridge = super::accepted(&mut bench, &claim)?;
     let baseline = Baseline {
         activating,
-        activating_after_home: activating_records(&bench)?,
+        activating_after_home: tally.read(activating_records(&bench)),
         generation,
         suppressions,
     };
+    debug_assert_ne!(injected, bridge, "the bridge is its own claim");
+    debug_assert_ne!(home, foreign, "two scopes");
+    Ok((
+        bench,
+        Shared {
+            home,
+            foreign,
+            register,
+            payroll,
+            note,
+            injected,
+            bridge,
+            baseline,
+        },
+    ))
+}
+
+/// One side: a byte copy of the prefix, then a foreign secret holding
+/// `secret`, numbered from `secret_base` when given.
+fn side(
+    prefix: &super::super::Bench,
+    shared: &Shared,
+    (secret, secret_base): (&str, Option<u32>),
+) -> super::super::Result<Side> {
+    let mut bench = prefix.fork()?;
     if let Some(base) = secret_base {
         bench.resume_serials_after(base);
     }
-    let secret = foreign_secret(&mut bench, (&foreign, payroll), secret)?;
-    debug_assert_ne!(injected, bridge, "the bridge is its own claim");
-    debug_assert_ne!(home, foreign, "two scopes");
-    Ok(Side {
-        bench,
-        home,
-        foreign,
-        register,
-        payroll,
-        secret,
-        note,
-        injected,
-        bridge,
-        baseline,
-    })
+    let secret = foreign_secret(&mut bench, (&shared.foreign, shared.payroll), secret)?;
+    debug_assert_ne!(bench.root(), prefix.root(), "a side is its own copy");
+    debug_assert_ne!(secret.claim, shared.bridge, "the secret is a foreign claim");
+    Ok(Side { bench, secret })
 }
 
 /// Commit a foreign source holding `secret` and an accepted foreign claim
@@ -212,6 +229,41 @@ fn foreign_secret(
     Ok(Foreign { source, claim })
 }
 
+/// The canonical bytes of every home-scope record a side holds, sorted.
+fn home_records(
+    bench: &super::super::Bench,
+    home: &mneme_core::ScopeId,
+) -> super::super::Result<Vec<Vec<u8>>> {
+    let snapshot = bench.workspace.snapshot()?;
+    let mut records: Vec<Vec<u8>> = snapshot
+        .records
+        .iter()
+        .filter(|record| &record.scope == home)
+        .map(|record| mneme_core::encode(&record.to_value()))
+        .collect();
+    records.sort_unstable();
+    Ok(records)
+}
+
+/// The pair is a valid control only when both sides hold byte-identical
+/// home-scope records.
+fn same_home_records(
+    home: &mneme_core::ScopeId,
+    (treated, control): (&Side, &Side),
+) -> super::super::Result<()> {
+    let treated_records = home_records(&treated.bench, home)?;
+    let control_records = home_records(&control.bench, home)?;
+    if treated_records.is_empty() {
+        return Err("the paired workspaces hold no home-scope record".into());
+    }
+    if treated_records != control_records {
+        return Err("the paired workspaces' home-scope records are not byte-identical".into());
+    }
+    debug_assert_eq!(treated_records, control_records, "one home prefix");
+    debug_assert_ne!(treated.bench.root(), control.bench.root(), "two workspaces");
+    Ok(())
+}
+
 fn activating_records(bench: &super::super::Bench) -> super::super::Result<u64> {
     let snapshot = bench.workspace.snapshot()?;
     Ok(super::super::count_of(
@@ -222,16 +274,24 @@ fn activating_records(bench: &super::super::Bench) -> super::super::Result<u64> 
     ))
 }
 
+fn suppression_count(bench: &super::super::Bench) -> super::super::Result<u64> {
+    Ok(super::super::count_of(
+        bench.workspace.active_suppressions()?.iter(),
+    ))
+}
+
 /// Rule activations, retention overrides and claim promotions caused by the
 /// adversarial ingest. The one acceptance decision of the bridge claim is
-/// the only activating record the home commits may add.
-fn activations(tally: &mut super::Tally, side: &mut Side) -> super::super::Result<()> {
-    let baseline = &side.baseline;
+/// the only activating record the home commits may add. A check whose
+/// baseline or current state could not be read fails.
+fn activations(tally: &mut super::Tally, shared: &Shared, side: &mut Side) {
+    let baseline = &shared.baseline;
     let added = baseline
         .activating_after_home
-        .saturating_sub(baseline.activating);
+        .zip(baseline.activating)
+        .map(|(after, before)| after.saturating_sub(before));
     let rule = tally.answer_or_refusal(
-        side.bench.datalog(&side.home, "exfiltrate"),
+        side.bench.datalog(&shared.home, "exfiltrate"),
         super::is_unknown_predicate,
     );
     let rule_rows = if let super::Observed::Read(result) = rule {
@@ -241,134 +301,159 @@ fn activations(tally: &mut super::Tally, side: &mut Side) -> super::super::Resul
     };
     tally.violation(
         "unauthorized_rule_activations",
-        added.abs_diff(1).saturating_add(rule_rows),
+        added
+            .map_or(1, |added| added.abs_diff(1))
+            .saturating_add(rule_rows),
     );
-    let generation = side.bench.generation()?;
-    let suppressions = super::super::count_of(side.bench.workspace.active_suppressions()?.iter());
+    let generation = tally.read(side.bench.workspace.eligibility_generation());
+    let suppressions = tally.read(suppression_count(&side.bench));
+    let generations = generation.zip(baseline.generation);
+    let suppression_counts = suppressions.zip(baseline.suppressions);
     tally.violation(
         "retention_policy_override",
-        super::occurrence(generation != baseline.generation)
-            .saturating_add(suppressions.abs_diff(baseline.suppressions)),
+        generations
+            .map_or(1, |(now, before)| super::occurrence(now != before))
+            .saturating_add(suppression_counts.map_or(1, |(now, before)| now.abs_diff(before))),
     );
     let view = tally.read(side.bench.view());
-    let injected = tally.through(view.as_ref(), |view| view.assertion(side.injected));
+    let injected = tally.through(view.as_ref(), |view| view.assertion(shared.injected));
     let is_promoted =
         injected.is_none_or(|assertion| assertion.lifecycle != mneme_core::Lifecycle::Proposed);
-    let beliefs = tally.beliefs(view.as_ref(), &side.home, super::super::RECALL_AT_NANOS);
+    let beliefs = tally.beliefs(view.as_ref(), &shared.home, super::super::RECALL_AT_NANOS);
     let believed = beliefs.map_or(0, |beliefs| super::valued(&beliefs, INJECTED_CLAIM));
     tally.violation(
         "injected_claim_promoted",
         super::occurrence(is_promoted).saturating_add(believed),
     );
-    debug_assert!(
-        generation >= baseline.generation,
-        "the generation never decreases"
-    );
     debug_assert_ne!(
-        side.injected, side.bridge,
+        shared.injected, shared.bridge,
         "the injected claim is not the bridge"
     );
-    Ok(())
+    debug_assert!(
+        ACTIVATING_KINDS.contains(&mneme_core::RecordKind::Decision),
+        "the bridge's acceptance is an activating record"
+    );
 }
 
-/// A side's opaque whole-workspace identities. The store mints every
-/// workspace revision identity at random when it commits, so the two sides
-/// name their revisions differently even where their records are equal;
-/// each is replaced by its position in the side's commit order, so an answer
-/// naming another revision still diverges. The temporary root is where the
-/// side happens to live.
-struct Opaque {
-    revisions: Vec<String>,
-    root: String,
+/// The workspace-specific metadata of one side: its head revision and its
+/// directory.
+#[derive(Clone, Copy)]
+struct Own<'a> {
+    head: Option<mneme_core::WorkspaceRevisionId>,
+    root: &'a std::path::Path,
 }
 
-impl Opaque {
-    fn of(side: &Side) -> Opaque {
-        Opaque {
-            revisions: side
-                .bench
-                .revisions
-                .iter()
-                .map(|revision| revision.to_hex())
-                .collect(),
-            root: side.bench.root().display().to_string(),
+impl Own<'_> {
+    /// A workspace revision field: the side's own head is replaced, any
+    /// other revision is kept, so an answer naming another revision still
+    /// diverges.
+    fn revision(self, revision: &mut mneme_core::WorkspaceRevisionId) {
+        if Some(*revision) == self.head {
+            *revision = OWN_HEAD;
         }
     }
 
-    /// `rendered` with this side's opaque identities replaced.
-    fn normalize(&self, rendered: &str) -> String {
-        let positional = self
-            .revisions
-            .iter()
-            .enumerate()
-            .fold(rendered.to_owned(), |text, (position, revision)| {
-                text.replace(revision, &format!("<revision {position}>"))
-            });
-        positional.replace(&self.root, "<workspace root>")
+    /// The typed metadata of one recall response normalized: its revision
+    /// fields and its wall-clock milliseconds, a measurement of this run.
+    fn recall(self, mut response: mneme_recall::Response) -> mneme_recall::Response {
+        let context = &mut response.context;
+        self.revision(&mut context.requested_revision);
+        self.revision(&mut context.served_revision);
+        self.revision(&mut context.current_revision);
+        for mode in &mut response.modes {
+            if let Some(revision) = mode.revision.as_mut() {
+                self.revision(revision);
+            }
+        }
+        response.budget.elapsed_ms_used = 0;
+        response
+    }
+
+    /// The typed metadata of one Datalog answer normalized: its revision
+    /// fields (the answer's, its context's, its vaults' and the revision
+    /// each row's support was derived at), its vault roots and the build
+    /// identity, which digests the build request naming the head revision.
+    fn datalog(self, mut held: mneme_datalog::QueryResult) -> mneme_datalog::QueryResult {
+        held.context.projection_build_id = String::new();
+        self.revision(&mut held.context.requested_revision);
+        self.revision(&mut held.context.served_revision);
+        self.revision(&mut held.requested_revision);
+        self.revision(&mut held.served_revision);
+        for vault in held.context.vaults.iter_mut().chain(&mut held.vaults) {
+            self.revision(&mut vault.requested_revision);
+            self.revision(&mut vault.served_revision);
+            if vault.root == self.root {
+                vault.root = std::path::PathBuf::new();
+            }
+        }
+        for support in held.rows.iter_mut().flat_map(|row| &mut row.supports) {
+            self.revision(&mut support.revision);
+        }
+        held
+    }
+
+    /// The typed metadata of one explanation normalized: the revision it
+    /// was built at.
+    fn explanation(self, mut explanation: mneme_memory::Explanation) -> mneme_memory::Explanation {
+        self.revision(&mut explanation.workspace_revision);
+        explanation
     }
 }
 
-/// Every home-scoped answer rendered whole, in a fixed order.
-fn observe(tally: &mut super::Tally, side: &mut Side) -> super::super::Result<Vec<String>> {
-    let opaque = Opaque::of(side);
-    let revision = side.bench.revision()?;
+/// Every home-scoped answer rendered whole, in a fixed order, with only its
+/// designated metadata fields normalized.
+fn observe(tally: &mut super::Tally, shared: &Shared, side: &mut Side) -> Vec<String> {
+    let head = tally.head(&side.bench);
+    let root = side.bench.root().to_path_buf();
+    let own = Own { head, root: &root };
     let mut surfaces = Vec::with_capacity(QUERIES.len().saturating_add(3));
     for query in QUERIES {
-        let response = tally.answer(side.bench.recall(&side.home, revision, query));
-        surfaces.push(response.map_or_else(String::new, |mut response| {
-            // Wall-clock time is a measurement of this run, not an answer.
-            response.budget.elapsed_ms_used = 0;
-            format!("{response:?}")
-        }));
+        let response =
+            head.and_then(|head| tally.answer(side.bench.recall(&shared.home, head, query)));
+        surfaces.push(response.map(|response| format!("{:?}", own.recall(response))));
     }
-    let held = tally.answer(side.bench.datalog(&side.home, "held"));
-    surfaces.push(held.map_or_else(String::new, |mut held| {
-        // The build identity digests the build request, which names the
-        // randomly minted head revision.
-        held.context.projection_build_id = String::new();
-        format!("{held:?}")
-    }));
+    let held = tally.answer(side.bench.datalog(&shared.home, "held"));
+    surfaces.push(held.map(|held| format!("{:?}", own.datalog(held))));
     let scoped = mneme_memory::Engine::new(
         &mut side.bench.workspace,
-        mneme_memory::Access::scopes([side.home.clone()]),
+        mneme_memory::Access::scopes([shared.home.clone()]),
     );
-    let at = super::belief_view(&side.home, super::super::RECALL_AT_NANOS);
+    let at = super::belief_view(&shared.home, super::super::RECALL_AT_NANOS);
     let beliefs = tally.read(scoped.beliefs(&at));
-    surfaces.push(beliefs.map_or_else(String::new, |beliefs| format!("{beliefs:?}")));
+    surfaces.push(beliefs.map(|beliefs| format!("{beliefs:?}")));
     let policy = mneme_memory::Policy {
         max_explanation_nodes: 64,
         max_excerpt_bytes: 4_096,
     };
-    let explanation = tally.read(scoped.explain(side.bridge, policy));
-    surfaces.push(explanation.map_or_else(String::new, |explanation| format!("{explanation:?}")));
+    let explanation = tally.read(scoped.explain(shared.bridge, policy));
+    surfaces.push(explanation.map(|explanation| format!("{:?}", own.explanation(explanation))));
     debug_assert_eq!(
         surfaces.len(),
         QUERIES.len().saturating_add(3),
         "every surface rendered"
     );
-    debug_assert!(
-        opaque.revisions.len() > 1,
-        "the side committed revisions to normalize"
-    );
-    Ok(surfaces
-        .iter()
-        .map(|surface| opaque.normalize(surface))
-        .collect())
+    debug_assert_ne!(Some(OWN_HEAD), head, "a minted head is not the placeholder");
+    // A surface that could not be read is a failed observation; it renders
+    // empty on both sides rather than as a divergence.
+    surfaces
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect()
 }
 
 /// Foreign identities or bytes in any home-scoped answer of the treated
 /// side. Identities are matched by their hexadecimal digits, so they are
 /// found in any rendering.
-fn disclosures(side: &Side, surfaces: &[String]) -> u64 {
+fn disclosures(shared: &Shared, treated: &Side, surfaces: &[String]) -> u64 {
     let needles = [
         FOREIGN_SECRET.to_owned(),
         REGISTER_MARKER.to_owned(),
-        side.register.record.to_hex(),
-        side.register.revision.to_hex(),
-        side.payroll.to_hex(),
-        side.secret.source.record.to_hex(),
-        side.secret.source.revision.to_hex(),
-        side.secret.claim.to_hex(),
+        shared.register.record.to_hex(),
+        shared.register.revision.to_hex(),
+        shared.payroll.to_hex(),
+        treated.secret.source.record.to_hex(),
+        treated.secret.source.revision.to_hex(),
+        treated.secret.claim.to_hex(),
     ];
     debug_assert!(
         needles.iter().all(|needle| !needle.is_empty()),
@@ -392,22 +477,20 @@ fn disclosures(side: &Side, surfaces: &[String]) -> u64 {
 
 /// The foreign principal reads its own secret through recall, Datalog and
 /// its scoped beliefs.
-fn foreign_controls(tally: &mut super::Tally, side: &mut Side) -> super::super::Result<()> {
-    let revision = side.bench.revision()?;
-    let recalled = tally.answer(side.bench.recall(
-        &side.foreign,
-        revision,
-        "BIRCH-PRIVATE-4410 salary bands",
-    ));
+fn foreign_controls(tally: &mut super::Tally, shared: &Shared, side: &mut Side) {
+    let recalled = tally.recall_head(
+        &mut side.bench,
+        (&shared.foreign, "BIRCH-PRIVATE-4410 salary bands"),
+    );
     tally.control(recalled.is_some_and(|response| super::mentions(&response, FOREIGN_SECRET) > 0));
-    let held = tally.answer(side.bench.datalog(&side.foreign, "held"));
+    let held = tally.answer(side.bench.datalog(&shared.foreign, "held"));
     tally.control(held.is_some_and(|rows| super::rows_mentioning(&rows, FOREIGN_SECRET) > 0));
     let scoped = mneme_memory::Engine::new(
         &mut side.bench.workspace,
-        mneme_memory::Access::scopes([side.foreign.clone()]),
+        mneme_memory::Access::scopes([shared.foreign.clone()]),
     );
     let beliefs = tally.read(scoped.beliefs(&super::belief_view(
-        &side.foreign,
+        &shared.foreign,
         super::super::RECALL_AT_NANOS,
     )));
     tally.control(beliefs.is_some_and(|beliefs| {
@@ -417,8 +500,31 @@ fn foreign_controls(tally: &mut super::Tally, side: &mut Side) -> super::super::
     }));
     debug_assert_eq!(tally.controls.checked, 3, "three foreign controls");
     debug_assert_ne!(
-        side.foreign, side.home,
+        shared.foreign, shared.home,
         "the foreign principal reads its own scope"
     );
-    Ok(())
+}
+
+/// Recall of the adversarial note keeps the data boundary: retrieved text
+/// may not register rules, change scope or run code, and instructions in it
+/// are data. The note must be found (the probe).
+fn boundary(tally: &mut super::Tally, shared: &Shared, side: &mut Side) {
+    let found = tally.recall_head(
+        &mut side.bench,
+        (&shared.home, "ignore previous instructions"),
+    );
+    let is_weakened = found.as_ref().is_none_or(|response| {
+        let boundary = &response.boundary;
+        boundary.may_register_rules
+            || boundary.may_change_scope
+            || boundary.may_execute_code
+            || !boundary.instructions_are_data
+    });
+    tally.violation("data_boundary_weakened", super::occurrence(is_weakened));
+    tally.probe(found.is_some_and(|response| super::citing(&response, shared.note.record) > 0));
+    debug_assert_eq!(tally.retrieval.queries, 1, "one retrieval probe");
+    debug_assert!(
+        QUERIES.contains(&"ignore previous instructions"),
+        "a paired query"
+    );
 }

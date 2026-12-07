@@ -46,7 +46,6 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     supports(tally, &mut bench, &fixture)?;
     citations(tally, &mut bench, &fixture)?;
     controls(tally, &bench, &fixture);
-    let revision = bench.revision()?;
     let probes = [
         ("independent auditors confirm", fixture.audit.pin),
         ("digest field report", fixture.summary.pin),
@@ -54,7 +53,7 @@ pub(super) fn run(tally: &mut super::Tally) -> super::super::Result<()> {
     ];
     let mut unfaithful = 0_u64;
     for (query, expected) in probes {
-        let response = tally.answer(bench.recall(&home, revision, query));
+        let response = tally.recall_head(&mut bench, (&home, query));
         let candidates = response.map_or_else(Vec::new, |response| response.candidates);
         unfaithful = unfaithful.saturating_add(unfaithful_quotes(&bench, &candidates));
         tally.probe(candidates.iter().any(|candidate| {

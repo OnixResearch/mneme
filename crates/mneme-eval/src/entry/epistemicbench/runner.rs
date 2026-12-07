@@ -10,11 +10,13 @@
 //! every dimension, check, operation, control and sample the specification
 //! requires must be present exactly once with its required count, and every
 //! total and verdict must follow from its parts. Values that cannot follow
-//! from the reported run are refused: a one-sample operation whose
-//! percentiles differ or whose rate is not one per that sample's time,
-//! missed exact-set probes the dimension does not count as violations, a
-//! harness version or engine revision that is not an exact identity, and
-//! unexecuted axes that disagree with the comparator statuses. It also
+//! from the reported run are refused: percentiles that differ where the
+//! nearest ranks of the operation's sample count coincide, a one-sample
+//! operation whose rate is not one per that sample's time, missed exact-set
+//! probes the dimension does not count as violations, a harness version
+//! that is not exact SemVer, a harness digest that is not BLAKE3, an engine
+//! revision that is not a full commit, and unexecuted axes that disagree
+//! with the comparator statuses. It also
 //! recomputes both digests. The embedded `report_digest` detects accidental change relative
 //! to itself; it cannot authenticate a report, because whoever edits a
 //! report can recompute it. [`verify_against`] adds the authenticity check:
@@ -190,7 +192,7 @@ pub fn verify(report: &super::schema::Report) -> Vec<String> {
 /// independently of the report file.
 pub fn verify_against(report: &super::schema::Report, trusted: &str) -> Vec<String> {
     let mut defects = verify(report);
-    if !super::comparators::is_digest(trusted) {
+    if !super::specification::is_blake3_digest(trusted) {
         defects.push(format!(
             "the trusted digest {trusted:?} is not a blake3: digest"
         ));
@@ -224,7 +226,7 @@ fn spec_checks(spec: &super::specification::SuiteSpec) -> [(bool, &'static str);
         .map(|dimension| dimension.name)
         .collect();
     let corpus = super::scaling::Corpus { seed: spec.seed };
-    let is_digest = super::comparators::is_digest;
+    let is_blake3 = super::specification::is_blake3_digest;
     debug_assert_eq!(
         names.len(),
         super::roster::DIMENSIONS.len(),
@@ -262,10 +264,13 @@ fn spec_checks(spec: &super::specification::SuiteSpec) -> [(bool, &'static str);
             "an exact SemVer harness crate version",
         ),
         (
-            is_digest(&spec.harness.source_digest),
-            "a harness source digest",
+            is_blake3(&spec.harness.source_digest),
+            "a blake3: harness source digest",
         ),
-        (is_digest(&spec.harness.lock_digest), "a lockfile digest"),
+        (
+            is_blake3(&spec.harness.lock_digest),
+            "a blake3: lockfile digest",
+        ),
         (
             super::specification::is_commit(&spec.engine),
             "a full engine commit revision",
@@ -435,7 +440,7 @@ fn operation_defects(
         operation.ops_per_sec,
     ];
     let is_ordered = operation.p50_ns <= operation.p95_ns && operation.p95_ns <= operation.p99_ns;
-    let is_derivable = operation.samples != 1 || is_single_sample_consistent(operation);
+    let is_derivable = operation.samples != 1 || is_single_sample_rate(operation);
     let checks = [
         (operation.operation == name, "is not the roster's operation"),
         (
@@ -453,8 +458,12 @@ fn operation_defects(
         ),
         (is_ordered, "has percentiles out of order"),
         (
+            is_rank_consistent(operation),
+            "has unequal percentiles where its sample count's nearest ranks coincide",
+        ),
+        (
             is_derivable,
-            "has one sample, yet its percentiles differ or its rate is not one per that sample's time",
+            "has one sample, yet its rate is not one per that sample's time",
         ),
     ];
     let defects: Vec<String> = checks
@@ -467,14 +476,40 @@ fn operation_defects(
     defects
 }
 
-/// Whether a one-sample operation reports what one sample determines: every
-/// percentile is that sample, and the rate is one operation per its time.
-fn is_single_sample_consistent(operation: &super::schema::OperationCost) -> bool {
+/// Whether a one-sample operation reports the rate one sample determines:
+/// one operation per its time.
+fn is_single_sample_rate(operation: &super::schema::OperationCost) -> bool {
     let rate = operation
         .p50_ns
         .and_then(|nanos| NANOS_PER_SECOND.checked_div(nanos));
-    let is_flat = operation.p50_ns == operation.p95_ns && operation.p95_ns == operation.p99_ns;
-    is_flat && operation.ops_per_sec == rate
+    operation.ops_per_sec == rate
+}
+
+/// The 1-based nearest rank of the `per_mille` quantile among `count`
+/// samples: `max(1, ceil(count * per_mille / 1000))`, the rank
+/// [`crate::entry::scalingstages::profiler::nearest_rank`] selects.
+fn nearest_rank((count, per_mille): (u64, u64)) -> Option<u64> {
+    count
+        .checked_mul(per_mille)
+        .map(|scaled| scaled.div_ceil(1_000).max(1))
+}
+
+/// Whether the percentiles agree wherever the nearest ranks the sample
+/// count gives them select the same sample: p50 and p95, and p95 and p99,
+/// must then be equal (with one sample, all three are that sample).
+fn is_rank_consistent(operation: &super::schema::OperationCost) -> bool {
+    let rank = |per_mille| nearest_rank((operation.samples, per_mille));
+    let ranks = [rank(500), rank(950), rank(990)];
+    let figures = [operation.p50_ns, operation.p95_ns, operation.p99_ns];
+    debug_assert!(
+        ranks.is_sorted(),
+        "a higher quantile never has a lower rank"
+    );
+    debug_assert_eq!(ranks.len(), figures.len(), "one rank per percentile");
+    ranks
+        .windows(2)
+        .zip(figures.windows(2))
+        .all(|(ranks, figures)| ranks.first() != ranks.last() || figures.first() == figures.last())
 }
 
 /// Nanoseconds in one second.
@@ -575,11 +610,19 @@ fn one_comparator_defects(
     descriptor: &super::comparators::Descriptor,
 ) -> Vec<String> {
     let name = &comparator.name;
-    let misnamed = (*name != descriptor.name)
-        .then(|| format!("{name}: expected comparator {}", descriptor.name));
-    misnamed
+    // A comparator that is not the registered one is refused by name alone,
+    // before any of its untrusted fields is bound into a receipt.
+    if *name != descriptor.name {
+        return vec![format!(
+            "{}: expected comparator {}",
+            name.escape_debug(),
+            descriptor.name
+        )];
+    }
+    debug_assert!(!name.is_empty(), "a registered comparator is named");
+    debug_assert_eq!(name, descriptor.name, "the entry is the registered one");
+    super::comparators::defect(comparator, descriptor)
         .into_iter()
-        .chain(super::comparators::defect(comparator, descriptor))
         .chain(execution_defects(report, comparator))
         .collect()
 }
@@ -621,4 +664,66 @@ fn total_defects(report: &super::schema::Report) -> Vec<String> {
         defects.push("the overall verdict contradicts the violations".to_owned());
     }
     defects
+}
+
+#[cfg(test)]
+mod tests {
+    /// A measured operation of `samples` samples with the given percentiles.
+    fn operation(
+        samples: u64,
+        (p50, p95, p99): (u64, u64, u64),
+    ) -> super::super::schema::OperationCost {
+        super::super::schema::OperationCost {
+            operation: "retraction".to_owned(),
+            cache: "none".to_owned(),
+            samples,
+            p50_ns: Some(p50),
+            p95_ns: Some(p95),
+            p99_ns: Some(p99),
+            ops_per_sec: Some(1),
+        }
+    }
+
+    #[test]
+    fn nearest_ranks_follow_the_profiler() -> Result<(), std::num::TryFromIntError> {
+        let samples: Vec<u64> = (1..=101).collect();
+        for count in [1_u64, 2, 5, 10, 19, 20, 21, 100, 101] {
+            let first = samples.get(..usize::try_from(count)?).unwrap_or_default();
+            for per_mille in [500, 950, 990] {
+                let profiled =
+                    crate::entry::scalingstages::profiler::nearest_rank(first, per_mille);
+                assert_eq!(
+                    super::nearest_rank((count, per_mille)),
+                    profiled,
+                    "{count} {per_mille}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn equal_p95_and_p99_on_five_samples_are_consistent() {
+        assert!(super::is_rank_consistent(&operation(5, (3, 5, 5))));
+    }
+
+    #[test]
+    fn a_p99_one_above_p95_on_five_samples_is_refused() {
+        let defects = super::operation_defects(
+            "tier 5",
+            &operation(5, (3, 5, 6)),
+            (("retraction", "none"), 5),
+        );
+        assert!(
+            defects
+                .iter()
+                .any(|defect| defect.contains("nearest ranks")),
+            "{defects:?}"
+        );
+    }
+
+    #[test]
+    fn percentiles_of_distinct_ranks_may_differ() {
+        assert!(super::is_rank_consistent(&operation(100, (50, 95, 99))));
+    }
 }

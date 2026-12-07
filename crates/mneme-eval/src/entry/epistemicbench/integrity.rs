@@ -24,6 +24,15 @@
 //! a control whose known answer was not observed is counted as
 //! [`super::roster::CONTROL_FAILED`], so a regression that breaks a read path
 //! fails its dimension instead of improving it.
+//!
+//! Every read a dimension makes to observe the outcome goes through its
+//! [`Tally`], the workspace's head revision and eligibility generation
+//! included, so a failed observation is counted and the dimension still
+//! finishes. A check whose prerequisite read failed fails too where it is a
+//! yes-or-no check, and otherwise counts nothing beyond the failed
+//! observation. Only building a dimension's fixture (creating a workspace
+//! and committing or retracting its records) returns an error: a fixture that
+//! could not be built measured nothing, and the run stops.
 
 mod bitemporal;
 mod corroboration;
@@ -51,7 +60,7 @@ trait Executed {
 
 impl Executed for mneme_recall::Response {
     fn is_complete(&self) -> bool {
-        self.status == mneme_recall::Execution::Complete && !self.context.stale
+        super::is_complete_recall(self)
     }
 }
 
@@ -173,6 +182,23 @@ impl Tally {
         self.read(read(view))
     }
 
+    /// The current head revision of `bench`'s workspace.
+    fn head(&mut self, bench: &super::Bench) -> Option<mneme_core::WorkspaceRevisionId> {
+        self.read(bench.workspace.current_revision())
+    }
+
+    /// Lexical recall for `query` in `scope` at the current head of
+    /// `bench`'s workspace; a head that could not be read is the one failed
+    /// observation.
+    fn recall_head(
+        &mut self,
+        bench: &mut super::Bench,
+        (scope, query): (&mneme_core::ScopeId, &str),
+    ) -> Option<mneme_recall::Response> {
+        let revision = self.head(bench)?;
+        self.answer(bench.recall(scope, revision, query))
+    }
+
     /// The beliefs at `at` in `scope` through `view`.
     fn beliefs(
         &mut self,
@@ -290,6 +316,8 @@ pub fn run() -> super::Result<Vec<super::schema::DimensionResult>> {
         .collect()
 }
 
+/// Run one dimension. An error is a fixture that could not be built; every
+/// observation failure was counted by the dimension's tally instead.
 fn measure(
     roster: &'static super::roster::Dimension,
     runner: Runner,
