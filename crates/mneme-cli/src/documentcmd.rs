@@ -1,6 +1,7 @@
 //! Source-first document commands.
 
 mod pathpattern;
+mod stage;
 
 /// Execute one document command.
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
@@ -77,6 +78,10 @@ fn invalid_document_command() -> crate::CliError {
 pub(crate) struct ImportArgs {
     root: std::path::PathBuf,
     path: String,
+    /// Stage bytes from an external file into the workspace working tree before
+    /// importing (or validate those bytes directly when `--dry-run` is set).
+    #[arg(long)]
+    from_file: Option<std::path::PathBuf>,
     #[arg(long)]
     scope: String,
     #[arg(long)]
@@ -91,12 +96,24 @@ pub(crate) struct ImportArgs {
     dry_run: bool,
 }
 
+enum ImportMode {
+    DryRun,
+    Commit,
+}
+
 impl ImportArgs {
-    fn open_workspace(&self) -> Result<mneme_store::Workspace, crate::CliError> {
+    fn mode(&self) -> ImportMode {
         if self.dry_run {
-            open_read_only(&self.root)
+            ImportMode::DryRun
         } else {
-            open(&self.root)
+            ImportMode::Commit
+        }
+    }
+
+    fn open_workspace(&self) -> Result<mneme_store::Workspace, crate::CliError> {
+        match self.mode() {
+            ImportMode::DryRun => open_read_only(&self.root),
+            ImportMode::Commit => open(&self.root),
         }
     }
 
@@ -122,22 +139,63 @@ impl ImportArgs {
 }
 
 fn run_import(args: ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    let is_dry_run = args.dry_run;
+    if args.from_file.is_some() {
+        return run_import_from_file(args);
+    }
+    let mode = args.mode();
     let mut workspace = args.open_workspace()?;
     let request = args.into_request(&workspace)?;
     let mut documents = mneme_doc::Documents::new(&mut workspace);
-    if is_dry_run {
-        let validated = documents
-            .validate_working_file(request)
-            .map_err(document_error)?;
-        // A dry run of a document the real import would reject must not exit
-        // successfully, or an operator reads "validation succeeded".
-        return print_invalid(&validated);
+    match mode {
+        ImportMode::DryRun => {
+            let validated = documents
+                .validate_working_file(request)
+                .map_err(document_error)?;
+            // A dry run of a document the real import would reject must not exit
+            // successfully, or an operator reads "validation succeeded".
+            print_invalid(&validated)
+        }
+        ImportMode::Commit => {
+            let revision = documents
+                .import_working_file(request)
+                .map_err(document_error)?;
+            print(&revision_json(&revision))
+        }
     }
-    let revision = documents
-        .import_working_file(request)
-        .map_err(document_error)?;
-    print(&revision_json(&revision))
+}
+
+fn run_import_from_file(mut args: ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let Some(source) = args.from_file.take() else {
+        return Err(invalid_document_command());
+    };
+    let relative = stage::validate_logical_path(&args.path)?;
+    let bytes = stage::read_external_source(&source)?;
+    let mode = args.mode();
+    let mut workspace = args.open_workspace()?;
+    let target = stage::resolve_working_target(workspace.root(), &relative, &args.path)?;
+    let request = args.into_request(&workspace)?;
+    if request.actor.trim().is_empty() || request.idempotency_key.trim().is_empty() {
+        return Err(crate::CliError::Message(
+            "actor and idempotency key are required".to_owned(),
+        ));
+    }
+    match mode {
+        ImportMode::DryRun => {
+            let documents = mneme_doc::Documents::new(&mut workspace);
+            let validated = documents
+                .validate_source(request, &bytes)
+                .map_err(document_error)?;
+            print_invalid(&validated)
+        }
+        ImportMode::Commit => {
+            stage::publish_if_distinct(workspace.root(), &request.path, &source, &target, &bytes)?;
+            let mut documents = mneme_doc::Documents::new(&mut workspace);
+            let revision = documents
+                .import_working_file(request)
+                .map_err(document_error)?;
+            print(&revision_json(&revision))
+        }
+    }
 }
 
 fn run_import_batch(

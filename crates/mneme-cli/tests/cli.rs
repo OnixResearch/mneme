@@ -780,6 +780,267 @@ fn document_import_dry_run_fails_for_an_invalid_document() {
 }
 
 #[test]
+fn document_import_from_file_stages_imports_and_replays_idempotently() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let external_dir = tempfile::tempdir().expect("external source dir");
+    let external_file = external_dir.path().join("90-wave-note.adoc");
+    let source =
+        "= External Vault Note\n\n[[ext-anchor]]\nStaged directly from an external repo.\n";
+    std::fs::write(&external_file, source).expect("write external source");
+    let external_text = external_file.to_str().expect("utf8 external path");
+
+    let working_target = root.join("working/docs/vault/note.adoc");
+    assert!(!working_target.exists());
+
+    let imported = run(&[
+        "document",
+        "import",
+        "--from-file",
+        external_text,
+        root_text,
+        "docs/vault/note.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "from-file-1",
+    ]);
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    let first: serde_json::Value =
+        serde_json::from_str(&stdout(&imported)).expect("first from-file import JSON");
+    assert_eq!(first["path"], "docs/vault/note.adoc");
+    assert_eq!(first["anchors"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        std::fs::read_to_string(&working_target).expect("staged working file"),
+        source
+    );
+
+    let doc_id = first["documentId"]
+        .as_str()
+        .expect("document id")
+        .to_owned();
+    let preview = run(&["document", "preview", root_text, &doc_id]);
+    assert!(preview.status.success(), "{}", stderr(&preview));
+    let preview: serde_json::Value = serde_json::from_str(&stdout(&preview)).expect("preview JSON");
+    assert_eq!(preview["sourceAvailable"], true);
+    assert!(
+        preview["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("Staged directly from an external repo"))
+    );
+
+    // Repeating with the same idempotency key replays the committed revision.
+    let replayed = run(&[
+        "document",
+        "import",
+        "--from-file",
+        external_text,
+        root_text,
+        "docs/vault/note.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "from-file-1",
+    ]);
+    assert!(replayed.status.success(), "{}", stderr(&replayed));
+    let second: serde_json::Value =
+        serde_json::from_str(&stdout(&replayed)).expect("replayed from-file import JSON");
+    assert_eq!(second["documentId"], first["documentId"]);
+    assert_eq!(second["documentRevision"], first["documentRevision"]);
+    assert_eq!(second["workspaceRevision"], first["workspaceRevision"]);
+    assert_eq!(second["sequence"], first["sequence"]);
+
+    // Pointing --from-file at the exact same working file skips overwriting and imports cleanly.
+    let working_text = working_target.to_str().expect("utf8 working target");
+    let same_file = run(&[
+        "document",
+        "import",
+        "--from-file",
+        working_text,
+        root_text,
+        "docs/vault/note.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "from-file-same",
+    ]);
+    assert!(same_file.status.success(), "{}", stderr(&same_file));
+    let third: serde_json::Value =
+        serde_json::from_str(&stdout(&same_file)).expect("same-file import JSON");
+    assert_eq!(third["documentId"], first["documentId"]);
+    assert_eq!(
+        std::fs::read_to_string(&working_target).expect("working file intact"),
+        source
+    );
+}
+
+#[test]
+fn document_import_from_file_rejects_path_traversal_and_invalid_sources() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let external_dir = tempfile::tempdir().expect("external source dir");
+    let external_file = external_dir.path().join("note.adoc");
+    std::fs::write(&external_file, "= Safe Note\n\nBody.\n").expect("write external source");
+    let external_text = external_file.to_str().expect("utf8 external path");
+
+    for bad_path in ["../escape.adoc", "docs/../escape.adoc", "/abs/path.adoc"] {
+        let output = run(&[
+            "document",
+            "import",
+            "--from-file",
+            external_text,
+            root_text,
+            bad_path,
+            "--scope",
+            "project:cedar",
+            "--actor",
+            "cli-doc-author",
+            "--idempotency-key",
+            "bad-path-key",
+        ]);
+        assert!(
+            !output.status.success(),
+            "expected failure for bad path {bad_path:?}"
+        );
+    }
+    assert!(!root.join("escape.adoc").exists());
+    assert!(!root.join("working/docs").exists());
+
+    // Missing --from-file fails cleanly without creating working directories.
+    let missing_file = external_dir.path().join("does-not-exist.adoc");
+    let missing_output = run(&[
+        "document",
+        "import",
+        "--from-file",
+        missing_file.to_str().expect("utf8 missing path"),
+        root_text,
+        "docs/missing.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "missing-source-key",
+    ]);
+    assert!(!missing_output.status.success());
+    assert!(!root.join("working/docs/missing.adoc").exists());
+
+    // Passing a directory as --from-file fails cleanly.
+    let dir_output = run(&[
+        "document",
+        "import",
+        "--from-file",
+        external_dir.path().to_str().expect("utf8 dir path"),
+        root_text,
+        "docs/dir.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "dir-source-key",
+    ]);
+    assert!(!dir_output.status.success());
+    assert!(!root.join("working/docs/dir.adoc").exists());
+}
+
+#[test]
+fn document_import_from_file_dry_run_validates_without_mutating_working() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let external_dir = tempfile::tempdir().expect("external source dir");
+
+    // 1. Valid external file with absent working path does not create working files.
+    let valid_ext = external_dir.path().join("dry.adoc");
+    std::fs::write(
+        &valid_ext,
+        "= Dry Run Title\n\nValidated without staging.\n",
+    )
+    .expect("write dry source");
+    let dry_new = run(&[
+        "document",
+        "import",
+        "--from-file",
+        valid_ext.to_str().expect("utf8 dry path"),
+        root_text,
+        "docs/dry.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "dry-new-key",
+        "--dry-run",
+    ]);
+    assert!(dry_new.status.success(), "{}", stderr(&dry_new));
+    let validated: serde_json::Value =
+        serde_json::from_str(&stdout(&dry_new)).expect("dry-run JSON");
+    assert_eq!(validated["valid"], true);
+    assert_eq!(validated["title"], "Dry Run Title");
+    assert!(!root.join("working/docs/dry.adoc").exists());
+
+    // 2. Existing working file is not overwritten when validating a newer external file.
+    std::fs::create_dir_all(root.join("working/docs")).expect("working docs dir");
+    let existing = root.join("working/docs/existing.adoc");
+    std::fs::write(&existing, "= Existing Title\n\nOriginal content.\n")
+        .expect("write existing working file");
+    let dry_existing = run(&[
+        "document",
+        "import",
+        "--from-file",
+        valid_ext.to_str().expect("utf8 dry path"),
+        root_text,
+        "docs/existing.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "dry-existing-key",
+        "--dry-run",
+    ]);
+    assert!(dry_existing.status.success(), "{}", stderr(&dry_existing));
+    let validated_existing: serde_json::Value =
+        serde_json::from_str(&stdout(&dry_existing)).expect("dry-run existing JSON");
+    assert_eq!(validated_existing["valid"], true);
+    assert_eq!(validated_existing["title"], "Dry Run Title");
+    assert_eq!(
+        std::fs::read_to_string(&existing).expect("existing unchanged"),
+        "= Existing Title\n\nOriginal content.\n"
+    );
+
+    // 3. Invalid external file fails with exit code 2 without creating a working file.
+    let bad_ext = external_dir.path().join("bad.adoc");
+    std::fs::write(&bad_ext, [0xff_u8, 0xfe]).expect("write invalid source");
+    let dry_bad = run(&[
+        "document",
+        "import",
+        "--from-file",
+        bad_ext.to_str().expect("utf8 bad path"),
+        root_text,
+        "docs/bad-ext.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "dry-bad-key",
+        "--dry-run",
+    ]);
+    assert_eq!(dry_bad.status.code(), Some(2), "{}", stderr(&dry_bad));
+    let validated_bad: serde_json::Value =
+        serde_json::from_str(&stdout(&dry_bad)).expect("dry-run invalid JSON");
+    assert_eq!(validated_bad["valid"], false);
+    assert!(!root.join("working/docs/bad-ext.adoc").exists());
+}
+
+#[test]
 fn workspace_restore_refuses_reads_until_the_ledger_applies() {
     let (temp, root) = seed_workspace();
     let root_text = root.to_str().expect("utf8 root");

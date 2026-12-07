@@ -911,7 +911,7 @@ pub(crate) struct BenchmarkArgs {
 // Every parsed document subcommand requires its own handler.
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum DocumentCmd {
-    /// Validate or import the exact current working file.
+    /// Validate or import a working file (optionally staging from `--from-file`).
     Import(documentcmd::ImportArgs),
     /// Import many working files as one atomic workspace revision.
     ///
