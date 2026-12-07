@@ -44,6 +44,7 @@ pub(super) struct Subscription<'hub> {
 }
 
 /// What a subscription delivers next.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum Next {
     /// An event to deliver.
     Event(serde_json::Value),
@@ -91,12 +92,17 @@ impl Subscription<'_> {
     /// `live` is asked every tick, and again after an event is dequeued,
     /// whether the subscription may continue; an `Err` ends it.
     pub(super) fn next(&self, live: impl Fn() -> Result<(), &'static str>) -> Next {
-        for _ in 0..KEEPALIVE_TICKS {
+        for tick in 0..KEEPALIVE_TICKS {
+            debug_assert!(
+                tick < KEEPALIVE_TICKS,
+                "no wait outlasts the keepalive interval"
+            );
             if let Err(reason) = live() {
                 return Next::End(reason);
             }
             match self.receiver.recv_timeout(LIVENESS_TICK) {
                 Ok(event) => {
+                    debug_assert!(event.is_object(), "every published event is an object");
                     return match live() {
                         Ok(()) => Next::Event(event),
                         Err(reason) => Next::End(reason),

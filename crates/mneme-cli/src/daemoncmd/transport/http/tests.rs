@@ -21,7 +21,7 @@ fn whole(bytes: &[u8]) -> Result<Option<usize>, u16> {
 
 /// The outcome when the bytes arrive one per read.
 fn trickled(bytes: &[u8]) -> Result<Option<usize>, u16> {
-    let mut received = Vec::new();
+    let mut received = Vec::with_capacity(bytes.len());
     let mut scanned = 0;
     for byte in bytes {
         received.push(*byte);

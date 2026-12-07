@@ -40,24 +40,29 @@ pub(super) enum EncodeError {
     NotCacheable,
 }
 
-/// One cached answer as document text and the byte range of its
-/// request-identity placeholder.
+/// One cached answer as document text, the byte range of its
+/// request-identity placeholder, and the escaped cost of everything around
+/// that placeholder within the budget it was encoded under.
 #[derive(Clone)]
 pub(super) struct Encoded {
     text: std::sync::Arc<str>,
     identity: std::ops::Range<usize>,
+    /// Escaped bytes of the text before and after the identity.
+    frame_bytes: u64,
+    /// The escaped budget every addressed copy must fit.
+    limit_bytes: u64,
 }
 
 impl Encoded {
     /// Encode `value` with its request identity replaced by `placeholder`, at
-    /// most `limit` bytes once escaped.
+    /// most `limit_bytes` once escaped.
     ///
     /// [`EncodeError::NotCacheable`] when the answer carries no request
     /// identity or the placeholder cannot be located exactly once.
     pub(super) fn cacheable(
         value: &mneme_core::Value,
         placeholder: &str,
-        limit: u64,
+        limit_bytes: u64,
     ) -> Result<Self, EncodeError> {
         let entries = value.as_dictionary().ok_or(EncodeError::NotCacheable)?;
         if !entries.keys().any(is_request_id) {
@@ -67,14 +72,28 @@ impl Encoded {
             value,
             request_id: Some(placeholder),
         };
-        let text = write_capped(&document, limit)?;
+        let text = write_capped(&document, limit_bytes)?;
         let mut found = text.match_indices(placeholder);
         let (Some((start, _)), None) = (found.next(), found.next()) else {
             return Err(EncodeError::NotCacheable);
         };
+        let identity = start..start.saturating_add(placeholder.len());
+        debug_assert!(
+            identity.start <= text.len(),
+            "the placeholder starts within the text"
+        );
+        let head = text.get(..identity.start).unwrap_or_default();
+        let tail = text.get(identity.end..).unwrap_or_default();
+        let frame_bytes = escaped_bytes(head).saturating_add(escaped_bytes(tail));
+        debug_assert!(
+            frame_bytes <= limit_bytes,
+            "the encoded frame fit its budget"
+        );
         Ok(Self {
             text: std::sync::Arc::from(text),
-            identity: start..start.saturating_add(placeholder.len()),
+            identity,
+            frame_bytes,
+            limit_bytes,
         })
     }
 
@@ -84,43 +103,147 @@ impl Encoded {
     }
 
     /// The stored document addressed to `request_id`, copied, not re-encoded.
-    pub(super) fn addressed(&self, request_id: &str) -> String {
-        let quoted = serde_json::Value::from(request_id).to_string();
-        let escaped = quoted
-            .get(1..quoted.len().saturating_sub(1))
-            .unwrap_or_default();
+    ///
+    /// [`EncodeError::OverBudget`] when the identity, escaped as the document
+    /// and then the transport carry it, would take the answer past the
+    /// budget it was encoded under; that is decided from the stored frame
+    /// cost and the identity alone, before anything is allocated.
+    pub(super) fn addressed(&self, request_id: &str) -> Result<String, EncodeError> {
+        let (quoted_bytes, carried_bytes) = identity_cost(request_id);
+        if self.frame_bytes.saturating_add(carried_bytes) > self.limit_bytes {
+            return Err(EncodeError::OverBudget);
+        }
         let head = self.text.get(..self.identity.start).unwrap_or_default();
         let tail = self.text.get(self.identity.end..).unwrap_or_default();
-        let mut text = String::with_capacity(
-            head.len()
-                .saturating_add(escaped.len())
-                .saturating_add(tail.len()),
-        );
+        let capacity_bytes = usize::try_from(quoted_bytes)
+            .map_err(|_| EncodeError::OverBudget)?
+            .saturating_add(head.len())
+            .saturating_add(tail.len());
+        let mut text = String::with_capacity(capacity_bytes);
         text.push_str(head);
-        text.push_str(escaped);
+        push_quoted(&mut text, request_id);
         text.push_str(tail);
-        text
+        debug_assert_eq!(text.len(), capacity_bytes, "the reservation was exact");
+        Ok(text)
     }
 }
 
+/// How `text` is written inside a JSON string, the way `serde_json` writes it.
+#[derive(Clone, Copy)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum Quoted {
+    /// The character itself.
+    Plain(char),
+    /// A backslash and one letter.
+    Short(u8),
+    /// `\u00` and two lowercase hex digits.
+    Unicode(char),
+}
+
+impl Quoted {
+    fn of(character: char) -> Self {
+        match character {
+            '"' => Self::Short(b'"'),
+            '\\' => Self::Short(b'\\'),
+            '\u{8}' => Self::Short(b'b'),
+            '\u{c}' => Self::Short(b'f'),
+            '\n' => Self::Short(b'n'),
+            '\r' => Self::Short(b'r'),
+            '\t' => Self::Short(b't'),
+            '\u{0}'..='\u{1f}' => Self::Unicode(character),
+            other => Self::Plain(other),
+        }
+    }
+
+    /// Bytes this piece adds to the document, and to the transport string
+    /// that escapes the document once more.
+    fn cost(self) -> (u64, u64) {
+        match self {
+            // Every byte of a character written as itself (none is a control
+            // byte, a quote or a backslash) is carried as itself.
+            Self::Plain(character) => {
+                let width_bytes = utf8_width_bytes(character);
+                (width_bytes, width_bytes)
+            }
+            // The backslash escapes to two bytes, the letter to its own width.
+            Self::Short(letter) => (2, escaped_width(letter).saturating_add(2)),
+            // The backslash escapes to two bytes; `u00` and two digits are one
+            // each.
+            Self::Unicode(_) => (6, 7),
+        }
+    }
+}
+
+/// Bytes `request_id` occupies quoted in the document, and once more escaped
+/// in the transport string; computed without allocating.
+fn identity_cost(request_id: &str) -> (u64, u64) {
+    request_id
+        .chars()
+        .map(|character| Quoted::of(character).cost())
+        .fold((0, 0), |(quoted, carried), (more_quoted, more_carried)| {
+            (
+                quoted.saturating_add(more_quoted),
+                carried.saturating_add(more_carried),
+            )
+        })
+}
+
+/// Append `request_id` as `serde_json` writes it inside a string.
+fn push_quoted(text: &mut String, request_id: &str) {
+    for character in request_id.chars() {
+        match Quoted::of(character) {
+            Quoted::Plain(plain) => text.push(plain),
+            Quoted::Short(letter) => {
+                text.push('\\');
+                text.push(char::from(letter));
+            }
+            Quoted::Unicode(control) => {
+                let code = u32::from(control);
+                text.push_str("\\u00");
+                // Lowercase hex digits, as `serde_json` writes them.
+                text.extend(char::from_digit(code >> 4, 16));
+                text.extend(char::from_digit(code & 0xf, 16));
+            }
+        }
+    }
+}
+
+/// Bytes `character` occupies in UTF-8.
+const fn utf8_width_bytes(character: char) -> u64 {
+    match character.len_utf8() {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        _ => 4,
+    }
+}
+
+/// Escaped size of `text` inside a JSON string.
+fn escaped_bytes(text: &str) -> u64 {
+    text.as_bytes()
+        .iter()
+        .map(|byte| escaped_width(*byte))
+        .fold(0, u64::saturating_add)
+}
+
 /// `value` as document text, or [`EncodeError::OverBudget`] as soon as its
-/// size escaped inside a JSON string would exceed `limit`.
-pub(super) fn encode(value: &mneme_core::Value, limit: u64) -> Result<String, EncodeError> {
+/// size escaped inside a JSON string would exceed `limit_bytes`.
+pub(super) fn encode(value: &mneme_core::Value, limit_bytes: u64) -> Result<String, EncodeError> {
     write_capped(
         &Document {
             value,
             request_id: None,
         },
-        limit,
+        limit_bytes,
     )
 }
 
-/// `document` written into a buffer that refuses bytes past `limit`.
-fn write_capped(document: &Document<'_>, limit: u64) -> Result<String, EncodeError> {
+/// `document` written into a buffer that refuses bytes past `limit_bytes`.
+fn write_capped(document: &Document<'_>, limit_bytes: u64) -> Result<String, EncodeError> {
     let mut sink = Capped {
         bytes: Vec::new(),
         escaped: 0,
-        limit,
+        limit_bytes,
     };
     // The sink is the only source of a write error.
     serde_json::to_writer(&mut sink, document).map_err(|_| EncodeError::OverBudget)?;
@@ -400,18 +523,18 @@ fn base64_piece(input: &[u8], output: &mut [u8; BASE64_OUTPUT_CHUNK]) -> usize {
     written
 }
 
-/// A buffer that refuses bytes once their escaped size passes `limit`.
+/// A buffer that refuses bytes once their escaped size passes `limit_bytes`.
 struct Capped {
     bytes: Vec<u8>,
     escaped: u64,
-    limit: u64,
+    limit_bytes: u64,
 }
 
 impl std::io::Write for Capped {
     fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
         let cost: u64 = chunk.iter().map(|byte| escaped_width(*byte)).sum();
         self.escaped = self.escaped.saturating_add(cost);
-        if self.escaped > self.limit {
+        if self.escaped > self.limit_bytes {
             return Err(std::io::Error::other("over the encoding budget"));
         }
         self.bytes.extend_from_slice(chunk);
@@ -424,7 +547,7 @@ impl std::io::Write for Capped {
 }
 
 /// Bytes `byte` occupies once escaped inside a JSON string.
-fn escaped_width(byte: u8) -> u64 {
+const fn escaped_width(byte: u8) -> u64 {
     match byte {
         b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
         0x00..=0x1f => 6,

@@ -22,10 +22,13 @@
 //! before any cached content is considered. Warm results are keyed by the
 //! stamp, scope and request, held as their encoded bytes within entry and byte
 //! budgets, bound to a complete manifest of the payload and key-tree files
-//! (see [`super::payloads`]) that is captured again for every hit, and served
-//! only while the stamp they were stored under is still the one observed;
-//! path-dependent recalls (a rule bundle named by path) are always computed,
-//! never cached. The request budget is checked after the guard is taken,
+//! (see [`super::payloads`]) captured before the answer was computed, cached
+//! only when a capture taken after it is identical, captured again for every
+//! hit, and served only while the stamp they were stored under is still the
+//! one observed; path-dependent recalls (a rule bundle named by path) are
+//! always computed, never cached, and so is every content read while any
+//! granted scope encrypts its payloads (or the workspace holds key trees), so
+//! decrypted plaintext is never held past the key that decrypted it. The request budget is checked after the guard is taken,
 //! during every manifest capture, and immediately before the engine executes.
 //!
 //! Every observation is sampled and published in one serialized order, and
@@ -44,10 +47,11 @@
 //! released only after the transport has written and flushed the response, so
 //! a forget cannot commit while an older answer is still being sent.
 //!
-//! A queued write carries one job state that its caller's expiry and the
-//! writer's start compete for with a single compare-and-swap: exactly one
-//! wins, so an expired write never starts and only a write that started is
-//! ever reported as possibly committed.
+//! A queued write carries one job state that its expiry and the writer's
+//! start compete for with a single compare-and-swap: exactly one wins, so an
+//! expired write never starts and only a write that started is ever reported
+//! as possibly committed. The job is registered with the request's deadline,
+//! so the watchdog that fires it expires the job itself.
 //!
 //! The writer and watcher threads share only the coordinator's state, never
 //! the handle that owns the write queue's one sender: dropping that handle
@@ -83,13 +87,6 @@ const REPLY_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// How often a change made by another process is looked for.
 const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// A queued write neither started nor expired.
-const QUEUED: u8 = 0;
-/// A queued write the writer started: it may commit.
-const STARTED: u8 = 1;
-/// A queued write whose budget passed before it started: it never runs.
-const EXPIRED: u8 = 2;
-
 /// Whether the engine's restore gate currently serves reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Restore {
@@ -105,6 +102,10 @@ struct Stamp {
     generation: u64,
     custody: [u8; 32],
     restore: Restore,
+    /// Whether any granted scope encrypts its payloads (or the workspace
+    /// holds key trees at all); content reads are then always computed,
+    /// never served warm.
+    is_encrypted: bool,
 }
 
 impl Stamp {
@@ -148,15 +149,20 @@ struct WriteJob {
     scope: mneme_core::ScopeId,
     command: mneme_api::ApiCommand,
     deadline: super::wire::Deadline,
-    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    state: std::sync::Arc<super::wire::Job>,
     reply: std::sync::mpsc::SyncSender<mneme_api::CallResponse>,
 }
 
 /// How a command is served.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 enum Route {
-    /// A read answered warm when the observed state still matches.
+    /// A content read, answered warm when the observed state still matches
+    /// and no granted scope encrypts its payloads.
     Warm,
+    /// A read of daemon metadata only, answered warm whenever the observed
+    /// state still matches.
+    Metadata,
     /// A read that depends on more than the state and request: always computed.
     Cold,
     /// A mutation, serialized through the writer thread.
@@ -255,7 +261,7 @@ impl Admission {
 }
 
 /// The hot per-workspace daemon: shared state and the write queue's sender.
-pub(super) struct Coordinator {
+pub(super) struct Daemon {
     core: std::sync::Arc<Core>,
     writer: std::sync::mpsc::SyncSender<WriteJob>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -263,6 +269,8 @@ pub(super) struct Coordinator {
 
 /// The state every connection, the writer and the watcher share.
 struct Core {
+    // Lock order: sampling -> warm -> the event hub's subscriber list; a
+    // thread holding a later lock never takes an earlier one.
     session: std::path::PathBuf,
     root: std::path::PathBuf,
     cache: mneme_store::SharedRecordCache,
@@ -276,12 +284,20 @@ struct Core {
     events: super::events::Hub,
 }
 
-impl Coordinator {
+impl Daemon {
     /// Load the session, recover the workspace and start the writer and
     /// watcher; a recovery or integrity failure refuses to start, and a
     /// thread that cannot start leaves none running.
-    pub(super) fn start(session: &std::path::Path) -> Result<std::sync::Arc<Self>, String> {
-        let core = std::sync::Arc::new(Core::recover(session)?);
+    pub(super) fn start(
+        session: &std::path::Path,
+        entropy: super::Entropy,
+    ) -> Result<std::sync::Arc<Self>, String> {
+        let core = std::sync::Arc::new(Core::recover(session, entropy)?);
+        debug_assert_eq!(
+            core.placeholder.len(),
+            64,
+            "the placeholder is one hex pair per nonce byte"
+        );
         let (writer, queue) = std::sync::mpsc::sync_channel(WRITE_QUEUE_DEPTH);
         let writing = std::sync::Arc::clone(&core);
         let written = std::thread::Builder::new()
@@ -294,6 +310,10 @@ impl Coordinator {
         let watcher = std::thread::Builder::new()
             .name("mnemed-watcher".to_owned())
             .spawn(move || watching.watch_loop(&stopping));
+        debug_assert!(
+            !stop.load(std::sync::atomic::Ordering::Acquire),
+            "the stop flag starts unset"
+        );
         match watcher {
             Ok(_watcher) => Ok(std::sync::Arc::new(Self { core, writer, stop })),
             Err(error) => {
@@ -325,11 +345,19 @@ impl Coordinator {
     /// Queue one mutation and wait for its answer within the deadline.
     ///
     /// The budget is checked before every enqueue attempt; a write still
-    /// queued when it passes is expired (by its caller or by the writer,
-    /// whichever wins the job state) and never executed; one the writer
-    /// started first is reported `unavailable` because it may still commit.
+    /// queued when it passes is expired (by the watchdog that fires the
+    /// deadline, by its caller or by the writer, whichever reaches the job
+    /// state first) and never executed; one the writer started first is
+    /// reported `unavailable` because it may still commit.
     fn write(&self, scope: &mneme_core::ScopeId, call: &Call<'_>) -> mneme_api::CallResponse {
-        let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(QUEUED));
+        let state = std::sync::Arc::new(super::wire::Job::queued());
+        debug_assert!(!state.is_started(), "a queued job has not started");
+        // The watchdog that fires this deadline expires the job itself.
+        call.deadline.register(&state);
+        debug_assert!(
+            std::sync::Arc::strong_count(&state) >= 2,
+            "the deadline holds the registered job"
+        );
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         let job = WriteJob {
             scope: scope.clone(),
@@ -389,7 +417,7 @@ impl Coordinator {
     }
 }
 
-impl Drop for Coordinator {
+impl Drop for Daemon {
     /// Stop the watcher; the writer stops when the queue's sender drops next.
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
@@ -398,12 +426,13 @@ impl Drop for Coordinator {
 
 impl Core {
     /// Load the session, recover the workspace and take a first observation.
-    fn recover(session: &std::path::Path) -> Result<Self, String> {
+    fn recover(session: &std::path::Path, entropy: super::Entropy) -> Result<Self, String> {
         let loaded =
             mneme_api::LocalSession::load(session).map_err(|error| format!("session: {error}"))?;
         let scopes: Vec<mneme_core::ScopeId> = loaded.scopes().cloned().collect();
         let root = std::fs::canonicalize(&loaded.workspace_root)
             .map_err(|error| format!("workspace root: {error}"))?;
+        debug_assert!(root.is_absolute(), "a canonical root is absolute");
         let cache = mneme_store::SharedRecordCache::new();
         let mut workspace = open(&root, &cache).map_err(|error| error.to_string())?;
         workspace
@@ -411,8 +440,13 @@ impl Core {
             .map_err(|error| format!("workspace recovery failed: {error}"))?;
         let (stamp, _) = authoritative(&workspace, &scopes).map_err(|error| error.to_string())?;
         let mut nonce = [0_u8; 32];
-        getrandom::fill(&mut nonce).map_err(|error| format!("placeholder entropy: {error}"))?;
+        entropy(&mut nonce).map_err(|error| format!("placeholder entropy: {error}"))?;
         let placeholder: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        debug_assert_eq!(
+            placeholder.len(),
+            64,
+            "the placeholder is one hex pair per nonce byte"
+        );
         Ok(Self {
             session: session.to_path_buf(),
             root,
@@ -509,6 +543,7 @@ impl Core {
             return Ok(Answer::unfenced(&refused(&deadline_passed())));
         }
         let fence = Fence { guard: Some(guard) };
+        debug_assert!(fence.is_held(), "the read is answered under the guard");
         let (stamp, denial) = match self.sample() {
             Ok(observed) => observed,
             Err(unsampled) => return Ok(Answer::fenced(&unsampled.response(), fence)),
@@ -517,20 +552,19 @@ impl Core {
             self.warm().clear();
             return Ok(Answer::fenced(&store_failure(denial), fence));
         }
-        let key = (route == Route::Warm).then(|| warm_key(stamp, &admission.scope, call.canonical));
-        let request_id = call.command.request_id();
-        if let Some(text) = key
-            .as_deref()
-            .and_then(|key| self.lookup(stamp, key, request_id, call.deadline))
-        {
+        let is_warm = match route {
+            Route::Metadata => true,
+            Route::Warm => !stamp.is_encrypted,
+            Route::Cold | Route::Write => false,
+        };
+        let key = is_warm.then(|| warm_key(stamp, &admission.scope, call.canonical));
+        debug_assert_eq!(key.is_some(), is_warm, "only a warm route carries a key");
+        if let Some(addressed) = key.as_deref().and_then(|key| self.lookup(stamp, key, call)) {
             self.counters
                 .hits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return Ok(Answer {
-                text,
-                ok: true,
-                fence,
-            });
+            let (text, ok) = addressed.map_or_else(|_| oversized(), |text| (text, true));
+            return Ok(Answer { text, ok, fence });
         }
         self.cold(admission, call, (stamp, key), fence)
     }
@@ -543,8 +577,9 @@ impl Core {
         (stamp, key): (Stamp, Option<String>),
         fence: Fence,
     ) -> Result<Answer, Moved> {
-        // Captured before the answer is computed, so any later change to a
-        // file it read is visible to the warm result's check.
+        // Captured before the answer is computed and compared with a capture
+        // taken after it, so a file that changed while the engine read it
+        // keeps the answer out of the warm results.
         let payloads = key
             .as_ref()
             .and_then(|_| self.payloads(stamp, call.deadline));
@@ -555,17 +590,33 @@ impl Core {
         self.counters
             .misses
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        debug_assert!(
+            self.counters
+                .misses
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0,
+            "the cold read was counted"
+        );
         let response = admission.service.execute(call.command);
         let (after, _) = self.sample().map_err(|_| Moved)?;
         if stamp.custody_moved(after) {
             return Err(Moved);
         }
-        let stored = match (key, payloads) {
-            (Some(key), Some(payloads)) if response.ok && after == stamp => {
+        debug_assert_eq!(after.generation, stamp.generation, "custody did not move");
+        let unmoved = payloads.filter(|before| {
+            response.ok
+                && after == stamp
+                && super::payloads::Manifest::capture(&self.root, call.deadline).as_ref()
+                    == Some(&**before)
+        });
+        let stored = match (key, unmoved) {
+            (Some(key), Some(payloads)) => {
                 let request_id = call.command.request_id();
                 self.store(stamp, key, (&response.value, request_id), &payloads)
             }
-            _ => Err(super::cache::EncodeError::NotCacheable),
+            (None, Some(_) | None) | (Some(_), None) => {
+                Err(super::cache::EncodeError::NotCacheable)
+            }
         };
         let (text, ok) = match stored {
             Ok(text) => (text, true),
@@ -585,12 +636,12 @@ impl Core {
     fn write_loop(&self, queue: &std::sync::mpsc::Receiver<WriteJob>) {
         for job in queue {
             if job.deadline.passed() {
-                if expire(&job.state) && job.reply.send(refused(&not_executed())).is_err() {
+                if job.state.expire() && job.reply.send(refused(&not_executed())).is_err() {
                     eprintln!("mnemed: an expired writer's client left before its answer");
                 }
                 continue;
             }
-            if !start(&job.state) {
+            if !job.state.start() {
                 continue;
             }
             let response = match self.admit(&job.scope) {
@@ -612,17 +663,17 @@ impl Core {
     /// Notice changes committed by other processes, including a restore
     /// marker, which only a freshly opened handle reports, until stopped.
     fn watch_loop(&self, stop: &std::sync::atomic::AtomicBool) {
-        let mut failing = false;
+        let mut is_failing = false;
         loop {
             std::thread::sleep(WATCH_INTERVAL);
             if stop.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             match self.refresh() {
-                Ok(_) => failing = false,
-                Err(_) if failing => {}
+                Ok(_) => is_failing = false,
+                Err(_) if is_failing => {}
                 Err(error) => {
-                    failing = true;
+                    is_failing = true;
                     eprintln!("mnemed: cannot observe the workspace state: {error}");
                 }
             }
@@ -644,6 +695,10 @@ impl Core {
     /// instead, so a failure can never leave a stale result servable.
     fn sample(&self) -> Result<(Stamp, Option<mneme_store::Failure>), Unsampled> {
         let _order = super::events::lock(&self.sampling);
+        debug_assert!(
+            !self.root.as_os_str().is_empty(),
+            "the canonical root is never empty"
+        );
         let scopes: Vec<mneme_core::ScopeId> = match mneme_api::LocalSession::load(&self.session) {
             Ok(session) => session.scopes().cloned().collect(),
             Err(error) => {
@@ -656,6 +711,11 @@ impl Core {
         match sampled {
             Ok((stamp, denial)) => {
                 self.observe(stamp);
+                debug_assert_eq!(
+                    stamp.restore == Restore::Pending,
+                    denial.is_some(),
+                    "a pending restore is exactly a read denial"
+                );
                 Ok((stamp, denial))
             }
             Err(failure) => {
@@ -709,16 +769,18 @@ impl Core {
         }));
     }
 
-    /// The warm answer for `key` at `stamp`, addressed to `request_id`, while
-    /// `stamp` is still the observed state and a complete manifest captured
-    /// now is identical to the one the answer was computed against.
+    /// The warm answer for `key` at `stamp`, addressed to the identity of
+    /// `call`, while `stamp` is still the observed state and a complete
+    /// manifest captured within the call's budget now is identical to the
+    /// one the answer was computed against; an identity that would carry it
+    /// past the answer budget is refused before the addressed text is
+    /// allocated.
     fn lookup(
         &self,
         stamp: Stamp,
         key: &str,
-        request_id: &str,
-        deadline: &super::wire::Deadline,
-    ) -> Option<String> {
+        call: &Call<'_>,
+    ) -> Option<Result<String, super::cache::EncodeError>> {
         let (entry, held) = {
             let warm = self.warm();
             if warm.observed != Some(stamp) {
@@ -727,12 +789,12 @@ impl Core {
             let entry = warm.entries.get(key)?.clone();
             (entry, std::sync::Arc::clone(warm.payloads.as_ref()?))
         };
-        let current = super::payloads::Manifest::capture(&self.root, deadline);
+        let current = super::payloads::Manifest::capture(&self.root, call.deadline);
         if current.as_ref() == Some(&*held) {
-            return Some(entry.addressed(request_id));
+            return Some(entry.addressed(call.command.request_id()));
         }
         // A capture cut short by the budget is no evidence of change.
-        if current.is_some() || !deadline.passed() {
+        if current.is_some() || !call.deadline.passed() {
             self.unbind(&held);
         }
         None
@@ -742,11 +804,11 @@ impl Core {
     /// bound to.
     fn unbind(&self, held: &std::sync::Arc<super::payloads::Manifest>) {
         let mut warm = self.warm();
-        let bound = warm
+        let is_bound = warm
             .payloads
             .as_ref()
             .is_some_and(|current| std::sync::Arc::ptr_eq(current, held));
-        if bound {
+        if is_bound {
             warm.clear();
         }
     }
@@ -795,22 +857,27 @@ impl Core {
             .zip(u64::try_from(key.len()).ok())
             .map(|(text, key)| text.saturating_add(key))
         else {
-            return Ok(text);
+            return text;
         };
         let mut warm = self.warm();
-        let bound = warm
+        let is_bound = warm
             .payloads
             .as_ref()
             .is_some_and(|held| std::sync::Arc::ptr_eq(held, payloads));
-        let fits = bytes <= MAX_ENTRY_BYTES
+        let has_room = bytes <= MAX_ENTRY_BYTES
             && warm.bytes.saturating_add(bytes) <= MAX_WARM_BYTES
             && warm.entries.len() < MAX_WARM_ENTRIES
             && !warm.entries.contains_key(&key);
-        if warm.observed == Some(stamp) && bound && fits {
+        if warm.observed == Some(stamp) && is_bound && has_room {
+            debug_assert!(
+                !warm.entries.contains_key(&key),
+                "the key had no warm entry"
+            );
             warm.bytes = warm.bytes.saturating_add(bytes);
+            debug_assert!(warm.bytes >= bytes, "the byte total covers the new entry");
             warm.entries.insert(key, entry);
         }
-        Ok(text)
+        text
     }
 
     /// The warm state, discarded entirely if a thread stopped while holding it.
@@ -863,7 +930,11 @@ impl Core {
 /// How `command` is served.
 ///
 /// Only operations whose answers depend on nothing but the observed state,
-/// the payload and key-tree files and the request are served warm. A recall
+/// the payload and key-tree files and the request are served warm, and a
+/// content read only while no granted scope encrypts its payloads: an
+/// encrypted answer is computed every time, so its plaintext can never
+/// outlive (or be cached against a manifest that lacks) the key that
+/// decrypted it. A recall
 /// that names its rule bundle by path reads that file, so it is computed every
 /// time. Every engine command is named here, so an operation a newer engine
 /// adds does not compile until it is routed deliberately.
@@ -879,8 +950,8 @@ fn route(command: &mneme_api::ApiCommand) -> Route {
         | mneme_api::ApiCommand::ImageRead { .. }
         | mneme_api::ApiCommand::RecognitionRead { .. }
         | mneme_api::ApiCommand::ProposalInspect { .. }
-        | mneme_api::ApiCommand::ReasonQuery { .. }
-        | mneme_api::ApiCommand::Capabilities { .. } => Route::Warm,
+        | mneme_api::ApiCommand::ReasonQuery { .. } => Route::Warm,
+        mneme_api::ApiCommand::Capabilities { .. } => Route::Metadata,
         mneme_api::ApiCommand::Record { .. }
         | mneme_api::ApiCommand::Accept { .. }
         | mneme_api::ApiCommand::Revise { .. }
@@ -906,6 +977,10 @@ fn authoritative(
     scopes: &[mneme_core::ScopeId],
 ) -> Result<(Stamp, Option<mneme_store::Failure>), mneme_store::Failure> {
     let status = workspace.status()?;
+    let is_encrypted = has_key_trees(workspace.root())
+        || scopes
+            .iter()
+            .any(|scope| mneme_store::keytree::is_scope_encrypted(workspace.root(), scope));
     // The restore gate every engine read takes; a handle reads the marker
     // when it is opened, so this must be a fresh handle.
     let denial = match workspace.revision_at_sequence(status.sequence) {
@@ -923,8 +998,29 @@ fn authoritative(
         } else {
             Restore::Clear
         },
+        is_encrypted,
     };
+    debug_assert_eq!(
+        stamp.sequence, status.sequence,
+        "the stamp carries the sampled sequence"
+    );
+    debug_assert_eq!(
+        stamp.restore == Restore::Pending,
+        denial.is_some(),
+        "a pending restore is exactly a read denial"
+    );
     Ok((stamp, denial))
+}
+
+/// Whether the workspace has (or may have) a key-tree directory: once any
+/// scope's payloads were encrypted, content reads stay cold even after a key
+/// tree is removed, and a directory that cannot be inspected counts as one.
+fn has_key_trees(root: &std::path::Path) -> bool {
+    let key_trees = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    !matches!(
+        std::fs::symlink_metadata(key_trees),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// A digest over the suppression state and the key-puncture barriers of every
@@ -942,8 +1038,10 @@ fn custody(
 ) -> Result<[u8; 32], mneme_store::Failure> {
     let mut hasher = sha2::Sha256::new();
     hasher.update(workspace.suppression_state_digest()?.as_bytes());
-    for scope in scopes {
-        hasher.update(scope.to_string().as_bytes());
+    let labels: Vec<String> = scopes.iter().map(ToString::to_string).collect();
+    debug_assert_eq!(labels.len(), scopes.len(), "one label per granted scope");
+    for (scope, label) in scopes.iter().zip(&labels) {
+        hasher.update(label.as_bytes());
         hasher.update([0]);
         for barrier in workspace.key_puncture_barriers(scope)? {
             hasher.update(barrier.key_slot.to_le_bytes());
@@ -958,6 +1056,10 @@ fn custody(
         }
         hasher.update([0xff]);
     }
+    debug_assert!(
+        !labels.iter().any(String::is_empty),
+        "every scope label is non-empty"
+    );
     Ok(hasher.finalize().into())
 }
 
@@ -991,45 +1093,16 @@ fn oversized() -> (String, bool) {
     (mneme_core::encode_document_string(&document), false)
 }
 
-/// The writer's side of a queued write's one decision: start it unless its
-/// caller expired it first.
-fn start(state: &std::sync::atomic::AtomicU8) -> bool {
-    state
-        .compare_exchange(
-            QUEUED,
-            STARTED,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_ok()
-}
-
-/// The expiring side of a queued write's one decision: expire it unless the
-/// writer started it first.
-fn expire(state: &std::sync::atomic::AtomicU8) -> bool {
-    state
-        .compare_exchange(
-            QUEUED,
-            EXPIRED,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_ok()
-}
-
 /// Withdraw a write whose deadline passed, reporting whether it may run.
-fn withdraw(state: &std::sync::atomic::AtomicU8) -> mneme_api::CallResponse {
-    if expire(state) {
+fn withdraw(state: &super::wire::Job) -> mneme_api::CallResponse {
+    // Expired here, by the watchdog or by the writer: it never runs.
+    if state.expire() || !state.is_started() {
         return refused(&not_executed());
     }
-    // The writer decided first: it either started the write or expired it.
-    match state.load(std::sync::atomic::Ordering::Acquire) {
-        STARTED => refused(&mneme_api::ApiError::new(
-            mneme_api::ApiErrorCode::Unavailable,
-            "the write deadline passed while it was executing; it may have committed",
-        )),
-        _ => refused(&not_executed()),
-    }
+    refused(&mneme_api::ApiError::new(
+        mneme_api::ApiErrorCode::Unavailable,
+        "the write deadline passed while it was executing; it may have committed",
+    ))
 }
 
 fn refused(error: &mneme_api::ApiError) -> mneme_api::CallResponse {
@@ -1079,6 +1152,7 @@ fn state_json(stamp: Stamp) -> serde_json::Value {
         "generation": stamp.generation,
         "custody": custody,
         "restorePending": stamp.restore == Restore::Pending,
+        "encrypted": stamp.is_encrypted,
     })
 }
 

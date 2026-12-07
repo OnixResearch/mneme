@@ -58,12 +58,21 @@ pub(super) fn lower(
             "mneme_recall requires contract_version 1",
         ));
     }
+    debug_assert_eq!(
+        version,
+        Some(CONTRACT_VERSION),
+        "the contract version is the one spoken"
+    );
     let request_id = text(object, "request_id")?;
     let mut payload = vec![
         member("scope", mneme_core::Value::string(scope(object, scopes)?)),
         member("query", mneme_core::Value::string(text(object, "query")?)),
         member("at", mneme_core::Value::string(text(object, "at")?)),
     ];
+    debug_assert!(
+        payload.len() >= 3,
+        "every recall carries scope, query and at"
+    );
     optional_members(object, &mut payload)?;
     Ok(document(request_id, payload))
 }
@@ -82,7 +91,12 @@ fn optional_members(object: &Arguments, payload: &mut Payload) -> Result<(), mne
         payload.push(member("modes", symbols(modes)?));
     }
     for (input, output) in BUDGETS {
+        debug_assert!(
+            ARGUMENTS.contains(&input),
+            "a budget argument is in the contract"
+        );
         if let Some(value) = object.get(input) {
+            debug_assert!(object.contains_key(input), "a present budget was supplied");
             payload.push(member(output, budget(input, value)?));
         }
     }

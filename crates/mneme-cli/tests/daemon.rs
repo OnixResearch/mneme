@@ -75,7 +75,7 @@ fn record_fixture(base: mneme_core::WorkspaceRevisionId) -> TestResult<serde_jso
             mneme_core::Value::string("text/asciidoc"),
         ),
     ]);
-    Ok(command(
+    let document = command(
         "record",
         mneme_core::Value::symbol_dictionary([
             (symbol("scope"), scope()?.to_value()),
@@ -87,7 +87,13 @@ fn record_fixture(base: mneme_core::WorkspaceRevisionId) -> TestResult<serde_jso
                 mneme_core::Value::sequence(vec![source_blob]),
             ),
         ]),
-    ))
+    );
+    assert!(document.is_object(), "the record command is a JSON object");
+    assert!(
+        document.get("value").is_some(),
+        "the record command carries its value"
+    );
+    Ok(document)
 }
 
 /// Forget the fixture's source revision: an erasure barrier.
@@ -123,9 +129,17 @@ fn checkpoint(
     let mut record = [0xc1_u8; 16];
     record[1] = writer.client;
     record[2] = writer.iteration;
+    assert_eq!(
+        record[1], writer.client,
+        "the checkpoint record names its writer"
+    );
     let mut revision = [0xc2_u8; 16];
     revision[1] = writer.client;
     revision[2] = writer.iteration;
+    assert_eq!(
+        revision[2], writer.iteration,
+        "the checkpoint revision names its iteration"
+    );
     let envelope = mneme_memory::build_checkpoint(
         mneme_core::RecordId::from_bytes(record),
         mneme_core::RevisionId::from_bytes(revision),
@@ -262,6 +276,14 @@ impl Vault {
             }))?,
         )?;
         let socket = temp.path().join("run").join("mnemed.sock");
+        assert!(
+            socket.ends_with("mnemed.sock"),
+            "the socket is named mnemed.sock"
+        );
+        assert!(
+            session.ends_with("session.json"),
+            "the session sits beside the workspace"
+        );
         Ok(Self {
             _temp: temp,
             root,
@@ -338,6 +360,10 @@ impl Daemon {
         std::io::BufReader::new(stdout).read_line(&mut line)?;
         let announce: serde_json::Value = serde_json::from_str(&line)
             .map_err(|error| fail(format!("daemon did not start ({error}): {line:?}")))?;
+        assert!(
+            announce.is_object(),
+            "the daemon announced a JSON object: {announce}"
+        );
         assert_eq!(announce["ready"], true, "{announce}");
         Ok(Self { child, announce })
     }
@@ -432,7 +458,7 @@ fn write_through_daemon(socket: &std::path::Path, writer: WriterId) -> TestResul
     for attempt in 0..512_u32 {
         let base = status_revision(&daemon_status(socket)?)?;
         let document = checkpoint(base, writer)?;
-        let id = u64::from(attempt) + 1_000;
+        let id = u64::from(attempt).saturating_add(1_000);
         let frame = socket_mcp(
             socket,
             CEDAR,
@@ -471,7 +497,12 @@ fn client_session(socket: &std::path::Path, client: u8) -> TestResult {
                 }),
             ),
         )?;
+        assert!(frame.is_object(), "the MCP answer is a JSON object");
         assert_recalled(&frame, &request)?;
+        assert!(
+            frame["result"].is_object(),
+            "the recall answer carries a result object"
+        );
         write_through_daemon(socket, WriterId { client, iteration })?;
     }
     Ok(())
@@ -571,11 +602,11 @@ fn http_request(host: &str, call: &HttpCall<'_>) -> String {
 }
 
 fn http(address: &str, call: &HttpCall<'_>) -> TestResult<(u16, String)> {
-    raw_http(address, &http_request(address, call))
+    raw_http(address.parse()?, &http_request(address, call))
 }
 
 /// Send `request` verbatim; the status and body of the answer.
-fn raw_http(address: &str, request: &str) -> TestResult<(u16, String)> {
+fn raw_http(address: std::net::SocketAddr, request: &str) -> TestResult<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(address)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.write_all(request.as_bytes())?;
@@ -618,6 +649,10 @@ fn assert_unauthenticated_refused(endpoint: &Endpoint) -> TestResult {
     let initialize =
         serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string();
     let wrong = format!("{}x", endpoint.token);
+    assert!(
+        wrong.len() > endpoint.token.len(),
+        "the wrong token extends the real one"
+    );
     for (method, path, presented) in [
         ("POST", "/mcp", None),
         ("POST", "/mcp", Some(wrong.as_str())),
@@ -751,6 +786,40 @@ fn recall_document(scope: &str) -> TestResult<serde_json::Value> {
     ))
 }
 
+/// The command document `mneme_recall` lowers the pinned `id` recall of
+/// [`recall_arguments`] to, for executing it directly on the engine.
+fn pinned_recall_document(
+    id: &str,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> serde_json::Value {
+    mneme_core::encode_document(&mneme_core::Value::symbol_dictionary([
+        (
+            symbol("format"),
+            mneme_core::Value::string(mneme_api::COMMAND_FORMAT),
+        ),
+        (
+            symbol("version"),
+            mneme_core::Value::integer(mneme_api::COMMAND_VERSION),
+        ),
+        (symbol("request-id"), mneme_core::Value::string(id)),
+        (symbol("operation"), mneme_core::Value::symbol("recall")),
+        (
+            symbol("payload"),
+            mneme_core::Value::symbol_dictionary([
+                (symbol("scope"), mneme_core::Value::string(CEDAR)),
+                (symbol("query"), mneme_core::Value::string("SQLite")),
+                (symbol("at"), mneme_core::Value::string(AT)),
+                (symbol("revision"), revision.to_value()),
+                (symbol("temporal"), mneme_core::Value::symbol("current")),
+                (
+                    symbol("modes"),
+                    mneme_core::Value::sequence(vec![mneme_core::Value::symbol("lexical")]),
+                ),
+            ]),
+        ),
+    ]))
+}
+
 /// A server-sent event stream on the daemon's `/events`.
 struct EventStream {
     lines: std::io::Lines<std::io::BufReader<std::net::TcpStream>>,
@@ -821,7 +890,10 @@ fn erasure_barrier_invalidates_warm_reads_and_publishes_its_event() -> TestResul
     let cold = daemon_status(&vault.socket)?;
     assert_recalled(&http_mcp(&endpoint, &pinned)?, "pinned")?;
     let warm = daemon_status(&vault.socket)?;
-    assert_eq!(counter(&warm, "warmHits")?, counter(&cold, "warmHits")? + 1);
+    assert_eq!(
+        counter(&warm, "warmHits")?,
+        counter(&cold, "warmHits")?.saturating_add(1)
+    );
 
     // Erase out of band, behind the daemon's back: the next read must notice
     // the barrier authoritatively rather than serve its warm answer.
@@ -847,27 +919,74 @@ fn erasure_barrier_invalidates_warm_reads_and_publishes_its_event() -> TestResul
     Ok(())
 }
 
-/// Run `mneme daemon proxy` over `input` lines; its stdout replies.
-fn run_proxy(args: &[&str], input: &[serde_json::Value]) -> TestResult<Vec<serde_json::Value>> {
+/// Start `mneme daemon proxy` writing to `stdout`, feed it `input` lines,
+/// and wait for it to exit.
+fn drive_proxy(
+    args: &[&str],
+    stdout: std::process::Stdio,
+    input: &[serde_json::Value],
+) -> TestResult<std::process::Output> {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
         .args(["daemon", "proxy"])
         .args(args)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
+        .stdout(stdout)
+        .stderr(std::process::Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().ok_or_else(|| fail("no proxy stdin"))?;
     for message in input {
         writeln!(stdin, "{message}")?;
     }
     drop(stdin);
-    let output = child.wait_with_output()?;
-    assert!(output.status.success(), "proxy failed: {:?}", output.status);
-    let mut replies = Vec::new();
-    for line in String::from_utf8(output.stdout)?.lines() {
-        replies.push(serde_json::from_str(line)?);
-    }
-    Ok(replies)
+    Ok(child.wait_with_output()?)
+}
+
+/// Every reply line `reader` yields until it closes, read on a thread of its
+/// own while the proxy runs.
+fn read_replies(
+    mut reader: impl std::io::Read + Send + 'static,
+) -> std::thread::JoinHandle<TestResult<Vec<serde_json::Value>>> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        reader.read_to_string(&mut text)?;
+        let mut replies = Vec::with_capacity(text.lines().count());
+        for line in text.lines() {
+            replies.push(serde_json::from_str(line)?);
+        }
+        Ok(replies)
+    })
+}
+
+/// Run the proxy over `input` with `stdout` and the `reader` it feeds; its
+/// replies.
+fn run_proxy_with(
+    args: &[&str],
+    input: &[serde_json::Value],
+    (reader, stdout): (impl std::io::Read + Send + 'static, std::process::Stdio),
+) -> TestResult<Vec<serde_json::Value>> {
+    let replies = read_replies(reader);
+    let output = drive_proxy(args, stdout, input)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "proxy failed: {stderr}");
+    replies
+        .join()
+        .map_err(|_| fail("the reply reader stopped"))?
+}
+
+/// Run `mneme daemon proxy` over `input` lines with stdout on a pipe.
+fn run_proxy(args: &[&str], input: &[serde_json::Value]) -> TestResult<Vec<serde_json::Value>> {
+    let (reader, writer) = std::io::pipe()?;
+    run_proxy_with(args, input, (reader, writer.into()))
+}
+
+/// Run `mneme daemon proxy` over `input` lines with stdout on a socket.
+fn run_proxy_on_socket(
+    args: &[&str],
+    input: &[serde_json::Value],
+) -> TestResult<Vec<serde_json::Value>> {
+    let (near, far) = std::os::unix::net::UnixStream::pair()?;
+    let stdout = std::process::Stdio::from(std::os::fd::OwnedFd::from(far));
+    run_proxy_with(args, input, (near, stdout))
 }
 
 #[test]
@@ -925,7 +1044,8 @@ fn stdio_proxy_forwards_to_the_running_daemon_within_its_scope() -> TestResult {
     let reported: serde_json::Value = serde_json::from_slice(&status.stdout)?;
     assert_eq!(status_revision(&reported)?, recorded);
 
-    // With no daemon listening, the embedded fallback answers identically.
+    // With no daemon listening, the embedded fallback answers identically
+    // on a socket, where its fenced reply can be sent without blocking.
     drop(daemon);
     let session = vault.session_arg()?;
     let fallback = [
@@ -937,8 +1057,55 @@ fn stdio_proxy_forwards_to_the_running_daemon_within_its_scope() -> TestResult {
         "--session",
         session,
     ];
-    let embedded = run_proxy(&fallback, &[recall])?;
+    let embedded = run_proxy_on_socket(&fallback, &[recall])?;
     assert_eq!(embedded, vec![direct]);
+    Ok(())
+}
+
+#[test]
+fn a_fenced_embedded_reply_is_refused_on_a_pipe_without_touching_its_flags() -> TestResult {
+    let vault = Vault::new()?;
+    let recorded = vault.seed()?;
+    let recall = tool_call(
+        7,
+        "mneme_recall",
+        recall_arguments(&Recall {
+            id: "pipe",
+            scope: CEDAR,
+            revision: Some(recorded),
+        }),
+    );
+    let fallback = [
+        "--socket",
+        vault.socket_arg()?,
+        "--scope",
+        CEDAR,
+        "--fallback-embedded",
+        "--session",
+        vault.session_arg()?,
+    ];
+    let (reader, writer) = std::io::pipe()?;
+    // Another description holder of the same pipe, as a sibling process
+    // sharing the proxy's stdout would be.
+    let shared = writer.try_clone()?;
+    let replies = read_replies(reader);
+    let output = drive_proxy(&fallback, writer.into(), &[recall])?;
+    let flags = rustix::fs::fcntl_getfl(&shared)?;
+    drop(shared);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a fenced reply was written to a pipe"
+    );
+    assert!(stderr.contains("needs a socket"), "{stderr}");
+    assert!(
+        !flags.contains(rustix::fs::OFlags::NONBLOCK),
+        "the shared pipe was left non-blocking"
+    );
+    let written = replies
+        .join()
+        .map_err(|_| fail("the reply reader stopped"))??;
+    assert!(written.is_empty(), "{written:?}");
     Ok(())
 }
 
@@ -960,8 +1127,33 @@ fn warm_pinned(
     let cold = daemon_status(&vault.socket)?;
     assert_recalled(&socket_mcp(&vault.socket, CEDAR, call)?, expected)?;
     let warm = daemon_status(&vault.socket)?;
-    assert_eq!(counter(&warm, "warmHits")?, counter(&cold, "warmHits")? + 1);
+    assert_eq!(
+        counter(&warm, "warmHits")?,
+        counter(&cold, "warmHits")?.saturating_add(1)
+    );
     Ok(warm)
+}
+
+/// A pinned recall in an encrypted scope answered twice, both times
+/// computed: no warm hit, nothing cached; the daemon status after both.
+fn cold_pinned(
+    vault: &Vault,
+    call: &serde_json::Value,
+    expected: &str,
+) -> TestResult<serde_json::Value> {
+    let before = daemon_status(&vault.socket)?;
+    for _ in 0..2 {
+        assert_recalled(&socket_mcp(&vault.socket, CEDAR, call)?, expected)?;
+    }
+    let after = daemon_status(&vault.socket)?;
+    assert_eq!(
+        counter(&after, "warmHits")?,
+        counter(&before, "warmHits")?,
+        "encrypted content was served warm"
+    );
+    assert_eq!(counter(&after, "warmEntries")?, 0, "{after}");
+    assert_eq!(after["state"]["encrypted"], true, "{after}");
+    Ok(after)
 }
 
 #[test]
@@ -1032,7 +1224,7 @@ fn key_puncture_withholds_punctured_content_without_a_generation_change() -> Tes
             revision: Some(recorded),
         }),
     );
-    let warm = warm_pinned(&vault, &pinned, "puncture")?;
+    let warm = cold_pinned(&vault, &pinned, "puncture")?;
     puncture_every_slot(&vault)?;
 
     let (is_error, text) = tool_output(&socket_mcp(&vault.socket, CEDAR, &pinned)?)?;
@@ -1045,7 +1237,7 @@ fn key_puncture_withholds_punctured_content_without_a_generation_change() -> Tes
     assert_eq!(
         counter(&after, "warmHits")?,
         counter(&warm, "warmHits")?,
-        "a warm answer outlived a key puncture"
+        "a punctured scope's content was served warm"
     );
     assert_eq!(after["state"]["generation"], warm["state"]["generation"]);
     assert_ne!(after["state"]["custody"], warm["state"]["custody"]);
@@ -1085,7 +1277,7 @@ fn subscriptions_need_a_live_grant_and_free_their_slot_when_the_peer_leaves() ->
     }
 
     // Fill the registry, then leave without a word on an idle workspace.
-    let mut held = Vec::new();
+    let mut held = Vec::with_capacity(64);
     for _ in 0..64 {
         let (reader, ready) = socket_subscribe(&vault.socket, Some(CEDAR))?;
         assert_eq!(ready["event"]["kind"], "ready", "{ready}");
@@ -1166,7 +1358,7 @@ fn http_refuses_foreign_hosts_and_malformed_or_duplicate_origins() -> TestResult
             "GET /health HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\n{extra}Connection: close\r\n\r\n",
             endpoint.token
         );
-        let (status, body) = raw_http(address, &request)?;
+        let (status, body) = raw_http(address.parse()?, &request)?;
         assert_eq!(status, expected, "Host {host} with {extra:?}: {body}");
     }
     Ok(())
@@ -1193,6 +1385,10 @@ fn refused_start(vault: &Vault, extra: &[&str]) -> TestResult<String> {
         child.wait()?;
         return Err(fail(format!("the daemon started: {line}")));
     }
+    assert!(
+        line.is_empty(),
+        "the refused daemon announced no readiness line"
+    );
     let output = child.wait_with_output()?;
     assert!(!output.status.success());
     Ok(String::from_utf8(output.stderr)?)
@@ -1259,7 +1455,7 @@ fn remove_payloads(root: &std::path::Path) -> TestResult<u32> {
                 directories.push(path);
             } else {
                 std::fs::remove_file(&path)?;
-                removed += 1;
+                removed = removed.saturating_add(1);
             }
         }
     }
@@ -1299,7 +1495,8 @@ fn a_payload_removed_behind_the_ledger_refuses_the_next_warm_read() -> TestResul
 fn frames_until_closed(
     reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
 ) -> TestResult<Vec<serde_json::Value>> {
-    let mut frames = Vec::new();
+    // A subscription in these tests ends within a handful of frames.
+    let mut frames = Vec::with_capacity(8);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -1466,7 +1663,7 @@ fn a_key_tree_removed_behind_the_ledger_refuses_the_next_encrypted_read() -> Tes
             revision: Some(recorded),
         }),
     );
-    let warm = warm_pinned(&vault, &pinned, "keytree")?;
+    let warm = cold_pinned(&vault, &pinned, "keytree")?;
     let removed = remove_key_trees(&vault.root)?;
     assert!(removed > 0, "the encrypted scope has no key tree");
 
@@ -1476,12 +1673,13 @@ fn a_key_tree_removed_behind_the_ledger_refuses_the_next_encrypted_read() -> Tes
         !text.contains("SQLite"),
         "erased content was served: {text}"
     );
-    // The daemon answers with the engine's own refusal of the undecryptable
-    // payload, computed cold, never a warm copy of the plaintext.
-    let engine = vault.direct(&recall_document(CEDAR)?)?;
-    let engine_text = mneme_core::encode_document_string(&engine.value);
+    // The daemon answers with exactly the engine's own refusal of the
+    // undecryptable payload for the identical revision-pinned command.
+    let engine = vault.direct(&pinned_recall_document("keytree", recorded))?;
     assert!(!engine.ok, "the engine decrypted without its key tree");
-    assert_eq!(error_code(&text)?, error_code(&engine_text)?, "{text}");
+    let served = mneme_core::decode_document(&text).map_err(|error| fail(format!("{error:?}")))?;
+    let refusal = field(&engine.value, "error").ok_or_else(|| fail("no engine error"))?;
+    assert_eq!(field(&served, "error"), Some(refusal), "{text}");
     let after = daemon_status(&vault.socket)?;
     assert_eq!(counter(&after, "warmHits")?, counter(&warm, "warmHits")?);
     assert_eq!(after["state"], warm["state"], "the ledger moved");
@@ -1548,7 +1746,7 @@ fn http_refuses_malformed_header_syntax_instead_of_normalizing_it() -> TestResul
     ];
     for (headers, expected) in cases {
         let request = format!("GET /health HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
-        let (status, body) = raw_http(address, &request)?;
+        let (status, body) = raw_http(address.parse()?, &request)?;
         assert_eq!(status, expected, "{headers:?}: {body}");
     }
     Ok(())

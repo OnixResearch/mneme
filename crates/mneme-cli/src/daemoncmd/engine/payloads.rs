@@ -6,18 +6,25 @@
 //! complete manifest of the workspace's payload directory (`blobs/`) and its
 //! key-tree directory (`keytree/`, where an encrypted payload's decryption
 //! keys live): whether each directory exists and, sorted by relative path,
-//! the identity (device, inode) of every directory below it and the identity,
-//! length, modification and change times of every regular file.
+//! the identity (device, inode), modification and change times of every
+//! directory below it (so an entry added to or removed from a directory moves
+//! its times) and the identity, length, modification and change times of
+//! every regular file.
 //!
 //! A manifest is complete or it is not taken: a symlink, a FIFO, a socket or a
 //! device anywhere in either tree, an entry that vanishes or cannot be read
 //! mid-walk, more than [`MAX_ENTRIES`] entries, or an expired request budget
 //! all refuse it, and a workspace that cannot be captured is never served
-//! warm. A warm hit captures the manifest again, completely, and serves only
-//! when it is identical to the one the answer was computed against, so an
-//! added, removed, replaced or rewritten file, a new symlink, growth past the
-//! limit, or a deleted key tree each send the read to the engine, which meets
-//! the missing key with its own refusal.
+//! warm. Every entry is charged against the limit and the budget once, as it
+//! is enumerated and before its path is built or queued, so a wide directory
+//! (of files or of subdirectories) stops the walk at the limit or the
+//! deadline. A cold answer is cached only when the manifest captured before
+//! it was computed equals the one captured after, and a warm hit captures the
+//! manifest again, completely, and serves only when it is identical to the
+//! one the answer was computed against, so an added, removed, replaced or
+//! rewritten file, a new symlink, growth past the limit, or a deleted key
+//! tree each send the read to the engine, which meets the missing key with
+//! its own refusal.
 
 use std::os::unix::fs::MetadataExt as _;
 
@@ -35,8 +42,13 @@ const TREES: [&str; 2] = [
 enum Node {
     /// A tree root that does not exist.
     Absent,
-    /// A directory, by identity.
-    Directory { device: u64, inode: u64 },
+    /// A directory, by identity and by the times its entries move.
+    Directory {
+        device: u64,
+        inode: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    },
     /// A regular file, by what identifies its contents without reading them.
     File {
         device: u64,
@@ -64,9 +76,11 @@ impl Manifest {
         let mut walk = Walk {
             entries: Vec::new(),
             seen: 0,
+            maximum: MAX_ENTRIES,
             deadline,
         };
         for tree in TREES {
+            walk.charge()?;
             let relative = std::path::PathBuf::from(tree);
             match std::fs::symlink_metadata(root.join(tree)) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -92,37 +106,49 @@ impl Manifest {
 struct Walk<'a> {
     entries: Vec<(std::path::PathBuf, Node)>,
     seen: u32,
+    maximum: u32,
     deadline: &'a super::wire::Deadline,
 }
 
 impl Walk<'_> {
-    /// Record the directory `relative` under `root` and everything below it.
-    fn tree(&mut self, root: &std::path::Path, relative: std::path::PathBuf) -> Option<()> {
-        let mut pending = vec![relative];
-        while let Some(directory) = pending.pop() {
-            let metadata = std::fs::symlink_metadata(root.join(&directory)).ok()?;
-            self.record(directory.clone(), &metadata)?;
-            for entry in std::fs::read_dir(root.join(&directory)).ok()? {
-                let entry = entry.ok()?;
-                let path = directory.join(entry.file_name());
-                let metadata = entry.metadata().ok()?;
-                if metadata.file_type().is_dir() {
-                    pending.push(path);
-                } else {
-                    self.record(path, &metadata)?;
-                }
-            }
+    /// Charge one enumerated entry; `None` once the limit or the budget is
+    /// spent. Called before the entry's path is built or queued.
+    fn charge(&mut self) -> Option<()> {
+        self.seen = self.seen.saturating_add(1);
+        if self.seen > self.maximum {
+            return None;
+        }
+        if self.deadline.passed() {
+            return None;
         }
         Some(())
     }
 
-    /// Record one entry; `None` once the budget, the limit or its type refuse.
-    fn record(&mut self, path: std::path::PathBuf, metadata: &std::fs::Metadata) -> Option<()> {
-        self.seen = self.seen.saturating_add(1);
-        if self.seen > MAX_ENTRIES || self.deadline.passed() {
-            return None;
+    /// Record the directory `relative` under `root` and everything below it;
+    /// `relative` itself was charged by the caller.
+    fn tree(&mut self, root: &std::path::Path, relative: std::path::PathBuf) -> Option<()> {
+        let mut pending = vec![relative];
+        while let Some(directory) = pending.pop() {
+            let absolute = root.join(&directory);
+            let found = node(&std::fs::symlink_metadata(&absolute).ok()?)?;
+            debug_assert!(
+                matches!(found, Node::Directory { .. }),
+                "only directories are queued"
+            );
+            for entry in std::fs::read_dir(&absolute).ok()? {
+                self.charge()?;
+                let entry = entry.ok()?;
+                let metadata = entry.metadata().ok()?;
+                let path = directory.join(entry.file_name());
+                if metadata.file_type().is_dir() {
+                    pending.push(path);
+                } else {
+                    self.entries.push((path, node(&metadata)?));
+                }
+            }
+            self.entries.push((directory, found));
         }
-        self.entries.push((path, node(metadata)?));
+        debug_assert!(self.seen <= self.maximum, "every entry was charged");
         Some(())
     }
 }
@@ -135,6 +161,8 @@ fn node(metadata: &std::fs::Metadata) -> Option<Node> {
         return Some(Node::Directory {
             device: metadata.dev(),
             inode: metadata.ino(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
         });
     }
     kind.is_file().then(|| Node::File {
@@ -145,3 +173,7 @@ fn node(metadata: &std::fs::Metadata) -> Option<Node> {
         changed: (metadata.ctime(), metadata.ctime_nsec()),
     })
 }
+
+#[cfg(test)]
+#[path = "payloads/tests.rs"]
+mod tests;

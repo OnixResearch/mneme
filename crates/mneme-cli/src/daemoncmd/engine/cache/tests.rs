@@ -2,6 +2,9 @@
 
 const PLACEHOLDER: &str = "0123456789abcdef0123456789abcdef";
 
+/// A caller identity exercising every escape `serde_json` writes.
+const ESCAPE_HEAVY: &str = "caller \\ 2 \"q\" \u{1}\u{1f}\n\t\u{8}\u{c}\r é ✓ \u{7f} /";
+
 fn symbol(name: &str) -> mneme_core::Symbol {
     mneme_core::Symbol::from(name)
 }
@@ -70,10 +73,33 @@ fn a_cacheable_encoding_readdresses_the_engines_encoding() -> Result<(), super::
     let mut entries = value.as_dictionary().cloned().unwrap_or_default();
     entries.insert(
         mneme_core::Value::symbol("request-id"),
-        mneme_core::Value::string("caller \\ 2"),
+        mneme_core::Value::string(ESCAPE_HEAVY),
     );
     let expected = mneme_core::encode_document_string(&mneme_core::Value::dictionary(entries));
-    assert_eq!(entry.addressed("caller \\ 2"), expected);
+    assert_eq!(entry.addressed(ESCAPE_HEAVY), Ok(expected));
+    Ok(())
+}
+
+#[test]
+fn an_identity_that_would_pass_the_budget_is_refused_before_it_is_addressed()
+-> Result<(), super::EncodeError> {
+    let limit_bytes: u64 = 4 * 1024;
+    let value = mneme_core::Value::symbol_dictionary([(
+        symbol("request-id"),
+        mneme_core::Value::string("small"),
+    )]);
+    let entry = super::Encoded::cacheable(&value, PLACEHOLDER, limit_bytes)?;
+    // Each control character costs seven escaped bytes, so this identity of
+    // one budget's length in characters carries seven budgets.
+    let huge: String = std::iter::repeat_n('\u{1}', 4 * 1024).collect();
+    assert_eq!(entry.addressed(&huge), Err(super::EncodeError::OverBudget));
+    let quotes: String = std::iter::repeat_n('"', 1024).collect();
+    assert_eq!(
+        entry.addressed(&quotes),
+        Err(super::EncodeError::OverBudget)
+    );
+    let fitting = entry.addressed("caller-1")?;
+    assert!(fitting.contains("caller-1"), "{fitting}");
     Ok(())
 }
 
@@ -100,7 +126,7 @@ fn an_oversized_answer_fails_on_the_first_pass_within_its_budget() {
     let mut sink = super::Capped {
         bytes: Vec::new(),
         escaped: 0,
-        limit: limit_bytes,
+        limit_bytes,
     };
     let document = super::Document {
         value: &value,

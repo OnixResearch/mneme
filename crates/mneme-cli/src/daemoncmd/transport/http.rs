@@ -22,9 +22,12 @@
 //! fresh file created exclusively (never through a symlink, mode `0600`) under
 //! a name of its own (`token-<pid>-<random>.txt`) inside the daemon-owned
 //! `0700` directory `<socket>.tokens/`, and the exact path is announced. No
-//! existing file is ever overwritten, linked over or written to. The file's
-//! device and inode are taken from its own descriptor when it is created, and
-//! shutdown removes it only while its path still names that file.
+//! existing file is ever overwritten, linked over or written to. The daemon
+//! holds that directory open and creates, inspects and removes the token
+//! relative to it; the file's device and inode are taken from its own
+//! descriptor when it is created, that descriptor stays open until the token
+//! is retired (so its inode cannot be reused meanwhile), and shutdown removes
+//! the name only while it still refers to that file.
 
 use sha2::Digest as _;
 
@@ -67,8 +70,8 @@ impl Drop for Generated {
 }
 
 /// Shared state of the HTTP listener.
-struct Http {
-    coordinator: std::sync::Arc<super::coordinator::Coordinator>,
+struct Listener {
+    coordinator: std::sync::Arc<super::coordinator::Daemon>,
     scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
     token: [u8; 32],
     port: u16,
@@ -92,8 +95,8 @@ struct Refusal {
 /// any token file is written.
 pub(super) fn start(
     args: &super::ServeArgs,
-    coordinator: &std::sync::Arc<super::coordinator::Coordinator>,
-    socket: &std::path::Path,
+    coordinator: &std::sync::Arc<super::coordinator::Daemon>,
+    (socket, entropy): (&std::path::Path, super::Entropy),
 ) -> Result<Option<Endpoint>, super::DaemonError> {
     let Some(address) = args.http else {
         return Ok(None);
@@ -103,7 +106,9 @@ pub(super) fn start(
             "--http must name a loopback address",
         ));
     }
-    let scopes = http_scopes(&args.http_scopes, coordinator)?;
+    debug_assert!(address.ip().is_loopback(), "http address is loopback");
+    let scopes = endpoint_scopes(&args.http_scopes, coordinator)?;
+    debug_assert!(!scopes.is_empty(), "endpoint has at least one scope");
     let listener = std::net::TcpListener::bind(address)
         .map_err(|error| super::DaemonError::new(format!("bind {address}: {error}")))?;
     let address = listener
@@ -112,11 +117,11 @@ pub(super) fn start(
     let (token, token_file, generated) = match args.token_file.as_deref() {
         Some(path) => (read_token(path)?, path.to_path_buf(), None),
         None => {
-            let (token, generated) = publish_token(socket)?;
+            let (token, generated) = publish_token(socket, entropy)?;
             (token, generated.0.path().to_path_buf(), Some(generated))
         }
     };
-    let http = std::sync::Arc::new(Http {
+    let http = std::sync::Arc::new(Listener {
         coordinator: std::sync::Arc::clone(coordinator),
         scopes,
         token: sha2::Sha256::digest(token.as_bytes()).into(),
@@ -133,9 +138,9 @@ pub(super) fn start(
     }))
 }
 
-fn http_scopes(
+fn endpoint_scopes(
     texts: &[String],
-    coordinator: &super::coordinator::Coordinator,
+    coordinator: &super::coordinator::Daemon,
 ) -> Result<std::collections::BTreeSet<mneme_core::ScopeId>, super::DaemonError> {
     if texts.is_empty() {
         return Err(super::DaemonError::new(
@@ -193,6 +198,14 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
     if let Some(detail) = refusal {
         return Err(failure(detail.to_owned()));
     }
+    debug_assert!(
+        metadata.len() <= MAX_TOKEN_FILE_BYTES,
+        "token file is bounded"
+    );
+    debug_assert!(
+        metadata.file_type().is_file(),
+        "token file is a regular file"
+    );
     let mut bytes = Vec::new();
     (&file)
         .take(MAX_TOKEN_FILE_BYTES.saturating_add(1))
@@ -211,6 +224,10 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
             "must hold one token of at least {MIN_TOKEN_CHARS} characters"
         )));
     }
+    debug_assert!(
+        token.chars().count() >= MIN_TOKEN_CHARS,
+        "token meets the minimum length"
+    );
     Ok(token)
 }
 
@@ -220,21 +237,26 @@ fn read_token(path: &std::path::Path) -> Result<String, super::DaemonError> {
 /// The name (`token-<pid>-<random>.txt`) is new to this run and the file is
 /// created exclusively without following a symlink, so nothing already there
 /// is touched; its identity comes from the created descriptor itself.
-fn publish_token(socket: &std::path::Path) -> Result<(String, Generated), super::DaemonError> {
+fn publish_token(
+    socket: &std::path::Path,
+    entropy: super::Entropy,
+) -> Result<(String, Generated), super::DaemonError> {
     use std::io::Write as _;
-    let token = fresh_hex()?;
+    let token = fresh_hex(entropy)?;
+    debug_assert_eq!(token.len(), 64, "token is 32 random bytes as hex");
     let directory = token_directory(socket)?;
-    let unique = fresh_hex()?;
-    let name = format!(
+    let unique = fresh_hex(entropy)?;
+    debug_assert_eq!(unique.len(), 64, "unique name is 32 random bytes as hex");
+    let name = std::ffi::OsString::from(format!(
         "token-{}-{}.txt",
         std::process::id(),
         unique.get(..16).unwrap_or(&unique)
-    );
-    let path = directory.join(name);
-    let shown = path.display().to_string();
+    ));
+    let shown = directory.path().join(&name).display().to_string();
     let failure = |detail: String| super::DaemonError::new(format!("token file {shown}: {detail}"));
-    let descriptor = rustix::fs::open(
-        &path,
+    let descriptor = rustix::fs::openat(
+        directory.descriptor(),
+        &name,
         rustix::fs::OFlags::WRONLY
             | rustix::fs::OFlags::CREATE
             | rustix::fs::OFlags::EXCL
@@ -247,17 +269,22 @@ fn publish_token(socket: &std::path::Path) -> Result<(String, Generated), super:
     let created = file
         .metadata()
         .map_err(|error| failure(format!("inspect: {error}")))?;
-    let generated = Generated(super::server::Owned::new(path, &created));
+    debug_assert!(created.is_file(), "created token file is a regular file");
+    let written = writeln!(file, "{token}").and_then(|()| file.sync_all());
     // From here a failure drops `generated`, which removes the file it created.
-    writeln!(file, "{token}")
-        .and_then(|()| file.sync_all())
-        .map_err(|error| failure(format!("write: {error}")))?;
+    let generated = Generated(super::server::Owned::new(
+        &directory,
+        name,
+        &created,
+        Some(file),
+    ));
+    written.map_err(|error| failure(format!("write: {error}")))?;
     Ok((token, generated))
 }
 
-/// The daemon-owned `0700` directory `<socket>.tokens/`, created when absent;
-/// an existing one must be private to this user.
-fn token_directory(socket: &std::path::Path) -> Result<std::path::PathBuf, super::DaemonError> {
+/// The daemon-owned `0700` directory `<socket>.tokens/`, created when absent
+/// and held open; an existing one must be private to this user.
+fn token_directory(socket: &std::path::Path) -> Result<super::server::Private, super::DaemonError> {
     let mut name = socket
         .file_name()
         .ok_or_else(|| super::DaemonError::new("the socket path names no file"))?
@@ -266,19 +293,18 @@ fn token_directory(socket: &std::path::Path) -> Result<std::path::PathBuf, super
     let directory = socket.with_file_name(name);
     super::server::private_directory(&directory).map_err(|detail| {
         super::DaemonError::new(format!("token directory {}: {detail}", directory.display()))
-    })?;
-    Ok(directory)
+    })
 }
 
 /// 32 fresh random bytes as lowercase hex.
-fn fresh_hex() -> Result<String, super::DaemonError> {
+fn fresh_hex(entropy: super::Entropy) -> Result<String, super::DaemonError> {
     let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes)
+    entropy(&mut bytes)
         .map_err(|error| super::DaemonError::new(format!("token entropy: {error}")))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn accept(listener: &std::net::TcpListener, http: &std::sync::Arc<Http>) {
+fn accept(listener: &std::net::TcpListener, http: &std::sync::Arc<Listener>) {
     let slots = super::server::Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
         let mut stream = match incoming {
@@ -293,20 +319,29 @@ fn accept(listener: &std::net::TcpListener, http: &std::sync::Arc<Http>) {
             respond_text(&mut stream, 503, "too many connections");
             continue;
         };
-        let http = std::sync::Arc::clone(http);
-        let spawned = std::thread::Builder::new()
-            .name("mnemed-http-connection".to_owned())
-            .spawn(move || {
-                let _slot = slot;
-                connection(stream, &http);
-            });
-        if let Err(error) = spawned {
-            eprintln!("mnemed: HTTP connection thread: {error}");
-        }
+        serve_connection(stream, slot, http);
     }
 }
 
-fn connection(mut stream: std::net::TcpStream, http: &Http) {
+/// Serve one accepted connection on a thread of its own, holding `slot`.
+fn serve_connection(
+    stream: std::net::TcpStream,
+    slot: super::server::Slot,
+    http: &std::sync::Arc<Listener>,
+) {
+    let http = std::sync::Arc::clone(http);
+    let spawned = std::thread::Builder::new()
+        .name("mnemed-http-connection".to_owned())
+        .spawn(move || {
+            let _slot = slot;
+            connection(stream, &http);
+        });
+    if let Err(error) = spawned {
+        eprintln!("mnemed: HTTP connection thread: {error}");
+    }
+}
+
+fn connection(mut stream: std::net::TcpStream, http: &Listener) {
     let watchdog = match super::wire::Watchdog::arm(&stream) {
         Ok(watchdog) => watchdog,
         Err(error) => {
@@ -325,13 +360,22 @@ fn connection(mut stream: std::net::TcpStream, http: &Http) {
         respond_text(&mut stream, 421, "host is not this endpoint");
         return;
     }
+    debug_assert!(
+        names_endpoint(&request, http.port),
+        "host names this endpoint"
+    );
     if authorized(&request, &http.token) {
+        debug_assert!(authorized(&request, &http.token), "request is authorized");
         if origin_refused(&request) {
             respond_text(&mut stream, 403, "origin is not one loopback origin");
             return;
         }
         route(stream, http, &request, watchdog);
     } else {
+        debug_assert!(
+            !authorized(&request, &http.token),
+            "request is not authorized"
+        );
         respond(
             &mut stream,
             Response {
@@ -347,7 +391,7 @@ fn connection(mut stream: std::net::TcpStream, http: &Http) {
 /// Answer one authorized request; the watchdog bounds it unless it streams.
 fn route(
     mut stream: std::net::TcpStream,
-    http: &Http,
+    http: &Listener,
     request: &Request,
     watchdog: super::wire::Watchdog,
 ) {
@@ -370,15 +414,20 @@ fn route(
 /// log pipe can never extend it.
 fn mcp(
     stream: &mut std::net::TcpStream,
-    http: &Http,
+    http: &Listener,
     request: &Request,
     deadline: &super::wire::Deadline,
 ) {
-    let json = header(request, "content-type").is_some_and(json_media_type);
-    if !json {
+    debug_assert!(
+        request.body.len() <= MAX_BODY_BYTES,
+        "request body is bounded"
+    );
+    let is_json = header(request, "content-type").is_some_and(json_media_type);
+    if !is_json {
         respond_text(stream, 415, "content type must be application/json");
         return;
     }
+    debug_assert!(is_json, "content type is application/json");
     let message = std::str::from_utf8(&request.body)
         .map_err(|error| error.to_string())
         .and_then(super::protocol::parse_unique);
@@ -421,7 +470,7 @@ fn json_media_type(value: &str) -> bool {
 }
 
 /// Whether the session still grants one of the endpoint's scopes.
-fn granted(http: &Http) -> bool {
+fn granted(http: &Listener) -> bool {
     http.scopes
         .iter()
         .any(|scope| http.coordinator.admit(scope).is_ok())
@@ -432,7 +481,7 @@ fn granted(http: &Http) -> bool {
 /// prepared and its watchdog armed first, and the grant is checked again
 /// immediately before it is written; the peer's departure ends the stream
 /// when a bounded event or keepalive write fails.
-fn events(mut stream: std::net::TcpStream, http: &Http) {
+fn events(mut stream: std::net::TcpStream, http: &Listener) {
     let live = || {
         if granted(http) {
             Ok(())
@@ -448,9 +497,12 @@ fn events(mut stream: std::net::TcpStream, http: &Http) {
         respond_text(&mut stream, 503, "too many subscribers");
         return;
     };
+    debug_assert!(!http.scopes.is_empty(), "endpoint has scopes");
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-    let mut chunk = format!("{head}event: ready\ndata: {ready}\n\n");
+    let mut chunk =
+        std::borrow::Cow::<'static, str>::Owned(format!("{head}event: ready\ndata: {ready}\n\n"));
     loop {
+        debug_assert!(!chunk.is_empty(), "event chunk is non-empty");
         // Each event write is bounded by its own watchdog.
         let Ok(watchdog) = super::wire::Watchdog::arm(&stream) else {
             return;
@@ -460,8 +512,10 @@ fn events(mut stream: std::net::TcpStream, http: &Http) {
         }
         drop(watchdog);
         chunk = match events.next(live) {
-            super::events::Next::Event(event) => format!("event: invalidate\ndata: {event}\n\n"),
-            super::events::Next::Keepalive => ": keepalive\n\n".to_owned(),
+            super::events::Next::Event(event) => {
+                std::borrow::Cow::Owned(format!("event: invalidate\ndata: {event}\n\n"))
+            }
+            super::events::Next::Keepalive => std::borrow::Cow::Borrowed(": keepalive\n\n"),
             // Dropped for falling behind or revoked: the client reconnects
             // (and is admitted again only while granted) and re-reads.
             super::events::Next::End(_) => return,
@@ -472,6 +526,10 @@ fn events(mut stream: std::net::TcpStream, http: &Http) {
 fn read_request(stream: &mut std::net::TcpStream) -> Result<Request, Refusal> {
     let mut received = Vec::new();
     let head_end = read_head(stream, &mut received)?;
+    debug_assert!(
+        head_end <= received.len(),
+        "head end is within the received bytes"
+    );
     let head = std::str::from_utf8(&received[..head_end]).map_err(|_| bad_request())?;
     let mut lines = head.split("\r\n");
     let (method, path) = request_line(lines.next().unwrap_or_default())?;
@@ -485,6 +543,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<Request, Refusal> {
         }
         headers.push(header_field(line)?);
     }
+    debug_assert!(headers.len() <= MAX_HEADERS, "header count is bounded");
     let mut request = Request {
         method,
         path,
@@ -557,9 +616,11 @@ fn read_head(stream: &mut std::net::TcpStream, received: &mut Vec<u8>) -> Result
 /// they were split across reads.
 fn head_end(received: &[u8], scanned: usize) -> Result<Option<usize>, Refusal> {
     let window = received.get(..MAX_HEADER_BYTES).unwrap_or(received);
+    debug_assert!(window.len() <= MAX_HEADER_BYTES, "search window is bounded");
     let from = scanned
         .saturating_sub(HEAD_END.len().saturating_sub(1))
         .min(window.len());
+    debug_assert!(from <= window.len(), "search start is within the window");
     let unscanned = window.get(from..).unwrap_or_default();
     if let Some(offset) = unscanned
         .windows(HEAD_END.len())
@@ -601,19 +662,20 @@ fn read_body(
             detail: "chunked request bodies are not supported",
         });
     }
-    let length = content_length(request)?;
-    if length > MAX_BODY_BYTES {
+    let length_bytes = content_length(request)?;
+    if length_bytes > MAX_BODY_BYTES {
         return Err(Refusal {
             status: 413,
             detail: "request body is too large",
         });
     }
+    debug_assert!(length_bytes <= MAX_BODY_BYTES, "body length is bounded");
     let mut body = already
-        .get(..length.min(already.len()))
+        .get(..length_bytes.min(already.len()))
         .unwrap_or_default()
         .to_vec();
-    while body.len() < length {
-        let mut chunk = vec![0_u8; (length - body.len()).min(64 * 1024)];
+    while body.len() < length_bytes {
+        let mut chunk = vec![0_u8; length_bytes.saturating_sub(body.len()).min(64 * 1024)];
         let read = super::wire::read_some(stream, &mut chunk).map_err(|_| Refusal {
             status: 408,
             detail: "request deadline expired",
@@ -623,6 +685,7 @@ fn read_body(
         }
         body.extend_from_slice(read);
     }
+    debug_assert_eq!(body.len(), length_bytes, "body holds the declared length");
     Ok(body)
 }
 
@@ -633,12 +696,22 @@ fn content_length(request: &Request) -> Result<usize, Refusal> {
         .iter()
         .filter(|(name, _)| name == "content-length");
     match (declared.next(), declared.next()) {
-        (None, _) if request.method == "POST" => Err(Refusal {
-            status: 411,
-            detail: "Content-Length is required",
-        }),
+        (None, _) if request.method == "POST" => {
+            debug_assert!(
+                header(request, "content-length").is_none(),
+                "no content-length was declared"
+            );
+            Err(Refusal {
+                status: 411,
+                detail: "Content-Length is required",
+            })
+        }
         (None, _) => Ok(0),
         (Some((_, value)), None) if value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            debug_assert!(
+                value.bytes().all(|byte| byte.is_ascii_digit()),
+                "declared length is decimal digits"
+            );
             value.parse().map_err(|_| Refusal {
                 status: 413,
                 detail: "request body is too large",
@@ -665,9 +738,22 @@ fn authorized(request: &Request, expected: &[u8; 32]) -> bool {
     let (Some((_, value)), None) = (values.next(), values.next()) else {
         return false;
     };
+    debug_assert_eq!(
+        request
+            .headers
+            .iter()
+            .filter(|(name, _)| name == "authorization")
+            .count(),
+        1,
+        "exactly one authorization header"
+    );
     let Some(token) = value.strip_prefix("Bearer ") else {
         return false;
     };
+    debug_assert!(
+        token.len() <= value.len(),
+        "bearer token is a suffix of the header"
+    );
     let presented: [u8; 32] =
         sha2::Sha256::digest(token.trim_matches(optional_whitespace).as_bytes()).into();
     presented
@@ -717,6 +803,7 @@ fn origin_refused(request: &Request) -> bool {
 fn authority(text: &str) -> Option<(&str, Option<u16>)> {
     let (host, port) = if text.starts_with('[') {
         let close = text.find(']')?;
+        debug_assert!(close < text.len(), "closing bracket is inside the text");
         let (host, after) = text.split_at(close.saturating_add(1));
         let port = match after {
             "" => None,
@@ -731,16 +818,23 @@ fn authority(text: &str) -> Option<(&str, Option<u16>)> {
     };
     let port = match port {
         None => None,
-        Some(digits) => Some(parse_port(digits)?),
+        Some(digits) => {
+            let parsed = parse_port(digits)?;
+            debug_assert!(
+                (1..=5).contains(&digits.len()),
+                "declared port has one to five digits"
+            );
+            Some(parsed)
+        }
     };
     (!host.is_empty()).then_some((host, port))
 }
 
 /// A decimal port of one to five digits within `u16`.
 fn parse_port(digits: &str) -> Option<u16> {
-    let decimal =
+    let is_decimal =
         (1..=5).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit());
-    decimal.then(|| digits.parse().ok()).flatten()
+    is_decimal.then(|| digits.parse().ok()).flatten()
 }
 
 /// Whether `host` is `localhost`, an IPv4 loopback address, or a bracketed

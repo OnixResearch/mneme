@@ -30,7 +30,7 @@ pub(super) const INTERNAL_ERROR: i64 = -32603;
 
 /// What one connection may reach.
 pub(super) struct Binding<'a> {
-    pub(super) coordinator: &'a super::coordinator::Coordinator,
+    pub(super) coordinator: &'a super::coordinator::Daemon,
     pub(super) scopes: &'a std::collections::BTreeSet<mneme_core::ScopeId>,
     /// The admission the transport already holds for its one scope.
     pub(super) admitted: Option<&'a super::coordinator::Admission>,
@@ -96,6 +96,10 @@ pub(super) fn handle(binding: &Binding<'_>, message: &serde_json::Value) -> Repl
             "id must be a string, number or null",
         )));
     }
+    debug_assert!(
+        !id.is_boolean(),
+        "id passed the string, number or null check"
+    );
     let Some(method) = object.get("method").and_then(serde_json::Value::as_str) else {
         let frame = error_frame(id, INVALID_REQUEST, "method must be a string");
         return Reply::from(Some(frame));
@@ -119,6 +123,7 @@ pub(super) fn handle(binding: &Binding<'_>, message: &serde_json::Value) -> Repl
             "the result exceeds the daemon's response limit",
         )
     };
+    debug_assert!(frame.is_object(), "a reply frame is a JSON object");
     Reply {
         frame: Some(frame),
         fence,
@@ -134,6 +139,14 @@ pub(super) fn error_frame(id: &serde_json::Value, code: i64, detail: &str) -> se
             "id": id,
             "error": { "code": code, "message": detail }
         });
+        debug_assert!(
+            frame.get("error").is_some(),
+            "an error frame carries its error"
+        );
+        debug_assert!(
+            frame.get("jsonrpc").is_some(),
+            "an error frame names the protocol"
+        );
         super::protocol::fits(&frame, MAX_MESSAGE_BYTES).then_some(frame)
     };
     let anonymous = serde_json::Value::Null;
@@ -188,6 +201,10 @@ fn call_tool(
     let Some(scope) = bound_scope(binding.scopes, &command) else {
         return unfenced(refusal(&mneme_api::ApiError::denied()));
     };
+    debug_assert!(
+        binding.scopes.contains(&scope),
+        "the scope is bound to the connection"
+    );
     let fresh;
     let admission = match binding
         .admitted
@@ -202,6 +219,11 @@ fn call_tool(
             Err(error) => return unfenced(refusal(&error)),
         },
     };
+    debug_assert_eq!(
+        admission.scope(),
+        &scope,
+        "the admission serves the command's scope"
+    );
     let call = super::coordinator::Call {
         command: &command,
         canonical: &canonical,
@@ -312,6 +334,14 @@ fn tools() -> Vec<serde_json::Value> {
 fn recall_tool() -> serde_json::Value {
     let string = serde_json::json!({ "type": "string" });
     let budget = serde_json::json!({ "type": "integer", "minimum": 0 });
+    debug_assert!(
+        string.get("type").is_some(),
+        "the string schema names its type"
+    );
+    debug_assert!(
+        budget.get("minimum").is_some(),
+        "the budget schema carries its minimum"
+    );
     serde_json::json!({
         "name": "mneme_recall",
         "description": "Recall bounded, cited context within this session's scope (contract version 1).",

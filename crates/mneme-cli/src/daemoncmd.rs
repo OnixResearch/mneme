@@ -1,11 +1,12 @@
 //! Persistent multi-client daemon (`mnemed`, issue #174).
 //!
-//! One process keeps one hot [`coordinator::Coordinator`] per workspace root:
+//! One process keeps one hot [`coordinator::Daemon`] per workspace root:
 //! warm read results keyed by the authoritative state (revision, eligibility
 //! generation, restore gate and a custody digest over suppressions and key
 //! punctures), scope and request, held as encoded bytes and bound to a
 //! complete manifest of the payload and key-tree files that is captured again
-//! for every warm hit, a shared verified-record cache, concurrent
+//! for every warm hit (content reads of encrypted scopes are always computed,
+//! never cached), a shared verified-record cache, concurrent
 //! readers over SQLite WAL, and one serialized writer so concurrent clients
 //! never contend for the SQLite write lock. Every read takes the workspace
 //! eligibility guard first and then observes that state on a handle opened
@@ -21,33 +22,36 @@
 //! loopback Streamable HTTP MCP endpoint, and a thin stdio MCP proxy. The
 //! module is self-contained (it names no `crate::` item) so that the `mneme`
 //! binary (`mneme daemon …`) and the standalone `mnemed` binary compile the
-//! same source.
+//! same source. The engine-facing modules (coordinator, warm cache, payload
+//! manifest, events) live under `daemoncmd/engine/` and the transports under
+//! `daemoncmd/transport/`; all are siblings of one another in this module.
 
-#[path = "daemoncmd/cache.rs"]
+#[path = "daemoncmd/engine/cache.rs"]
 mod cache;
-#[path = "daemoncmd/coordinator.rs"]
+#[path = "daemoncmd/engine/coordinator.rs"]
 mod coordinator;
-#[path = "daemoncmd/events.rs"]
+#[path = "daemoncmd/engine/events.rs"]
 mod events;
-#[path = "daemoncmd/http.rs"]
+#[path = "daemoncmd/transport/http.rs"]
 mod http;
-#[path = "daemoncmd/mcp.rs"]
+#[path = "daemoncmd/transport/mcp.rs"]
 mod mcp;
-#[path = "daemoncmd/payloads.rs"]
+#[path = "daemoncmd/engine/payloads.rs"]
 mod payloads;
-#[path = "daemoncmd/protocol.rs"]
+#[path = "daemoncmd/transport/protocol.rs"]
 mod protocol;
-#[path = "daemoncmd/proxy.rs"]
+#[path = "daemoncmd/transport/proxy.rs"]
 mod proxy;
-#[path = "daemoncmd/recall.rs"]
+#[path = "daemoncmd/transport/recall.rs"]
 mod recall;
-#[path = "daemoncmd/server.rs"]
+#[path = "daemoncmd/transport/server.rs"]
 mod server;
-#[path = "daemoncmd/wire.rs"]
+#[path = "daemoncmd/transport/wire.rs"]
 mod wire;
 
 /// Daemon subcommands shared by `mneme daemon` and `mnemed`.
 #[derive(clap::Subcommand)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum Command {
     /// Serve the workspace named by a session over a private Unix socket and,
     /// optionally, an authenticated loopback Streamable HTTP MCP endpoint.
@@ -119,21 +123,42 @@ impl std::fmt::Display for DaemonError {
     }
 }
 
+/// Reads one process environment variable.
+type Environment = fn(&'static str) -> Option<std::ffi::OsString>;
+
+/// Fills a buffer with fresh random bytes.
+type Entropy = fn(&mut [u8]) -> Result<(), getrandom::Error>;
+
+/// The process state the daemon reads, captured once by [`run`] and passed
+/// to the code that needs it.
+#[derive(Clone, Copy)]
+struct Ambient {
+    environment: Environment,
+    entropy: Entropy,
+}
+
 /// Execute one daemon subcommand.
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, DaemonError> {
+    let ambient = Ambient {
+        environment: std::env::var_os,
+        entropy: getrandom::fill,
+    };
     match command {
-        Command::Serve(args) => server::serve(&args),
-        Command::Status(args) => proxy::status(&args),
-        Command::Proxy(args) => proxy::run(&args),
+        Command::Serve(args) => server::serve(&args, ambient),
+        Command::Status(args) => proxy::status(&args, ambient.environment),
+        Command::Proxy(args) => proxy::run(&args, ambient),
     }
 }
 
-/// The explicit socket, or the per-user runtime default.
-fn socket_path(explicit: Option<&std::path::Path>) -> Result<std::path::PathBuf, DaemonError> {
+/// The explicit socket, or the per-user runtime default `environment` names.
+fn socket_path(
+    explicit: Option<&std::path::Path>,
+    environment: Environment,
+) -> Result<std::path::PathBuf, DaemonError> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
     }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+    let runtime = environment("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| DaemonError::new("--socket is required when XDG_RUNTIME_DIR is unset"))?;
     Ok(std::path::PathBuf::from(runtime)

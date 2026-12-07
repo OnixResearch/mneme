@@ -18,17 +18,18 @@ const MAX_FRAME_BYTES: u32 = 4 * 1024 * 1024;
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 
-/// Whether `length` bytes exceed [`MAX_FRAME_BYTES`], compared without a
+/// Whether `length_bytes` exceed [`MAX_FRAME_BYTES`], compared without a
 /// platform-dependent cast.
-fn over_frame_limit(length: usize) -> bool {
-    u32::try_from(length)
+fn over_frame_limit(length_bytes: usize) -> bool {
+    u32::try_from(length_bytes)
         .ok()
-        .is_none_or(|length| length > MAX_FRAME_BYTES)
+        .is_none_or(|length_bytes| length_bytes > MAX_FRAME_BYTES)
 }
 
 /// What a request frame asks the daemon to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum Operation {
     /// Answer one JSON-RPC MCP message within the requested scope.
     Mcp,
@@ -45,9 +46,7 @@ pub(super) enum Operation {
 pub(super) struct Request {
     v: u32,
     pub(super) op: Operation,
-    #[serde(default)]
     pub(super) scope: Option<String>,
-    #[serde(default)]
     pub(super) body: Option<serde_json::Value>,
 }
 
@@ -137,10 +136,18 @@ impl FrameReader {
             }
             return Ok(None);
         };
+        debug_assert!(
+            offset < unscanned.len(),
+            "the newline lies inside the unscanned tail"
+        );
         let end = self.scanned.saturating_add(offset);
         if over_frame_limit(end) {
             return Err(format!("frame exceeds {MAX_FRAME_BYTES} bytes"));
         }
+        debug_assert!(
+            !over_frame_limit(end),
+            "the accepted frame is within its limit"
+        );
         let mut line: Vec<u8> = self.pending.drain(..=end).collect();
         self.scanned = 0;
         line.pop();
@@ -168,10 +175,10 @@ pub(super) fn write_frame<S: super::wire::Timed>(
     super::wire::write_all(stream, &encode_frame(frame)?)
 }
 
-/// Whether `value` encodes to at most `limit` bytes, measured without
+/// Whether `value` encodes to at most `limit_bytes`, measured without
 /// materializing the encoding.
-pub(super) fn fits(value: &serde_json::Value, limit: u64) -> bool {
-    serde_json::to_writer(Budget { left: limit }, value).is_ok()
+pub(super) fn fits(value: &serde_json::Value, limit_bytes: u64) -> bool {
+    serde_json::to_writer(Budget { left: limit_bytes }, value).is_ok()
 }
 
 /// A sink that refuses bytes beyond its remaining budget.
@@ -252,7 +259,8 @@ impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
     }
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut items = Vec::new();
+        // A frame is bounded, so its items are too; the hint only presizes.
+        let mut items = Vec::with_capacity(seq.size_hint().map_or(0, |hint| hint.min(1024)));
         while let Some(Unique(item)) = seq.next_element()? {
             items.push(item);
         }
