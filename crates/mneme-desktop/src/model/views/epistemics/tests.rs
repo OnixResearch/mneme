@@ -1,5 +1,6 @@
 //! Model-level checks of the time-travel adapter's internals: the timeline
-//! scan's removal bound and exact-revision withdrawal.
+//! scan's removal bound, exact-revision withdrawal and the refusals a caller
+//! may show.
 
 use super::*;
 
@@ -70,6 +71,52 @@ fn a_commit_wider_than_the_room_left_is_bounded_per_record() {
     assert_eq!(scan.pending.len(), 4096);
     assert!(scan.is_overflowed);
     assert_eq!(scan.removals.len(), 2);
+}
+
+#[test]
+fn the_same_records_removed_by_many_commits_are_charged_per_commit() {
+    let scan = remembered(&[(0, 2048), (0, 2048), (0, 1)]);
+    assert_eq!(scan.pending.len(), 2048, "only 2048 records wait");
+    assert_eq!(scan.waiting, MAX_PENDING_REMOVALS);
+    assert!(
+        scan.is_overflowed,
+        "a third removal of a waiting record is past the bound"
+    );
+    assert!(scan.newest().1);
+}
+
+#[test]
+fn attributing_a_record_releases_every_pair_it_held() {
+    let scan = remembered(&[(0, 2), (0, 2)]);
+    assert_eq!(scan.waiting, 4);
+    let first = removed(0).record_id;
+    let scan = scan.attribute(&[first]);
+    assert_eq!(scan.waiting, 2);
+    assert_eq!(scan.stops.len(), 2, "both removals are the scope's");
+}
+
+#[test]
+fn an_unsupported_ledger_layout_is_refused_without_its_version() {
+    let layout = mneme_store::Failure::UnsupportedLayout(
+        "ledger layout version 99 is not supported".to_owned(),
+    );
+    assert_eq!(
+        public(crate::model::UiError::Store(layout)).to_string(),
+        "UI state: the workspace ledger is missing or has a layout this reader does not support"
+    );
+}
+
+#[test]
+fn a_withholding_engine_failure_stays_withholding_without_its_detail() {
+    let pending = mneme_store::Failure::MissingRetentionState {
+        reason: "restore operation 1234 is pending".to_owned(),
+    };
+    let refusal = public(crate::model::UiError::Store(pending));
+    assert!(crate::notes::catalog::withholds_index(&refusal));
+    assert_eq!(
+        refusal.to_string(),
+        "conflict: the workspace withheld the time-travel view"
+    );
 }
 
 /// A suppression of `target`, at `revision` or every revision.

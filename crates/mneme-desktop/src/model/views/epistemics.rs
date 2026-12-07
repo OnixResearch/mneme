@@ -20,6 +20,11 @@
 //! output is redacted, and a refusal names what moved, never a generation,
 //! sequence or digest.
 //!
+//! Every refusal this module returns is one of its own bounded reasons
+//! ([`public`]): an engine failure is classified before anything formats it,
+//! so neither the returned error nor a banner built from it carries a vault
+//! path, a ledger layout version or any other engine detail.
+//!
 //! Every handle is opened strictly read-only
 //! ([`mneme_store::Workspace::open_read_only_with_cache`]): no migration, no
 //! participant registration, no lock file. The engine's
@@ -56,7 +61,8 @@ mod keys;
 const MAX_RECORDS: u32 = 4096;
 /// Default bound on commits one timeline scan examines.
 const MAX_COMMITS: u32 = 1024;
-/// Most removed records one timeline scan waits to attribute to the scope.
+/// Most `(record, removing sequence)` pairs one timeline scan holds while it
+/// waits to attribute them to the scope.
 const MAX_PENDING_REMOVALS: u32 = 4096;
 
 /// Which revision and valid-time instant to read.
@@ -206,28 +212,58 @@ impl Custody {
     }
 
     /// Why `current`, read now, no longer serves this custody, if it does
-    /// not. The reason names what moved, never its values.
-    fn moved_to(&self, current: &Custody) -> Option<&'static str> {
+    /// not. The reason names what moved, never its values. A move of the
+    /// workspace, retention or key state is a withholding refusal; a key
+    /// tree that was absent both times while the workspace directory changed
+    /// between, with nothing else moved, is not: no key was seen to change,
+    /// but the view's key custody cannot be confirmed, so the view itself is
+    /// refused and nothing else.
+    fn moved_to(&self, current: &Custody) -> Option<super::super::UiError> {
+        if current == self {
+            return None;
+        }
+        let conflict = |reason: &str| Some(super::super::UiError::Conflict(reason.to_owned()));
         if current.genesis != self.genesis || current.head != self.head {
-            return Some(if current.is_restore_pending {
+            return conflict(if current.is_restore_pending {
                 "a restore was marked pending since the time-travel view was read"
             } else {
                 "the time-travel view was read from another workspace"
             });
         }
         if current.generation != self.generation {
-            return Some(GENERATION_MOVED);
+            return conflict(GENERATION_MOVED);
         }
-        if current.keys != self.keys {
-            return Some("the encryption key tree changed since the time-travel view was read");
+        let is_retained = current.scope == self.scope
+            && current.head_sequence == self.head_sequence
+            && current.suppressions == self.suppressions
+            && current.punctures == self.punctures
+            && current.is_restore_pending == self.is_restore_pending;
+        if !is_retained {
+            return conflict("the retention state changed since the time-travel view was read");
         }
-        (current != self)
-            .then_some("the retention state changed since the time-travel view was read")
+        if keys::is_unconfirmed_absence(&self.keys, &current.keys) {
+            return Some(super::super::UiError::State(KEYS_UNCONFIRMED.to_owned()));
+        }
+        debug_assert!(current.keys != self.keys);
+        debug_assert!(!keys::is_unconfirmed_absence(&self.keys, &current.keys));
+        conflict("the encryption key tree changed since the time-travel view was read")
     }
 }
 
 /// The refusal when the erasure generation moved under a view.
 const GENERATION_MOVED: &str = "the erasure generation moved since the time-travel view was read";
+/// The refusal when the key tree was absent at both reads but the workspace
+/// directory that would hold it changed between them.
+const KEYS_UNCONFIRMED: &str = "the workspace directory changed while it held no encryption key \
+                                tree, so the time-travel view's key custody cannot be confirmed";
+/// The refusal for any other failure the engine means as withholding.
+const WITHHELD: &str = "the workspace withheld the time-travel view";
+/// The refusal when the ledger cannot be opened as a workspace this reader
+/// serves: it is missing, hidden or of another layout.
+const UNREADABLE_LEDGER: &str =
+    "the workspace ledger is missing or has a layout this reader does not support";
+/// The refusal for any other failed read.
+const READ_FAILED: &str = "the workspace could not be read";
 
 /// Node identity of a record that is not a source revision.
 pub fn node_id(record: mneme_core::RecordId) -> String {
@@ -259,6 +295,14 @@ pub fn explore_within(
     request: &Request,
     budget: &Budget,
 ) -> Result<Exploration, super::super::UiError> {
+    explored(reader, request, budget).map_err(public)
+}
+
+fn explored(
+    reader: &super::runtime::ViewReader,
+    request: &Request,
+    budget: &Budget,
+) -> Result<Exploration, super::super::UiError> {
     let workspace = reader.read_only_handle()?;
     let custody = Custody::read(&workspace, &reader.scope, workspace.current_sequence()?)?;
     if custody.is_restore_pending {
@@ -266,23 +310,35 @@ pub fn explore_within(
             "a restore is pending: the time-travel view is withheld until it is applied".to_owned(),
         ));
     }
-    let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)
-        .map_err(sanitized)?;
+    let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)?;
     recheck(reader, &candidate.custody)?;
     Ok(candidate)
 }
 
-/// A barrier that advanced during the read is refused without its values:
-/// the engine's own error names both generations.
-fn sanitized(error: super::super::UiError) -> super::super::UiError {
-    let is_generation_moved = matches!(
-        error,
-        super::super::UiError::Store(mneme_store::Failure::BarrierAdvanced { .. })
-    );
-    if is_generation_moved {
-        super::super::UiError::Conflict(GENERATION_MOVED.to_owned())
-    } else {
-        error
+/// The refusal a caller may show for `error`, classified before anything
+/// formats it. This module's own refusals (`Conflict`, `State`, `Io`) are
+/// written from fixed reasons and an I/O error kind, so they pass as they
+/// are; an engine failure never does, since its text may name the vault's
+/// path, a ledger layout version, generations or records. A failure the
+/// engine means as withholding stays a withholding refusal
+/// ([`crate::notes::catalog::withholds_index`]); anything else, including
+/// any variant added later, is a failed read.
+fn public(error: super::super::UiError) -> super::super::UiError {
+    match error {
+        super::super::UiError::Conflict(_)
+        | super::super::UiError::State(_)
+        | super::super::UiError::Io(_)
+        | super::super::UiError::Denied => error,
+        super::super::UiError::Store(mneme_store::Failure::BarrierAdvanced { .. }) => {
+            super::super::UiError::Conflict(GENERATION_MOVED.to_owned())
+        }
+        withheld if crate::notes::catalog::withholds_index(&withheld) => {
+            super::super::UiError::Conflict(WITHHELD.to_owned())
+        }
+        super::super::UiError::Store(mneme_store::Failure::UnsupportedLayout(_)) => {
+            super::super::UiError::State(UNREADABLE_LEDGER.to_owned())
+        }
+        _ => super::super::UiError::State(READ_FAILED.to_owned()),
     }
 }
 
@@ -294,6 +350,13 @@ pub fn recheck(
     reader: &super::runtime::ViewReader,
     custody: &Custody,
 ) -> Result<(), super::super::UiError> {
+    rechecked(reader, custody).map_err(public)
+}
+
+fn rechecked(
+    reader: &super::runtime::ViewReader,
+    custody: &Custody,
+) -> Result<(), super::super::UiError> {
     if reader.scope != custody.scope {
         return Err(super::super::UiError::Conflict(
             "the time-travel view was read for another scope".to_owned(),
@@ -302,7 +365,7 @@ pub fn recheck(
     let fresh = reader.read_only_handle()?;
     let current = Custody::read(&fresh, &reader.scope, custody.head_sequence)?;
     match custody.moved_to(&current) {
-        Some(reason) => Err(super::super::UiError::Conflict(reason.to_owned())),
+        Some(refusal) => Err(refusal),
         None => Ok(()),
     }
 }
@@ -402,6 +465,10 @@ struct Scan {
     /// Removed records waiting for the commit that added them, with the
     /// sequences that removed them.
     pending: std::collections::BTreeMap<mneme_core::RecordId, std::collections::BTreeSet<u64>>,
+    /// `(record, removing sequence)` pairs held in `pending`: what the
+    /// removal bound charges, so one record removed by many commits is
+    /// charged once per commit.
+    waiting: u32,
     /// A removal was left unattributed because the pending bound was
     /// reached, so an older stop may be missing.
     is_overflowed: bool,
@@ -434,10 +501,15 @@ impl Scan {
         scan.remember(at, delta)
     }
 
-    /// Count every waiting removal of a record the scope `added` here.
+    /// Count every waiting removal of a record the scope `added` here, and
+    /// release the pairs it held.
     fn attribute(mut self, added: &[mneme_core::RecordId]) -> Self {
         for record in added {
             let removing = self.pending.remove(record).unwrap_or_default();
+            debug_assert!(fits_waiting(removing.len(), self.waiting));
+            self.waiting = removing
+                .iter()
+                .fold(self.waiting, |waiting, _| waiting.saturating_sub(1));
             let attributed = removing
                 .into_iter()
                 .filter_map(|sequence| Some((sequence, *self.removals.get(&sequence)?)));
@@ -447,9 +519,10 @@ impl Scan {
     }
 
     /// Wait to attribute the records the commit `at` removed. The bound is
-    /// checked before every insertion: a commit removing more records than
-    /// the room left is remembered up to the bound and marks the scan
-    /// overflowed.
+    /// charged per `(record, sequence)` pair and checked before every new
+    /// pair, whether or not the record already waits for an older removal:
+    /// a commit removing more records than the room left is remembered up
+    /// to the bound and marks the scan overflowed.
     fn remember(
         mut self,
         at: (u64, mneme_core::WorkspaceRevisionId),
@@ -457,8 +530,14 @@ impl Scan {
     ) -> Self {
         let mut has_remembered = false;
         for record in &delta.removed {
-            let is_waiting = self.pending.contains_key(&record.record_id);
-            if !is_waiting && !self.has_room() {
+            let is_held = self
+                .pending
+                .get(&record.record_id)
+                .is_some_and(|removing| removing.contains(&at.0));
+            if is_held {
+                continue;
+            }
+            if !self.has_room() {
                 self.is_overflowed = true;
                 break;
             }
@@ -466,6 +545,7 @@ impl Scan {
                 .entry(record.record_id)
                 .or_default()
                 .insert(at.0);
+            self.waiting = self.waiting.saturating_add(1);
             has_remembered = true;
         }
         if has_remembered {
@@ -476,13 +556,13 @@ impl Scan {
         self
     }
 
-    /// Whether one more removed record may wait.
+    /// Whether one more `(record, sequence)` pair may wait.
     fn has_room(&self) -> bool {
-        u32::try_from(self.pending.len()).is_ok_and(|waiting| waiting < MAX_PENDING_REMOVALS)
+        self.waiting < MAX_PENDING_REMOVALS
     }
 
     fn pending_fits(&self) -> bool {
-        u32::try_from(self.pending.len()).is_ok_and(|waiting| waiting <= MAX_PENDING_REMOVALS)
+        fits_waiting(self.pending.len(), self.waiting) && self.waiting <= MAX_PENDING_REMOVALS
     }
 
     /// The newest [`MAX_STOPS`] stops found, and whether older ones were cut
@@ -514,6 +594,11 @@ fn revision_at(
     workspace.revision_at_sequence(sequence)?.ok_or_else(|| {
         super::super::UiError::State("a committed revision is missing from the ledger".to_owned())
     })
+}
+
+/// Whether `pairs` pairs are at most the `waiting` ones charged.
+fn fits_waiting(pairs: usize, waiting: u32) -> bool {
+    u32::try_from(pairs).is_ok_and(|pairs| pairs <= waiting)
 }
 
 /// Records a current suppression withholds from support.

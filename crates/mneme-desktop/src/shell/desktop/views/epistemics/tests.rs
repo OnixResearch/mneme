@@ -73,16 +73,18 @@ fn retention_policy() -> mneme_retention::Policy {
     }
 }
 
-/// The retained source of the note titled `title`.
-fn source_of(root: &std::path::Path, title: &str) -> mneme_core::RecordId {
+/// The exact source pin of the note titled `title`.
+fn pin_of(root: &std::path::Path, title: &str) -> mneme_core::SourcePin {
     let mut workspace = mneme_store::Workspace::open(root, config()).expect("workspace");
     let document = document_of(root, title);
     let documents = mneme_doc::Documents::new(&mut workspace);
-    documents
-        .document(document)
-        .expect("document")
-        .source
-        .source
+    let pin = documents.document(document).expect("document").source;
+    mneme_core::SourcePin::new(pin.source, pin.revision)
+}
+
+/// The retained source of the note titled `title`.
+fn source_of(root: &std::path::Path, title: &str) -> mneme_core::RecordId {
+    pin_of(root, title).source()
 }
 
 /// Forget the retained source of the note titled `title`.
@@ -639,15 +641,176 @@ fn a_custody_check_that_cannot_read_the_vault_withdraws_the_view() {
     tick(&mut state);
     assert!(state.epistemics.exploration.is_none());
     assert_eq!(state.epistemics.timeline.stop_count(), 0);
-    let message = &state.epistemics.message;
-    assert!(
-        message.starts_with("time-travel view withdrawn"),
-        "{message}"
+    assert_eq!(
+        state.epistemics.message,
+        "time-travel view withdrawn: its custody could not be checked \
+         (UI state: the workspace ledger is missing or has a layout this reader does not \
+         support); scrub or reopen to re-read"
     );
     tick(&mut state);
     assert!(
         state.epistemics.exploration.is_none(),
         "nothing redisplays it"
+    );
+    let _task = update(&mut state, Action::Live);
+    assert_eq!(
+        state.epistemics.message,
+        "time-travel view unavailable: UI state: the workspace ledger is missing or has a \
+         layout this reader does not support"
+    );
+}
+
+/// A late withholding answer for the view `replaced`, after a scrub
+/// installed a newer one.
+fn deliver_late_withholding(state: &mut State, replaced: u64) {
+    assert_ne!(
+        state.epistemics.shown, replaced,
+        "a newer view is on screen"
+    );
+    let late = Err(reads::NotesFailure::Withheld(
+        "the replaced view's custody moved".to_owned(),
+    ));
+    let _task = update(state, Action::Polled(replaced, Delivery::new(late)));
+}
+
+#[test]
+fn a_late_withholding_answer_for_a_replaced_view_keeps_the_view_on_screen() {
+    let (_temp, mut state) = noteless_view();
+    let replaced = state.epistemics.shown;
+    run(&mut state, "Scrub Earlier");
+    deliver_late_withholding(&mut state, replaced);
+    assert!(
+        state.epistemics.exploration.is_some(),
+        "the newer view passed its own recheck"
+    );
+    assert!(state.index.is_some(), "no shell-wide withholding ran");
+}
+
+#[test]
+fn a_late_withholding_answer_rechecks_the_view_on_screen_and_acts_on_its_answer() {
+    let (temp, mut state) = noteless_view();
+    let replaced = state.epistemics.shown;
+    run(&mut state, "Scrub Earlier");
+    forget(temp.path(), "Alpha");
+    deliver_late_withholding(&mut state, replaced);
+    assert!(state.epistemics.exploration.is_none());
+    assert!(state.index.is_none(), "the view on screen was withheld");
+}
+
+/// Identity or revision bytes numbered `byte`.
+fn bytes(byte: u8) -> [u8; 16] {
+    [byte; 16]
+}
+
+/// A proposed claim with one excerpt of `pin` that challenges it, and its
+/// subject.
+fn challenged_claim(
+    scope: &mneme_core::ScopeId,
+    pin: mneme_core::SourcePin,
+) -> Vec<mneme_store::RecordDraft> {
+    let excerpt = mneme_core::RecordId::from_bytes(bytes(0xe9));
+    let roster = [mneme_core::Reference::local(
+        excerpt,
+        mneme_core::RecordKind::Evidence,
+    )];
+    let claim = mneme_core::RecordId::from_bytes(bytes(0xc9));
+    let proposal = mneme_memory::ProposedAssertionOptions {
+        subject: mneme_core::fixtures::entity_id(),
+        predicate: "storage-engine",
+        value: mneme_core::Value::string("SQLite"),
+        stance: mneme_memory::Stance::Affirm,
+        origin: mneme_memory::Origin::AuthoredStatement,
+        asserted_by: "synthetic author",
+        valid_time: mneme_core::ValidTime::Unknown,
+        evidence: &roster,
+        extraction: None,
+        superseded_by: None,
+    };
+    let challenge = mneme_memory::EvidenceOptions {
+        assertion: claim,
+        source: pin.source(),
+        source_revision: pin.revision(),
+        span: Some(mneme_core::SourceSpan::new(0, 4).expect("span")),
+        anchor: None,
+        relation: mneme_memory::SupportRelation::Challenges,
+        origin: mneme_memory::Origin::AuthoredStatement,
+        ancestry: &[],
+    };
+    let subject = mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: mneme_core::fixtures::entity_id(),
+        revision_id: mneme_core::RevisionId::from_bytes(bytes(0x0b)),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: mneme_core::fixtures::entity().payload,
+    };
+    let revision = |byte| mneme_core::RevisionId::from_bytes(bytes(byte));
+    let assertion = mneme_memory::build_proposed_assertion(claim, revision(0xc9), scope, proposal);
+    let evidence = mneme_memory::build_evidence(excerpt, revision(0xe9), scope, challenge);
+    assert_eq!(assertion.record_id, claim);
+    assert_eq!(evidence.kind, mneme_core::RecordKind::Evidence);
+    vec![subject, assertion, evidence]
+}
+
+/// Commit to the demo vault a claim, an excerpt of Alpha's source that
+/// challenges it, and an episode that names only that excerpt; the episode.
+fn commit_challenged_episode(root: &std::path::Path) -> mneme_core::RecordId {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let mut records = challenged_claim(&scope, pin_of(root, "Alpha"));
+    let related = [mneme_core::Reference::local(
+        mneme_core::RecordId::from_bytes(bytes(0xe9)),
+        mneme_core::RecordKind::Evidence,
+    )];
+    let episode = mneme_core::RecordId::from_bytes(bytes(0x59));
+    let options = mneme_memory::EpisodeOptions {
+        actor: "ui-test",
+        episode_type: "observation",
+        occurred: mneme_core::ValidTime::Unknown,
+        summary: "read the challenge",
+        source: None,
+        related: &related,
+    };
+    let revision = mneme_core::RevisionId::from_bytes(bytes(0x59));
+    records.push(mneme_memory::build_episode(
+        episode, revision, &scope, options,
+    ));
+    assert_eq!(records.len(), 4, "subject, claim, excerpt and episode");
+    assert!(
+        records
+            .iter()
+            .any(|record| record.kind == mneme_core::RecordKind::Episode)
+    );
+    let mut workspace = mneme_store::Workspace::open(root, config()).expect("workspace");
+    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let batch = mneme_memory::Batch {
+        actor: "ui-test".to_owned(),
+        scope,
+        idempotency_key: "challenged-episode".to_owned(),
+        records,
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+    };
+    engine.commit(batch).expect("commit");
+    episode
+}
+
+#[test]
+fn an_episode_resting_on_a_challenging_excerpt_never_reads_complete() {
+    let (temp, mut state) = noteless_view();
+    assert_eq!(state.epistemics.message, "read complete");
+    let episode = commit_challenged_episode(temp.path());
+    let _task = update(&mut state, Action::Live);
+    let id = mneme_desktop::model::views::epistemics::node_id(episode);
+    assert_eq!(
+        view(&state).graph.standing(&id),
+        Some(mneme_notes::direction::epistemics::support::Standing::Indeterminate)
+    );
+    assert_eq!(view(&state).undisclosed, 1);
+    assert_eq!(
+        state.epistemics.message,
+        "incomplete: 1 dependency(ies) lie outside this view; what rests on them is not fully \
+         shown"
     );
 }
 
@@ -745,4 +908,27 @@ fn pins_sharing_a_display_path_are_told_apart_by_revision() {
     assert_eq!(targeted(&graph, &older), Some("source:aa@01".to_owned()));
     let absent = Target::Pin("source:aa@03".to_owned());
     assert_eq!(targeted(&graph, &absent), None);
+}
+
+#[test]
+fn an_unconfirmed_key_tree_absence_withdraws_only_the_explorer_until_a_re_read() {
+    let (temp, mut state) = noteless_view();
+    let workspace = std::fs::File::open(temp.path()).expect("the workspace directory");
+    workspace
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .expect("move the workspace directory's change state");
+    tick(&mut state);
+    assert!(state.epistemics.exploration.is_none());
+    assert!(state.index.is_some(), "no shell-wide withholding ran");
+    assert_eq!(
+        state.epistemics.message,
+        "time-travel view withdrawn: its custody could not be checked (UI state: the workspace \
+         directory changed while it held no encryption key tree, so the time-travel view's key \
+         custody cannot be confirmed); scrub or reopen to re-read"
+    );
+    let _task = update(&mut state, Action::Live);
+    assert!(
+        state.epistemics.exploration.is_some(),
+        "a fresh read confirms the absence again"
+    );
 }

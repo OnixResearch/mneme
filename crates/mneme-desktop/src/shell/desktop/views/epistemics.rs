@@ -173,8 +173,11 @@ pub(in crate::shell::desktop) fn poll(state: &mut State) -> iced::Task<Message> 
 }
 
 /// Act on one custody check of the view `shown` named. A withholding
-/// refusal revokes shell-wide, whichever view it checked; any other failure
-/// withdraws the view it checked, since its custody could not be
+/// refusal of the view on screen revokes shell-wide; one that arrives after
+/// a newer view replaced the one it checked says nothing about the newer
+/// view, which passed its own checks after it, so the view on screen is
+/// rechecked at once instead and its own answer is acted on. Any other
+/// failure withdraws the view it checked, since its custody could not be
 /// established.
 fn polled(
     state: &mut State,
@@ -184,7 +187,8 @@ fn polled(
     state.epistemics.is_polling = false;
     let is_current = shown == state.epistemics.shown;
     match result {
-        Some(Err(reads::NotesFailure::Withheld(_))) => withhold(state),
+        Some(Err(reads::NotesFailure::Withheld(_))) if is_current => withhold(state),
+        Some(Err(reads::NotesFailure::Withheld(_))) => return poll(state),
         Some(Err(reads::NotesFailure::Failed(error))) if is_current => {
             purge(&mut state.epistemics);
             state.epistemics.message = format!(

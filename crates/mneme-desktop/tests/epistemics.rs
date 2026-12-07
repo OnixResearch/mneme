@@ -989,6 +989,26 @@ fn losing_the_key_tree_fails_the_recheck_of_an_encrypted_view() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_hidden_ledger_is_refused_without_the_vault_path() -> Outcome {
+    let fixture = fixture()?;
+    let reader = reader(&fixture.root)?;
+    let read = explore(&reader, &Request::default())?;
+    let ledger = fixture.root.join(mneme_store::LEDGER_FILE);
+    std::fs::rename(ledger, fixture.root.join("ledger-moved-away"))?;
+    let refusal = "UI state: the workspace ledger is missing or has a layout this reader does \
+                   not support";
+    let explored = explore(&reader, &Request::default())
+        .err()
+        .ok_or("a vault without its ledger served a view")?;
+    assert_eq!(explored.to_string(), refusal);
+    let rechecked = recheck(&reader, read.custody())
+        .err()
+        .ok_or("a vault without its ledger vouched for a view")?;
+    assert_eq!(rechecked.to_string(), refusal);
+    Ok(())
+}
+
 /// Episode `byte`, from `source` when given, relating `related`.
 fn episode(
     byte: u8,
