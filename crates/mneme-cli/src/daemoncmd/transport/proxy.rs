@@ -341,11 +341,14 @@ impl Session {
             "the admission serves the session scope"
         );
         let scopes = std::collections::BTreeSet::from([scope]);
+        let clock = mneme_store::SystemClock;
         let binding = super::mcp::Binding {
             coordinator,
             scopes: &scopes,
             admitted: Some(&admission),
             deadline: &self.unbounded,
+            access: super::mcp::Access::ReadWrite,
+            clock: &clock,
         };
         super::mcp::handle(&binding, message)
     }

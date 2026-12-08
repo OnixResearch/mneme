@@ -250,6 +250,7 @@ impl Answer {
 /// exactly its scope, never the whole grant.
 pub(super) struct Admission {
     scope: mneme_core::ScopeId,
+    principal: String,
     service: mneme_api::ApiService,
 }
 
@@ -343,6 +344,22 @@ impl Daemon {
             Route::Write => Answer::unfenced(&self.write(&admission.scope, call)),
             route => self.core.read(admission, call, route),
         }
+    }
+
+    /// Compile one bounded context packet under the eligibility guard and
+    /// custody verification of this coordinator.
+    pub(super) fn compile_context(
+        &self,
+        admission: &Admission,
+        request: &super::context::Request,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        self.core.compile_context(admission, request, deadline)
+    }
+
+    /// Canonical workspace root served by this coordinator.
+    pub(super) fn workspace_root(&self) -> &std::path::Path {
+        &self.core.root
     }
 
     /// Queue one mutation and wait for its answer within the deadline.
@@ -480,11 +497,93 @@ impl Core {
         if root != self.root {
             return Err(session_unavailable());
         }
+        let principal = session.principal.clone();
         let scoped = mneme_api::LocalSession::for_scope(session.principal, root, scope.clone())?;
         Ok(Admission {
             scope: scope.clone(),
+            principal,
             service: mneme_api::ApiService::new(scoped).with_record_cache(self.cache.clone()),
         })
+    }
+
+    /// Compile one context packet under the eligibility guard and custody check.
+    fn compile_context(
+        &self,
+        admission: &Admission,
+        request: &super::context::Request,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        for _ in 0..MAX_OBSERVATIONS {
+            if deadline.passed() {
+                return Answer::unfenced(&refused(&deadline_passed()));
+            }
+            if let Ok(answer) = self.attempt_compile_context(admission, request, deadline) {
+                return answer;
+            }
+        }
+        Answer::unfenced(&refused(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Unavailable,
+            "erasure barriers or custody kept changing; retry the read",
+        )))
+    }
+
+    fn attempt_compile_context(
+        &self,
+        admission: &Admission,
+        request: &super::context::Request,
+        deadline: &super::wire::Deadline,
+    ) -> Result<Answer, Moved> {
+        let store_failure = |failure| refused(&mneme_api::ApiError::from_store(failure));
+        let guard = match self.guard() {
+            Ok(guard) => guard,
+            Err(Guarding::Moved) => return Err(Moved),
+            Err(Guarding::Failed(failure)) => return Ok(Answer::unfenced(&store_failure(failure))),
+        };
+        if deadline.passed() {
+            drop(guard);
+            return Ok(Answer::unfenced(&refused(&deadline_passed())));
+        }
+        let fence = Fence { guard: Some(guard) };
+        let (stamp, denial) = match self.sample() {
+            Ok(observed) => observed,
+            Err(unsampled) => return Ok(Answer::fenced(&unsampled.response(), fence)),
+        };
+        if let Some(denial) = denial {
+            self.warm().clear();
+            return Ok(Answer::fenced(&store_failure(denial), fence));
+        }
+        self.counters
+            .misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let compiled = super::context::compile(
+            &self.root,
+            &self.cache,
+            &admission.principal,
+            request,
+            stamp.generation,
+        );
+        let (after, _) = self.sample().map_err(|_| Moved)?;
+        if stamp.custody_moved(after) {
+            return Err(Moved);
+        }
+        match compiled {
+            Ok(text) => {
+                let over = u64::try_from(text.len())
+                    .ok()
+                    .is_none_or(|length| length > MAX_ANSWER_BYTES);
+                if over {
+                    let (text, ok) = oversized();
+                    Ok(Answer { text, ok, fence })
+                } else {
+                    Ok(Answer {
+                        text,
+                        ok: true,
+                        fence,
+                    })
+                }
+            }
+            Err(error) => Ok(Answer::fenced(&refused(&error), fence)),
+        }
     }
 
     /// Serve one read, observing again while barriers or custody keep moving.
@@ -931,6 +1030,11 @@ impl Core {
             "subscribers": self.events.count(),
         })
     }
+}
+
+/// Whether `command` mutates the workspace.
+pub(super) fn is_write_command(command: &mneme_api::ApiCommand) -> bool {
+    matches!(route(command), Route::Write)
 }
 
 /// How `command` is served.

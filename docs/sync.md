@@ -209,6 +209,103 @@ leaves the relay's QUIC discovery listener off. Its admission policy,
 `/etc/mneme/iroh-relay-admission.json`, is installed as a root-owned regular
 file, so `--admission-policy` reads it without following a symbolic link.
 
+## Remote Streamable HTTP MCP over Iroh QUIC (`mnemed`)
+
+`mnemed` (and `mneme daemon serve`) can expose its Streamable HTTP MCP surface
+directly over mutually authenticated Iroh QUIC on ALPN `/mneme/mcp-http/1`,
+without opening a public TCP port or relying on a bearer token alone.
+
+### Starting the Iroh QUIC MCP endpoint
+
+```bash
+mnemed serve \
+  --session /path/to/session.json \
+  --socket "$XDG_RUNTIME_DIR/mneme/mnemed.sock" \
+  --iroh \
+  --iroh-scope project:cedar \
+  --iroh-state-dir /path/to/workspace/sync \
+  --iroh-relay-mode disabled
+```
+
+- `--iroh-scope` (repeatable, required with `--iroh`) fixes the upper bound of
+  scopes the Iroh endpoint may serve; every scope must be granted by `--session`.
+- `--iroh-state-dir` defaults to `<workspace_root>/sync`, sharing `identity.key`,
+  `peers.json`, `revocations.json`, and `state.json` with `mneme sync`.
+- `--iroh-relay-mode` defaults to `disabled` (direct UDP / loopback only). Pass
+  `--iroh-relay-mode private-only --iroh-relay-url <URL>` to confine relay
+  traffic to explicit private relays; public `n0.iroh.link` relays, ambient
+  mDNS/DHT discovery, QUIC address discovery (`quic: None`), captive-portal
+  probes, port mapping, and public DNS fallback resolvers are all refused.
+- `--iroh-trusted-root <ENDPOINT_ID>` (repeatable) adds root capability issuers
+  alongside the daemon's own `EndpointId`.
+- Readiness JSON announced on stdout includes `iroh.endpointId`, `iroh.alpn`
+  (`/mneme/mcp-http/1`), `iroh.addrs`, `iroh.relayUrls`, and a compact
+  addressing `iroh.ticket` (`mneme-iroh-v1:...`, carrying network hints only,
+  never trust or capability authority).
+
+### Endpoints, tools, and fail-closed authorization
+
+Each bidirectional QUIC stream carries one bounded HTTP/1.1 exchange:
+
+- `GET /health` — liveness check (`200 OK`, requires peer or capability auth).
+- `POST /mcp` — JSON-RPC 2.0 Streamable HTTP MCP (`Content-Type: application/json`,
+  exposing `mneme_capabilities`, `mneme_command`, `mneme_recall`, and
+  `mneme_compile_context`).
+- `GET /events` — Server-Sent Events invalidation stream (`event: ready`,
+  `event: invalidate`, `: keepalive`), rechecking both live peer/capability
+  authorization and the session grant before every chunk.
+
+Authorization runs on the TLS-authenticated peer `EndpointId`
+(`connection.remote_id()`) **after reading the bounded request head and BEFORE
+reading request bodies, parsing JSON-RPC, admitting a session, or touching the
+workspace**:
+
+1. **Peer allowlist (`peers.json`)**: reloaded live on every request (opened
+   without following symlinks, fail-closed if removed or corrupted after
+   initialization). A peer is limited to the intersection of its `peers.json`
+   `ScopeAllowance`, `--iroh-scope`, and `--session`.
+2. **Attenuated capability tokens (`X-Mneme-Capability`)**: a single header
+   carrying RFC 4648 base64url-encoded UTF-8 JSON of a signed
+   `mneme_sync::CapabilityToken` (bounded to 64 KiB, duplicate headers refused
+   with `400`). Verified offline against the daemon's `vault_id`, `presenter ==
+   remote_id`, `trusted_roots`, monotonic delegation attenuation, expiry, and
+   the live join-only `revocations.json` CRDT. Presenting an invalid, expired,
+   revoked, wrong-presenter, or out-of-scope token always fails closed (`403`),
+   even for an allowlisted peer.
+   - `ReadOnly` and `SyncPull` tokens permit read-only tools (`mneme_recall`,
+     `mneme_compile_context`, `mneme_capabilities`, read-only `mneme_command`,
+     `/health`, `/events`) and refuse mutating `mneme_command` operations
+     (`record`, `accept`, `revise`, `forget`) before touching the workspace.
+   - `SyncPush` tokens permit reads and writes strictly within their attenuated
+     scopes.
+3. **Never widen from caller input**: caller-supplied HTTP headers or JSON
+   `scope` fields can never widen or substitute for peer or capability
+   authority.
+4. **Resource and custody bounds**: capped at 64 concurrent connections, 16
+   concurrent streams and 1,024 total streams per connection, 16 KiB request
+   head, 64 headers, 1 MiB body, chunked `Transfer-Encoding` refused (`501`),
+   15 s per-stream I/O timeout (`408`), and 25 s work budget. Every read holds
+   its erasure fence until response delivery finishes or times out.
+
+### Connecting remote clients (`mneme daemon iroh`)
+
+Clients connect through `mneme_sync::SyncNode` (obeying the same `disabled` /
+`private-only` relay confinement) by `--ticket` or by `--peer` + `--peer-addr`:
+
+```bash
+# Health check
+mneme daemon iroh health --ticket "$TICKET" --identity /path/to/identity.key
+
+# One-shot typed MCP tool call (optionally with an attenuated capability token)
+mneme daemon iroh call --ticket "$TICKET" --identity /path/to/identity.key \
+  --capability /path/to/cap.json \
+  --tool mneme_compile_context \
+  --arguments '{"contract_version":1,"request_id":"r1","scope":"project:cedar","task":"summarize architecture"}'
+
+# Stdio JSON-RPC MCP proxy for coding-agent hosts over Iroh QUIC
+mneme daemon iroh proxy --ticket "$TICKET" --identity /path/to/identity.key
+```
+
 ## Scoped vault backup and restore
 
 A file sync is not a backup: it carries the notes, but not the history,

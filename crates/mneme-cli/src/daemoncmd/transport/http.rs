@@ -33,9 +33,9 @@ use sha2::Digest as _;
 
 const MAX_CONNECTIONS: u32 = 64;
 /// Bytes of a request head, its terminating blank line included.
-const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_HEADERS: usize = 64;
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_HEADER_BYTES: usize = 16 * 1024;
+pub(super) const MAX_HEADERS: usize = 64;
+pub(super) const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MIN_TOKEN_CHARS: usize = 32;
 /// Largest operator-supplied token file read.
 const MAX_TOKEN_FILE_BYTES: u64 = 4 * 1024;
@@ -44,7 +44,7 @@ const TOKEN_DIRECTORY_SUFFIX: &str = ".tokens";
 /// The port a `Host` header may omit.
 const DEFAULT_HTTP_PORT: u16 = 80;
 /// The blank line ending a request head.
-const HEAD_END: &[u8] = b"\r\n\r\n";
+pub(super) const HEAD_END: &[u8] = b"\r\n\r\n";
 
 /// Where the endpoint listens and which file holds its token.
 pub(super) struct Endpoint {
@@ -78,17 +78,17 @@ struct Listener {
 }
 
 /// One parsed request.
-struct Request {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+pub(super) struct Request {
+    pub(super) method: String,
+    pub(super) path: String,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Vec<u8>,
 }
 
 /// A request refused before routing.
-struct Refusal {
-    status: u16,
-    detail: &'static str,
+pub(super) struct Refusal {
+    pub(super) status: u16,
+    pub(super) detail: &'static str,
 }
 
 /// Start the endpoint when `--http` was given; the listener is bound before
@@ -440,11 +440,14 @@ fn mcp(
         respond_json(stream, 400, &frame);
         return;
     };
+    let clock = mneme_store::SystemClock;
     let binding = super::mcp::Binding {
         coordinator: &http.coordinator,
         scopes: &http.scopes,
         admitted: None,
         deadline,
+        access: super::mcp::Access::ReadWrite,
+        clock: &clock,
     };
     let reply = super::mcp::handle(&binding, &message);
     let body = reply.frame.as_ref().map(serde_json::Value::to_string);
@@ -460,7 +463,7 @@ fn mcp(
 
 /// Whether a `Content-Type` value's media type, its parameters and optional
 /// whitespace aside, is `application/json` (RFC 9110 §8.3.1).
-fn json_media_type(value: &str) -> bool {
+pub(super) fn json_media_type(value: &str) -> bool {
     value
         .split(';')
         .next()
@@ -562,7 +565,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<Request, Refusal> {
 /// The name must be an RFC 9110 token, so whitespace before the colon is
 /// refused; only optional whitespace (SP and HTAB) is trimmed from the value,
 /// which may hold no other control character.
-fn header_field(line: &str) -> Result<(String, String), Refusal> {
+pub(super) fn header_field(line: &str) -> Result<(String, String), Refusal> {
     let (name, value) = line.split_once(':').ok_or_else(bad_request)?;
     if name.is_empty() || !name.bytes().all(token_byte) {
         return Err(bad_request());
@@ -614,7 +617,7 @@ fn read_head(stream: &mut std::net::TcpStream, received: &mut Vec<u8>) -> Result
 /// Only the first [`MAX_HEADER_BYTES`] bytes are searched, the blank line
 /// included, so whether a head fits depends on its bytes alone, never on how
 /// they were split across reads.
-fn head_end(received: &[u8], scanned: usize) -> Result<Option<usize>, Refusal> {
+pub(super) fn head_end(received: &[u8], scanned: usize) -> Result<Option<usize>, Refusal> {
     let window = received.get(..MAX_HEADER_BYTES).unwrap_or(received);
     debug_assert!(window.len() <= MAX_HEADER_BYTES, "search window is bounded");
     let from = scanned
@@ -637,7 +640,7 @@ fn head_end(received: &[u8], scanned: usize) -> Result<Option<usize>, Refusal> {
     Ok(None)
 }
 
-fn request_line(line: &str) -> Result<(String, String), Refusal> {
+pub(super) fn request_line(line: &str) -> Result<(String, String), Refusal> {
     let mut parts = line.split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -690,7 +693,7 @@ fn read_body(
 }
 
 /// The one declared body length; POST must declare it.
-fn content_length(request: &Request) -> Result<usize, Refusal> {
+pub(super) fn content_length(request: &Request) -> Result<usize, Refusal> {
     let mut declared = request
         .headers
         .iter()
@@ -721,7 +724,7 @@ fn content_length(request: &Request) -> Result<usize, Refusal> {
     }
 }
 
-fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request
         .headers
         .iter()
@@ -855,7 +858,7 @@ fn loopback_host(host: &str) -> bool {
         .is_ok_and(|address| address.is_loopback())
 }
 
-fn bad_request() -> Refusal {
+pub(super) fn bad_request() -> Refusal {
     Refusal {
         status: 400,
         detail: "malformed request",
@@ -926,7 +929,7 @@ fn send(stream: &mut std::net::TcpStream, response: Response<'_>) -> Result<(), 
     })
 }
 
-fn reason(status: u16) -> &'static str {
+pub(super) fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         202 => "Accepted",

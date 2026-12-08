@@ -28,12 +28,16 @@
 
 #[path = "daemoncmd/engine/cache.rs"]
 mod cache;
+#[path = "daemoncmd/transport/context.rs"]
+mod context;
 #[path = "daemoncmd/engine/coordinator.rs"]
 mod coordinator;
 #[path = "daemoncmd/engine/events.rs"]
 mod events;
 #[path = "daemoncmd/transport/http.rs"]
 mod http;
+#[path = "daemoncmd/transport/iroh.rs"]
+mod iroh;
 #[path = "daemoncmd/transport/mcp.rs"]
 mod mcp;
 #[path = "daemoncmd/engine/payloads.rs"]
@@ -60,6 +64,77 @@ pub(crate) enum Command {
     Status(StatusArgs),
     /// Forward stdio JSON-RPC MCP to the running daemon within one scope.
     Proxy(ProxyArgs),
+    /// Connect to a remote `mnemed` over Iroh QUIC (`/mneme/mcp-http/1`).
+    Iroh {
+        #[command(subcommand)]
+        command: IrohCommand,
+    },
+}
+
+/// Remote Iroh QUIC MCP client subcommands.
+#[derive(clap::Subcommand)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub(crate) enum IrohCommand {
+    /// Query `GET /health` on a remote `mnemed` over Iroh QUIC.
+    Health(IrohTargetArgs),
+    /// Invoke one MCP tool or raw JSON-RPC 2.0 request over Iroh QUIC `POST /mcp`.
+    Call(IrohCallArgs),
+    /// Forward stdio JSON-RPC MCP lines to a remote `mnemed` over Iroh QUIC.
+    Proxy(IrohTargetArgs),
+}
+
+/// Shared addressing, identity, capability, and relay options for `daemon iroh`.
+#[derive(clap::Args)]
+pub(crate) struct IrohTargetArgs {
+    /// Encoded endpoint ticket (`mneme-iroh-v1:...`) announced by `mnemed`.
+    #[arg(long)]
+    ticket: Option<String>,
+    /// Remote `mnemed` Ed25519 `EndpointId`.
+    #[arg(long)]
+    peer: Option<String>,
+    /// Direct UDP socket address(es) for `--peer` (repeatable).
+    #[arg(long = "peer-addr")]
+    peer_addrs: Vec<std::net::SocketAddr>,
+    /// Explicit relay URL(s) for `--peer` (repeatable).
+    #[arg(long = "peer-relay")]
+    peer_relays: Vec<String>,
+    /// Sync state directory holding `identity.key`.
+    #[arg(long)]
+    state_dir: Option<std::path::PathBuf>,
+    /// Explicit Ed25519 secret key file (overrides `--state-dir`).
+    #[arg(long)]
+    identity: Option<std::path::PathBuf>,
+    /// Path to a signed `mneme_sync::CapabilityToken` JSON file.
+    #[arg(long)]
+    capability: Option<std::path::PathBuf>,
+    /// Relay policy for the client endpoint (`disabled`, `private-only`, `default`).
+    #[arg(long = "relay-mode", value_enum, default_value_t = iroh::policy::RelayModeArg::Disabled)]
+    relay_mode: iroh::policy::RelayModeArg,
+    /// Allowlisted private relay URL(s) when `--relay-mode private-only` is set.
+    #[arg(long = "relay-url")]
+    relay_urls: Vec<String>,
+    /// Local UDP bind address(es) for the client endpoint (repeatable).
+    #[arg(long)]
+    bind: Vec<std::net::SocketAddr>,
+    /// Per-stream I/O timeout in milliseconds (defaults to 15000).
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+}
+
+/// Options for `daemon iroh call`.
+#[derive(clap::Args)]
+pub(crate) struct IrohCallArgs {
+    #[command(flatten)]
+    target: IrohTargetArgs,
+    /// MCP tool name to invoke (`mneme_recall`, `mneme_compile_context`, `mneme_command`, `mneme_capabilities`).
+    #[arg(long)]
+    tool: Option<String>,
+    /// JSON object of arguments for `--tool` (defaults to `{}`).
+    #[arg(long, requires = "tool")]
+    arguments: Option<String>,
+    /// Complete JSON-RPC 2.0 request object (mutually exclusive with `--tool`).
+    #[arg(long)]
+    request: Option<String>,
 }
 
 /// Options for `daemon serve`.
@@ -80,6 +155,30 @@ pub(crate) struct ServeArgs {
     /// Scope the HTTP endpoint may serve; repeatable and required with `--http`.
     #[arg(long = "http-scope", requires = "http")]
     http_scopes: Vec<String>,
+    /// Enable the Iroh QUIC Streamable HTTP MCP endpoint (`/mneme/mcp-http/1`).
+    #[arg(long)]
+    iroh: bool,
+    /// Scope the Iroh QUIC endpoint may serve; repeatable and required with `--iroh`.
+    #[arg(long = "iroh-scope", requires = "iroh")]
+    iroh_scopes: Vec<String>,
+    /// Sync state directory holding `identity.key`, `peers.json`, and `revocations.json`.
+    #[arg(long, requires = "iroh")]
+    iroh_state_dir: Option<std::path::PathBuf>,
+    /// Local UDP bind address(es) for the Iroh QUIC endpoint (repeatable).
+    #[arg(long = "iroh-bind", requires = "iroh")]
+    iroh_bind: Vec<std::net::SocketAddr>,
+    /// Relay mode for the Iroh QUIC endpoint (`disabled`, `private-only`, `default`).
+    #[arg(long = "iroh-relay-mode", requires = "iroh", value_enum, default_value_t = iroh::policy::RelayModeArg::Disabled)]
+    iroh_relay_mode: iroh::policy::RelayModeArg,
+    /// Allowlisted private relay URL(s) when `--iroh-relay-mode private-only` is set.
+    #[arg(long = "iroh-relay-url", requires = "iroh")]
+    iroh_relay_urls: Vec<String>,
+    /// Additional trusted root capability issuer `EndpointId`s (repeatable).
+    #[arg(long = "iroh-trusted-root", requires = "iroh")]
+    iroh_trusted_roots: Vec<String>,
+    /// Per-stream I/O timeout in milliseconds for Iroh QUIC streams (defaults to 15000).
+    #[arg(long, requires = "iroh")]
+    iroh_io_timeout_ms: Option<u64>,
 }
 
 /// Options for `daemon status`.
@@ -147,6 +246,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, DaemonErro
         Command::Serve(args) => server::serve(&args, ambient),
         Command::Status(args) => proxy::status(&args, ambient.environment),
         Command::Proxy(args) => proxy::run(&args, ambient),
+        Command::Iroh { command } => iroh::run_cli(&command),
     }
 }
 
