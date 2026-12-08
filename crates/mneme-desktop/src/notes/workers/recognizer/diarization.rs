@@ -103,6 +103,14 @@ impl crate::notes::Vault {
         &self,
         filter: &str,
     ) -> Result<Vec<SpeakerEntityCandidate>, crate::model::UiError> {
+        self.collect_speaker_entity_candidates(filter, Some(MAX_ENTITY_CANDIDATES))
+    }
+
+    fn collect_speaker_entity_candidates(
+        &self,
+        filter: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<SpeakerEntityCandidate>, crate::model::UiError> {
         let note_aliases = collect_note_aliases(self);
         let mut workspace = self.open_workspace_handle()?;
         let view =
@@ -161,12 +169,14 @@ impl crate::notes::Vault {
                 .cmp(&right.label.to_ascii_lowercase())
                 .then_with(|| left.record_id.cmp(&right.record_id))
         });
-        candidates.truncate(MAX_ENTITY_CANDIDATES);
+        if let Some(max_items) = limit {
+            candidates.truncate(max_items);
+        }
         Ok(candidates)
     }
 
     /// Resolve a single in-scope `Entity` by exact hex id, exact normalized
-    /// label, or exact normalized alias.
+    /// label, or exact normalized alias (untruncated across the full scope).
     pub fn resolve_speaker_entity(
         &self,
         query: &str,
@@ -177,16 +187,15 @@ impl crate::notes::Vault {
                 "enter an entity name, alias, or record id".to_owned(),
             ));
         }
-        let candidates = self.speaker_entity_candidates(trimmed)?;
+        let candidates = self.collect_speaker_entity_candidates(trimmed, None)?;
         if let Ok(exact_id) = mneme_core::RecordId::from_hex(trimmed)
             && let Some(found) = candidates
-                .into_iter()
+                .iter()
                 .find(|candidate| candidate.record_id == exact_id)
         {
-            return Ok(found);
+            return Ok(found.clone());
         }
         let normalized = mneme_notes::linking::normalize(trimmed);
-        let candidates = self.speaker_entity_candidates("")?;
         let exact: Vec<SpeakerEntityCandidate> = candidates
             .into_iter()
             .filter(|candidate| {
@@ -247,7 +256,10 @@ impl crate::notes::Vault {
                 }
             };
             let segments = collect_timed_segments(&view, self.scope(), capture)?;
-            let prev = read_persisted_from_view(&view, self.scope(), capture)?;
+            let mut prev = read_persisted_from_view(&view, self.scope(), capture)?;
+            if let Some(existing) = prev.as_mut() {
+                strip_forgotten_speaker_bindings(&view, self.scope(), &mut existing.diarization);
+            }
             let prev_rev = prev.as_ref().map(|item| item.pin.revision());
             let prev_bindings: std::collections::BTreeMap<
                 String,
@@ -306,6 +318,7 @@ impl crate::notes::Vault {
         if is_capture_or_note_forgotten(&suppressions, capture, persisted.diarization.note_pin()) {
             return Err(crate::model::UiError::Denied);
         }
+        strip_forgotten_speaker_bindings(&view, self.scope(), &mut persisted.diarization);
         // Synchronize active turn text with any newer human corrections on the
         // transcript while keeping `machine_text` and `machine_original` intact.
         if let Ok(latest_segments) = collect_timed_segments(&view, self.scope(), capture) {
@@ -471,7 +484,9 @@ impl crate::notes::Vault {
                 .ok()
                 .and_then(|segments| {
                     segments.into_iter().find(|seg| {
-                        seg.start_tick == turn.start_tick && seg.end_tick == turn.end_tick
+                        seg.start_tick == turn.start_tick
+                            && seg.end_tick == turn.end_tick
+                            && seg.channel == turn.channel
                     })
                 })
                 .map(|seg| (seg.text_source, seg.text_span));
@@ -561,6 +576,7 @@ impl crate::notes::Vault {
         capture: mneme_core::SourcePin,
     ) -> Result<Vec<CommittedMeetingProposal>, crate::model::UiError> {
         let mut workspace = self.open_workspace_handle()?;
+        let note_pin = find_note_source_for_capture(&mut workspace, self.scope(), capture)?;
         let suppressions = workspace.active_suppressions()?;
         let view =
             mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
@@ -570,13 +586,10 @@ impl crate::notes::Vault {
         if source.record.scope != *self.scope() || is_forgotten(&view, &source.record) {
             return Ok(Vec::new());
         }
-        if let Some(persisted) = read_persisted_from_view(&view, self.scope(), capture)?
-            && is_capture_or_note_forgotten(
-                &suppressions,
-                capture,
-                persisted.diarization.note_pin(),
-            )
-        {
+        let effective_note_pin = read_persisted_from_view(&view, self.scope(), capture)?
+            .and_then(|persisted| persisted.diarization.note_pin())
+            .or(note_pin);
+        if is_capture_or_note_forgotten(&suppressions, capture, effective_note_pin) {
             return Ok(Vec::new());
         }
 
@@ -627,6 +640,9 @@ impl crate::notes::Vault {
             let Ok(assertion) = mneme_memory::AssertionView::parse(record.clone()) else {
                 continue;
             };
+            if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
+                continue;
+            }
             let Some(kind) = MeetingRecordKind::from_predicate(&assertion.predicate) else {
                 continue;
             };
@@ -934,13 +950,39 @@ fn require_persisted(
     if source.record.scope != *scope || is_forgotten(view, &source.record) {
         return Err(crate::model::UiError::Denied);
     }
-    let persisted = read_persisted_from_view(view, scope, capture)?.ok_or_else(|| {
+    let mut persisted = read_persisted_from_view(view, scope, capture)?.ok_or_else(|| {
         crate::model::UiError::State("audio capture has not been diarized yet".to_owned())
     })?;
     if is_capture_or_note_forgotten(suppressions, capture, persisted.diarization.note_pin()) {
         return Err(crate::model::UiError::Denied);
     }
+    strip_forgotten_speaker_bindings(view, scope, &mut persisted.diarization);
     Ok(persisted)
+}
+
+/// Drop any speaker-to-Entity binding whose target `Entity` was forgotten,
+/// removed, or lies outside `scope`, preventing cached-label leakage and
+/// keeping proposal extraction unblocked.
+fn strip_forgotten_speaker_bindings(
+    view: &mneme_memory::View,
+    scope: &mneme_core::ScopeId,
+    diarization: &mut Diarization,
+) {
+    for speaker in &mut diarization.speakers {
+        let is_valid = speaker
+            .entity
+            .as_ref()
+            .and_then(|binding| binding.entity_id().ok())
+            .and_then(|entity_id| view.record(entity_id).ok())
+            .is_some_and(|record| {
+                record.scope == *scope
+                    && record.kind == mneme_core::RecordKind::Entity
+                    && !is_forgotten(view, record)
+            });
+        if !is_valid {
+            speaker.entity = None;
+        }
+    }
 }
 
 fn read_persisted_from_view(
