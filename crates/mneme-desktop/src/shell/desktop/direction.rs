@@ -26,6 +26,24 @@ pub(super) struct Panel {
     message: String,
 }
 
+pub(super) struct Summary {
+    pub(super) id: String,
+    pub(super) mode: Mode,
+    pub(super) is_dirty: bool,
+    pub(super) is_busy: bool,
+}
+
+impl Panel {
+    pub(super) fn summary(&self) -> Summary {
+        Summary {
+            id: self.id.clone(),
+            mode: self.mode,
+            is_dirty: self.dirty,
+            is_busy: self.busy,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum Mode {
     #[default]

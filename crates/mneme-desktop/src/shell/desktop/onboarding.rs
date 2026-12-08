@@ -146,6 +146,9 @@ pub(super) fn observe(state: &mut State, message: &Message) {
             | Message::SidebarScrolled(_)
             | Message::Focus(_)
             | Message::FocusNext(_)
+            | Message::Accessibility(
+                accessibility::Action::StepFocus(_) | accessibility::Action::FocusControl(_),
+            )
             | Message::Zoom(_)
             | Message::ToggleTheme
             | Message::Navigation(

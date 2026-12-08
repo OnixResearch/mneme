@@ -1091,7 +1091,7 @@ fn is_open_note_archived(state: &State) -> bool {
 
 /// The picker rows for the open picker: note titles or command labels, with
 /// the message each row sends.
-fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)> {
+pub(super) fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)> {
     match picker.kind {
         PickerKind::Switcher => state
             .index
@@ -2833,7 +2833,7 @@ pub(super) fn picker_view(state: &State) -> Option<iced::Element<'_, Message>> {
     Some(iced::widget::stack![backdrop, placed].into())
 }
 
-fn picker_placeholder(kind: PickerKind) -> &'static str {
+pub(super) fn picker_placeholder(kind: PickerKind) -> &'static str {
     match kind {
         PickerKind::Switcher => "Open a note by title or path",
         PickerKind::Palette => "Run a command",

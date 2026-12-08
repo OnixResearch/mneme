@@ -1,11 +1,12 @@
 //! Launch configuration and the command-line boundary.
 
-pub(super) const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --folder <DIR>           Open a folder of Markdown or AsciiDoc files in\n                                place, keeping the workspace in DIR/.mneme\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
+pub(super) const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --folder <DIR>           Open a folder of Markdown or AsciiDoc files in\n                                place, keeping the workspace in DIR/.mneme\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n      --audit-accessibility <DIR>\n                               Project and validate the semantic accessibility\n                                tree for DIR, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
 
 #[derive(Debug)]
 pub(super) enum Startup {
     Run(Config, WorkspaceChoice),
     RenderShell(Config),
+    AuditAccessibility(Config),
     Help,
     Version,
 }
@@ -103,6 +104,7 @@ struct Arguments {
     document: Option<String>,
     is_folder: bool,
     is_render_shell: bool,
+    is_audit_accessibility: bool,
 }
 
 impl Arguments {
@@ -113,6 +115,7 @@ impl Arguments {
             document: None,
             is_folder: false,
             is_render_shell: false,
+            is_audit_accessibility: false,
         }
     }
 
@@ -130,7 +133,7 @@ impl Arguments {
             accept_value(name, value)
         };
         match name {
-            "--workspace" | "--folder" | "--render-shell" => {
+            "--workspace" | "--folder" | "--render-shell" | "--audit-accessibility" => {
                 self.set_workspace(name, take_value()?)
             }
             "--scope" => self.scope = Some(take_value()?),
@@ -144,6 +147,7 @@ impl Arguments {
         self.workspace = Some(path.into());
         self.is_folder |= name == "--folder";
         self.is_render_shell |= name == "--render-shell";
+        self.is_audit_accessibility |= name == "--audit-accessibility";
     }
 
     fn finish(self) -> Result<Startup, String> {
@@ -161,7 +165,11 @@ impl Arguments {
             is_folder: self.is_folder,
             settings: None,
         };
-        Ok(startup_from(self.is_render_shell, config, choice))
+        if self.is_audit_accessibility {
+            Ok(Startup::AuditAccessibility(config))
+        } else {
+            Ok(startup_from(self.is_render_shell, config, choice))
+        }
     }
 }
 

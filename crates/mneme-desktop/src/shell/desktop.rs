@@ -4,6 +4,7 @@
 //! state remain in the Mneme workspace coordinator.
 #![forbid(unsafe_code)]
 
+pub mod accessibility;
 mod cluster;
 mod commands;
 mod direction;
@@ -162,6 +163,10 @@ pub fn run() -> iced::Result {
             print_headless_report(&config);
             Ok(())
         }
+        Ok(Startup::AuditAccessibility(config)) => {
+            print_accessibility_audit(&config);
+            Ok(())
+        }
         Ok(Startup::Help) => {
             print!("{USAGE}");
             Ok(())
@@ -182,6 +187,16 @@ fn print_headless_report(config: &Config) {
         Ok(report) => println!("{report}"),
         Err(error) => {
             eprintln!("mneme-desktop: shell render failed: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn print_accessibility_audit(config: &Config) {
+    match accessibility::audit_headless_report(config) {
+        Ok(report) => println!("{report}"),
+        Err(error) => {
+            eprintln!("mneme-desktop: accessibility audit failed:\n{error}");
             std::process::exit(1);
         }
     }
@@ -670,6 +685,7 @@ struct State {
     focus_status: String,
     focus_target: Option<FocusTarget>,
     focus_return: Option<FocusTarget>,
+    accessibility: accessibility::AccessibilityState,
     claim_inspector: Option<mneme_desktop::model::views::audit::ClaimInspector>,
     claim_message: String,
     proposal_rationale: String,
@@ -1295,6 +1311,7 @@ enum Message {
     Keyboard(iced::keyboard::Event),
     Focus(FocusTarget),
     FocusNext(bool),
+    Accessibility(accessibility::Action),
     Escape,
     ReturnToResult,
     GraphFilter(String),
@@ -2764,6 +2781,7 @@ fn update_with_background(state: &mut State, message: Message) -> iced::Task<Mes
         update_message(state, message),
         editing::dictating::guard(state),
     ]);
+    accessibility::observe_after_update(state);
     match plugins::due(state) {
         Some(layouts) => iced::Task::batch([task, layouts]),
         None => task,
@@ -2923,6 +2941,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::FocusNext(forward) => {
             handle_focus_next(state, forward).unwrap_or_else(iced::Task::none)
         }
+        Message::Accessibility(action) => accessibility::update(state, action),
         Message::Escape => handle_escape(state).unwrap_or_else(iced::Task::none),
         Message::ReturnToResult => handle_return_to_result(state).unwrap_or_else(iced::Task::none),
         Message::NextNote(forward) => open_next_note(state, forward),
@@ -4861,9 +4880,13 @@ fn with_key_routing<'a>(
     let is_picker_open = state.navigation.picker.is_some();
     let keymap = state.keymap.clone();
     let vim_routing = VimKeyRouting::from_state(state);
+    let focus_routing = accessibility::FocusKeyRouting::from_state(state);
     mneme_desktop::keys::KeyLayer::new(content, move |event| {
         if is_picker_open && let Some(message) = navigation::picker_key(event) {
             return Some(mneme_desktop::keys::Claim::Take(message));
+        }
+        if let Some(claim) = accessibility::claim_focus_key(event, focus_routing) {
+            return Some(claim);
         }
         navigation::chords::claim_key(event, &keymap, vim_routing)
     })

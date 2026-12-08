@@ -37,6 +37,46 @@ pub(super) struct Panel {
     message: String,
 }
 
+pub(super) struct SummaryItem {
+    pub(super) title: String,
+    pub(super) is_selected: bool,
+}
+
+pub(super) struct Summary {
+    pub(super) is_busy: bool,
+    pub(super) is_editing: bool,
+    pub(super) is_dirty: bool,
+    pub(super) result_query: String,
+    pub(super) items: Vec<SummaryItem>,
+}
+
+impl Panel {
+    pub(super) fn summary(&self) -> Summary {
+        let items = self
+            .listing
+            .as_ref()
+            .map(|listing| {
+                listing
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| SummaryItem {
+                        title: item.question.clone(),
+                        is_selected: index == self.selected,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Summary {
+            is_busy: self.busy,
+            is_editing: self.edit.is_some(),
+            is_dirty: self.dirty,
+            result_query: self.result_query.clone(),
+            items,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Open,
