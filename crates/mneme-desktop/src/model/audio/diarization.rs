@@ -479,6 +479,9 @@ pub fn detect_speech_turns(
     if pcm.sample_rate == 0 || time_base.numerator() == 0 || time_base.denominator() == 0 {
         return Err("invalid sample rate or time base".to_owned());
     }
+    if !min_voiced_rms.is_finite() || min_voiced_rms < 0.0 {
+        return Err("min_voiced_rms must be finite and non-negative".to_owned());
+    }
     let frame_samples = usize::try_from(
         u64::from(pcm.sample_rate)
             .saturating_mul(HOP_MS)
@@ -662,11 +665,24 @@ struct FrameMetrics {
     band_energies: [f64; FORMANT_BANDS],
 }
 
+fn sanitize_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_f64(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
 fn analyze_frame(frame: &[f32], sample_rate: u32) -> FrameMetrics {
-    let rms = slice_rms(frame);
-    let zcr = slice_zcr(frame);
-    let (pitch_hz, voicing) = estimate_pitch_autocorr(frame, sample_rate);
-    let (centroid_norm, rolloff_norm, band_energies) = spectral_profile(frame, sample_rate);
+    let clean: Vec<f32> = frame.iter().copied().map(sanitize_sample).collect();
+    let rms = slice_rms(&clean);
+    let zcr = slice_zcr(&clean);
+    let (pitch_hz, voicing) = estimate_pitch_autocorr(&clean, sample_rate);
+    let (centroid_norm, rolloff_norm, band_energies) = spectral_profile(&clean, sample_rate);
     FrameMetrics {
         rms,
         zcr,
@@ -799,13 +815,13 @@ fn slice_rms(slice: &[f32]) -> f64 {
     let sum_sq: f64 = slice
         .iter()
         .map(|sample| {
-            let value = f64::from(*sample);
+            let value = f64::from(sanitize_sample(*sample));
             value * value
         })
         .sum();
     #[allow(unknown_lints, lossy_cast)] // slice length in f64 for RMS denominator
     let len = slice.len() as f64;
-    (sum_sq / len).sqrt()
+    sanitize_f64((sum_sq / len).sqrt())
 }
 
 fn slice_zcr(slice: &[f32]) -> f64 {
@@ -814,13 +830,15 @@ fn slice_zcr(slice: &[f32]) -> f64 {
     }
     let mut crossings = 0_u64;
     for pair in slice.windows(2) {
-        if (pair[0] >= 0.0 && pair[1] < 0.0) || (pair[0] < 0.0 && pair[1] >= 0.0) {
+        let a = sanitize_sample(pair[0]);
+        let b = sanitize_sample(pair[1]);
+        if (a >= 0.0 && b < 0.0) || (a < 0.0 && b >= 0.0) {
             crossings = crossings.saturating_add(1);
         }
     }
     #[allow(unknown_lints, lossy_cast)] // ratio for ZCR feature
     let zcr = crossings as f64 / (slice.len().saturating_sub(1)) as f64;
-    zcr
+    sanitize_f64(zcr)
 }
 
 /// Normalized autocorrelation pitch tracker in `[MIN_PITCH_HZ, MAX_PITCH_HZ]`.
@@ -1079,24 +1097,31 @@ fn cosine(a: &[f64; VOICEPRINT_DIMS], b: &[f64; VOICEPRINT_DIMS]) -> f64 {
     let mut norm_a = 0.0_f64;
     let mut norm_b = 0.0_f64;
     for dim in 0..VOICEPRINT_DIMS {
-        dot += a[dim] * b[dim];
-        norm_a += a[dim] * a[dim];
-        norm_b += b[dim] * b[dim];
+        let av = sanitize_f64(a[dim]);
+        let bv = sanitize_f64(b[dim]);
+        dot += av * bv;
+        norm_a += av * av;
+        norm_b += bv * bv;
     }
     let denom = (norm_a * norm_b).sqrt();
-    if denom <= EPSILON {
+    if !denom.is_finite() || denom <= EPSILON {
         0.0
     } else {
-        (dot / denom).clamp(-1.0, 1.0)
+        sanitize_f64(dot / denom).clamp(-1.0, 1.0)
     }
 }
 
 fn normalize_in_place(vector: &mut [f64; VOICEPRINT_DIMS]) {
+    for value in vector.iter_mut() {
+        *value = sanitize_f64(*value);
+    }
     let norm = vector.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if norm > EPSILON {
+    if norm.is_finite() && norm > EPSILON {
         for value in vector.iter_mut() {
-            *value /= norm;
+            *value = sanitize_f64(*value / norm);
         }
+    } else {
+        *vector = [0.0; VOICEPRINT_DIMS];
     }
 }
 
@@ -1171,7 +1196,11 @@ fn build_diarization(
             .saturating_add(1);
         let mean_pitch_hz = if pitch_counts[idx] > 0 {
             let raw = pitch_sums[idx] / f64::from(pitch_counts[idx]);
-            (raw * 100.0).round() / 100.0
+            if raw.is_finite() {
+                (raw * 100.0).round() / 100.0
+            } else {
+                0.0
+            }
         } else {
             0.0
         };
@@ -1374,5 +1403,73 @@ mod tests {
         assert_eq!(first.turns[3].speaker_id, "speaker-2");
         assert_eq!(first.turns[1].start_tick, 2_000);
         assert_eq!(first.turns[1].end_tick, 3_500);
+    }
+
+    #[test]
+    fn non_finite_pcm_samples_are_sanitized_and_serialize_cleanly() {
+        let sample_rate = 16_000_u32;
+        let mut samples = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        samples.extend(synth_voice_segment(
+            sample_rate,
+            1_000,
+            140.0,
+            [500.0, 1400.0, 2600.0],
+            0.7,
+        ));
+        // Inject non-finite bursts in the middle and tail as well.
+        samples[400] = f32::NAN;
+        samples[800] = f32::INFINITY;
+        samples[1_200] = f32::NEG_INFINITY;
+        samples.extend_from_slice(&[f32::NAN; 16_000]);
+
+        let pcm = super::super::pcm::DecodedPcm {
+            sample_rate,
+            channels: 1,
+            samples,
+        };
+        let time_base = mneme_core::TimeBase::new(1, 1000).expect("ms time base");
+
+        assert!(detect_speech_turns(&pcm, time_base, 200, 200, f64::NAN).is_err());
+        assert!(detect_speech_turns(&pcm, time_base, 200, 200, f64::INFINITY).is_err());
+        assert!(detect_speech_turns(&pcm, time_base, 200, 200, -0.01).is_err());
+        let turns = detect_speech_turns(&pcm, time_base, 200, 200, 0.01).expect("detect turns");
+        assert!(!turns.is_empty());
+
+        let segments = vec![
+            TimedSegment {
+                segment_index: 0,
+                text_source: None,
+                text_span: None,
+                start_tick: 0,
+                end_tick: 1_000,
+                time_base,
+                channel: 0,
+                text: "First segment with NaN bursts.".to_owned(),
+            },
+            TimedSegment {
+                segment_index: 1,
+                text_source: None,
+                text_span: None,
+                start_tick: 1_000,
+                end_tick: 2_000,
+                time_base,
+                channel: 0,
+                text: "All-NaN segment.".to_owned(),
+            },
+        ];
+        let capture = mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([11; 16]),
+            mneme_core::RevisionId::from_bytes([12; 16]),
+        );
+
+        let diarized = diarize_pcm(&pcm, capture, None, &segments, DiarizationConfig::default())
+            .expect("diarize non-finite pcm");
+        for speaker in &diarized.speakers {
+            assert!(speaker.mean_pitch_hz.is_finite());
+        }
+        let encoded = serde_json::to_vec(&diarized).expect("serialize diarization");
+        let decoded: Diarization =
+            serde_json::from_slice(&encoded).expect("deserialize diarization");
+        assert_eq!(decoded, diarized);
     }
 }

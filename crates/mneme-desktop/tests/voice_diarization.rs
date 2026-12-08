@@ -746,3 +746,120 @@ fn forgetting_audio_capture_directly_suppresses_diarization_proposals_and_eviden
             .is_empty()
     );
 }
+
+#[test]
+fn resolve_speaker_entity_finds_entities_sorted_past_candidate_cap() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let s = scope("default");
+    let vault = Vault::ensure(temp.path(), "tester", s.clone()).expect("vault");
+
+    // Seed 72 entities alphabetically ahead of Zoe Alvarez (past MAX_ENTITY_CANDIDATES = 64).
+    let mut workspace =
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("open workspace");
+    let mut records = Vec::with_capacity(73);
+    for idx in 0_u8..72_u8 {
+        let label = format!("Member {idx:02}");
+        let mut rec_bytes = [0_u8; 16];
+        rec_bytes[0] = 0xE0;
+        rec_bytes[15] = idx;
+        let mut rev_bytes = [0_u8; 16];
+        rev_bytes[0] = 0xE1;
+        rev_bytes[15] = idx;
+        records.push(mneme_store::RecordDraft {
+            schema_version: 1,
+            kind: mneme_core::RecordKind::Entity,
+            record_id: mneme_core::RecordId::from_bytes(rec_bytes),
+            revision_id: mneme_core::RevisionId::from_bytes(rev_bytes),
+            predecessor: None,
+            scope: s.clone(),
+            payload: mneme_core::Payload::new([
+                (
+                    mneme_core::Symbol::from("entity-type"),
+                    mneme_core::Value::symbol("person"),
+                ),
+                (
+                    mneme_core::Symbol::from("label"),
+                    mneme_core::Value::string(label),
+                ),
+                (
+                    mneme_core::Symbol::from("properties"),
+                    mneme_core::Value::symbol_dictionary([]),
+                ),
+            ]),
+        });
+    }
+    let zoe_id = mneme_core::RecordId::from_bytes([0xF5; 16]);
+    records.push(mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: zoe_id,
+        revision_id: mneme_core::RevisionId::from_bytes([0xF6; 16]),
+        predecessor: None,
+        scope: s.clone(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("entity-type"),
+                mneme_core::Value::symbol("person"),
+            ),
+            (
+                mneme_core::Symbol::from("label"),
+                mneme_core::Value::string("Zoe Alvarez"),
+            ),
+            (
+                mneme_core::Symbol::from("aliases"),
+                mneme_core::Value::sequence(vec![mneme_core::Value::string("Zed")]),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::symbol_dictionary([]),
+            ),
+        ]),
+    });
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
+        .commit(mneme_memory::Batch {
+            actor: "test-user".to_owned(),
+            scope: s.clone(),
+            idempotency_key: "seed-73-entities".to_owned(),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("commit 73 entities");
+    drop(workspace);
+
+    // Unfiltered UI candidate listing stays capped at 64, while exact resolution
+    // finds entities sorted past index 63 by canonical label and by alias.
+    let ui_list = vault
+        .speaker_entity_candidates("")
+        .expect("list candidates");
+    assert_eq!(ui_list.len(), 64);
+
+    let by_label = vault
+        .resolve_speaker_entity("Zoe Alvarez")
+        .expect("resolve Zoe by label");
+    assert_eq!(by_label.record_id, zoe_id);
+
+    let by_alias = vault
+        .resolve_speaker_entity("Zed")
+        .expect("resolve Zoe by alias");
+    assert_eq!(by_alias.record_id, zoe_id);
+
+    // Binding Speaker 1 by alias "Zed" succeeds even with >64 entities in scope.
+    let wav = synthetic_two_speaker_wav();
+    let imported = vault
+        .import_audio(&wav, "Large Org Sync", &AudioOrigin::Recording)
+        .expect("import audio");
+    let passages = [(0_u64, 1_500_u64, "Decision: ship the release today.")];
+    commit_machine_transcript(temp.path(), &s, imported.capture, &wav, &passages);
+    vault
+        .diarize_audio_capture(imported.capture, DiarizationConfig::default())
+        .expect("diarize");
+    let bound = vault
+        .bind_speaker_by_query(imported.capture, "speaker-1", "Zed")
+        .expect("bind speaker to Zoe past cap");
+    assert_eq!(
+        bound.diarization.bound_entity_for("speaker-1"),
+        Some(zoe_id)
+    );
+}

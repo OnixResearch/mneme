@@ -106,13 +106,19 @@ pub fn mono_samples(bytes: &[u8]) -> Result<DecodedPcm, String> {
     let mut channel_index = 0_usize;
     let channel_scale = f32::from(channels);
     for sample in decoder {
-        frame_sum += sample;
+        let clean = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        frame_sum += clean;
         channel_index += 1;
         if channel_index == channel_count {
             if mono.len() >= max_frames {
                 return Err("the audio is longer than four hours".to_owned());
             }
-            mono.push(frame_sum / channel_scale);
+            let averaged = frame_sum / channel_scale;
+            mono.push(if averaged.is_finite() { averaged } else { 0.0 });
             frame_sum = 0.0;
             channel_index = 0;
         }
