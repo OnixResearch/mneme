@@ -121,6 +121,7 @@ pub(super) enum Action {
     StepFocus(FocusStep),
     ActivateFocused,
     FocusControl(FocusControl),
+    ClearNonTextFocus,
 }
 
 /// Handle one accessibility focus action on the live desktop shell state.
@@ -129,10 +130,111 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
         Action::StepFocus(step) => focus::step_focus(state, step),
         Action::ActivateFocused => focus::activate_focused(state),
         Action::FocusControl(control) => focus::apply_focus(state, control),
+        Action::ClearNonTextFocus => {
+            clear_non_text_focus(state);
+            iced::Task::none()
+        }
     }
 }
 
-/// Synchronize live announcements and modal focus state after any update message.
+fn clear_non_text_focus(state: &mut State) {
+    if state
+        .accessibility
+        .focused_control
+        .as_ref()
+        .is_some_and(|control| !control.is_text_input())
+    {
+        state.accessibility.focused_control = None;
+    }
+}
+
+/// Update tracked focus before a message executes so typing in any `text_input`
+/// immediately clears or updates stale non-text button/tab focus.
+pub(super) fn observe_message_focus(state: &mut State, message: &Message) {
+    if let Some(control) = text_input_focus_for(message) {
+        state.accessibility.focused_control = Some(control);
+        return;
+    }
+    if is_untracked_text_input_message(message) {
+        clear_non_text_focus(state);
+    }
+}
+
+fn text_input_focus_for(message: &Message) -> Option<FocusControl> {
+    match message {
+        Message::NoteFilter(_) => Some(FocusControl::SidebarNoteFilter),
+        Message::NewNoteTitle(_) => Some(FocusControl::SidebarNewNoteTitle),
+        Message::Edit(_) => Some(FocusControl::SourceEditor),
+        Message::ProposalRationale(_) => Some(FocusControl::InboxRationale),
+        Message::PropertyName(_) => Some(FocusControl::PropertyName),
+        Message::PropertyValue(_) => Some(FocusControl::PropertyValue),
+        Message::TableFilter(_) => Some(FocusControl::EngineTableFilter),
+        Message::GraphFilter(_) => Some(FocusControl::EngineGraphFilter),
+        Message::RecallQuery(_) => Some(FocusControl::EngineRecallQuery),
+        Message::AssistantQuery(_) => Some(FocusControl::AssistantQuery),
+        Message::ExportDestination(_) => Some(FocusControl::ExportDestination),
+        Message::Navigation(navigation::Action::Query(_)) => Some(FocusControl::PickerQuery),
+        Message::FolderOpen(onboarding::Action::Path(_)) => {
+            Some(FocusControl::OnboardingFolderPath)
+        }
+        Message::Cluster(cluster::Action::FilterText(_)) => Some(FocusControl::ClusterFilter),
+        Message::Research(research::Event::ResultQuery(_)) => Some(FocusControl::ResearchFilter),
+        _ => None,
+    }
+}
+
+fn is_untracked_text_input_message(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::ClipUrl(_)
+            | Message::ImportPath(_)
+            | Message::ImagePath(_)
+            | Message::ImageCaption(_)
+            | Message::ExportSelection(_)
+            | Message::RenameTitle(_)
+            | Message::RenamePath(_)
+            | Message::ReplacementFind(_)
+            | Message::ReplacementText(_)
+            | Message::TableValue(_)
+            | Message::Editor(
+                editing::EditorMessage::FindQuery(_) | editing::EditorMessage::ReplaceText(_)
+            )
+            | Message::Comment(editing::comments::Action::Draft(_))
+            | Message::Direction(
+                direction::Action::Id(_)
+                    | direction::Action::Problem(_)
+                    | direction::Action::Scope(_)
+                    | direction::Action::Destination(_)
+                    | direction::Action::Draft(_)
+            )
+            | Message::Epistemics(
+                views::epistemics::Action::ValidInput(_)
+                    | views::epistemics::Action::RevisionInput(_)
+            )
+            | Message::Research(
+                research::Event::Question(_)
+                    | research::Event::Target(_)
+                    | research::Event::Interpretation(_)
+                    | research::Event::AdrExecutable(_)
+                    | research::Event::AdrStore(_)
+                    | research::Event::AdrDocument(_)
+                    | research::Event::EditAction(_)
+                    | research::Event::SourceAction(_)
+            )
+            | Message::Cluster(cluster::Action::Rationale(_) | cluster::Action::BlockerId(_))
+            | Message::Structured(
+                navigation::Structured::PropertyValue(_, _)
+                    | navigation::Structured::ViewCellValue(_, _, _)
+                    | navigation::Structured::NewPropertyName(_)
+                    | navigation::Structured::NewPropertyValue(_)
+                    | navigation::Structured::GraphFilter(_)
+            )
+            | Message::Media(editing::media::Event::EditChanged(_))
+            | Message::Voice(_)
+    )
+}
+
+/// Synchronize live announcements and focus state after any update message.
 pub(super) fn observe_after_update(state: &mut State) {
     let message = state.message.clone();
     state.accessibility.observe_message(&message);
@@ -143,6 +245,11 @@ pub(super) fn observe_after_update(state: &mut State) {
             LivePoliteness::Assertive,
             format!("document unavailable: {unavailable:?}"),
         );
+    }
+    if state.editing.is_editor_focused {
+        state.accessibility.focused_control = Some(FocusControl::SourceEditor);
+        state.focus_target = Some(FocusTarget::Editor);
+        return;
     }
     if let Some(focus) = state.focus_target
         && state

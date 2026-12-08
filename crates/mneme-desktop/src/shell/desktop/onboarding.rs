@@ -147,7 +147,9 @@ pub(super) fn observe(state: &mut State, message: &Message) {
             | Message::Focus(_)
             | Message::FocusNext(_)
             | Message::Accessibility(
-                accessibility::Action::StepFocus(_) | accessibility::Action::FocusControl(_),
+                accessibility::Action::StepFocus(_)
+                    | accessibility::Action::FocusControl(_)
+                    | accessibility::Action::ClearNonTextFocus,
             )
             | Message::Zoom(_)
             | Message::ToggleTheme

@@ -46,6 +46,7 @@ pub enum ViolationKind {
     InvalidFocusTarget,
     NonFocusableTarget,
     FocusFlagMismatch,
+    FocusOutsideModalDialog,
     MissingAccessibleName,
     MissingLandmarkLabel,
     MissingPrimaryLandmark,
@@ -320,6 +321,45 @@ fn validate_focus(
             ));
         }
     }
+    if let Some(modal) = tree
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| node.role == Role::Dialog && node.state.is_modal)
+        && let Some(focus_id) = tree.focused_node_id
+        && index.contains_key(&focus_id)
+        && !is_descendant_of(focus_id, modal.id, index, tree.nodes.len())
+    {
+        violations.push(AccessibilityViolation::new(
+            ViolationKind::FocusOutsideModalDialog,
+            Some(focus_id),
+            format!(
+                "focused_node_id {:?} escapes active modal dialog {}",
+                focus_id, modal.semantic_key
+            ),
+        ));
+    }
+}
+
+fn is_descendant_of(
+    candidate: NodeId,
+    ancestor: NodeId,
+    index: &std::collections::BTreeMap<NodeId, &Node>,
+    max_depth: usize,
+) -> bool {
+    let mut current = Some(candidate);
+    let mut remaining = max_depth;
+    while let Some(node_id) = current {
+        if node_id == ancestor {
+            return true;
+        }
+        if remaining == 0 {
+            return false;
+        }
+        remaining = remaining.saturating_sub(1);
+        current = index.get(&node_id).and_then(|node| node.parent);
+    }
+    false
 }
 
 fn validate_semantics(tree: &AccessibilityTree, violations: &mut Vec<AccessibilityViolation>) {
