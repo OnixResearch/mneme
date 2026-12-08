@@ -4,7 +4,7 @@
 mod desktop;
 
 #[cfg(not(target_os = "android"))]
-pub use desktop::run;
+pub use desktop::{accessibility, run};
 
 pub mod ink;
 pub mod mobile;

@@ -89,7 +89,7 @@ pub(super) fn header_bar(
 }
 
 /// The work a Cancel control would stop, if any is running.
-fn running_work(state: &State) -> Option<&'static str> {
+pub(super) fn running_work(state: &State) -> Option<&'static str> {
     if state.work.command.instruction.is_some() {
         Some("Cancel command")
     } else if editing::voice::is_transcribing(state) {
@@ -2773,7 +2773,7 @@ fn empty_note_vault_details<'a>(
     )
 }
 
-fn footer(state: &State) -> String {
+pub(super) fn footer(state: &State) -> String {
     // The outcome-and-focus status is exactly the text this footer rendered
     // before work could be in progress; the progress statuses are only prefixes
     // while a command or a read runs.
