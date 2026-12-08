@@ -13,3 +13,7 @@ target/
 
 # Lean build output and fetched Lake packages
 .lake/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
