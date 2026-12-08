@@ -16,6 +16,7 @@ mod agentcmd;
 mod audiocmd;
 mod authimportcmd;
 mod benchmarkcmd;
+mod branchcmd;
 mod capturecmd;
 mod checkcmd;
 mod codecmd;
@@ -76,6 +77,11 @@ enum Command {
     Memory {
         #[command(subcommand)]
         command: MemoryCmd,
+    },
+    /// Copy-on-write epistemic memory branches and Memory PR workflows.
+    Branch {
+        #[command(subcommand)]
+        command: branchcmd::Command,
     },
     /// Durable workspace coordination.
     Workspace {
@@ -364,6 +370,8 @@ pub(crate) enum MemoryCmd {
     /// export. Scope-limited past-snapshot reads are a mneme-core limitation
     /// queued for Wave 2.
     ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
+    /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget options.
+    Recall(memorycmd::RecallArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -1109,6 +1117,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Research { command } => researchcmd::run(command),
         Command::Direction { command } => directioncmd::run(command),
         Command::Memory { command } => memorycmd::run(command),
+        Command::Branch { command } => branchcmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),

@@ -40,11 +40,81 @@ pub(super) fn call(
     // Only the regular typed tools reach the service from here.
     debug_assert_ne!(input.name, super::context::TOOL_NAME);
     debug_assert!(!super::reasoning::is_tool(input.name));
+    if input.name == "mneme_recall"
+        && let Some(result) = maybe_call_wave6_recall(server, input)
+    {
+        return result;
+    }
     let command = match decode_call(input) {
         Ok(command) => command,
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
     };
     let response = server.execute(&command)?;
+    if !response.ok {
+        super::report_error_document(&response.value, server.diagnostics);
+    }
+    let document = mneme_core::encode_document(&response.value);
+    let text = serde_json::to_string(&document)
+        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
+    Ok(super::tool_result(&text, !response.ok))
+}
+
+fn maybe_call_wave6_recall(
+    server: &super::Server<'_>,
+    input: super::ToolCall<'_>,
+) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
+    let text = raw_arguments(input.raw)?;
+    let UniqueJson(arguments) = serde_json::from_str(text).ok()?;
+    if !mneme_cli::recallopts::has_wave6_options(Some(&arguments)) {
+        return None;
+    }
+    Some(call_wave6_recall(server, &arguments))
+}
+
+fn call_wave6_recall(
+    server: &super::Server<'_>,
+    arguments: &serde_json::Value,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    let call = match mneme_cli::recallopts::parse_call(
+        Some(arguments),
+        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
+        mneme_cli::recallopts::BudgetEncoding::DecimalString,
+    ) {
+        Ok(call) => call,
+        Err(error) => return super::structured_tool_error(error, server.diagnostics),
+    };
+    let session = match mneme_api::LocalSession::load(server.session) {
+        Ok(session) => session,
+        Err(_) => return Err((super::INTERNAL_ERROR, "session is unavailable")),
+    };
+    if let Err(error) = session.authorize(&call.scope) {
+        return super::structured_tool_error(error, server.diagnostics);
+    }
+    let mut workspace = match mneme_store::Workspace::open_read_only_with_cache(
+        &session.workspace_root,
+        crate::workspace_config(),
+        server.cache.clone(),
+    ) {
+        Ok(ws) => ws,
+        Err(error) => {
+            return super::structured_tool_error(
+                mneme_api::ApiError::from_store(error),
+                server.diagnostics,
+            );
+        }
+    };
+    let access = mneme_memory::Access::scopes(session.scopes().cloned());
+    let response =
+        match mneme_cli::recallopts::execute_planned_recall(mneme_cli::recallopts::ExecuteInput {
+            workspace: &mut workspace,
+            actor: &session.principal,
+            access,
+            semantic: server.semantic,
+            call: &call,
+        }) {
+            Ok(response) => response,
+            Err(error) => return super::structured_tool_error(error, server.diagnostics),
+        };
     if !response.ok {
         super::report_error_document(&response.value, server.diagnostics);
     }
@@ -918,65 +988,69 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
 }
 
 fn recall_tool() -> serde_json::Value {
+    let mut properties = vec![
+        ("scope", json_schema_scope()),
+        (
+            "revision",
+            json_schema_id("Canonical lowercase 32-hex workspace revision id."),
+        ),
+        ("query", json_schema_string("Recall query text.")),
+        (
+            "at",
+            serde_json::json!({ "type": "string", "format": "date-time", "description": "RFC 3339 request time." }),
+        ),
+        (
+            "temporal",
+            serde_json::json!({ "type": "string", "enum": ["current", "historical", "inspection"], "default": "current" }),
+        ),
+        (
+            "modes",
+            serde_json::json!({ "type": "array", "items": { "type": "string", "enum": ["lexical", "vector", "semantic"] }, "default": ["lexical"], "description": "Semantic mode runs only when the host has an explicitly configured embedding backend; otherwise it is reported unavailable or refused according to fallback policy. No model configuration is accepted in the MCP request." }),
+        ),
+        (
+            "allow_stale",
+            serde_json::json!({ "type": "boolean", "default": false }),
+        ),
+        (
+            "allow_fallback",
+            serde_json::json!({ "type": "boolean", "default": true }),
+        ),
+        (
+            "allow_partial",
+            serde_json::json!({ "type": "boolean", "default": true }),
+        ),
+        (
+            "include_disputed",
+            serde_json::json!({ "type": "boolean", "default": false }),
+        ),
+        (
+            "include_hypothetical",
+            serde_json::json!({ "type": "boolean", "default": false }),
+        ),
+        (
+            "max_items",
+            json_schema_decimal("Exact non-negative decimal count budget, not a token count."),
+        ),
+        (
+            "max_context_bytes",
+            json_schema_decimal("Exact non-negative decimal byte budget, not a token count."),
+        ),
+        (
+            "max_quote_bytes",
+            json_schema_decimal("Exact non-negative decimal byte budget, not a token count."),
+        ),
+        (
+            "max_time_ms",
+            json_schema_decimal("Exact non-negative decimal time budget in milliseconds."),
+        ),
+    ];
+    properties.extend(mneme_cli::recallopts::wave6_schema_properties(
+        mneme_cli::recallopts::BudgetEncoding::DecimalString,
+    ));
     tool_schema(
         "mneme_recall",
-        "Contract version 1: bounded read-only recall. Omitting revision reads the current head once; temporal defaults to current, modes to lexical, and API limits to their documented byte/count defaults. Structured queries, reasoning modes, token budgets, and unknown fields are unsupported here.",
-        vec![
-            ("scope", json_schema_scope()),
-            (
-                "revision",
-                json_schema_id("Canonical lowercase 32-hex workspace revision id."),
-            ),
-            ("query", json_schema_string("Recall query text.")),
-            (
-                "at",
-                serde_json::json!({ "type": "string", "format": "date-time", "description": "RFC 3339 request time." }),
-            ),
-            (
-                "temporal",
-                serde_json::json!({ "type": "string", "enum": ["current", "historical", "inspection"], "default": "current" }),
-            ),
-            (
-                "modes",
-                serde_json::json!({ "type": "array", "items": { "type": "string", "enum": ["lexical", "vector", "semantic"] }, "default": ["lexical"], "description": "Semantic mode runs only when the host has an explicitly configured embedding backend; otherwise it is reported unavailable or refused according to fallback policy. No model configuration is accepted in the MCP request." }),
-            ),
-            (
-                "allow_stale",
-                serde_json::json!({ "type": "boolean", "default": false }),
-            ),
-            (
-                "allow_fallback",
-                serde_json::json!({ "type": "boolean", "default": true }),
-            ),
-            (
-                "allow_partial",
-                serde_json::json!({ "type": "boolean", "default": true }),
-            ),
-            (
-                "include_disputed",
-                serde_json::json!({ "type": "boolean", "default": false }),
-            ),
-            (
-                "include_hypothetical",
-                serde_json::json!({ "type": "boolean", "default": false }),
-            ),
-            (
-                "max_items",
-                json_schema_decimal("Exact non-negative decimal count budget, not a token count."),
-            ),
-            (
-                "max_context_bytes",
-                json_schema_decimal("Exact non-negative decimal byte budget, not a token count."),
-            ),
-            (
-                "max_quote_bytes",
-                json_schema_decimal("Exact non-negative decimal byte budget, not a token count."),
-            ),
-            (
-                "max_time_ms",
-                json_schema_decimal("Exact non-negative decimal time budget in milliseconds."),
-            ),
-        ],
+        "Contract version 1: bounded read-only recall. Omitting revision reads the current head once; temporal defaults to current, modes to lexical, and API limits to their documented byte/count defaults. Optional Wave 6 lexical_version, language_hint, temporal_constraint, relative_temporal_policy, and query_budget_bytes options are supported.",
+        properties,
         &["scope", "query", "at"],
         None,
     )
