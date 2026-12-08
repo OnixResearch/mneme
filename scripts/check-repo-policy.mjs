@@ -8,7 +8,8 @@
 //    by scripts/suppression-ceilings.json, a lint without a ceiling is banned,
 //    and a ceiling above the remaining count must be lowered (one-way ratchet).
 // 2. The product is Rust: JavaScript and TypeScript are planning tooling under
-//    scripts/ and experiments/, and package.json declares no runtime package.
+//    scripts/ and experiments/, or thin zero-dependency client SDK bindings
+//    under sdks/typescript/, and package.json declares no runtime package.
 // 3. Tracked text holds no credentials.
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -35,6 +36,8 @@ const SKIP_DIRECTORIES = new Set([
 ]);
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.jsx', '.vue', '.svelte']);
 const TOOLING_ROOTS = ['scripts/', 'experiments/'];
+const THIN_SDK_ROOTS = ['sdks/typescript/'];
+const ALLOWED_SCRIPT_ROOTS = [...TOOLING_ROOTS, ...THIN_SDK_ROOTS];
 const RUNTIME_PACKAGE_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'bin', 'main', 'exports'];
 const CREDENTIAL_PATTERNS = [
   ['private key block', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
@@ -308,8 +311,8 @@ export function loweredCeilings(counts, ceilings) {
 
 export async function languageBoundaryErrors(root, files) {
   const errors = files
-    .filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file)) && !TOOLING_ROOTS.some((prefix) => file.startsWith(prefix)))
-    .map((file) => `${file}: the product is Rust; JavaScript and TypeScript are planning tooling under ${TOOLING_ROOTS.join(' or ')}`);
+    .filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file)) && !ALLOWED_SCRIPT_ROOTS.some((prefix) => file.startsWith(prefix)))
+    .map((file) => `${file}: the product is Rust; JavaScript and TypeScript are allowed only in planning tooling (${TOOLING_ROOTS.join(', ')}) or thin client SDKs (${THIN_SDK_ROOTS.join(', ')})`);
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   if (manifest.private !== true) errors.push('package.json: must stay "private": true (tooling, never a published package)');
   for (const field of RUNTIME_PACKAGE_FIELDS) {

@@ -1,0 +1,1619 @@
+{
+  "commands": {
+    "capabilities": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "capabilities"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-cap-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "explain": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "explain"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "assertion"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "31313131313131313131313131313131"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "record-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-excerpt-bytes"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "2048"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-nodes"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "32"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-explain-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "forget": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "forget"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "base-revision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "workspace-revision"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "idempotency-key"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "vec-idem-forget"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "selector"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "entries": [
+                      {
+                        "key": {
+                          "t": "symbol",
+                          "v": "kind"
+                        },
+                        "t": "entry",
+                        "value": {
+                          "t": "symbol",
+                          "v": "source"
+                        }
+                      },
+                      {
+                        "key": {
+                          "t": "symbol",
+                          "v": "target"
+                        },
+                        "t": "entry",
+                        "value": {
+                          "fields": [
+                            {
+                              "t": "string",
+                              "v": "51515151515151515151515151515151"
+                            }
+                          ],
+                          "label": {
+                            "t": "symbol",
+                            "v": "record-id"
+                          },
+                          "t": "record"
+                        }
+                      }
+                    ],
+                    "t": "dictionary"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-forget-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "recall": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "recall"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "at"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "2026-01-01T00:00:00Z"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-context-bytes"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "4096"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-items"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "8"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-quote-bytes"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "1024"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "max-time-ms"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "int",
+                    "v": "500"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "modes"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "items": [
+                      {
+                        "t": "symbol",
+                        "v": "lexical"
+                      }
+                    ],
+                    "t": "sequence"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "query"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "wave 4 sdks"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "temporal"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "symbol",
+                    "v": "current"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-recall-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "record": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "record"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "base-revision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "workspace-revision"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "idempotency-key"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "vec-idem-record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "records"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "items": [
+                      {
+                        "fields": [
+                          {
+                            "t": "int",
+                            "v": "1"
+                          },
+                          {
+                            "t": "symbol",
+                            "v": "episode"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "string",
+                                "v": "11111111111111111111111111111111"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "record-id"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "string",
+                                "v": "12121212121212121212121212121212"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "revision-id"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "t": "symbol",
+                            "v": "none"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "symbol",
+                                "v": "project"
+                              },
+                              {
+                                "t": "string",
+                                "v": "alpha"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "scope"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "fields": [
+                                  {
+                                    "t": "int",
+                                    "v": "1767225600000000000"
+                                  }
+                                ],
+                                "label": {
+                                  "t": "symbol",
+                                  "v": "instant"
+                                },
+                                "t": "record"
+                              },
+                              {
+                                "t": "int",
+                                "v": "0"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "recorded-time"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "entries": [
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "actor"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "string",
+                                  "v": "hook:claude-code"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "episode-type"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "symbol",
+                                  "v": "verification"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "occurred"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "fields": [
+                                    {
+                                      "fields": [
+                                        {
+                                          "t": "int",
+                                          "v": "1767225600000000000"
+                                        }
+                                      ],
+                                      "label": {
+                                        "t": "symbol",
+                                        "v": "instant"
+                                      },
+                                      "t": "record"
+                                    },
+                                    {
+                                      "fields": [
+                                        {
+                                          "t": "int",
+                                          "v": "1767225600000000000"
+                                        }
+                                      ],
+                                      "label": {
+                                        "t": "symbol",
+                                        "v": "instant"
+                                      },
+                                      "t": "record"
+                                    }
+                                  ],
+                                  "label": {
+                                    "t": "symbol",
+                                    "v": "valid-time"
+                                  },
+                                  "t": "record"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "summary"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "string",
+                                  "v": "cargo test passed (42/42)"
+                                }
+                              }
+                            ],
+                            "t": "dictionary"
+                          }
+                        ],
+                        "label": {
+                          "t": "symbol",
+                          "v": "mneme-record"
+                        },
+                        "t": "record"
+                      },
+                      {
+                        "fields": [
+                          {
+                            "t": "int",
+                            "v": "1"
+                          },
+                          {
+                            "t": "symbol",
+                            "v": "checkpoint"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "string",
+                                "v": "21212121212121212121212121212121"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "record-id"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "string",
+                                "v": "22222222222222222222222222222222"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "revision-id"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "t": "symbol",
+                            "v": "none"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "t": "symbol",
+                                "v": "project"
+                              },
+                              {
+                                "t": "string",
+                                "v": "alpha"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "scope"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "fields": [
+                              {
+                                "fields": [
+                                  {
+                                    "t": "int",
+                                    "v": "1767225600000000000"
+                                  }
+                                ],
+                                "label": {
+                                  "t": "symbol",
+                                  "v": "instant"
+                                },
+                                "t": "record"
+                              },
+                              {
+                                "t": "int",
+                                "v": "0"
+                              }
+                            ],
+                            "label": {
+                              "t": "symbol",
+                              "v": "recorded-time"
+                            },
+                            "t": "record"
+                          },
+                          {
+                            "entries": [
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "episodes"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "items": [
+                                    {
+                                      "fields": [
+                                        {
+                                          "fields": [
+                                            {
+                                              "t": "string",
+                                              "v": "11111111111111111111111111111111"
+                                            }
+                                          ],
+                                          "label": {
+                                            "t": "symbol",
+                                            "v": "record-id"
+                                          },
+                                          "t": "record"
+                                        },
+                                        {
+                                          "t": "symbol",
+                                          "v": "episode"
+                                        }
+                                      ],
+                                      "label": {
+                                        "t": "symbol",
+                                        "v": "local-ref"
+                                      },
+                                      "t": "record"
+                                    }
+                                  ],
+                                  "t": "set"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "goal"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "string",
+                                  "v": "ship wave 4 sdks"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "note"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "string",
+                                  "v": "all gates green"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "state"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "t": "symbol",
+                                  "v": "completed"
+                                }
+                              },
+                              {
+                                "key": {
+                                  "t": "symbol",
+                                  "v": "verified-outcomes"
+                                },
+                                "t": "entry",
+                                "value": {
+                                  "items": [
+                                    {
+                                      "fields": [
+                                        {
+                                          "fields": [
+                                            {
+                                              "t": "string",
+                                              "v": "11111111111111111111111111111111"
+                                            }
+                                          ],
+                                          "label": {
+                                            "t": "symbol",
+                                            "v": "record-id"
+                                          },
+                                          "t": "record"
+                                        },
+                                        {
+                                          "t": "symbol",
+                                          "v": "episode"
+                                        }
+                                      ],
+                                      "label": {
+                                        "t": "symbol",
+                                        "v": "local-ref"
+                                      },
+                                      "t": "record"
+                                    }
+                                  ],
+                                  "t": "set"
+                                }
+                              }
+                            ],
+                            "t": "dictionary"
+                          }
+                        ],
+                        "label": {
+                          "t": "symbol",
+                          "v": "mneme-record"
+                        },
+                        "t": "record"
+                      }
+                    ],
+                    "t": "sequence"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-record-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "resume": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "resume"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "checkpoint"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "21212121212121212121212121212121"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "record-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-resume-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "revise": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "format"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "mneme.agent-command"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "operation"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "revise"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "payload"
+            },
+            "t": "entry",
+            "value": {
+              "entries": [
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "action"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "symbol",
+                    "v": "dispute"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "assertion"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "31313131313131313131313131313131"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "record-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "base-revision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "workspace-revision"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "decision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "41414141414141414141414141414141"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "record-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "decision-revision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "42424242424242424242424242424242"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "revision-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "idempotency-key"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "vec-idem-revise"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "rationale"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "t": "string",
+                    "v": "contradicted by benchmark"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "revised-revision"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "string",
+                        "v": "43434343434343434343434343434343"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "revision-id"
+                    },
+                    "t": "record"
+                  }
+                },
+                {
+                  "key": {
+                    "t": "symbol",
+                    "v": "scope"
+                  },
+                  "t": "entry",
+                  "value": {
+                    "fields": [
+                      {
+                        "t": "symbol",
+                        "v": "project"
+                      },
+                      {
+                        "t": "string",
+                        "v": "alpha"
+                      }
+                    ],
+                    "label": {
+                      "t": "symbol",
+                      "v": "scope"
+                    },
+                    "t": "record"
+                  }
+                }
+              ],
+              "t": "dictionary"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "request-id"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "vec-revise-1"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "version"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    }
+  },
+  "format": "mneme.sdk-contract-vectors",
+  "mcpTools": {
+    "mneme_compile_context": {
+      "as_of": "2026-01-01T00:00:00Z",
+      "contract_version": 1,
+      "max_bytes": 4096,
+      "request_id": "vec-mcp-ctx-1",
+      "scope": "project:alpha",
+      "task": "verify wave 4 sdks",
+      "token_budget": 1024
+    },
+    "mneme_recall": {
+      "at": "2026-01-01T00:00:00Z",
+      "contract_version": 1,
+      "max_context_bytes": 4096,
+      "max_items": 8,
+      "max_quote_bytes": 1024,
+      "max_time_ms": 500,
+      "modes": [
+        "lexical"
+      ],
+      "query": "wave 4 sdks",
+      "request_id": "vec-mcp-recall-1",
+      "scope": "project:alpha",
+      "temporal": "current"
+    }
+  },
+  "preserves": {
+    "allTags": {
+      "format": "mneme.preserves-tagged-json",
+      "value": {
+        "entries": [
+          {
+            "key": {
+              "t": "symbol",
+              "v": "bool-false"
+            },
+            "t": "entry",
+            "value": {
+              "t": "bool",
+              "v": false
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "bool-true"
+            },
+            "t": "entry",
+            "value": {
+              "t": "bool",
+              "v": true
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "bytes"
+            },
+            "t": "entry",
+            "value": {
+              "t": "bytes",
+              "v": "AAH+/w=="
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "double-neg-zero"
+            },
+            "t": "entry",
+            "value": {
+              "bits": "8000000000000000",
+              "t": "double"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "double-pi"
+            },
+            "t": "entry",
+            "value": {
+              "bits": "400921fb54442d18",
+              "t": "double"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "embedded"
+            },
+            "t": "entry",
+            "value": {
+              "t": "embedded",
+              "value": {
+                "t": "string",
+                "v": "inner"
+              }
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "int-big"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "1234567890123456789012345678901234567890"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "int-neg"
+            },
+            "t": "entry",
+            "value": {
+              "t": "int",
+              "v": "-42"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "record"
+            },
+            "t": "entry",
+            "value": {
+              "fields": [
+                {
+                  "t": "symbol",
+                  "v": "alpha"
+                },
+                {
+                  "t": "int",
+                  "v": "7"
+                }
+              ],
+              "label": {
+                "t": "symbol",
+                "v": "tag-sample"
+              },
+              "t": "record"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "sequence"
+            },
+            "t": "entry",
+            "value": {
+              "items": [
+                {
+                  "t": "string",
+                  "v": "one"
+                },
+                {
+                  "t": "symbol",
+                  "v": "two"
+                }
+              ],
+              "t": "sequence"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "set"
+            },
+            "t": "entry",
+            "value": {
+              "items": [
+                {
+                  "t": "symbol",
+                  "v": "a"
+                },
+                {
+                  "t": "symbol",
+                  "v": "b"
+                }
+              ],
+              "t": "set"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "string"
+            },
+            "t": "entry",
+            "value": {
+              "t": "string",
+              "v": "hello mneme"
+            }
+          },
+          {
+            "key": {
+              "t": "symbol",
+              "v": "symbol"
+            },
+            "t": "entry",
+            "value": {
+              "t": "symbol",
+              "v": "hello mneme"
+            }
+          }
+        ],
+        "t": "dictionary"
+      },
+      "version": 1
+    },
+    "invalidDocuments": [
+      {
+        "name": "duplicate_json_key",
+        "text": "{\"format\":\"mneme.preserves-tagged-json\",\"version\":1,\"value\":{\"t\":\"string\",\"v\":\"a\",\"v\":\"b\"}}"
+      },
+      {
+        "name": "uppercase_double_bits",
+        "text": "{\"format\":\"mneme.preserves-tagged-json\",\"version\":1,\"value\":{\"t\":\"double\",\"bits\":\"3FF0000000000000\"}}"
+      },
+      {
+        "name": "unknown_tag",
+        "text": "{\"format\":\"mneme.preserves-tagged-json\",\"version\":1,\"value\":{\"t\":\"bogus\",\"v\":1}}"
+      },
+      {
+        "name": "wrong_version",
+        "text": "{\"format\":\"mneme.preserves-tagged-json\",\"version\":2,\"value\":{\"t\":\"bool\",\"v\":true}}"
+      },
+      {
+        "name": "extra_field",
+        "text": "{\"format\":\"mneme.preserves-tagged-json\",\"version\":1,\"value\":{\"t\":\"bool\",\"v\":true,\"extra\":1}}"
+      }
+    ]
+  },
+  "version": 1
+}

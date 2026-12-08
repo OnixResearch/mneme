@@ -345,6 +345,17 @@ impl Daemon {
         }
     }
 
+    /// Compile one read-only context packet under the daemon's eligibility guard
+    /// and custody verification.
+    pub(super) fn compile_context(
+        &self,
+        admission: &Admission,
+        request: &super::context::Request,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        self.core.compile_context(admission, request, deadline)
+    }
+
     /// Queue one mutation and wait for its answer within the deadline.
     ///
     /// The budget is checked before every enqueue attempt; a write still
@@ -496,6 +507,67 @@ impl Core {
             if let Ok(answer) = self.attempt(admission, call, route) {
                 return answer;
             }
+        }
+        Answer::unfenced(&refused(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Unavailable,
+            "erasure barriers or custody kept changing; retry the read",
+        )))
+    }
+
+    /// Compile one read-only context packet under the eligibility guard and
+    /// custody check, retrying while barriers move.
+    fn compile_context(
+        &self,
+        admission: &Admission,
+        request: &super::context::Request,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        for _ in 0..MAX_OBSERVATIONS {
+            if deadline.passed() {
+                return Answer::unfenced(&refused(&deadline_passed()));
+            }
+            let guard = match self.guard() {
+                Ok(guard) => guard,
+                Err(Guarding::Moved) => continue,
+                Err(Guarding::Failed(failure)) => {
+                    return Answer::unfenced(&refused(&mneme_api::ApiError::from_store(failure)));
+                }
+            };
+            if deadline.passed() {
+                drop(guard);
+                return Answer::unfenced(&refused(&deadline_passed()));
+            }
+            let fence = Fence { guard: Some(guard) };
+            let (stamp, denial) = match self.sample() {
+                Ok(observed) => observed,
+                Err(unsampled) => return Answer::fenced(&unsampled.response(), fence),
+            };
+            if let Some(denial) = denial {
+                self.warm().clear();
+                return Answer::fenced(&refused(&mneme_api::ApiError::from_store(denial)), fence);
+            }
+            let principal = &admission.service.session().principal;
+            let compiled = super::context::compile(
+                &self.root,
+                &self.cache,
+                principal,
+                request,
+                stamp.generation,
+            );
+            let Ok((after, _)) = self.sample() else {
+                continue;
+            };
+            if stamp.custody_moved(after) {
+                continue;
+            }
+            return match compiled {
+                Ok(text) => Answer {
+                    text,
+                    ok: true,
+                    fence,
+                },
+                Err(error) => Answer::fenced(&refused(&error), fence),
+            };
         }
         Answer::unfenced(&refused(&mneme_api::ApiError::new(
             mneme_api::ApiErrorCode::Unavailable,

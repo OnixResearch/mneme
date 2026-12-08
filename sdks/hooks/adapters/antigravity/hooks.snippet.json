@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py session-start --harness antigravity --timeout-ms 300",
+        "timeoutMs": 400
+      }
+    ],
+    "PostToolUse": [
+      {
+        "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py capture-outcome --harness antigravity --timeout-ms 500",
+        "timeoutMs": 600
+      }
+    ],
+    "SessionEnd": [
+      {
+        "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py session-end --harness antigravity --timeout-ms 500",
+        "timeoutMs": 600
+      }
+    ]
+  }
+}

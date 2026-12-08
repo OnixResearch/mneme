@@ -48,6 +48,8 @@ pub(super) struct Request {
     pub(super) op: Operation,
     pub(super) scope: Option<String>,
     pub(super) body: Option<serde_json::Value>,
+    pub(super) capability: Option<serde_json::Value>,
+    pub(super) presenter: Option<String>,
 }
 
 /// Decode one request frame, refusing duplicate members and other versions.

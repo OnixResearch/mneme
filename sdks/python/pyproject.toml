@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mneme-sdk"
+version = "0.1.0"
+description = "Thin zero-dependency Python client SDK for mnemed and mneme-api"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mneme_sdk*"]

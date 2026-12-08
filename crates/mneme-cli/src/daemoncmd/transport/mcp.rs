@@ -35,6 +35,9 @@ pub(super) struct Binding<'a> {
     /// The admission the transport already holds for its one scope.
     pub(super) admitted: Option<&'a super::coordinator::Admission>,
     pub(super) deadline: &'a super::wire::Deadline,
+    pub(super) policy: &'a super::capability::Policy,
+    pub(super) capability: Option<&'a super::capability::Presented>,
+    pub(super) now: super::Now,
 }
 
 /// One answer, `None` for a notification, and the fence its delivery holds.
@@ -193,6 +196,9 @@ fn call_tool(
         .get("name")
         .and_then(serde_json::Value::as_str)
         .ok_or((INVALID_PARAMS, "missing tool name"))?;
+    if name == super::context::TOOL_NAME {
+        return call_compile_context(binding, params.get("arguments"));
+    }
     let (command, canonical) = match lower(name, params.get("arguments"), binding.scopes) {
         Ok(lowered) => lowered,
         Err(Lowering::Unknown) => return Err((INVALID_PARAMS, "unknown tool")),
@@ -205,6 +211,16 @@ fn call_tool(
         binding.scopes.contains(&scope),
         "the scope is bound to the connection"
     );
+    let required = super::capability::required_authority(&command);
+    if let Err(detail) = binding
+        .policy
+        .authorize(binding.capability, &scope, required)
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
     let fresh;
     let admission = match binding
         .admitted
@@ -230,6 +246,48 @@ fn call_tool(
         deadline: binding.deadline,
     };
     let answer = binding.coordinator.execute(admission, &call);
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
+}
+
+fn call_compile_context(
+    binding: &Binding<'_>,
+    arguments: Option<&serde_json::Value>,
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
+    let request = match super::context::Request::parse(arguments, binding.scopes, binding.now) {
+        Ok(request) => request,
+        Err(error) => return unfenced(refusal(&error)),
+    };
+    if !binding.scopes.contains(&request.scope) {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if let Err(detail) = binding.policy.authorize(
+        binding.capability,
+        &request.scope,
+        mneme_sync::CapabilityAuthority::ReadOnly,
+    ) {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &request.scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&request.scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
+    let answer = binding
+        .coordinator
+        .compile_context(admission, &request, binding.deadline);
     Ok((tool_result(answer.text, answer.ok), answer.fence))
 }
 
@@ -328,6 +386,7 @@ fn tools() -> Vec<serde_json::Value> {
             }
         }),
         recall_tool(),
+        super::context::tool(),
     ]
 }
 

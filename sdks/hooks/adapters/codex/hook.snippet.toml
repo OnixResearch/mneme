@@ -1,0 +1,12 @@
+# Opt-in Codex CLI harness hooks for Mneme (set MNEME_HOOK_ENABLED=1 to activate).
+[hooks.session_start]
+command = ["python3", "sdks/hooks/mneme_hook.py", "session-start", "--harness", "codex", "--timeout-ms", "300"]
+fail_open = true
+
+[hooks.post_tool]
+command = ["python3", "sdks/hooks/mneme_hook.py", "capture-outcome", "--harness", "codex", "--timeout-ms", "500"]
+fail_open = true
+
+[hooks.session_end]
+command = ["python3", "sdks/hooks/mneme_hook.py", "session-end", "--harness", "codex", "--timeout-ms", "500"]
+fail_open = true

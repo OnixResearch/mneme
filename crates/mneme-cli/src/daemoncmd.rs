@@ -28,6 +28,10 @@
 
 #[path = "daemoncmd/engine/cache.rs"]
 mod cache;
+#[path = "daemoncmd/transport/capability.rs"]
+mod capability;
+#[path = "daemoncmd/transport/context.rs"]
+mod context;
 #[path = "daemoncmd/engine/coordinator.rs"]
 mod coordinator;
 #[path = "daemoncmd/engine/events.rs"]
@@ -80,6 +84,18 @@ pub(crate) struct ServeArgs {
     /// Scope the HTTP endpoint may serve; repeatable and required with `--http`.
     #[arg(long = "http-scope", requires = "http")]
     http_scopes: Vec<String>,
+    /// Trusted Ed25519 root issuer `EndpointId` for attenuated `concap` capability tokens.
+    #[arg(long = "capability-root")]
+    capability_roots: Vec<String>,
+    /// Vault identifier bound into capability token verification (defaults to `default`).
+    #[arg(long)]
+    capability_vault: Option<String>,
+    /// Live-reloaded `mneme.sync-revocations.v1` revocation set JSON file.
+    #[arg(long)]
+    revocations: Option<std::path::PathBuf>,
+    /// Require a valid attenuated capability token on every MCP and event request.
+    #[arg(long)]
+    require_capability: bool,
 }
 
 /// Options for `daemon status`.
@@ -129,12 +145,20 @@ type Environment = fn(&'static str) -> Option<std::ffi::OsString>;
 /// Fills a buffer with fresh random bytes.
 type Entropy = fn(&mut [u8]) -> Result<(), getrandom::Error>;
 
+/// Reads the current UTC timestamp for capability expiry and context compilation.
+type Now = fn() -> mneme_core::Timestamp;
+
 /// The process state the daemon reads, captured once by [`run`] and passed
 /// to the code that needs it.
 #[derive(Clone, Copy)]
 struct Ambient {
     environment: Environment,
     entropy: Entropy,
+    now: Now,
+}
+
+fn system_now() -> mneme_core::Timestamp {
+    mneme_store::Clock::now(&mneme_store::SystemClock)
 }
 
 /// Execute one daemon subcommand.
@@ -142,6 +166,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, DaemonErro
     let ambient = Ambient {
         environment: std::env::var_os,
         entropy: getrandom::fill,
+        now: system_now,
     };
     match command {
         Command::Serve(args) => server::serve(&args, ambient),

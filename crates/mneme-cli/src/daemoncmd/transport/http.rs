@@ -73,6 +73,8 @@ impl Drop for Generated {
 struct Listener {
     coordinator: std::sync::Arc<super::coordinator::Daemon>,
     scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
+    policy: std::sync::Arc<super::capability::Policy>,
+    now: super::Now,
     token: [u8; 32],
     port: u16,
 }
@@ -96,7 +98,8 @@ struct Refusal {
 pub(super) fn start(
     args: &super::ServeArgs,
     coordinator: &std::sync::Arc<super::coordinator::Daemon>,
-    (socket, entropy): (&std::path::Path, super::Entropy),
+    policy: &std::sync::Arc<super::capability::Policy>,
+    (socket, ambient): (&std::path::Path, super::Ambient),
 ) -> Result<Option<Endpoint>, super::DaemonError> {
     let Some(address) = args.http else {
         return Ok(None);
@@ -117,13 +120,15 @@ pub(super) fn start(
     let (token, token_file, generated) = match args.token_file.as_deref() {
         Some(path) => (read_token(path)?, path.to_path_buf(), None),
         None => {
-            let (token, generated) = publish_token(socket, entropy)?;
+            let (token, generated) = publish_token(socket, ambient.entropy)?;
             (token, generated.0.path().to_path_buf(), Some(generated))
         }
     };
     let http = std::sync::Arc::new(Listener {
         coordinator: std::sync::Arc::clone(coordinator),
         scopes,
+        policy: std::sync::Arc::clone(policy),
+        now: ambient.now,
         token: sha2::Sha256::digest(token.as_bytes()).into(),
         port: address.port(),
     });
@@ -402,7 +407,7 @@ fn route(
         ("POST", "/mcp") => mcp(&mut stream, http, request, &watchdog.deadline()),
         ("GET", "/events") => {
             drop(watchdog);
-            events(stream, http);
+            events(stream, http, request);
         }
         (_, "/health" | "/mcp" | "/events") => respond_text(&mut stream, 405, "method not allowed"),
         _ => respond_text(&mut stream, 404, "not found"),
@@ -440,11 +445,31 @@ fn mcp(
         respond_json(stream, 400, &frame);
         return;
     };
+    let capability = match capability_headers(request) {
+        Ok(presented) => presented,
+        Err(refusal) => {
+            respond_text(stream, refusal.status, refusal.detail);
+            return;
+        }
+    };
+    if http.policy.is_required() && capability.is_none() {
+        respond_text(stream, 403, "capability token required");
+        return;
+    }
+    if let Some(presented) = capability.as_ref()
+        && super::capability::decode_token(&presented.raw).is_err()
+    {
+        respond_text(stream, 403, "invalid capability token");
+        return;
+    }
     let binding = super::mcp::Binding {
         coordinator: &http.coordinator,
         scopes: &http.scopes,
         admitted: None,
         deadline,
+        policy: &http.policy,
+        capability: capability.as_ref(),
+        now: http.now,
     };
     let reply = super::mcp::handle(&binding, &message);
     let body = reply.frame.as_ref().map(serde_json::Value::to_string);
@@ -469,11 +494,55 @@ fn json_media_type(value: &str) -> bool {
         .eq_ignore_ascii_case("application/json")
 }
 
-/// Whether the session still grants one of the endpoint's scopes.
-fn granted(http: &Listener) -> bool {
-    http.scopes
+/// Extract optional `X-Mneme-Capability` and `X-Mneme-Presenter` headers,
+/// rejecting duplicate headers fail-closed.
+fn capability_headers(request: &Request) -> Result<Option<super::capability::Presented>, Refusal> {
+    let mut caps = request
+        .headers
         .iter()
-        .any(|scope| http.coordinator.admit(scope).is_ok())
+        .filter(|(name, _)| name == "x-mneme-capability");
+    let cap_value = match (caps.next(), caps.next()) {
+        (None, _) => None,
+        (Some((_, value)), None) => Some(value.clone()),
+        _ => {
+            return Err(Refusal {
+                status: 400,
+                detail: "duplicate X-Mneme-Capability header",
+            });
+        }
+    };
+    let mut presenters = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-mneme-presenter");
+    let presenter = match (presenters.next(), presenters.next()) {
+        (None, _) => None,
+        (Some((_, value)), None) => Some(value.clone()),
+        _ => {
+            return Err(Refusal {
+                status: 400,
+                detail: "duplicate X-Mneme-Presenter header",
+            });
+        }
+    };
+    match cap_value {
+        Some(raw) => Ok(Some(super::capability::Presented { raw, presenter })),
+        None if presenter.is_some() => Err(Refusal {
+            status: 400,
+            detail: "X-Mneme-Presenter requires X-Mneme-Capability",
+        }),
+        None => Ok(None),
+    }
+}
+
+/// Whether the session and capability policy still grant one of the endpoint's scopes.
+fn granted(http: &Listener, capability: Option<&super::capability::Presented>) -> bool {
+    http.scopes.iter().any(|scope| {
+        http.policy
+            .authorize(capability, scope, mneme_sync::CapabilityAuthority::ReadOnly)
+            .is_ok()
+            && http.coordinator.admit(scope).is_ok()
+    })
 }
 
 /// Stream invalidation events as server-sent events while the session still
@@ -481,9 +550,16 @@ fn granted(http: &Listener) -> bool {
 /// prepared and its watchdog armed first, and the grant is checked again
 /// immediately before it is written; the peer's departure ends the stream
 /// when a bounded event or keepalive write fails.
-fn events(mut stream: std::net::TcpStream, http: &Listener) {
+fn events(mut stream: std::net::TcpStream, http: &Listener, request: &Request) {
+    let capability = match capability_headers(request) {
+        Ok(presented) => presented,
+        Err(refusal) => {
+            respond_text(&mut stream, refusal.status, refusal.detail);
+            return;
+        }
+    };
     let live = || {
-        if granted(http) {
+        if granted(http, capability.as_ref()) {
             Ok(())
         } else {
             Err("no endpoint scope is granted")

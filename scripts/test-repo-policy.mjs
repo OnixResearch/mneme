@@ -131,8 +131,12 @@ test('comments and string literals are not suppressions; multi-line, expect and 
   );
 });
 
-test('JavaScript and TypeScript outside planning tooling, or a runtime package, fail', async (t) => {
-  const f = await fixture(t, { 'scripts/tool.mjs': 'export {};\n', 'experiments/x/run.mjs': 'export {};\n' });
+test('JavaScript and TypeScript outside planning tooling or thin SDKs, or a runtime package, fail', async (t) => {
+  const f = await fixture(t, {
+    'scripts/tool.mjs': 'export {};\n',
+    'experiments/x/run.mjs': 'export {};\n',
+    'sdks/typescript/src/client.mts': 'export const version = 1;\n',
+  });
   passes(f.run());
   await f.write('crates/a/web/app.ts', 'export const app = 1;\n');
   fails(f.run(), /crates\/a\/web\/app\.ts: the product is Rust/);
