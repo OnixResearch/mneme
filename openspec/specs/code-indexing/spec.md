@@ -35,8 +35,12 @@ Re-indexing a repository at a new `git_rev` SHALL compute `git diff <prev_rev>..
 - **THEN** every `ast_clone_of` relation and `Proposal` SHALL have status `proposed` with zero created assertions, and `oracle_verdict` records SHALL link to matching indexed files
 
 ### Requirement: Standing Datalog code-analysis rule bundle
-`examples/code-analysis-rules.json` SHALL evaluate under `mneme memory query` within default work budgets to derive `blast_radius`, `untested_public_api`, `dependency_cycle`, `cross_repo_clone`, and `stale_doc_ref`.
+`examples/code-analysis-rules.json` SHALL evaluate under `mneme memory query` and `mneme_datalog_repl` to derive `blast_radius`, `untested_public_api`, `dependency_cycle`, `cross_repo_clone`, and `stale_doc_ref` without silent truncation, completing within default work budgets on small fixture vaults, explicitly reporting non-exhaustive `partial` or `timeout` status when defaults are exceeded, and completing exhaustively when given explicit repository-scale budgets.
 
 #### Scenario: Standing bundle derives exact code-analysis rows
-- **WHEN** `mneme memory query` evaluates `examples/code-analysis-rules.json` over the indexed fixture vault
+- **WHEN** `mneme memory query` evaluates `examples/code-analysis-rules.json` over the indexed fixture vault under default budgets
 - **THEN** every derived predicate SHALL complete within default budgets and return exact expected caller, untested API, cycle, cross-repo clone, and stale doc reference rows
+
+#### Scenario: Repository-scale evaluation states explicit budgets and matches exact call-graph reachability
+- **WHEN** `examples/code-analysis-rules.json` is evaluated over a repository-scale index of Mneme itself (1,721 files, 135,748 committed records, 40,074 `calls` edges, call-graph depth 35, 2,374,416 transitive `blast_radius` pairs)
+- **THEN** evaluating under default budgets (`max_work = 100,000`, `max_time_ms = 2,000`, `max_result_rows = 1,000`, `max_supports_per_fact = 8`, `max_recursion_depth = 32`) SHALL explicitly report `status: "timeout"` or `"partial"` and `exhaustive: false` without silent truncation, and evaluating with explicit repository-scale budgets (`--max-work 500000000 --max-time-ms 600000 --max-result-rows 3000000 --max-supports-per-fact 1 --max-recursion-depth 64 --limit 3000000`, recorded in `docs/benchmarks.md`) SHALL return `status: "complete"` and `exhaustive: true` for all five derived predicates with `blast_radius` matching an independent breadth-first search over the indexed `calls` relations row-for-row

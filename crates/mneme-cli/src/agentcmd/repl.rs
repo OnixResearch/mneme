@@ -105,16 +105,19 @@ fn insert_limit_properties(properties: &mut serde_json::Map<String, serde_json::
 }
 
 fn limits_schema() -> serde_json::Value {
+    let ceilings = ceiling_limits();
     serde_json::json!({
         "type": "object",
-        "description": "Optional tighter bounds (capped at server defaults).",
+        "description": "Optional per-step and session bounds (defaults match CLI defaults; may be raised up to explicit server ceilings for repository-scale analysis, and values above a ceiling fail closed with a limit error).",
         "properties": {
-            "max_work": { "type": "integer", "minimum": 1 },
-            "max_time_ms": { "type": "integer", "minimum": 1 },
-            "max_result_rows": { "type": "integer", "minimum": 1 },
-            "max_total_work": { "type": "integer", "minimum": 1 },
-            "max_rules": { "type": "integer", "minimum": 1 },
-            "max_total_rows": { "type": "integer", "minimum": 1 }
+            "max_work": { "type": "integer", "minimum": 1, "maximum": ceilings.per_step.max_work },
+            "max_time_ms": { "type": "integer", "minimum": 1, "maximum": ceilings.per_step.max_time_ms },
+            "max_result_rows": { "type": "integer", "minimum": 1, "maximum": ceilings.per_step.max_result_rows },
+            "max_supports_per_fact": { "type": "integer", "minimum": 1, "maximum": ceilings.per_step.max_supports_per_fact },
+            "max_recursion_depth": { "type": "integer", "minimum": 1, "maximum": ceilings.per_step.max_recursion_depth },
+            "max_total_work": { "type": "integer", "minimum": 1, "maximum": ceilings.max_total_work },
+            "max_rules": { "type": "integer", "minimum": 1, "maximum": ceilings.max_rules },
+            "max_total_rows": { "type": "integer", "minimum": 1, "maximum": ceilings.max_total_rows }
         },
         "additionalProperties": false
     })
@@ -170,19 +173,20 @@ fn insert_explain_properties(properties: &mut serde_json::Map<String, serde_json
         serde_json::json!({
             "type": "integer",
             "minimum": 1,
-            "description": "Maximum rows to return on query_relation (capped at server default)."
+            "description": "Maximum rows to return on query_relation (must not exceed the session's max_result_rows)."
         }),
     );
 }
 
 fn explain_limits_schema() -> serde_json::Value {
+    let ceilings = explain_limit_ceilings();
     serde_json::json!({
         "type": "object",
-        "description": "Optional tighter Why-Not traversal bounds on explain_missing.",
+        "description": "Optional Why-Not traversal bounds on explain_missing (may be raised up to explicit server ceilings).",
         "properties": {
-            "max_work": { "type": "integer", "minimum": 1 },
-            "max_depth": { "type": "integer", "minimum": 1 },
-            "max_reasons": { "type": "integer", "minimum": 1 }
+            "max_work": { "type": "integer", "minimum": 1, "maximum": ceilings.max_work },
+            "max_depth": { "type": "integer", "minimum": 1, "maximum": ceilings.max_depth },
+            "max_reasons": { "type": "integer", "minimum": 1, "maximum": ceilings.max_reasons }
         },
         "additionalProperties": false
     })
@@ -448,6 +452,7 @@ fn open_session(
     let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
     let session = initialize_session(local_session, &mut workspace, open)?;
     let summary = session_summary(&session)?;
+    let limits = session.limits().clone();
     verify_session(&session, &workspace)?;
     let session_id = register_session(
         registry,
@@ -455,7 +460,12 @@ fn open_session(
         workspace.root().to_path_buf(),
         session,
     );
-    Ok(open_session_reply(request.request_id, session_id, &summary))
+    Ok(open_session_reply(
+        request.request_id,
+        session_id,
+        &summary,
+        &limits,
+    ))
 }
 
 fn session_summary(
@@ -468,12 +478,14 @@ fn open_session_reply(
     request_id: &str,
     session_id: String,
     summary: &mneme_datalog::ReplStepSummary,
+    limits: &mneme_datalog::ReplLimits,
 ) -> serde_json::Value {
     serde_json::json!({
         "requestId": request_id,
         "sessionId": session_id,
         "action": "open",
         "summary": summary_json(summary),
+        "limits": limits_json(limits),
     })
 }
 
@@ -667,6 +679,7 @@ fn status_action(
         "sessionId": session_id,
         "action": "status",
         "summary": summary_json(&summary),
+        "limits": limits_json(entry.session.limits()),
         "rules": rules,
         "relationRowCounts": row_counts,
     }))
@@ -833,15 +846,23 @@ fn query_rows(
         .as_u64()
         .filter(|rows| *rows != 0)
         .ok_or_else(|| mneme_api::ApiError::invalid("limit must be a positive integer"))?;
-    usize::try_from(rows)
-        .map(|rows| rows.min(max_rows))
-        .map_err(|_| mneme_api::ApiError::invalid("limit exceeds platform range"))
+    let requested = usize::try_from(rows)
+        .map_err(|_| mneme_api::ApiError::invalid("limit exceeds platform range"))?;
+    if requested > max_rows {
+        return Err(mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Limit,
+            format!("limit ({requested}) exceeds session max_result_rows ({max_rows})"),
+        ));
+    }
+    Ok(requested)
 }
 
-const LIMIT_FIELDS: [&str; 6] = [
+const LIMIT_FIELDS: [&str; 8] = [
     "max_work",
     "max_time_ms",
     "max_result_rows",
+    "max_supports_per_fact",
+    "max_recursion_depth",
     "max_total_work",
     "max_rules",
     "max_total_rows",
@@ -862,6 +883,39 @@ fn default_limits() -> mneme_datalog::ReplLimits {
     }
 }
 
+/// Explicit hard server ceilings for `mneme_datalog_repl`.
+///
+/// Defaults stay conservative (matching `mneme memory query` CLI defaults),
+/// while callers may explicitly raise limits up to these ceilings for
+/// repository-scale code analysis without silent truncation.
+fn ceiling_limits() -> mneme_datalog::ReplLimits {
+    mneme_datalog::ReplLimits {
+        per_step: mneme_datalog::Limits {
+            max_work: 500_000_000,
+            max_time_ms: 600_000,
+            max_result_rows: 5_000_000,
+            max_supports_per_fact: 64,
+            max_recursion_depth: 256,
+        },
+        max_total_work: 1_000_000_000,
+        max_rules: 256,
+        max_total_rows: 10_000_000,
+    }
+}
+
+fn limits_json(limits: &mneme_datalog::ReplLimits) -> serde_json::Value {
+    serde_json::json!({
+        "max_work": limits.per_step.max_work,
+        "max_time_ms": limits.per_step.max_time_ms,
+        "max_result_rows": limits.per_step.max_result_rows,
+        "max_supports_per_fact": limits.per_step.max_supports_per_fact,
+        "max_recursion_depth": limits.per_step.max_recursion_depth,
+        "max_total_work": limits.max_total_work,
+        "max_rules": limits.max_rules,
+        "max_total_rows": limits.max_total_rows,
+    })
+}
+
 fn parse_limits(
     value: Option<&serde_json::Value>,
 ) -> Result<mneme_datalog::ReplLimits, mneme_api::ApiError> {
@@ -873,9 +927,10 @@ fn parse_limits(
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("limits must be a JSON object"))?;
     check_limit_fields(object)?;
-    let mut limits = defaults.clone();
-    apply_step_limits(&mut limits.per_step, &defaults.per_step, object)?;
-    apply_total_limits(&mut limits, &defaults, object)?;
+    let ceilings = ceiling_limits();
+    let mut limits = defaults;
+    apply_step_limits(&mut limits.per_step, &ceilings.per_step, object)?;
+    apply_total_limits(&mut limits, &ceilings, object)?;
     Ok(limits)
 }
 
@@ -894,40 +949,122 @@ fn check_limit_fields(
 
 fn apply_step_limits(
     limits: &mut mneme_datalog::Limits,
-    defaults: &mneme_datalog::Limits,
+    ceilings: &mneme_datalog::Limits,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), mneme_api::ApiError> {
-    if let Some(v) = positive_u64(object, "max_work")? {
-        limits.max_work = v.min(defaults.max_work);
+    if let Some(v) = bounded_u64(object, "max_work", ceilings.max_work)? {
+        limits.max_work = v;
     }
-    if let Some(v) = positive_u64(object, "max_time_ms")? {
-        limits.max_time_ms = u128::from(v).min(defaults.max_time_ms);
+    if let Some(v) = bounded_u128(object, "max_time_ms", ceilings.max_time_ms)? {
+        limits.max_time_ms = v;
     }
-    if let Some(v) = positive_u64(object, "max_result_rows")? {
-        let capped = usize::try_from(v)
-            .map_err(|_| mneme_api::ApiError::invalid("max_result_rows exceeds platform range"))?;
-        limits.max_result_rows = capped.min(defaults.max_result_rows);
+    if let Some(v) = bounded_usize(object, "max_result_rows", ceilings.max_result_rows)? {
+        limits.max_result_rows = v;
+    }
+    if let Some(v) = bounded_usize(
+        object,
+        "max_supports_per_fact",
+        ceilings.max_supports_per_fact,
+    )? {
+        limits.max_supports_per_fact = v;
+    }
+    if let Some(v) = bounded_usize(object, "max_recursion_depth", ceilings.max_recursion_depth)? {
+        limits.max_recursion_depth = v;
     }
     Ok(())
 }
 
 fn apply_total_limits(
     limits: &mut mneme_datalog::ReplLimits,
-    defaults: &mneme_datalog::ReplLimits,
+    ceilings: &mneme_datalog::ReplLimits,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), mneme_api::ApiError> {
-    if let Some(v) = positive_u64(object, "max_total_work")? {
-        limits.max_total_work = v.min(defaults.max_total_work);
+    if let Some(v) = bounded_u64(object, "max_total_work", ceilings.max_total_work)? {
+        limits.max_total_work = v;
+    } else if limits.per_step.max_work > limits.max_total_work {
+        // Raising per-step work without an explicit session total should not
+        // silently starve the step at the conservative default total.
+        limits.max_total_work = limits.per_step.max_work.min(ceilings.max_total_work);
     }
-    if let Some(v) = positive_u64(object, "max_rules")? {
-        let capped = u32::try_from(v)
-            .map_err(|_| mneme_api::ApiError::invalid("max_rules exceeds platform range"))?;
-        limits.max_rules = capped.min(defaults.max_rules);
+    if let Some(v) = bounded_u32(object, "max_rules", ceilings.max_rules)? {
+        limits.max_rules = v;
     }
-    if let Some(v) = positive_u64(object, "max_total_rows")? {
-        limits.max_total_rows = v.min(defaults.max_total_rows);
+    if let Some(v) = bounded_u64(object, "max_total_rows", ceilings.max_total_rows)? {
+        limits.max_total_rows = v;
+    } else if let Ok(step_rows) = u64::try_from(limits.per_step.max_result_rows)
+        && step_rows > limits.max_total_rows
+    {
+        limits.max_total_rows = step_rows.min(ceilings.max_total_rows);
     }
     Ok(())
+}
+
+fn bounded_u64(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    ceiling: u64,
+) -> Result<Option<u64>, mneme_api::ApiError> {
+    let Some(parsed) = positive_u64(object, field)? else {
+        return Ok(None);
+    };
+    if parsed > ceiling {
+        return Err(limit_ceiling_error(field, ceiling));
+    }
+    Ok(Some(parsed))
+}
+
+fn bounded_u128(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    ceiling: u128,
+) -> Result<Option<u128>, mneme_api::ApiError> {
+    let Some(parsed) = positive_u64(object, field)? else {
+        return Ok(None);
+    };
+    let widened = u128::from(parsed);
+    if widened > ceiling {
+        return Err(limit_ceiling_error(field, ceiling));
+    }
+    Ok(Some(widened))
+}
+
+fn bounded_usize(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    ceiling: usize,
+) -> Result<Option<usize>, mneme_api::ApiError> {
+    let Some(parsed) = positive_u64(object, field)? else {
+        return Ok(None);
+    };
+    let narrowed = usize::try_from(parsed)
+        .map_err(|_| mneme_api::ApiError::invalid(format!("{field} exceeds platform range")))?;
+    if narrowed > ceiling {
+        return Err(limit_ceiling_error(field, ceiling));
+    }
+    Ok(Some(narrowed))
+}
+
+fn bounded_u32(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    ceiling: u32,
+) -> Result<Option<u32>, mneme_api::ApiError> {
+    let Some(parsed) = positive_u64(object, field)? else {
+        return Ok(None);
+    };
+    let narrowed = u32::try_from(parsed)
+        .map_err(|_| mneme_api::ApiError::invalid(format!("{field} exceeds u32 range")))?;
+    if narrowed > ceiling {
+        return Err(limit_ceiling_error(field, ceiling));
+    }
+    Ok(Some(narrowed))
+}
+
+fn limit_ceiling_error(field: &str, ceiling: impl std::fmt::Display) -> mneme_api::ApiError {
+    mneme_api::ApiError::new(
+        mneme_api::ApiErrorCode::Limit,
+        format!("{field} exceeds the hard REPL ceiling ({ceiling})"),
+    )
 }
 
 fn positive_u64(
@@ -1292,6 +1429,14 @@ fn explain_limit_defaults() -> mneme_datalog::ExplainLimits {
     }
 }
 
+fn explain_limit_ceilings() -> mneme_datalog::ExplainLimits {
+    mneme_datalog::ExplainLimits {
+        max_work: 1_000_000,
+        max_depth: 64,
+        max_reasons: 512,
+    }
+}
+
 fn parse_explain_limits(
     value: Option<&serde_json::Value>,
 ) -> Result<mneme_datalog::ExplainLimits, mneme_api::ApiError> {
@@ -1303,8 +1448,9 @@ fn parse_explain_limits(
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("explain_limits must be a JSON object"))?;
     check_explain_limit_fields(object)?;
-    let mut limits = defaults.clone();
-    apply_explain_limits(&mut limits, &defaults, object)?;
+    let ceilings = explain_limit_ceilings();
+    let mut limits = defaults;
+    apply_explain_limits(&mut limits, &ceilings, object)?;
     Ok(limits)
 }
 
@@ -1323,21 +1469,17 @@ fn check_explain_limit_fields(
 
 fn apply_explain_limits(
     limits: &mut mneme_datalog::ExplainLimits,
-    defaults: &mneme_datalog::ExplainLimits,
+    ceilings: &mneme_datalog::ExplainLimits,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), mneme_api::ApiError> {
-    if let Some(v) = positive_u64(object, "max_work")? {
-        limits.max_work = v.min(defaults.max_work);
+    if let Some(v) = bounded_u64(object, "max_work", ceilings.max_work)? {
+        limits.max_work = v;
     }
-    if let Some(v) = positive_u64(object, "max_depth")? {
-        let capped = u32::try_from(v)
-            .map_err(|_| mneme_api::ApiError::invalid("max_depth exceeds u32 range"))?;
-        limits.max_depth = capped.min(defaults.max_depth);
+    if let Some(v) = bounded_u32(object, "max_depth", ceilings.max_depth)? {
+        limits.max_depth = v;
     }
-    if let Some(v) = positive_u64(object, "max_reasons")? {
-        let capped = u32::try_from(v)
-            .map_err(|_| mneme_api::ApiError::invalid("max_reasons exceeds u32 range"))?;
-        limits.max_reasons = capped.min(defaults.max_reasons);
+    if let Some(v) = bounded_u32(object, "max_reasons", ceilings.max_reasons)? {
+        limits.max_reasons = v;
     }
     Ok(())
 }
@@ -1380,4 +1522,122 @@ fn query_json(result: &mneme_datalog::QueryResult, work: SessionWork) -> serde_j
         "sessionTotalWork": work.total,
         "sessionRemainingWork": work.max.saturating_sub(work.total),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parse_limits_allows_raising_up_to_repo_scale_ceilings() -> Result<(), mneme_api::ApiError> {
+        let defaults = super::parse_limits(None)?;
+        assert_eq!(defaults, super::default_limits());
+
+        let raised = super::parse_limits(Some(&serde_json::json!({
+            "max_work": 500_000_000,
+            "max_time_ms": 600_000,
+            "max_result_rows": 3_000_000,
+            "max_supports_per_fact": 1,
+            "max_recursion_depth": 64,
+            "max_total_work": 1_000_000_000,
+            "max_rules": 128,
+            "max_total_rows": 5_000_000
+        })))?;
+        assert_eq!(raised.per_step.max_work, 500_000_000);
+        assert_eq!(raised.per_step.max_time_ms, 600_000);
+        assert_eq!(raised.per_step.max_result_rows, 3_000_000);
+        assert_eq!(raised.per_step.max_supports_per_fact, 1);
+        assert_eq!(raised.per_step.max_recursion_depth, 64);
+        assert_eq!(raised.max_total_work, 1_000_000_000);
+        assert_eq!(raised.max_rules, 128);
+        assert_eq!(raised.max_total_rows, 5_000_000);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_limits_promotes_omitted_session_totals_when_step_raised()
+    -> Result<(), mneme_api::ApiError> {
+        let raised = super::parse_limits(Some(&serde_json::json!({
+            "max_work": 25_000_000,
+            "max_result_rows": 250_000
+        })))?;
+        assert_eq!(raised.per_step.max_work, 25_000_000);
+        assert_eq!(raised.max_total_work, 25_000_000);
+        assert_eq!(raised.per_step.max_result_rows, 250_000);
+        assert_eq!(raised.max_total_rows, 250_000);
+
+        let explicit = super::parse_limits(Some(&serde_json::json!({
+            "max_work": 25_000_000,
+            "max_total_work": 5_000_000
+        })))?;
+        assert_eq!(explicit.per_step.max_work, 25_000_000);
+        assert_eq!(explicit.max_total_work, 5_000_000);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_limits_rejects_values_above_server_ceilings() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ceilings = super::ceiling_limits();
+        let over_time = u64::try_from(ceilings.per_step.max_time_ms)?.saturating_add(1);
+        let over_rows = u64::try_from(ceilings.per_step.max_result_rows)?.saturating_add(1);
+        let over_supports =
+            u64::try_from(ceilings.per_step.max_supports_per_fact)?.saturating_add(1);
+        let over_depth = u64::try_from(ceilings.per_step.max_recursion_depth)?.saturating_add(1);
+        for (field, over) in [
+            ("max_work", ceilings.per_step.max_work.saturating_add(1)),
+            ("max_time_ms", over_time),
+            ("max_result_rows", over_rows),
+            ("max_supports_per_fact", over_supports),
+            ("max_recursion_depth", over_depth),
+            ("max_total_work", ceilings.max_total_work.saturating_add(1)),
+            ("max_rules", u64::from(ceilings.max_rules).saturating_add(1)),
+            ("max_total_rows", ceilings.max_total_rows.saturating_add(1)),
+        ] {
+            let mut map = serde_json::Map::new();
+            map.insert(field.to_owned(), serde_json::json!(over));
+            let err = super::parse_limits(Some(&serde_json::Value::Object(map)));
+            assert!(
+                matches!(err, Err(ref e) if e.code == mneme_api::ApiErrorCode::Limit),
+                "{field}={over} must fail closed with Limit error, got {err:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn query_rows_respects_raised_session_bound_and_rejects_overflow()
+    -> Result<(), mneme_api::ApiError> {
+        assert_eq!(super::query_rows(None, 50_000)?, 100);
+        assert_eq!(super::query_rows(None, 25)?, 25);
+        assert_eq!(
+            super::query_rows(Some(&serde_json::json!(25_000)), 50_000)?,
+            25_000
+        );
+        let over = super::query_rows(Some(&serde_json::json!(50_001)), 50_000);
+        assert!(matches!(
+            over,
+            Err(ref e) if e.code == mneme_api::ApiErrorCode::Limit
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn explain_limits_allow_raising_and_reject_above_ceiling() -> Result<(), mneme_api::ApiError> {
+        let raised = super::parse_explain_limits(Some(&serde_json::json!({
+            "max_work": 500_000,
+            "max_depth": 48,
+            "max_reasons": 256
+        })))?;
+        assert_eq!(raised.max_work, 500_000);
+        assert_eq!(raised.max_depth, 48);
+        assert_eq!(raised.max_reasons, 256);
+
+        let over = super::parse_explain_limits(Some(&serde_json::json!({
+            "max_work": super::explain_limit_ceilings().max_work.saturating_add(1)
+        })));
+        assert!(matches!(
+            over,
+            Err(ref e) if e.code == mneme_api::ApiErrorCode::Limit
+        ));
+        Ok(())
+    }
 }
