@@ -183,12 +183,13 @@ pub(super) fn serve(
     let coordinator = super::coordinator::Daemon::start(&args.session, ambient.entropy)
         .map_err(super::DaemonError::new)?;
     let endpoint = super::http::start(args, &coordinator, (&socket, ambient.entropy))?;
+    let iroh_endpoint = super::iroh::start(args, &coordinator)?;
     let token = endpoint
         .as_ref()
         .and_then(|endpoint| endpoint.generated.as_ref())
         .map(super::http::Generated::retirement);
     remove_on_signal(bound, token);
-    announce(&socket, endpoint.as_ref())?;
+    announce(&socket, endpoint.as_ref(), iroh_endpoint.as_ref())?;
     let slots = Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
         match incoming {
@@ -199,6 +200,7 @@ pub(super) fn serve(
             }
         }
     }
+    drop(iroh_endpoint);
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -206,6 +208,7 @@ pub(super) fn serve(
 fn announce(
     socket: &std::path::Path,
     endpoint: Option<&super::http::Endpoint>,
+    iroh_endpoint: Option<&super::iroh::Endpoint>,
 ) -> Result<(), super::DaemonError> {
     use std::io::Write as _;
     let line = serde_json::json!({
@@ -214,6 +217,7 @@ fn announce(
         "socket": socket.display().to_string(),
         "http": endpoint.map(|endpoint| endpoint.address.to_string()),
         "tokenFile": endpoint.map(|endpoint| endpoint.token_file.display().to_string()),
+        "iroh": iroh_endpoint.map(super::iroh::Endpoint::announcement),
     });
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{line}")
@@ -368,11 +372,14 @@ fn mcp(
         scopes.contains(admission.scope()),
         "the admission's scope is bound"
     );
+    let clock = mneme_store::SystemClock;
     let binding = super::mcp::Binding {
         coordinator,
         scopes: &scopes,
         admitted: Some(&admission),
         deadline,
+        access: super::mcp::Access::ReadWrite,
+        clock: &clock,
     };
     let reply = super::mcp::handle(&binding, body);
     let answer = reply.frame.unwrap_or(serde_json::Value::Null);
