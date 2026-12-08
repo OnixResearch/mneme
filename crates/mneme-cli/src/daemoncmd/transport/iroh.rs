@@ -100,20 +100,19 @@ struct ServerConfig {
     work_budget: std::time::Duration,
 }
 
-/// Live in-process Iroh QUIC MCP server handle.
+/// Live in-process Iroh QUIC MCP server handle backed by a confined [`mneme_sync::SyncNode`].
 struct RunningServer {
-    endpoint: iroh::Endpoint,
-    router: iroh::protocol::Router,
+    node: mneme_sync::SyncNode,
     ticket: String,
 }
 
 impl RunningServer {
     fn endpoint_id(&self) -> iroh::EndpointId {
-        self.endpoint.id()
+        self.node.addr().id
     }
 
     fn addr(&self) -> iroh::EndpointAddr {
-        self.endpoint.addr()
+        self.node.addr()
     }
 
     fn ticket(&self) -> &str {
@@ -121,19 +120,20 @@ impl RunningServer {
     }
 
     #[cfg(test)]
-    fn endpoint(&self) -> &iroh::Endpoint {
-        &self.endpoint
+    fn node(&self) -> &mneme_sync::SyncNode {
+        &self.node
     }
 
     async fn shutdown(self) -> Result<(), super::DaemonError> {
-        self.router
+        self.node
             .shutdown()
             .await
-            .map_err(|error| super::DaemonError::new(format!("shutdown Iroh router: {error}")))
+            .map_err(|error| super::DaemonError::new(format!("shutdown Iroh sync node: {error}")))
     }
 }
 
-/// Bind and spawn an Iroh QUIC MCP server over [`ALPN`].
+/// Bind and spawn an Iroh QUIC MCP server over [`ALPN`] using [`mneme_sync::SyncNode`]'s
+/// encapsulated endpoint confinement.
 async fn bind_server(
     coordinator: std::sync::Arc<super::coordinator::Daemon>,
     config: ServerConfig,
@@ -145,22 +145,13 @@ async fn bind_server(
     }
     let mut trusted_roots = config.trusted_roots;
     trusted_roots.insert(config.secret_key.public());
-    let memory_lookup = iroh::address_lookup::memory::MemoryLookup::new();
-    let endpoint = policy::bind_confined_endpoint(
-        config.secret_key,
-        config.discovery,
-        &config.relay,
-        &config.bind_addrs,
-        &memory_lookup,
-    )
-    .await?;
     let authorizer = auth::Authorizer::new(
         config.vault_id,
         config.scopes,
-        trusted_roots,
+        trusted_roots.clone(),
         config.require_capability,
         config.policy,
-        config.clock,
+        std::sync::Arc::clone(&config.clock),
     );
     let handler = McpHttpHandler {
         coordinator,
@@ -171,16 +162,24 @@ async fn bind_server(
         io_timeout: config.io_timeout,
         work_budget: config.work_budget,
     };
-    let router = iroh::protocol::Router::builder(endpoint.clone())
-        .accept(ALPN, handler)
-        .spawn();
-    let addr = endpoint.addr();
+    let sync_config = mneme_sync::SyncNodeConfig {
+        secret_key: config.secret_key,
+        allowlist: mneme_sync::SharedAllowlist::default(),
+        revocations: mneme_sync::SharedRevocationSet::default(),
+        trusted_roots,
+        clock: config.clock,
+        discovery: config.discovery,
+        relay: config.relay,
+        bind_addrs: config.bind_addrs,
+    };
+    let node = mneme_sync::SyncNode::bind_with_protocols(sync_config, [(ALPN, handler)])
+        .await
+        .map_err(|error| {
+            super::DaemonError::new(format!("bind Iroh QUIC MCP server node: {error}"))
+        })?;
+    let addr = node.addr();
     let ticket = policy::Ticket::from_addr(&addr, ALPN_STR).encode()?;
-    Ok(RunningServer {
-        endpoint,
-        router,
-        ticket,
-    })
+    Ok(RunningServer { node, ticket })
 }
 
 /// Start the Iroh QUIC endpoint when `--iroh` was passed to `daemon serve`.

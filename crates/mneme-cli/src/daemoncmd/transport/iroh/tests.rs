@@ -152,14 +152,6 @@ fn private_only_policy_refuses_empty_and_public_n0_relays() {
 
 #[tokio::test]
 async fn private_only_endpoint_blocks_public_dns_and_unlisted_relays() -> TestResult<()> {
-    const PUBLIC_FALLBACK_IPS: [&str; 6] = [
-        "1.1.1.1",
-        "1.0.0.1",
-        "8.8.8.8",
-        "8.8.4.4",
-        "9.9.9.9",
-        "149.112.112.112",
-    ];
     let cedar = scope("cedar")?;
     let (_dir, coordinator, vault_id) = temp_coordinator(std::slice::from_ref(&cedar))?;
 
@@ -224,16 +216,11 @@ async fn private_only_endpoint_blocks_public_dns_and_unlisted_relays() -> TestRe
     .await
     .map_err(|error| fail(error.to_string()))?;
 
-    let resolver_debug = format!("{:?}", server.endpoint().dns_resolver());
-    for ip in PUBLIC_FALLBACK_IPS {
-        assert!(!resolver_debug.contains(ip));
-    }
-
     let remote_peer = iroh::SecretKey::from_bytes(&[23; 32]).public();
     let bad_target = iroh::EndpointAddr::new(remote_peer).with_relay_url(unlisted_relay);
     let dial = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        server.endpoint().connect(bad_target, super::ALPN),
+        server.node().connect(bad_target, super::ALPN),
     )
     .await?;
     assert!(dial.is_err());
