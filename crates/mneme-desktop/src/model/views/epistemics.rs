@@ -27,16 +27,15 @@
 //!
 //! Every handle is opened strictly read-only
 //! ([`mneme_store::Workspace::open_read_only_with_cache`]): no migration, no
-//! participant registration, no lock file. The engine's
-//! [`mneme_store::Workspace::eligibility_guard`] takes the shared commit lock,
-//! which only a writable handle may hold, so this reader does not hold it.
-//! The pinned engine (`mneme-core@50aa72f`) offers no read-only fence that
-//! also orders a restore marker, portable retention merge or key puncture
-//! after a read, so the window between the last recheck and the moment a
-//! caller shows the view cannot be closed here; the shell rechecks right
-//! before and right after it installs a view and withdraws it on mismatch,
-//! as the note catalog does with its cached index (`notes::catalog`). A
-//! read-only custody fence is tracked for Wave 3 in `mneme-core`.
+//! participant registration, no lock-file creation. Under the pinned engine
+//! (`mneme-core@0819287`), [`mneme_store::Workspace::custody_guard`] opens
+//! the existing lock file read-only and holds the shared workspace lock while
+//! reading live custody state from disk, ordering restore markers
+//! (`open_restored`), portable retention merges, key punctures and
+//! eligibility barriers after the guard drops. Both [`explore_within`] and
+//! [`recheck_guarded`] run under this read-only custody guard; the shell
+//! holds the returned guard across installing a view and rechecks again once
+//! it drops, withdrawing the view on any mismatch.
 //!
 //! The timeline lists only revisions that changed a record of the reader's
 //! scope, walking back from the head until it holds [`MAX_STOPS`] of them or
@@ -171,6 +170,7 @@ pub struct Custody {
     suppressions: mneme_core::ContentDigest,
     punctures: Vec<mneme_store::KeyPunctureBarrier>,
     keys: keys::KeyTree,
+    engine: mneme_store::CustodyState,
     is_restore_pending: bool,
 }
 
@@ -187,11 +187,13 @@ impl Custody {
     }
 
     /// Read the custody `workspace` serves `scope` under, with the revision
-    /// at `sequence` read through the engine's restore gate.
+    /// at `sequence` read through the engine's restore gate and the live
+    /// engine `CustodyState` observed under [`mneme_store::Workspace::custody_guard`].
     fn read(
         workspace: &mneme_store::Workspace,
         scope: &mneme_core::ScopeId,
         sequence: u64,
+        engine: mneme_store::CustodyState,
     ) -> Result<Self, super::super::UiError> {
         let (head, is_restore_pending) = match workspace.revision_at_sequence(sequence) {
             Ok(head) => (head, false),
@@ -207,6 +209,7 @@ impl Custody {
             suppressions: workspace.suppression_state_digest()?,
             punctures: workspace.key_puncture_barriers(scope)?,
             keys: keys::read(workspace.root())?,
+            engine,
             is_restore_pending,
         })
     }
@@ -238,15 +241,23 @@ impl Custody {
             && current.head_sequence == self.head_sequence
             && current.suppressions == self.suppressions
             && current.punctures == self.punctures
-            && current.is_restore_pending == self.is_restore_pending;
+            && current.is_restore_pending == self.is_restore_pending
+            && current.engine.is_restore_pending == self.engine.is_restore_pending
+            && current.engine.suppression_digest == self.engine.suppression_digest
+            && current.engine.puncture_digest == self.engine.puncture_digest
+            && current.engine.invalidation_epoch == self.engine.invalidation_epoch;
         if !is_retained {
             return conflict("the retention state changed since the time-travel view was read");
         }
-        if keys::is_unconfirmed(&self.keys, &current.keys) {
+        if keys::is_unconfirmed(&self.keys, &current.keys)
+            && current.engine.keytree_digest == self.engine.keytree_digest
+        {
             return Some(super::super::UiError::State(KEYS_UNCONFIRMED.to_owned()));
         }
-        debug_assert!(current.keys != self.keys);
-        debug_assert!(!keys::is_unconfirmed(&self.keys, &current.keys));
+        debug_assert!(
+            current.keys != self.keys
+                || current.engine.keytree_digest != self.engine.keytree_digest
+        );
         conflict("the encryption key tree changed since the time-travel view was read")
     }
 }
@@ -299,6 +310,20 @@ pub fn explore_within(
     explored(reader, request, budget).map_err(public)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Work a test runs while [`explored`] holds its read-only custody guard.
+    static DURING_COLLECTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn during_collection() {
+    #[cfg(test)]
+    if let Some(work) = DURING_COLLECTION.with(|hook| hook.borrow_mut().take()) {
+        work();
+    }
+}
+
 fn explored(
     reader: &super::runtime::ViewReader,
     request: &Request,
@@ -306,7 +331,14 @@ fn explored(
 ) -> Result<Exploration, super::super::UiError> {
     let workspace = reader.read_only_handle()?;
     let continuity = keys::watch::Continuity::arm(workspace.root())?;
-    let custody = Custody::read(&workspace, &reader.scope, workspace.current_sequence()?)?;
+    let generation = workspace.eligibility_generation()?;
+    let guard = workspace.custody_guard(generation, None)?;
+    let custody = Custody::read(
+        &workspace,
+        &reader.scope,
+        workspace.current_sequence()?,
+        guard.custody(),
+    )?;
     if let Some(refusal) = custody.keys.invalid() {
         return Err(refusal);
     }
@@ -316,8 +348,11 @@ fn explored(
         ));
     }
     let candidate = collect::assemble(&workspace, &reader.scope, request, budget, custody)?;
-    recheck(reader, &candidate.custody)?;
+    during_collection();
+    let fresh = reader.read_only_handle()?;
+    verify_custody(&fresh, &reader.scope, &candidate.custody, guard.custody())?;
     continuity.require_quiet(workspace.root())?;
+    drop(guard);
     Ok(candidate)
 }
 
@@ -348,6 +383,17 @@ fn public(error: super::super::UiError) -> super::super::UiError {
     }
 }
 
+/// Check, under [`mneme_store::Workspace::custody_guard`] on a handle opened
+/// now through `reader`, that a view read under `custody` may still be shown,
+/// returning the live guard so the caller may hold it while installing the
+/// view before exclusive restore or retention writers can land.
+pub fn recheck_guarded(
+    reader: &super::runtime::ViewReader,
+    custody: &Custody,
+) -> Result<mneme_store::CustodyGuard, super::super::UiError> {
+    rechecked(reader, custody).map_err(public)
+}
+
 /// Check, on a handle opened now through `reader`, that a view read under
 /// `custody` may still be shown: the reader is for the same scope of the
 /// same workspace, no restore is pending, and the erasure generation,
@@ -356,20 +402,31 @@ pub fn recheck(
     reader: &super::runtime::ViewReader,
     custody: &Custody,
 ) -> Result<(), super::super::UiError> {
-    rechecked(reader, custody).map_err(public)
+    recheck_guarded(reader, custody).map(|_guard| ())
 }
 
 fn rechecked(
     reader: &super::runtime::ViewReader,
     custody: &Custody,
-) -> Result<(), super::super::UiError> {
+) -> Result<mneme_store::CustodyGuard, super::super::UiError> {
     if reader.scope != custody.scope {
         return Err(super::super::UiError::Conflict(
             "the time-travel view was read for another scope".to_owned(),
         ));
     }
     let fresh = reader.read_only_handle()?;
-    let mut current = Custody::read(&fresh, &reader.scope, custody.head_sequence)?;
+    let guard = fresh.custody_guard(custody.generation, None)?;
+    verify_custody(&fresh, &reader.scope, custody, guard.custody())?;
+    Ok(guard)
+}
+
+fn verify_custody(
+    fresh: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    custody: &Custody,
+    engine: mneme_store::CustodyState,
+) -> Result<(), super::super::UiError> {
+    let mut current = Custody::read(fresh, scope, custody.head_sequence, engine)?;
     current.keys = keys::settled(fresh.root(), &custody.keys, current.keys)?;
     match custody.moved_to(&current) {
         Some(refusal) => Err(refusal),

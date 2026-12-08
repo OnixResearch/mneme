@@ -84,6 +84,11 @@ pub(crate) enum Preference {
 
 impl Preference {
     /// The preference `args` name, or `None` when no `--relay-mode` was given.
+    ///
+    /// Every `--relay-url` is validated in command-line order (up to
+    /// [`MAX_RELAY_URLS`]), then deduplicated by [`DialTarget`] while preserving
+    /// first-seen order so each distinct relay is probed and selected at most
+    /// once.
     pub(crate) fn from_args(args: &Options) -> Result<Option<Self>, String> {
         let Some(mode) = args.relay_mode else {
             return Ok(None);
@@ -95,16 +100,16 @@ impl Preference {
             args.relay_urls.len() <= MAX_RELAY_URLS,
             "the probe fan-out is capped above"
         );
-        let relay_urls = args
+        let parsed = args
             .relay_urls
             .iter()
             .enumerate()
             .map(|(index, text)| private_url(index, text))
             .collect::<Result<Vec<_>, _>>()?;
-        debug_assert_eq!(
-            relay_urls.len(),
-            args.relay_urls.len(),
-            "every --relay-url yields one URL"
+        let relay_urls = deduplicate_relays(parsed);
+        debug_assert!(
+            relay_urls.len() <= args.relay_urls.len(),
+            "deduplicating --relay-url values never adds entries"
         );
         match mode {
             ModeArg::DefaultPublic if relay_urls.is_empty() => Ok(Some(Self::DefaultPublic)),
@@ -226,6 +231,22 @@ impl Preference {
             .iter()
             .find(|allowed| DialTarget::of(allowed) == wanted)
     }
+}
+
+/// Remove duplicate relay URLs that dial the same [`DialTarget`], keeping the
+/// first listed spelling of each.
+fn deduplicate_relays(urls: Vec<iroh::RelayUrl>) -> Vec<iroh::RelayUrl> {
+    let mut seen = Vec::with_capacity(urls.len());
+    let mut unique = Vec::with_capacity(urls.len());
+    for url in urls {
+        let target = DialTarget::of(&url);
+        if !seen.contains(&target) {
+            seen.push(target);
+            unique.push(url);
+        }
+    }
+    debug_assert_eq!(unique.len(), seen.len());
+    unique
 }
 
 fn mode_name(mode: ModeArg) -> &'static str {
@@ -906,4 +927,38 @@ pub(crate) fn micros(duration: std::time::Duration) -> u64 {
         .as_secs()
         .saturating_mul(1_000_000)
         .saturating_add(u64::from(duration.subsec_micros()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn from_args_deduplicates_relay_urls_preserving_first_seen_order() -> Result<(), String> {
+        let options = super::Options {
+            relay_mode: Some(super::ModeArg::PrivateOnly),
+            relay_urls: vec![
+                "https://relay-a.example:443/private".to_owned(),
+                "https://relay-a.example/private/".to_owned(),
+                "https://RELAY-A.EXAMPLE./private/".to_owned(),
+                "https://relay-b.example/".to_owned(),
+                "https://relay-b.example".to_owned(),
+                "https://relay-a.example/other".to_owned(),
+            ],
+        };
+        let preference = super::Preference::from_args(&options)?
+            .ok_or_else(|| "expected a preference".to_owned())?;
+        let urls: Vec<String> = preference
+            .relay_urls()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://relay-a.example/private/",
+                "https://relay-b.example/",
+                "https://relay-a.example/other/",
+            ]
+        );
+        Ok(())
+    }
 }

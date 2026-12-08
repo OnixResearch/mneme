@@ -94,10 +94,14 @@ enum KeyTree {
     /// No `keytree/` directory. Whether it stayed absent between two
     /// observations is the witness's to vouch for.
     Absent,
-    /// The directory's own `(device, inode)` identity and every key file in
-    /// name order. Its own change stamps are not part of it: a key read over
-    /// a non-empty `-wal` may add SQLite's shared-memory index there, which
-    /// is not key material; the `-wal` itself is the witness's to vouch for.
+    /// The directory's own `(device, inode)` identity and every regular file
+    /// directly under `keytree/` in name order, including any SQLite sidecar
+    /// (`-wal` or `-shm`). Any file appearing, disappearing or changing
+    /// between the pin and the fence — including a `-shm` shared-memory index
+    /// created by a read over a non-empty `-wal` — mismatches the manifest
+    /// and triggers fail-closed `Denied` ([`keys_withheld`]). Normal reads of
+    /// a quiescent key tree open `immutable=1` and create no sidecars, while
+    /// [`notify::Witness`] catches transient changes undone before the fence.
     Present {
         identity: (u64, u64),
         files: Vec<(std::ffi::OsString, FileStamp)>,
@@ -558,9 +562,10 @@ impl Custody {
 }
 
 /// The manifest of the `keytree/` directory under `root`: its absence, or
-/// its identity and that of every key file. A symlink, a special file, an
-/// overfull directory, a name listed twice or any read error refuses
-/// publication.
+/// its identity and that of every regular file directly under it (including
+/// any `-wal` or `-shm` sidecar, so sidecar creation between pin and fence
+/// fails closed with `Denied`). A symlink, a special file, an overfull
+/// directory, a name listed twice or any read error refuses publication.
 fn key_tree(root: &std::path::Path) -> Result<KeyTree, mneme_api::ApiError> {
     let directory = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
     let metadata = match std::fs::symlink_metadata(&directory) {
@@ -940,6 +945,38 @@ mod tests {
         let custody = super::Custody::read(&reader, &scope)?;
         assert!(custody.encrypted);
         assert!(matches!(custody.keys, super::KeyTree::Absent));
+        let refused = super::require_custody(&root, &scope, &custody)
+            .err()
+            .map(|error| error.code);
+        assert_eq!(refused, Some(mneme_api::ApiErrorCode::Denied));
+        Ok(())
+    }
+
+    /// Strict fail-closed manifest contract: a `-shm` sidecar appearing inside
+    /// `keytree/` after the pin mismatches [`super::KeyTree::Present`] and
+    /// withholds the result with `Denied`.
+    #[test]
+    fn adding_a_shm_sidecar_after_the_pin_withholds_the_result() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        drop(mneme_store::Workspace::create(
+            &root,
+            crate::workspace_config(),
+        )?);
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "confidential")?;
+        drop(mneme_store::keytree::PuncturableTree::open_or_init(
+            &root, &scope,
+        )?);
+        let reader = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())?;
+        let custody = super::Custody::read(&reader, &scope)?;
+        let key_path = mneme_store::keytree::db_path(&root, &scope);
+        let mut shm_name = key_path.file_name().ok_or("key file name")?.to_os_string();
+        shm_name.push("-shm");
+        std::fs::write(
+            root.join(mneme_store::keytree::KEYTREE_DIRECTORY)
+                .join(shm_name),
+            b"shm-index",
+        )?;
         let refused = super::require_custody(&root, &scope, &custody)
             .err()
             .map(|error| error.code);

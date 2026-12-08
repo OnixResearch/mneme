@@ -759,6 +759,88 @@ fn an_answer_past_the_relay_client_header_limit_fails_over() -> TestResult {
 }
 
 #[test]
+fn duplicate_relay_urls_are_deduplicated_in_probes_and_selected_relays() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let root_str = path_str(&root)?;
+    let first = Listener::spawn(answer_relay)?;
+    let second = Listener::spawn(answer_relay)?;
+    let first_with_slash = format!("{}/", first.url);
+    let private_only = succeed(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--relay-mode",
+        "private-only",
+        "--relay-url",
+        &first.url,
+        "--relay-url",
+        &first.url,
+        "--relay-url",
+        &first_with_slash,
+        "--relay-url",
+        &second.url,
+        "--relay-url",
+        &second.url,
+        "--probe-timeout-ms",
+        "1500",
+        "--json",
+    ])?;
+    let probes = private_only["relay"]["relayUrls"]
+        .as_array()
+        .ok_or("relayUrls is a list")?;
+    assert_eq!(probes.len(), 2);
+    assert_eq!(trimmed(&probes[0]["url"]), Some(first.url.as_str()));
+    assert_eq!(probes[0]["selected"], true);
+    assert_eq!(trimmed(&probes[1]["url"]), Some(second.url.as_str()));
+    assert_eq!(probes[1]["selected"], true);
+    let selected = private_only["relay"]["selectedRelays"]
+        .as_array()
+        .ok_or("selectedRelays is a list")?;
+    assert_eq!(selected.len(), 2);
+    assert_eq!(trimmed(&selected[0]), Some(first.url.as_str()));
+    assert_eq!(trimmed(&selected[1]), Some(second.url.as_str()));
+
+    let private_preferred = succeed(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--relay-mode",
+        "private-preferred",
+        "--relay-url",
+        &first.url,
+        "--relay-url",
+        &first.url,
+        "--relay-url",
+        &second.url,
+        "--probe-timeout-ms",
+        "1500",
+        "--json",
+    ])?;
+    let preferred_probes = private_preferred["relay"]["relayUrls"]
+        .as_array()
+        .ok_or("relayUrls is a list")?;
+    assert_eq!(preferred_probes.len(), 2);
+    assert_eq!(
+        trimmed(&preferred_probes[0]["url"]),
+        Some(first.url.as_str())
+    );
+    assert_eq!(preferred_probes[0]["selected"], true);
+    assert_eq!(
+        trimmed(&preferred_probes[1]["url"]),
+        Some(second.url.as_str())
+    );
+    assert_eq!(preferred_probes[1]["selected"], false);
+    let preferred_selected = private_preferred["relay"]["selectedRelays"]
+        .as_array()
+        .ok_or("selectedRelays is a list")?;
+    assert_eq!(preferred_selected.len(), 1);
+    assert_eq!(trimmed(&preferred_selected[0]), Some(first.url.as_str()));
+    Ok(())
+}
+
+#[test]
 fn an_answer_at_the_relay_client_header_limit_is_selected() -> TestResult {
     let (report, sound_url) = probe_before_sound(answer_at_header_limit)?;
     let probes = &report["relay"]["relayUrls"];
