@@ -548,6 +548,8 @@ impl McpHttpHandler {
                 deadline: &blocking_deadline,
                 access,
                 clock: authorizer.clock(),
+                policy: None,
+                capability: None,
             };
             super::mcp::handle(&binding, &message)
         })

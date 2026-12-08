@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py session-start --harness claude-code --timeout-ms 300"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py capture-outcome --harness claude-code --timeout-ms 500"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "MNEME_HOOK_ENABLED=1 python3 sdks/hooks/mneme_hook.py session-end --harness claude-code --timeout-ms 500"
+          }
+        ]
+      }
+    ]
+  }
+}

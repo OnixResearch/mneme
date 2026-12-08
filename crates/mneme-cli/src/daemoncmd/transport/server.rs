@@ -170,6 +170,7 @@ pub(super) fn serve(
     args: &super::ServeArgs,
     ambient: super::Ambient,
 ) -> Result<std::process::ExitCode, super::DaemonError> {
+    let policy = std::sync::Arc::new(super::capability::Policy::from_args(args, ambient.now)?);
     let socket = super::socket_path(args.socket.as_deref(), ambient.environment)?;
     let (listener, _lock, bound) = bind(&socket)?;
     debug_assert!(
@@ -182,7 +183,7 @@ pub(super) fn serve(
     );
     let coordinator = super::coordinator::Daemon::start(&args.session, ambient.entropy)
         .map_err(super::DaemonError::new)?;
-    let endpoint = super::http::start(args, &coordinator, (&socket, ambient.entropy))?;
+    let endpoint = super::http::start(args, &coordinator, &policy, (&socket, ambient))?;
     let iroh_endpoint = super::iroh::start(args, &coordinator)?;
     let token = endpoint
         .as_ref()
@@ -193,7 +194,7 @@ pub(super) fn serve(
     let slots = Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => admit(stream, &slots, &coordinator),
+            Ok(stream) => admit(stream, &slots, &coordinator, &policy),
             Err(error) => {
                 eprintln!("mnemed: accept: {error}");
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -244,6 +245,7 @@ fn admit(
     mut stream: std::os::unix::net::UnixStream,
     slots: &std::sync::Arc<Slots>,
     coordinator: &std::sync::Arc<super::coordinator::Daemon>,
+    policy: &std::sync::Arc<super::capability::Policy>,
 ) {
     let Some(slot) = slots.acquire() else {
         reply(
@@ -253,11 +255,12 @@ fn admit(
         return;
     };
     let coordinator = std::sync::Arc::clone(coordinator);
+    let policy = std::sync::Arc::clone(policy);
     let spawned = std::thread::Builder::new()
         .name("mnemed-connection".to_owned())
         .spawn(move || {
             let _slot = slot;
-            connection(stream, &coordinator);
+            connection(stream, &coordinator, &policy);
         });
     if let Err(error) = spawned {
         eprintln!("mnemed: connection thread: {error}");
@@ -267,6 +270,7 @@ fn admit(
 fn connection(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Daemon,
+    policy: &super::capability::Policy,
 ) {
     let watchdog = match super::wire::Watchdog::arm(&stream) {
         Ok(watchdog) => watchdog,
@@ -285,7 +289,7 @@ fn connection(
             Err(error) => Err(error),
         };
         match request {
-            Ok(request) => answer(stream, coordinator, &request, watchdog),
+            Ok(request) => answer(stream, coordinator, policy, &request, watchdog),
             Err(error) => {
                 debug_assert!(!error.is_empty(), "a refused request states a reason");
                 reply(&mut stream, &super::protocol::refusal(&error))
@@ -306,6 +310,7 @@ fn connection(
 fn answer(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Daemon,
+    policy: &super::capability::Policy,
     request: &super::protocol::Request,
     watchdog: super::wire::Watchdog,
 ) {
@@ -315,7 +320,7 @@ fn answer(
             &super::protocol::accepted("status", coordinator.status()),
         ),
         super::protocol::Operation::Mcp => {
-            let (frame, fence) = mcp(coordinator, request, &watchdog.deadline());
+            let (frame, fence) = mcp(coordinator, policy, request, &watchdog.deadline());
             let delivered = deliver(&mut stream, &frame);
             drop(fence);
             if let Err(error) = delivered {
@@ -326,42 +331,52 @@ fn answer(
             // A subscription outlives one exchange; each event write is
             // bounded by its own watchdog instead.
             drop(watchdog);
-            subscribe(stream, coordinator, request);
+            subscribe(stream, coordinator, policy, request);
         }
     }
 }
 
-/// The one scope a request names, admitted by one read of the session now.
-fn granted_scope(
-    coordinator: &super::coordinator::Daemon,
-    request: &super::protocol::Request,
-) -> Result<super::coordinator::Admission, &'static str> {
+/// Parse one Unix request's scope label.
+fn request_scope(request: &super::protocol::Request) -> Result<mneme_core::ScopeId, &'static str> {
     let text = request
         .scope
         .as_deref()
         .ok_or("the request needs a scope")?;
-    let scope = super::parse_scope(text).map_err(|_| "scope must be class:local")?;
-    coordinator
-        .admit(&scope)
-        .map_err(|_| "scope is not granted to this session")
+    super::parse_scope(text).map_err(|_| "scope must be class:local")
 }
 
 /// Answer one MCP message inside the one scope the request was admitted for,
-/// under that admission.
+/// verifying any capability token BEFORE reading the session or workspace.
 fn mcp(
     coordinator: &super::coordinator::Daemon,
+    policy: &super::capability::Policy,
     request: &super::protocol::Request,
     deadline: &super::wire::Deadline,
 ) -> (serde_json::Value, super::coordinator::Fence) {
-    let refused = |detail| {
+    let refused = |detail: &str| {
         (
             super::protocol::refusal(detail),
             super::coordinator::Fence::default(),
         )
     };
-    let admission = match granted_scope(coordinator, request) {
-        Ok(admission) => admission,
+    let scope = match request_scope(request) {
+        Ok(scope) => scope,
         Err(detail) => return refused(detail),
+    };
+    let capability = match super::capability::from_unix_request(request) {
+        Ok(presented) => presented,
+        Err(detail) => return refused(detail),
+    };
+    if let Err(detail) = policy.authorize(
+        capability.as_ref(),
+        &scope,
+        mneme_sync::CapabilityAuthority::ReadOnly,
+    ) {
+        return refused(&detail);
+    }
+    let admission = match coordinator.admit(&scope) {
+        Ok(admission) => admission,
+        Err(_) => return refused("scope is not granted to this session"),
     };
     let Some(body) = request.body.as_ref() else {
         return refused("an MCP request needs a body");
@@ -380,6 +395,8 @@ fn mcp(
         deadline,
         access: super::mcp::Access::ReadWrite,
         clock: &clock,
+        policy: Some(policy),
+        capability: capability.as_ref(),
     };
     let reply = super::mcp::handle(&binding, body);
     let answer = reply.frame.unwrap_or(serde_json::Value::Null);
@@ -392,15 +409,38 @@ fn mcp(
 fn subscribe(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Daemon,
+    policy: &super::capability::Policy,
     request: &super::protocol::Request,
 ) {
-    let scope = match granted_scope(coordinator, request) {
-        Ok(admission) => admission.scope().clone(),
+    let scope = match request_scope(request) {
+        Ok(scope) => scope,
         Err(detail) => {
             reply(&mut stream, &super::protocol::refusal(detail));
             return;
         }
     };
+    let capability = match super::capability::from_unix_request(request) {
+        Ok(presented) => presented,
+        Err(detail) => {
+            reply(&mut stream, &super::protocol::refusal(detail));
+            return;
+        }
+    };
+    if let Err(detail) = policy.authorize(
+        capability.as_ref(),
+        &scope,
+        mneme_sync::CapabilityAuthority::ReadOnly,
+    ) {
+        reply(&mut stream, &super::protocol::refusal(&detail));
+        return;
+    }
+    if coordinator.admit(&scope).is_err() {
+        reply(
+            &mut stream,
+            &super::protocol::refusal("scope is not granted to this session"),
+        );
+        return;
+    }
     let Some((events, ready)) = coordinator.subscribe() else {
         reply(
             &mut stream,
@@ -409,6 +449,13 @@ fn subscribe(
         return;
     };
     let live = || {
+        policy
+            .authorize(
+                capability.as_ref(),
+                &scope,
+                mneme_sync::CapabilityAuthority::ReadOnly,
+            )
+            .map_err(|_| "capability token is no longer valid")?;
         coordinator
             .admit(&scope)
             .map(drop)

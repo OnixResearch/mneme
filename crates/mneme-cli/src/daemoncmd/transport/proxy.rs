@@ -62,6 +62,8 @@ struct Session {
     embedded: Option<std::sync::Arc<super::coordinator::Daemon>>,
     /// Entropy for the embedded fallback's coordinator.
     entropy: super::Entropy,
+    /// Permissive capability policy for embedded local fallback.
+    policy: super::capability::Policy,
     /// The embedded fallback answers on stdio, which has no deadline.
     unbounded: super::wire::Deadline,
 }
@@ -113,6 +115,7 @@ pub(super) fn run(
             .flatten(),
         embedded: None,
         entropy: ambient.entropy,
+        policy: super::capability::Policy::permissive(ambient.now),
         unbounded: super::wire::Deadline::default(),
     };
     let stdin = std::io::stdin();
@@ -349,6 +352,8 @@ impl Session {
             deadline: &self.unbounded,
             access: super::mcp::Access::ReadWrite,
             clock: &clock,
+            policy: Some(&self.policy),
+            capability: None,
         };
         super::mcp::handle(&binding, message)
     }

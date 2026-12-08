@@ -361,7 +361,6 @@ impl Daemon {
     pub(super) fn workspace_root(&self) -> &std::path::Path {
         &self.core.root
     }
-
     /// Queue one mutation and wait for its answer within the deadline.
     ///
     /// The budget is checked before every enqueue attempt; a write still

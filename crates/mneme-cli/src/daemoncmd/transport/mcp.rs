@@ -47,6 +47,8 @@ pub(super) struct Binding<'a> {
     pub(super) deadline: &'a super::wire::Deadline,
     pub(super) access: Access,
     pub(super) clock: &'a dyn mneme_store::Clock,
+    pub(super) policy: Option<&'a super::capability::Policy>,
+    pub(super) capability: Option<&'a super::capability::Presented>,
 }
 
 /// One answer, `None` for a notification, and the fence its delivery holds.
@@ -223,6 +225,15 @@ fn call_tool(
         binding.scopes.contains(&scope),
         "the scope is bound to the connection"
     );
+    let required = super::capability::required_authority(&command);
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(binding.capability, &scope, required)
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
     let fresh;
     let admission = match binding
         .admitted
@@ -262,6 +273,18 @@ fn call_compile_context(
     };
     if !binding.scopes.contains(&request.scope) {
         return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(
+            binding.capability,
+            &request.scope,
+            mneme_sync::CapabilityAuthority::ReadOnly,
+        )
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
     }
     let fresh;
     let admission = match binding

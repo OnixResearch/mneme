@@ -1,0 +1,20 @@
+{
+  "optIn": true,
+  "hooks": {
+    "session_start": {
+      "command": ["python3", "sdks/hooks/mneme_hook.py", "session-start", "--harness", "omp", "--timeout-ms", "300"],
+      "env": { "MNEME_HOOK_ENABLED": "1" },
+      "failOpen": true
+    },
+    "post_tool_verify": {
+      "command": ["python3", "sdks/hooks/mneme_hook.py", "capture-outcome", "--harness", "omp", "--timeout-ms", "500"],
+      "env": { "MNEME_HOOK_ENABLED": "1" },
+      "failOpen": true
+    },
+    "session_end": {
+      "command": ["python3", "sdks/hooks/mneme_hook.py", "session-end", "--harness", "omp", "--timeout-ms", "500"],
+      "env": { "MNEME_HOOK_ENABLED": "1" },
+      "failOpen": true
+    }
+  }
+}
