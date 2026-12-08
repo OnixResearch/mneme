@@ -8,7 +8,11 @@
 //! stops at the interval's end. A machine without an audio output reports
 //! that instead of playing.
 
+pub mod diarization;
+pub mod meetings;
 mod pcm;
+
+pub use pcm::{DecodedPcm, mono_samples};
 
 /// The largest audio original admitted, the most one recognition unit reads.
 pub const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;

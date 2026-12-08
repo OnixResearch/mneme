@@ -18,6 +18,8 @@
 //! them and its plan, so a different model, configuration or plan is a
 //! different job and never resumes another's progress.
 
+pub mod diarization;
+
 const CONFIG_FILE: &str = "recognizer.json";
 const CONFIG_LIMIT: u64 = 64 * 1024;
 const HASH_BUFFER_BYTES: usize = 1024 * 1024;

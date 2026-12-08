@@ -41,6 +41,22 @@ pub(in crate::shell::desktop) struct Panel {
     /// Where each audio original's transcription stands.
     pub(in crate::shell::desktop) transcriptions:
         std::collections::BTreeMap<mneme_core::SourcePin, Transcription>,
+    /// Persisted local speaker diarization per audio original.
+    pub(in crate::shell::desktop) diarizations:
+        std::collections::BTreeMap<mneme_core::SourcePin, DiarizationView>,
+    /// Active proposed meeting-memory records backed by each audio original.
+    pub(in crate::shell::desktop) proposals: std::collections::BTreeMap<
+        mneme_core::SourcePin,
+        Vec<mneme_desktop::notes::workers::recognizer::diarization::CommittedMeetingProposal>,
+    >,
+    /// In-scope workspace entities available for speaker binding.
+    pub(in crate::shell::desktop) entity_candidates:
+        Vec<mneme_desktop::notes::workers::recognizer::diarization::SpeakerEntityCandidate>,
+    /// Per `(capture, speaker_id)` entity-binding text input buffer.
+    pub(in crate::shell::desktop) bind_inputs:
+        std::collections::BTreeMap<(mneme_core::SourcePin, String), String>,
+    /// Active in-place text edit of one diarized speaker turn.
+    pub(in crate::shell::desktop) turn_edit: Option<TurnEdit>,
     running: Option<Running>,
     pub(in crate::shell::desktop) recording: Option<mneme_desktop::model::audio::Recording>,
     pub(in crate::shell::desktop) import_path: String,
@@ -54,6 +70,41 @@ pub(in crate::shell::desktop) struct Panel {
     /// Each original's unit ends under the configured recognizer.
     plans: std::collections::BTreeMap<mneme_core::SourcePin, Vec<u64>>,
     pub(in crate::shell::desktop) message: String,
+}
+
+/// Speaker diarization state for one audio original.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell::desktop) enum DiarizationView {
+    Running,
+    Ready(Box<mneme_desktop::notes::workers::recognizer::diarization::PersistedDiarization>),
+    Unavailable(String),
+}
+
+/// An unsaved in-place correction to one diarized speaker turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell::desktop) struct TurnEdit {
+    pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
+    pub(in crate::shell::desktop) turn_index: u32,
+    pub(in crate::shell::desktop) buffer: String,
+}
+
+/// Loaded diarization and meeting proposals for one capture.
+#[derive(Clone, Debug)]
+pub(in crate::shell::desktop) struct DiarizationSnapshot {
+    capture: mneme_core::SourcePin,
+    diarization: Result<
+        Option<mneme_desktop::notes::workers::recognizer::diarization::PersistedDiarization>,
+        String,
+    >,
+    proposals:
+        Vec<mneme_desktop::notes::workers::recognizer::diarization::CommittedMeetingProposal>,
+}
+
+/// Whether finishing a diarization edit should also reload the Media tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell::desktop) enum DiarizationRefresh {
+    Keep,
+    ReloadMedia,
 }
 
 /// The configured recognizer.
@@ -161,6 +212,77 @@ pub(in crate::shell::desktop) enum Event {
         outcome: Result<(mneme_core::RecordId, String), String>,
         finished: Option<std::path::PathBuf>,
     },
+    /// Persisted diarizations, proposals, and entity candidates for the open note's audio.
+    DiarizationsLoaded {
+        items: Vec<DiarizationSnapshot>,
+        entities:
+            Vec<mneme_desktop::notes::workers::recognizer::diarization::SpeakerEntityCandidate>,
+    },
+    /// Run opt-in local deterministic speaker diarization on one audio capture.
+    RunDiarization(mneme_core::SourcePin),
+    /// A diarization or speaker-edit commit finished.
+    Diarized {
+        capture: mneme_core::SourcePin,
+        outcome: Result<
+            Box<mneme_desktop::notes::workers::recognizer::diarization::PersistedDiarization>,
+            String,
+        >,
+        refresh: DiarizationRefresh,
+    },
+    /// Edit the speaker-binding query text box.
+    BindInputChanged {
+        capture: mneme_core::SourcePin,
+        speaker_id: String,
+        value: String,
+    },
+    /// Resolve the typed entity name/alias and bind `speaker_id` to it.
+    BindSpeaker {
+        capture: mneme_core::SourcePin,
+        speaker_id: String,
+    },
+    /// Bind `speaker_id` directly to a chosen workspace `Entity` record.
+    BindSpeakerEntity {
+        capture: mneme_core::SourcePin,
+        speaker_id: String,
+        entity_id: mneme_core::RecordId,
+    },
+    /// Clear a speaker cluster's `Entity` binding.
+    UnbindSpeaker {
+        capture: mneme_core::SourcePin,
+        speaker_id: String,
+    },
+    /// Reassign one turn in-place to another speaker cluster.
+    ReassignTurnSpeaker {
+        capture: mneme_core::SourcePin,
+        turn_index: u32,
+        speaker_id: String,
+    },
+    /// Begin editing one diarized turn's text in-place.
+    StartEditTurn {
+        capture: mneme_core::SourcePin,
+        turn_index: u32,
+        text: String,
+    },
+    TurnEditChanged(String),
+    SaveTurnEdit,
+    CancelTurnEdit,
+    /// Jump audio playback directly to one speaker turn's `(start_tick, end_tick)` interval.
+    PlayTurn {
+        capture: mneme_core::SourcePin,
+        start_tick: u64,
+        end_tick: u64,
+        time_base: mneme_core::TimeBase,
+        channel: u32,
+    },
+    /// Extract structured meeting-memory proposals (action items, decisions, claims) into Inbox.
+    ExtractProposals(mneme_core::SourcePin),
+    ProposalsExtracted {
+        capture: mneme_core::SourcePin,
+        outcome: Result<
+            mneme_desktop::notes::workers::recognizer::diarization::ExtractedMeetingProposals,
+            String,
+        >,
+    },
 }
 
 /// Read the recognizer configuration and the recordings left behind.
@@ -262,6 +384,21 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
         | Event::ConfirmDiscard(_)
         | Event::KeepRecording
         | Event::Imported { .. }) => intake(state, event),
+        event @ (Event::DiarizationsLoaded { .. }
+        | Event::RunDiarization(_)
+        | Event::Diarized { .. }
+        | Event::BindInputChanged { .. }
+        | Event::BindSpeaker { .. }
+        | Event::BindSpeakerEntity { .. }
+        | Event::UnbindSpeaker { .. }
+        | Event::ReassignTurnSpeaker { .. }
+        | Event::StartEditTurn { .. }
+        | Event::TurnEditChanged(_)
+        | Event::SaveTurnEdit
+        | Event::CancelTurnEdit
+        | Event::PlayTurn { .. }
+        | Event::ExtractProposals(_)
+        | Event::ProposalsExtracted { .. }) => diarization_update(state, event),
     }
 }
 
@@ -290,24 +427,36 @@ fn open_audio(state: &State) -> Vec<(mneme_core::SourcePin, mneme_core::TimeBase
         .unwrap_or_default()
 }
 
-/// Read where the open note's audio transcriptions stand.
+/// Read where the open note's audio transcriptions and diarizations stand.
 pub(in crate::shell::desktop) fn refresh(state: &mut State) -> iced::Task<Message> {
+    let audio_pins: Vec<mneme_core::SourcePin> = open_audio(state)
+        .into_iter()
+        .map(|(capture, _)| capture)
+        .collect();
+    let Some(vault) = state.vault.clone().filter(|_| !audio_pins.is_empty()) else {
+        return iced::Task::none();
+    };
+    let diarization_task = {
+        let vault = vault.clone();
+        let captures = audio_pins.clone();
+        iced::Task::perform(
+            async move { load_diarizations(&vault, captures) },
+            |(items, entities)| Message::Voice(Event::DiarizationsLoaded { items, entities }),
+        )
+    };
     let Recognizer::Configured {
         settings,
         identities,
     } = &state.voice.recognizer
     else {
-        return iced::Task::none();
+        return diarization_task;
     };
-    let audio: Vec<(mneme_core::SourcePin, Option<Vec<u64>>)> = open_audio(state)
+    let audio: Vec<(mneme_core::SourcePin, Option<Vec<u64>>)> = audio_pins
         .into_iter()
-        .map(|(capture, _)| (capture, state.voice.plans.get(&capture).cloned()))
+        .map(|capture| (capture, state.voice.plans.get(&capture).cloned()))
         .collect();
-    let Some(vault) = state.vault.clone().filter(|_| !audio.is_empty()) else {
-        return iced::Task::none();
-    };
     let (settings, identities) = (settings.clone(), identities.clone());
-    iced::Task::perform(
+    let status_task = iced::Task::perform(
         async move { statuses(&vault, &settings, identities, audio) },
         |(identities, outcome)| {
             Message::Voice(Event::Statuses {
@@ -315,7 +464,8 @@ pub(in crate::shell::desktop) fn refresh(state: &mut State) -> iced::Task<Messag
                 outcome,
             })
         },
-    )
+    );
+    iced::Task::batch([diarization_task, status_task])
 }
 
 /// The recognizer's identities: kept ones, or read now.
@@ -647,7 +797,22 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
         | Event::Cancel
         | Event::Tick
         | Event::Progress { .. }
-        | Event::Transcribed { .. } => iced::Task::none(),
+        | Event::Transcribed { .. }
+        | Event::DiarizationsLoaded { .. }
+        | Event::RunDiarization(_)
+        | Event::Diarized { .. }
+        | Event::BindInputChanged { .. }
+        | Event::BindSpeaker { .. }
+        | Event::BindSpeakerEntity { .. }
+        | Event::UnbindSpeaker { .. }
+        | Event::ReassignTurnSpeaker { .. }
+        | Event::StartEditTurn { .. }
+        | Event::TurnEditChanged(_)
+        | Event::SaveTurnEdit
+        | Event::CancelTurnEdit
+        | Event::PlayTurn { .. }
+        | Event::ExtractProposals(_)
+        | Event::ProposalsExtracted { .. } => iced::Task::none(),
     }
 }
 
@@ -888,4 +1053,399 @@ fn imported(
             iced::Task::none()
         }
     }
+}
+
+fn load_diarizations(
+    vault: &mneme_desktop::notes::Vault,
+    captures: Vec<mneme_core::SourcePin>,
+) -> (
+    Vec<DiarizationSnapshot>,
+    Vec<mneme_desktop::notes::workers::recognizer::diarization::SpeakerEntityCandidate>,
+) {
+    let entities = vault.speaker_entity_candidates("").unwrap_or_default();
+    let items = captures
+        .into_iter()
+        .map(|capture| {
+            let diarization = vault
+                .read_diarization(capture)
+                .map_err(|error| error.to_string());
+            let proposals = vault
+                .meeting_proposals_for_capture(capture)
+                .unwrap_or_default();
+            DiarizationSnapshot {
+                capture,
+                diarization,
+                proposals,
+            }
+        })
+        .collect();
+    (items, entities)
+}
+
+fn diarization_update(state: &mut State, event: Event) -> iced::Task<Message> {
+    match event {
+        Event::DiarizationsLoaded { items, entities } => {
+            state.voice.entity_candidates = entities;
+            for item in items {
+                match item.diarization {
+                    Ok(Some(persisted)) => {
+                        state
+                            .voice
+                            .diarizations
+                            .insert(item.capture, DiarizationView::Ready(Box::new(persisted)));
+                    }
+                    Ok(None) => {
+                        state.voice.diarizations.remove(&item.capture);
+                    }
+                    Err(reason) => {
+                        state
+                            .voice
+                            .diarizations
+                            .insert(item.capture, DiarizationView::Unavailable(reason));
+                    }
+                }
+                state.voice.proposals.insert(item.capture, item.proposals);
+            }
+            iced::Task::none()
+        }
+        Event::RunDiarization(capture) => run_diarization(state, capture),
+        Event::Diarized {
+            capture,
+            outcome,
+            refresh,
+        } => {
+            match outcome {
+                Ok(persisted) => {
+                    let count = persisted.diarization.speakers.len();
+                    let turns = persisted.diarization.turns.len();
+                    state
+                        .voice
+                        .diarizations
+                        .insert(capture, DiarizationView::Ready(persisted));
+                    state.voice.message =
+                        format!("diarization updated: {count} speaker(s), {turns} turn(s)");
+                    if refresh == DiarizationRefresh::ReloadMedia {
+                        return reads::begin_media(state);
+                    }
+                }
+                Err(error) => {
+                    state.voice.message = format!("speaker diarization failed: {error}");
+                    if matches!(
+                        state.voice.diarizations.get(&capture),
+                        Some(DiarizationView::Running)
+                    ) {
+                        state
+                            .voice
+                            .diarizations
+                            .insert(capture, DiarizationView::Unavailable(error));
+                    }
+                }
+            }
+            iced::Task::none()
+        }
+        Event::BindInputChanged {
+            capture,
+            speaker_id,
+            value,
+        } => {
+            state.voice.bind_inputs.insert((capture, speaker_id), value);
+            iced::Task::none()
+        }
+        Event::BindSpeaker {
+            capture,
+            speaker_id,
+        } => bind_speaker_by_input(state, capture, speaker_id),
+        Event::BindSpeakerEntity {
+            capture,
+            speaker_id,
+            entity_id,
+        } => bind_speaker_entity(state, capture, speaker_id, entity_id),
+        Event::UnbindSpeaker {
+            capture,
+            speaker_id,
+        } => unbind_speaker(state, capture, speaker_id),
+        Event::ReassignTurnSpeaker {
+            capture,
+            turn_index,
+            speaker_id,
+        } => reassign_turn_speaker(state, capture, turn_index, speaker_id),
+        Event::StartEditTurn {
+            capture,
+            turn_index,
+            text,
+        } => {
+            state.voice.turn_edit = Some(TurnEdit {
+                capture,
+                turn_index,
+                buffer: text,
+            });
+            iced::Task::none()
+        }
+        Event::TurnEditChanged(buffer) => {
+            if let Some(edit) = state.voice.turn_edit.as_mut() {
+                edit.buffer = buffer;
+            }
+            iced::Task::none()
+        }
+        Event::CancelTurnEdit => {
+            state.voice.turn_edit = None;
+            iced::Task::none()
+        }
+        Event::SaveTurnEdit => save_turn_edit(state),
+        Event::PlayTurn {
+            capture,
+            start_tick,
+            end_tick,
+            time_base,
+            channel,
+        } => play_turn(state, capture, start_tick, end_tick, time_base, channel),
+        Event::ExtractProposals(capture) => extract_proposals(state, capture),
+        Event::ProposalsExtracted { capture, outcome } => {
+            match outcome {
+                Ok(extracted) => {
+                    state.voice.message = format!(
+                        "extracted {} new proposed meeting record(s) into Inbox ({} already present)",
+                        extracted.committed, extracted.existing
+                    );
+                    state.voice.proposals.insert(capture, extracted.proposals);
+                    return reads::begin_read(state, reads::ReadKind::Inbox, None);
+                }
+                Err(error) => {
+                    state.voice.message = format!("meeting proposal extraction failed: {error}");
+                }
+            }
+            iced::Task::none()
+        }
+        Event::Statuses { .. }
+        | Event::Transcribe(_)
+        | Event::Prepared { .. }
+        | Event::Cancel
+        | Event::Tick
+        | Event::Progress { .. }
+        | Event::Transcribed { .. }
+        | Event::StartRecording
+        | Event::StopRecording
+        | Event::ImportPathChanged(_)
+        | Event::Import
+        | Event::Recover(_)
+        | Event::Discard(_)
+        | Event::ConfirmDiscard(_)
+        | Event::KeepRecording
+        | Event::Imported { .. } => iced::Task::none(),
+    }
+}
+
+fn run_diarization(state: &mut State, capture: mneme_core::SourcePin) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    state
+        .voice
+        .diarizations
+        .insert(capture, DiarizationView::Running);
+    state.voice.message = "running local speaker diarization…".to_owned();
+    iced::Task::perform(
+        async move {
+            vault
+                .diarize_audio_capture(
+                    capture,
+                    mneme_desktop::model::audio::diarization::DiarizationConfig::default(),
+                )
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::Keep,
+            })
+        },
+    )
+}
+
+fn bind_speaker_by_input(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    speaker_id: String,
+) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    let query = state
+        .voice
+        .bind_inputs
+        .get(&(capture, speaker_id.clone()))
+        .cloned()
+        .unwrap_or_default();
+    if query.trim().is_empty() {
+        state.voice.message = "enter an entity name, alias, or record id to bind".to_owned();
+        return iced::Task::none();
+    }
+    state
+        .voice
+        .bind_inputs
+        .remove(&(capture, speaker_id.clone()));
+    iced::Task::perform(
+        async move {
+            vault
+                .bind_speaker_by_query(capture, &speaker_id, &query)
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::Keep,
+            })
+        },
+    )
+}
+
+fn bind_speaker_entity(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    speaker_id: String,
+    entity_id: mneme_core::RecordId,
+) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    state
+        .voice
+        .bind_inputs
+        .remove(&(capture, speaker_id.clone()));
+    iced::Task::perform(
+        async move {
+            vault
+                .bind_speaker_entity(capture, &speaker_id, entity_id)
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::Keep,
+            })
+        },
+    )
+}
+
+fn unbind_speaker(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    speaker_id: String,
+) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    iced::Task::perform(
+        async move {
+            vault
+                .unbind_speaker_entity(capture, &speaker_id)
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::Keep,
+            })
+        },
+    )
+}
+
+fn reassign_turn_speaker(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    turn_index: u32,
+    speaker_id: String,
+) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    iced::Task::perform(
+        async move {
+            vault
+                .reassign_turn_speaker(capture, turn_index, &speaker_id)
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::Keep,
+            })
+        },
+    )
+}
+
+fn save_turn_edit(state: &mut State) -> iced::Task<Message> {
+    let (Some(edit), Some(vault)) = (state.voice.turn_edit.take(), state.vault.clone()) else {
+        return iced::Task::none();
+    };
+    let capture = edit.capture;
+    let turn_index = edit.turn_index;
+    let buffer = edit.buffer;
+    iced::Task::perform(
+        async move {
+            vault
+                .correct_diarized_turn_text(capture, turn_index, &buffer)
+                .map(Box::new)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
+            Message::Voice(Event::Diarized {
+                capture,
+                outcome,
+                refresh: DiarizationRefresh::ReloadMedia,
+            })
+        },
+    )
+}
+
+fn play_turn(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    start_tick: u64,
+    end_tick: u64,
+    time_base: mneme_core::TimeBase,
+    channel: u32,
+) -> iced::Task<Message> {
+    let location = mneme_core::MediaLocation::Audio {
+        start_tick,
+        end_tick,
+        time_base,
+        channel,
+    };
+    let Some(interval) = mneme_desktop::model::audio::Interval::of_location(capture, &location)
+    else {
+        state.voice.message = "turn has an invalid audio interval".to_owned();
+        return iced::Task::none();
+    };
+    state.media.focus = Some(super::media::Focus {
+        capture,
+        location: Some(location),
+        segment: None,
+    });
+    super::media::play_interval(state, interval)
+}
+
+fn extract_proposals(state: &mut State, capture: mneme_core::SourcePin) -> iced::Task<Message> {
+    let Some(vault) = state.vault.clone() else {
+        return iced::Task::none();
+    };
+    state.voice.message = "extracting meeting-memory proposals into Inbox…".to_owned();
+    iced::Task::perform(
+        async move {
+            vault
+                .extract_meeting_proposals(capture)
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| Message::Voice(Event::ProposalsExtracted { capture, outcome }),
+    )
 }
