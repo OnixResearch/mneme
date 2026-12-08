@@ -230,3 +230,94 @@ fn a_key_tree_replaced_by_a_regular_file_is_withheld_with_fixed_words() {
         "UI state: time-travel custody: the key tree is not a plain directory"
     );
 }
+
+#[test]
+fn recheck_guarded_blocks_exclusive_writers_until_dropped() {
+    let (temp, reader) = vault();
+    let view = explore(&reader, &Request::default()).expect("initial exploration");
+    let guard = recheck_guarded(&reader, view.custody()).expect("custody guard");
+    let lock = std::fs::File::open(temp.path().join(mneme_store::coordinator::LOCK_FILE))
+        .expect("workspace lock");
+    assert!(matches!(
+        lock.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let writer_started = std::sync::Arc::clone(&started);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    let root = temp.path().to_path_buf();
+    let writer = std::thread::spawn(move || {
+        writer_started.wait();
+        let config = mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        );
+        let ok = mneme_store::Workspace::open_restored(&root, config).is_ok();
+        done_tx.send(ok).expect("test receives writer outcome");
+        ok
+    });
+    started.wait();
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "open_restored landed while the read-only custody guard was held"
+    );
+    assert!(!writer.is_finished());
+    drop(guard);
+    assert!(writer.join().expect("writer did not panic"));
+    assert!(done_rx.recv().expect("writer outcome"));
+    let refusal = recheck(&reader, view.custody()).expect_err("pending restore withholds view");
+    assert!(crate::notes::catalog::withholds_index(&refusal));
+}
+
+#[test]
+fn explore_holds_custody_guard_across_collection_blocking_exclusive_writers() {
+    let (temp, reader) = vault();
+    let root = temp.path().to_path_buf();
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    let mut writer_ws =
+        mneme_store::Workspace::open(&root, config).expect("writable workspace handle");
+    let contender = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = std::rc::Rc::clone(&contender);
+    DURING_COLLECTION.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let lock = std::fs::File::open(root.join(mneme_store::coordinator::LOCK_FILE))
+                .expect("workspace lock");
+            assert!(matches!(
+                lock.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let writer_started = std::sync::Arc::clone(&started);
+            let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+            let writer = std::thread::spawn(move || {
+                writer_started.wait();
+                let ok = writer_ws.advance_eligibility_barrier().is_ok();
+                done_tx.send(ok).expect("test receives writer outcome");
+                ok
+            });
+            started.wait();
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                    .is_err(),
+                "advance_eligibility_barrier landed while explore held its custody guard"
+            );
+            assert!(!writer.is_finished());
+            *slot.borrow_mut() = Some((writer, done_rx));
+        }));
+    });
+    let view = explore(&reader, &Request::default()).expect("explore served under custody guard");
+    let (writer, done_rx) = contender
+        .borrow_mut()
+        .take()
+        .expect("collection hook spawned contending writer");
+    assert!(writer.join().expect("writer did not panic"));
+    assert!(done_rx.recv().expect("writer outcome"));
+    let refusal = recheck(&reader, view.custody()).expect_err("advanced barrier withholds view");
+    assert!(crate::notes::catalog::withholds_index(&refusal));
+}

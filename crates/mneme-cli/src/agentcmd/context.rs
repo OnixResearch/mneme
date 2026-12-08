@@ -324,16 +324,16 @@ fn record_uncompiled_coverage(ledger: &mut Ledger) {
 /// Lexical plus graph recall against exactly the pinned revision, through the
 /// already-pinned read-only handle.
 ///
-/// Engine boundary (`mneme-core@50aa72f`): `mneme_recall::Service` takes a
+/// Engine boundary (`mneme-core@0819287`): `mneme_recall::Service` takes a
 /// workspace, not a view, and builds its own global snapshot of the pinned
 /// revision (`engine.rs` `pinned_view`). It loads and verifies every record
 /// envelope, charges the full retained history to its work budget and
 /// charges recognition segments before their scope check, so a foreign
-/// record can affect whether this recall succeeds or truncates. The store
-/// exposes no scoped snapshot or membership query to pass instead; recall
-/// over an authorized-membership view is tracked for Wave 3 `mneme-core`.
-/// Candidates are scope-filtered after recall, and a truncated recall is
-/// reported in the ledger, never as complete.
+/// record can affect whether this recall succeeds or truncates. The store's
+/// `SnapshotHandle` membership carries no scope, so there is no scoped
+/// snapshot or authorized-membership view to pass instead. Candidates are
+/// scope-filtered after recall, and a truncated recall is reported in the
+/// ledger, never as complete.
 fn recall(
     pinned: &mut Pinned,
     envelope: &Envelope,

@@ -9,13 +9,14 @@
 //! whatever was queued after it: it goes through the shell's withholding
 //! path ([`invalidate_content_caches`]) before any newer read may start.
 //!
-//! An answer is installed only for the read it was started under, and its
-//! custody is checked on a fresh handle right before and right after it is
-//! installed; a mismatch after installing withdraws it again, as the note
-//! catalog withdraws a cached index. The pinned engine (`mneme-core@50aa72f`)
-//! has no read-only fence that orders a restore marker, retention merge or
-//! key puncture after these checks, so they narrow that window rather than
-//! close it; a read-only custody fence is tracked for Wave 3 in `mneme-core`.
+//! An answer is installed only for the read it was started under, under the
+//! pinned engine's (`mneme-core@0819287`) read-only
+//! [`mneme_store::Workspace::custody_guard`] acquired on a fresh handle
+//! ([`mneme_desktop::model::views::epistemics::recheck_guarded`]), which
+//! orders restore markers, portable retention merges, key punctures and
+//! eligibility barriers after the install finishes; custody is checked again
+//! right after the guard drops and a mismatch withdraws the view, as the note
+//! catalog withdraws a cached index.
 //! While a view is installed, every revalidation tick rechecks its custody
 //! ([`poll`]), with or without an open note and whether or not a scrub
 //! worker is reading another position: a custody check waits only for
@@ -567,16 +568,21 @@ fn withhold(state: &mut State) {
             .to_owned();
 }
 
-/// Install `candidate` between two custody checks on fresh handles. The
-/// check after installing is the catalog's (`notes::catalog`): a writer that
-/// lands between the first check and the install is caught there, and the
-/// view is withdrawn through the shell's withholding path.
+/// Install `candidate` under a read-only custody guard on a fresh handle,
+/// then recheck custody once the guard drops. Holding `guard` across
+/// [`install`] prevents exclusive restore markers, portable retention merges,
+/// key punctures and eligibility barriers from landing between the pre-install
+/// check and installation; the recheck after dropping catches any writer that
+/// lands immediately afterward and withdraws the view through the shell's
+/// withholding path.
 fn publish(state: &mut State, candidate: mneme_desktop::model::views::epistemics::Exploration) {
-    if let Err(failure) = still_served(state, candidate.custody()) {
-        return refuse(state, failure);
-    }
+    let guard = match still_served_guarded(state, candidate.custody()) {
+        Ok(guard) => guard,
+        Err(failure) => return refuse(state, failure),
+    };
     let custody = candidate.custody().clone();
     install(&mut state.epistemics, candidate);
+    drop(guard);
     before_rechecking();
     if let Err(failure) = still_served(state, &custody) {
         refuse(state, failure);
@@ -607,19 +613,31 @@ fn before_rechecking() {
     }
 }
 
+/// Check on a fresh handle under [`mneme_store::Workspace::custody_guard`]
+/// that the workspace may still serve a view read under `custody`, returning
+/// the live guard.
+fn still_served_guarded(
+    state: &State,
+    custody: &mneme_desktop::model::views::epistemics::Custody,
+) -> Result<mneme_store::CustodyGuard, reads::NotesFailure> {
+    let Some(vault) = state.vault.as_ref() else {
+        return Err(reads::NotesFailure::Failed(
+            "the vault was closed".to_owned(),
+        ));
+    };
+    Ok(mneme_desktop::model::views::epistemics::recheck_guarded(
+        &vault.view_reader(),
+        custody,
+    )?)
+}
+
 /// Check on a fresh handle that the workspace may still serve a view read
 /// under `custody`.
 fn still_served(
     state: &State,
     custody: &mneme_desktop::model::views::epistemics::Custody,
 ) -> Result<(), reads::NotesFailure> {
-    let Some(vault) = state.vault.as_ref() else {
-        return Err(reads::NotesFailure::Failed(
-            "the vault was closed".to_owned(),
-        ));
-    };
-    mneme_desktop::model::views::epistemics::recheck(&vault.view_reader(), custody)?;
-    Ok(())
+    still_served_guarded(state, custody).map(|_guard| ())
 }
 
 fn install(panel: &mut Panel, exploration: mneme_desktop::model::views::epistemics::Exploration) {

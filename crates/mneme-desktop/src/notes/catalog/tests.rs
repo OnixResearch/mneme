@@ -204,26 +204,36 @@ fn a_read_overtaken_by_an_erasure_barrier_is_neither_cached_nor_served() -> Outc
     Ok(())
 }
 
+/// Bounded contention window held inside the publication guard so a writer that
+/// failed to block on `exclusive_sweep_lock()` would complete during it.
+const CONTENTION_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A writer started on another thread between a publication's check and
-/// its caching, and whether the guard still opposed the exclusive lock
-/// once it had started.
+/// its caching, whether the guard opposed the exclusive lock, and whether
+/// the writer stayed blocked until the guard was released.
 struct Contender {
     writer: Option<std::thread::JoinHandle<bool>>,
+    done: Option<std::sync::mpsc::Receiver<bool>>,
     was_held_off: bool,
+    stayed_blocked: bool,
 }
 
 type SharedContender = std::rc::Rc<std::cell::RefCell<Contender>>;
 
 /// Land `write` on another thread from inside the publication's guard: the
-/// hook returns once the writer has started, after checking that the
-/// workspace's exclusive lock cannot be taken while the guard is held.
+/// hook waits at a barrier for the writer to start, verifies the workspace's
+/// exclusive lock cannot be taken while the guard is held, and holds the guard
+/// for [`CONTENTION_WINDOW`] while confirming the writer does not finish until
+/// the guard drops.
 fn contend_during_publication(
     root: &std::path::Path,
     write: impl FnOnce(&std::path::Path) -> bool + Send + 'static,
 ) -> SharedContender {
     let contender = std::rc::Rc::new(std::cell::RefCell::new(Contender {
         writer: None,
+        done: None,
         was_held_off: false,
+        stayed_blocked: false,
     }));
     let slot = std::rc::Rc::clone(&contender);
     let root = root.to_path_buf();
@@ -231,34 +241,52 @@ fn contend_during_publication(
         *hook.borrow_mut() = Some(Box::new(move || {
             let started = std::sync::Arc::new(std::sync::Barrier::new(2));
             let writer_started = std::sync::Arc::clone(&started);
+            let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
             let writer_root = root.clone();
             let writer = std::thread::spawn(move || {
                 writer_started.wait();
-                write(&writer_root)
+                let landed = write(&writer_root);
+                done_tx.send(landed).expect("contender keeps receiver");
+                landed
             });
             started.wait();
             let lock = std::fs::File::open(root.join(mneme_store::coordinator::LOCK_FILE));
             let was_held_off = lock.is_ok_and(|file| {
                 matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
             });
+            let finished_under_guard = done_rx.recv_timeout(CONTENTION_WINDOW).is_ok();
+            let stayed_blocked = !finished_under_guard && !writer.is_finished();
             let mut slot = slot.borrow_mut();
             slot.writer = Some(writer);
+            slot.done = Some(done_rx);
             slot.was_held_off = was_held_off;
+            slot.stayed_blocked = stayed_blocked;
         }));
     });
     contender
 }
 
-/// Whether the contending writer started, was held off by the guard, and
-/// landed once the publication returned.
+/// Whether the contending writer started, was held off and blocked by the
+/// guard, and landed cleanly once the publication returned.
 fn contender_landed(contender: &SharedContender) -> Result<bool, Box<dyn std::error::Error>> {
     let mut contender = contender.borrow_mut();
     assert!(
         contender.was_held_off,
         "the guard did not oppose the exclusive lock"
     );
+    assert!(
+        contender.stayed_blocked,
+        "the contending writer finished while the publication guard was still held"
+    );
     let writer = contender.writer.take().ok_or("the writer never started")?;
-    writer.join().map_err(|_| "the writer panicked".into())
+    let landed = writer.join().map_err(|_| "the writer panicked")?;
+    let received = contender
+        .done
+        .take()
+        .ok_or("missing contender channel")?
+        .recv()?;
+    assert_eq!(landed, received);
+    Ok(landed)
 }
 
 fn config() -> mneme_store::WorkspaceConfig {

@@ -257,6 +257,7 @@ fn scope_metadata(
 fn relay_json(plan: &super::route::TransportPlan, observed: Observation) -> serde_json::Value {
     let is_public_permitted =
         !plan.is_private_only() && plan.selection.engine != mneme_sync::RelayPreference::Disabled;
+    let selected_relays = selected_relays(&plan.probes, &plan.selection);
     serde_json::json!({
         "mode": plan.mode,
         "relayPolicy": if is_public_permitted { "public_permitted" } else { "public_forbidden" },
@@ -266,14 +267,27 @@ fn relay_json(plan: &super::route::TransportPlan, observed: Observation) -> serd
             .map(|probe| probe_json(probe, &plan.selection))
             .collect::<Vec<_>>(),
         "selection": plan.selection.status.name(),
-        "selectedRelays": plan
-            .probes
-            .iter()
-            .filter(|probe| plan.selection.gives(&probe.url))
-            .map(|probe| probe.url.to_string())
-            .collect::<Vec<_>>(),
+        "selectedRelays": selected_relays,
         "observedPublicRelayContact": observed.name(),
     })
+}
+
+/// Unique selected relay URLs in listed probe order.
+fn selected_relays(
+    probes: &[super::relay::Probe],
+    selection: &super::relay::Selection,
+) -> Vec<String> {
+    let mut selected = Vec::new();
+    for probe in probes {
+        if selection.gives(&probe.url) {
+            let url = probe.url.to_string();
+            if !selected.contains(&url) {
+                selected.push(url);
+            }
+        }
+    }
+    debug_assert!(selected.len() <= probes.len());
+    selected
 }
 
 /// One relay's probes, each reported on its own: `tcpOk` (a diagnostic),

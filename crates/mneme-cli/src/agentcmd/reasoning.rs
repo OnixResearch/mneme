@@ -604,7 +604,7 @@ fn authorize_revision(
     Ok(())
 }
 
-/// Engine boundary (`mneme-core@50aa72f`): `mneme_datalog::Service` loads its
+/// Engine boundary (`mneme-core@0819287`): `mneme_datalog::Service` loads its
 /// own snapshot from the workspace and cannot evaluate over the pinned view.
 /// Two of its extent families can carry a record identity the scoped view
 /// lacks, where a rule could match on it or a row could name it:

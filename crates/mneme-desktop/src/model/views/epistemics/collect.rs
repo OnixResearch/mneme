@@ -43,15 +43,12 @@
 //! collapsing: every supported node is left partial.
 //!
 //! These are bounds on what the view admits and discloses (output and
-//! collection caps), not on engine I/O. The pinned engine
-//! (`mneme-core@50aa72f`) has no bounded acquisition: `snapshot_at` loads
-//! and decodes every record of the snapshot before returning
-//! (`mneme-store/src/coordinator/mod.rs:2596-2629`), and
-//! `record_histories_of` loads every retained revision of each admitted
-//! record before it checks their total
-//! (`mneme-store/src/coordinator/mod.rs:3210-3221`). Bounded, decode-free
-//! acquisition (a record and revision budget the engine applies before it
-//! decodes) is Wave 3 engine work in `mneme-core`.
+//! collection caps), not on engine I/O. Under the pinned engine
+//! (`mneme-core@0819287`), the store's on-demand `SnapshotHandle` membership
+//! carries no scope, so scoped collection still uses `snapshot_at` (which
+//! loads and decodes every record of the snapshot before returning) and
+//! `record_histories_of` (which loads every retained revision of each admitted
+//! record before checking their total).
 
 /// Longest node label shown, in UTF-8 bytes, the ellipsis included.
 const LABEL_BYTES: usize = 160;
