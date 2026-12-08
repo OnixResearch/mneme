@@ -584,3 +584,81 @@ fn cli_audit_accessibility_flag_succeeds_headlessly() {
     assert!(stdout.contains("violations=0"), "{stdout}");
     assert!(stdout.contains("contrast_errors=0"), "{stdout}");
 }
+
+#[test]
+fn clicking_or_typing_in_editor_and_text_inputs_after_tab_does_not_steal_space_or_enter() {
+    let dir = seeded_workspace();
+    let mut shell = HeadlessShell::open(dir.path(), TEST_SCOPE).expect("open shell");
+
+    // Tab onto a non-text button (`HeaderThemeToggle`); Space/Enter activate it.
+    shell.focus_control(FocusControl::HeaderThemeToggle);
+    assert!(shell.claims_space_for_activation());
+    assert!(shell.claims_enter_for_activation());
+
+    // Clicking into Source Editor syncs focus to SourceEditor and stops claiming Space/Enter.
+    let theme_before_editor = shell.is_dark_theme();
+    shell.click_source_editor();
+    assert_eq!(shell.active_focus(), Some(FocusControl::SourceEditor));
+    assert!(!shell.claims_space_for_activation());
+    assert!(!shell.claims_enter_for_activation());
+    shell.press_space();
+    shell.press_enter();
+    assert_eq!(shell.is_dark_theme(), theme_before_editor);
+    assert_tree_valid(&shell, "after clicking source editor from button focus");
+
+    // Tab back onto button, then type into a tracked text_input (`NoteFilter`).
+    shell.focus_control(FocusControl::HeaderThemeToggle);
+    assert!(shell.claims_space_for_activation());
+    shell.type_note_filter("alpha");
+    assert_eq!(shell.active_focus(), Some(FocusControl::SidebarNoteFilter));
+    assert!(!shell.claims_space_for_activation());
+    assert!(!shell.claims_enter_for_activation());
+    shell.press_space();
+    assert_eq!(shell.is_dark_theme(), theme_before_editor);
+
+    // Tab back onto button, then type into an untracked text_input (Find bar).
+    shell.focus_control(FocusControl::HeaderThemeToggle);
+    assert!(shell.claims_space_for_activation());
+    shell.type_find_query("goal");
+    assert!(!shell.claims_space_for_activation());
+    assert!(!shell.claims_enter_for_activation());
+    shell.press_space();
+    assert_eq!(shell.is_dark_theme(), theme_before_editor);
+
+    // Tab back onto button, then click elsewhere with mouse pointer.
+    shell.focus_control(FocusControl::HeaderThemeToggle);
+    assert!(shell.claims_space_for_activation());
+    shell.simulate_pointer_press();
+    assert!(!shell.claims_space_for_activation());
+    assert!(!shell.claims_enter_for_activation());
+    shell.press_space();
+    assert_eq!(shell.is_dark_theme(), theme_before_editor);
+}
+
+#[test]
+fn validator_catches_focus_escaping_open_modal_dialog() {
+    let dir = seeded_workspace();
+    let mut shell = HeadlessShell::open(dir.path(), TEST_SCOPE).expect("open shell");
+
+    shell.open_palette();
+    let mut palette_tree = shell.accessibility_tree();
+    assert!(validate_tree(&palette_tree).is_empty());
+
+    // Force focus onto a background button outside the modal dialog.
+    let bg_id = palette_tree
+        .find_by_key(&FocusControl::HeaderThemeToggle.semantic_key())
+        .expect("background theme toggle")
+        .id;
+    for node in &mut palette_tree.nodes {
+        node.state.is_focused = node.id == bg_id;
+    }
+    palette_tree.focused_node_id = Some(bg_id);
+
+    let violations = validate_tree(&palette_tree);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.kind == ViolationKind::FocusOutsideModalDialog),
+        "expected FocusOutsideModalDialog, got {violations:?}"
+    );
+}

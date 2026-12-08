@@ -270,6 +270,7 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         iced::window::resize_events().map(|(_, size)| Message::WindowResized(size)),
     ];
     subscriptions.extend(file_event_subscriptions(state));
+    subscriptions.extend(focus_pointer_subscription(state));
     subscriptions.extend(editor_timer_subscriptions(state));
     subscriptions.extend(preview_timer_subscriptions(state));
     subscriptions.extend(media_timer_subscriptions(state));
@@ -293,6 +294,26 @@ fn file_event_subscriptions(state: &State) -> impl Iterator<Item = iced::Subscri
     let paste = (state.controller.is_none() && !has_dialog)
         .then(|| iced::event::listen_with(uncaptured_paste));
     dropped.into_iter().chain(paste)
+}
+
+/// Clear stale non-text keyboard focus when a pointer click focuses another widget.
+fn focus_pointer_subscription(state: &State) -> Option<iced::Subscription<Message>> {
+    let has_non_text_focus = state
+        .accessibility
+        .focused_control
+        .as_ref()
+        .is_some_and(|control| !control.is_text_input());
+    has_non_text_focus.then(|| {
+        iced::event::listen_with(|event, _status, _window| {
+            matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+            )
+            .then_some(Message::Accessibility(
+                accessibility::Action::ClearNonTextFocus,
+            ))
+        })
+    })
 }
 
 /// Autosave and the hover card's delay, only while each is waiting.
@@ -2777,6 +2798,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
 }
 
 fn update_with_background(state: &mut State, message: Message) -> iced::Task<Message> {
+    accessibility::observe_message_focus(state, &message);
     let task = iced::Task::batch([
         update_message(state, message),
         editing::dictating::guard(state),

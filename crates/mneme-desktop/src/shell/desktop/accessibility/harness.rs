@@ -335,6 +335,69 @@ impl HeadlessShell {
             .is_some_and(|controller| controller.state().draft.is_some())
     }
 
+    /// Simulate clicking into the source editor widget.
+    pub fn click_source_editor(&mut self) {
+        let _ = update(
+            &mut self.state,
+            Message::Edit(iced::widget::text_editor::Action::Click(
+                iced::Point::ORIGIN,
+            )),
+        );
+    }
+
+    /// Simulate typing into the sidebar note-filter `text_input`.
+    pub fn type_note_filter(&mut self, query: &str) {
+        let _ = update(&mut self.state, Message::NoteFilter(query.to_owned()));
+    }
+
+    /// Simulate opening Find and typing into the find-bar `text_input`.
+    pub fn type_find_query(&mut self, query: &str) {
+        let _ = update(
+            &mut self.state,
+            Message::Editor(editing::EditorMessage::OpenFind),
+        );
+        let _ = update(
+            &mut self.state,
+            Message::Editor(editing::EditorMessage::FindQuery(query.to_owned())),
+        );
+    }
+
+    /// Simulate a pointer button press clearing stale non-text keyboard focus.
+    pub fn simulate_pointer_press(&mut self) {
+        let _ = update(
+            &mut self.state,
+            Message::Accessibility(Action::ClearNonTextFocus),
+        );
+    }
+
+    /// Whether `Space` would currently be claimed by `ActivateFocused`.
+    #[must_use]
+    pub fn claims_space_for_activation(&self) -> bool {
+        self.would_claim_named_key(iced::keyboard::key::Named::Space)
+    }
+
+    /// Whether `Enter` would currently be claimed by `ActivateFocused`.
+    #[must_use]
+    pub fn claims_enter_for_activation(&self) -> bool {
+        self.would_claim_named_key(iced::keyboard::key::Named::Enter)
+    }
+
+    fn would_claim_named_key(&self, named: iced::keyboard::key::Named) -> bool {
+        let event = iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(named),
+            modified_key: iced::keyboard::Key::Named(named),
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        };
+        let routing = FocusKeyRouting::from_state(&self.state);
+        claim_focus_key(&event, routing).is_some()
+    }
+
     fn dispatch_named_key(
         &mut self,
         named: iced::keyboard::key::Named,

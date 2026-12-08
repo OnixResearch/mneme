@@ -1076,7 +1076,8 @@ impl FocusKeyRouting {
         let active = active_focus(state);
         let is_editor_focused =
             state.editing.is_editor_focused || active == Some(FocusControl::SourceEditor);
-        let is_non_text_control_focused = active.is_some_and(|control| !control.is_text_input());
+        let is_non_text_control_focused =
+            !is_editor_focused && active.is_some_and(|control| !control.is_text_input());
         Self {
             is_editor_focused,
             is_non_text_control_focused,
@@ -1116,7 +1117,11 @@ pub(in crate::shell::desktop) fn claim_focus_key(
         }
         iced::keyboard::Key::Named(
             iced::keyboard::key::Named::Enter | iced::keyboard::key::Named::Space,
-        ) if !*repeat && !modifiers.shift() && routing.is_non_text_control_focused => {
+        ) if !*repeat
+            && !modifiers.shift()
+            && !routing.is_editor_focused
+            && routing.is_non_text_control_focused =>
+        {
             Some(mneme_desktop::keys::Claim::Take(Message::Accessibility(
                 super::Action::ActivateFocused,
             )))
