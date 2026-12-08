@@ -1487,11 +1487,13 @@ fn parse_union_head_rule(
         mneme_datalog::Action::UnionExpr { left, right } => {
             Ok(mneme_datalog::Rule::union_expr(rule_id, left, right, body))
         }
-        mneme_datalog::Action::Make { .. } => Err(Diagnostic::boxed_syntax(
-            loc,
-            "invalid-union-head",
-            "expected `union(<lhs>, <rhs>)` head",
-        )),
+        mneme_datalog::Action::Make { .. } | mneme_datalog::Action::MergeEntity { .. } => {
+            Err(Diagnostic::boxed_syntax(
+                loc,
+                "invalid-union-head",
+                "expected `union(<lhs>, <rhs>)` head",
+            ))
+        }
     }
 }
 
