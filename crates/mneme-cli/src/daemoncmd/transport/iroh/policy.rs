@@ -95,7 +95,7 @@ pub(super) fn is_public_n0_relay(url: &iroh::RelayUrl) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host = host.strip_suffix('.').unwrap_or(host);
+    let host = host.trim_end_matches('.');
     host.eq_ignore_ascii_case(PUBLIC_N0_RELAY_SUFFIX)
         || host
             .to_ascii_lowercase()

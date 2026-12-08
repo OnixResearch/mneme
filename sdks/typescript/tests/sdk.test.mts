@@ -569,3 +569,22 @@ test('Live capability scoping and revocation enforcement from TypeScript SDK', a
     MnemeAuthError,
   );
 });
+
+test('TypeScript SDK refuses non-loopback HTTP URLs and excessively nested JSON', () => {
+  assert.throws(
+    () => MnemeClient.http({ url: 'http://example.com:8080', bearerToken: 'tok' }),
+    /loopback/,
+  );
+  assert.throws(
+    () => MnemeClient.http({ url: 'http://10.0.0.5:8080', bearerToken: 'tok' }),
+    /loopback/,
+  );
+  assert.doesNotThrow(() =>
+    MnemeClient.http({ url: 'http://127.0.0.1:8080', bearerToken: 'tok' }),
+  );
+  assert.doesNotThrow(() =>
+    MnemeClient.http({ url: 'http://[::1]:8080', bearerToken: 'tok' }),
+  );
+  const deep = '['.repeat(140) + ']'.repeat(140);
+  assert.throws(() => decodeDocument(deep), PreservesError);
+});

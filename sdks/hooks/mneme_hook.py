@@ -371,10 +371,23 @@ def handle_capture(
         }
 
 
+MAX_STDIN_BYTES = 1024 * 1024
+
+
+def _parse_timeout_ms(raw: str | None) -> int:
+    if raw is None or not raw.strip():
+        return DEFAULT_TIMEOUT_MS
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return DEFAULT_TIMEOUT_MS
+    return max(10, min(parsed, 60_000))
+
+
 def _read_stdin_event() -> dict[str, Any]:
     if sys.stdin is None or sys.stdin.isatty():
         return {}
-    raw = sys.stdin.read().strip()
+    raw = sys.stdin.read(MAX_STDIN_BYTES).strip()
     if not raw:
         return {}
     try:
@@ -416,9 +429,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     timeout_ms = (
-        args.timeout_ms
+        max(10, min(args.timeout_ms, 60_000))
         if args.timeout_ms is not None
-        else int(env.get("MNEME_HOOK_TIMEOUT_MS", str(DEFAULT_TIMEOUT_MS)))
+        else _parse_timeout_ms(env.get("MNEME_HOOK_TIMEOUT_MS"))
     )
     timeout_s = max(0.01, timeout_ms / 1000.0)
     event = _read_stdin_event()

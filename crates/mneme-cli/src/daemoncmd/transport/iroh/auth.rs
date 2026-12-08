@@ -74,11 +74,13 @@ pub(super) enum LivePolicy {
 }
 
 impl LivePolicy {
-    /// Open or initialize a disk-backed live policy under `paths`.
+    /// Open or initialize a disk-backed live policy under `paths`, optionally
+    /// merging an additional `--revocations` file on every authorization check.
     pub(super) fn open_durable(
         paths: &mneme_sync::SyncPaths,
+        extra_revocations: Option<&std::path::Path>,
     ) -> Result<Self, super::super::DaemonError> {
-        let policy = DiskPolicy::open(paths)?;
+        let policy = DiskPolicy::open(paths, extra_revocations)?;
         Ok(Self::Durable(std::sync::Arc::new(policy)))
     }
 
@@ -109,6 +111,7 @@ impl LivePolicy {
 struct DiskPolicyCache {
     peer_bytes: Vec<u8>,
     revocation_bytes: Vec<u8>,
+    extra_revocation_bytes: Vec<u8>,
     peers: mneme_sync::PeerAllowlist,
 }
 
@@ -116,12 +119,16 @@ struct DiskPolicyCache {
 pub(super) struct DiskPolicy {
     peers_path: std::path::PathBuf,
     revocations_path: std::path::PathBuf,
+    extra_revocations_path: Option<std::path::PathBuf>,
     revocations: mneme_sync::SharedRevocationSet,
     cache: std::sync::Mutex<DiskPolicyCache>,
 }
 
 impl DiskPolicy {
-    fn open(paths: &mneme_sync::SyncPaths) -> Result<Self, super::super::DaemonError> {
+    fn open(
+        paths: &mneme_sync::SyncPaths,
+        extra_revocations: Option<&std::path::Path>,
+    ) -> Result<Self, super::super::DaemonError> {
         let _lock = paths.lock_policy().map_err(|error| {
             super::super::DaemonError::new(format!("lock sync policy: {error}"))
         })?;
@@ -145,9 +152,13 @@ impl DiskPolicy {
                     })?;
             }
         }
+        let extra_revocations_path = extra_revocations
+            .filter(|path| *path != revocations_path.as_path())
+            .map(std::path::Path::to_path_buf);
         let policy = Self {
             peers_path,
             revocations_path,
+            extra_revocations_path,
             revocations: mneme_sync::SharedRevocationSet::default(),
             cache: std::sync::Mutex::new(DiskPolicyCache::default()),
         };
@@ -190,6 +201,18 @@ impl DiskPolicy {
                 .map_err(|_| AuthRefusal::PolicyUnavailable("revocation signature invalid"))?;
             cache.revocation_bytes = rev_read;
         }
+        if let Some(extra_path) = self.extra_revocations_path.as_deref() {
+            let extra_read = read_regular_bounded(extra_path, mneme_sync::MAX_REVOCATION_SET_BYTES)
+                .map_err(|_| AuthRefusal::PolicyUnavailable("revocation policy unreadable"))?;
+            if extra_read.is_empty() || extra_read != cache.extra_revocation_bytes {
+                let incoming = parse_revocation_bytes(&extra_read)
+                    .map_err(|_| AuthRefusal::PolicyUnavailable("revocation policy invalid"))?;
+                self.revocations
+                    .merge_tombstones(&incoming)
+                    .map_err(|_| AuthRefusal::PolicyUnavailable("revocation signature invalid"))?;
+                cache.extra_revocation_bytes = extra_read;
+            }
+        }
         let peers = cache.peers.clone();
         drop(cache);
         let revocations = self
@@ -206,6 +229,7 @@ pub(super) struct Authorizer {
     vault_id: String,
     endpoint_scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
     trusted_roots: std::collections::BTreeSet<iroh::EndpointId>,
+    require_capability: bool,
     policy: LivePolicy,
     clock: std::sync::Arc<dyn mneme_store::Clock>,
 }
@@ -215,6 +239,7 @@ impl Authorizer {
         vault_id: String,
         endpoint_scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
         trusted_roots: std::collections::BTreeSet<iroh::EndpointId>,
+        require_capability: bool,
         policy: LivePolicy,
         clock: std::sync::Arc<dyn mneme_store::Clock>,
     ) -> Self {
@@ -227,6 +252,7 @@ impl Authorizer {
             vault_id,
             endpoint_scopes,
             trusted_roots,
+            require_capability,
             policy,
             clock,
         }
@@ -256,6 +282,9 @@ impl Authorizer {
         if let Some(raw_token) = first {
             return self.authorize_with_capability(remote, raw_token, &revocations);
         }
+        if self.require_capability {
+            return Err(AuthRefusal::Forbidden("capability token required"));
+        }
         self.authorize_allowlisted(remote, &peers)
     }
 
@@ -272,6 +301,7 @@ impl Authorizer {
             Some(token) => self
                 .verify_token_scopes(remote, token, &revocations)
                 .is_ok_and(|(scopes, _)| !scopes.is_empty()),
+            None if self.require_capability => false,
             None => self.authorize_allowlisted(remote, &peers).is_ok(),
         }
     }

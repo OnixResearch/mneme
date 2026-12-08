@@ -215,7 +215,7 @@ fn call_tool(
         Err(Lowering::Unknown) => return Err((INVALID_PARAMS, "unknown tool")),
         Err(Lowering::Refused(error)) => return unfenced(refusal(&error)),
     };
-    let Some(scope) = bound_scope(binding.scopes, &command) else {
+    let Some(scope) = bound_scope(binding, &command) else {
         return unfenced(refusal(&mneme_api::ApiError::denied()));
     };
     if binding.access == Access::ReadOnly && super::coordinator::is_write_command(&command) {
@@ -308,12 +308,28 @@ fn call_compile_context(
 
 /// The binding scope a command runs under, or `None` when it names another.
 fn bound_scope(
-    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
+    binding: &Binding<'_>,
     command: &mneme_api::ApiCommand,
 ) -> Option<mneme_core::ScopeId> {
     match command.scope() {
-        Some(scope) => scopes.get(scope).cloned(),
-        None => scopes.first().cloned(),
+        Some(scope) => binding.scopes.get(scope).cloned(),
+        None => {
+            if let Some(policy) = binding.policy
+                && binding.capability.is_some()
+                && let Some(authorized) = binding.scopes.iter().find(|scope| {
+                    policy
+                        .authorize(
+                            binding.capability,
+                            scope,
+                            mneme_sync::CapabilityAuthority::ReadOnly,
+                        )
+                        .is_ok()
+                })
+            {
+                return Some(authorized.clone());
+            }
+            binding.scopes.first().cloned()
+        }
     }
 }
 

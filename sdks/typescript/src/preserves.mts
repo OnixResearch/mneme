@@ -124,6 +124,9 @@ export function getSymbolField(value: PreservesValue, name: string): PreservesVa
   return undefined;
 }
 
+const MAX_JSON_DEPTH = 128;
+const JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
 // Strict JSON parser rejecting duplicate object keys at every depth.
 export function parseJsonUnique(text: string): unknown {
   let pos = 0;
@@ -163,12 +166,15 @@ export function parseJsonUnique(text: string): unknown {
     throw new PreservesError('unterminated JSON string');
   };
 
-  const parseValue = (): unknown => {
+  const parseValue = (depth: number): unknown => {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new PreservesError(`JSON nesting exceeds maximum depth ${MAX_JSON_DEPTH}`);
+    }
     skipWs();
     if (pos >= len) throw new PreservesError('unexpected end of JSON');
     const ch = text[pos];
-    if (ch === '{') return parseObject();
-    if (ch === '[') return parseArray();
+    if (ch === '{') return parseObject(depth + 1);
+    if (ch === '[') return parseArray(depth + 1);
     if (ch === '"') return parseString();
     if (ch === 't' && text.startsWith('true', pos)) {
       pos += 4;
@@ -182,7 +188,8 @@ export function parseJsonUnique(text: string): unknown {
       pos += 4;
       return null;
     }
-    const numMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(pos));
+    JSON_NUMBER_RE.lastIndex = pos;
+    const numMatch = JSON_NUMBER_RE.exec(text);
     if (numMatch) {
       pos += numMatch[0].length;
       const num = Number(numMatch[0]);
@@ -192,7 +199,7 @@ export function parseJsonUnique(text: string): unknown {
     throw new PreservesError(`unexpected token at ${pos}`);
   };
 
-  const parseArray = (): unknown[] => {
+  const parseArray = (depth: number): unknown[] => {
     pos++; // '['
     const items: unknown[] = [];
     skipWs();
@@ -201,7 +208,7 @@ export function parseJsonUnique(text: string): unknown {
       return items;
     }
     while (true) {
-      items.push(parseValue());
+      items.push(parseValue(depth));
       skipWs();
       if (text[pos] === ',') {
         pos++;
@@ -215,7 +222,7 @@ export function parseJsonUnique(text: string): unknown {
     }
   };
 
-  const parseObject = (): Record<string, unknown> => {
+  const parseObject = (depth: number): Record<string, unknown> => {
     pos++; // '{'
     const obj: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     const seen = new Set<string>();
@@ -234,7 +241,7 @@ export function parseJsonUnique(text: string): unknown {
       skipWs();
       if (text[pos] !== ':') throw new PreservesError(`expected ':' at ${pos}`);
       pos++;
-      obj[key] = parseValue();
+      obj[key] = parseValue(depth);
       skipWs();
       if (text[pos] === ',') {
         pos++;
@@ -248,7 +255,7 @@ export function parseJsonUnique(text: string): unknown {
     }
   };
 
-  const result = parseValue();
+  const result = parseValue(0);
   skipWs();
   if (pos !== len) throw new PreservesError(`trailing characters at ${pos}`);
   return result;

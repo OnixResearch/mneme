@@ -57,6 +57,19 @@ export class MnemeAuthError extends MnemeError {
   }
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (host === 'localhost' || host === '::1' || host === '[::1]') {
+    return true;
+  }
+  const octets = host.split('.');
+  if (octets.length === 4 && octets.every((part) => /^\d+$/.test(part))) {
+    const nums = octets.map(Number);
+    return nums[0] === 127 && nums.every((n) => n >= 0 && n <= 255);
+  }
+  return false;
+}
+
 export class MnemeProtocolError extends MnemeError {
   constructor(message: string) {
     super(message);
@@ -189,7 +202,7 @@ export class MnemeClient {
 
   static http(options: HttpClientOptions): MnemeClient {
     const parsed = new URL(options.url);
-    if (parsed.protocol !== 'http:' || !parsed.hostname) {
+    if (parsed.protocol !== 'http:' || !parsed.hostname || !isLoopbackHost(parsed.hostname)) {
       throw new Error(`url must be a loopback http:// URL, got ${options.url}`);
     }
     const port = parsed.port ? Number(parsed.port) : 80;

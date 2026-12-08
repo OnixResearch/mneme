@@ -592,6 +592,16 @@ class LiveMnemedTest(unittest.TestCase):
                 if proc.stderr is not None:
                     proc.stderr.close()
 
+    def test_http_client_refuses_non_loopback_hosts(self) -> None:
+        with self.assertRaises(ValueError):
+            MnemeClient.http("http://example.com:8080", bearer_token="tok")
+        with self.assertRaises(ValueError):
+            MnemeClient.http("http://192.168.1.5:8080", bearer_token="tok")
+        ok_v4 = MnemeClient.http("http://127.0.0.1:8080", bearer_token="tok")
+        self.assertEqual(ok_v4._http_host, "127.0.0.1")
+        ok_v6 = MnemeClient.http("http://[::1]:8080", bearer_token="tok")
+        self.assertEqual(ok_v6._http_host, "::1")
+
 
 if __name__ == "__main__":
     unittest.main()

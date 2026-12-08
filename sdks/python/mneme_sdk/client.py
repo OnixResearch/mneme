@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import http.client
+import ipaddress
 import itertools
 import json
 from pathlib import Path
@@ -53,6 +54,16 @@ class MnemeTransportError(MnemeError):
 
 class MnemeAuthError(MnemeError):
     """HTTP 401/403 or capability authorization refusal."""
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class MnemeProtocolError(MnemeError):
@@ -119,7 +130,7 @@ class MnemeClient:
         self._http_port: int | None = None
         if http_url is not None:
             parsed = urlparse(http_url)
-            if parsed.scheme != "http" or not parsed.hostname:
+            if parsed.scheme != "http" or not parsed.hostname or not _is_loopback_host(parsed.hostname):
                 raise ValueError(f"http_url must be a loopback http:// URL, got {http_url!r}")
             self._http_host = parsed.hostname
             self._http_port = parsed.port or 80

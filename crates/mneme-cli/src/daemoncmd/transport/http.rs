@@ -454,10 +454,18 @@ fn mcp(
         respond_text(stream, 403, "capability token required");
         return;
     }
-    if let Some(presented) = capability.as_ref()
-        && super::capability::decode_token(&presented.raw).is_err()
+    if capability.is_some()
+        && !http.scopes.iter().any(|scope| {
+            http.policy
+                .authorize(
+                    capability.as_ref(),
+                    scope,
+                    mneme_sync::CapabilityAuthority::ReadOnly,
+                )
+                .is_ok()
+        })
     {
-        respond_text(stream, 403, "invalid capability token");
+        respond_text(stream, 403, "capability token denied");
         return;
     }
     let clock = mneme_store::SystemClock;

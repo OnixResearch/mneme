@@ -669,27 +669,23 @@ fn live_mnemed_rejects_expired_revoked_overscoped_tampered_before_store_access()
     let (status, _) = http_post_mcp(&daemon.http, &daemon.token, None, &compile_alpha)?;
     assert_eq!(status, 403);
 
-    // 2. Expired token -> denied before store access.
-    let (status, body) = http_post_mcp(
+    // 2. Expired token -> HTTP 403 before MCP dispatch or store access.
+    let (status, _) = http_post_mcp(
         &daemon.http,
         &daemon.token,
         Some(&b64_expired),
         &compile_alpha,
     )?;
-    assert_eq!(status, 200);
-    let resp: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(resp["result"]["isError"], true);
+    assert_eq!(status, 403);
 
-    // 3. Tampered token -> denied before store access.
-    let (status, body) = http_post_mcp(
+    // 3. Tampered token -> HTTP 403 before MCP dispatch or store access.
+    let (status, _) = http_post_mcp(
         &daemon.http,
         &daemon.token,
         Some(&b64_tampered),
         &compile_alpha,
     )?;
-    assert_eq!(status, 200);
-    let resp: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(resp["result"]["isError"], true);
+    assert_eq!(status, 403);
 
     // 4. Over-scoped token (read_alpha attempting BETA) -> denied before store access.
     let (status, body) = http_post_mcp(
@@ -822,15 +818,28 @@ fn live_mnemed_rejects_expired_revoked_overscoped_tampered_before_store_access()
     let _ = rev_set.insert(tombstone)?;
     rev_set.save(&rev_path)?;
 
-    let (status, body) = http_post_mcp(
+    let (status, _) = http_post_mcp(
         &daemon.http,
         &daemon.token,
         Some(&b64_read_alpha),
         &compile_alpha,
     )?;
-    assert_eq!(status, 200);
-    let resp: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(resp["result"]["isError"], true);
+    assert_eq!(status, 403);
+
+    // Revoked token is also rejected on non-tool MCP methods (tools/list) with HTTP 403.
+    let tools_list = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/list",
+        "params": {}
+    });
+    let (status, _) = http_post_mcp(
+        &daemon.http,
+        &daemon.token,
+        Some(&b64_read_alpha),
+        &tools_list,
+    )?;
+    assert_eq!(status, 403);
 
     let unix_revoked = unix_call(
         &daemon.socket,

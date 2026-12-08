@@ -55,7 +55,7 @@ impl IrohClient {
     ) -> Result<iroh::endpoint::Connection, super::super::DaemonError> {
         tokio::time::timeout(
             self.io_timeout,
-            self.node.connect(self.target.clone(), super::ALPN),
+            self.node.connect(self.target.id, super::ALPN),
         )
         .await
         .map_err(|_| super::super::DaemonError::new("connect to Iroh daemon timed out"))?

@@ -185,6 +185,7 @@ async fn private_only_endpoint_blocks_public_dns_and_unlisted_relays() -> TestRe
             vault_id: vault_id.clone(),
             scopes: std::collections::BTreeSet::from([cedar.clone()]),
             trusted_roots: std::collections::BTreeSet::new(),
+            require_capability: false,
             policy: super::auth::LivePolicy::InMemory {
                 allowlist: mneme_sync::SharedAllowlist::default(),
                 revocations: mneme_sync::SharedRevocationSet::default(),
@@ -207,6 +208,7 @@ async fn private_only_endpoint_blocks_public_dns_and_unlisted_relays() -> TestRe
             vault_id,
             scopes: std::collections::BTreeSet::from([cedar]),
             trusted_roots: std::collections::BTreeSet::new(),
+            require_capability: false,
             policy: super::auth::LivePolicy::InMemory {
                 allowlist: mneme_sync::SharedAllowlist::default(),
                 revocations: mneme_sync::SharedRevocationSet::default(),
@@ -264,6 +266,7 @@ async fn in_process_two_node_capability_expiry_revocation_and_slow_request() -> 
             vault_id: vault_id.clone(),
             scopes: std::collections::BTreeSet::from([cedar.clone(), oak]),
             trusted_roots: std::collections::BTreeSet::from([server_key.public()]),
+            require_capability: false,
             policy: super::auth::LivePolicy::InMemory {
                 allowlist,
                 revocations: revocations.clone(),
@@ -458,6 +461,129 @@ async fn in_process_two_node_capability_expiry_revocation_and_slow_request() -> 
 
     let _ = rogue.shutdown().await;
     let _ = client.shutdown().await;
+    let _ = server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn require_capability_blocks_allowlisted_peer_without_token_and_merges_extra_revocations()
+-> TestResult<()> {
+    let cedar = scope("cedar")?;
+    let (dir, coordinator, vault_id) = temp_coordinator(std::slice::from_ref(&cedar))?;
+
+    let server_key = iroh::SecretKey::from_bytes(&[41; 32]);
+    let root_key = iroh::SecretKey::from_bytes(&[42; 32]);
+    let peer_key = iroh::SecretKey::from_bytes(&[43; 32]);
+
+    let state_dir = dir.path().join("iroh-state");
+    std::fs::create_dir_all(&state_dir)?;
+    let paths = mneme_sync::SyncPaths::new(&state_dir);
+    let mut allowlist = mneme_sync::PeerAllowlist::new();
+    allowlist.allow(mneme_sync::AllowedPeer {
+        node_id: peer_key.public(),
+        label: Some("allowlisted".to_owned()),
+        allowance: mneme_sync::ScopeAllowance::from_scopes([cedar.clone()]),
+    });
+    allowlist.save(&paths.allowlist_path())?;
+    mneme_sync::RevocationSet::new().save(&paths.revocations_path())?;
+
+    let extra_rev_path = dir.path().join("extra-revocations.json");
+    mneme_sync::RevocationSet::new().save(&extra_rev_path)?;
+
+    let live_policy = super::auth::LivePolicy::open_durable(&paths, Some(&extra_rev_path))
+        .map_err(|error| fail(error.to_string()))?;
+    let clock = std::sync::Arc::new(AtomicClock::new(1_700_000_100));
+
+    let server = super::bind_server(
+        std::sync::Arc::clone(&coordinator),
+        super::ServerConfig {
+            secret_key: server_key,
+            vault_id: vault_id.clone(),
+            scopes: std::collections::BTreeSet::from([cedar.clone()]),
+            trusted_roots: std::collections::BTreeSet::from([root_key.public()]),
+            require_capability: true,
+            policy: live_policy,
+            clock: std::sync::Arc::clone(&clock) as std::sync::Arc<dyn mneme_store::Clock>,
+            discovery: mneme_sync::DiscoveryMode::OfflineLoopback,
+            relay: mneme_sync::RelayPreference::Disabled,
+            bind_addrs: vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
+            io_timeout: std::time::Duration::from_secs(5),
+            work_budget: std::time::Duration::from_secs(5),
+        },
+    )
+    .await
+    .map_err(|error| fail(error.to_string()))?;
+    let target = server.addr();
+
+    // 1. Even though peer_key is on peers.json, require_capability blocks tokenless requests with 403.
+    let no_cap_client = super::client::IrohClient::new(super::client::ClientConfig {
+        secret_key: peer_key.clone(),
+        target: target.clone(),
+        relay: mneme_sync::RelayPreference::Disabled,
+        bind_addrs: vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
+        capability_header: None,
+        io_timeout: std::time::Duration::from_secs(5),
+    })
+    .await
+    .map_err(|error| fail(error.to_string()))?;
+    let blocked = no_cap_client
+        .health()
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+    assert_eq!(blocked.status, 403);
+    assert_eq!(status_counters(&coordinator), (0, 0, 0));
+
+    // 2. Valid token issued by --capability-root succeeds.
+    let token = mneme_sync::CapabilityToken::grant(
+        &root_key,
+        mneme_sync::GrantRequest {
+            vault_id: vault_id.clone(),
+            subject: peer_key.public(),
+            scope: mneme_sync::CapabilityScope::from_scopes([cedar])?,
+            authority: mneme_sync::CapabilityAuthority::ReadOnly,
+            issued_at_secs: 1_700_000_000,
+            expires_at_secs: 1_700_001_000,
+            max_delegation_depth: 1,
+        },
+    )?;
+    let cap_header =
+        super::auth::encode_capability_header(&token).map_err(|error| fail(error.to_string()))?;
+    let cap_client = super::client::IrohClient::new(super::client::ClientConfig {
+        secret_key: peer_key,
+        target,
+        relay: mneme_sync::RelayPreference::Disabled,
+        bind_addrs: vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0))],
+        capability_header: Some(cap_header),
+        io_timeout: std::time::Duration::from_secs(5),
+    })
+    .await
+    .map_err(|error| fail(error.to_string()))?;
+    let ok_resp = cap_client
+        .health()
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+    assert_eq!(ok_resp.status, 200);
+
+    // 3. Revoking in the extra --revocations file immediately blocks subsequent Iroh requests with 403.
+    let mut rev_set = mneme_sync::RevocationSet::new();
+    let tombstone = mneme_sync::RevocationTombstone::issue(
+        &root_key,
+        &vault_id,
+        token.root_id().ok_or_else(|| fail("missing root id"))?,
+        1_700_000_120,
+        Some("revoked via --revocations"),
+    )?;
+    let _ = rev_set.insert(tombstone)?;
+    rev_set.save(&extra_rev_path)?;
+
+    let revoked_resp = cap_client
+        .health()
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+    assert_eq!(revoked_resp.status, 403);
+
+    let _ = no_cap_client.shutdown().await;
+    let _ = cap_client.shutdown().await;
     let _ = server.shutdown().await;
     Ok(())
 }

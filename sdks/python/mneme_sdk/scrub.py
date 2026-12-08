@@ -40,12 +40,12 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     ("bearer_header", re.compile(r"(?i)(Authorization\s*:\s*Bearer\s+)([^\s'\",;]+)")),
     ("basic_auth_header", re.compile(r"(?i)(Authorization\s*:\s*Basic\s+)([A-Za-z0-9+/=]{8,})")),
-    ("url_credentials", re.compile(r"(https?://[^/\s:@]+:)([^/\s@]+)(@)")),
+    ("url_credentials", re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")),
     ("run_secrets_path", re.compile(r"(?:/run/secrets(?:/[^\s'\"`,;)]*)?|/etc/secrets(?:/[^\s'\"`,;)]*)?)")),
     (
         "secret_assignment",
         re.compile(
-            r"(?i)(\b[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH_KEY)[A-Z0-9_]*\s*[:=]\s*['\"]?)([^\s'\",;}{]+)(['\"]?)"
+            r"(?i)(\b[A-Z0-9_]*(?:SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH_KEY)[A-Z0-9_]*\s*[:=]\s*)(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([^\s'\",;}{]+))"
         ),
     ),
 )
@@ -102,8 +102,18 @@ def scrub_text(
     out = text
 
     for category, pattern in _SECRET_PATTERNS:
-        if category in ("aws_secret_access_key", "secret_assignment"):
+        if category == "aws_secret_access_key":
             out, count = pattern.subn(rf"\1{REDACTED}\3", out)
+        elif category == "secret_assignment":
+            def _replace_secret(match: re.Match[str]) -> str:
+                prefix = match.group(1)
+                if match.group(2) is not None:
+                    return f'{prefix}"{REDACTED}"'
+                if match.group(3) is not None:
+                    return f"{prefix}'{REDACTED}'"
+                return f"{prefix}{REDACTED}"
+
+            out, count = pattern.subn(_replace_secret, out)
         elif category in ("bearer_header", "basic_auth_header"):
             out, count = pattern.subn(rf"\1{REDACTED}", out)
         elif category == "url_credentials":

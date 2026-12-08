@@ -356,6 +356,40 @@ class HarnessBehaviorTest(unittest.TestCase):
                 if proc.stderr is not None:
                     proc.stderr.close()
 
+    def test_scrubs_non_http_url_creds_and_quoted_spaced_secrets_and_malformed_timeout(self) -> None:
+        from mneme_sdk.scrub import scrub_text
+
+        sample = 'conn=postgres://alice:s3cr3tpass@db.internal:5432/app PASSWORD="my spaced secret"'
+        scrubbed = scrub_text(sample)
+        self.assertNotIn("s3cr3tpass", scrubbed)
+        self.assertNotIn("my spaced secret", scrubbed)
+        self.assertIn("[REDACTED]", scrubbed)
+
+        hook_script = HOOKS_DIR / "mneme_hook.py"
+        env = dict(os.environ)
+        env["MNEME_HOOK_ENABLED"] = "1"
+        env["MNEME_HOOK_TIMEOUT_MS"] = "not-a-number"
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(hook_script),
+                "session-start",
+                "--harness",
+                "omp",
+                "--socket",
+                "/tmp/mneme-nonexistent-malformed-timeout.sock",
+                "--scope",
+                "project:alpha",
+            ],
+            input="{}",
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(json.loads(res.stdout)["status"], ("skipped", "fail_open"))
+
 
 if __name__ == "__main__":
     unittest.main()

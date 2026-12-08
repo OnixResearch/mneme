@@ -90,6 +90,7 @@ struct ServerConfig {
     vault_id: String,
     scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
     trusted_roots: std::collections::BTreeSet<iroh::EndpointId>,
+    require_capability: bool,
     policy: auth::LivePolicy,
     clock: std::sync::Arc<dyn mneme_store::Clock>,
     discovery: mneme_sync::DiscoveryMode,
@@ -157,6 +158,7 @@ async fn bind_server(
         config.vault_id,
         config.scopes,
         trusted_roots,
+        config.require_capability,
         config.policy,
         config.clock,
     );
@@ -198,12 +200,25 @@ pub(super) fn start(
     let paths = mneme_sync::SyncPaths::new(&state_dir);
     let secret_key = mneme_sync::load_or_create_secret_key(&paths.identity_path())
         .map_err(|error| super::DaemonError::new(format!("load Iroh identity: {error}")))?;
-    let vault_id = resolve_vault_id(coordinator.workspace_root(), &paths)?;
-    let live_policy = auth::LivePolicy::open_durable(&paths)?;
+    let vault_id = match args.capability_vault.as_deref().map(str::trim) {
+        Some(vault) if !vault.is_empty() => vault.to_owned(),
+        Some(_) => {
+            return Err(super::DaemonError::new(
+                "--capability-vault must not be empty",
+            ));
+        }
+        None => resolve_vault_id(coordinator.workspace_root(), &paths)?,
+    };
+    let live_policy = auth::LivePolicy::open_durable(&paths, args.revocations.as_deref())?;
     let mut trusted_roots = std::collections::BTreeSet::new();
     for raw_root in &args.iroh_trusted_roots {
         let root = mneme_sync::parse_endpoint_id(raw_root)
             .map_err(|error| super::DaemonError::new(format!("--iroh-trusted-root: {error}")))?;
+        trusted_roots.insert(root);
+    }
+    for raw_root in &args.capability_roots {
+        let root = mneme_sync::parse_endpoint_id(raw_root)
+            .map_err(|error| super::DaemonError::new(format!("--capability-root: {error}")))?;
         trusted_roots.insert(root);
     }
     let io_timeout = args
@@ -215,6 +230,7 @@ pub(super) fn start(
         vault_id,
         scopes,
         trusted_roots,
+        require_capability: args.require_capability,
         policy: live_policy,
         clock: std::sync::Arc::new(mneme_store::SystemClock),
         discovery: mneme_sync::DiscoveryMode::OfflineLoopback,
@@ -597,6 +613,10 @@ impl McpHttpHandler {
         let authorizer = self.authorizer.clone();
         let scopes = grant.scopes;
         let token = grant.token;
+        let check_coordinator = std::sync::Arc::clone(&coordinator);
+        let check_authorizer = authorizer.clone();
+        let check_scopes = scopes.clone();
+        let check_token = token.clone();
         let (sub_status_tx, sub_status_rx) =
             tokio::sync::oneshot::channel::<Result<(), &'static str>>();
 
@@ -660,6 +680,24 @@ impl McpHttpHandler {
         }
 
         while let Some(chunk) = rx.recv().await {
+            // Re-verify live peer capability/allowlist and session grants immediately
+            // before writing every buffered SSE chunk so revocations take effect
+            // without draining buffered events.
+            let still_authorized = tokio::task::spawn_blocking({
+                let coordinator = std::sync::Arc::clone(&check_coordinator);
+                let authorizer = check_authorizer.clone();
+                let scopes = check_scopes.clone();
+                let token = check_token.clone();
+                move || {
+                    scopes.iter().any(|scope| coordinator.admit(scope).is_ok())
+                        && authorizer.recheck_live(remote, token.as_ref())
+                }
+            })
+            .await
+            .unwrap_or(false);
+            if !still_authorized {
+                break;
+            }
             let write =
                 tokio::time::timeout(self.io_timeout, send.write_all(chunk.as_bytes())).await;
             match write {
