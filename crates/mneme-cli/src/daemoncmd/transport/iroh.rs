@@ -148,7 +148,7 @@ async fn bind_server(
     let authorizer = auth::Authorizer::new(
         config.vault_id,
         config.scopes,
-        trusted_roots.clone(),
+        trusted_roots,
         config.require_capability,
         config.policy,
         std::sync::Arc::clone(&config.clock),
@@ -166,7 +166,7 @@ async fn bind_server(
         secret_key: config.secret_key,
         allowlist: mneme_sync::SharedAllowlist::default(),
         revocations: mneme_sync::SharedRevocationSet::default(),
-        trusted_roots,
+        trusted_roots: std::collections::BTreeSet::new(),
         clock: config.clock,
         discovery: config.discovery,
         relay: config.relay,

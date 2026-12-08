@@ -10,7 +10,7 @@
 //! path ([`invalidate_content_caches`]) before any newer read may start.
 //!
 //! An answer is installed only for the read it was started under, under the
-//! pinned engine's (`mneme-core@0819287`) read-only
+//! pinned engine's (`mneme-core@aab5be1`) read-only
 //! [`mneme_store::Workspace::custody_guard`] acquired on a fresh handle
 //! ([`mneme_desktop::model::views::epistemics::recheck_guarded`]), which
 //! orders restore markers, portable retention merges, key punctures and

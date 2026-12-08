@@ -44,7 +44,7 @@
 //!
 //! These are bounds on what the view admits and discloses (output and
 //! collection caps), not on engine I/O. Under the pinned engine
-//! (`mneme-core@0819287`), the store's on-demand `SnapshotHandle` membership
+//! (`mneme-core@aab5be1`), the store's on-demand `SnapshotHandle` membership
 //! carries no scope, so scoped collection still uses `snapshot_at` (which
 //! loads and decodes every record of the snapshot before returning) and
 //! `record_histories_of` (which loads every retained revision of each admitted

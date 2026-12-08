@@ -28,7 +28,7 @@
 //! Every handle is opened strictly read-only
 //! ([`mneme_store::Workspace::open_read_only_with_cache`]): no migration, no
 //! participant registration, no lock-file creation. Under the pinned engine
-//! (`mneme-core@0819287`), [`mneme_store::Workspace::custody_guard`] opens
+//! (`mneme-core@aab5be1`), [`mneme_store::Workspace::custody_guard`] opens
 //! the existing lock file read-only and holds the shared workspace lock while
 //! reading live custody state from disk, ordering restore markers
 //! (`open_restored`), portable retention merges, key punctures and

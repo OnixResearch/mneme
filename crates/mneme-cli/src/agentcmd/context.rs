@@ -324,7 +324,7 @@ fn record_uncompiled_coverage(ledger: &mut Ledger) {
 /// Lexical plus graph recall against exactly the pinned revision, through the
 /// already-pinned read-only handle.
 ///
-/// Engine boundary (`mneme-core@0819287`): `mneme_recall::Service` takes a
+/// Engine boundary (`mneme-core@aab5be1`): `mneme_recall::Service` takes a
 /// workspace, not a view, and builds its own global snapshot of the pinned
 /// revision (`engine.rs` `pinned_view`). It loads and verifies every record
 /// envelope, charges the full retained history to its work budget and
