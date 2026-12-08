@@ -65,3 +65,64 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(u16, u32, u64), String> {
     let samples = u64::try_from(samples).map_err(|error| error.to_string())?;
     Ok((channels, sample_rate, samples))
 }
+
+/// Decoded mono PCM samples for local deterministic acoustic analysis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedPcm {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub samples: Vec<f32>,
+}
+
+/// Decode an audio original into bounded mono `f32` samples at its native sample rate.
+pub fn mono_samples(bytes: &[u8]) -> Result<DecodedPcm, String> {
+    if bytes.len() > super::MAX_AUDIO_BYTES {
+        return Err(format!(
+            "the audio is larger than the {}-byte bound",
+            super::MAX_AUDIO_BYTES
+        ));
+    }
+    let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec()))
+        .map_err(|error| format!("the audio cannot be decoded: {error}"))?;
+    let channels = rodio::Source::channels(&decoder).get();
+    let sample_rate = rodio::Source::sample_rate(&decoder).get();
+    if channels == 0 || channels > super::MAX_AUDIO_CHANNELS {
+        return Err(format!(
+            "the audio has {channels} channels; 1 to {} are admitted",
+            super::MAX_AUDIO_CHANNELS
+        ));
+    }
+    if sample_rate == 0 {
+        return Err("the audio declares no sample rate".to_owned());
+    }
+    let max_frames = u128::from(super::MAX_AUDIO_MS)
+        .saturating_mul(u128::from(sample_rate))
+        .checked_div(super::MS_PER_SECOND)
+        .and_then(|frames| usize::try_from(frames).ok())
+        .ok_or("the audio declares no sample rate")?;
+    let channel_count = usize::from(channels);
+    let mut mono = Vec::new();
+    let mut frame_sum = 0.0_f32;
+    let mut channel_index = 0_usize;
+    let channel_scale = f32::from(channels);
+    for sample in decoder {
+        frame_sum += sample;
+        channel_index += 1;
+        if channel_index == channel_count {
+            if mono.len() >= max_frames {
+                return Err("the audio is longer than four hours".to_owned());
+            }
+            mono.push(frame_sum / channel_scale);
+            frame_sum = 0.0;
+            channel_index = 0;
+        }
+    }
+    if mono.is_empty() {
+        return Err("the audio holds no sound".to_owned());
+    }
+    Ok(DecodedPcm {
+        sample_rate,
+        channels,
+        samples: mono,
+    })
+}

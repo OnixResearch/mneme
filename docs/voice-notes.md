@@ -173,6 +173,42 @@ queued with nothing published; stopped during a unit, it is stopped and
 continues later. A forgotten original is not transcribed, and an original in
 another scope is refused.
 
+## Speaker diarization and meeting-memory proposals
+
+Once an audio original has timed recognized passages, the Media tab offers an
+opt-in local speaker diarization stage (**Diarize speakers**) with zero external
+dependencies:
+
+- **Deterministic local acoustic clustering.** Each timed segment's exact PCM
+  interval is analyzed in 20 ms Hann windows (10 ms hop) to compute a bounded
+  12-dimensional voiceprint (weighted log fundamental frequency `F0`, pitch
+  spread, zero-crossing rate, spectral centroid, 85% spectral rolloff, voicing
+  strength, and 6 relative formant-band log energies). Segments are clustered by
+  cosine similarity with deterministic prototype seeding and bounded centroid
+  refinement, then canonically labeled in chronological order of first
+  appearance (`Speaker 1`, `Speaker 2`, …).
+- **Durable derived metadata.** Diarization clusters and turns are stored as a
+  derived source revision (`Acquisition::Derived`, `derived-from` pinned to the
+  exact audio capture revision) with every turn pinned to its exact
+  `(audio_source_revision, start_tick, end_tick, time_base, channel)` interval.
+  Raw audio bytes and the immutable machine transcript/diarization are never
+  overwritten.
+- **Speaker-to-Entity binding and in-place correction.** Each speaker cluster
+  can be bound to an in-scope Mneme `Entity` by canonical label, entity alias,
+  note alias, or record id. Individual turns can be jumped to for exact-span
+  playback (**▶ Play**), reassigned to another speaker in place, or corrected
+  in place (creating a new `Acquisition::Corrected` transcript revision while
+  retaining the machine original).
+- **Meeting-memory proposal extraction.** **Extract proposals** scans completed
+  diarized turns for structured action items (`meeting-action-item`), decisions
+  (`meeting-decision`), and speaker-attributed claims (`meeting-claim`), and
+  commits them into the workspace Inbox strictly as `Lifecycle::Proposed`
+  assertions (never auto-promoted). Every proposed record cites an `Evidence`
+  record pinned to the exact `(audio_source_revision, start_tick, end_tick)`
+  audio span and linked to the speaker `Entity` (when bound), obeys scope
+  isolation, and propagates forgetting barriers when either the voice note or
+  the audio original is forgotten.
+
 ## Qualification
 
 Measured on 2026-11-17 on an AMD Zen 4 workstation (32 hardware threads) with
@@ -235,9 +271,9 @@ them against the pinned hashes.
   Such a stretch is not published, so a few real words may be missing where
   it happened; transcribing again with another unit length usually recovers
   them.
-- **Not covered.** Live dictation while recording, speaker separation,
-  per-word highlighting during playback, and acceleration other than the CPU
-  backend measured above.
+- **Not covered.** Live dictation while recording, overlapping cross-talk
+  source separation, per-word highlighting during playback, and acceleration
+  other than the CPU backend measured above.
 - **Recording.** The default input is the system's; there is no device
   choice. A recording is held to the import bounds when it is committed.
 - **Android.** Recording, import, transcription and playback are desktop
