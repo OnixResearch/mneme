@@ -16,22 +16,26 @@
 //!   added, must still be what the root path names at the fence;
 //! - a `keytree/` present at the pin is watched for the same entry changes,
 //!   and for content and metadata changes, on both the scope's key file and
-//!   that key file's SQLite write-ahead log (`-wal`). When the scope's key
-//!   file is already present at arming, the witness holds one quiescent
-//!   SQLite connection to it (initialized before the directory watch is
-//!   added) so the engine's own key reads reuse the open WAL instead of
-//!   creating and unlinking `-wal`; every entry, content, or metadata event
-//!   on `-wal` (including a pre-populated WAL linked in with `CREATE` and
-//!   unlinked with `DELETE`) therefore revokes publication. Other entries
-//!   (other scopes' keys, the shared-memory index) are not key material of
-//!   this scope;
+//!   that key file's SQLite write-ahead log (`-wal`). The pinned engine
+//!   (`mneme-core@0819287`) reads a key tree only through
+//!   `PuncturableTree::open_existing_read_only`, which never writes it: with
+//!   no `-wal`, or an empty one, it opens the key file `immutable=1` and
+//!   touches no sidecar at all, and with a non-empty `-wal` it opens
+//!   read-only, which never creates, writes or unlinks `-wal`. An ordinary
+//!   key read therefore emits no `-wal` event, so the witness holds no
+//!   connection of its own and opens no key file before its watches are
+//!   added, and every entry, content or metadata event on `-wal` (`CREATE`,
+//!   `DELETE`, `MODIFY`, `ATTRIB` and either half of a rename, including a
+//!   populated WAL hard-linked in and unlinked again) revokes publication.
+//!   Other entries (other scopes' keys, the shared-memory index) are not key
+//!   material of this scope;
 //! - a key file (and its `-wal`, when present at the pin) is watched by inode
 //!   for content and metadata changes, so a write through another link is
 //!   seen too.
 //!
-//! `IN_CLOSE_WRITE` is deliberately not watched: the engine opens a key
-//! file read-write even to read it, so closing it reports `IN_CLOSE_WRITE`
-//! without any change, while every content change reports `IN_MODIFY`.
+//! `IN_CLOSE_WRITE` is deliberately not watched: closing a key file opened
+//! read-write reports it whether or not anything changed, while every
+//! content change reports `IN_MODIFY`.
 //!
 //! A failed setup, a queue overflow, a removed watch, an event for a watch
 //! the witness did not add, a read error, more than `MAX_WITNESS_EVENTS`
@@ -46,10 +50,6 @@ pub(super) struct Witness {
     directory_watch: Option<i32>,
     key_name: std::ffi::OsString,
     log_name: std::ffi::OsString,
-    /// Keeps SQLite's WAL attached across the pinned read whenever the scope's
-    /// key file already existed at arming, so ordinary key reads never create
-    /// or unlink `-wal` and every `-wal` event revokes publication.
-    _held_tree: Option<mneme_store::keytree::PuncturableTree>,
 }
 
 /// Most queued events one drain reads before refusing rather than reading
@@ -99,10 +99,6 @@ impl Witness {
     ) -> Result<Self, mneme_api::ApiError> {
         let directory = root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
         let key_path = mneme_store::keytree::db_path(root, scope);
-        // Hold the existing key tree open BEFORE arming watches so attaching
-        // SQLite's WAL happens before observation starts and ordinary reads
-        // during the pin never emit `-wal` CREATE/DELETE events.
-        let held_tree = hold_key_tree(root, &directory, &key_path, scope)?;
         let flags =
             rustix::fs::inotify::CreateFlags::NONBLOCK | rustix::fs::inotify::CreateFlags::CLOEXEC;
         let inotify = rustix::fs::inotify::init(flags).map_err(|_| super::keys_withheld())?;
@@ -145,7 +141,6 @@ impl Witness {
             directory_watch,
             key_name,
             log_name,
-            _held_tree: held_tree,
         })
     }
 
@@ -206,37 +201,6 @@ impl Witness {
     }
 }
 
-/// When `directory` is a real directory holding a regular key file for `scope`,
-/// open one quiescent SQLite handle and issue a read so SQLite attaches its
-/// `-wal` before inotify watches are armed. Symlinks, special files, or
-/// unreadable key files fail closed.
-fn hold_key_tree(
-    root: &std::path::Path,
-    directory: &std::path::Path,
-    key_path: &std::path::Path,
-    scope: &mneme_core::ScopeId,
-) -> Result<Option<mneme_store::keytree::PuncturableTree>, mneme_api::ApiError> {
-    match std::fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        _ => return Err(super::keys_withheld()),
-    }
-    match std::fs::symlink_metadata(key_path) {
-        Ok(metadata) if metadata.file_type().is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        _ => return Err(super::keys_withheld()),
-    }
-    let Some(tree) = mneme_store::keytree::PuncturableTree::open_existing(root, scope)
-        .map_err(|_| super::keys_withheld())?
-    else {
-        return Ok(None);
-    };
-    let _count = tree
-        .subtree_key_count()
-        .map_err(|_| super::keys_withheld())?;
-    Ok(Some(tree))
-}
-
 /// A watch on `path`, or `None` when nothing is there to watch; any other
 /// failure refuses.
 fn optional_watch(
@@ -291,9 +255,10 @@ mod tests {
         Ok((scope, witness, custody))
     }
 
-    /// A key read through the engine, as a pinned decryption performs it.
+    /// A key read through the engine, as a pinned decryption performs it
+    /// (`mneme_store::payload::decrypt_enc_frame`).
     fn read_key(root: &std::path::Path, scope: &mneme_core::ScopeId) -> TestResult {
-        let tree = mneme_store::keytree::PuncturableTree::open_existing(root, scope)?;
+        let tree = mneme_store::keytree::PuncturableTree::open_existing_read_only(root, scope)?;
         let count = tree.map(|tree| tree.subtree_key_count()).transpose()?;
         assert!(count.is_some(), "the key file was read");
         Ok(())
@@ -310,6 +275,23 @@ mod tests {
         root.join(mneme_store::keytree::KEYTREE_DIRECTORY)
     }
 
+    /// The entry names of `directory`, sorted.
+    fn entries(directory: &std::path::Path) -> Result<Vec<std::ffi::OsString>, std::io::Error> {
+        let mut names = std::fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<Vec<_>, _>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    /// Set the Unix permission bits of `path` to `mode`.
+    fn chmod(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+        std::fs::set_permissions(
+            path,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode),
+        )
+    }
+
     /// Positive control: an unencrypted scope whose key tree stays absent
     /// throughout the read is served.
     #[test]
@@ -324,7 +306,8 @@ mod tests {
     }
 
     /// Positive control: an encrypted scope whose key file is read, and
-    /// otherwise left as it was, during the read is served.
+    /// otherwise left as it was, during the read is served, and the reads
+    /// leave no SQLite sidecar behind in a writable key tree (M1).
     #[test]
     fn an_unchanged_encrypted_key_read_keeps_the_witness_quiet() -> TestResult {
         let temp = tempfile::tempdir()?;
@@ -336,11 +319,57 @@ mod tests {
             Ok(())
         })?;
         assert!(custody.encrypted);
+        let before = entries(&keytree(&root))?;
         read_key(&root, &scope)?;
         read_key(&root, &scope)?;
+        assert_eq!(
+            entries(&keytree(&root))?,
+            before,
+            "a key read added a sidecar"
+        );
         super::super::require_custody(&root, &scope, &custody)?;
         witness.require_quiet(&root)?;
         Ok(())
+    }
+
+    /// M1: a read-only key tree (`0555` directory, `0444` key file) is armed,
+    /// read and served without creating any sidecar, and the witness stays
+    /// quiet. No key file is opened before the watches are added (M2).
+    #[test]
+    fn a_read_only_encrypted_key_tree_is_served_without_sidecars() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "confidential")?;
+        drop(mneme_store::Workspace::create(
+            &root,
+            crate::workspace_config(),
+        )?);
+        drop(mneme_store::keytree::PuncturableTree::open_or_init(
+            &root, &scope,
+        )?);
+        let key_path = mneme_store::keytree::db_path(&root, &scope);
+        chmod(&key_path, 0o444)?;
+        chmod(&keytree(&root), 0o555)?;
+        let served = (|| -> TestResult {
+            let before = entries(&keytree(&root))?;
+            let witness = super::Witness::arm(&root, &scope)?;
+            let reader = mneme_store::Workspace::open_read_only(&root, crate::workspace_config())?;
+            let custody = super::super::Custody::read(&reader, &scope)?;
+            assert!(custody.encrypted);
+            read_key(&root, &scope)?;
+            read_key(&root, &scope)?;
+            super::super::require_custody(&root, &scope, &custody)?;
+            witness.require_quiet(&root)?;
+            assert_eq!(
+                entries(&keytree(&root))?,
+                before,
+                "a key read added a sidecar"
+            );
+            Ok(())
+        })();
+        chmod(&keytree(&root), 0o755)?;
+        chmod(&key_path, 0o644)?;
+        served
     }
 
     /// B1: an empty key tree present at the pin, swapped for a tree holding
@@ -419,8 +448,8 @@ mod tests {
     }
 
     /// B1: a populated WAL staged outside the key tree and renamed over the
-    /// scope's active `-wal` entry during the read is refused by the witness
-    /// (as well as by the custody manifest when timestamps change).
+    /// scope's `-wal` entry during the read and removed again is refused by
+    /// the witness, although both endpoint manifests match.
     #[test]
     fn a_staged_wal_renamed_into_the_key_tree_during_the_read_is_refused() -> TestResult {
         let temp = tempfile::tempdir()?;
@@ -434,24 +463,11 @@ mod tests {
         let staged = temp.path().join("staged.wal");
         std::fs::write(&staged, b"staged-wal-payload")?;
         let wal = keytree(&root).join(&witness.log_name);
-        let backup = temp.path().join("original.wal");
-        let had_wal = wal.exists();
-        if had_wal {
-            std::fs::rename(&wal, &backup)?;
-        }
+        assert!(!wal.exists(), "a quiescent key tree has no -wal");
         std::fs::rename(&staged, &wal)?;
         std::fs::remove_file(&wal)?;
-        if had_wal {
-            std::fs::rename(&backup, &wal)?;
-        }
-        // Renaming over the held `-wal` updates its ctime so custody already
-        // refuses, and the witness independently refuses on MOVED_TO/DELETE.
-        assert_eq!(
-            super::super::require_custody(&root, &scope, &custody)
-                .err()
-                .map(|error| error.code),
-            Some(mneme_api::ApiErrorCode::Denied)
-        );
+        // The endpoint manifests alone cannot tell this read apart.
+        super::super::require_custody(&root, &scope, &custody)?;
         assert_eq!(
             refusal(&witness, &root),
             Some(mneme_api::ApiErrorCode::Denied)
@@ -481,20 +497,86 @@ mod tests {
         Ok(())
     }
 
+    /// m1, end to end: a real WAL, holding a puncture committed against a
+    /// copy of the scope's key file, is hard-linked in as the scope's
+    /// `-wal`, a key read through the engine sees the injected puncture, and
+    /// the WAL is unlinked again before the fence. The key file and the
+    /// directory listing end as they began, so the custody manifests match,
+    /// and the witness refuses.
+    #[test]
+    fn a_real_hard_linked_wal_read_and_unlinked_during_the_read_is_refused() -> TestResult {
+        const INJECTED_SLOT: u32 = 5;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        let (scope, witness, custody) = armed(&root, "confidential", |scope| {
+            drop(mneme_store::keytree::PuncturableTree::open_or_init(
+                &root, scope,
+            )?);
+            Ok(())
+        })?;
+        let key_path = mneme_store::keytree::db_path(&root, &scope);
+        let before = entries(&keytree(&root))?;
+        // A writer on a copy of the key file leaves its committed puncture
+        // in its open WAL.
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(keytree(&other))?;
+        std::fs::copy(&key_path, mneme_store::keytree::db_path(&other, &scope))?;
+        let mut writer = mneme_store::keytree::PuncturableTree::open_existing(&other, &scope)?
+            .ok_or("the copied key file opens")?;
+        writer.puncture_slot(INJECTED_SLOT, 1)?;
+        let staged = keytree(&other).join(&witness.log_name);
+        assert!(
+            std::fs::metadata(&staged)?.len() > 0,
+            "the writer's WAL holds the puncture"
+        );
+        let wal = keytree(&root).join(&witness.log_name);
+        std::fs::hard_link(&staged, &wal)?;
+        let reader = mneme_store::keytree::PuncturableTree::open_existing_read_only(&root, &scope)?
+            .ok_or("the key file opens")?;
+        assert!(
+            reader.is_punctured(INJECTED_SLOT)?,
+            "the key read used the injected WAL"
+        );
+        drop(reader);
+        std::fs::remove_file(&wal)?;
+        // A read-only reader may leave its shared-memory index behind; it is
+        // not key material, and removing it restores the listing.
+        for name in entries(&keytree(&root))? {
+            if !before.contains(&name) {
+                std::fs::remove_file(keytree(&root).join(name))?;
+            }
+        }
+        drop(writer);
+        assert_eq!(entries(&keytree(&root))?, before);
+        super::super::require_custody(&root, &scope, &custody)?;
+        assert_eq!(
+            refusal(&witness, &root),
+            Some(mneme_api::ApiErrorCode::Denied)
+        );
+        Ok(())
+    }
+
     /// B1: modifying the scope's held `-wal` through a second hard link
     /// outside `keytree/` is refused via the inode watch on `-wal`.
     #[test]
     fn a_write_through_a_second_hard_link_to_the_wal_is_refused() -> TestResult {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("workspace");
+        // A writer holding the key file open keeps its `-wal` present at
+        // arming, so the witness watches that inode.
+        let mut writer = None;
         let (_scope, witness, _custody) = armed(&root, "confidential", |scope| {
             drop(mneme_store::keytree::PuncturableTree::open_or_init(
                 &root, scope,
             )?);
+            let tree = mneme_store::keytree::PuncturableTree::open_existing(&root, scope)?
+                .ok_or("the key file opens")?;
+            tree.subtree_key_count()?;
+            writer = Some(tree);
             Ok(())
         })?;
         let wal = keytree(&root).join(&witness.log_name);
-        assert!(wal.exists(), "held key tree keeps -wal present");
+        assert!(wal.exists(), "the open writer keeps -wal present");
         let alias = temp.path().join("wal-alias");
         std::fs::hard_link(&wal, &alias)?;
         std::fs::write(&alias, b"tampered-wal-bytes")?;
@@ -502,6 +584,7 @@ mod tests {
             refusal(&witness, &root),
             Some(mneme_api::ApiErrorCode::Denied)
         );
+        drop(writer);
         Ok(())
     }
 }

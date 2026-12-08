@@ -27,16 +27,16 @@
 //! server holds the fence through writing the response frame, no forget
 //! can commit.
 //!
-//! Engine boundary (`mneme-core@50aa72f`): the store offers no scoped
-//! snapshot or membership query, so `snapshot_at` loads and verifies every
-//! record envelope of the revision before the scope filter runs, in one
-//! noninterruptible engine call; an unavailable foreign payload can
-//! therefore fail a scoped pin. Work is charged only for scoped records, so
-//! foreign record counts never spend a caller's budget, but the wall-clock
-//! deadline still covers that load. Everything after it is host-bounded:
-//! each scoped record, and every value node the withholding walk visits, is
-//! charged before it is read. Scoped membership before payload loads is
-//! tracked for Wave 3 `mneme-core`.
+//! Engine boundary (`mneme-core@0819287`): the store's on-demand
+//! `SnapshotHandle` reads records by identity, kind or identity range, but
+//! its membership carries no scope, so a scoped pin still uses
+//! `snapshot_at`, which loads and verifies every record envelope of the
+//! revision before the scope filter runs, in one noninterruptible engine
+//! call; an unavailable foreign payload can therefore fail a scoped pin.
+//! Work is charged only for scoped records, so foreign record counts never
+//! spend a caller's budget, but the wall-clock deadline still covers that
+//! load. Everything after it is host-bounded: each scoped record, and every
+//! value node the withholding walk visits, is charged before it is read.
 
 mod notify;
 
@@ -95,9 +95,9 @@ enum KeyTree {
     /// observations is the witness's to vouch for.
     Absent,
     /// The directory's own `(device, inode)` identity and every key file in
-    /// name order. Its own change stamps are not part of it: a key read
-    /// creates and removes SQLite sidecar files there, which a quiescent
-    /// reader never leaves behind.
+    /// name order. Its own change stamps are not part of it: a key read over
+    /// a non-empty `-wal` may add SQLite's shared-memory index there, which
+    /// is not key material; the `-wal` itself is the witness's to vouch for.
     Present {
         identity: (u64, u64),
         files: Vec<(std::ffi::OsString, FileStamp)>,
@@ -493,26 +493,35 @@ impl Snapshot {
         let lock = std::fs::File::open(root.join(mneme_store::coordinator::LOCK_FILE))
             .map_err(|_| fence_unavailable())?;
         acquire_shared(&lock)?;
-        // Lock boundary. Erasure barriers (forget, retention commits) take
-        // this lock exclusively, so none can commit while the fence is held.
-        // Pinned `mneme-core@50aa72f` `Workspace::open_restored()` and direct
-        // `apply_key_puncture_barrier()` do not yet acquire the exclusive
-        // publication lock (tracked for Wave 3 `mneme-core`); every condition
-        // they change (restore pending, generation, suppression digest, the
-        // scope's key punctures, the key files) is checked here, under the
-        // shared lock, before any byte is written.
+        // Lock boundary. In the pinned `mneme-core@0819287` the engine
+        // writers that revoke a result take this lock exclusively: erasure
+        // barriers (forget, retention commits), `Workspace::open_restored()`
+        // writing its restore marker, `apply_key_puncture_barrier()` from
+        // before the key tree changes until its barrier row commits, and the
+        // portable retention merge. None of them can land while the fence is
+        // held, and every condition they change (restore pending,
+        // generation, suppression digest, the scope's key punctures, the key
+        // files) is checked here, under the shared lock, before any byte is
+        // written.
+        //
+        // `Workspace::custody_guard` is not used in place of these checks:
+        // it waits for the lock without a deadline, refuses a scope with any
+        // recorded puncture (where a pin serves the scope's remaining records
+        // while its punctures are unchanged), and does not compare the
+        // suppression digest, the puncture list or the key-tree manifest
+        // with the pin's, all of which `require_custody` does.
         //
         // Key availability is bound separately: a key tree removed or
         // rewritten after the pin, even with an unchanged ledger, withholds
         // the result already decrypted under it, an encrypted scope is never
         // served without its key file, and the witness drained last refuses
-        // any change to the `keytree/` entry or the scope's key file since
-        // the pin, however it was undone. A nonparticipating writer that
-        // changes the key files after this drain, while the fence is held,
-        // remains the tracked Wave 3 window above, as does a scope the
-        // engine no longer reports encrypted because its key file was
-        // deleted outside the engine before the pin: the pinned ledger
-        // records no per-scope encryption state.
+        // any change to the `keytree/` entry, the scope's key file or its
+        // `-wal` since the pin, however it was undone. Two windows remain
+        // outside the engine's lock: a process that edits the key files
+        // directly, not through the engine, after this drain while the fence
+        // is held, and a scope the engine no longer reports encrypted
+        // because its key file was deleted outside the engine before the
+        // pin: the pinned ledger records no per-scope encryption state.
         require_custody(root, &self.scope, &self.custody)?;
         self.witness.require_quiet(root)?;
         Ok(Fence { _lock: lock })

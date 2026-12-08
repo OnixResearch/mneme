@@ -204,56 +204,110 @@ fn a_read_overtaken_by_an_erasure_barrier_is_neither_cached_nor_served() -> Outc
     Ok(())
 }
 
+/// A writer started on another thread between a publication's check and
+/// its caching, and whether the guard still opposed the exclusive lock
+/// once it had started.
+struct Contender {
+    writer: Option<std::thread::JoinHandle<bool>>,
+    was_held_off: bool,
+}
+
+type SharedContender = std::rc::Rc<std::cell::RefCell<Contender>>;
+
+/// Land `write` on another thread from inside the publication's guard: the
+/// hook returns once the writer has started, after checking that the
+/// workspace's exclusive lock cannot be taken while the guard is held.
+fn contend_during_publication(
+    root: &std::path::Path,
+    write: impl FnOnce(&std::path::Path) -> bool + Send + 'static,
+) -> SharedContender {
+    let contender = std::rc::Rc::new(std::cell::RefCell::new(Contender {
+        writer: None,
+        was_held_off: false,
+    }));
+    let slot = std::rc::Rc::clone(&contender);
+    let root = root.to_path_buf();
+    BEFORE_CACHING.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let writer_started = std::sync::Arc::clone(&started);
+            let writer_root = root.clone();
+            let writer = std::thread::spawn(move || {
+                writer_started.wait();
+                write(&writer_root)
+            });
+            started.wait();
+            let lock = std::fs::File::open(root.join(mneme_store::coordinator::LOCK_FILE));
+            let was_held_off = lock.is_ok_and(|file| {
+                matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+            });
+            let mut slot = slot.borrow_mut();
+            slot.writer = Some(writer);
+            slot.was_held_off = was_held_off;
+        }));
+    });
+    contender
+}
+
+/// Whether the contending writer started, was held off by the guard, and
+/// landed once the publication returned.
+fn contender_landed(contender: &SharedContender) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut contender = contender.borrow_mut();
+    assert!(
+        contender.was_held_off,
+        "the guard did not oppose the exclusive lock"
+    );
+    let writer = contender.writer.take().ok_or("the writer never started")?;
+    writer.join().map_err(|_| "the writer panicked".into())
+}
+
+fn config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+/// A restore marked while a publication holds the eligibility guard waits
+/// for the guard (`open_restored` takes the exclusive workspace lock), so
+/// the index checked under the guard is served, and the next read is
+/// denied.
 #[test]
-fn a_restore_marked_after_the_publication_check_is_withdrawn_and_denied() -> Outcome {
+fn a_restore_marked_during_publication_waits_for_the_guard_and_denies_the_next_read() -> Outcome {
     let temp = tempfile::tempdir()?;
     let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
     vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
     vault.refresh_index()?;
     let (reader, candidate, refresh) = read_candidate(&vault)?;
-    // The restore marker is set after the handle under the guard read
-    // it and checked the index: `open_restored` takes no workspace lock.
-    let marked = std::rc::Rc::new(std::cell::Cell::new(false));
-    let root = temp.path().to_path_buf();
-    let landed = std::rc::Rc::clone(&marked);
-    BEFORE_CACHING.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            let restored = mneme_store::Workspace::open_restored(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            );
-            landed.set(restored.is_ok());
-        }));
+    let contender = contend_during_publication(temp.path(), |root| {
+        mneme_store::Workspace::open_restored(root, config()).is_ok()
     });
-    let published = vault.publish(&reader, *candidate, refresh);
-    assert!(marked.get(), "the restore was not marked");
-    let Err(error) = published else {
+    let published = vault.publish(&reader, *candidate, refresh)?;
+    drop(reader);
+    assert!(
+        matches!(published, Attempt::Served(..)),
+        "the restore landed under the guard"
+    );
+    assert!(contender_landed(&contender)?, "the restore was not marked");
+    let Err(error) = vault.refresh_index() else {
         return Err("an index was served after a restore became pending".into());
     };
     assert!(withholds_index(&error), "{error}");
-    assert!(
-        vault.cached_index().is_none(),
-        "the index cached before the recheck stayed cached"
-    );
-    assert!(vault.refresh_index().is_err());
     Ok(())
 }
 
+/// Portable retention merged while a publication holds the eligibility
+/// guard waits for the guard (`merge_portable_retention` takes the
+/// exclusive workspace lock), so the index checked under the guard is
+/// served, and the next read rebuilds without the forgotten note.
 #[test]
-fn portable_retention_merged_after_the_publication_check_is_never_served() -> Outcome {
+fn portable_retention_merged_during_publication_waits_for_the_guard_and_is_read_next() -> Outcome {
     let temp = tempfile::tempdir()?;
     let vault = Vault::ensure(temp.path(), "ui-test", scope())?;
     let note = vault.create_note("First", mneme_notes::Format::AsciiDoc)?;
     vault.refresh_index()?;
     let generation = vault.open_workspace_handle()?.eligibility_generation()?;
     let (reader, candidate, refresh) = read_candidate(&vault)?;
-    // Portable ingest merges a stronger suppression of the note after
-    // the check: the merge commits without the exclusive lock the
-    // eligibility guard opposes.
-    let root = temp.path().to_path_buf();
     let vault_scope = scope();
     let delta = mneme_store::portability::PortableDelta {
         scope: vault_scope.clone(),
@@ -267,7 +321,7 @@ fn portable_retention_merged_after_the_publication_check_is_never_served() -> Ou
                 target: note,
                 revision: None,
                 target_kind: "document".to_owned(),
-                mode: mneme_store::SuppressionMode::Withdrawn,
+                mode: mneme_store::SuppressionMode::Forgotten,
                 content_digest: None,
                 generation: generation.max(1),
             }],
@@ -275,38 +329,26 @@ fn portable_retention_merged_after_the_publication_check_is_never_served() -> Ou
             key_punctures: Vec::new(),
         }),
     };
-    BEFORE_CACHING.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || {
-            if let Ok(mut workspace) = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            ) {
-                drop(mneme_store::portability::ingest_delta(
-                    &delta,
-                    &mut workspace,
-                ));
-            }
-        }));
+    let contender = contend_during_publication(temp.path(), move |root| {
+        mneme_store::Workspace::open(root, config()).is_ok_and(|mut workspace| {
+            mneme_store::portability::ingest_delta(&delta, &mut workspace).is_ok()
+        })
     });
     let published = vault.publish(&reader, *candidate, refresh)?;
+    drop(reader);
+    assert!(
+        matches!(published, Attempt::Served(..)),
+        "the merge landed under the guard"
+    );
+    assert!(contender_landed(&contender)?, "the merge failed");
     let after = vault.open_workspace_handle()?;
     assert!(
         after.eligibility_generation()? > generation,
         "the portable retention merge did not land"
     );
-    assert!(
-        matches!(published, Attempt::Moved(_)),
-        "an index read before the merge was served"
-    );
-    assert!(
-        vault.cached_index().is_none(),
-        "the index read before the merge stayed cached"
-    );
-    let (_, refresh) = vault.refresh_index()?;
+    let (index, refresh) = vault.refresh_index()?;
     assert!(matches!(refresh, IndexRefresh::Rebuilt(_)), "{refresh:?}");
+    assert!(index.note(note).is_none(), "the forgotten note was served");
     Ok(())
 }
 

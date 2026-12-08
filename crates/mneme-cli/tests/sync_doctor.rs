@@ -436,7 +436,7 @@ fn doctor_reports_pinned_head_and_scope_metadata_without_note_plaintext() -> Tes
     assert_no_plaintext(&stderr);
     let report: serde_json::Value = serde_json::from_str(&stdout)?;
     let status = succeed(&["sync", "status", root_str])?;
-    assert_eq!(report["schema"], "mneme.sync.doctor.v2");
+    assert_eq!(report["schema"], "mneme.sync.doctor.v3");
     assert_eq!(report["identity"]["ready"], true);
     assert_eq!(report["identity"]["nodeId"], node);
     assert_eq!(report["probeIdentity"], "ephemeral-diagnostic");
@@ -576,7 +576,7 @@ fn private_only_unusable_relay_disables_relays_and_leaves_contact_unknown() -> T
     assert_eq!(probe["relayTransport"]["probe"], "websocket_upgrade");
     assert_eq!(report["relay"]["selection"], "fail_closed_blocked");
     // The failed relay is not installed: relays are disabled outright.
-    assert_eq!(report["relay"]["selectedRelay"], serde_json::Value::Null);
+    assert_eq!(report["relay"]["selectedRelays"], serde_json::json!([]));
     // A probe endpoint ran and its handshake failed, so silence proves
     // nothing about relay contact.
     assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
@@ -633,8 +633,12 @@ fn only_a_relay_whose_transport_answers_is_selected() -> TestResult {
     assert_eq!(probes[3]["selected"], true);
     assert_eq!(report["relay"]["selection"], "private");
     assert_eq!(
-        trimmed(&report["relay"]["selectedRelay"]),
+        trimmed(&report["relay"]["selectedRelays"][0]),
         Some(relay.url.as_str())
+    );
+    assert_eq!(
+        report["relay"]["selectedRelays"][1],
+        serde_json::Value::Null
     );
     assert_eq!(report["path"]["status"], "not_probed");
     Ok(())
@@ -704,8 +708,12 @@ fn assert_fails_over(flawed: Answer, defect: &str) -> TestResult {
     assert_eq!(probes[1]["relayTransportVerified"], true);
     assert_eq!(probes[1]["selected"], true);
     assert_eq!(
-        trimmed(&report["relay"]["selectedRelay"]),
+        trimmed(&report["relay"]["selectedRelays"][0]),
         Some(sound_url.as_str())
+    );
+    assert_eq!(
+        report["relay"]["selectedRelays"][1],
+        serde_json::Value::Null
     );
     Ok(())
 }
@@ -752,11 +760,18 @@ fn an_answer_past_the_relay_client_header_limit_fails_over() -> TestResult {
 
 #[test]
 fn an_answer_at_the_relay_client_header_limit_is_selected() -> TestResult {
-    let (report, _) = probe_before_sound(answer_at_header_limit)?;
+    let (report, sound_url) = probe_before_sound(answer_at_header_limit)?;
     let probes = &report["relay"]["relayUrls"];
     assert_eq!(probes[0]["relayTransportVerified"], true);
     assert_eq!(probes[0]["selected"], true);
-    assert_eq!(probes[1]["selected"], false);
+    // Private-only hands the engine every relay that passed, in one
+    // allowlist, so both are given to the endpoint, in listed order.
+    assert_eq!(probes[1]["selected"], true);
+    let selected = report["relay"]["selectedRelays"]
+        .as_array()
+        .ok_or("selectedRelays is a list")?;
+    assert_eq!(selected.len(), 2);
+    assert_eq!(trimmed(&selected[1]), Some(sound_url.as_str()));
     Ok(())
 }
 
@@ -877,7 +892,7 @@ fn private_preferred_reports_its_public_fallback() -> TestResult {
         "--json",
     ])?;
     assert_eq!(report["relay"]["selection"], "public_fallback");
-    assert_eq!(report["relay"]["selectedRelay"], serde_json::Value::Null);
+    assert_eq!(report["relay"]["selectedRelays"], serde_json::json!([]));
     assert_eq!(report["relay"]["relayPolicy"], "public_permitted");
     // No endpoint was bound, but the listed relay was probed, and a listed
     // address may itself be a public relay: the contact is not `none`.

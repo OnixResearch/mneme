@@ -564,19 +564,19 @@ impl super::Vault {
     /// generation, active-suppression digest and the scope's key-puncture
     /// barriers) must still be the ones the index was read under.
     ///
-    /// Not every writer that changes what may be served takes the lock the
-    /// guard opposes: marking a restore pending (`Workspace::open_restored`)
-    /// and merging portable retention (`merge_portable_retention`, from
-    /// portable ingest) commit their SQLite transactions without it, and a
-    /// key puncture records its barrier without it. So after the index is
-    /// cached, one more handle is opened, which reads the restore marker
-    /// anew, and the state is read again before the index is returned: when
-    /// any of it moved, the index is withdrawn from the cache and discarded,
-    /// or the engine's denial is returned. The index is served only as of a
-    /// moment no such writer had landed; a writer landing later changes a
-    /// token the next read compares, so the cached index is not reused.
-    /// Closing the window entirely needs those writers to take the
-    /// workspace's exclusive lock, which belongs to the engine.
+    /// In the pinned `mneme-core@0819287` the other writers that change what
+    /// may be served take that exclusive lock too: marking a restore pending
+    /// (`Workspace::open_restored`), merging portable retention
+    /// (`merge_portable_retention`, from portable ingest) and applying a key
+    /// puncture with its barrier. Each waits until the guard is dropped, so
+    /// none lands between the check and the return. An ordinary commit
+    /// takes the lock shared and can land under the guard, so after the
+    /// index is cached, one more handle is opened, which reads the restore
+    /// marker anew, and the state is read again before the index is
+    /// returned: when any of it moved, the index is withdrawn from the cache
+    /// and discarded, or the engine's denial is returned. A writer landing
+    /// after the guard is dropped changes a token the next read compares,
+    /// so the cached index is not reused.
     ///
     /// The index replaces the cached one only when it is newer, so a slower
     /// concurrent read never overwrites a newer index or newer draft flags.

@@ -9,15 +9,14 @@
 //! URL, are refused; `--bootstrap` is refused because the gossip topic, whose
 //! peer data also carries relay URLs, is not joined; and a `--peer-relay` must
 //! name a listed private relay and is forwarded as that listed URL. After the
-//! relay probes, a `--peer-relay` whose relay failed them is left out of the
-//! route, and the endpoint gets a relay only if one passed.
-//!
-//! With the pinned engine (`mneme-core@50aa72f`), an allowed relay URL still
-//! reaches Iroh through `RelayUrl::into()` (`mneme-sync/src/protocol.rs:49–54`),
-//! which enables Iroh's auxiliary QUIC address discovery (UDP 7842) and
-//! captive-portal (`http://<relay-host>/generate_204`) probes against the
-//! configured relay host. Removing those at endpoint construction is tracked
-//! in Wave 3 `mneme-core`.
+//! relay probes, the endpoint is bound with the engine's
+//! [`mneme_sync::RelayPreference::PrivateOnly`] allowlist of the relays that
+//! passed them, a `--peer-relay` outside that allowlist is left out of the
+//! route, and with no relay passing, relays are disabled. The engine
+//! (`mneme-core@0819287`) enforces the same allowlist on its own: it runs no
+//! QUIC address discovery or captive-portal check against a relay host,
+//! strips unlisted relay URLs from registered peer addresses, and refuses a
+//! connect whose target names an unlisted relay.
 
 /// One command's resolved transport.
 pub(crate) struct TransportPlan {
@@ -30,7 +29,8 @@ pub(crate) struct TransportPlan {
     pub(crate) selection: super::relay::Selection,
     pub(crate) peer_relays: Vec<iroh::RelayUrl>,
     /// `--peer-relay` URLs left out of the route because, under
-    /// private-only, the relay they name failed its probes.
+    /// private-only, the relay they name failed its probes and so is not on
+    /// the engine's private relay allowlist.
     pub(crate) blocked_peer_relays: Vec<iroh::RelayUrl>,
 }
 
@@ -91,9 +91,10 @@ impl TransportPlan {
             preference.relay_urls().len(),
             "every listed relay is probed"
         );
+        let selection = preference.select(&probes)?;
         let peer_relay_count = peer_relays.len();
         let (peer_relays, blocked_peer_relays) =
-            usable_peer_relays(&preference, &probes, peer_relays);
+            usable_peer_relays(&preference, &selection, peer_relays);
         debug_assert!(
             peer_relays.len() <= peer_relay_count,
             "blocking a peer relay never adds one"
@@ -101,7 +102,7 @@ impl TransportPlan {
         Ok(Self {
             discovery,
             mode: preference.name(),
-            selection: preference.select(&probes),
+            selection,
             preference: Some(preference),
             probes,
             peer_relays,
@@ -160,23 +161,31 @@ fn check_bootstrap(
     Ok(())
 }
 
-/// Under private-only, the `--peer-relay` URLs whose relay passed its
-/// probes and those left out, so no route sends traffic to a relay that
-/// failed; under any other preference, all of them.
+/// Under private-only, the `--peer-relay` URLs on the engine's private relay
+/// allowlist (the listed relays that passed their probes), each as the exact
+/// configured URL, and those left out, so no route sends traffic to a relay
+/// that failed and the engine never has to strip one; under any other
+/// preference, all of them.
 fn usable_peer_relays(
     preference: &super::relay::Preference,
-    probes: &[super::relay::Probe],
+    selection: &super::relay::Selection,
     peer_relays: Vec<iroh::RelayUrl>,
 ) -> (Vec<iroh::RelayUrl>, Vec<iroh::RelayUrl>) {
     if !preference.is_private_only() {
         return (peer_relays, Vec::new());
     }
-    peer_relays.into_iter().partition(|url| {
-        probes
-            .iter()
-            .filter(|probe| probe.is_usable())
-            .any(|probe| probe.url == *url)
-    })
+    let Some(allowlist) = selection.engine.private_allowlist() else {
+        return (Vec::new(), peer_relays);
+    };
+    let mut usable = Vec::with_capacity(peer_relays.len());
+    let mut blocked = Vec::new();
+    for url in peer_relays {
+        match allowlist.configured_relay(&url) {
+            Some(configured) => usable.push(configured.clone()),
+            None => blocked.push(url),
+        }
+    }
+    (usable, blocked)
 }
 
 /// The discovery mode to run. Private-only runs no ambient discovery: it
@@ -225,7 +234,9 @@ fn implied_selection(
             "default-public",
             super::relay::SelectionStatus::PublicDefault,
         ),
-        mneme_sync::RelayPreference::Disabled | mneme_sync::RelayPreference::Custom(_) => {
+        mneme_sync::RelayPreference::Disabled
+        | mneme_sync::RelayPreference::Custom(_)
+        | mneme_sync::RelayPreference::PrivateOnly(_) => {
             ("disabled", super::relay::SelectionStatus::Disabled)
         }
     };

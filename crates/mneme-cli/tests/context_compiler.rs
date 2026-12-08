@@ -2493,11 +2493,14 @@ fn seed_confidential(fixture: &Fixture) -> TestResult<mneme_core::ScopeId> {
 }
 
 /// B1: an encrypted scope whose key tree is untouched between the pin and
-/// the fence is served; key reads during the call do not count as a change.
+/// the fence is served; key reads during the call do not count as a change
+/// and leave no SQLite sidecar in the key tree (M1).
 #[test]
 fn an_encrypted_scope_is_served_while_its_key_tree_is_unchanged() -> TestResult {
     let fixture = Fixture::new()?;
     let confidential = seed_confidential(&fixture)?;
+    let keytree = fixture.root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    let before = entry_names(&keytree)?;
     let mut mcp = fixture.serve()?;
     let report = mcp
         .call(
@@ -2506,5 +2509,55 @@ fn an_encrypted_scope_is_served_while_its_key_tree_is_unchanged() -> TestResult 
         )?
         .json()?;
     assert_eq!(report["target"]["kind"], "source-revision", "{report}");
-    mcp.finish()
+    mcp.finish()?;
+    assert_eq!(entry_names(&keytree)?, before, "the pin added a sidecar");
+    Ok(())
+}
+
+/// M1: an encrypted scope whose key tree is read-only (`0555` directory,
+/// `0444` key file) is pinned, decrypted and served, and nothing is created
+/// in the key tree.
+#[test]
+fn an_encrypted_scope_is_served_from_a_read_only_key_tree() -> TestResult {
+    let fixture = Fixture::new()?;
+    let confidential = seed_confidential(&fixture)?;
+    let keytree = fixture.root.join(mneme_store::keytree::KEYTREE_DIRECTORY);
+    let key_file = mneme_store::keytree::db_path(&fixture.root, &confidential);
+    let before = entry_names(&keytree)?;
+    set_mode(&key_file, 0o444)?;
+    set_mode(&keytree, 0o555)?;
+    let served = (|| -> TestResult {
+        let mut mcp = fixture.serve()?;
+        let report = mcp
+            .call(
+                "mneme_blast_radius",
+                blast_arguments(SOURCE_CONFIDENTIAL, &confidential.to_string()),
+            )?
+            .json()?;
+        assert_eq!(report["target"]["kind"], "source-revision", "{report}");
+        mcp.finish()?;
+        assert_eq!(entry_names(&keytree)?, before, "the pin added a sidecar");
+        Ok(())
+    })();
+    set_mode(&keytree, 0o755)?;
+    set_mode(&key_file, 0o644)?;
+    served
+}
+
+/// The entry names of `directory`, sorted.
+fn entry_names(directory: &std::path::Path) -> TestResult<Vec<std::ffi::OsString>> {
+    let mut names = std::fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    Ok(names)
+}
+
+/// Set the Unix permission bits of `path` to `mode`.
+fn set_mode(path: &std::path::Path, mode: u32) -> TestResult {
+    std::fs::set_permissions(
+        path,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode),
+    )?;
+    Ok(())
 }

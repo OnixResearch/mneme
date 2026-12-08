@@ -117,9 +117,10 @@ sync state, as text or with `--json`.
   A relay is `usable`, and may be selected, only when both `httpPingOk` and
   `relayTransportVerified` hold, so a healthy `/ping` in front of a broken
   relay upstream does not mask a working relay listed after it. `selected`
-  marks the relay the endpoint was given. `sync serve` and `sync pull` run
-  the same probes before binding, so the doctor reports the selection they
-  make.
+  marks each relay the endpoint was given, and `relay.selectedRelays` lists
+  them in listed order (report schema `mneme.sync.doctor.v3`). `sync serve`
+  and `sync pull` run the same probes before binding, so the doctor reports
+  the selection they make.
 - **Peer probe.** The doctor binds a sync node exactly as `sync pull` would
   (same discovery, relays and explicit route from `--peer-addr` and
   `--peer-relay`) but with a fresh ephemeral key, reported as `probeIdentity:
@@ -158,8 +159,10 @@ close every way the commands can hand Iroh a relay URL outside the
 `--relay-url` list, and check this before contacting any relay or peer:
 
 - Every listed relay is probed, whether one is given or several. The
-  endpoint's relay map holds the first listed relay that passes both the HTTP
-  ping and the relay transport probe. When none passes, relays are disabled
+  endpoint is bound with the engine's `RelayPreference::PrivateOnly`
+  allowlist of every listed relay that passes both the HTTP ping and the
+  relay transport probe; Iroh elects its home relay among them. When none
+  passes, relays are disabled
   (`fail_closed_blocked`): no traffic goes to a relay that failed or to the
   public n0 relays, only direct `--peer-addr` paths remain, and a warning says
   so. An n0 relay cannot be listed.
@@ -171,8 +174,8 @@ close every way the commands can hand Iroh a relay URL outside the
   implied, so `https://relay.example/private` and
   `https://relay.example/private/` match, while `https://relay.example/other`
   and `https://relay.example/private/sub` do not. The route always carries the
-  listed URL, never the caller's spelling of it, and leaves out a peer relay
-  whose relay failed its probes.
+  allowlisted URL, never the caller's spelling of it, and leaves out a peer
+  relay whose relay failed its probes and so is not on the allowlist.
 - `sync serve` does not join the vault's gossip topic and refuses
   `--bootstrap`, because gossip peer data also carries relay URLs. Heads are
   not announced over gossip; peers pull by explicit route. The refusal comes
@@ -181,29 +184,30 @@ close every way the commands can hand Iroh a relay URL outside the
 So only configured base URLs are forwarded for relay transport: relay URLs
 reach Iroh only from the private list, `mneme sync` discovers no other relay
 through mDNS, the DHT or gossip, and relay traffic goes to no other origin
-or path. The two auxiliary engine probes described below are the explicit
-exceptions. The enforcement is in these commands: the pinned engine and
-Iroh 1.5 have no outbound relay allowlist of their own, and Iroh's relay
-client connects to any relay a remote address names. A refusal at
-relay-connection creation inside the engine, which would also cover addresses
-added to a sync node outside these commands, is tracked for Wave 3.
+or path. The pinned engine, `mneme-core@0819287`, enforces the same
+allowlist on its own under `RelayPreference::PrivateOnly`, so it also covers
+addresses added to a sync node outside these commands:
 
-Private-only does not mean the endpoint contacts nothing but the listed URL.
-The pinned engine, `mneme-core@50aa72f`, hands the selected relay to Iroh
-with `RelayUrl::into()` (`mneme-sync/src/protocol.rs:49–54`), which turns on
-two auxiliary probes against the configured relay's host, both explicit
-exceptions to the configured-URL rule above: QUIC address discovery on UDP
-port 7842, and a captive-portal check, `GET http://<relay-host>/generate_204`,
-on HTTP port 80 regardless of the configured scheme, port and path, so for
-`https://relay.example:8443/private/` it reaches
-`http://relay.example/generate_204`, a different origin outside the
-configured path. Neither carries relay traffic or note data, and the
-self-hosted relay module
-(`packaging/nixos/iroh-relay.nix`) leaves the relay's QUIC discovery listener
-off. Its admission policy, `/etc/mneme/iroh-relay-admission.json`, is
-installed as a root-owned regular file, so `--admission-policy` reads it
-without following a symbolic link. Turning these probes off at endpoint
-construction is tracked in Wave 3 `mneme-core`.
+- every relay config is built with `quic: None`, so no QUIC address
+  discovery probe (UDP port 7842) leaves the host, and Iroh's captive-portal
+  check and gateway port mapping are off; the only probe left is the HTTPS
+  latency probe, `GET <relay base>/ping` on the configured scheme, port and
+  path, which Iroh needs to elect a home relay;
+- mDNS and Mainline DHT discovery are refused and no n0 DNS lookup is
+  installed; relay host names resolve only through the system DNS
+  configuration, with Iroh's public fallback nameservers disabled;
+- every registered peer address has its relay URLs rewritten to the exact
+  allowlisted URL they canonically match, or stripped, and the endpoint's
+  address lookup is confined to those registered addresses;
+- a connect whose target names a relay that is not exactly allowlisted is
+  refused locally.
+
+With relays disabled (`fail_closed_blocked`) the endpoint is bound with no
+relay at all, and the command's own refusals keep every relay URL out of
+the route. The self-hosted relay module (`packaging/nixos/iroh-relay.nix`)
+leaves the relay's QUIC discovery listener off. Its admission policy,
+`/etc/mneme/iroh-relay-admission.json`, is installed as a root-owned regular
+file, so `--admission-policy` reads it without following a symbolic link.
 
 ## Scoped vault backup and restore
 

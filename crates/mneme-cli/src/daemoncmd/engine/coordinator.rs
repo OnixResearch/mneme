@@ -505,16 +505,15 @@ impl Core {
 
     /// Take the eligibility guard on a handle of its own.
     ///
-    /// Lock boundary, pinned `mneme-core@50aa72f`: `eligibility_guard()` waits
+    /// Lock boundary, pinned `mneme-core@0819287`: `eligibility_guard()` waits
     /// in a blocking `lock_shared()` with no deadline, so the caller rechecks
     /// its budget once it returns. In that revision `open_restored()` writes
-    /// the restore marker, and a direct key puncture rewrites the key tree
-    /// before recording its barrier, without taking the exclusive workspace
-    /// lock (both are Wave 3 `mneme-core` engine fixes), so this guard cannot
-    /// yet hold those writers off. The daemon enforces the strictest order it
-    /// can on its own side: `lock_shared()`, then a fresh observation of the
-    /// restore marker and custody on a handle opened under the lock, then the
-    /// answer, then write and flush, then unlock.
+    /// the restore marker, and `apply_key_puncture_barrier()` rewrites the
+    /// key tree and records its barrier, under the exclusive workspace lock,
+    /// so this guard holds both writers off until it is dropped. The daemon
+    /// keeps the strictest order on its own side: `lock_shared()`, then a
+    /// fresh observation of the restore marker and custody on a handle opened
+    /// under the lock, then the answer, then write and flush, then unlock.
     fn guard(&self) -> Result<mneme_store::coordinator::CommitGuard, Guarding> {
         let workspace = open(&self.root, &self.cache).map_err(Guarding::Failed)?;
         let guarded = workspace
@@ -1035,10 +1034,10 @@ fn has_key_trees(root: &std::path::Path) -> bool {
 ///
 /// Neither a direct key puncture nor its barrier record advances the
 /// eligibility generation, so both are bound here explicitly. In the pinned
-/// `mneme-core@50aa72f` a direct puncture rewrites the key tree before its
-/// barrier is recorded and without the exclusive workspace lock (a Wave 3
-/// engine fix), so the digest moves once the barrier is recorded; the key
-/// tree's files themselves are bound by every warm result's manifest.
+/// `mneme-core@0819287` a direct puncture rewrites the key tree and commits
+/// its barrier under the exclusive workspace lock, so a reader holding the
+/// shared lock sees both or neither; the digest moves with the barrier, and
+/// the key tree's files themselves are bound by every warm result's manifest.
 fn custody(
     workspace: &mneme_store::Workspace,
     scopes: &[mneme_core::ScopeId],

@@ -2,24 +2,23 @@
 //! a candidate private relay is judged usable, and which relay URLs a peer
 //! route may name.
 //!
-//! [`Preference::PrivateOnly`] is fail-closed: the endpoint is given
-//! only a listed private relay that passed both relay probes, a peer route
-//! may name only a listed private relay (matched by scheme, host, port and
-//! base path, and always forwarded as the configured URL), and when no listed
+//! [`Preference::PrivateOnly`] is fail-closed: the endpoint is given the
+//! engine's [`mneme_sync::RelayPreference::PrivateOnly`] allowlist of the
+//! listed private relays that passed both relay probes, a peer route may name
+//! only a relay on that allowlist (matched by scheme, host, port and base
+//! path, and always forwarded as the configured URL), and when no listed
 //! relay passes, relays are disabled instead of falling back to the public n0
 //! relays or keeping a failed relay.
 //!
 //! Only configured base URLs are forwarded for relay transport: the endpoint
 //! and every peer route carry the listed URL itself, never one derived from
-//! it. The pinned engine (`mneme-core@50aa72f`) adds two auxiliary probes to
-//! the configured relay's host that are explicit exceptions to that rule:
-//! `mneme-sync/src/protocol.rs:49–54` turns the URL into an Iroh relay map
-//! with `RelayUrl::into()`, which enables Iroh's QUIC address discovery
-//! against that host on UDP port 7842, and Iroh's network report sends a
-//! captive-portal `GET http://<relay-host>/generate_204` on HTTP port 80,
-//! whatever the configured scheme, port and path. Neither carries relay
-//! traffic; mDNS, the DHT and gossip are not used. Turning both off at
-//! endpoint construction is tracked in Wave 3 `mneme-core`.
+//! it. Under `PrivateOnly` the pinned engine (`mneme-core@0819287`) builds
+//! every relay config with `quic: None` (no QUIC address discovery on UDP
+//! 7842), turns off Iroh's captive-portal check and port mapping, resolves
+//! relay hosts without public fallback nameservers, rewrites or strips every
+//! registered peer relay URL against the allowlist, and refuses a connect
+//! whose target names a relay that is not exactly configured. mDNS, the DHT
+//! and gossip are not used.
 
 /// The public relay domain Iroh's default relays live under. A private relay
 /// list naming one of them is refused.
@@ -147,24 +146,35 @@ impl Preference {
     /// the order of [`Self::relay_urls`]. Every listed relay is probed, so
     /// one URL or several select the same way. Only a relay that passed both
     /// the HTTP ping and the relay transport probe is chosen; a bare TCP or
-    /// ping answer is not enough. Private-only with no such relay disables
-    /// relays, so nothing is sent to a relay that failed.
-    pub(crate) fn select(&self, probes: &[Probe]) -> Selection {
-        let usable = probes.iter().find(|probe| probe.is_usable());
-        match (self, usable) {
+    /// ping answer is not enough. Private-preferred gives the endpoint the
+    /// first such relay. Private-only gives it the engine's private relay
+    /// allowlist of every such relay, and with none disables relays, so
+    /// nothing is sent to a relay that failed.
+    pub(crate) fn select(&self, probes: &[Probe]) -> Result<Selection, String> {
+        let mut usable = probes.iter().filter(|probe| probe.is_usable()).peekable();
+        let selection = match (self, usable.peek()) {
             (Self::DefaultPublic, _) => Selection::public(SelectionStatus::PublicDefault),
-            (Self::PrivatePreferred { .. }, Some(probe))
-            | (Self::PrivateOnly { .. }, Some(probe)) => {
+            (Self::PrivatePreferred { .. }, Some(probe)) => {
                 Selection::private(&probe.url, SelectionStatus::Private)
             }
             (Self::PrivatePreferred { .. }, None) => {
                 Selection::public(SelectionStatus::PublicFallback)
             }
+            (Self::PrivateOnly { .. }, Some(_)) => {
+                let allowlist =
+                    mneme_sync::PrivateRelayAllowlist::new(usable.map(|probe| probe.url.clone()))
+                        .map_err(|error| format!("private relay allowlist: {error}"))?;
+                Selection {
+                    engine: mneme_sync::RelayPreference::PrivateOnly(allowlist),
+                    status: SelectionStatus::Private,
+                }
+            }
             (Self::PrivateOnly { .. }, None) => Selection {
                 engine: mneme_sync::RelayPreference::Disabled,
                 status: SelectionStatus::FailClosedBlocked,
             },
-        }
+        };
+        Ok(selection)
     }
 
     /// Validate the `--peer-relay` URLs a peer route names. One that matches
@@ -388,6 +398,16 @@ impl Selection {
         Self {
             engine: mneme_sync::RelayPreference::Custom(url.clone()),
             status,
+        }
+    }
+
+    /// Whether the endpoint was given the relay `url` names exactly: the one
+    /// custom relay, or a relay on the private-only allowlist.
+    pub(crate) fn gives(&self, url: &iroh::RelayUrl) -> bool {
+        match &self.engine {
+            mneme_sync::RelayPreference::Custom(selected) => selected == url,
+            mneme_sync::RelayPreference::PrivateOnly(allowlist) => allowlist.is_configured(url),
+            mneme_sync::RelayPreference::Default | mneme_sync::RelayPreference::Disabled => false,
         }
     }
 }

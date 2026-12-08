@@ -16,7 +16,7 @@
 /// Most time the relay probes, and separately the peer probe, may take.
 const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
 /// The report format.
-const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v2";
+const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v3";
 /// The identity every network probe uses.
 const PROBE_IDENTITY: &str = "ephemeral-diagnostic";
 
@@ -266,16 +266,14 @@ fn relay_json(plan: &super::route::TransportPlan, observed: Observation) -> serd
             .map(|probe| probe_json(probe, &plan.selection))
             .collect::<Vec<_>>(),
         "selection": plan.selection.status.name(),
-        "selectedRelay": selected_relay(&plan.selection),
+        "selectedRelays": plan
+            .probes
+            .iter()
+            .filter(|probe| plan.selection.gives(&probe.url))
+            .map(|probe| probe.url.to_string())
+            .collect::<Vec<_>>(),
         "observedPublicRelayContact": observed.name(),
     })
-}
-
-fn selected_relay(selection: &super::relay::Selection) -> Option<String> {
-    match &selection.engine {
-        mneme_sync::RelayPreference::Custom(url) => Some(url.to_string()),
-        mneme_sync::RelayPreference::Default | mneme_sync::RelayPreference::Disabled => None,
-    }
 }
 
 /// One relay's probes, each reported on its own: `tcpOk` (a diagnostic),
@@ -286,10 +284,7 @@ fn probe_json(
     probe: &super::relay::Probe,
     selection: &super::relay::Selection,
 ) -> serde_json::Value {
-    let is_selected = match &selection.engine {
-        mneme_sync::RelayPreference::Custom(url) => *url == probe.url,
-        mneme_sync::RelayPreference::Default | mneme_sync::RelayPreference::Disabled => false,
-    };
+    let is_selected = selection.gives(&probe.url);
     serde_json::json!({
         "url": probe.url.to_string(),
         "status": if probe.is_usable() { "usable" } else { "unusable" },
@@ -504,18 +499,18 @@ async fn dial_peer(
     let dial_started = crate::clock::monotonic_now();
     let connected = tokio::time::timeout_at(
         connect_by,
-        node.endpoint().connect(peer, mneme_sync::SYNC_CONTROL_ALPN),
+        node.connect(peer, mneme_sync::SYNC_CONTROL_ALPN),
     )
     .await;
     let dial = match connected {
         Ok(Ok(connection)) => {
             let handshake = crate::clock::monotonic_now().saturating_duration_since(dial_started);
-            let dial = connected_dial(node.endpoint(), &connection, handshake);
+            let dial = connected_dial(&node, &connection, handshake);
             connection.close(iroh::endpoint::VarInt::from_u32(0), b"doctor");
             dial
         }
-        Ok(Err(error)) => failed(format!("connect: {error}"), observe(node.endpoint(), None)),
-        Err(_) => failed("timed out".to_owned(), observe(node.endpoint(), None)),
+        Ok(Err(error)) => failed(format!("connect: {error}"), observe(&node, None)),
+        Err(_) => failed("timed out".to_owned(), observe(&node, None)),
     };
     if tokio::time::timeout_at(deadline, node.shutdown())
         .await
@@ -547,7 +542,7 @@ async fn bind_probe_node(
 }
 
 fn connected_dial(
-    endpoint: &iroh::Endpoint,
+    node: &mneme_sync::SyncNode,
     connection: &iroh::endpoint::Connection,
     handshake: std::time::Duration,
 ) -> Dial {
@@ -562,17 +557,18 @@ fn connected_dial(
         status,
         rtt_micros: Some(super::relay::micros(rtt)),
         reason: None,
-        observed: observe(endpoint, Some(connection)),
+        observed: observe(node, Some(connection)),
     }
 }
 
-/// Classify the relays the bound probe endpoint shows in use: its home
-/// relay and the relay paths of `connection`, as [`classify`] does.
+/// Classify the relays the bound probe node shows in use: the home relay
+/// its address carries and the relay paths of `connection`, as
+/// [`classify`] does.
 fn observe(
-    endpoint: &iroh::Endpoint,
+    node: &mneme_sync::SyncNode,
     connection: Option<&iroh::endpoint::Connection>,
 ) -> Observation {
-    let mut seen: Vec<iroh::RelayUrl> = endpoint.addr().relay_urls().cloned().collect();
+    let mut seen: Vec<iroh::RelayUrl> = node.addr().relay_urls().cloned().collect();
     if let Some(connection) = connection {
         seen.extend(connection_relays(connection));
     }
