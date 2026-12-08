@@ -19,21 +19,22 @@ pub(super) const TOOL_BITEMPORAL_DIFF: &str = "mneme_bitemporal_diff";
 
 /// Whether `name` is one of this module's typed domain tools.
 pub(super) fn is_tool(name: &str) -> bool {
-    matches!(
-        name,
-        TOOL_WORKSPACE_QUERY
-            | TOOL_PROPOSE_CONSOLIDATION
-            | TOOL_REVIEW_CONSOLIDATION
-            | TOOL_ENTITY_FIND
-            | TOOL_DOCUMENT_LIST
-            | TOOL_CHECK_DSL
-            | TOOL_BITEMPORAL_DIFF
-    )
+    mneme_cli::branches::mcp::is_tool(name)
+        || matches!(
+            name,
+            TOOL_WORKSPACE_QUERY
+                | TOOL_PROPOSE_CONSOLIDATION
+                | TOOL_REVIEW_CONSOLIDATION
+                | TOOL_ENTITY_FIND
+                | TOOL_DOCUMENT_LIST
+                | TOOL_CHECK_DSL
+                | TOOL_BITEMPORAL_DIFF
+        )
 }
 
-/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, and indexed metadata tools.
+/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, branch, and indexed metadata tools.
 pub(super) fn tools() -> Vec<serde_json::Value> {
-    vec![
+    let mut all = vec![
         workspace_query_tool(),
         propose_consolidation_tool(),
         review_consolidation_tool(),
@@ -41,7 +42,11 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         document_list_tool(),
         check_dsl_tool(),
         bitemporal_diff_tool(),
-    ]
+    ];
+    all.extend(mneme_cli::branches::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Required,
+    ));
+    all
 }
 
 /// Execute one Global-Workspace or indexed metadata MCP tool call.
@@ -106,6 +111,9 @@ fn execute_call(
     name: &str,
     arguments: &serde_json::Value,
 ) -> Result<FramedReply, mneme_api::ApiError> {
+    if mneme_cli::branches::mcp::is_tool(name) {
+        return run_branch_tool(session_path, cache, name, arguments);
+    }
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
@@ -113,6 +121,29 @@ fn execute_call(
     let local_session = mneme_api::LocalSession::load(session_path)?;
     local_session.authorize(&request.scope)?;
     dispatch_call(&local_session, cache, name, request, object)
+}
+
+fn run_branch_tool(
+    session_path: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<FramedReply, mneme_api::ApiError> {
+    let call = mneme_cli::branches::mcp::parse_call(
+        name,
+        Some(arguments),
+        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
+    )?;
+    let local_session = mneme_api::LocalSession::load(session_path)?;
+    local_session.authorize(&call.scope)?;
+    let reply = if call.is_write() {
+        let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+        mneme_cli::branches::mcp::execute_write(&mut workspace, &local_session.principal, &call)?
+    } else {
+        let workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
+        mneme_cli::branches::mcp::execute_read(&workspace, &call)?
+    };
+    Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
 }
 
 fn validated_request<'a>(

@@ -143,14 +143,28 @@ struct Counters {
     writes: std::sync::atomic::AtomicU64,
 }
 
+/// One queued mutation payload executed by the single writer thread.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum WritePayload {
+    Api(mneme_api::ApiCommand),
+    Branch(mneme_cli::branches::mcp::ParsedBranchCall),
+}
+
+/// Reply delivered from the single writer thread.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum WriteReply {
+    Api(mneme_api::CallResponse),
+    Branch { text: String, ok: bool },
+}
+
 /// One queued mutation, the budget it must start within, the one state its
 /// expiry and its start compete for, and where its answer goes.
 struct WriteJob {
     scope: mneme_core::ScopeId,
-    command: mneme_api::ApiCommand,
+    payload: WritePayload,
     deadline: super::wire::Deadline,
     state: std::sync::Arc<super::wire::Job>,
-    reply: std::sync::mpsc::SyncSender<mneme_api::CallResponse>,
+    reply: std::sync::mpsc::SyncSender<WriteReply>,
 }
 
 /// How a command is served.
@@ -357,6 +371,70 @@ impl Daemon {
         self.core.compile_context(admission, request, deadline)
     }
 
+    /// Execute one read-only branch MCP call (`mneme_branch_list` / `mneme_branch_diff`)
+    /// under the coordinator's eligibility guard and custody fence.
+    pub(super) fn read_branch(
+        &self,
+        admission: &Admission,
+        call: &mneme_cli::branches::mcp::ParsedBranchCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        self.core.read_branch(admission, call, deadline)
+    }
+
+    /// Execute one mutating branch MCP call (`mneme_branch_create` / `merge` / `abort`)
+    /// on the single serialized writer thread with cache invalidation.
+    pub(super) fn write_branch(
+        &self,
+        scope: &mneme_core::ScopeId,
+        call: &mneme_cli::branches::mcp::ParsedBranchCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        let state = std::sync::Arc::new(super::wire::Job::queued());
+        deadline.register(&state);
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let job = WriteJob {
+            scope: scope.clone(),
+            payload: WritePayload::Branch(call.clone()),
+            deadline: deadline.clone(),
+            state: std::sync::Arc::clone(&state),
+            reply,
+        };
+        if let Err(refusal) = self.enqueue(job, deadline) {
+            return Answer::unfenced(&refusal);
+        }
+        loop {
+            match answer.recv_timeout(REPLY_POLL) {
+                Ok(WriteReply::Branch { text, ok }) => {
+                    return Answer {
+                        text,
+                        ok,
+                        fence: Fence::default(),
+                    };
+                }
+                Ok(WriteReply::Api(response)) => return Answer::unfenced(&response),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Answer::unfenced(&abandoned(&state));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if deadline.passed() => {
+                    return Answer::unfenced(&withdraw(&state));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// Execute one Wave 6 `mneme_recall` call carrying `RecallOptions` under
+    /// the coordinator's eligibility guard and custody fence.
+    pub(super) fn planned_recall(
+        &self,
+        admission: &Admission,
+        call: &mneme_cli::recallopts::PlannedRecallCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        self.core.planned_recall(admission, call, deadline)
+    }
+
     /// Canonical workspace root served by this coordinator.
     pub(super) fn workspace_root(&self) -> &std::path::Path {
         &self.core.root
@@ -380,7 +458,7 @@ impl Daemon {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         let job = WriteJob {
             scope: scope.clone(),
-            command: call.command.clone(),
+            payload: WritePayload::Api(call.command.clone()),
             deadline: call.deadline.clone(),
             state: std::sync::Arc::clone(&state),
             reply,
@@ -390,7 +468,8 @@ impl Daemon {
         }
         loop {
             match answer.recv_timeout(REPLY_POLL) {
-                Ok(response) => return response,
+                Ok(WriteReply::Api(response)) => return response,
+                Ok(WriteReply::Branch { .. }) => return refused(&writer_unavailable()),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     return abandoned(&state);
                 }
@@ -585,6 +664,169 @@ impl Core {
         }
     }
 
+    /// Execute a read-only branch call under the eligibility guard and custody check.
+    fn read_branch(
+        &self,
+        admission: &Admission,
+        call: &mneme_cli::branches::mcp::ParsedBranchCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        for _ in 0..MAX_OBSERVATIONS {
+            if deadline.passed() {
+                return Answer::unfenced(&refused(&deadline_passed()));
+            }
+            if let Ok(answer) = self.attempt_read_branch(admission, call, deadline) {
+                return answer;
+            }
+        }
+        Answer::unfenced(&refused(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Unavailable,
+            "erasure barriers or custody kept changing; retry the read",
+        )))
+    }
+
+    fn attempt_read_branch(
+        &self,
+        _admission: &Admission,
+        call: &mneme_cli::branches::mcp::ParsedBranchCall,
+        deadline: &super::wire::Deadline,
+    ) -> Result<Answer, Moved> {
+        let store_failure = |failure| refused(&mneme_api::ApiError::from_store(failure));
+        let guard = match self.guard() {
+            Ok(guard) => guard,
+            Err(Guarding::Moved) => return Err(Moved),
+            Err(Guarding::Failed(failure)) => return Ok(Answer::unfenced(&store_failure(failure))),
+        };
+        if deadline.passed() {
+            drop(guard);
+            return Ok(Answer::unfenced(&refused(&deadline_passed())));
+        }
+        let fence = Fence { guard: Some(guard) };
+        let (stamp, denial) = match self.sample() {
+            Ok(observed) => observed,
+            Err(unsampled) => return Ok(Answer::fenced(&unsampled.response(), fence)),
+        };
+        if let Some(denial) = denial {
+            self.warm().clear();
+            return Ok(Answer::fenced(&store_failure(denial), fence));
+        }
+        self.counters
+            .misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let config = mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        );
+        let executed = mneme_store::Workspace::open_read_only_with_cache(
+            &self.root,
+            config,
+            self.cache.clone(),
+        )
+        .map_err(mneme_api::ApiError::from_store)
+        .and_then(|workspace| mneme_cli::branches::mcp::execute_read(&workspace, call));
+        let (after, _) = self.sample().map_err(|_| Moved)?;
+        if stamp.custody_moved(after) {
+            return Err(Moved);
+        }
+        match executed {
+            Ok(reply) => {
+                let over = u64::try_from(reply.text.len())
+                    .ok()
+                    .is_none_or(|length| length > MAX_ANSWER_BYTES);
+                if over {
+                    let (text, ok) = oversized();
+                    Ok(Answer { text, ok, fence })
+                } else {
+                    Ok(Answer {
+                        text: reply.text,
+                        ok: reply.ok,
+                        fence,
+                    })
+                }
+            }
+            Err(error) => Ok(Answer::fenced(&refused(&error), fence)),
+        }
+    }
+
+    /// Execute one Wave 6 `mneme_recall` call carrying `RecallOptions` under
+    /// the eligibility guard and custody check.
+    fn planned_recall(
+        &self,
+        admission: &Admission,
+        call: &mneme_cli::recallopts::PlannedRecallCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        for _ in 0..MAX_OBSERVATIONS {
+            if deadline.passed() {
+                return Answer::unfenced(&refused(&deadline_passed()));
+            }
+            if let Ok(answer) = self.attempt_planned_recall(admission, call, deadline) {
+                return answer;
+            }
+        }
+        Answer::unfenced(&refused(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Unavailable,
+            "erasure barriers or custody kept changing; retry the read",
+        )))
+    }
+
+    fn attempt_planned_recall(
+        &self,
+        admission: &Admission,
+        call: &mneme_cli::recallopts::PlannedRecallCall,
+        deadline: &super::wire::Deadline,
+    ) -> Result<Answer, Moved> {
+        let store_failure = |failure| refused(&mneme_api::ApiError::from_store(failure));
+        let guard = match self.guard() {
+            Ok(guard) => guard,
+            Err(Guarding::Moved) => return Err(Moved),
+            Err(Guarding::Failed(failure)) => return Ok(Answer::unfenced(&store_failure(failure))),
+        };
+        if deadline.passed() {
+            drop(guard);
+            return Ok(Answer::unfenced(&refused(&deadline_passed())));
+        }
+        let fence = Fence { guard: Some(guard) };
+        let (stamp, denial) = match self.sample() {
+            Ok(observed) => observed,
+            Err(unsampled) => return Ok(Answer::fenced(&unsampled.response(), fence)),
+        };
+        if let Some(denial) = denial {
+            self.warm().clear();
+            return Ok(Answer::fenced(&store_failure(denial), fence));
+        }
+        self.counters
+            .misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let config = mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        );
+        let executed = mneme_store::Workspace::open_read_only_with_cache(
+            &self.root,
+            config,
+            self.cache.clone(),
+        )
+        .map_err(mneme_api::ApiError::from_store)
+        .and_then(|mut workspace| {
+            mneme_cli::recallopts::execute_planned_recall(mneme_cli::recallopts::ExecuteInput {
+                workspace: &mut workspace,
+                actor: &admission.principal,
+                access: mneme_memory::Access::scopes([admission.scope.clone()]),
+                semantic: None,
+                call,
+            })
+        });
+        let (after, _) = self.sample().map_err(|_| Moved)?;
+        if stamp.custody_moved(after) {
+            return Err(Moved);
+        }
+        match executed {
+            Ok(response) => Ok(Answer::fenced(&response, fence)),
+            Err(error) => Ok(Answer::fenced(&refused(&error), fence)),
+        }
+    }
+
     /// Serve one read, observing again while barriers or custody keep moving.
     fn read(&self, admission: &Admission, call: &Call<'_>, route: Route) -> Answer {
         for _ in 0..MAX_OBSERVATIONS {
@@ -743,14 +985,44 @@ impl Core {
             // Whichever side expired it, an expired job is never started.
             if !job.state.start() {
                 debug_assert!(job.state.is_expired(), "a job not started expired");
-                if job.reply.send(refused(&not_executed())).is_err() {
+                if job
+                    .reply
+                    .send(WriteReply::Api(refused(&not_executed())))
+                    .is_err()
+                {
                     eprintln!("mnemed: an expired writer's client left before its answer");
                 }
                 continue;
             }
-            let response = match self.admit(&job.scope) {
-                Ok(admission) => admission.service.execute(&job.command),
-                Err(error) => refused(&error),
+            let reply = match job.payload {
+                WritePayload::Api(command) => {
+                    let response = match self.admit(&job.scope) {
+                        Ok(admission) => admission.service.execute(&command),
+                        Err(error) => refused(&error),
+                    };
+                    WriteReply::Api(response)
+                }
+                WritePayload::Branch(call) => match self.admit(&job.scope) {
+                    Ok(admission) => {
+                        let executed = open(&self.root, &self.cache)
+                            .map_err(mneme_api::ApiError::from_store)
+                            .and_then(|mut workspace| {
+                                mneme_cli::branches::mcp::execute_write(
+                                    &mut workspace,
+                                    &admission.principal,
+                                    &call,
+                                )
+                            });
+                        match executed {
+                            Ok(branch_reply) => WriteReply::Branch {
+                                text: branch_reply.text,
+                                ok: branch_reply.ok,
+                            },
+                            Err(error) => WriteReply::Api(refused(&error)),
+                        }
+                    }
+                    Err(error) => WriteReply::Api(refused(&error)),
+                },
             };
             self.counters
                 .writes
@@ -758,7 +1030,7 @@ impl Core {
             if let Err(error) = self.refresh() {
                 eprintln!("mnemed: cannot observe the workspace state: {error}");
             }
-            if job.reply.send(response).is_err() {
+            if job.reply.send(reply).is_err() {
                 eprintln!("mnemed: a writer's client left before its answer");
             }
         }

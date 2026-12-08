@@ -210,6 +210,12 @@ fn call_tool(
     if name == super::context::TOOL_NAME {
         return call_compile_context(binding, params.get("arguments"));
     }
+    if mneme_cli::branches::mcp::is_tool(name) {
+        return call_branch(binding, name, params.get("arguments"));
+    }
+    if name == "mneme_recall" && mneme_cli::recallopts::has_wave6_options(params.get("arguments")) {
+        return call_planned_recall(binding, params.get("arguments"));
+    }
     let (command, canonical) = match lower(name, params.get("arguments"), binding.scopes) {
         Ok(lowered) => lowered,
         Err(Lowering::Unknown) => return Err((INVALID_PARAMS, "unknown tool")),
@@ -303,6 +309,113 @@ fn call_compile_context(
     let answer = binding
         .coordinator
         .compile_context(admission, &request, binding.deadline);
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
+}
+
+fn call_branch(
+    binding: &Binding<'_>,
+    name: &str,
+    arguments: Option<&serde_json::Value>,
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
+    let call = match mneme_cli::branches::mcp::parse_call(
+        name,
+        arguments,
+        mneme_cli::branches::mcp::ScopeBinding::Bound(binding.scopes),
+    ) {
+        Ok(call) => call,
+        Err(error) => return unfenced(refusal(&error)),
+    };
+    if !binding.scopes.contains(&call.scope) {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if call.is_write() && binding.access == Access::ReadOnly {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    let required = if call.is_write() {
+        mneme_sync::CapabilityAuthority::SyncPush
+    } else {
+        mneme_sync::CapabilityAuthority::ReadOnly
+    };
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(binding.capability, &call.scope, required)
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &call.scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&call.scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
+    let answer = if call.is_write() {
+        binding
+            .coordinator
+            .write_branch(&call.scope, &call, binding.deadline)
+    } else {
+        binding
+            .coordinator
+            .read_branch(admission, &call, binding.deadline)
+    };
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
+}
+
+fn call_planned_recall(
+    binding: &Binding<'_>,
+    arguments: Option<&serde_json::Value>,
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
+    let call = match mneme_cli::recallopts::parse_call(
+        arguments,
+        mneme_cli::branches::mcp::ScopeBinding::Bound(binding.scopes),
+        mneme_cli::recallopts::BudgetEncoding::JsonInteger,
+    ) {
+        Ok(call) => call,
+        Err(error) => return unfenced(refusal(&error)),
+    };
+    if !binding.scopes.contains(&call.scope) {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(
+            binding.capability,
+            &call.scope,
+            mneme_sync::CapabilityAuthority::ReadOnly,
+        )
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &call.scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&call.scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
+    let answer = binding
+        .coordinator
+        .planned_recall(admission, &call, binding.deadline);
     Ok((tool_result(answer.text, answer.ok), answer.fence))
 }
 
@@ -400,7 +513,7 @@ fn tool_result(text: String, ok: bool) -> serde_json::Value {
 }
 
 fn tools() -> Vec<serde_json::Value> {
-    vec![
+    let mut all = vec![
         serde_json::json!({
             "name": "mneme_capabilities",
             "description": "Supported Mneme API versions, operations and modes.",
@@ -418,12 +531,17 @@ fn tools() -> Vec<serde_json::Value> {
         }),
         recall_tool(),
         super::context::tool(),
-    ]
+    ];
+    all.extend(mneme_cli::branches::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Optional,
+    ));
+    all
 }
 
 fn recall_tool() -> serde_json::Value {
     let string = serde_json::json!({ "type": "string" });
     let budget = serde_json::json!({ "type": "integer", "minimum": 0 });
+    let flag = serde_json::json!({ "type": "boolean" });
     debug_assert!(
         string.get("type").is_some(),
         "the string schema names its type"
@@ -432,25 +550,42 @@ fn recall_tool() -> serde_json::Value {
         budget.get("minimum").is_some(),
         "the budget schema carries its minimum"
     );
+    let mut properties = serde_json::Map::from_iter([
+        (
+            "contract_version".to_owned(),
+            serde_json::json!({ "const": 1 }),
+        ),
+        ("request_id".to_owned(), string.clone()),
+        ("scope".to_owned(), string.clone()),
+        ("revision".to_owned(), string.clone()),
+        ("query".to_owned(), string.clone()),
+        ("at".to_owned(), string.clone()),
+        ("temporal".to_owned(), string.clone()),
+        (
+            "modes".to_owned(),
+            serde_json::json!({ "type": "array", "items": string }),
+        ),
+        ("allow_stale".to_owned(), flag.clone()),
+        ("allow_fallback".to_owned(), flag.clone()),
+        ("allow_partial".to_owned(), flag.clone()),
+        ("include_disputed".to_owned(), flag.clone()),
+        ("include_hypothetical".to_owned(), flag),
+        ("max_items".to_owned(), budget.clone()),
+        ("max_context_bytes".to_owned(), budget.clone()),
+        ("max_quote_bytes".to_owned(), budget.clone()),
+        ("max_time_ms".to_owned(), budget),
+    ]);
+    for (name, schema) in mneme_cli::recallopts::wave6_schema_properties(
+        mneme_cli::recallopts::BudgetEncoding::JsonInteger,
+    ) {
+        properties.insert(name.to_owned(), schema);
+    }
     serde_json::json!({
         "name": "mneme_recall",
-        "description": "Recall bounded, cited context within this session's scope (contract version 1).",
+        "description": "Recall bounded, cited context within this session's scope (contract version 1, with optional Wave 6 BM25F/bitemporal/query-budget options).",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "contract_version": { "const": 1 },
-                "request_id": string,
-                "scope": string,
-                "revision": string,
-                "query": string,
-                "at": string,
-                "temporal": string,
-                "modes": { "type": "array", "items": string },
-                "max_items": budget,
-                "max_context_bytes": budget,
-                "max_quote_bytes": budget,
-                "max_time_ms": budget
-            },
+            "properties": serde_json::Value::Object(properties),
             "required": ["contract_version", "request_id", "query", "at"],
             "additionalProperties": false
         }

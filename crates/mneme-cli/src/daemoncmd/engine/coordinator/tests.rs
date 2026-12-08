@@ -127,7 +127,7 @@ fn an_expired_write_is_never_admitted_or_started() -> TestResult {
     let (reply, answer) = std::sync::mpsc::sync_channel(1);
     let job = super::WriteJob {
         scope: cedar()?,
-        command,
+        payload: super::WritePayload::Api(command),
         deadline: budget,
         state: std::sync::Arc::new(super::super::wire::Job::queued()),
         reply,
@@ -137,7 +137,11 @@ fn an_expired_write_is_never_admitted_or_started() -> TestResult {
         .writer
         .send(job)
         .map_err(|_| "the write queue closed")?;
-    let withdrawn = answer.recv_timeout(std::time::Duration::from_secs(30))?;
+    let super::WriteReply::Api(withdrawn) =
+        answer.recv_timeout(std::time::Duration::from_secs(30))?
+    else {
+        return Err("expected API write reply".into());
+    };
     let text = mneme_core::encode_document_string(&withdrawn.value);
     assert!(text.contains("not executed"), "{text}");
     let writes = fixture
@@ -166,14 +170,14 @@ fn a_write_the_watchdog_expired_is_reported_not_executed() -> TestResult {
     let (reply, answer) = std::sync::mpsc::sync_channel(1);
     let job = super::WriteJob {
         scope: cedar()?,
-        command: mneme_api::ApiCommand::Record {
+        payload: super::WritePayload::Api(mneme_api::ApiCommand::Record {
             request_id: "watchdog".to_owned(),
             scope: cedar()?,
             base: before,
             key: "watchdog".to_owned(),
             records: Vec::new(),
             sources: Vec::new(),
-        },
+        }),
         deadline,
         state: std::sync::Arc::clone(&state),
         reply,
@@ -183,7 +187,11 @@ fn a_write_the_watchdog_expired_is_reported_not_executed() -> TestResult {
         .writer
         .send(job)
         .map_err(|_| "the write queue closed")?;
-    let answered = answer.recv_timeout(std::time::Duration::from_secs(30))?;
+    let super::WriteReply::Api(answered) =
+        answer.recv_timeout(std::time::Duration::from_secs(30))?
+    else {
+        return Err("expected API write reply".into());
+    };
     assert_eq!(answered.value, cancelled);
     // A caller whose reply channel closed instead reports the same.
     assert_eq!(super::abandoned(&state).value, cancelled);

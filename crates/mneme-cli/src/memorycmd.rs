@@ -60,6 +60,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             crate::gwcmd::run_review_consolidation(root, options)
         }
         crate::MemoryCmd::ExportOracleVerdicts(args) => oracleexport::run(args),
+        crate::MemoryCmd::Recall(args) => run_recall(args),
     }
 }
 
@@ -1018,4 +1019,196 @@ fn retention_error(error: mneme_retention::PolicyError) -> crate::CliError {
 fn print(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
     crate::print_json(value)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct RecallArgs {
+    /// Workspace root directory.
+    root: std::path::PathBuf,
+    /// Scope to recall from (`class:local`).
+    #[arg(long)]
+    scope: String,
+    /// Recall query text.
+    #[arg(long)]
+    query: String,
+    /// Evaluation timestamp in RFC 3339 format (defaults to current system clock).
+    #[arg(long)]
+    at: Option<String>,
+    /// Temporal mode (`current`, `historical`, `inspection`).
+    #[arg(long, default_value = "current")]
+    temporal: String,
+    /// Lexical analyzer/scorer version (`bm25f-v3` or `bm25-v2`).
+    #[arg(long, default_value = "bm25f-v3")]
+    lexical_version: String,
+    /// Optional BCP-47 language tag hint.
+    #[arg(long)]
+    language_hint: Option<String>,
+    /// Hard valid-time point filter (RFC 3339).
+    #[arg(long)]
+    valid_at: Option<String>,
+    /// Hard valid-time range filter as `<from>..<until>` (RFC 3339).
+    #[arg(long)]
+    valid_between: Option<String>,
+    /// Hard recorded-time range filter as `<from>..<until>` (RFC 3339).
+    #[arg(long)]
+    recorded_between: Option<String>,
+    /// Relative temporal cue policy (`soft-proximity` or `hard-filter`).
+    #[arg(long, default_value = "soft-proximity")]
+    relative_temporal_policy: String,
+    /// Optional active query byte budget override.
+    #[arg(long)]
+    query_budget_bytes: Option<u64>,
+    /// Maximum returned candidates.
+    #[arg(long, default_value_t = 8)]
+    max_items: usize,
+    /// Maximum context bytes.
+    #[arg(long, default_value_t = 4096)]
+    max_context_bytes: usize,
+    /// Maximum quote bytes per candidate.
+    #[arg(long, default_value_t = 1024)]
+    max_quote_bytes: usize,
+    /// Maximum elapsed recall time in milliseconds.
+    #[arg(long, default_value_t = 500)]
+    max_time_ms: u64,
+    /// Include disputed assertions.
+    #[arg(long)]
+    include_disputed: bool,
+    /// Emit structured JSON output (default).
+    #[arg(long)]
+    json: bool,
+}
+
+fn run_recall(args: RecallArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let scope = crate::parse_scope_id(&args.scope)?;
+    let at = match args.at.as_deref() {
+        Some(text) => mneme_core::Timestamp::parse(text)
+            .map_err(|msg| crate::CliError::Message(msg.to_owned()))?,
+        None => crate::now_timestamp()?,
+    };
+    let temporal = match args.temporal.as_str() {
+        "current" => mneme_recall::TemporalMode::Current,
+        "historical" => mneme_recall::TemporalMode::Historical,
+        "inspection" => mneme_recall::TemporalMode::Inspection,
+        other => {
+            return Err(crate::CliError::Message(format!(
+                "unsupported --temporal {other:?}; expected current, historical, or inspection"
+            )));
+        }
+    };
+    let lexical_version = mneme_cli::recallopts::parse_lexical_version(&args.lexical_version)
+        .map_err(crate::CliError::Message)?;
+    let language_hint = args
+        .language_hint
+        .as_deref()
+        .map(mneme_cli::recallopts::validate_language_hint)
+        .transpose()
+        .map_err(crate::CliError::Message)?;
+    let relative_temporal_policy =
+        mneme_cli::recallopts::parse_relative_temporal_policy(&args.relative_temporal_policy)
+            .map_err(crate::CliError::Message)?;
+    let temporal_constraint = parse_cli_temporal_constraint(
+        args.valid_at.as_deref(),
+        args.valid_between.as_deref(),
+        args.recorded_between.as_deref(),
+    )?;
+    let mut workspace =
+        mneme_store::Workspace::open_read_only(&args.root, crate::workspace_config())
+            .map_err(store_error)?;
+    let revision = workspace.current_revision().map_err(store_error)?;
+    let mut request =
+        mneme_recall::Request::lexical("local-operator", scope, revision, at, args.query);
+    request.temporal = temporal;
+    request.include_disputed = args.include_disputed;
+    request.max_items = args.max_items;
+    request.max_context_bytes = args.max_context_bytes;
+    request.max_quote_bytes = args.max_quote_bytes;
+    request.max_time_ms = u128::from(args.max_time_ms);
+    let options = mneme_recall::RecallOptions {
+        lexical_version,
+        language_hint,
+        temporal_constraint,
+        relative_temporal_policy,
+        query_budget_bytes: args.query_budget_bytes,
+    };
+    let planned = mneme_recall::Service::new(&mut workspace)
+        .recall_with_options(request, options.clone())
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let _is_json = args.json;
+    print(&mneme_cli::recallopts::planned_recall_plain_json(
+        &planned, &options,
+    ))
+}
+
+fn parse_cli_temporal_constraint(
+    valid_at: Option<&str>,
+    valid_between: Option<&str>,
+    recorded_between: Option<&str>,
+) -> Result<Option<mneme_recall::TemporalConstraint>, crate::CliError> {
+    if valid_at.is_some() && valid_between.is_some() {
+        return Err(crate::CliError::Message(
+            "--valid-at and --valid-between are mutually exclusive".to_owned(),
+        ));
+    }
+    let parsed_valid_at = valid_at
+        .map(|text| {
+            mneme_core::Timestamp::parse(text)
+                .map_err(|msg| crate::CliError::Message(format!("invalid --valid-at: {msg}")))
+        })
+        .transpose()?;
+    let parsed_valid_between = valid_between
+        .map(|spec| parse_cli_timestamp_range("--valid-between", spec))
+        .transpose()?;
+    let parsed_recorded_between = recorded_between
+        .map(|spec| parse_cli_timestamp_range("--recorded-between", spec))
+        .transpose()?;
+    Ok(
+        match (
+            parsed_valid_at,
+            parsed_valid_between,
+            parsed_recorded_between,
+        ) {
+            (None, None, None) => None,
+            (Some(at), None, None) => Some(mneme_recall::TemporalConstraint::ValidAt { at }),
+            (None, Some((start, end)), None) => {
+                Some(mneme_recall::TemporalConstraint::ValidBetween { start, end })
+            }
+            (None, None, Some((start, end))) => {
+                Some(mneme_recall::TemporalConstraint::RecordedBetween { start, end })
+            }
+            (Some(at), None, Some(recorded)) => {
+                Some(mneme_recall::TemporalConstraint::Bitemporal {
+                    valid: Some((at, at)),
+                    recorded: Some(recorded),
+                })
+            }
+            (None, Some(valid), Some(recorded)) => {
+                Some(mneme_recall::TemporalConstraint::Bitemporal {
+                    valid: Some(valid),
+                    recorded: Some(recorded),
+                })
+            }
+            (Some(_), Some(_), _) => None,
+        },
+    )
+}
+
+fn parse_cli_timestamp_range(
+    flag: &str,
+    spec: &str,
+) -> Result<(mneme_core::Timestamp, mneme_core::Timestamp), crate::CliError> {
+    let Some((from, until)) = spec.split_once("..") else {
+        return Err(crate::CliError::Message(format!(
+            "invalid {flag} {spec:?}; expected <from-rfc3339>..<until-rfc3339>"
+        )));
+    };
+    let start = mneme_core::Timestamp::parse(from.trim())
+        .map_err(|msg| crate::CliError::Message(format!("invalid {flag} start: {msg}")))?;
+    let end = mneme_core::Timestamp::parse(until.trim())
+        .map_err(|msg| crate::CliError::Message(format!("invalid {flag} end: {msg}")))?;
+    if start > end {
+        return Err(crate::CliError::Message(format!(
+            "{flag} start timestamp must not exceed end timestamp"
+        )));
+    }
+    Ok((start, end))
 }

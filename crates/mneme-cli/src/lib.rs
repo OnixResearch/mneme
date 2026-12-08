@@ -7,5 +7,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
+pub mod branches;
 pub mod dsl;
 pub mod globalworkspace;
+pub mod recallopts;
