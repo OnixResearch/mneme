@@ -1371,3 +1371,114 @@ target/release/mneme eval benchmark obliq --data-dir ~/.cache/mneme-obliq-data/$
 
 The runs make no reader, judge, model or oracle-evidence call, and each report
 says so.
+
+## Code-analysis standing bundle at repository scale (#168)
+
+Measured 2026-12-08 on `OnixResearch/mneme@5055a9ef` with pinned engine
+`OnixResearch/mneme-core@0819287d13cc54e35544e295e98ad52c9b777ff2`
+(lazy provenance DAG and `StandingViews`, `mneme-core#55`), using the release
+binary built via `cargo build --release --locked -p mneme-cli` against an
+ephemeral workspace under `/tmp/mneme-168-bench/vault`.
+
+### Repository index corpus
+
+```bash
+mneme workspace init /tmp/mneme-168-bench/vault
+mneme code index /tmp/mneme-168-bench/vault . --scope project:code --repo mneme
+```
+
+| Metric | Measured value |
+| --- | ---: |
+| Indexed git revision | `5055a9efe9bfe6698ee82080c011bebc0a4ebb31` |
+| Files indexed | `1,721` (`727` `.md`, `596` `.rs`, `215` `.json`, `115` `.yaml`, `19` `.mjs`, `11` `.toml`, `38` other) |
+| Committed records | `135,748` (`21,964` `Entity`, `112,063` `Relation`, `1,721` `SourceRevision`) |
+| `calls` edges / nodes / max depth | `40,074` edges / `15,388` nodes / depth `35` |
+| `imports` edges / nodes / max depth | `636` edges / `633` nodes / depth `6` |
+| Index wall time | `23,654.0 ms` (`23.7 s`) |
+| Index peak RSS | `2,094,192 KiB` (`2.00 GiB`) |
+
+### Whole `examples/code-analysis-rules.json` under default budgets
+
+Command (defaults: `--max-work 100000 --max-time-ms 2000 --max-result-rows 1000 --max-supports-per-fact 8 --max-recursion-depth 32 --limit 100`):
+
+```bash
+mneme memory query /tmp/mneme-168-bench/vault \
+  --scope project:code \
+  --rules examples/code-analysis-rules.json \
+  --relation <REL>
+```
+
+| Predicate | Status | Exhaustive | Rows | Work | Wall time | Peak RSS |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `blast_radius` | `timeout` | `false` | `0` | `1` | `18,518.9 ms` | `2,516,496 KiB` (`2.40 GiB`) |
+| `untested_public_api` | `timeout` | `false` | `0` | `1` | `18,080.9 ms` | `2,514,764 KiB` (`2.40 GiB`) |
+| `dependency_cycle` | `timeout` | `false` | `0` | `1` | `16,696.5 ms` | `2,514,064 KiB` (`2.40 GiB`) |
+| `cross_repo_clone` | `timeout` | `false` | `0` | `1` | `17,041.2 ms` | `2,515,928 KiB` (`2.40 GiB`) |
+| `stale_doc_ref` | `timeout` | `false` | `0` | `1` | `15,632.4 ms` | `2,515,100 KiB` (`2.40 GiB`) |
+
+Default budgets fail explicitly (zero silent truncation) because loading the
+135,748-record snapshot alone exceeds `max_time_ms = 2,000`, and the full
+transitive `blast_radius` closure requires `2,374,416` rows at recursion depth
+`35` (exceeding default `max_result_rows = 1,000`, `max_recursion_depth = 32`,
+and `max_work = 100,000`).
+
+### Whole `examples/code-analysis-rules.json` under repository-scale budgets
+
+Command:
+
+```bash
+mneme memory query /tmp/mneme-168-bench/vault \
+  --scope project:code \
+  --rules examples/code-analysis-rules.json \
+  --relation <REL> \
+  --max-work 500000000 \
+  --max-time-ms 600000 \
+  --max-result-rows 3000000 \
+  --max-supports-per-fact 1 \
+  --max-recursion-depth 64 \
+  --limit 3000000
+```
+
+| Predicate | Status | Exhaustive | Absence | Rows | Build work | Wall time | Peak RSS |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| `blast_radius` (exhaustive) | `complete` | `true` | `false` | `2,374,416` | `23,662,491` | `303,816.5 ms` (`303.8 s`) | `55,400,072 KiB` (`52.83 GiB`) |
+| `blast_radius` (`--limit 100` probe) | `complete` | `false` (`truncated: true`) | `false` | `100` | `23,662,491` | `225,813.5 ms` (`225.8 s`) | `37,412,584 KiB` (`35.68 GiB`) |
+| `untested_public_api` | `complete` | `true` | `false` | `1,072` | `23,662,491` | `226,233.5 ms` (`226.2 s`) | `29,699,900 KiB` (`28.32 GiB`) |
+| `dependency_cycle` | `complete` | `true` | `false` | `6` | `23,662,491` | `208,747.4 ms` (`208.7 s`) | `30,134,100 KiB` (`28.74 GiB`) |
+| `cross_repo_clone` | `complete` | `true` | `true` | `0` | `23,662,491` | `184,313.7 ms` (`184.3 s`) | `30,364,460 KiB` (`28.96 GiB`) |
+| `stale_doc_ref` | `complete` | `true` | `true` | `0` | `23,662,491` | `193,615.1 ms` (`193.6 s`) | `30,365,592 KiB` (`28.96 GiB`) |
+
+### Independent BFS cross-check
+
+An independent breadth-first search over the exact `calls` relations in
+`ledger.sqlite3` (`40,074` directed edges over `15,388` nodes, BFS wall time
+`2,733.5 ms`) produced `2,374,416` `(Symbol, Caller)` reachability pairs at
+maximum depth `35`. Streaming the exhaustive `blast_radius` JSON output from
+`mneme memory query` matched the BFS ground truth row-for-row:
+
+- Datalog rows returned: `2,374,416` (`2,374,416` unique pairs, `0` duplicates)
+- BFS ground-truth pairs: `2,374,416`
+- Missing from Datalog: `0`
+- Extra in Datalog: `0`
+- `dependency_cycle` cross-check over `imports` (`636` edges, `1,501` `dep_reach` pairs, depth `6`): `6` cycle pairs in both Datalog and BFS.
+
+### Budget and memory notes
+
+- Evaluating the four non-`blast_radius` predicates without the two
+  `blast_radius` rules (`--max-work 5000000 --max-time-ms 60000 --max-result-rows 200000 --limit 200000`)
+  completes exhaustively in `20.1–22.4 s` with `work = 830,872` and peak RSS
+  `3.35 GiB`, returning identical row counts (`1,072`, `6`, `0`, `0`).
+- `--max-supports-per-fact 1` is required for `blast_radius` at this scale:
+  the default `8` re-queues existing pairs into semi-naive `round_deltas` as
+  additional derivation paths are discovered (`is_provenance_grew`), multiplying
+  join work and memory.
+- `mneme_datalog_repl` keeps the same conservative defaults as
+  `mneme memory query` (`max_work = 100,000`, `max_time_ms = 2,000`,
+  `max_result_rows = 1,000`, `max_supports_per_fact = 8`,
+  `max_recursion_depth = 32`, `max_total_work = 500,000`, `max_rules = 64`,
+  `max_total_rows = 10,000`), while permitting callers to raise limits
+  explicitly up to bounded server ceilings (`max_work = 500,000,000`,
+  `max_time_ms = 600,000`, `max_result_rows = 5,000,000`,
+  `max_supports_per_fact = 64`, `max_recursion_depth = 256`,
+  `max_total_work = 1,000,000,000`, `max_rules = 256`,
+  `max_total_rows = 10,000,000`), failing closed with `limit` above ceiling.

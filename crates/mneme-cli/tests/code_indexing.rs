@@ -1116,3 +1116,444 @@ fn scip_json_import_adds_implements_and_calls_edges() -> Result<(), Box<dyn std:
     assert!(has_impl, "SCIP relationship must emit implements relation");
     Ok(())
 }
+
+fn reference_target_hex(value: Option<&mneme_core::Value>) -> Option<String> {
+    let reference = mneme_core::Reference::from_value(value?, &mneme_core::Path::root()).ok()?;
+    match reference {
+        mneme_core::Reference::Local { target, .. }
+        | mneme_core::Reference::Pinned { target, .. } => Some(target.to_hex()),
+        mneme_core::Reference::External { .. } | mneme_core::Reference::Unresolved { .. } => None,
+    }
+}
+
+fn bfs_blast_radius(snap: &mneme_store::Snapshot) -> std::collections::BTreeSet<(String, String)> {
+    let mut rev_adj: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let mut nodes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for rec in &snap.records {
+        if rec.kind != mneme_core::RecordKind::Relation {
+            continue;
+        }
+        let rel_type = rec
+            .payload
+            .get("relation-type")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str);
+        if rel_type != Some("calls") {
+            continue;
+        }
+        let Some(from_hex) = reference_target_hex(rec.payload.get("from")) else {
+            continue;
+        };
+        let Some(to_hex) = reference_target_hex(rec.payload.get("to")) else {
+            continue;
+        };
+        rev_adj
+            .entry(to_hex.clone())
+            .or_default()
+            .insert(from_hex.clone());
+        nodes.insert(to_hex);
+        nodes.insert(from_hex);
+    }
+    let mut pairs = std::collections::BTreeSet::new();
+    for sym in &nodes {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut queue = std::collections::VecDeque::from([sym.clone()]);
+        while let Some(curr) = queue.pop_front() {
+            if let Some(callers) = rev_adj.get(&curr) {
+                for caller in callers {
+                    if seen.insert(caller.clone()) {
+                        pairs.insert((sym.clone(), caller.clone()));
+                        queue.push_back(caller.clone());
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+fn extract_blast_pairs(
+    rows: &[serde_json::Value],
+) -> Result<std::collections::BTreeSet<(String, String)>, Box<dyn std::error::Error>> {
+    rows.iter()
+        .map(|row| {
+            Ok((
+                record_id_hex_from_tagged_val(&row["values"][0])?,
+                record_id_hex_from_tagged_val(&row["values"][1])?,
+            ))
+        })
+        .collect()
+}
+
+fn mcp_call_line(
+    stdin: &mut std::process::ChildStdin,
+    stdout: &mut std::io::BufReader<std::process::ChildStdout>,
+    id: u64,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use std::io::{BufRead, Write};
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {
+            "name": "mneme_datalog_repl",
+            "arguments": arguments
+        }
+    });
+    writeln!(stdin, "{}", serde_json::to_string(&req)?)?;
+    stdin.flush()?;
+    let mut line = String::new();
+    let _ = stdout.read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+fn verify_repl_raised_and_ceiling_budgets(
+    vault: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, Write};
+    let session_file = vault
+        .parent()
+        .ok_or("vault parent")?
+        .join("repl-session.json");
+    std::fs::write(
+        &session_file,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "code-repl-agent",
+            "workspace_root": vault,
+            "scopes": ["project:code"]
+        }))?,
+    )?;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(["agent", "mcp", "--session"])
+        .arg(&session_file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let mut stdout = std::io::BufReader::new(child.stdout.take().ok_or("stdout")?);
+
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    )?;
+    stdin.flush()?;
+    let mut init_line = String::new();
+    let _ = stdout.read_line(&mut init_line)?;
+
+    // 1. Values above the hard server ceiling must fail closed with `limit`.
+    let over_ceiling = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        2,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "over-ceiling",
+            "scope": "project:code",
+            "action": "open",
+            "limits": { "max_work": 500_000_001 }
+        }),
+    )?;
+    assert_eq!(over_ceiling["result"]["isError"], true, "{over_ceiling}");
+    let over_text = over_ceiling["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("over text")?;
+    assert!(over_text.contains("\"limit\""), "{over_text}");
+
+    // 2. Default session cannot request limit > default max_result_rows (1,000).
+    let def_open = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        3,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "def-open",
+            "scope": "project:code",
+            "action": "open"
+        }),
+    )?;
+    assert_eq!(def_open["result"]["isError"], false, "{def_open}");
+    let def_json: serde_json::Value = serde_json::from_str(
+        def_open["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("def text")?,
+    )?;
+    assert_eq!(def_json["limits"]["max_work"], 100_000);
+    assert_eq!(def_json["limits"]["max_result_rows"], 1_000);
+    assert_eq!(def_json["limits"]["max_recursion_depth"], 32);
+    let def_sid = def_json["sessionId"].as_str().ok_or("def sid")?;
+    let over_query = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        4,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "over-query",
+            "scope": "project:code",
+            "action": "query_relation",
+            "session_id": def_sid,
+            "relation": "entity",
+            "limit": 2_000
+        }),
+    )?;
+    assert_eq!(over_query["result"]["isError"], true, "{over_query}");
+
+    // 3. Raised session budgets accept values above CLI defaults (within ceilings),
+    // report them in `open` and `status`, and return >1,000 derived rows exhaustively.
+    let raised_open = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        5,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "raised-open",
+            "scope": "project:code",
+            "action": "open",
+            "limits": {
+                "max_work": 5_000_000,
+                "max_time_ms": 60_000,
+                "max_result_rows": 4_000,
+                "max_supports_per_fact": 1,
+                "max_recursion_depth": 64,
+                "max_total_work": 10_000_000,
+                "max_total_rows": 20_000
+            }
+        }),
+    )?;
+    assert_eq!(raised_open["result"]["isError"], false, "{raised_open}");
+    let raised_json: serde_json::Value = serde_json::from_str(
+        raised_open["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("raised text")?,
+    )?;
+    assert_eq!(raised_json["limits"]["max_work"], 5_000_000);
+    assert_eq!(raised_json["limits"]["max_result_rows"], 4_000);
+    assert_eq!(raised_json["limits"]["max_supports_per_fact"], 1);
+    assert_eq!(raised_json["limits"]["max_recursion_depth"], 64);
+    assert_eq!(raised_json["limits"]["max_total_rows"], 20_000);
+    let sid = raised_json["sessionId"].as_str().ok_or("sid")?;
+
+    let status_resp = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        6,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "status-raised",
+            "scope": "project:code",
+            "action": "status",
+            "session_id": sid
+        }),
+    )?;
+    assert_eq!(status_resp["result"]["isError"], false, "{status_resp}");
+    let status_json: serde_json::Value = serde_json::from_str(
+        status_resp["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("status text")?,
+    )?;
+    assert_eq!(status_json["limits"]["max_result_rows"], 4_000);
+    assert_eq!(status_json["limits"]["max_recursion_depth"], 64);
+
+    // Derive a 1,100+ row relation (`fn_in_same_scope` over 35+ indexed functions -> >1,000 rows)
+    // to prove raised REPL limits actually lift the old 1,000-row ceiling end-to-end.
+    let wide_rule = serde_json::json!({
+        "id": "r-fn-pair",
+        "head": {
+            "predicate": "fn_pair",
+            "terms": [
+                { "kind": { "$symbol": "variable" }, "name": "A" },
+                { "kind": { "$symbol": "variable" }, "name": "B" }
+            ]
+        },
+        "body": [
+            {
+                "kind": { "$symbol": "positive" },
+                "atom": {
+                    "predicate": "entity",
+                    "terms": [
+                        { "kind": { "$symbol": "variable" }, "name": "A" },
+                        { "kind": { "$symbol": "constant" }, "value": { "$symbol": "fn" } },
+                        { "kind": { "$symbol": "variable" }, "name": "LA" }
+                    ]
+                }
+            },
+            {
+                "kind": { "$symbol": "positive" },
+                "atom": {
+                    "predicate": "entity",
+                    "terms": [
+                        { "kind": { "$symbol": "variable" }, "name": "B" },
+                        { "kind": { "$symbol": "constant" }, "value": { "$symbol": "fn" } },
+                        { "kind": { "$symbol": "variable" }, "name": "LB" }
+                    ]
+                }
+            }
+        ]
+    });
+    let add_wide = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        7,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "add-wide",
+            "scope": "project:code",
+            "action": "add_rule",
+            "session_id": sid,
+            "rule": wide_rule
+        }),
+    )?;
+    assert_eq!(add_wide["result"]["isError"], false, "{add_wide}");
+
+    let query = mcp_call_line(
+        &mut stdin,
+        &mut stdout,
+        8,
+        serde_json::json!({
+            "contract_version": 1,
+            "request_id": "query-wide",
+            "scope": "project:code",
+            "action": "query_relation",
+            "session_id": sid,
+            "relation": "fn_pair",
+            "limit": 4_000
+        }),
+    )?;
+    assert_eq!(query["result"]["isError"], false, "{query}");
+    let q_json: serde_json::Value = serde_json::from_str(
+        query["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("query text")?,
+    )?;
+    assert_eq!(q_json["result"]["status"], "complete");
+    assert_eq!(q_json["result"]["exhaustive"], true);
+    assert_eq!(q_json["result"]["truncated"], false);
+    let rows = q_json["result"]["rows"].as_array().ok_or("rows")?;
+    assert_eq!(
+        rows.len(),
+        3_025,
+        "55 indexed functions must yield 55*55 = 3,025 pairs above the old 1,000-row REPL cap"
+    );
+
+    drop(stdin);
+    let status = child.wait()?;
+    assert!(status.success());
+    Ok(())
+}
+
+#[test]
+fn code_analysis_bundle_and_repl_budgets_handle_deep_chain_without_silent_truncation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("deep-chain-repo");
+    std::fs::create_dir_all(&repo)?;
+    init_git_repo(&repo)?;
+
+    // 35-function call chain (depth 34) + 20 top callers -> depth = 35 (> default 32)
+    // and transitive blast_radius pairs = 35*34/2 + 20*35 = 1,295 (> default 1,000).
+    let mut source = String::from("pub fn fn_00() {}\n");
+    for idx in 1..35_usize {
+        let prev = idx.saturating_sub(1);
+        source.push_str(&format!("pub fn fn_{idx:02}() {{ fn_{prev:02}(); }}\n"));
+    }
+    for idx in 0..20_usize {
+        source.push_str(&format!("pub fn caller_{idx:02}() {{ fn_34(); }}\n"));
+    }
+    write_file(&repo.join("src/lib.rs"), &source)?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "chain"])?;
+
+    let vault_str = vault.to_str().ok_or("utf8 vault")?;
+    let repo_str = repo.to_str().ok_or("utf8 repo")?;
+    assert!(
+        run_mneme(&["workspace", "init", vault_str])?
+            .status
+            .success()
+    );
+    let indexed = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "deep-chain-repo",
+    ])?;
+    assert!(
+        indexed.status.success(),
+        "index failed: {}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+
+    let ws = open_ws(&vault)?;
+    let snap = ws.snapshot()?;
+    let expected_pairs = bfs_blast_radius(&snap);
+    assert_eq!(expected_pairs.len(), 1_295);
+
+    let rules_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/code-analysis-rules.json");
+    let rules_str = rules_path.to_str().ok_or("utf8 rules")?;
+
+    // 1. Default CLI budgets must report non-exhaustive partial/timeout, never silent truncation.
+    let default_out = run_mneme(&[
+        "memory",
+        "query",
+        vault_str,
+        "--scope",
+        "project:code",
+        "--rules",
+        rules_str,
+        "--relation",
+        "blast_radius",
+    ])?;
+    assert!(default_out.status.success());
+    let default_json: serde_json::Value = serde_json::from_slice(&default_out.stdout)?;
+    assert_ne!(default_json["status"], "complete", "{default_json}");
+    assert_eq!(default_json["exhaustive"], false, "{default_json}");
+
+    // 2. Explicit raised CLI budgets must complete exhaustively and match BFS row-for-row.
+    let raised_out = run_mneme(&[
+        "memory",
+        "query",
+        vault_str,
+        "--scope",
+        "project:code",
+        "--rules",
+        rules_str,
+        "--relation",
+        "blast_radius",
+        "--max-work",
+        "500000",
+        "--max-time-ms",
+        "10000",
+        "--max-result-rows",
+        "2000",
+        "--max-supports-per-fact",
+        "1",
+        "--max-recursion-depth",
+        "64",
+        "--limit",
+        "2000",
+    ])?;
+    assert!(
+        raised_out.status.success(),
+        "raised query failed: {}",
+        String::from_utf8_lossy(&raised_out.stderr)
+    );
+    let raised_json: serde_json::Value = serde_json::from_slice(&raised_out.stdout)?;
+    assert_eq!(raised_json["status"], "complete");
+    assert_eq!(raised_json["exhaustive"], true);
+    assert_eq!(raised_json["truncated"], false);
+    let raised_rows = raised_json["rows"].as_array().ok_or("raised rows")?;
+    let cli_pairs = extract_blast_pairs(raised_rows)?;
+    assert_eq!(cli_pairs, expected_pairs);
+
+    // 3. Agent Datalog REPL handles raised budgets above CLI defaults and enforces hard ceilings.
+    verify_repl_raised_and_ceiling_budgets(&vault)?;
+    Ok(())
+}
