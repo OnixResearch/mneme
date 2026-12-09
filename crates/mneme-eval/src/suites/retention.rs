@@ -50,9 +50,7 @@ fn outcome(case: &crate::cases::Case) -> Result<Outcome, String> {
         .map_err(|error| format!("fixture case {} has an invalid scenario: {error}", case.id))
 }
 
-fn need<T>(value: Option<T>, name: &str, case: &crate::cases::Case) -> Result<T, String> {
-    value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
-}
+use super::need;
 
 fn scope() -> Result<mneme_core::ScopeId, String> {
     mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar")

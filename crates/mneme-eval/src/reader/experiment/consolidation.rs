@@ -2030,7 +2030,7 @@ fn invocation_observation(
         reserved_output_bytes: super::measure::count(attempt.reserved_output_bytes),
         reserved_wall_ms: attempt.reserved_wall_ms,
         elapsed_ns: attempt.elapsed_ns,
-        usage: usage_observation(&attempt.usage),
+        usage: super::adapter::UsageObservation::from_telemetry(&attempt.usage),
         committed_proposal_count: 0,
     }
 }
@@ -2064,7 +2064,7 @@ fn attempt_observation_from_progress(
         reserved_output_bytes: attempt.reserved_output_bytes,
         reserved_wall_ms: attempt.reserved_wall_ms,
         elapsed_ns: attempt.elapsed_ns,
-        usage: usage_observation(&attempt.usage),
+        usage: super::adapter::UsageObservation::from_telemetry(&attempt.usage),
         committed_proposal_count: attempt.proposal_ids.len(),
     }
 }
@@ -2670,26 +2670,7 @@ fn status_failure_code(status: &str) -> &'static str {
     }
 }
 
-fn usage_observation(
-    usage: &mneme_recall::inference::UsageTelemetry,
-) -> super::adapter::UsageObservation {
-    match usage {
-        mneme_recall::inference::UsageTelemetry::Unavailable => super::adapter::UsageObservation {
-            available: false,
-            prompt_tokens: None,
-            completion_tokens: None,
-            total_tokens: None,
-        },
-        mneme_recall::inference::UsageTelemetry::Measured(usage) => {
-            super::adapter::UsageObservation {
-                available: true,
-                prompt_tokens: usage.prompt_tokens,
-                completion_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-            }
-        }
-    }
-}
+use super::adapter::sum_optional;
 
 #[derive(Default)]
 struct UsageAccumulator {
@@ -2724,12 +2705,6 @@ impl UsageAccumulator {
             total_tokens: self.total_tokens,
         }
     }
-}
-
-fn sum_optional(total: Option<u64>, value: Option<u64>) -> Option<u64> {
-    total
-        .zip(value)
-        .map(|(left, right)| left.saturating_add(right))
 }
 
 fn add_optional_total(total: &mut Option<u64>, value: Option<u64>) {

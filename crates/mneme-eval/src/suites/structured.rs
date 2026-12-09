@@ -104,14 +104,6 @@ pub fn views(
     super::ui::load_and_run(fixtures, "ui/structured", "structured-views", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 fn kind_named(kind: mneme_notes::vault::properties::Kind) -> &'static str {
     match kind {
         mneme_notes::vault::properties::Kind::Text => "text",
@@ -134,23 +126,16 @@ fn vault_with(
     ),
     String,
 > {
-    let (temp, _root, vault) = super::ui::fresh_vault()?;
-    let documents = notes
-        .iter()
-        .map(|note| {
-            let document = vault
-                .create_note(&note.title, mneme_notes::Format::Markdown)
-                .map_err(|error| error.to_string())?;
-            super::ui::save_note(&vault, document, &note.source)?;
-            Ok((note.title.clone(), document))
-        })
-        .collect::<Result<std::collections::BTreeMap<String, mneme_core::RecordId>, String>>()?;
-    Ok((temp, vault, documents))
+    super::vault_with_markdown(
+        notes
+            .iter()
+            .map(|note| (note.title.as_str(), note.source.as_str())),
+    )
 }
 
 fn property_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PropertyExpectation = super::ui::decode(case)?;
-    let format = format_named(&expectation.format)?;
+    let format = super::format_named(&expectation.format)?;
     let read: Vec<(String, String, String)> =
         mneme_notes::vault::properties::of_source(&expectation.source, format)
             .into_iter()

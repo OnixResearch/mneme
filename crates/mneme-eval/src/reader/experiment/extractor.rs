@@ -348,7 +348,7 @@ fn extract_source_invocation(
         output_bytes: attempt.output_bytes,
         proposal_count,
         reported_model: attempt.reported_model,
-        usage: usage_observation(&attempt.usage),
+        usage: super::adapter::UsageObservation::from_telemetry(&attempt.usage),
     };
     Ok(SourceInvocationResult {
         observation,
@@ -986,7 +986,7 @@ impl Aggregate {
             .elapsed_millis
             .saturating_add(attempt.elapsed.as_millis());
         self.total_proposals = self.total_proposals.saturating_add(attempt.claims.len());
-        self.usage.add(&usage_observation(&attempt.usage));
+        self.usage.add(&super::adapter::UsageObservation::from_telemetry(&attempt.usage));
     }
 
     fn add_question(&mut self, metrics: QuestionMetrics) {
@@ -1031,32 +1031,7 @@ impl Aggregate {
     }
 }
 
-fn usage_observation(
-    usage: &mneme_recall::inference::UsageTelemetry,
-) -> super::adapter::UsageObservation {
-    match usage {
-        mneme_recall::inference::UsageTelemetry::Unavailable => super::adapter::UsageObservation {
-            available: false,
-            prompt_tokens: None,
-            completion_tokens: None,
-            total_tokens: None,
-        },
-        mneme_recall::inference::UsageTelemetry::Measured(usage) => {
-            super::adapter::UsageObservation {
-                available: true,
-                prompt_tokens: usage.prompt_tokens,
-                completion_tokens: usage.completion_tokens,
-                total_tokens: usage.total_tokens,
-            }
-        }
-    }
-}
-
-fn sum_optional(total: Option<u64>, value: Option<u64>) -> Option<u64> {
-    total
-        .zip(value)
-        .map(|(left, right)| left.saturating_add(right))
-}
+use super::adapter::sum_optional;
 
 fn validate_limits(limits: Limits) -> Result<(), String> {
     if limits.max_model_calls == 0 || limits.max_model_calls > MAX_MODEL_CALLS {

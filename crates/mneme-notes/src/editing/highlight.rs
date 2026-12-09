@@ -266,7 +266,8 @@ fn markdown_line(line: &str) -> Vec<Span> {
 }
 
 /// A thematic break: three or more `-`, `*` or `_`, optionally spaced.
-fn is_markdown_rule(trimmed: &str) -> bool {
+/// A Markdown thematic break: three or more `-`, `*` or `_`, optionally spaced.
+pub fn is_markdown_rule(trimmed: &str) -> bool {
     let mut marks = trimmed.bytes().filter(|byte| *byte != b' ');
     let Some(first) = marks
         .next()

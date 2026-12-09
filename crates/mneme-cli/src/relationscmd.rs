@@ -1319,7 +1319,7 @@ fn discover_attached_lexical_bridges(
     let (vectors, norms) = build_cross_vault_tfidf(primary.documents, attached_docs);
     let (primary_vectors, attached_vectors) = vectors.split_at(primary_count);
     let (primary_norms, attached_norms) = norms.split_at(primary_count);
-    let attached_inverted = invert_attached(attached_vectors);
+    let attached_inverted = extract::invert_vectors(attached_vectors);
     let scan = LexicalScan {
         primary,
         attached,
@@ -1461,21 +1461,6 @@ fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering
         .0
         .total_cmp(&left.0)
         .then_with(|| left.1.cmp(&right.1))
-}
-
-fn invert_attached(
-    vectors: &[std::collections::BTreeMap<String, f64>],
-) -> std::collections::BTreeMap<&str, Vec<(usize, f64)>> {
-    let mut inverted = std::collections::BTreeMap::<&str, Vec<(usize, f64)>>::new();
-    for (idx, vector) in vectors.iter().enumerate() {
-        for (term, &weight) in vector {
-            inverted
-                .entry(term.as_str())
-                .or_default()
-                .push((idx, weight));
-        }
-    }
-    inverted
 }
 
 #[derive(Clone, Copy)]
@@ -2033,99 +2018,44 @@ fn builtin_complete_predicates() -> mneme_core::Value {
 }
 
 fn builtin_rules() -> Vec<mneme_core::Value> {
-    vec![shared_repo_rule(), shared_paper_rule(), co_author_rule()]
+    vec![
+        shared_relation_rule("shared-repo", "shared_artifact", "links_repo", "Target"),
+        shared_relation_rule("shared-paper", "shared_artifact", "cites_arxiv", "Target"),
+        shared_relation_rule("co-author", "co_author", "authored_by", "Author"),
+    ]
 }
 
-fn shared_repo_rule() -> mneme_core::Value {
+fn shared_relation_rule(
+    rule_name: &str,
+    head_predicate: &str,
+    relation_kind: &str,
+    shared_var: &str,
+) -> mneme_core::Value {
     datalog_rule(
-        "shared-repo",
+        rule_name,
         datalog_atom(
-            "shared_artifact",
+            head_predicate,
             vec![
                 datalog_variable("A"),
                 datalog_variable("B"),
-                datalog_variable("Target"),
+                datalog_variable(shared_var),
             ],
         ),
         vec![
             datalog_positive(datalog_atom(
                 "relation",
                 vec![
-                    datalog_constant("links_repo"),
+                    datalog_constant(relation_kind),
                     datalog_variable("A"),
-                    datalog_variable("Target"),
+                    datalog_variable(shared_var),
                 ],
             )),
             datalog_positive(datalog_atom(
                 "relation",
                 vec![
-                    datalog_constant("links_repo"),
+                    datalog_constant(relation_kind),
                     datalog_variable("B"),
-                    datalog_variable("Target"),
-                ],
-            )),
-        ],
-    )
-}
-
-fn shared_paper_rule() -> mneme_core::Value {
-    datalog_rule(
-        "shared-paper",
-        datalog_atom(
-            "shared_artifact",
-            vec![
-                datalog_variable("A"),
-                datalog_variable("B"),
-                datalog_variable("Target"),
-            ],
-        ),
-        vec![
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant("cites_arxiv"),
-                    datalog_variable("A"),
-                    datalog_variable("Target"),
-                ],
-            )),
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant("cites_arxiv"),
-                    datalog_variable("B"),
-                    datalog_variable("Target"),
-                ],
-            )),
-        ],
-    )
-}
-
-fn co_author_rule() -> mneme_core::Value {
-    datalog_rule(
-        "co-author",
-        datalog_atom(
-            "co_author",
-            vec![
-                datalog_variable("A"),
-                datalog_variable("B"),
-                datalog_variable("Author"),
-            ],
-        ),
-        vec![
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant("authored_by"),
-                    datalog_variable("A"),
-                    datalog_variable("Author"),
-                ],
-            )),
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant("authored_by"),
-                    datalog_variable("B"),
-                    datalog_variable("Author"),
+                    datalog_variable(shared_var),
                 ],
             )),
         ],

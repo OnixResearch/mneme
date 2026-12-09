@@ -122,14 +122,6 @@ pub fn wayfinding(
     super::ui::load_and_run(fixtures, "ui/navigation", "note-navigation", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 /// A fresh vault holding `notes`, and each note's identity by title.
 fn vault_with(
     notes: &[Note],
@@ -147,7 +139,7 @@ fn vault_with(
         .iter()
         .map(|note| {
             let document = vault
-                .create_note(&note.title, format_named(&note.format)?)
+                .create_note(&note.title, super::format_named(&note.format)?)
                 .map_err(|error| error.to_string())?;
             if let Some(source) = note.source.as_deref() {
                 super::ui::save_note(&vault, document, source)?;
@@ -459,7 +451,7 @@ fn links_of(blocks: &[mneme_desktop::preview::Block]) -> Vec<(String, String)> {
 
 fn outline_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: OutlineExpectation = super::ui::decode(case)?;
-    let format = format_named(&expectation.format)?;
+    let format = super::format_named(&expectation.format)?;
     let headings: Vec<(u8, String, usize)> =
         mneme_notes::editing::outline::headings(&expectation.source, format)
             .into_iter()

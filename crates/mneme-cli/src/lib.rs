@@ -10,6 +10,7 @@
 pub mod branches;
 pub mod dsl;
 pub mod globalworkspace;
+pub mod mcputil;
 pub mod playbooks;
 pub mod recallopts;
 pub mod scopepolicy;

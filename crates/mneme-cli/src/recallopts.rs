@@ -561,7 +561,9 @@ fn parse_u32_limit(
     })
 }
 
-fn is_canonical_decimal(text: &str) -> bool {
+/// Whether `text` is a canonical non-negative base-10 integer without leading
+/// zeros (except `"0"`).
+pub fn is_canonical_decimal(text: &str) -> bool {
     if text == "0" {
         return true;
     }

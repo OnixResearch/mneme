@@ -1963,15 +1963,7 @@ fn shrink_prefix_len(text: &str, excess_bytes: u64) -> Option<usize> {
         return None;
     }
     let target_prefix = usize::try_from(target_total.saturating_sub(3)).ok()?;
-    Some(utf8_prefix_len(text, target_prefix))
-}
-
-fn utf8_prefix_len(text: &str, max_len: usize) -> usize {
-    let mut cut = max_len.min(text.len());
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut = cut.saturating_sub(1);
-    }
-    cut
+    Some(text.floor_char_boundary(target_prefix))
 }
 
 #[cfg(test)]

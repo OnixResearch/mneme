@@ -1223,7 +1223,7 @@ pub mod mcp {
                 )));
             }
         }
-        check_contract_version(object)?;
+        crate::mcputil::check_contract_version(object, CONTRACT_VERSION)?;
         let request_id = required_bounded_str(object, "request_id", MAX_KEY_BYTES)?.to_owned();
         let scope = resolve_scope(object, binding)?;
         let op = match name {
@@ -1354,17 +1354,10 @@ pub mod mcp {
         ]
     }
 
-    fn bound_actor(principal: &str, explicit: Option<&str>) -> Result<String, mneme_api::ApiError> {
-        if let Some(actor) = explicit
-            && actor != principal
-        {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::Denied,
-                "actor must match the authenticated session principal",
-            ));
-        }
-        Ok(principal.to_owned())
-    }
+    use crate::mcputil::{
+        bound_actor, optional_bounded_str, optional_bounded_u32, parse_scope_label,
+        required_bounded_str,
+    };
 
     fn encode_bounded(payload: &serde_json::Value) -> Result<PlaybookReply, mneme_api::ApiError> {
         let text = serde_json::to_string(payload).map_err(|_| {
@@ -1402,26 +1395,6 @@ pub mod mcp {
         }
     }
 
-    fn check_contract_version(
-        object: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<(), mneme_api::ApiError> {
-        let version = object
-            .get("contract_version")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| {
-                mneme_api::ApiError::invalid("contract_version must be a non-negative integer")
-            })?;
-        if version != CONTRACT_VERSION {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::UnsupportedVersion,
-                format!(
-                    "unsupported contract_version {version}; supported version is {CONTRACT_VERSION}"
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     fn resolve_scope(
         object: &serde_json::Map<String, serde_json::Value>,
         binding: ScopeBinding<'_>,
@@ -1446,15 +1419,6 @@ pub mod mcp {
                 }
             }
         }
-    }
-
-    fn parse_scope_label(text: &str) -> Result<mneme_core::ScopeId, mneme_api::ApiError> {
-        let (class, local) = text
-            .split_once(':')
-            .ok_or_else(|| mneme_api::ApiError::invalid("scope must be class:local"))?;
-        let class = mneme_core::ScopeClass::parse(class)
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("unknown scope class {class}")))?;
-        mneme_core::ScopeId::new(class, local).map_err(mneme_api::ApiError::invalid)
     }
 
     fn parse_create(
@@ -1763,99 +1727,6 @@ pub mod mcp {
         Ok(Some(out))
     }
 
-    fn required_bounded_str<'a>(
-        object: &'a serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        max_bytes: u32,
-    ) -> Result<&'a str, mneme_api::ApiError> {
-        let text = object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))?;
-        let trimmed = text.trim();
-        let max_len = usize::try_from(max_bytes)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} limit out of range")))?;
-        if trimmed.is_empty() || trimmed.len() > max_len {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "{field} must be non-empty and at most {max_bytes} bytes"
-            )));
-        }
-        Ok(trimmed)
-    }
-
-    fn optional_bounded_str<'a>(
-        object: &'a serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        max_bytes: u32,
-    ) -> Result<Option<&'a str>, mneme_api::ApiError> {
-        let Some(value) = object.get(field) else {
-            return Ok(None);
-        };
-        let text = value
-            .as_str()
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))?;
-        let trimmed = text.trim();
-        let max_len = usize::try_from(max_bytes)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} limit out of range")))?;
-        if trimmed.is_empty() || trimmed.len() > max_len {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "{field} must be non-empty and at most {max_bytes} bytes"
-            )));
-        }
-        Ok(Some(trimmed))
-    }
-
-    fn optional_bounded_u32(
-        object: &serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        default: u32,
-        max: u32,
-    ) -> Result<u32, mneme_api::ApiError> {
-        let Some(value) = object.get(field) else {
-            return Ok(default);
-        };
-        let raw = value.as_u64().ok_or_else(|| {
-            mneme_api::ApiError::invalid(format!("{field} must be a positive integer"))
-        })?;
-        let parsed = u32::try_from(raw)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} exceeds u32 range")))?;
-        if parsed == 0 || parsed > max {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::Limit,
-                format!("{field} must be between 1 and {max}"),
-            ));
-        }
-        Ok(parsed)
-    }
-
-    fn base_properties() -> serde_json::Map<String, serde_json::Value> {
-        let mut props = serde_json::Map::new();
-        props.insert(
-            "contract_version".to_owned(),
-            serde_json::json!({
-                "type": "integer",
-                "const": 1,
-                "description": "Required typed-tool contract version. Version 1 is supported."
-            }),
-        );
-        props.insert(
-            "request_id".to_owned(),
-            serde_json::json!({
-                "type": "string",
-                "minLength": 1,
-                "maxLength": MAX_KEY_BYTES
-            }),
-        );
-        props.insert(
-            "scope".to_owned(),
-            serde_json::json!({
-                "type": "string",
-                "pattern": "^(user|workspace|project|agent|task|hypothesis):.+$"
-            }),
-        );
-        props
-    }
-
     fn base_required(
         scope_required: ScopeRequirement,
         extra: &[&'static str],
@@ -1906,7 +1777,7 @@ pub mod mcp {
     }
 
     fn create_tool(scope_required: ScopeRequirement) -> serde_json::Value {
-        let mut props = base_properties();
+        let mut props = crate::mcputil::base_properties(MAX_KEY_BYTES);
         props.insert(
             "title".to_owned(),
             serde_json::json!({
@@ -1977,7 +1848,7 @@ pub mod mcp {
     }
 
     fn list_tool(scope_required: ScopeRequirement) -> serde_json::Value {
-        let mut props = base_properties();
+        let mut props = crate::mcputil::base_properties(MAX_KEY_BYTES);
         props.insert(
             "include_inactive".to_owned(),
             serde_json::json!({ "type": "boolean", "default": false }),
@@ -2004,7 +1875,7 @@ pub mod mcp {
     }
 
     fn inspect_tool(scope_required: ScopeRequirement) -> serde_json::Value {
-        let mut props = base_properties();
+        let mut props = crate::mcputil::base_properties(MAX_KEY_BYTES);
         props.insert(
             "playbook_id".to_owned(),
             serde_json::json!({ "type": "string", "pattern": "^[0-9a-f]{32}$" }),
@@ -2026,7 +1897,7 @@ pub mod mcp {
     }
 
     fn reverify_tool(scope_required: ScopeRequirement) -> serde_json::Value {
-        let mut props = base_properties();
+        let mut props = crate::mcputil::base_properties(MAX_KEY_BYTES);
         props.insert(
             "playbook_id".to_owned(),
             serde_json::json!({ "type": "string", "pattern": "^[0-9a-f]{32}$" }),

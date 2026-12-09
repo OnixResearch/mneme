@@ -59,7 +59,7 @@ fn documents_page_json(
     })
 }
 
-fn document_json(doc: &mneme_store::DocumentMetadata) -> serde_json::Value {
+pub(crate) fn document_json(doc: &mneme_store::DocumentMetadata) -> serde_json::Value {
     serde_json::json!({
         "recordId": doc.record_id.to_hex(),
         "revisionId": doc.revision_id.to_hex(),

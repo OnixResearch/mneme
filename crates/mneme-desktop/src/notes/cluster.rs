@@ -383,38 +383,6 @@ fn label_text(text: &str, is_marked: bool, anchor: LabelAnchor) -> iced::widget:
     }
 }
 
-fn clip_segment(
-    area: iced::Rectangle,
-    start: iced::Point,
-    end: iced::Point,
-) -> Option<(iced::Point, iced::Point)> {
-    let (dx, dy) = (end.x - start.x, end.y - start.y);
-    let edges = [
-        (-dx, start.x - area.x),
-        (dx, area.x + area.width - start.x),
-        (-dy, start.y - area.y),
-        (dy, area.y + area.height - start.y),
-    ];
-    let (low, high) = edges
-        .iter()
-        .try_fold((0.0_f32, 1.0_f32), |(low, high), (p, q)| {
-            if p.abs() <= f32::EPSILON {
-                return (*q >= 0.0).then_some((low, high));
-            }
-            let ratio = q / p;
-            let bounds = if *p < 0.0 {
-                (low.max(ratio), high)
-            } else {
-                (low, high.min(ratio))
-            };
-            (bounds.0 <= bounds.1).then_some(bounds)
-        })?;
-    Some((
-        iced::Point::new(start.x + low * dx, start.y + low * dy),
-        iced::Point::new(start.x + high * dx, start.y + high * dy),
-    ))
-}
-
 /// One draw pass over a laid-out graph sharing canvas geometry and theme.
 struct GraphPainter<'a, 'c, Message> {
     canvas: &'c Canvas<'a, Message>,
@@ -460,7 +428,7 @@ impl<Message> GraphPainter<'_, '_, Message> {
         };
         let p1 = self.place(from);
         let p2 = self.place(to);
-        let Some((start, end)) = clip_segment(self.area, p1, p2) else {
+        let Some((start, end)) = super::graph::clip_segment(self.area, p1, p2) else {
             return;
         };
         let is_edge_marked = self.canvas.selected == Some(CanvasTarget::Edge(edge.canonical))

@@ -346,9 +346,7 @@ fn outcome(case: &crate::cases::Case) -> Result<Outcome, String> {
     })
 }
 
-fn need<T>(value: Option<T>, name: &str, case: &crate::cases::Case) -> Result<T, String> {
-    value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
-}
+use super::need;
 
 /// Compare a refused operation with the case's declared error code.
 fn rejects_with(case: &crate::cases::Case, error: &mneme_store::Failure) -> Result<(), String> {

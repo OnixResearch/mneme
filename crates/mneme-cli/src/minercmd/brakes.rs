@@ -398,10 +398,7 @@ fn truncate_utf8_prefix(raw: &str, max_bytes: usize) -> (&str, bool) {
     if raw.len() <= max_bytes {
         return (raw, false);
     }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = raw.floor_char_boundary(max_bytes);
     (raw.get(..end).unwrap_or(""), true)
 }
 

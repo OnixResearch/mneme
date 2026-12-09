@@ -725,7 +725,7 @@ pub mod mcp {
                 )));
             }
         }
-        check_contract_version(object)?;
+        crate::mcputil::check_contract_version(object, CONTRACT_VERSION)?;
         let request_id = required_bounded_str(object, "request_id", MAX_KEY_BYTES)?.to_owned();
         let scope = resolve_scope(object, binding)?;
         let kind_str = required_bounded_str(object, "kind", MAX_ENTITY_FILTER_BYTES)?;
@@ -921,26 +921,6 @@ pub mod mcp {
         Ok(WatchReply { text, ok: true })
     }
 
-    fn check_contract_version(
-        object: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<(), mneme_api::ApiError> {
-        let version = object
-            .get("contract_version")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| {
-                mneme_api::ApiError::invalid("contract_version must be a non-negative integer")
-            })?;
-        if version != CONTRACT_VERSION {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::UnsupportedVersion,
-                format!(
-                    "unsupported contract_version {version}; supported version is {CONTRACT_VERSION}"
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     fn resolve_scope(
         object: &serde_json::Map<String, serde_json::Value>,
         binding: ScopeBinding<'_>,
@@ -967,56 +947,9 @@ pub mod mcp {
         }
     }
 
-    fn parse_scope_label(text: &str) -> Result<mneme_core::ScopeId, mneme_api::ApiError> {
-        let (class, local) = text
-            .split_once(':')
-            .ok_or_else(|| mneme_api::ApiError::invalid("scope must be class:local"))?;
-        let class = mneme_core::ScopeClass::parse(class)
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("unknown scope class {class}")))?;
-        mneme_core::ScopeId::new(class, local).map_err(mneme_api::ApiError::invalid)
-    }
-
-    fn required_bounded_str<'a>(
-        object: &'a serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        max_bytes: u32,
-    ) -> Result<&'a str, mneme_api::ApiError> {
-        let text = object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))?;
-        let trimmed = text.trim();
-        let max_len = usize::try_from(max_bytes)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} limit out of range")))?;
-        if trimmed.is_empty() || trimmed.len() > max_len {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "{field} must be non-empty and at most {max_bytes} bytes"
-            )));
-        }
-        Ok(trimmed)
-    }
-
-    fn optional_bounded_str<'a>(
-        object: &'a serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        max_bytes: u32,
-    ) -> Result<Option<&'a str>, mneme_api::ApiError> {
-        let Some(value) = object.get(field) else {
-            return Ok(None);
-        };
-        let text = value
-            .as_str()
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))?;
-        let trimmed = text.trim();
-        let max_len = usize::try_from(max_bytes)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} limit out of range")))?;
-        if trimmed.is_empty() || trimmed.len() > max_len {
-            return Err(mneme_api::ApiError::invalid(format!(
-                "{field} must be non-empty and at most {max_bytes} bytes"
-            )));
-        }
-        Ok(Some(trimmed))
-    }
+    use crate::mcputil::{
+        optional_bounded_str, optional_bounded_u32, parse_scope_label, required_bounded_str,
+    };
 
     fn optional_bounded_u64(
         object: &serde_json::Map<String, serde_json::Value>,
@@ -1037,28 +970,5 @@ pub mod mcp {
             ));
         }
         Ok(raw)
-    }
-
-    fn optional_bounded_u32(
-        object: &serde_json::Map<String, serde_json::Value>,
-        field: &str,
-        default: u32,
-        max: u32,
-    ) -> Result<u32, mneme_api::ApiError> {
-        let Some(value) = object.get(field) else {
-            return Ok(default);
-        };
-        let raw = value.as_u64().ok_or_else(|| {
-            mneme_api::ApiError::invalid(format!("{field} must be a positive integer"))
-        })?;
-        let parsed = u32::try_from(raw)
-            .map_err(|_| mneme_api::ApiError::invalid(format!("{field} exceeds u32 range")))?;
-        if parsed == 0 || parsed > max {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::Limit,
-                format!("{field} must be between 1 and {max}"),
-            ));
-        }
-        Ok(parsed)
     }
 }

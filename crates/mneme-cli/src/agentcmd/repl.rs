@@ -274,7 +274,7 @@ fn execute_call(
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
     check_allowed_fields(object)?;
-    check_contract_version(object)?;
+    mneme_cli::mcputil::check_contract_version(object, CONTRACT_VERSION)?;
     let request = parse_request(object)?;
     // Re-read the session file on every call so scope revocations take effect
     // immediately without restarting the MCP server.
@@ -328,26 +328,6 @@ fn check_allowed_fields(
                 "unsupported argument {key}"
             )));
         }
-    }
-    Ok(())
-}
-
-fn check_contract_version(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), mneme_api::ApiError> {
-    let version = object
-        .get("contract_version")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| {
-            mneme_api::ApiError::invalid("contract_version must be a non-negative integer")
-        })?;
-    if version != CONTRACT_VERSION {
-        return Err(mneme_api::ApiError::new(
-            mneme_api::ApiErrorCode::UnsupportedVersion,
-            format!(
-                "unsupported contract_version {version}; supported version is {CONTRACT_VERSION}"
-            ),
-        ));
     }
     Ok(())
 }

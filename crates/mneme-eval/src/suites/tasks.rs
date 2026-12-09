@@ -110,17 +110,9 @@ pub fn run_suite(
     super::ui::load_and_run(fixtures, "ui/tasks", "vault-tasks", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 fn observed(set: &TaskSet) -> Result<Vec<TaskExpectation>, String> {
     Ok(
-        mneme_notes::editing::tasks::items(&set.source, format_named(&set.format)?)
+        mneme_notes::editing::tasks::items(&set.source, super::format_named(&set.format)?)
             .into_iter()
             .map(|item| TaskExpectation {
                 line: item.line,

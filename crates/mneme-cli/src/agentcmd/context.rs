@@ -748,13 +748,7 @@ fn conflict_section(
     items
 }
 
-fn stance_name(stance: mneme_memory::Stance) -> &'static str {
-    match stance {
-        mneme_memory::Stance::Affirm => "affirm",
-        mneme_memory::Stance::Deny => "deny",
-        mneme_memory::Stance::Hypothesis => "hypothesis",
-    }
-}
+use mneme_cli::mcputil::stance_name;
 
 /// Everything the packet frame names besides its sections.
 struct Frame<'a> {

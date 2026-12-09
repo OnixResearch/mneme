@@ -932,16 +932,7 @@ fn join_lines(lines: Vec<String>) -> String {
     updated
 }
 
-fn lookup_record(
-    workspace: &mneme_store::Workspace,
-    record_id: mneme_core::RecordId,
-) -> Result<Option<mneme_core::RecordEnvelope>, crate::CliError> {
-    match workspace.current_record(record_id) {
-        Ok(record) => Ok(record),
-        Err(mneme_store::Failure::RetentionSuppressed { .. }) => Ok(None),
-        Err(error) => Err(crate::CliError::Message(error.to_string())),
-    }
-}
+use crate::codecmd::lookup_current_record as lookup_record;
 
 fn document_entity_ref(record: &mneme_core::RecordEnvelope) -> Option<mneme_core::RecordId> {
     let value = record.payload.get("entity")?;

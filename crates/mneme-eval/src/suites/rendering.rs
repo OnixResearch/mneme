@@ -56,17 +56,9 @@ pub fn parts(
     super::ui::load_and_run(fixtures, "ui/rendered", "rendered-editing", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 fn parts_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PartsExpectation = super::ui::decode(case)?;
-    let format = format_named(&expectation.format)?;
+    let format = super::format_named(&expectation.format)?;
     let found: Vec<(usize, usize)> =
         mneme_notes::editing::outline::parts(&expectation.source, format)
             .into_iter()
@@ -81,7 +73,7 @@ fn parts_case(case: &crate::cases::Case) -> Result<(), String> {
 fn whole_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: WholeExpectation = super::ui::decode(case)?;
     for (index, note) in expectation.notes.iter().enumerate() {
-        let format = format_named(&note.format)?;
+        let format = super::format_named(&note.format)?;
         let whole = mneme_desktop::preview::parse_in(format, &note.source);
         let rendered = mneme_desktop::preview::parse_parts(format, &note.source);
         if rendered.blocks != whole {
@@ -109,7 +101,7 @@ fn whole_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn task_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: TaskExpectation = super::ui::decode(case)?;
-    let format = format_named(&expectation.format)?;
+    let format = super::format_named(&expectation.format)?;
     let lines = task_lines(format, &expectation.source);
     if lines != expectation.lines {
         return Err(format!("the checklist boxes name lines {lines:?}"));

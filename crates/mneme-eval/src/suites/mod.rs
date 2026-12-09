@@ -477,3 +477,39 @@ pub(crate) fn resolve_values(
         )),
     }
 }
+
+pub(super) fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
+    match name {
+        "markdown" => Ok(mneme_notes::Format::Markdown),
+        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
+        other => Err(format!("unknown note format {other}")),
+    }
+}
+
+pub(super) fn need<T>(value: Option<T>, name: &str, case: &crate::cases::Case) -> Result<T, String> {
+    value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
+}
+
+pub(super) fn vault_with_markdown<'a>(
+    notes: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<
+    (
+        tempfile::TempDir,
+        mneme_desktop::notes::Vault,
+        std::collections::BTreeMap<String, mneme_core::RecordId>,
+    ),
+    String,
+> {
+    let (temp, _root, vault) = ui::fresh_vault()?;
+    let documents = notes
+        .into_iter()
+        .map(|(title, source)| {
+            let document = vault
+                .create_note(title, mneme_notes::Format::Markdown)
+                .map_err(|error| error.to_string())?;
+            ui::save_note(&vault, document, source)?;
+            Ok((title.to_owned(), document))
+        })
+        .collect::<Result<std::collections::BTreeMap<String, mneme_core::RecordId>, String>>()?;
+    Ok((temp, vault, documents))
+}

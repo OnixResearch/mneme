@@ -676,15 +676,7 @@ fn push_optional_budget(
     Ok(())
 }
 
-fn canonical_decimal(text: &str) -> bool {
-    if text == "0" {
-        return true;
-    }
-    let Some(first) = text.as_bytes().first() else {
-        return false;
-    };
-    matches!(first, b'1'..=b'9') && text.as_bytes().iter().all(u8::is_ascii_digit)
-}
+use mneme_cli::recallopts::is_canonical_decimal as canonical_decimal;
 
 fn records(arguments: &Object<'_>) -> Result<mneme_core::Value, mneme_api::ApiError> {
     let values = arguments.required("records")?;

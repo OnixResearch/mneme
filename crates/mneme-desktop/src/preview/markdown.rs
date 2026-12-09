@@ -129,7 +129,7 @@ impl Reader {
             });
             return;
         }
-        if is_rule(trimmed) {
+        if mneme_notes::editing::highlight::is_markdown_rule(trimmed) {
             self.flush();
             self.blocks.push(super::Block::Rule);
             return;
@@ -469,25 +469,6 @@ fn heading(trimmed: &str) -> Option<(u8, &str)> {
     }
     let text = rest.trim().trim_end_matches('#').trim_end();
     Some((u8::try_from(level).ok()?, text))
-}
-
-/// A thematic break: three or more `-`, `*` or `_`, optionally spaced.
-fn is_rule(trimmed: &str) -> bool {
-    let mut marks = trimmed.bytes().filter(|byte| *byte != b' ');
-    let Some(first) = marks
-        .next()
-        .filter(|first| matches!(first, b'-' | b'*' | b'_'))
-    else {
-        return false;
-    };
-    let mut count: u32 = 1;
-    for mark in marks {
-        if mark != first {
-            return false;
-        }
-        count = count.saturating_add(1);
-    }
-    count >= 3
 }
 
 /// A list item's kind, nesting depth and text. Two columns of indentation

@@ -469,7 +469,7 @@ fn tfidf_vectors(
     (vectors, norms)
 }
 
-fn invert_vectors(
+pub(super) fn invert_vectors(
     vectors: &[std::collections::BTreeMap<String, f64>],
 ) -> std::collections::BTreeMap<&str, Vec<(usize, f64)>> {
     let mut inverted = std::collections::BTreeMap::<&str, Vec<(usize, f64)>>::new();

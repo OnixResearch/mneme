@@ -219,7 +219,7 @@ fn label(
 
 /// The part of the segment from `start` to `end` inside `area`, by
 /// Liang–Barsky clipping; `None` when none of it is.
-fn clip_segment(
+pub(super) fn clip_segment(
     area: iced::Rectangle,
     start: iced::Point,
     end: iced::Point,

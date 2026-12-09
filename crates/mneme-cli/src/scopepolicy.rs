@@ -682,7 +682,7 @@ pub mod mcp {
                 )));
             }
         }
-        check_contract_version(object)?;
+        crate::mcputil::check_contract_version(object, CONTRACT_VERSION)?;
         let request_id = required_bounded_label(object, "request_id", MAX_KEY_BYTES)?;
         match name {
             TOOL_SCOPE_TIER => {
@@ -796,26 +796,6 @@ pub mod mcp {
         }
     }
 
-    fn check_contract_version(
-        object: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<(), mneme_api::ApiError> {
-        let version = object
-            .get("contract_version")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| {
-                mneme_api::ApiError::invalid("contract_version must be a non-negative integer")
-            })?;
-        if version != CONTRACT_VERSION {
-            return Err(mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::UnsupportedVersion,
-                format!(
-                    "unsupported contract_version {version}; supported version is {CONTRACT_VERSION}"
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     fn resolve_scope(
         object: &serde_json::Map<String, serde_json::Value>,
         binding: ScopeBinding<'_>,
@@ -846,15 +826,7 @@ pub mod mcp {
         super::parse_scope_id(text).map_err(mneme_api::ApiError::invalid)
     }
 
-    fn required_str<'a>(
-        object: &'a serde_json::Map<String, serde_json::Value>,
-        field: &str,
-    ) -> Result<&'a str, mneme_api::ApiError> {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))
-    }
+    use crate::mcputil::required_str;
 
     fn required_bounded_label(
         object: &serde_json::Map<String, serde_json::Value>,

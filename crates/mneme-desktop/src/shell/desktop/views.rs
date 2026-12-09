@@ -4795,12 +4795,18 @@ fn task_dates(item: &mneme_notes::editing::tasks::Item) -> String {
     dates.join(" · ")
 }
 
-fn task_count(shown: usize, total: usize, incomplete: Option<&str>) -> String {
+fn matched_count(
+    shown: usize,
+    total: usize,
+    singular: &str,
+    plural: &str,
+    incomplete: Option<&str>,
+) -> String {
     let count = match (shown, total) {
-        (_, 0) => "No tasks match this view.".to_owned(),
-        (1, 1) => "1 task".to_owned(),
-        (shown, total) if shown == total => format!("{total} tasks"),
-        (shown, total) => format!("Showing {shown} of {total} tasks"),
+        (_, 0) => format!("No {plural} match this view."),
+        (1, 1) => format!("1 {singular}"),
+        (shown, total) if shown == total => format!("{total} {plural}"),
+        (shown, total) => format!("Showing {shown} of {total} {plural}"),
     };
     match incomplete {
         Some(reason) => format!("{count} · incomplete: {reason}"),
@@ -4808,18 +4814,13 @@ fn task_count(shown: usize, total: usize, incomplete: Option<&str>) -> String {
     }
 }
 
+fn task_count(shown: usize, total: usize, incomplete: Option<&str>) -> String {
+    matched_count(shown, total, "task", "tasks", incomplete)
+}
+
 /// How many notes a view shows of how many matched.
 fn view_count(shown_rows: usize, total: usize, incomplete: Option<&str>) -> String {
-    let count = match (shown_rows, total) {
-        (_, 0) => "No notes match this view.".to_owned(),
-        (1, 1) => "1 note".to_owned(),
-        (shown, total) if shown == total => format!("{total} notes"),
-        (shown, total) => format!("Showing {shown} of {total} notes"),
-    };
-    match incomplete {
-        Some(reason) => format!("{count} · incomplete: {reason}"),
-        None => count,
-    }
+    matched_count(shown_rows, total, "note", "notes", incomplete)
 }
 
 /// A board: one lane per value of `group`, cards that open their note and

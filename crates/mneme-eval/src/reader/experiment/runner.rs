@@ -1329,11 +1329,7 @@ impl UsageAccumulator {
     }
 }
 
-fn sum_optional(total: Option<u64>, value: Option<u64>) -> Option<u64> {
-    total
-        .zip(value)
-        .map(|(left, right)| left.saturating_add(right))
-}
+use super::adapter::sum_optional;
 
 pub(super) struct QuestionWorkspace {
     pub(super) workspace: mneme_store::Workspace,

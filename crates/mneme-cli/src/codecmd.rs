@@ -252,7 +252,7 @@ impl<'a> ExistingStateContext<'a> {
     }
 }
 
-fn lookup_current_record(
+pub(crate) fn lookup_current_record(
     workspace: &mneme_store::Workspace,
     record_id: mneme_core::RecordId,
 ) -> Result<Option<mneme_core::RecordEnvelope>, crate::CliError> {
@@ -1553,9 +1553,9 @@ fn insert_symbol_relations(
 ) {
     insert_symbol_membership(plan, path, ids, acc);
     let def_parent = definition_parent_id(plan, path, sym, ids.file_id);
-    insert_defines_relation(plan, path, def_parent, ids.sym_id, acc);
+    insert_symbol_relation(plan, path, "defines", def_parent, ids.sym_id, acc);
     if sym.visibility == treesitter::Visibility::Public {
-        insert_exports_relation(plan, path, ids.file_id, ids.sym_id, acc);
+        insert_symbol_relation(plan, path, "exports", ids.file_id, ids.sym_id, acc);
     }
 }
 
@@ -1605,33 +1605,18 @@ fn definition_parent_id(
         .map_or(fallback, |parent| parent.record_id)
 }
 
-fn insert_defines_relation(
+fn insert_symbol_relation(
     plan: &IndexPlan<'_>,
     path: &str,
-    parent: mneme_core::RecordId,
+    relation_type: &str,
+    from: mneme_core::RecordId,
     sym_id: mneme_core::RecordId,
     acc: &mut IndexAccum,
 ) {
     insert_code_relation(
         &mut acc.desired_relations,
-        "defines",
-        parent,
-        sym_id,
-        relation_origin(plan, path),
-    );
-}
-
-fn insert_exports_relation(
-    plan: &IndexPlan<'_>,
-    path: &str,
-    file_id: mneme_core::RecordId,
-    sym_id: mneme_core::RecordId,
-    acc: &mut IndexAccum,
-) {
-    insert_code_relation(
-        &mut acc.desired_relations,
-        "exports",
-        file_id,
+        relation_type,
+        from,
         sym_id,
         relation_origin(plan, path),
     );

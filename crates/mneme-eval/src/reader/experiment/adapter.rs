@@ -157,6 +157,31 @@ pub struct UsageObservation {
     pub total_tokens: Option<u64>,
 }
 
+impl UsageObservation {
+    pub(super) fn from_telemetry(usage: &mneme_recall::inference::UsageTelemetry) -> Self {
+        match usage {
+            mneme_recall::inference::UsageTelemetry::Unavailable => Self {
+                available: false,
+                prompt_tokens: None,
+                completion_tokens: None,
+                total_tokens: None,
+            },
+            mneme_recall::inference::UsageTelemetry::Measured(usage) => Self {
+                available: true,
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: usage.total_tokens,
+            },
+        }
+    }
+}
+
+pub(super) fn sum_optional(total: Option<u64>, value: Option<u64>) -> Option<u64> {
+    total
+        .zip(value)
+        .map(|(left, right)| left.saturating_add(right))
+}
+
 /// One reader call. The raw model output and answer text are never retained in
 /// reports; `answer` exists only long enough for scoring.
 #[derive(Debug)]

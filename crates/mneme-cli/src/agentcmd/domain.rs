@@ -244,7 +244,7 @@ fn validated_request<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
 ) -> Result<AuthorizedRequest<'a>, mneme_api::ApiError> {
     check_allowed_fields(name, object)?;
-    check_contract_version(object)?;
+    mneme_cli::mcputil::check_contract_version(object, CONTRACT_VERSION)?;
     let request_id = required_non_empty_str(object, "request_id")?;
     let scope_text = required_non_empty_str(object, "scope")?;
     let scope = crate::parse_scope_id(scope_text)
@@ -686,16 +686,7 @@ fn document_page(
         .map_err(mneme_api::ApiError::from_store)
 }
 
-fn document_json(document: &mneme_store::DocumentMetadata) -> serde_json::Value {
-    serde_json::json!({
-        "recordId": document.record_id.to_hex(),
-        "revisionId": document.revision_id.to_hex(),
-        "scope": document.scope.to_string(),
-        "path": document.path,
-        "title": document.title,
-        "sourceRevisionId": document.source_revision_id.map(|id| id.to_hex()),
-    })
-}
+use crate::documentcmd::document_json;
 
 fn optional_record_id(
     object: &serde_json::Map<String, serde_json::Value>,
@@ -808,26 +799,6 @@ fn check_allowed_fields(
     Ok(())
 }
 
-fn check_contract_version(
-    object: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), mneme_api::ApiError> {
-    let version = object
-        .get("contract_version")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| {
-            mneme_api::ApiError::invalid("contract_version must be a non-negative integer")
-        })?;
-    if version != CONTRACT_VERSION {
-        return Err(mneme_api::ApiError::new(
-            mneme_api::ApiErrorCode::UnsupportedVersion,
-            format!(
-                "unsupported contract_version {version}; supported version is {CONTRACT_VERSION}"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 fn open_workspace(
     root: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
@@ -848,15 +819,7 @@ fn open_read_only_workspace(
     .map_err(mneme_api::ApiError::from_store)
 }
 
-fn required_str<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    field: &str,
-) -> Result<&'a str, mneme_api::ApiError> {
-    object
-        .get(field)
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a string")))
-}
+use mneme_cli::mcputil::required_str;
 
 fn required_non_empty_str<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,

@@ -155,14 +155,6 @@ pub fn run(
     super::ui::load_and_run(fixtures, "ui/mentions", "aliases-and-mentions", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 fn vault_with(
     notes: &[Note],
 ) -> Result<
@@ -178,7 +170,7 @@ fn vault_with(
     let mut documents = std::collections::HashMap::with_capacity(notes.len());
     for note in notes {
         let document = vault
-            .create_note(&note.title, format_named(&note.format)?)
+            .create_note(&note.title, super::format_named(&note.format)?)
             .map_err(|error| error.to_string())?;
         super::ui::save_note(&vault, document, &note.source)?;
         documents.insert(note.title.clone(), document);

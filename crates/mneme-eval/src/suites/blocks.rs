@@ -105,14 +105,6 @@ pub fn run(
     super::ui::load_and_run(fixtures, "ui/blocks", "block-references", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 /// A fresh vault holding `notes` at their paths, by title.
 fn vault_with(
     notes: &[Note],
@@ -165,7 +157,7 @@ fn ids_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: IdsExpectation = super::ui::decode(case)?;
     let markers = mneme_notes::linking::blocks::markers(
         &expectation.source,
-        format_named(&expectation.format)?,
+        super::format_named(&expectation.format)?,
     );
     let ids: Vec<(String, usize, usize)> = markers
         .found
@@ -370,7 +362,7 @@ fn outliner_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn naming_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: NamingExpectation = super::ui::decode(case)?;
-    let format = format_named(&expectation.format)?;
+    let format = super::format_named(&expectation.format)?;
     let named = mneme_notes::linking::blocks::name(
         &expectation.source,
         format,

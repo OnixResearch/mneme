@@ -66,18 +66,11 @@ fn vault_with(
     ),
     String,
 > {
-    let (temp, _root, vault) = super::ui::fresh_vault()?;
-    let documents = notes
-        .iter()
-        .map(|note| {
-            let document = vault
-                .create_note(&note.title, mneme_notes::Format::Markdown)
-                .map_err(|error| error.to_string())?;
-            super::ui::save_note(&vault, document, &note.source)?;
-            Ok((note.title.clone(), document))
-        })
-        .collect::<Result<std::collections::BTreeMap<String, mneme_core::RecordId>, String>>()?;
-    Ok((temp, vault, documents))
+    super::vault_with_markdown(
+        notes
+            .iter()
+            .map(|note| (note.title.as_str(), note.source.as_str())),
+    )
 }
 
 fn layouts(case: &crate::cases::Case) -> Result<(), String> {

@@ -79,14 +79,6 @@ pub fn notes(
     super::ui::load_and_run(fixtures, "ui/templates", "note-templates", run_case)
 }
 
-fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
-    match name {
-        "markdown" => Ok(mneme_notes::Format::Markdown),
-        "asciidoc" => Ok(mneme_notes::Format::AsciiDoc),
-        other => Err(format!("unknown note format {other}")),
-    }
-}
-
 fn moment(expectation: &Moment) -> Result<mneme_notes::vault::calendar::DateTime, String> {
     let date = mneme_notes::vault::calendar::Date::new(
         expectation.year,
@@ -136,7 +128,7 @@ fn create_template_note(
     vault
         .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
             title: &expectation.title,
-            format: format_named(&expectation.format)?,
+            format: super::format_named(&expectation.format)?,
             source,
         })
         .map_err(|error| error.to_string())
@@ -166,7 +158,7 @@ fn body_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: BodyExpectation = super::ui::decode(case)?;
     let body = mneme_notes::vault::templates::body(
         &expectation.template,
-        format_named(&expectation.format)?,
+        super::format_named(&expectation.format)?,
     );
     if body != expectation.expected_body {
         return Err(format!("template body was {body:?}"));
@@ -216,7 +208,7 @@ fn create_fixture_note(vault: &mneme_desktop::notes::Vault, note: &Note) -> Resu
 }
 
 fn note_format(path: &str) -> Result<mneme_notes::Format, String> {
-    format_named(if path.ends_with(".md") {
+    super::format_named(if path.ends_with(".md") {
         "markdown"
     } else {
         "asciidoc"
