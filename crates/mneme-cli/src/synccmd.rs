@@ -1877,19 +1877,90 @@ fn pull_outcome_json(outcome: &mneme_sync::PullOutcome) -> serde_json::Value {
     })
 }
 
+/// Random nonce byte length for unique atomic ready-file temp names.
+const READY_FILE_NONCE_BYTES: usize = 16;
+
 fn write_ready_file(
     path: &std::path::Path,
     value: &serde_json::Value,
 ) -> Result<(), crate::CliError> {
+    use std::io::Write as _;
+
     let encoded = serde_json::to_vec_pretty(value)
         .map_err(|error| crate::CliError::Message(format!("encode ready file: {error}")))?;
-    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| crate::CliError::Message(format!("create ready dir: {error}")))?;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|error| crate::CliError::Message(format!("create ready dir: {error}")))?;
+    let mut nonce = [0_u8; READY_FILE_NONCE_BYTES];
+    getrandom::fill(&mut nonce)
+        .map_err(|error| crate::CliError::Message(format!("ready file nonce: {error}")))?;
+    let tmp = parent.join(format!(
+        ".mneme-ready-{}.tmp",
+        mneme_core::encode_hex_bytes(&nonce)
+    ));
+    let fd = rustix::fs::open(
+        &tmp,
+        rustix::fs::OFlags::WRONLY
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::EXCL
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .map_err(|error| crate::CliError::Message(format!("create ready temp file: {error}")))?;
+    let mut file = std::fs::File::from(fd);
+    if let Err(error) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
+        drop(file);
+        if std::fs::remove_file(&tmp).is_err() {
+            // Cleanup of the temporary file is best-effort after a write failure.
+        }
+        return Err(crate::CliError::Message(format!(
+            "write ready file: {error}"
+        )));
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, encoded)
-        .map_err(|error| crate::CliError::Message(format!("write ready file: {error}")))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|error| crate::CliError::Message(format!("publish ready file: {error}")))
+    drop(file);
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        if std::fs::remove_file(&tmp).is_err() {
+            // Cleanup of the temporary file is best-effort after a rename failure.
+        }
+        return Err(crate::CliError::Message(format!(
+            "publish ready file: {error}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn write_ready_file_handles_tmp_extension_and_does_not_follow_dot_tmp_symlink() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let sentinel = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel, b"untouched")?;
+        #[cfg(unix)]
+        {
+            let trap = dir.path().join("ready.tmp");
+            std::os::unix::fs::symlink(&sentinel, &trap)?;
+        }
+        let target = dir.path().join("ready.json");
+        write_ready_file(&target, &serde_json::json!({ "ready": true }))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(std::fs::read(&sentinel)?, b"untouched");
+        let parsed: serde_json::Value = serde_json::from_slice(&std::fs::read(&target)?)?;
+        assert_eq!(parsed["ready"], true);
+
+        let tmp_named = dir.path().join("output.tmp");
+        write_ready_file(&tmp_named, &serde_json::json!({ "tmpTarget": true }))
+            .map_err(|error| error.to_string())?;
+        let parsed_tmp: serde_json::Value = serde_json::from_slice(&std::fs::read(&tmp_named)?)?;
+        assert_eq!(parsed_tmp["tmpTarget"], true);
+        Ok(())
+    }
 }
