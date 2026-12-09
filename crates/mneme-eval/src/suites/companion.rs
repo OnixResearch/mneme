@@ -104,6 +104,7 @@ pub(super) fn route_name(route: mneme_desktop::shell::mobile::Route) -> &'static
         mneme_desktop::shell::mobile::Route::MediaCapture => "MediaCapture",
         mneme_desktop::shell::mobile::Route::Media => "Media",
         mneme_desktop::shell::mobile::Route::Exchange => "Exchange",
+        mneme_desktop::shell::mobile::Route::Sync => "Sync",
     }
 }
 
