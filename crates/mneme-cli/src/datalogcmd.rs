@@ -4,8 +4,11 @@
 //! revision, and reports the build's and query's own qualified status,
 //! coverage, completeness, epistemic provenance, and Why-Not causes.
 
+mod coverage;
 mod terms;
 pub(crate) mod valuejson;
+
+pub(crate) use coverage::{Command, run_command};
 
 /// The projection inputs every Datalog command surface shares.
 trait ProjectionCommand {
@@ -280,7 +283,7 @@ fn prepare_projection(
     })
 }
 
-fn open_read_only_workspace(
+pub(super) fn open_read_only_workspace(
     root: &std::path::Path,
 ) -> Result<mneme_store::Workspace, crate::CliError> {
     mneme_store::Workspace::open_read_only(root, crate::workspace_config())
@@ -372,7 +375,7 @@ fn unsealed_calm_barrier() -> mneme_kernel::calm::CalmSealFacts {
 
 const UNSEALED_FEDERATED_ABSENCE_REASON: &str = "CALM barrier required: unsealed federated Stratum B negation cannot establish closed-world absence";
 
-fn parse_optional_revision(
+pub(super) fn parse_optional_revision(
     at: Option<&str>,
 ) -> Result<Option<mneme_core::WorkspaceRevisionId>, crate::CliError> {
     match at {

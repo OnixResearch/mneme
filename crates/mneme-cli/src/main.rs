@@ -183,6 +183,11 @@ enum Command {
         #[command(subcommand)]
         command: minercmd::Command,
     },
+    /// Standing Datalog Dual-Graph coverage queries and deterministic asset keying.
+    Datalog {
+        #[command(subcommand)]
+        command: datalogcmd::Command,
+    },
     /// Versioned OpenSpec work and independently executed verification observations.
     Implementation {
         #[command(subcommand)]
@@ -1158,6 +1163,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
             daemoncmd::run(command).map_err(|error| CliError::Message(error.to_string()))
         }
         Command::Miner { command } => minercmd::run(command, std::env::var_os),
+        Command::Datalog { command } => datalogcmd::run_command(command),
         Command::Implementation { command } => implementationcmd::run(command),
         Command::Code { command } => codecmd::run(command),
         Command::Lab { command } => labcmd::run(command),

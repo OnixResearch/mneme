@@ -6,12 +6,15 @@
 //! promotion, destructive overwrite, or invalid verbatim-quote span), and
 //! commits valid proposals atomically while persisting the miner cursor.
 
+mod brakes;
+
 use std::io::{Read, Seek, Write};
 
 use serde::{Deserialize, Serialize};
 
-const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const MAX_STDERR_BYTES: u64 = brakes::DEFAULT_MAX_NOISE_BYTES;
 const MINER_POLL_INTERVAL_MS: u64 = 10;
+const STDERR_READ_CHUNK_BYTES: usize = 4096;
 
 // Platform `O_NOFOLLOW | O_NONBLOCK` flags so opening an untrusted miner
 // `filePath` refuses final symbolic links and never blocks on a FIFO.
@@ -67,6 +70,17 @@ pub(crate) struct RunArgs {
     /// (in addition to workspace `working/` and attached working roots).
     #[arg(long = "allow-file-root", value_name = "DIR")]
     allow_file_roots: Vec<std::path::PathBuf>,
+    /// Allowed executable argv prefix (`"<exec> [arg ...]"`), repeatable.
+    /// When specified, `[--exec, args...]` must match at least one allowed prefix
+    /// token-for-token before claiming or spawning.
+    #[arg(long = "allow-exec-prefix", value_name = "PREFIX")]
+    allow_exec_prefixes: Vec<String>,
+    /// Maximum consecutive miner turns permitted in one bounded run (`1..=64`).
+    #[arg(long, default_value_t = brakes::DEFAULT_MAX_TURNS)]
+    max_turns: u32,
+    /// Hard cap on untrusted miner stderr/noise bytes (`1..=1_048_576`).
+    #[arg(long, default_value_t = MAX_STDERR_BYTES)]
+    max_noise_bytes: u64,
     /// Validate the miner output without committing or advancing the cursor.
     #[arg(long)]
     dry_run: bool,
@@ -100,18 +114,104 @@ fn run_miner(
     args: RunArgs,
     operator_path: Option<std::ffi::OsString>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let session = MinerSession::open(&args)?;
-    let request = session.build_request(&args)?;
+    let brakes = brakes::MinerBrakes::validate(
+        &args.allow_exec_prefixes,
+        &args.exec,
+        &args.args,
+        args.max_turns,
+        args.max_noise_bytes,
+    )?;
+    let mut session = MinerSession::open(&args)?;
     let allowed_roots =
         resolve_allowed_file_roots(&args.root, &args.attachments, &args.allow_file_roots)?;
-    let request_json = serde_json::to_string(&request)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let command = miner_command(&args.exec, &args.args, operator_path);
-    let stdout_text = execute_miner(command, &args.exec, request_json, &session.limits)?;
-    let validated = validate_miner_proposal(&session, &stdout_text)?;
-    let blob_drafts = verified_blob_drafts(&session, &validated, &allowed_roots)?;
-    let commit = commit_miner_proposal(session, args.actor, args.dry_run, &validated, blob_drafts)?;
-    print_miner_report(&validated, &commit)?;
+    let initial_base_revision = session.base_revision;
+    let mut turns_used: u32 = 0;
+    let mut total_stderr_bytes: u64 = 0;
+    let mut collected_stderr = Vec::new();
+    let mut total_records: usize = 0;
+    let mut total_source_blobs: usize = 0;
+    let mut any_committed = false;
+    let mut last_sequence: Option<u64> = None;
+    let mut committed_revision = initial_base_revision;
+    let mut last_idempotency_key = String::new();
+    let mut all_diagnostics = Vec::new();
+    let mut last_validated: Option<mneme_core::miner::ValidatedProposal> = None;
+
+    for _turn in 0..brakes.max_turns() {
+        let prev_cursor = session.since_cursor.clone();
+        let request = session.build_request(&args)?;
+        let request_json = serde_json::to_string(&request)
+            .map_err(|error| crate::CliError::Message(error.to_string()))?;
+        let command = miner_command(&args.exec, &args.args, operator_path.clone());
+        let remaining_noise_bytes = brakes.max_noise_bytes().saturating_sub(total_stderr_bytes);
+        let execution = execute_miner(
+            command,
+            &args.exec,
+            request_json,
+            &session.limits,
+            NoiseBudget {
+                remaining_bytes: remaining_noise_bytes,
+                total_limit_bytes: brakes.max_noise_bytes(),
+            },
+        )?;
+        turns_used = turns_used.saturating_add(1);
+        total_stderr_bytes = total_stderr_bytes.saturating_add(execution.stderr_bytes.len() as u64);
+        collected_stderr.extend_from_slice(&execution.stderr_bytes);
+
+        let validated = validate_miner_proposal(&session, &execution.stdout_text)?;
+        let blob_drafts = verified_blob_drafts(&session, &validated, &allowed_roots)?;
+        let commit = commit_miner_proposal(
+            &mut session,
+            &args.actor,
+            args.dry_run,
+            &validated,
+            blob_drafts,
+        )?;
+
+        total_records = total_records.saturating_add(validated.records.len());
+        total_source_blobs = total_source_blobs.saturating_add(validated.source_blobs.len());
+        if commit.is_committed {
+            any_committed = true;
+            last_sequence = commit.sequence;
+            committed_revision = commit.committed_revision;
+        }
+        last_idempotency_key = commit.idempotency_key;
+        all_diagnostics.extend(validated.diagnostics.iter().cloned());
+
+        let has_payload = !validated.records.is_empty() || !validated.source_blobs.is_empty();
+        let cursor_advanced = validated.new_cursor.is_some() && validated.new_cursor != prev_cursor;
+        let should_continue =
+            !args.dry_run && has_payload && cursor_advanced && turns_used < brakes.max_turns();
+        session.since_cursor = validated.new_cursor.clone();
+        last_validated = Some(validated);
+        if !should_continue {
+            break;
+        }
+        session.base_revision = session.workspace.current_revision().map_err(store_error)?;
+    }
+
+    let validated = last_validated
+        .ok_or_else(|| crate::CliError::Message("miner run completed zero turns".to_owned()))?;
+    let aggregate_commit = MinerCommit {
+        base_revision: initial_base_revision,
+        committed_revision,
+        sequence: last_sequence,
+        is_committed: any_committed,
+        is_dry_run: args.dry_run,
+        idempotency_key: last_idempotency_key,
+    };
+    let summary = MinerRunReport {
+        validated: &validated,
+        commit: &aggregate_commit,
+        record_count: total_records,
+        source_blob_count: total_source_blobs,
+        diagnostics: &all_diagnostics,
+        brakes: &brakes,
+        turns_used,
+        stderr_bytes: total_stderr_bytes,
+        collected_stderr: &collected_stderr,
+    };
+    print_miner_report(&summary)?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -281,8 +381,8 @@ fn verify_miner_spans(
 }
 
 fn commit_miner_proposal(
-    session: MinerSession,
-    actor: String,
+    session: &mut MinerSession,
+    actor: &str,
     dry_run: bool,
     validated: &mneme_core::miner::ValidatedProposal,
     blob_drafts: Vec<mneme_store::SourceBlobDraft>,
@@ -294,7 +394,7 @@ fn commit_miner_proposal(
 }
 
 fn skip_miner_commit(
-    session: MinerSession,
+    session: &MinerSession,
     dry_run: bool,
     validated: &mneme_core::miner::ValidatedProposal,
 ) -> Result<MinerCommit, crate::CliError> {
@@ -309,15 +409,15 @@ fn skip_miner_commit(
 }
 
 fn commit_miner_records(
-    session: MinerSession,
-    actor: String,
+    session: &mut MinerSession,
+    actor: &str,
     validated: &mneme_core::miner::ValidatedProposal,
     blob_drafts: Vec<mneme_store::SourceBlobDraft>,
 ) -> Result<MinerCommit, crate::CliError> {
     let command = mneme_store::CommitCommand {
         base: session.base_revision,
-        actor,
-        scope: session.scope,
+        actor: actor.to_owned(),
+        scope: session.scope.clone(),
         idempotency_key: miner_idempotency_key(validated),
         records: to_record_drafts(&validated.records),
         source_blobs: blob_drafts,
@@ -325,19 +425,19 @@ fn commit_miner_records(
         import_candidates: Vec::new(),
         retention: None,
     };
-    land_miner_command(session.workspace, session.claim, command, validated)
+    land_miner_command(&mut session.workspace, &session.claim, command, validated)
 }
 
 fn land_miner_command(
-    mut workspace: mneme_store::Workspace,
-    claim: mneme_store::JobClaim,
+    workspace: &mut mneme_store::Workspace,
+    claim: &mneme_store::JobClaim,
     command: mneme_store::CommitCommand,
     validated: &mneme_core::miner::ValidatedProposal,
 ) -> Result<MinerCommit, crate::CliError> {
     let base_revision = command.base;
     let idempotency_key = command.idempotency_key.clone();
     let outcome = workspace.commit(command).map_err(store_error)?;
-    save_miner_cursor(&claim, validated)?;
+    save_miner_cursor(claim, validated)?;
     Ok(MinerCommit::landed(base_revision, outcome, idempotency_key))
 }
 
@@ -363,24 +463,63 @@ fn save_miner_cursor(
     claim.save_progress(&bytes).map_err(store_error)
 }
 
-fn print_miner_report(
-    validated: &mneme_core::miner::ValidatedProposal,
-    commit: &MinerCommit,
-) -> Result<(), crate::CliError> {
+struct MinerRunReport<'a> {
+    validated: &'a mneme_core::miner::ValidatedProposal,
+    commit: &'a MinerCommit,
+    record_count: usize,
+    source_blob_count: usize,
+    diagnostics: &'a [mneme_core::miner::Diagnostic],
+    brakes: &'a brakes::MinerBrakes,
+    turns_used: u32,
+    stderr_bytes: u64,
+    collected_stderr: &'a [u8],
+}
+
+fn print_miner_report(report: &MinerRunReport<'_>) -> Result<(), crate::CliError> {
+    let framed = brakes::frame_untrusted_miner_output(&brakes::UntrustedMinerSummary {
+        miner_id: &report.validated.miner_id,
+        miner_version: &report.validated.miner_version,
+        cursor: report.validated.new_cursor.as_deref(),
+        record_count: report.record_count,
+        source_blob_count: report.source_blob_count,
+        is_committed: report.commit.is_committed,
+        is_dry_run: report.commit.is_dry_run,
+        diagnostics: report.diagnostics,
+        stderr_bytes: report.collected_stderr,
+    });
     crate::print_json(&serde_json::json!({
-        "minerId": validated.miner_id,
-        "minerVersion": validated.miner_version,
-        "baseRevision": commit.base_revision.to_hex(),
-        "committedRevision": commit.committed_revision.to_hex(),
-        "sequence": commit.sequence,
-        "committed": commit.is_committed,
-        "dryRun": commit.is_dry_run,
-        "recordCount": validated.records.len(),
-        "sourceBlobCount": validated.source_blobs.len(),
-        "cursor": validated.new_cursor,
-        "idempotencyKey": commit.idempotency_key,
-        "diagnostics": validated.diagnostics,
+        "minerId": report.validated.miner_id,
+        "minerVersion": report.validated.miner_version,
+        "baseRevision": report.commit.base_revision.to_hex(),
+        "committedRevision": report.commit.committed_revision.to_hex(),
+        "sequence": report.commit.sequence,
+        "committed": report.commit.is_committed,
+        "dryRun": report.commit.is_dry_run,
+        "recordCount": report.record_count,
+        "sourceBlobCount": report.source_blob_count,
+        "cursor": report.validated.new_cursor,
+        "idempotencyKey": report.commit.idempotency_key,
+        "diagnostics": report.diagnostics,
+        "brakes": {
+            "allowExecPrefixes": report.brakes.allow_exec_prefix_strings(),
+            "maxTurns": report.brakes.max_turns(),
+            "turnsUsed": report.turns_used,
+            "maxNoiseBytes": report.brakes.max_noise_bytes(),
+            "stderrBytes": report.stderr_bytes,
+        },
+        "framedOutput": framed.to_json(),
     }))
+}
+
+#[derive(Clone, Copy)]
+struct NoiseBudget {
+    remaining_bytes: u64,
+    total_limit_bytes: u64,
+}
+
+struct MinerExecutionOutput {
+    stdout_text: String,
+    stderr_bytes: Vec<u8>,
 }
 
 fn execute_miner(
@@ -388,29 +527,54 @@ fn execute_miner(
     exec: &str,
     request_json: String,
     limits: &mneme_core::miner::Limits,
-) -> Result<String, crate::CliError> {
+    noise_budget: NoiseBudget,
+) -> Result<MinerExecutionOutput, crate::CliError> {
     let mut child = command
         .spawn()
         .map_err(|error| crate::CliError::Message(format!("failed to spawn {exec:?}: {error}")))?;
+    let noise_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let pipes = MinerPipes {
         request: spawn_request_writer(child.stdin.take(), request_json),
         stdout: spawn_stdout_reader(child.stdout.take(), limits.max_bytes),
-        stderr: spawn_stderr_reader(child.stderr.take()),
+        stderr: spawn_stderr_reader(
+            child.stderr.take(),
+            noise_budget.remaining_bytes,
+            std::sync::Arc::clone(&noise_exceeded),
+        ),
     };
     let mut budget = PollBudget::new(limits.max_wall_clock_ms);
-    let status = wait_for_miner_exit(&mut child, exec, &mut budget)?;
+    let status = wait_for_miner_exit(
+        &mut child,
+        exec,
+        &mut budget,
+        &noise_exceeded,
+        noise_budget.total_limit_bytes,
+    )?;
     pipes.wait(&mut budget, exec)?;
     let request_delivery = join_request_writer(pipes.request);
     let stdout = join_stdout_reader(pipes.stdout)?;
     let stderr = join_stderr_reader(pipes.stderr);
-    let stdout_text = finish_miner_output(exec, status, stdout, stderr, limits)?;
+    let output = finish_miner_output(
+        exec,
+        status,
+        stdout,
+        stderr,
+        limits,
+        &noise_exceeded,
+        noise_budget.total_limit_bytes,
+    )?;
     request_delivery?;
-    Ok(stdout_text)
+    Ok(output)
 }
 
 type Worker<T> = Option<std::thread::JoinHandle<T>>;
 type StdoutRead = (std::io::Result<usize>, Vec<u8>);
-type StderrRead = (Option<std::io::Error>, Vec<u8>);
+
+struct StderrRead {
+    read_error: Option<std::io::Error>,
+    bytes: Vec<u8>,
+    is_noise_exceeded: bool,
+}
 
 struct MinerPipes {
     request: Worker<std::io::Result<()>>,
@@ -541,34 +705,84 @@ fn join_stdout_reader(reader: Worker<StdoutRead>) -> Result<StdoutRead, crate::C
     }
 }
 
-fn spawn_stderr_reader(pipe: Option<std::process::ChildStderr>) -> Worker<StderrRead> {
-    pipe.map(|pipe| {
+fn spawn_stderr_reader(
+    pipe: Option<std::process::ChildStderr>,
+    remaining_noise_bytes: u64,
+    noise_exceeded: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Worker<StderrRead> {
+    pipe.map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let read_error = pipe.take(MAX_STDERR_BYTES).read_to_end(&mut buf).err();
-            (read_error, buf)
+            let mut chunk = [0_u8; STDERR_READ_CHUNK_BYTES];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => {
+                        return StderrRead {
+                            read_error: None,
+                            bytes: buf,
+                            is_noise_exceeded: false,
+                        };
+                    }
+                    Ok(count) => {
+                        let next_len = (buf.len() as u64).saturating_add(count as u64);
+                        if next_len > remaining_noise_bytes {
+                            noise_exceeded.store(true, std::sync::atomic::Ordering::Release);
+                            return StderrRead {
+                                read_error: None,
+                                bytes: buf,
+                                is_noise_exceeded: true,
+                            };
+                        }
+                        if let Some(slice) = chunk.get(..count) {
+                            buf.extend_from_slice(slice);
+                        }
+                    }
+                    Err(error) => {
+                        return StderrRead {
+                            read_error: Some(error),
+                            bytes: buf,
+                            is_noise_exceeded: false,
+                        };
+                    }
+                }
+            }
         })
     })
 }
 
 fn join_stderr_reader(reader: Worker<StderrRead>) -> StderrRead {
     let Some(handle) = reader else {
-        return (None, Vec::new());
+        return StderrRead {
+            read_error: None,
+            bytes: Vec::new(),
+            is_noise_exceeded: false,
+        };
     };
-    handle.join().unwrap_or_else(|_panic| {
-        (
-            Some(std::io::Error::other("stderr reader thread panicked")),
-            Vec::new(),
-        )
+    handle.join().unwrap_or_else(|_panic| StderrRead {
+        read_error: Some(std::io::Error::other("stderr reader thread panicked")),
+        bytes: Vec::new(),
+        is_noise_exceeded: false,
     })
+}
+
+fn noise_budget_exceeded_message(exec: &str, max_noise_bytes: u64) -> String {
+    format!("miner {exec:?} stderr exceeded noise budget (--max-noise-bytes {max_noise_bytes})")
 }
 
 fn wait_for_miner_exit(
     child: &mut std::process::Child,
     exec: &str,
     budget: &mut PollBudget,
+    noise_exceeded: &std::sync::atomic::AtomicBool,
+    max_noise_bytes: u64,
 ) -> Result<std::process::ExitStatus, crate::CliError> {
     loop {
+        if noise_exceeded.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(crate::CliError::Message(crate::child_cleanup_message(
+                child,
+                noise_budget_exceeded_message(exec, max_noise_bytes),
+            )));
+        }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
@@ -594,25 +808,37 @@ fn finish_miner_output(
     stdout: StdoutRead,
     stderr: StderrRead,
     limits: &mneme_core::miner::Limits,
-) -> Result<String, crate::CliError> {
+    noise_exceeded: &std::sync::atomic::AtomicBool,
+    max_noise_bytes: u64,
+) -> Result<MinerExecutionOutput, crate::CliError> {
+    if stderr.is_noise_exceeded || noise_exceeded.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(crate::CliError::Message(noise_budget_exceeded_message(
+            exec,
+            max_noise_bytes,
+        )));
+    }
     let (stdout_read, stdout_bytes) = stdout;
     stdout_read
         .map_err(|error| crate::CliError::Message(format!("reading miner stdout: {error}")))?;
     if !status.success() {
         return Err(miner_exit_error(exec, status, stderr));
     }
-    if let Some(error) = stderr.0 {
+    if let Some(error) = stderr.read_error {
         return Err(crate::CliError::Message(format!(
             "reading miner stderr: {error}"
         )));
     }
-    decode_miner_stdout(exec, stdout_bytes, limits.max_bytes)
+    let stdout_text = decode_miner_stdout(exec, stdout_bytes, limits.max_bytes)?;
+    Ok(MinerExecutionOutput {
+        stdout_text,
+        stderr_bytes: stderr.bytes,
+    })
 }
 
 fn miner_exit_error(
     exec: &str,
     status: std::process::ExitStatus,
-    stderr: (Option<std::io::Error>, Vec<u8>),
+    stderr: StderrRead,
 ) -> crate::CliError {
     let stderr_text = miner_stderr_text(stderr);
     crate::CliError::Message(format!(
@@ -636,10 +862,9 @@ fn decode_miner_stdout(
     })
 }
 
-fn miner_stderr_text(stderr: (Option<std::io::Error>, Vec<u8>)) -> String {
-    let (read_error, bytes) = stderr;
-    let captured = String::from_utf8_lossy(&bytes);
-    match read_error {
+fn miner_stderr_text(stderr: StderrRead) -> String {
+    let captured = String::from_utf8_lossy(&stderr.bytes);
+    match stderr.read_error {
         None => captured.into_owned(),
         Some(error) => format!("{captured} (stderr read failed: {error})"),
     }
