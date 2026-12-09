@@ -90,6 +90,15 @@ fn build_input(name: &str) -> Result<Option<String>> {
     }
 }
 
+/// The crate manifest directory supplied by Cargo at build-script runtime,
+/// falling back to the compile-time path only when absent.
+#[allow(unknown_lints, ambient_env)] // a build script's inputs are its environment
+fn crate_manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
 /// A supplied revision as a tree: clean where git confirms it, refused where
 /// git contradicts it, and of unknown cleanliness where there is no git to
 /// check the source bytes against it.
@@ -365,7 +374,7 @@ fn emit_epistemicbench_digest(crate_root: &std::path::Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let crate_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crate_root = crate_manifest_dir();
     let workspace = crate_root.join("../..");
     emit_lock_digest(&workspace)?;
     emit_epistemicbench_digest(&crate_root)?;

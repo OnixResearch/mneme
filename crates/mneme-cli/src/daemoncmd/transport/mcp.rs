@@ -213,6 +213,12 @@ fn call_tool(
     if mneme_cli::branches::mcp::is_tool(name) {
         return call_branch(binding, name, params.get("arguments"));
     }
+    if mneme_cli::playbooks::mcp::is_tool(name) {
+        return call_playbook(binding, name, params.get("arguments"));
+    }
+    if mneme_cli::watches::mcp::is_tool(name) {
+        return call_watch(binding, name, params.get("arguments"));
+    }
     if name == "mneme_recall" && mneme_cli::recallopts::has_wave6_options(params.get("arguments")) {
         return call_planned_recall(binding, params.get("arguments"));
     }
@@ -368,6 +374,114 @@ fn call_branch(
             .coordinator
             .read_branch(admission, &call, binding.deadline)
     };
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
+}
+
+fn call_playbook(
+    binding: &Binding<'_>,
+    name: &str,
+    arguments: Option<&serde_json::Value>,
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
+    let call = match mneme_cli::playbooks::mcp::parse_call(
+        name,
+        arguments,
+        mneme_cli::branches::mcp::ScopeBinding::Bound(binding.scopes),
+    ) {
+        Ok(call) => call,
+        Err(error) => return unfenced(refusal(&error)),
+    };
+    if !binding.scopes.contains(&call.scope) {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if call.is_write() && binding.access == Access::ReadOnly {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    let required = if call.is_write() {
+        mneme_sync::CapabilityAuthority::SyncPush
+    } else {
+        mneme_sync::CapabilityAuthority::ReadOnly
+    };
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(binding.capability, &call.scope, required)
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &call.scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&call.scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
+    let answer = if call.is_write() {
+        binding
+            .coordinator
+            .write_playbook(&call.scope, &call, binding.deadline)
+    } else {
+        binding
+            .coordinator
+            .read_playbook(admission, &call, binding.deadline)
+    };
+    Ok((tool_result(answer.text, answer.ok), answer.fence))
+}
+
+fn call_watch(
+    binding: &Binding<'_>,
+    name: &str,
+    arguments: Option<&serde_json::Value>,
+) -> Result<(serde_json::Value, super::coordinator::Fence), (i64, &'static str)> {
+    let unfenced = |value| Ok((value, super::coordinator::Fence::default()));
+    let call = match mneme_cli::watches::mcp::parse_call(
+        name,
+        arguments,
+        mneme_cli::branches::mcp::ScopeBinding::Bound(binding.scopes),
+    ) {
+        Ok(call) => call,
+        Err(error) => return unfenced(refusal(&error)),
+    };
+    if !binding.scopes.contains(&call.request.scope) {
+        return unfenced(refusal(&mneme_api::ApiError::denied()));
+    }
+    if let Some(policy) = binding.policy
+        && let Err(detail) = policy.authorize(
+            binding.capability,
+            &call.request.scope,
+            mneme_sync::CapabilityAuthority::ReadOnly,
+        )
+    {
+        return unfenced(refusal(&mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Denied,
+            detail,
+        )));
+    }
+    let fresh;
+    let admission = match binding
+        .admitted
+        .filter(|admitted| admitted.scope() == &call.request.scope)
+    {
+        Some(admitted) => admitted,
+        None => match binding.coordinator.admit(&call.request.scope) {
+            Ok(admitted) => {
+                fresh = admitted;
+                &fresh
+            }
+            Err(error) => return unfenced(refusal(&error)),
+        },
+    };
+    let answer = binding
+        .coordinator
+        .poll_watch(admission, &call, binding.deadline);
     Ok((tool_result(answer.text, answer.ok), answer.fence))
 }
 
@@ -533,6 +647,12 @@ fn tools() -> Vec<serde_json::Value> {
         super::context::tool(),
     ];
     all.extend(mneme_cli::branches::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Optional,
+    ));
+    all.extend(mneme_cli::playbooks::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Optional,
+    ));
+    all.extend(mneme_cli::watches::mcp::tools(
         mneme_cli::branches::mcp::ScopeRequirement::Optional,
     ));
     all
