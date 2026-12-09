@@ -30,8 +30,18 @@ import {
   forgetCommand,
   getSymbolField,
   localRefValue,
+  mcpBranchAbortArguments,
+  mcpBranchCreateArguments,
+  mcpBranchDiffArguments,
+  mcpBranchListArguments,
+  mcpBranchMergeArguments,
   mcpCompileContextArguments,
+  mcpPlaybookCreateArguments,
+  mcpPlaybookInspectArguments,
+  mcpPlaybookListArguments,
+  mcpPlaybookReverifyArguments,
   mcpRecallArguments,
+  mcpWatchPollArguments,
   recallCommand,
   recordCommand,
   resumeCommand,
@@ -244,6 +254,207 @@ test('Command and MCP tool builders match Rust canonical contract vectors exactl
       maxBytes: 4096,
     }),
     vectors.mcpTools['mneme_compile_context'],
+  );
+});
+
+test('Wave 6/7/8 MCP tool builders match Rust MCP schemas exactly', () => {
+  assert.deepEqual(
+    mcpBranchCreateArguments({
+      requestId: 'ts-bc-1',
+      scope: 'project:alpha',
+      name: 'exp-branch',
+      baseRevision: 'aa'.repeat(16),
+      actor: 'tester',
+      purpose: 'evaluate hypothesis',
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-bc-1',
+      scope: 'project:alpha',
+      name: 'exp-branch',
+      base_revision: 'aa'.repeat(16),
+      actor: 'tester',
+      purpose: 'evaluate hypothesis',
+    },
+  );
+  assert.deepEqual(
+    mcpBranchListArguments({ requestId: 'ts-bl-1', scope: 'project:alpha', includeClosed: true, limit: 10 }),
+    {
+      contract_version: 1,
+      request_id: 'ts-bl-1',
+      scope: 'project:alpha',
+      include_closed: true,
+      limit: 10,
+    },
+  );
+  assert.deepEqual(
+    mcpBranchDiffArguments({ requestId: 'ts-bd-1', scope: 'project:alpha', branch: 'exp-branch', maxEntries: 25 }),
+    {
+      contract_version: 1,
+      request_id: 'ts-bd-1',
+      scope: 'project:alpha',
+      branch: 'exp-branch',
+      max_entries: 25,
+    },
+  );
+  assert.deepEqual(
+    mcpBranchMergeArguments({
+      requestId: 'ts-bm-1',
+      scope: 'project:alpha',
+      branch: 'exp-branch',
+      actor: 'tester',
+      idempotencyKey: 'merge-1',
+      resolutions: { c1: 'take-branch' },
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-bm-1',
+      scope: 'project:alpha',
+      branch: 'exp-branch',
+      actor: 'tester',
+      idempotency_key: 'merge-1',
+      resolutions: { c1: 'take-branch' },
+    },
+  );
+  assert.deepEqual(
+    mcpBranchAbortArguments({
+      requestId: 'ts-ba-1',
+      scope: 'project:alpha',
+      branch: 'exp-branch',
+      actor: 'tester',
+      reason: 'not needed',
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-ba-1',
+      scope: 'project:alpha',
+      branch: 'exp-branch',
+      actor: 'tester',
+      reason: 'not needed',
+    },
+  );
+  assert.deepEqual(
+    mcpPlaybookCreateArguments({
+      requestId: 'ts-pc-1',
+      scope: 'project:alpha',
+      title: 'Deploy checklist',
+      steps: ['run unit tests', { instruction: 'check health', verification: 'HTTP 200' }],
+      triggerTags: ['deploy.yaml'],
+      preconditions: ['tests green'],
+      pinDependencies: ['11'.repeat(16)],
+      outcomeEvidence: ['22'.repeat(16)],
+      actor: 'tester',
+      idempotencyKey: 'pb-create-1',
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-pc-1',
+      scope: 'project:alpha',
+      title: 'Deploy checklist',
+      steps: ['run unit tests', { instruction: 'check health', verification: 'HTTP 200' }],
+      trigger_tags: ['deploy.yaml'],
+      preconditions: ['tests green'],
+      pin_dependencies: ['11'.repeat(16)],
+      outcome_evidence: ['22'.repeat(16)],
+      actor: 'tester',
+      idempotency_key: 'pb-create-1',
+    },
+  );
+  assert.deepEqual(
+    mcpPlaybookListArguments({ requestId: 'ts-pl-1', scope: 'project:alpha', includeInactive: true, limit: 20 }),
+    {
+      contract_version: 1,
+      request_id: 'ts-pl-1',
+      scope: 'project:alpha',
+      include_inactive: true,
+      limit: 20,
+    },
+  );
+  assert.deepEqual(
+    mcpPlaybookInspectArguments({
+      requestId: 'ts-pi-1',
+      scope: 'project:alpha',
+      playbookId: '33'.repeat(16),
+      history: true,
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-pi-1',
+      scope: 'project:alpha',
+      playbook_id: '33'.repeat(16),
+      history: true,
+    },
+  );
+  assert.deepEqual(
+    mcpPlaybookReverifyArguments({
+      requestId: 'ts-pr-1',
+      scope: 'project:alpha',
+      playbookId: '33'.repeat(16),
+      pinDependencies: ['11'.repeat(16)],
+      outcomeEvidence: ['22'.repeat(16)],
+      actor: 'tester',
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-pr-1',
+      scope: 'project:alpha',
+      playbook_id: '33'.repeat(16),
+      pin_dependencies: ['11'.repeat(16)],
+      outcome_evidence: ['22'.repeat(16)],
+      actor: 'tester',
+    },
+  );
+  assert.deepEqual(
+    mcpWatchPollArguments({
+      requestId: 'ts-wp-1',
+      scope: 'project:alpha',
+      kind: 'entity-touch',
+      sinceRevision: 'aa'.repeat(16),
+      entityId: 'service',
+      maxRows: 50,
+      maxFuel: 1000,
+      maxDeltaTuples: 10,
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-wp-1',
+      scope: 'project:alpha',
+      kind: 'entity-touch',
+      since_revision: 'aa'.repeat(16),
+      entity_id: 'service',
+      max_rows: 50,
+      max_fuel: 1000,
+      max_delta_tuples: 10,
+    },
+  );
+  assert.deepEqual(
+    mcpRecallArguments({
+      requestId: 'ts-rec-w6',
+      scope: 'project:alpha',
+      query: 'deployment notes',
+      at: '2026-12-09T00:00:00Z',
+      lexicalVersion: 'bm25f-v3',
+      languageHint: 'en',
+      temporalConstraint: {
+        validBetween: ['2026-01-01T00:00:00Z', '2026-12-31T23:59:59Z'],
+      },
+      relativeTemporalPolicy: 'hard-filter',
+      queryBudgetBytes: 4096,
+    }),
+    {
+      contract_version: 1,
+      request_id: 'ts-rec-w6',
+      scope: 'project:alpha',
+      query: 'deployment notes',
+      at: '2026-12-09T00:00:00Z',
+      lexical_version: 'bm25f-v3',
+      language_hint: 'en',
+      temporal_constraint: {
+        valid_between: ['2026-01-01T00:00:00Z', '2026-12-31T23:59:59Z'],
+      },
+      relative_temporal_policy: 'hard-filter',
+      query_budget_bytes: 4096,
+    },
   );
 });
 
@@ -533,6 +744,22 @@ test('Live capability scoping and revocation enforcement from TypeScript SDK', a
   const pkt = await authed.compileContext({ task: 'allowed', scope: 'project:alpha', asOf: '2026-12-09T00:00:00Z' });
   assert.equal(pkt.scope, 'project:alpha');
 
+  // ReadOnly capability permits read-only branch/playbook/watch tools and refuses write tools
+  assert.equal((await authed.branchList({ scope: 'project:alpha' }))['scope'], 'project:alpha');
+  assert.equal((await authed.playbookList({ scope: 'project:alpha' }))['scope'], 'project:alpha');
+  assert.equal(
+    (await authed.watchPoll({ scope: 'project:alpha', kind: 'playbook-invalidation' }))['scope'],
+    'project:alpha',
+  );
+  await assert.rejects(
+    () => authed.branchCreate({ scope: 'project:alpha', name: 'denied-branch', purpose: 'read-only cap must fail' }),
+    MnemeAuthError,
+  );
+  await assert.rejects(
+    () => authed.playbookCreate({ scope: 'project:alpha', title: 'denied-playbook', steps: ['should fail'] }),
+    MnemeAuthError,
+  );
+
   await assert.rejects(
     () => authed.compileContext({ task: 'overscoped', scope: 'project:beta', asOf: '2026-12-09T00:00:00Z' }),
     MnemeAuthError,
@@ -568,6 +795,229 @@ test('Live capability scoping and revocation enforcement from TypeScript SDK', a
     () => authed.compileContext({ task: 'revoked', scope: 'project:alpha', asOf: '2026-12-09T00:00:00Z' }),
     MnemeAuthError,
   );
+});
+
+test('Wave 6/7/8 branches, playbooks, watches, and planned recall against live mnemed', async (t) => {
+  const mnemeBin = findBin('mneme');
+  const mnemedBin = findBin('mnemed');
+  if (!mnemeBin || !mnemedBin) {
+    t.skip('mneme/mnemed binaries not built');
+    return;
+  }
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'mneme-ts-wave7-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const wsDir = path.join(tmp, 'ws');
+  const initRes = spawnSync(mnemeBin, ['workspace', 'init', wsDir], { encoding: 'utf8' });
+  assert.equal(initRes.status, 0, initRes.stderr);
+
+  const sessionPath = path.join(tmp, 'session.json');
+  await writeFile(
+    sessionPath,
+    JSON.stringify({ principal: 'ts-wave7-tester', workspace_root: wsDir, scopes: ['project:alpha'] }),
+  );
+  const runDir = path.join(tmp, 'run');
+  await mkdir(runDir, { mode: 0o700 });
+  const sockPath = path.join(runDir, 'mnemed.sock');
+
+  const proc = spawn(
+    mnemedBin,
+    [
+      'serve',
+      '--session',
+      sessionPath,
+      '--socket',
+      sockPath,
+      '--http',
+      '127.0.0.1:0',
+      '--http-scope',
+      'project:alpha',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  t.after(() => {
+    proc.kill('SIGTERM');
+  });
+
+  const rl = readline.createInterface({ input: proc.stdout });
+  const readyLine = await new Promise<string>((resolve, reject) => {
+    rl.once('line', resolve);
+    proc.once('exit', (code) => reject(new Error(`mnemed exited early (${code})`)));
+  });
+  rl.close();
+  const ready = JSON.parse(readyLine) as { ready: boolean; http: string; tokenFile: string };
+  assert.equal(ready.ready, true);
+
+  const unixClient = MnemeClient.unix({ socketPath: sockPath, scope: 'project:alpha', timeoutMs: 5000 });
+  const httpClient = await MnemeClient.httpFromTokenFile(`http://${ready.http}`, ready.tokenFile, {
+    scope: 'project:alpha',
+    timeoutMs: 5000,
+  });
+
+  const tools = new Set((await httpClient.listTools()).map((item) => item['name']));
+  for (const expectedTool of [
+    'mneme_branch_create',
+    'mneme_branch_list',
+    'mneme_branch_diff',
+    'mneme_branch_merge',
+    'mneme_branch_abort',
+    'mneme_playbook_create',
+    'mneme_playbook_list',
+    'mneme_playbook_inspect',
+    'mneme_playbook_reverify',
+    'mneme_watch_poll',
+  ]) {
+    assert.ok(tools.has(expectedTool), `missing expected MCP tool ${expectedTool}`);
+  }
+
+  // Seed one episode for playbook dependency pinning & Wave 6/7 recall
+  const st = await unixClient.status();
+  const baseRev = (st['state'] as Record<string, unknown>)['revision'] as string;
+  const epId = crypto.randomBytes(16).toString('hex');
+  const epRev = crypto.randomBytes(16).toString('hex');
+  const ep = episodeRecord({
+    recordId: epId,
+    revisionId: epRev,
+    scope: 'project:alpha',
+    actor: 'ts-wave7-tester',
+    episodeType: 'verification',
+    occurredNanos: 1_767_225_600_000_000_000n,
+    summary: 'wave7 typescript bm25f release verification succeeded',
+  });
+  await httpClient.record({
+    scope: 'project:alpha',
+    baseRevision: baseRev,
+    idempotencyKey: 'ts-wave7-seed-ep',
+    records: [ep],
+  });
+
+  // 1. CoW Branches: create -> list -> diff -> abort, plus create -> merge
+  const createdBranch = await httpClient.branchCreate({
+    scope: 'project:alpha',
+    name: 'exp-abort',
+    purpose: 'test branch lifecycle',
+  });
+  assert.equal((createdBranch['branch'] as Record<string, unknown>)['name'], 'exp-abort');
+  assert.equal((createdBranch['branch'] as Record<string, unknown>)['state'], 'open');
+
+  const listedOpen = await unixClient.branchList({ scope: 'project:alpha' });
+  assert.equal(listedOpen['scope'], 'project:alpha');
+  const openBranches = listedOpen['branches'] as Record<string, unknown>[];
+  assert.ok(openBranches.some((b) => b['name'] === 'exp-abort'));
+
+  const diffed = await httpClient.branchDiff({ scope: 'project:alpha', branch: 'exp-abort' });
+  assert.equal((diffed['branch'] as Record<string, unknown>)['name'], 'exp-abort');
+  assert.equal(diffed['changedCount'], 0);
+  assert.equal(diffed['hasConflicts'], false);
+  assert.ok(Array.isArray(diffed['added']));
+  assert.ok(Array.isArray(diffed['blastRadius']));
+
+  const aborted = await httpClient.branchAbort({
+    scope: 'project:alpha',
+    branch: 'exp-abort',
+    reason: 'completed test',
+  });
+  assert.equal(aborted['aborted'], true);
+  assert.equal(aborted['name'], 'exp-abort');
+  assert.equal(aborted['reason'], 'completed test');
+
+  const listedAfterAbort = await unixClient.branchList({ scope: 'project:alpha', includeClosed: false });
+  assert.ok(!(listedAfterAbort['branches'] as Record<string, unknown>[]).some((b) => b['name'] === 'exp-abort'));
+
+  await httpClient.branchCreate({ scope: 'project:alpha', name: 'exp-merge', purpose: 'clean merge check' });
+  const merged = await httpClient.branchMerge({
+    scope: 'project:alpha',
+    branch: 'exp-merge',
+    idempotencyKey: 'ts-merge-1',
+  });
+  assert.equal(merged['status'], 'merged');
+
+  const listedOpenAfterMerge = await unixClient.branchList({ scope: 'project:alpha', includeClosed: false });
+  assert.ok(!(listedOpenAfterMerge['branches'] as Record<string, unknown>[]).some((b) => b['name'] === 'exp-merge'));
+  const listedWithClosed = await unixClient.branchList({ scope: 'project:alpha', includeClosed: true });
+  assert.ok(
+    (listedWithClosed['branches'] as Record<string, unknown>[]).some(
+      (b) => b['name'] === 'exp-merge' && b['state'] === 'merged',
+    ),
+  );
+
+  // 2. Procedural Playbooks: create -> list -> inspect -> reverify
+  const createdPb = await httpClient.playbookCreate({
+    scope: 'project:alpha',
+    title: 'Release verification runbook',
+    triggerTags: ['scripts/release.sh'],
+    preconditions: ['workspace clean'],
+    steps: [
+      'Run test suite',
+      { instruction: 'Check health endpoint', verification: 'HTTP 200 ok' },
+    ],
+    pinDependencies: [epId],
+    outcomeEvidence: [epId],
+  });
+  const pbObj = createdPb['playbook'] as Record<string, unknown>;
+  const pbId = pbObj['playbookId'] as string;
+  assert.equal(pbObj['version'], 1);
+  assert.equal((pbObj['eligibility'] as Record<string, unknown>)['status'], 'active');
+
+  const pbList = await unixClient.playbookList({ scope: 'project:alpha' });
+  assert.equal(pbList['scope'], 'project:alpha');
+  assert.ok((pbList['playbooks'] as Record<string, unknown>[]).some((p) => p['playbookId'] === pbId));
+
+  const pbInspected = await httpClient.playbookInspect({ scope: 'project:alpha', playbookId: pbId, history: true });
+  assert.equal((pbInspected['playbook'] as Record<string, unknown>)['playbookId'], pbId);
+  assert.equal(pbInspected['historyCount'], 1);
+
+  const pbReverified = await httpClient.playbookReverify({
+    scope: 'project:alpha',
+    playbookId: pbId,
+    pinDependencies: [epId],
+    outcomeEvidence: [epId],
+  });
+  assert.equal(pbReverified['previousVersion'], 1);
+  assert.equal((pbReverified['playbook'] as Record<string, unknown>)['version'], 2);
+
+  const pbInspectedV2 = await unixClient.playbookInspect({ scope: 'project:alpha', playbookId: pbId, history: true });
+  assert.equal(pbInspectedV2['historyCount'], 2);
+
+  // 3. Prospective Memory Watches: playbook-invalidation & entity-touch
+  const watchPb = await httpClient.watchPoll({ scope: 'project:alpha', kind: 'playbook-invalidation' });
+  assert.equal(watchPb['scope'], 'project:alpha');
+  assert.equal(watchPb['kind'], 'playbook-invalidation');
+  const cursorRev = watchPb['cursorRevision'] as string;
+  assert.equal(cursorRev.length, 32);
+  assert.ok(Array.isArray(watchPb['notifications']));
+
+  const watchEt = await unixClient.watchPoll({
+    scope: 'project:alpha',
+    kind: 'entity-touch',
+    sinceRevision: cursorRev,
+  });
+  assert.equal(watchEt['kind'], 'entity-touch');
+  assert.equal(watchEt['sinceRevision'], cursorRev);
+  assert.equal((watchEt['cursorRevision'] as string).length, 32);
+  assert.ok(Array.isArray(watchEt['notifications']));
+
+  // 4. Wave 6/7 Recall with lexicalVersion='bm25f-v3' and temporalConstraint
+  const planned = await unixClient.recall({
+    query: 'wave7 typescript bm25f release verification',
+    at: '2026-12-09T00:00:00Z',
+    scope: 'project:alpha',
+    lexicalVersion: 'bm25f-v3',
+    languageHint: 'en',
+    temporalConstraint: {
+      validBetween: ['2025-01-01T00:00:00Z', '2027-01-01T00:00:00Z'],
+    },
+    relativeTemporalPolicy: 'soft-proximity',
+    queryBudgetBytes: 4096,
+  });
+  assert.equal(planned.kind, 'dictionary');
+  const data = getSymbolField(planned, 'data');
+  assert.ok(data && data.kind === 'dictionary');
+  assert.deepEqual(getSymbolField(data, 'lexical-version'), { kind: 'string', value: 'bm25f-v3' });
+  assert.deepEqual(getSymbolField(data, 'language-hint'), { kind: 'string', value: 'en' });
+  assert.equal(getSymbolField(data, 'query-budget')?.kind, 'dictionary');
+  assert.equal(getSymbolField(data, 'temporal-plan')?.kind, 'dictionary');
 });
 
 test('TypeScript SDK refuses non-loopback HTTP URLs and excessively nested JSON', () => {

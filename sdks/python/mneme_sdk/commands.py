@@ -229,6 +229,11 @@ def mcp_recall_arguments(
     max_context_bytes: int | None = None,
     max_quote_bytes: int | None = None,
     max_time_ms: int | None = None,
+    lexical_version: str | None = None,
+    language_hint: str | None = None,
+    temporal_constraint: Mapping[str, Any] | None = None,
+    relative_temporal_policy: str | None = None,
+    query_budget_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Build typed arguments for the `mneme_recall` MCP tool (contract v1)."""
     args: dict[str, Any] = {
@@ -253,6 +258,22 @@ def mcp_recall_arguments(
         args["max_quote_bytes"] = max_quote_bytes
     if max_time_ms is not None:
         args["max_time_ms"] = max_time_ms
+    if lexical_version is not None:
+        args["lexical_version"] = lexical_version
+    if language_hint is not None:
+        args["language_hint"] = language_hint
+    if temporal_constraint is not None:
+        constraint: dict[str, Any] = {}
+        for key, value in temporal_constraint.items():
+            if isinstance(value, (list, tuple)):
+                constraint[key] = list(value)
+            else:
+                constraint[key] = value
+        args["temporal_constraint"] = constraint
+    if relative_temporal_policy is not None:
+        args["relative_temporal_policy"] = relative_temporal_policy
+    if query_budget_bytes is not None:
+        args["query_budget_bytes"] = query_budget_bytes
     return args
 
 
@@ -279,4 +300,281 @@ def mcp_compile_context_arguments(
         args["token_budget"] = token_budget
     if max_bytes is not None:
         args["max_bytes"] = max_bytes
+    return args
+
+
+def mcp_branch_create_arguments(
+    *,
+    request_id: str,
+    name: str,
+    scope: str | None = None,
+    base_revision: str | None = None,
+    actor: str | None = None,
+    purpose: str | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_branch_create` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "name": name,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if base_revision is not None:
+        args["base_revision"] = base_revision
+    if actor is not None:
+        args["actor"] = actor
+    if purpose is not None:
+        args["purpose"] = purpose
+    return args
+
+
+def mcp_branch_list_arguments(
+    *,
+    request_id: str,
+    scope: str | None = None,
+    include_closed: bool | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_branch_list` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if include_closed is not None:
+        args["include_closed"] = include_closed
+    if limit is not None:
+        args["limit"] = limit
+    return args
+
+
+def mcp_branch_diff_arguments(
+    *,
+    request_id: str,
+    branch: str,
+    scope: str | None = None,
+    max_entries: int | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_branch_diff` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "branch": branch,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if max_entries is not None:
+        args["max_entries"] = max_entries
+    return args
+
+
+def mcp_branch_merge_arguments(
+    *,
+    request_id: str,
+    branch: str,
+    scope: str | None = None,
+    actor: str | None = None,
+    idempotency_key: str | None = None,
+    resolutions: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_branch_merge` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "branch": branch,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if actor is not None:
+        args["actor"] = actor
+    if idempotency_key is not None:
+        args["idempotency_key"] = idempotency_key
+    if resolutions is not None:
+        args["resolutions"] = dict(resolutions)
+    return args
+
+
+def mcp_branch_abort_arguments(
+    *,
+    request_id: str,
+    branch: str,
+    scope: str | None = None,
+    actor: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_branch_abort` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "branch": branch,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if actor is not None:
+        args["actor"] = actor
+    if reason is not None:
+        args["reason"] = reason
+    return args
+
+
+def _serialize_playbook_steps(steps: Sequence[str | Mapping[str, str]]) -> list[str | dict[str, str]]:
+    out: list[str | dict[str, str]] = []
+    for step in steps:
+        if isinstance(step, str):
+            out.append(step)
+        else:
+            out.append(dict(step))
+    return out
+
+
+def mcp_playbook_create_arguments(
+    *,
+    request_id: str,
+    title: str,
+    steps: Sequence[str | Mapping[str, str]],
+    scope: str | None = None,
+    actor: str | None = None,
+    trigger_tags: Sequence[str] | None = None,
+    preconditions: Sequence[str] | None = None,
+    pin_dependencies: Sequence[str] | None = None,
+    outcome_evidence: Sequence[str] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_playbook_create` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "title": title,
+        "steps": _serialize_playbook_steps(steps),
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if actor is not None:
+        args["actor"] = actor
+    if trigger_tags is not None:
+        args["trigger_tags"] = list(trigger_tags)
+    if preconditions is not None:
+        args["preconditions"] = list(preconditions)
+    if pin_dependencies is not None:
+        args["pin_dependencies"] = list(pin_dependencies)
+    if outcome_evidence is not None:
+        args["outcome_evidence"] = list(outcome_evidence)
+    if idempotency_key is not None:
+        args["idempotency_key"] = idempotency_key
+    return args
+
+
+def mcp_playbook_list_arguments(
+    *,
+    request_id: str,
+    scope: str | None = None,
+    include_inactive: bool | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_playbook_list` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if include_inactive is not None:
+        args["include_inactive"] = include_inactive
+    if limit is not None:
+        args["limit"] = limit
+    return args
+
+
+def mcp_playbook_inspect_arguments(
+    *,
+    request_id: str,
+    playbook_id: str,
+    scope: str | None = None,
+    history: bool | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_playbook_inspect` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "playbook_id": playbook_id,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if history is not None:
+        args["history"] = history
+    return args
+
+
+def mcp_playbook_reverify_arguments(
+    *,
+    request_id: str,
+    playbook_id: str,
+    scope: str | None = None,
+    actor: str | None = None,
+    pin_dependencies: Sequence[str] | None = None,
+    outcome_evidence: Sequence[str] | None = None,
+    title: str | None = None,
+    trigger_tags: Sequence[str] | None = None,
+    preconditions: Sequence[str] | None = None,
+    steps: Sequence[str | Mapping[str, str]] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_playbook_reverify` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "playbook_id": playbook_id,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if actor is not None:
+        args["actor"] = actor
+    if pin_dependencies is not None:
+        args["pin_dependencies"] = list(pin_dependencies)
+    if outcome_evidence is not None:
+        args["outcome_evidence"] = list(outcome_evidence)
+    if title is not None:
+        args["title"] = title
+    if trigger_tags is not None:
+        args["trigger_tags"] = list(trigger_tags)
+    if preconditions is not None:
+        args["preconditions"] = list(preconditions)
+    if steps is not None:
+        args["steps"] = _serialize_playbook_steps(steps)
+    if idempotency_key is not None:
+        args["idempotency_key"] = idempotency_key
+    return args
+
+
+def mcp_watch_poll_arguments(
+    *,
+    request_id: str,
+    kind: str,
+    scope: str | None = None,
+    since_revision: str | None = None,
+    entity_id: str | None = None,
+    max_rows: int | None = None,
+    max_fuel: int | None = None,
+    max_delta_tuples: int | None = None,
+) -> dict[str, Any]:
+    """Build typed arguments for the `mneme_watch_poll` MCP tool (contract v1)."""
+    args: dict[str, Any] = {
+        "contract_version": MCP_CONTRACT_VERSION,
+        "request_id": request_id,
+        "kind": kind,
+    }
+    if scope is not None:
+        args["scope"] = scope
+    if since_revision is not None:
+        args["since_revision"] = since_revision
+    if entity_id is not None:
+        args["entity_id"] = entity_id
+    if max_rows is not None:
+        args["max_rows"] = max_rows
+    if max_fuel is not None:
+        args["max_fuel"] = max_fuel
+    if max_delta_tuples is not None:
+        args["max_delta_tuples"] = max_delta_tuples
     return args

@@ -2,8 +2,9 @@
 
 Zero external dependencies; supports attenuated `mneme.sync-capability.v1`
 capability tokens, strict wall-clock timeouts, and typed wrappers for
-`mneme_recall`, `mneme_compile_context`, `capabilities`, `record`, `explain`,
-`revise`, `resume`, and `forget`.
+`mneme_recall`, `mneme_compile_context`, `mneme_branch_*`, `mneme_playbook_*`,
+`mneme_watch_poll`, `capabilities`, `record`, `explain`, `revise`, `resume`,
+and `forget`.
 """
 
 from __future__ import annotations
@@ -24,8 +25,18 @@ from .commands import (
     capabilities_command,
     explain_command,
     forget_command,
+    mcp_branch_abort_arguments,
+    mcp_branch_create_arguments,
+    mcp_branch_diff_arguments,
+    mcp_branch_list_arguments,
+    mcp_branch_merge_arguments,
     mcp_compile_context_arguments,
+    mcp_playbook_create_arguments,
+    mcp_playbook_inspect_arguments,
+    mcp_playbook_list_arguments,
+    mcp_playbook_reverify_arguments,
     mcp_recall_arguments,
+    mcp_watch_poll_arguments,
     record_command,
     resume_command,
     revise_command,
@@ -437,9 +448,30 @@ class MnemeClient:
                     code = c.value
                 if isinstance(m, StringVal):
                     message = m.value
+        elif isinstance(outcome.decoded_json, dict):
+            raw_code = outcome.decoded_json.get("code")
+            if isinstance(raw_code, str):
+                code = raw_code
+            raw_msg = outcome.decoded_json.get("message") or outcome.decoded_json.get("error")
+            if isinstance(raw_msg, str):
+                message = raw_msg
         if code == "denied":
             raise MnemeAuthError(message)
         raise MnemeApiError(message, code=code, raw_text=outcome.text)
+
+    def _call_json_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        scope: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        outcome = self.call_tool(name, arguments, scope=scope, timeout_s=timeout_s)
+        self._raise_on_tool_error(outcome)
+        if not isinstance(outcome.decoded_json, dict):
+            raise MnemeProtocolError(f"{name} reply was not a JSON object")
+        return outcome.decoded_json
 
     # --- High-level typed Mneme API wrappers ---
 
@@ -481,6 +513,11 @@ class MnemeClient:
         max_context_bytes: int | None = None,
         max_quote_bytes: int | None = None,
         max_time_ms: int | None = None,
+        lexical_version: str | None = None,
+        language_hint: str | None = None,
+        temporal_constraint: Mapping[str, Any] | None = None,
+        relative_temporal_policy: str | None = None,
+        query_budget_bytes: int | None = None,
         timeout_s: float | None = None,
     ) -> Value:
         """Call the typed `mneme_recall` MCP tool (contract version 1)."""
@@ -497,12 +534,257 @@ class MnemeClient:
             max_context_bytes=max_context_bytes,
             max_quote_bytes=max_quote_bytes,
             max_time_ms=max_time_ms,
+            lexical_version=lexical_version,
+            language_hint=language_hint,
+            temporal_constraint=temporal_constraint,
+            relative_temporal_policy=relative_temporal_policy,
+            query_budget_bytes=query_budget_bytes,
         )
         outcome = self.call_tool("mneme_recall", args, scope=target_scope, timeout_s=timeout_s)
         self._raise_on_tool_error(outcome)
         if outcome.decoded_preserves is None:
             raise MnemeProtocolError("mneme_recall reply was not a tagged Preserves document")
         return outcome.decoded_preserves
+
+    # --- CoW Memory Branches (`mneme_branch_*`) ---
+
+    def branch_create(
+        self,
+        scope: str | None,
+        name: str,
+        *,
+        base_revision: str | None = None,
+        purpose: str | None = None,
+        actor: str | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_branch_create` (contract v1; requires write capability)."""
+        target_scope = scope or self._default_scope
+        args = mcp_branch_create_arguments(
+            request_id=request_id or f"py-branch-create-{self._next_id()}",
+            name=name,
+            scope=target_scope,
+            base_revision=base_revision,
+            actor=actor,
+            purpose=purpose,
+        )
+        return self._call_json_tool("mneme_branch_create", args, scope=target_scope, timeout_s=timeout_s)
+
+    def branch_list(
+        self,
+        scope: str | None = None,
+        *,
+        include_closed: bool = False,
+        limit: int | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_branch_list` (contract v1)."""
+        target_scope = scope or self._default_scope
+        args = mcp_branch_list_arguments(
+            request_id=request_id or f"py-branch-list-{self._next_id()}",
+            scope=target_scope,
+            include_closed=include_closed,
+            limit=limit,
+        )
+        return self._call_json_tool("mneme_branch_list", args, scope=target_scope, timeout_s=timeout_s)
+
+    def branch_diff(
+        self,
+        scope: str | None,
+        branch: str,
+        *,
+        max_entries: int | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_branch_diff` (contract v1)."""
+        target_scope = scope or self._default_scope
+        args = mcp_branch_diff_arguments(
+            request_id=request_id or f"py-branch-diff-{self._next_id()}",
+            branch=branch,
+            scope=target_scope,
+            max_entries=max_entries,
+        )
+        return self._call_json_tool("mneme_branch_diff", args, scope=target_scope, timeout_s=timeout_s)
+
+    def branch_merge(
+        self,
+        scope: str | None,
+        branch: str,
+        *,
+        resolutions: Mapping[str, str] | None = None,
+        actor: str | None = None,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_branch_merge` (contract v1; requires write capability)."""
+        target_scope = scope or self._default_scope
+        args = mcp_branch_merge_arguments(
+            request_id=request_id or f"py-branch-merge-{self._next_id()}",
+            branch=branch,
+            scope=target_scope,
+            actor=actor,
+            idempotency_key=idempotency_key,
+            resolutions=resolutions,
+        )
+        return self._call_json_tool("mneme_branch_merge", args, scope=target_scope, timeout_s=timeout_s)
+
+    def branch_abort(
+        self,
+        scope: str | None,
+        branch: str,
+        *,
+        reason: str | None = None,
+        actor: str | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_branch_abort` (contract v1; requires write capability)."""
+        target_scope = scope or self._default_scope
+        args = mcp_branch_abort_arguments(
+            request_id=request_id or f"py-branch-abort-{self._next_id()}",
+            branch=branch,
+            scope=target_scope,
+            actor=actor,
+            reason=reason,
+        )
+        return self._call_json_tool("mneme_branch_abort", args, scope=target_scope, timeout_s=timeout_s)
+
+    # --- Procedural Playbooks (`mneme_playbook_*`) ---
+
+    def playbook_create(
+        self,
+        scope: str | None,
+        title: str,
+        *,
+        steps: Sequence[str | Mapping[str, str]],
+        trigger_tags: Sequence[str] | None = None,
+        preconditions: Sequence[str] | None = None,
+        pin_dependencies: Sequence[str] | None = None,
+        outcome_evidence: Sequence[str] | None = None,
+        actor: str | None = None,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_playbook_create` (contract v1; requires write capability)."""
+        target_scope = scope or self._default_scope
+        args = mcp_playbook_create_arguments(
+            request_id=request_id or f"py-playbook-create-{self._next_id()}",
+            title=title,
+            steps=steps,
+            scope=target_scope,
+            actor=actor,
+            trigger_tags=trigger_tags,
+            preconditions=preconditions,
+            pin_dependencies=pin_dependencies,
+            outcome_evidence=outcome_evidence,
+            idempotency_key=idempotency_key,
+        )
+        return self._call_json_tool("mneme_playbook_create", args, scope=target_scope, timeout_s=timeout_s)
+
+    def playbook_list(
+        self,
+        scope: str | None = None,
+        *,
+        include_inactive: bool = False,
+        limit: int | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_playbook_list` (contract v1)."""
+        target_scope = scope or self._default_scope
+        args = mcp_playbook_list_arguments(
+            request_id=request_id or f"py-playbook-list-{self._next_id()}",
+            scope=target_scope,
+            include_inactive=include_inactive,
+            limit=limit,
+        )
+        return self._call_json_tool("mneme_playbook_list", args, scope=target_scope, timeout_s=timeout_s)
+
+    def playbook_inspect(
+        self,
+        scope: str | None,
+        playbook_id: str,
+        *,
+        history: bool = False,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_playbook_inspect` (contract v1)."""
+        target_scope = scope or self._default_scope
+        args = mcp_playbook_inspect_arguments(
+            request_id=request_id or f"py-playbook-inspect-{self._next_id()}",
+            playbook_id=playbook_id,
+            scope=target_scope,
+            history=history,
+        )
+        return self._call_json_tool("mneme_playbook_inspect", args, scope=target_scope, timeout_s=timeout_s)
+
+    def playbook_reverify(
+        self,
+        scope: str | None,
+        playbook_id: str,
+        *,
+        pin_dependencies: Sequence[str] | None = None,
+        outcome_evidence: Sequence[str] | None = None,
+        title: str | None = None,
+        trigger_tags: Sequence[str] | None = None,
+        preconditions: Sequence[str] | None = None,
+        steps: Sequence[str | Mapping[str, str]] | None = None,
+        actor: str | None = None,
+        idempotency_key: str | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_playbook_reverify` (contract v1; requires write capability)."""
+        target_scope = scope or self._default_scope
+        args = mcp_playbook_reverify_arguments(
+            request_id=request_id or f"py-playbook-reverify-{self._next_id()}",
+            playbook_id=playbook_id,
+            scope=target_scope,
+            actor=actor,
+            pin_dependencies=pin_dependencies,
+            outcome_evidence=outcome_evidence,
+            title=title,
+            trigger_tags=trigger_tags,
+            preconditions=preconditions,
+            steps=steps,
+            idempotency_key=idempotency_key,
+        )
+        return self._call_json_tool("mneme_playbook_reverify", args, scope=target_scope, timeout_s=timeout_s)
+
+    # --- Prospective Memory Watches (`mneme_watch_poll`) ---
+
+    def watch_poll(
+        self,
+        scope: str | None,
+        kind: str,
+        *,
+        since_revision: str | None = None,
+        entity_id: str | None = None,
+        max_rows: int | None = None,
+        max_fuel: int | None = None,
+        max_delta_tuples: int | None = None,
+        request_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Call `mneme_watch_poll` (contract v1)."""
+        target_scope = scope or self._default_scope
+        args = mcp_watch_poll_arguments(
+            request_id=request_id or f"py-watch-poll-{self._next_id()}",
+            kind=kind,
+            scope=target_scope,
+            since_revision=since_revision,
+            entity_id=entity_id,
+            max_rows=max_rows,
+            max_fuel=max_fuel,
+            max_delta_tuples=max_delta_tuples,
+        )
+        return self._call_json_tool("mneme_watch_poll", args, scope=target_scope, timeout_s=timeout_s)
 
     def compile_context(
         self,

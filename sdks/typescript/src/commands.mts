@@ -206,6 +206,15 @@ export function forgetCommand(params: ForgetCommandParams): TaggedDocument {
   return commandEnvelope(params.requestId, 'forget', payload);
 }
 
+export type LexicalVersion = 'bm25f-v3' | 'bm25-v2';
+export type RelativeTemporalPolicy = 'soft-proximity' | 'hard-filter';
+
+export interface TemporalConstraint {
+  readonly validAt?: string;
+  readonly validBetween?: readonly [string, string];
+  readonly recordedBetween?: readonly [string, string];
+}
+
 export interface McpRecallParams {
   readonly requestId: string;
   readonly query: string;
@@ -218,6 +227,11 @@ export interface McpRecallParams {
   readonly maxContextBytes?: number;
   readonly maxQuoteBytes?: number;
   readonly maxTimeMs?: number;
+  readonly lexicalVersion?: LexicalVersion;
+  readonly languageHint?: string;
+  readonly temporalConstraint?: TemporalConstraint;
+  readonly relativeTemporalPolicy?: RelativeTemporalPolicy;
+  readonly queryBudgetBytes?: number;
 }
 
 export function mcpRecallArguments(params: McpRecallParams): Record<string, unknown> {
@@ -235,6 +249,27 @@ export function mcpRecallArguments(params: McpRecallParams): Record<string, unkn
   if (params.maxContextBytes !== undefined) args['max_context_bytes'] = params.maxContextBytes;
   if (params.maxQuoteBytes !== undefined) args['max_quote_bytes'] = params.maxQuoteBytes;
   if (params.maxTimeMs !== undefined) args['max_time_ms'] = params.maxTimeMs;
+  if (params.lexicalVersion !== undefined) args['lexical_version'] = params.lexicalVersion;
+  if (params.languageHint !== undefined) args['language_hint'] = params.languageHint;
+  if (params.temporalConstraint !== undefined) {
+    const constraint: Record<string, unknown> = {};
+    if (params.temporalConstraint.validAt !== undefined) {
+      constraint['valid_at'] = params.temporalConstraint.validAt;
+    }
+    if (params.temporalConstraint.validBetween !== undefined) {
+      constraint['valid_between'] = [...params.temporalConstraint.validBetween];
+    }
+    if (params.temporalConstraint.recordedBetween !== undefined) {
+      constraint['recorded_between'] = [...params.temporalConstraint.recordedBetween];
+    }
+    args['temporal_constraint'] = constraint;
+  }
+  if (params.relativeTemporalPolicy !== undefined) {
+    args['relative_temporal_policy'] = params.relativeTemporalPolicy;
+  }
+  if (params.queryBudgetBytes !== undefined) {
+    args['query_budget_bytes'] = params.queryBudgetBytes;
+  }
   return args;
 }
 
@@ -257,5 +292,249 @@ export function mcpCompileContextArguments(params: McpCompileContextParams): Rec
   if (params.asOf !== undefined) args['as_of'] = params.asOf;
   if (params.tokenBudget !== undefined) args['token_budget'] = params.tokenBudget;
   if (params.maxBytes !== undefined) args['max_bytes'] = params.maxBytes;
+  return args;
+}
+
+export type BranchConflictResolution = 'keep-parent' | 'take-branch' | 'mark-disputed';
+
+export interface McpBranchCreateParams {
+  readonly requestId: string;
+  readonly name: string;
+  readonly scope?: string;
+  readonly baseRevision?: string;
+  readonly actor?: string;
+  readonly purpose?: string;
+}
+
+export function mcpBranchCreateArguments(params: McpBranchCreateParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    name: params.name,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.baseRevision !== undefined) args['base_revision'] = params.baseRevision;
+  if (params.actor !== undefined) args['actor'] = params.actor;
+  if (params.purpose !== undefined) args['purpose'] = params.purpose;
+  return args;
+}
+
+export interface McpBranchListParams {
+  readonly requestId: string;
+  readonly scope?: string;
+  readonly includeClosed?: boolean;
+  readonly limit?: number;
+}
+
+export function mcpBranchListArguments(params: McpBranchListParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.includeClosed !== undefined) args['include_closed'] = params.includeClosed;
+  if (params.limit !== undefined) args['limit'] = params.limit;
+  return args;
+}
+
+export interface McpBranchDiffParams {
+  readonly requestId: string;
+  readonly branch: string;
+  readonly scope?: string;
+  readonly maxEntries?: number;
+}
+
+export function mcpBranchDiffArguments(params: McpBranchDiffParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    branch: params.branch,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.maxEntries !== undefined) args['max_entries'] = params.maxEntries;
+  return args;
+}
+
+export interface McpBranchMergeParams {
+  readonly requestId: string;
+  readonly branch: string;
+  readonly scope?: string;
+  readonly actor?: string;
+  readonly idempotencyKey?: string;
+  readonly resolutions?: Readonly<Record<string, BranchConflictResolution>>;
+}
+
+export function mcpBranchMergeArguments(params: McpBranchMergeParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    branch: params.branch,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.actor !== undefined) args['actor'] = params.actor;
+  if (params.idempotencyKey !== undefined) args['idempotency_key'] = params.idempotencyKey;
+  if (params.resolutions !== undefined) args['resolutions'] = { ...params.resolutions };
+  return args;
+}
+
+export interface McpBranchAbortParams {
+  readonly requestId: string;
+  readonly branch: string;
+  readonly scope?: string;
+  readonly actor?: string;
+  readonly reason?: string;
+}
+
+export function mcpBranchAbortArguments(params: McpBranchAbortParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    branch: params.branch,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.actor !== undefined) args['actor'] = params.actor;
+  if (params.reason !== undefined) args['reason'] = params.reason;
+  return args;
+}
+
+export type PlaybookStepInput =
+  | string
+  | {
+      readonly instruction: string;
+      readonly verification?: string;
+    };
+
+function serializePlaybookSteps(steps: readonly PlaybookStepInput[]): unknown[] {
+  return steps.map((step) => {
+    if (typeof step === 'string') return step;
+    const obj: Record<string, string> = { instruction: step.instruction };
+    if (step.verification !== undefined) obj['verification'] = step.verification;
+    return obj;
+  });
+}
+
+export interface McpPlaybookCreateParams {
+  readonly requestId: string;
+  readonly title: string;
+  readonly steps: readonly PlaybookStepInput[];
+  readonly scope?: string;
+  readonly actor?: string;
+  readonly triggerTags?: readonly string[];
+  readonly preconditions?: readonly string[];
+  readonly pinDependencies?: readonly string[];
+  readonly outcomeEvidence?: readonly string[];
+  readonly idempotencyKey?: string;
+}
+
+export function mcpPlaybookCreateArguments(params: McpPlaybookCreateParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    title: params.title,
+    steps: serializePlaybookSteps(params.steps),
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.actor !== undefined) args['actor'] = params.actor;
+  if (params.triggerTags !== undefined) args['trigger_tags'] = [...params.triggerTags];
+  if (params.preconditions !== undefined) args['preconditions'] = [...params.preconditions];
+  if (params.pinDependencies !== undefined) args['pin_dependencies'] = [...params.pinDependencies];
+  if (params.outcomeEvidence !== undefined) args['outcome_evidence'] = [...params.outcomeEvidence];
+  if (params.idempotencyKey !== undefined) args['idempotency_key'] = params.idempotencyKey;
+  return args;
+}
+
+export interface McpPlaybookListParams {
+  readonly requestId: string;
+  readonly scope?: string;
+  readonly includeInactive?: boolean;
+  readonly limit?: number;
+}
+
+export function mcpPlaybookListArguments(params: McpPlaybookListParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.includeInactive !== undefined) args['include_inactive'] = params.includeInactive;
+  if (params.limit !== undefined) args['limit'] = params.limit;
+  return args;
+}
+
+export interface McpPlaybookInspectParams {
+  readonly requestId: string;
+  readonly playbookId: string;
+  readonly scope?: string;
+  readonly history?: boolean;
+}
+
+export function mcpPlaybookInspectArguments(params: McpPlaybookInspectParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    playbook_id: params.playbookId,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.history !== undefined) args['history'] = params.history;
+  return args;
+}
+
+export interface McpPlaybookReverifyParams {
+  readonly requestId: string;
+  readonly playbookId: string;
+  readonly scope?: string;
+  readonly actor?: string;
+  readonly pinDependencies?: readonly string[];
+  readonly outcomeEvidence?: readonly string[];
+  readonly title?: string;
+  readonly triggerTags?: readonly string[];
+  readonly preconditions?: readonly string[];
+  readonly steps?: readonly PlaybookStepInput[];
+  readonly idempotencyKey?: string;
+}
+
+export function mcpPlaybookReverifyArguments(params: McpPlaybookReverifyParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    playbook_id: params.playbookId,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.actor !== undefined) args['actor'] = params.actor;
+  if (params.pinDependencies !== undefined) args['pin_dependencies'] = [...params.pinDependencies];
+  if (params.outcomeEvidence !== undefined) args['outcome_evidence'] = [...params.outcomeEvidence];
+  if (params.title !== undefined) args['title'] = params.title;
+  if (params.triggerTags !== undefined) args['trigger_tags'] = [...params.triggerTags];
+  if (params.preconditions !== undefined) args['preconditions'] = [...params.preconditions];
+  if (params.steps !== undefined) args['steps'] = serializePlaybookSteps(params.steps);
+  if (params.idempotencyKey !== undefined) args['idempotency_key'] = params.idempotencyKey;
+  return args;
+}
+
+export type WatchKind = 'playbook-invalidation' | 'conflict' | 'entity-touch';
+
+export interface McpWatchPollParams {
+  readonly requestId: string;
+  readonly kind: WatchKind;
+  readonly scope?: string;
+  readonly sinceRevision?: string;
+  readonly entityId?: string;
+  readonly maxRows?: number;
+  readonly maxFuel?: number;
+  readonly maxDeltaTuples?: number;
+}
+
+export function mcpWatchPollArguments(params: McpWatchPollParams): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    contract_version: MCP_CONTRACT_VERSION,
+    request_id: params.requestId,
+    kind: params.kind,
+  };
+  if (params.scope !== undefined) args['scope'] = params.scope;
+  if (params.sinceRevision !== undefined) args['since_revision'] = params.sinceRevision;
+  if (params.entityId !== undefined) args['entity_id'] = params.entityId;
+  if (params.maxRows !== undefined) args['max_rows'] = params.maxRows;
+  if (params.maxFuel !== undefined) args['max_fuel'] = params.maxFuel;
+  if (params.maxDeltaTuples !== undefined) args['max_delta_tuples'] = params.maxDeltaTuples;
   return args;
 }
