@@ -7,6 +7,7 @@
 pub mod capture;
 mod ink;
 pub mod media;
+pub mod sync;
 pub mod transport;
 
 pub const DEFAULT_VAULT_PATH: &str = "/sdcard/Sync/Mneme";
@@ -27,6 +28,7 @@ pub enum Route {
     MediaCapture,
     Media,
     Exchange,
+    Sync,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,9 @@ pub enum Message {
         review: Box<crate::notes::folder::ConflictReview>,
         resolution: crate::notes::folder::Resolution,
     },
+    SettleConflictMergedKeepBoth {
+        review: Box<crate::notes::folder::ConflictReview>,
+    },
     /// Show the open note's source instead of its rendered blocks, or back.
     ToggleSource,
     /// Follow a link in the rendered note.
@@ -76,6 +81,7 @@ pub enum Message {
     PlatformFailed(String),
     Media(media::Event),
     Exchange(transport::Event),
+    Sync(sync::Event),
     OpenPassage {
         document: mneme_core::RecordId,
         passage: mneme_notes::search::PassageMatch,
@@ -150,6 +156,7 @@ pub struct State {
     native_effects: Vec<String>,
     media: media::Pane,
     transport: transport::Pane,
+    p2p: sync::Pane,
     poll_ticks: u8,
 }
 
@@ -199,6 +206,7 @@ impl State {
             native_effects: Vec::new(),
             media: media::Pane::default(),
             transport: transport::Pane::default(),
+            p2p: sync::Pane::default(),
             poll_ticks: 0,
         };
         state.open_selected_folder();
@@ -257,6 +265,48 @@ impl State {
         self.is_source_shown
     }
 
+    /// Loaded mobile P2P sync settings and peer trust table, when initialized.
+    pub fn p2p_state(&self) -> Option<&crate::notes::p2p::P2pSyncState> {
+        self.p2p.state.as_ref()
+    }
+
+    /// Most recently exported `mneme.pairing-ticket/v1` text, when available.
+    pub fn p2p_exported_ticket(&self) -> Option<&str> {
+        self.p2p.exported_ticket.as_deref()
+    }
+
+    /// Number of unresolved sync conflicts reported by the last folder scan.
+    pub fn p2p_merge_conflicts(&self) -> u32 {
+        self.folder_report.as_ref().map_or(0, |report| {
+            report
+                .conflicts
+                .iter()
+                .fold(0u32, |count, _| count.saturating_add(1))
+        })
+    }
+
+    /// Cumulative notes cleanly auto-merged via three-way Merkle-ancestor merge.
+    pub fn p2p_auto_merged_count(&self) -> u32 {
+        self.p2p.last_auto_merged
+    }
+
+    /// Live P2P sync status and zero-secret CLI preview summary, when loaded.
+    pub fn p2p_status_summary(&self) -> Option<crate::notes::p2p::SyncStatusSummary> {
+        self.p2p_summary()
+    }
+
+    /// App-private directory holding this vault's persisted P2P sync state.
+    pub fn p2p_state_dir(&self) -> Option<&std::path::Path> {
+        self.p2p.store_dir.as_deref()
+    }
+
+    /// Unresolved folder conflicts from the latest folder scan.
+    pub fn folder_conflicts(&self) -> &[crate::notes::folder::Conflicted] {
+        self.folder_report
+            .as_ref()
+            .map_or(&[], |report| report.conflicts.as_slice())
+    }
+
     pub fn update(&mut self, message: Message) -> Effect {
         match message {
             Message::Back => self.back(),
@@ -285,6 +335,9 @@ impl State {
             Message::SettleConflict { review, resolution } => {
                 self.settle_conflict(&review, resolution)
             }
+            Message::SettleConflictMergedKeepBoth { review } => {
+                self.settle_conflict_merged_keep_both(&review)
+            }
             Message::ToggleSource => self.is_source_shown = !self.is_source_shown,
             Message::OpenLink(target) => self.follow_link(&target),
             Message::NewInk => self.new_ink(),
@@ -303,6 +356,7 @@ impl State {
             Message::PlatformFailed(error) => self.update_platform_failed(error),
             Message::Media(event) => self.media_event(event),
             Message::Exchange(event) => self.transport_event(event),
+            Message::Sync(event) => self.sync_event(event),
             Message::OpenPassage { document, passage } => {
                 self.update_open_passage(document, passage);
             }
@@ -458,6 +512,7 @@ impl State {
             Route::MediaCapture => self.capture_media_view(),
             Route::Media => self.media_view(),
             Route::Exchange => self.exchange_view(),
+            Route::Sync => self.sync_view(),
         };
         let page = iced::widget::column![self.header(), self.status_view(), body]
             .spacing(crate::design::SPACE_SM)
@@ -495,6 +550,7 @@ impl State {
         self.captures.clear();
         self.transport.folder.clear();
         self.transport.report.clear();
+        self.p2p.clear();
         self.folder_scan = crate::notes::folder::Scan::empty();
         self.folder_report = None;
         self.routes.clear();
@@ -561,6 +617,7 @@ impl State {
             Ok(report) => {
                 self.folder_scan = report.scan.clone();
                 self.status = report.summary();
+                self.observe_p2p_folder_report(&report);
                 self.folder_report = Some(report);
                 self.reload_listing();
             }
@@ -831,6 +888,35 @@ impl State {
         }
     }
 
+    fn settle_conflict_merged_keep_both(&mut self, review: &crate::notes::folder::ConflictReview) {
+        let resolved = self
+            .folder_report
+            .as_ref()
+            .and_then(|report| {
+                report
+                    .conflicts
+                    .iter()
+                    .find(|item| item.review() == Some(review))
+            })
+            .and_then(|conflict| conflict.three_way.as_ref())
+            .ok_or_else(|| {
+                "structured three-way conflict data is unavailable for this copy".to_owned()
+            })
+            .and_then(|three_way| {
+                let choices =
+                    vec![crate::notes::folder::merge::HunkChoice::KeepBoth; three_way.hunks.len()];
+                three_way.resolve_hunks(&choices)
+            });
+        match resolved {
+            Ok(merged) => {
+                self.settle_conflict(review, crate::notes::folder::Resolution::UseMerged(merged))
+            }
+            Err(error) => {
+                self.status = Some(format!("Three-way merge resolution failed: {error}"));
+            }
+        }
+    }
+
     fn load_inbox(&mut self) {
         self.refresh_folder();
         match self.vault.as_ref().map(crate::notes::Vault::inbox) {
@@ -890,6 +976,7 @@ impl State {
             Route::MediaCapture => "Media capture",
             Route::Media => "Media review",
             Route::Exchange => "Device exchange",
+            Route::Sync => "P2P Sync",
         };
         let mut row = iced::widget::row![iced::widget::text(title).size(crate::design::TEXT_TITLE)]
             .spacing(crate::design::SPACE_SM)
@@ -991,7 +1078,8 @@ impl State {
                     "Media exchange",
                     Message::Exchange(transport::Event::Open),
                     false
-                )
+                ),
+                action_button("Sync", Message::Sync(sync::Event::Open), false),
             ]
             .spacing(crate::design::SPACE_XS),
             iced::widget::scrollable(rows).height(iced::Length::Fill),
@@ -1766,11 +1854,19 @@ fn detail_line_owned(label: &'static str, value: String) -> iced::Element<'stati
 
 fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'static, Message> {
     let copy_path = conflict.conflict.copy.clone();
-    let comparison = match &conflict.comparison {
-        Ok(lines) => format!("{} changed line(s) compared", lines.len()),
-        Err(reason) => reason.clone(),
+    let comparison = match (&conflict.three_way, &conflict.comparison) {
+        (Some(three_way), Ok(lines)) => format!(
+            "3-way merge: {} overlapping hunk(s) · {} changed line(s)",
+            three_way.hunks.len(),
+            lines.len()
+        ),
+        (Some(three_way), Err(_)) => {
+            format!("3-way merge: {} overlapping hunk(s)", three_way.hunks.len())
+        }
+        (None, Ok(lines)) => format!("{} changed line(s) compared", lines.len()),
+        (None, Err(reason)) => reason.clone(),
     };
-    let buttons = iced::widget::row![
+    let mut buttons = iced::widget::row![
         conflict_action(
             "Keep current",
             conflict.review(),
@@ -1788,6 +1884,19 @@ fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'
         ),
     ]
     .spacing(crate::design::SPACE_XS);
+    if conflict.three_way.is_some()
+        && let Some(review) = conflict.review()
+    {
+        buttons = buttons.push(
+            iced::widget::button(
+                iced::widget::text("Merge hunks (keep both)").size(crate::design::TEXT_XS),
+            )
+            .style(crate::design::secondary_button)
+            .on_press(Message::SettleConflictMergedKeepBoth {
+                review: Box::new(review.clone()),
+            }),
+        );
+    }
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(format!(
@@ -1798,7 +1907,7 @@ fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'
             iced::widget::text(comparison)
                 .size(crate::design::TEXT_XS)
                 .style(crate::design::muted_text),
-            buttons,
+            buttons.wrap(),
         ]
         .spacing(crate::design::SPACE_XS),
     )
