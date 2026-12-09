@@ -783,9 +783,9 @@ fn sync_ping_live_allowlisted_succeeds_and_ephemeral_rejected() -> TestResult {
     assert_no_secret_leak(&serde_json::to_string(&ephemeral_json)?, &client_secret_hex);
     assert_eq!(ephemeral_json["schema"], "mneme.sync.ping.v1");
     assert_eq!(ephemeral_json["identity"], "ephemeral");
-    assert_ne!(
-        ephemeral_json["status"], "ok",
-        "ephemeral ping must not succeed: {ephemeral_json}"
+    assert_eq!(
+        ephemeral_json["status"], "rejected",
+        "ephemeral unauthorized ping must report status=rejected: {ephemeral_json}"
     );
     assert_eq!(ephemeral_json["pingsSent"], 0);
     assert_eq!(ephemeral_json["connectedPeers"], serde_json::json!([]));
@@ -1128,7 +1128,10 @@ fn sync_doctor_ticket_round_trip_cross_vault_rejection_and_ping() -> TestResult 
     ])?;
     assert_eq!(report_with_ping["path"]["peer"], server_id);
     assert_eq!(report_with_ping["path"]["status"], "direct");
-    assert_ne!(report_with_ping["path"]["ping"]["status"], "ok");
+    assert_eq!(
+        report_with_ping["path"]["ping"]["status"], "rejected",
+        "ephemeral doctor --ping must report status=rejected on unauthorized server: {report_with_ping}"
+    );
     assert_eq!(report_with_ping["path"]["ping"]["pingsSent"], 0);
     assert_eq!(
         report_with_ping["path"]["ping"]["connectedPeers"],
