@@ -50,14 +50,20 @@ pub(crate) struct Args {
     #[command(flatten)]
     relay: super::relay::Options,
     /// Peer Ed25519 NodeId to check admission for and dial.
-    #[arg(long)]
+    #[arg(long, group = "target", conflicts_with = "ticket")]
     peer: Option<String>,
+    /// Canonical `mnemepair...` vault pairing ticket to decode, vault-check, and dial.
+    #[arg(long, group = "target", conflicts_with = "peer")]
+    ticket: Option<String>,
     /// Explicit peer socket address(es) to dial, as `<IP:PORT>` or `<NODE_ID>=<IP:PORT>`.
-    #[arg(long = "peer-addr", value_name = "[NODE_ID=]ADDR", requires = "peer")]
+    #[arg(long = "peer-addr", value_name = "[NODE_ID=]ADDR", requires = "target")]
     peer_addrs: Vec<String>,
     /// Relay URL the peer is reachable through, as `sync pull --peer-relay` takes it.
-    #[arg(long = "peer-relay", value_name = "URL", requires = "peer")]
+    #[arg(long = "peer-relay", value_name = "URL", requires = "target")]
     peer_relays: Vec<String>,
+    /// Additionally perform a bounded read-only `iroh-ping 1.0` RTT probe against `--peer` or `--ticket`.
+    #[arg(long, requires = "target")]
+    ping: bool,
     /// Key-admission policy JSON of a self-hosted relay to check this device and `--peer` against.
     #[arg(long, value_name = "FILE")]
     admission_policy: Option<std::path::PathBuf>,
@@ -70,16 +76,32 @@ pub(crate) struct Args {
     json: bool,
 }
 
+#[derive(Clone, Copy)]
+// Whether `sync doctor` should additionally run an `iroh-ping 1.0` RTT probe.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum PingProbe {
+    Skip,
+    Run,
+}
+
 pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = super::sync_paths(&args.root, args.state_dir.clone());
     let node_id = super::load_existing_endpoint_id(&paths.identity_path())?;
     let policy = load_policy(&args)?;
+    let ticket_target = decode_optional_ticket(&args, &paths)?;
     let timeout = std::time::Duration::from_millis(args.probe_timeout_ms);
     let rt = super::runtime()?;
-    let plan = resolve_plan(&rt, &args, timeout)?;
+    let plan = resolve_plan(&rt, &args, ticket_target.as_ref(), timeout)?;
     let local = local_report(&args, &paths)?;
     let discovery = rt.block_on(discovery_report(&args, &plan, timeout))?;
-    let peer = rt.block_on(peer_report(&args, &paths, &plan, policy.as_ref(), timeout))??;
+    let peer = rt.block_on(peer_report(
+        &args,
+        &paths,
+        &plan,
+        policy.as_ref(),
+        ticket_target.as_ref(),
+        timeout,
+    ))??;
     let report = report_json(node_id, policy.as_ref(), &plan, discovery, peer, local);
     if args.json {
         crate::print_json(&report)?;
@@ -87,6 +109,17 @@ pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError>
         print_text(&report)?;
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn decode_optional_ticket(
+    args: &Args,
+    paths: &mneme_sync::SyncPaths,
+) -> Result<Option<super::ticket::ResolvedTicket>, crate::CliError> {
+    let Some(raw) = args.ticket.as_deref() else {
+        return Ok(None);
+    };
+    let local_vault_id = super::resolve_cli_vault_id(&args.root, paths)?;
+    super::ticket::decode_for_workspace(raw, &local_vault_id).map(Some)
 }
 
 /// The admission policy `--admission-policy` names, or `None` without it.
@@ -103,15 +136,47 @@ fn load_policy(args: &Args) -> Result<Option<super::admission::KeyPolicy>, crate
 fn resolve_plan(
     rt: &super::SyncRuntime,
     args: &Args,
+    ticket: Option<&super::ticket::ResolvedTicket>,
     timeout: std::time::Duration,
 ) -> Result<super::route::TransportPlan, crate::CliError> {
+    let (discovery, no_relay, relay, peer_relays) = match ticket {
+        Some(resolved) => {
+            let relay_override = if args.no_relay {
+                super::ticket::RelayOverride::NoRelay
+            } else if args.relay.relay_mode.is_some() {
+                super::ticket::RelayOverride::ExplicitMode
+            } else {
+                super::ticket::RelayOverride::FromTicket
+            };
+            let effective = super::ticket::effective_transport(
+                &resolved.ticket,
+                args.discovery,
+                &args.relay,
+                relay_override,
+            );
+            let merged_relays =
+                super::ticket::merge_peer_relays(&resolved.relay_urls, &args.peer_relays);
+            (
+                effective.discovery,
+                effective.no_relay,
+                effective.relay,
+                merged_relays,
+            )
+        }
+        None => (
+            args.discovery,
+            args.no_relay,
+            args.relay.clone(),
+            args.peer_relays.clone(),
+        ),
+    };
     rt.block_on(super::route::TransportPlan::resolve(
         super::route::TransportRequest {
-            discovery: args.discovery,
+            discovery,
             discovery_options: &args.discovery_options,
-            no_relay: args.no_relay,
-            relay: &args.relay,
-            peer_relays: &args.peer_relays,
+            no_relay,
+            relay: &relay,
+            peer_relays: &peer_relays,
             bootstrap: &[],
             probe_timeout: timeout,
             fill_nonce: getrandom::fill,
@@ -578,37 +643,53 @@ async fn peer_report(
     paths: &mneme_sync::SyncPaths,
     plan: &super::route::TransportPlan,
     policy: Option<&super::admission::KeyPolicy>,
+    ticket: Option<&super::ticket::ResolvedTicket>,
     timeout: std::time::Duration,
 ) -> Result<PeerReport, crate::CliError> {
-    let Some(peer_text) = args.peer.as_deref() else {
-        let is_local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
-            && plan.discovery != super::DiscoveryArg::MdnsDht
-            && !args.probe;
-        let status = if is_local_only {
-            "offline_local_only"
-        } else {
-            "not_probed"
-        };
-        let observed = if plan.probes.is_empty() {
-            Observation::None
-        } else {
-            Observation::Unknown
-        };
-        return Ok(PeerReport {
-            json: serde_json::json!({ "status": status }),
-            observed,
-        });
+    let (peer, addrs) = match (ticket, args.peer.as_deref()) {
+        (Some(resolved), _) => {
+            let explicit_addrs = super::parse_sync_peer_addrs(resolved.peer, &args.peer_addrs)?;
+            let merged = super::ticket::merge_peer_addrs(&resolved.addrs, &explicit_addrs);
+            (resolved.peer, merged)
+        }
+        (None, Some(peer_text)) => {
+            let peer = mneme_sync::parse_endpoint_id(peer_text).map_err(super::sync_error)?;
+            let addrs = super::parse_sync_peer_addrs(peer, &args.peer_addrs)?;
+            debug_assert!(
+                addrs.len() <= args.peer_addrs.len(),
+                "each --peer-addr yields at most one address"
+            );
+            (peer, addrs)
+        }
+        (None, None) => {
+            let is_local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
+                && plan.discovery != super::DiscoveryArg::MdnsDht
+                && !args.probe;
+            let status = if is_local_only {
+                "offline_local_only"
+            } else {
+                "not_probed"
+            };
+            let observed = if plan.probes.is_empty() {
+                Observation::None
+            } else {
+                Observation::Unknown
+            };
+            return Ok(PeerReport {
+                json: serde_json::json!({ "status": status }),
+                observed,
+            });
+        }
     };
-    let peer = mneme_sync::parse_endpoint_id(peer_text).map_err(super::sync_error)?;
-    let addrs = super::parse_sync_peer_addrs(peer, &args.peer_addrs)?;
-    debug_assert!(
-        addrs.len() <= args.peer_addrs.len(),
-        "each --peer-addr yields at most one address"
-    );
     let admission = admission_json(paths, peer, policy)?;
     let route = plan.peer_route(peer, &addrs);
     let route_json = route_json(plan, route.as_ref());
-    let dial = dial_peer(plan, peer, route, timeout).await;
+    let ping_probe = if args.ping {
+        PingProbe::Run
+    } else {
+        PingProbe::Skip
+    };
+    let dial = dial_peer(plan, peer, route, ping_probe, timeout).await;
     debug_assert_eq!(
         dial.rtt_micros.is_some(),
         dial.reason.is_none(),
@@ -627,6 +708,12 @@ async fn peer_report(
     }
     if let Some(reason) = dial.reason {
         json["reason"] = serde_json::json!(reason);
+    }
+    if let Some(resolved) = ticket {
+        json["ticket"] = super::ticket::ticket_summary_json(&resolved.ticket);
+    }
+    if let Some(ping) = dial.ping {
+        json["ping"] = ping.doctor_json();
     }
     Ok(PeerReport {
         json,
@@ -683,17 +770,20 @@ struct Dial {
     rtt_micros: Option<u64>,
     reason: Option<String>,
     observed: Observation,
+    ping: Option<super::ping::PingOutcome>,
 }
 
 /// Dial the peer's sync ALPN from a sync node bound exactly as `sync pull`
 /// binds one (same discovery, relay and explicit route) but with a fresh
 /// ephemeral key and no trust, note which path carries the connection, and
-/// close it. One deadline covers bind, connect and close: connecting may
-/// use three quarters of it, and closing what remains.
+/// close it. One deadline covers bind, connect, optional `iroh-ping` probe,
+/// and close: connecting/probing may use three quarters of it, and closing
+/// what remains.
 async fn dial_peer(
     plan: &super::route::TransportPlan,
     peer: iroh::EndpointId,
     route: Option<iroh::EndpointAddr>,
+    ping_probe: PingProbe,
     timeout: std::time::Duration,
 ) -> Dial {
     let started = crate::clock::monotonic_now();
@@ -716,8 +806,14 @@ async fn dial_peer(
     let node =
         match tokio::time::timeout_at(connect_by, bind_probe_node(plan, ephemeral_peer)).await {
             Ok(Ok(node)) => node,
-            Ok(Err(reason)) => return failed(reason, Observation::Unknown),
-            Err(_) => return failed("bind timed out".to_owned(), Observation::Unknown),
+            Ok(Err(reason)) => return failed_with_ping(reason, Observation::Unknown, ping_probe),
+            Err(_) => {
+                return failed_with_ping(
+                    "bind timed out".to_owned(),
+                    Observation::Unknown,
+                    ping_probe,
+                );
+            }
         };
     if let Some(route) = route {
         node.add_peer_addr(route);
@@ -728,7 +824,11 @@ async fn dial_peer(
         match tokio::time::timeout_at(connect_by, node.discover_rendezvous_peers()).await {
             Ok(Ok(_discovered)) => {}
             Ok(Err(error)) => {
-                let dial = failed(format!("rendezvous: {error}"), observe(&node, None));
+                let dial = failed_with_ping(
+                    format!("rendezvous: {error}"),
+                    observe(&node, None),
+                    ping_probe,
+                );
                 if tokio::time::timeout_at(deadline, node.shutdown())
                     .await
                     .is_err()
@@ -738,7 +838,11 @@ async fn dial_peer(
                 return dial;
             }
             Err(_) => {
-                let dial = failed("rendezvous timed out".to_owned(), observe(&node, None));
+                let dial = failed_with_ping(
+                    "rendezvous timed out".to_owned(),
+                    observe(&node, None),
+                    ping_probe,
+                );
                 if tokio::time::timeout_at(deadline, node.shutdown())
                     .await
                     .is_err()
@@ -755,7 +859,7 @@ async fn dial_peer(
         node.connect(peer, mneme_sync::SYNC_CONTROL_ALPN),
     )
     .await;
-    let dial = match connected {
+    let mut dial = match connected {
         Ok(Ok(connection)) => {
             let handshake = crate::clock::monotonic_now().saturating_duration_since(dial_started);
             let dial = connected_dial(&node, &connection, handshake);
@@ -765,6 +869,11 @@ async fn dial_peer(
         Ok(Err(error)) => failed(format!("connect: {error}"), observe(&node, None)),
         Err(_) => failed("timed out".to_owned(), observe(&node, None)),
     };
+    if matches!(ping_probe, PingProbe::Run) {
+        let remaining = connect_by_std.saturating_duration_since(crate::clock::monotonic_now());
+        dial.ping = Some(super::ping::execute_ping_on_node(&node, peer, remaining).await);
+        dial.observed = dial.observed.combine(observe(&node, None));
+    }
     if tokio::time::timeout_at(deadline, node.shutdown())
         .await
         .is_err()
@@ -820,6 +929,7 @@ fn connected_dial(
         rtt_micros: Some(super::relay::micros(rtt)),
         reason: None,
         observed: observe(node, Some(connection)),
+        ping: None,
     }
 }
 
@@ -872,12 +982,32 @@ fn failed(reason: String, observed: Observation) -> Dial {
         rtt_micros: None,
         reason: Some(reason),
         observed,
+        ping: None,
+    }
+}
+
+fn failed_with_ping(reason: String, observed: Observation, ping_probe: PingProbe) -> Dial {
+    let ping = match ping_probe {
+        PingProbe::Skip => None,
+        PingProbe::Run => Some(super::ping::PingOutcome::Failed {
+            status: "unreachable",
+            pings_sent: 0,
+            connected_peers: Vec::new(),
+            reason: reason.clone(),
+        }),
+    };
+    Dial {
+        status: "unreachable",
+        rtt_micros: None,
+        reason: Some(reason),
+        observed,
+        ping,
     }
 }
 
 /// One `key: value` line per reported field, nested fields dotted, in
 /// document order.
-fn print_text(report: &serde_json::Value) -> Result<(), crate::CliError> {
+pub(super) fn print_text(report: &serde_json::Value) -> Result<(), crate::CliError> {
     use std::io::Write as _;
 
     let mut out = std::io::stdout().lock();
