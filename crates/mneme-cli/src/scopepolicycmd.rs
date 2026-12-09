@@ -202,12 +202,11 @@ fn run_promote(args: PromoteArgs) -> Result<std::process::ExitCode, crate::CliEr
         OutputFormat::Json => crate::print_json(&scopepolicy::promote_json(&output))?,
         OutputFormat::Human => {
             crate::write_stdout(&format!(
-                "promoted {} ({}) -> {} ({}) target={} decision={} rev={}\n",
+                "promoted {} ({}) -> {} ({}) decision={} rev={}\n",
                 output.source_assertion_id.to_hex(),
                 output.source_scope,
                 output.target_assertion_id.to_hex(),
                 output.target_scope,
-                output.target_assertion_id.to_hex(),
                 output.decision_id.to_hex(),
                 output.workspace_revision.to_hex(),
             ))?;

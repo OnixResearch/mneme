@@ -352,7 +352,7 @@ class MnemeClient:
             rpc_req["params"] = dict(params)
 
         if self._socket_path is not None:
-            target_scope = scope or self._default_scope
+            target_scope = scope if scope is not None else self._default_scope
             if not target_scope:
                 raise ValueError("Unix MCP calls require a scope (pass scope=... or client default)")
             frame: dict[str, Any] = {
@@ -521,7 +521,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> Value:
         """Call the typed `mneme_recall` MCP tool (contract version 1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_recall_arguments(
             request_id=request_id or f"py-recall-{self._next_id()}",
             query=query,
@@ -560,7 +560,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_branch_create` (contract v1; requires write capability)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_branch_create_arguments(
             request_id=request_id or f"py-branch-create-{self._next_id()}",
             name=name,
@@ -581,7 +581,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_branch_list` (contract v1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_branch_list_arguments(
             request_id=request_id or f"py-branch-list-{self._next_id()}",
             scope=target_scope,
@@ -600,7 +600,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_branch_diff` (contract v1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_branch_diff_arguments(
             request_id=request_id or f"py-branch-diff-{self._next_id()}",
             branch=branch,
@@ -621,7 +621,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_branch_merge` (contract v1; requires write capability)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_branch_merge_arguments(
             request_id=request_id or f"py-branch-merge-{self._next_id()}",
             branch=branch,
@@ -643,7 +643,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_branch_abort` (contract v1; requires write capability)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_branch_abort_arguments(
             request_id=request_id or f"py-branch-abort-{self._next_id()}",
             branch=branch,
@@ -671,7 +671,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_playbook_create` (contract v1; requires write capability)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_playbook_create_arguments(
             request_id=request_id or f"py-playbook-create-{self._next_id()}",
             title=title,
@@ -696,7 +696,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_playbook_list` (contract v1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_playbook_list_arguments(
             request_id=request_id or f"py-playbook-list-{self._next_id()}",
             scope=target_scope,
@@ -715,7 +715,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_playbook_inspect` (contract v1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_playbook_inspect_arguments(
             request_id=request_id or f"py-playbook-inspect-{self._next_id()}",
             playbook_id=playbook_id,
@@ -741,7 +741,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_playbook_reverify` (contract v1; requires write capability)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_playbook_reverify_arguments(
             request_id=request_id or f"py-playbook-reverify-{self._next_id()}",
             playbook_id=playbook_id,
@@ -773,7 +773,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_watch_poll` (contract v1)."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_watch_poll_arguments(
             request_id=request_id or f"py-watch-poll-{self._next_id()}",
             kind=kind,
@@ -798,7 +798,7 @@ class MnemeClient:
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Call `mneme_compile_context` and return the decoded `mneme.context-packet` v1 dict."""
-        target_scope = scope or self._default_scope
+        target_scope = scope if scope is not None else self._default_scope
         args = mcp_compile_context_arguments(
             request_id=request_id or f"py-ctx-{self._next_id()}",
             task=task,

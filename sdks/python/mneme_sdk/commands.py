@@ -419,7 +419,15 @@ def mcp_branch_abort_arguments(
     return args
 
 
+def _require_str_sequence(name: str, values: Sequence[str]) -> list[str]:
+    if isinstance(values, (str, bytes)):
+        raise TypeError(f"{name} must be a sequence of strings, not {type(values).__name__}")
+    return list(values)
+
+
 def _serialize_playbook_steps(steps: Sequence[str | Mapping[str, str]]) -> list[str | dict[str, str]]:
+    if isinstance(steps, (str, bytes)):
+        raise TypeError(f"steps must be a sequence of step strings or mappings, not {type(steps).__name__}")
     out: list[str | dict[str, str]] = []
     for step in steps:
         if isinstance(step, str):
@@ -454,13 +462,13 @@ def mcp_playbook_create_arguments(
     if actor is not None:
         args["actor"] = actor
     if trigger_tags is not None:
-        args["trigger_tags"] = list(trigger_tags)
+        args["trigger_tags"] = _require_str_sequence("trigger_tags", trigger_tags)
     if preconditions is not None:
-        args["preconditions"] = list(preconditions)
+        args["preconditions"] = _require_str_sequence("preconditions", preconditions)
     if pin_dependencies is not None:
-        args["pin_dependencies"] = list(pin_dependencies)
+        args["pin_dependencies"] = _require_str_sequence("pin_dependencies", pin_dependencies)
     if outcome_evidence is not None:
-        args["outcome_evidence"] = list(outcome_evidence)
+        args["outcome_evidence"] = _require_str_sequence("outcome_evidence", outcome_evidence)
     if idempotency_key is not None:
         args["idempotency_key"] = idempotency_key
     return args
@@ -532,15 +540,15 @@ def mcp_playbook_reverify_arguments(
     if actor is not None:
         args["actor"] = actor
     if pin_dependencies is not None:
-        args["pin_dependencies"] = list(pin_dependencies)
+        args["pin_dependencies"] = _require_str_sequence("pin_dependencies", pin_dependencies)
     if outcome_evidence is not None:
-        args["outcome_evidence"] = list(outcome_evidence)
+        args["outcome_evidence"] = _require_str_sequence("outcome_evidence", outcome_evidence)
     if title is not None:
         args["title"] = title
     if trigger_tags is not None:
-        args["trigger_tags"] = list(trigger_tags)
+        args["trigger_tags"] = _require_str_sequence("trigger_tags", trigger_tags)
     if preconditions is not None:
-        args["preconditions"] = list(preconditions)
+        args["preconditions"] = _require_str_sequence("preconditions", preconditions)
     if steps is not None:
         args["steps"] = _serialize_playbook_steps(steps)
     if idempotency_key is not None:
