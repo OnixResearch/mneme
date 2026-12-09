@@ -1873,11 +1873,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -2689,7 +2687,7 @@ dependencies = [
  "iroh-metrics",
  "iroh-tickets",
  "iroh-util",
- "irpc 1.0.0",
+ "irpc",
  "n0-error",
  "n0-future",
  "nested_enum_utils",
@@ -2832,6 +2830,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-ping"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bf244919aee860f6f2455909a5eaabcaf71ed7840892a1414758ab09f817ccc"
+dependencies = [
+ "anyhow",
+ "iroh",
+ "iroh-metrics",
+ "n0-error",
+]
+
+[[package]]
 name = "iroh-relay"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2906,16 +2916,20 @@ dependencies = [
 
 [[package]]
 name = "irpc"
-version = "0.17.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3623d6ff582b415904b29bbe6ebcb4a4f9a262ccdee05a45fdd003ef0950c386"
+checksum = "fecfcc2a6db86a2a0c1d8138fd58cd83e882e9923cb9e4faf5962ffa2b5a6f7e"
 dependencies = [
+ "derive_more",
  "futures-buffered",
  "futures-util",
- "irpc-derive 0.17.0",
+ "getrandom 0.4.3",
+ "iroh",
+ "irpc-derive",
  "n0-error",
  "n0-future",
  "noq",
+ "portable-atomic",
  "postcard",
  "rcgen",
  "rustls",
@@ -2927,35 +2941,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "irpc"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fecfcc2a6db86a2a0c1d8138fd58cd83e882e9923cb9e4faf5962ffa2b5a6f7e"
-dependencies = [
- "futures-util",
- "irpc-derive 1.0.0",
- "n0-error",
- "n0-future",
- "postcard",
- "serde",
- "smallvec",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "irpc-derive"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35c254013736de16472140d26904e6ac98e8f3887284dcf4af40f88c77411b56"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "irpc-derive"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2964,24 +2949,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "irpc-iroh"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2342daed629b312f61e57e452b0750a59da162f261b97f260a6354de61d4fb0e"
-dependencies = [
- "getrandom 0.3.4",
- "iroh",
- "iroh-base",
- "irpc 0.17.0",
- "n0-error",
- "n0-future",
- "postcard",
- "serde",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3395,12 +3362,11 @@ dependencies = [
 [[package]]
 name = "mneme-api"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "iroh",
  "iroh-base",
- "irpc 0.17.0",
- "irpc-iroh",
+ "irpc",
  "mneme-core",
  "mneme-datalog",
  "mneme-doc",
@@ -3464,7 +3430,7 @@ dependencies = [
 [[package]]
 name = "mneme-consolidation"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3479,7 +3445,7 @@ dependencies = [
 [[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "blake3",
  "mneme-kernel",
@@ -3493,7 +3459,7 @@ dependencies = [
 [[package]]
 name = "mneme-datalog"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3537,7 +3503,7 @@ dependencies = [
 [[package]]
 name = "mneme-doc"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "image",
  "mneme-core",
@@ -3581,12 +3547,12 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 
 [[package]]
 name = "mneme-memory"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "mneme-core",
@@ -3607,7 +3573,7 @@ dependencies = [
 [[package]]
 name = "mneme-prolog"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -3621,7 +3587,7 @@ dependencies = [
 [[package]]
 name = "mneme-recall"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -3638,7 +3604,7 @@ dependencies = [
 [[package]]
 name = "mneme-retention"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -3650,7 +3616,7 @@ dependencies = [
 [[package]]
 name = "mneme-store"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "bao-tree 0.16.1",
  "blake3",
@@ -3670,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "mneme-sync"
 version = "0.1.0"
-source = "git+https://github.com/OnixResearch/mneme-core.git?rev=b07fc3f85dc39c7249790330f600fc4872c7c746#b07fc3f85dc39c7249790330f600fc4872c7c746"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=79b499baadaac02656281ae4c2abd64b0f15904b#79b499baadaac02656281ae4c2abd64b0f15904b"
 dependencies = [
  "blake3",
  "bytes",
@@ -3680,10 +3646,14 @@ dependencies = [
  "iroh-gossip",
  "iroh-mainline-address-lookup",
  "iroh-mdns-address-lookup",
+ "iroh-ping",
+ "iroh-tickets",
  "mneme-core",
  "mneme-kernel",
  "mneme-store",
  "n0-future",
+ "n0-watcher",
+ "postcard",
  "serde",
  "serde_json",
  "tempfile",
