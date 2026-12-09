@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::expect_used)]
 
-use mneme_desktop::model::cluster::EdgeEpistemicStatus;
 use mneme_desktop::model::cluster::surface::{
-    CoverageNodeRole, CoverageOverlaySummary, ExplorerGraph, ExplorerQuery,
+    CoverageNodeRole, CoverageOverlaySummary, ExplorerGraph, ExplorerMode, ExplorerQuery,
 };
-use mneme_desktop::shell::accessibility::{HeadlessShell, Role, validate_tree};
+use mneme_desktop::model::cluster::{EdgeEpistemicStatus, EpistemicFilter};
+use mneme_desktop::shell::accessibility::{
+    FocusControl, GraphScopeKey, HeadlessShell, NodeId, Role, validate_tree,
+};
 
 const PRIMARY_SCOPE_NAME: &str = "cedar";
 const PRIMARY_SCOPE_SPEC: &str = "project:cedar";
@@ -132,6 +134,8 @@ struct DualGraphFixture {
     anchor_intent_repo: mneme_core::RecordId,
     anchor_finding_old: mneme_core::RecordId,
     anchor_proposed_uncovered: mneme_core::RecordId,
+    anchor_rejected_uncovered: mneme_core::RecordId,
+    anchor_non_asset: mneme_core::RecordId,
     rel_spawns: mneme_core::RecordId,
     rel_proves: mneme_core::RecordId,
     rel_supersedes: mneme_core::RecordId,
@@ -170,6 +174,8 @@ impl DualGraphFixture {
         let rel_supersedes = rid(0x30, 6);
         let anchor_proposed_uncovered = rid(0x30, 7);
         let rel_authored = rid(0x30, 8);
+        let anchor_rejected_uncovered = rid(0x30, 9);
+        let anchor_non_asset = rid(0x30, 10);
 
         let foreign_intent = rid(0x40, 1);
         let foreign_asset = rid(0x40, 2);
@@ -308,6 +314,24 @@ impl DualGraphFixture {
                         Some("proposed"),
                         &scope,
                     ),
+                    // `Rejected` anchor on `module_uncovered` — must NEVER cover or mark `is_anchor_edge`!
+                    relation_draft(
+                        anchor_rejected_uncovered,
+                        rev(0x30, 9, 1),
+                        mneme_datalog::ANCHORED_TO_RELATION,
+                        (intent_main, module_uncovered),
+                        Some("rejected"),
+                        &scope,
+                    ),
+                    // Accepted `anchored_to` targeting a non-asset (`person`) — must NEVER mark `is_anchor_edge`!
+                    relation_draft(
+                        anchor_non_asset,
+                        rev(0x30, 10, 1),
+                        mneme_datalog::ANCHORED_TO_RELATION,
+                        (intent_main, person_reviewer),
+                        None,
+                        &scope,
+                    ),
                     // Non-dual-graph accepted relation
                     relation_draft(
                         rel_authored,
@@ -388,6 +412,8 @@ impl DualGraphFixture {
             anchor_intent_repo,
             anchor_finding_old,
             anchor_proposed_uncovered,
+            anchor_rejected_uncovered,
+            anchor_non_asset,
             rel_spawns,
             rel_proves,
             rel_supersedes,
@@ -569,6 +595,11 @@ fn overlay_classifies_assets_stale_findings_goals_and_accepted_anchors() {
     assert!(!find_edge(&graph, fixture.rel_proves).is_anchor_edge);
     assert!(!find_edge(&graph, fixture.rel_supersedes).is_anchor_edge);
 
+    // Accepted `anchored_to` targeting a non-asset (`person`) MUST NOT mark `is_anchor_edge`.
+    let non_asset_anchor = find_edge(&graph, fixture.anchor_non_asset);
+    assert_eq!(non_asset_anchor.status, EdgeEpistemicStatus::Accepted);
+    assert!(!non_asset_anchor.is_anchor_edge);
+
     // Foreign-scope intent never leaks into the primary scope graph.
     assert!(
         !graph
@@ -576,6 +607,128 @@ fn overlay_classifies_assets_stale_findings_goals_and_accepted_anchors() {
             .iter()
             .any(|node| node.canonical == fixture.foreign_intent)
     );
+}
+
+#[test]
+fn rejected_and_non_asset_anchors_and_proposed_only_filter_honor_epistemic_bounds() {
+    let fixture = DualGraphFixture::seed();
+
+    // 1. `IncludeRejected` surfaces the rejected `anchored_to` edge with `is_anchor_edge == false`,
+    //    and accepted `anchored_to` targeting a non-asset (`person`) also keeps `is_anchor_edge == false`.
+    let with_rejected = fixture
+        .vault
+        .cluster_graph(&ExplorerQuery {
+            mode: ExplorerMode::Clusters,
+            epistemic: EpistemicFilter::IncludeRejected,
+            show_coverage_overlay: true,
+            ..ExplorerQuery::default()
+        })
+        .expect("include rejected graph");
+    let rejected_anchor = find_edge(&with_rejected, fixture.anchor_rejected_uncovered);
+    assert_eq!(rejected_anchor.status, EdgeEpistemicStatus::Rejected);
+    assert!(!rejected_anchor.is_anchor_edge);
+
+    let non_asset_anchor = find_edge(&with_rejected, fixture.anchor_non_asset);
+    assert_eq!(non_asset_anchor.status, EdgeEpistemicStatus::Accepted);
+    assert!(!non_asset_anchor.is_anchor_edge);
+
+    assert_eq!(
+        node_role(&with_rejected, fixture.module_uncovered),
+        Some(CoverageNodeRole::UncoveredAsset)
+    );
+    let summary = with_rejected
+        .coverage_overlay
+        .as_ref()
+        .expect("overlay summary with rejected");
+    assert_eq!(summary.anchor_edges, 2);
+    assert_eq!(summary.covered_assets, 2);
+    assert_eq!(summary.uncovered_assets, 2);
+
+    // 2. `Clusters` + `ProposedOnly` + overlay MUST NOT inject accepted-only Dual-Graph nodes.
+    let proposed_only = fixture
+        .vault
+        .cluster_graph(&ExplorerQuery {
+            mode: ExplorerMode::Clusters,
+            epistemic: EpistemicFilter::ProposedOnly,
+            show_coverage_overlay: true,
+            ..ExplorerQuery::default()
+        })
+        .expect("proposed only graph");
+    let node_ids: std::collections::BTreeSet<mneme_core::RecordId> = proposed_only
+        .nodes
+        .iter()
+        .map(|node| node.canonical)
+        .collect();
+    assert_eq!(node_ids.len(), 2);
+    assert!(node_ids.contains(&fixture.intent_main));
+    assert!(node_ids.contains(&fixture.module_uncovered));
+    assert!(!node_ids.contains(&fixture.repo_covered));
+    assert!(!node_ids.contains(&fixture.module_old));
+    assert!(!node_ids.contains(&fixture.module_new));
+    assert!(!node_ids.contains(&fixture.goal_proven));
+    assert!(!node_ids.contains(&fixture.goal_unproven));
+    assert!(!node_ids.contains(&fixture.finding_stale));
+
+    assert_eq!(proposed_only.edges.len(), 1);
+    let proposed_edge = find_edge(&proposed_only, fixture.anchor_proposed_uncovered);
+    assert_eq!(proposed_edge.status, EdgeEpistemicStatus::Proposed);
+    assert!(!proposed_edge.is_anchor_edge);
+    assert_eq!(
+        node_role(&proposed_only, fixture.module_uncovered),
+        Some(CoverageNodeRole::UncoveredAsset)
+    );
+    assert_eq!(
+        node_role(&proposed_only, fixture.intent_main),
+        Some(CoverageNodeRole::ExplorationNode)
+    );
+    assert!(proposed_only.coverage_overlay.is_some());
+}
+
+#[test]
+fn keyboard_focus_and_activation_toggles_coverage_overlay() {
+    let fixture = DualGraphFixture::seed();
+    let mut shell =
+        HeadlessShell::open(fixture.root(), PRIMARY_SCOPE_SPEC).expect("open headless shell");
+
+    shell.open_graph(GraphScopeKey::Cluster);
+    assert!(!shell.is_coverage_overlay_enabled());
+    assert!(
+        shell
+            .focus_order()
+            .contains(&FocusControl::ClusterCoverageToggle)
+    );
+
+    shell.focus_control(FocusControl::ClusterCoverageToggle);
+    assert_eq!(
+        shell.active_focus(),
+        Some(FocusControl::ClusterCoverageToggle)
+    );
+    let focused_tree = shell.accessibility_tree();
+    assert!(validate_tree(&focused_tree).is_empty());
+    assert_eq!(
+        focused_tree.focused_node_id,
+        Some(NodeId::from_key(
+            &FocusControl::ClusterCoverageToggle.semantic_key()
+        ))
+    );
+
+    // Enter activates the focused toggle button to turn the overlay ON.
+    shell.press_enter();
+    assert!(shell.is_coverage_overlay_enabled());
+    let tree_on = shell.accessibility_tree();
+    assert!(validate_tree(&tree_on).is_empty());
+    assert!(
+        tree_on
+            .find_by_key("mneme.cluster.coverage.summary")
+            .is_some()
+    );
+
+    // Space activates the focused toggle button to turn the overlay OFF.
+    shell.press_space();
+    assert!(!shell.is_coverage_overlay_enabled());
+    let tree_off = shell.accessibility_tree();
+    assert!(validate_tree(&tree_off).is_empty());
+    assert!(tree_off.find_by_key("mneme.cluster.coverage").is_none());
 }
 
 #[test]

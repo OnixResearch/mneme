@@ -723,6 +723,7 @@ fn build_graph(
     let overlay = if query.show_coverage_overlay {
         let overlay = coverage::OverlayIndex::evaluate(workspace, metadata.revision, scope)?;
         if query.mode == surface::ExplorerMode::Clusters
+            && query.epistemic != EpistemicFilter::ProposedOnly
             && filter.relation_type.is_none()
             && filter.status.is_none()
         {
