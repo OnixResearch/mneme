@@ -647,16 +647,16 @@
     "mnemeCore": {
       "flake": false,
       "locked": {
-        "lastModified": 1796764387,
-        "narHash": "sha256-MGeKvrlBePzVVYFwFv3247RCQOTie42gJpyXDKsD9Cw=",
+        "lastModified": 1796783513,
+        "narHash": "sha256-mUubFabDAQP4Z0ufESsYfusn6XykmSnWW58GKvZprrc=",
         "ref": "refs/heads/main",
-        "rev": "e8dd2841cacd1a98d7155db8047a1b7c10cb74c0",
-        "revCount": 340,
+        "rev": "5f61d123a57752c5b5f8fe4c53d40012dbb346a2",
+        "revCount": 357,
         "type": "git",
         "url": "https://github.com/OnixResearch/mneme-core.git"
       },
       "original": {
-        "rev": "e8dd2841cacd1a98d7155db8047a1b7c10cb74c0",
+        "rev": "5f61d123a57752c5b5f8fe4c53d40012dbb346a2",
         "type": "git",
         "url": "https://github.com/OnixResearch/mneme-core.git"
       }
