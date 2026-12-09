@@ -22,6 +22,7 @@ pub(super) fn is_tool(name: &str) -> bool {
     mneme_cli::branches::mcp::is_tool(name)
         || mneme_cli::playbooks::mcp::is_tool(name)
         || mneme_cli::watches::mcp::is_tool(name)
+        || mneme_cli::scopepolicy::mcp::is_tool(name)
         || matches!(
             name,
             TOOL_WORKSPACE_QUERY
@@ -34,7 +35,7 @@ pub(super) fn is_tool(name: &str) -> bool {
         )
 }
 
-/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, branch, playbook, watch, and indexed metadata tools.
+/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, branch, playbook, watch, scope-policy, and indexed metadata tools.
 pub(super) fn tools() -> Vec<serde_json::Value> {
     let mut all = vec![
         workspace_query_tool(),
@@ -52,6 +53,9 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         mneme_cli::branches::mcp::ScopeRequirement::Required,
     ));
     all.extend(mneme_cli::watches::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Required,
+    ));
+    all.extend(mneme_cli::scopepolicy::mcp::tools(
         mneme_cli::branches::mcp::ScopeRequirement::Required,
     ));
     all
@@ -128,6 +132,9 @@ fn execute_call(
     if mneme_cli::watches::mcp::is_tool(name) {
         return run_watch_tool(session_path, cache, name, arguments);
     }
+    if mneme_cli::scopepolicy::mcp::is_tool(name) {
+        return run_scope_policy_tool(session_path, cache, name, arguments);
+    }
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
@@ -198,6 +205,37 @@ fn run_watch_tool(
     local_session.authorize(&call.request.scope)?;
     let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
     let reply = mneme_cli::watches::mcp::execute_read(&mut workspace, &call)?;
+    Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
+}
+
+fn run_scope_policy_tool(
+    session_path: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<FramedReply, mneme_api::ApiError> {
+    let call = mneme_cli::scopepolicy::mcp::parse_call(
+        name,
+        Some(arguments),
+        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
+    )?;
+    let local_session = mneme_api::LocalSession::load(session_path)?;
+    let reply = match call {
+        mneme_cli::scopepolicy::mcp::ParsedScopePolicyCall::ScopeTier(tier_call) => {
+            local_session.authorize(&tier_call.scope)?;
+            mneme_cli::scopepolicy::mcp::execute_read(&tier_call)?
+        }
+        mneme_cli::scopepolicy::mcp::ParsedScopePolicyCall::PromoteClaim(promote_call) => {
+            local_session.authorize(&promote_call.source_scope)?;
+            local_session.authorize(&promote_call.target_scope)?;
+            let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+            mneme_cli::scopepolicy::mcp::execute_write(
+                &mut workspace,
+                &local_session.principal,
+                &promote_call,
+            )?
+        }
+    };
     Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
 }
 

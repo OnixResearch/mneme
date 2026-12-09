@@ -8,19 +8,12 @@
 /// The typed contract version this tool implements.
 const CONTRACT_VERSION: u64 = 1;
 
-const ARGUMENTS: &[&str] = &[
-    "contract_version",
-    "request_id",
-    "scope",
-    "revision",
-    "query",
-    "at",
-    "temporal",
-    "modes",
-    "max_items",
-    "max_context_bytes",
-    "max_quote_bytes",
-    "max_time_ms",
+const BOOLEANS: [(&str, &str); 5] = [
+    ("allow_stale", "allow-stale"),
+    ("allow_fallback", "allow-fallback"),
+    ("allow_partial", "allow-partial"),
+    ("include_disputed", "include-disputed"),
+    ("include_hypothetical", "include-hypothetical"),
 ];
 
 const BUDGETS: [(&str, &str); 4] = [
@@ -43,7 +36,7 @@ pub(super) fn lower(
         .ok_or_else(|| mneme_api::ApiError::invalid("mneme_recall arguments must be an object"))?;
     if let Some(name) = object
         .keys()
-        .find(|name| !ARGUMENTS.contains(&name.as_str()))
+        .find(|name| !mneme_cli::recallopts::DAEMON_RECALL_ARGUMENTS.contains(&name.as_str()))
     {
         return Err(mneme_api::ApiError::invalid(format!(
             "mneme_recall does not accept the argument {name:?}"
@@ -74,6 +67,11 @@ pub(super) fn lower(
         "every recall carries scope, query and at"
     );
     optional_members(object, &mut payload)?;
+    mneme_cli::recallopts::lower_wave6_7_fields(
+        object,
+        mneme_cli::recallopts::BudgetEncoding::JsonInteger,
+        &mut payload,
+    )?;
     Ok(document(request_id, payload))
 }
 
@@ -90,9 +88,17 @@ fn optional_members(object: &Arguments, payload: &mut Payload) -> Result<(), mne
     if let Some(modes) = object.get("modes") {
         payload.push(member("modes", symbols(modes)?));
     }
+    for (input, output) in BOOLEANS {
+        if let Some(value) = object.get(input) {
+            let flag = value.as_bool().ok_or_else(|| {
+                mneme_api::ApiError::invalid(format!("{input} must be a boolean"))
+            })?;
+            payload.push(member(output, mneme_core::Value::Boolean(flag)));
+        }
+    }
     for (input, output) in BUDGETS {
         debug_assert!(
-            ARGUMENTS.contains(&input),
+            mneme_cli::recallopts::DAEMON_RECALL_ARGUMENTS.contains(&input),
             "a budget argument is in the contract"
         );
         if let Some(value) = object.get(input) {
@@ -141,10 +147,13 @@ fn symbols(value: &serde_json::Value) -> Result<mneme_core::Value, mneme_api::Ap
 }
 
 fn budget(name: &str, value: &serde_json::Value) -> Result<mneme_core::Value, mneme_api::ApiError> {
-    value
-        .as_u64()
-        .and_then(|count| i64::try_from(count).ok())
+    let count = value.as_u64().ok_or_else(|| {
+        mneme_api::ApiError::invalid(format!("{name} must be a non-negative integer"))
+    })?;
+    mneme_cli::recallopts::validate_recall_budget(name, count)?;
+    i64::try_from(count)
         .map(mneme_core::Value::integer)
+        .ok()
         .ok_or_else(|| {
             mneme_api::ApiError::invalid(format!("{name} must be a non-negative integer"))
         })

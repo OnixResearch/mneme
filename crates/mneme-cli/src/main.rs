@@ -46,6 +46,7 @@ mod readercmd;
 mod relationscmd;
 mod researchcmd;
 mod revisecmd;
+mod scopepolicycmd;
 mod synccmd;
 mod watchcmd;
 mod workspacecmd;
@@ -94,6 +95,11 @@ enum Command {
     Watch {
         #[command(subcommand)]
         command: watchcmd::Command,
+    },
+    /// Policy-tiered scope admission and explicit human cross-tier promotion (#69).
+    ScopePolicy {
+        #[command(subcommand)]
+        command: scopepolicycmd::Command,
     },
     /// Durable workspace coordination.
     Workspace {
@@ -1132,6 +1138,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Branch { command } => branchcmd::run(command),
         Command::Playbook { command } => playbookcmd::run(command),
         Command::Watch { command } => watchcmd::run(command),
+        Command::ScopePolicy { command } => scopepolicycmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),

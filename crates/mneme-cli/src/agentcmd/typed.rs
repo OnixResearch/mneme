@@ -40,11 +40,6 @@ pub(super) fn call(
     // Only the regular typed tools reach the service from here.
     debug_assert_ne!(input.name, super::context::TOOL_NAME);
     debug_assert!(!super::reasoning::is_tool(input.name));
-    if input.name == "mneme_recall"
-        && let Some(result) = maybe_call_wave6_recall(server, input)
-    {
-        return result;
-    }
     let command = match decode_call(input) {
         Ok(command) => command,
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
@@ -56,89 +51,20 @@ pub(super) fn call(
     let document = mneme_core::encode_document(&response.value);
     let text = serde_json::to_string(&document)
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
-    Ok(super::tool_result(&text, !response.ok))
-}
-
-fn maybe_call_wave6_recall(
-    server: &super::Server<'_>,
-    input: super::ToolCall<'_>,
-) -> Option<Result<serde_json::Value, (i64, &'static str)>> {
-    let text = raw_arguments(input.raw)?;
-    let UniqueJson(arguments) = serde_json::from_str(text).ok()?;
-    if !mneme_cli::recallopts::has_wave6_options(Some(&arguments)) {
-        return None;
-    }
-    Some(call_wave6_recall(server, &arguments))
-}
-
-fn call_wave6_recall(
-    server: &super::Server<'_>,
-    arguments: &serde_json::Value,
-) -> Result<serde_json::Value, (i64, &'static str)> {
-    let call = match mneme_cli::recallopts::parse_call(
-        Some(arguments),
-        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
-        mneme_cli::recallopts::BudgetEncoding::DecimalString,
-    ) {
-        Ok(call) => call,
-        Err(error) => return super::structured_tool_error(error, server.diagnostics),
-    };
-    let session = match mneme_api::LocalSession::load(server.session) {
-        Ok(session) => session,
-        Err(_) => return Err((super::INTERNAL_ERROR, "session is unavailable")),
-    };
-    if let Err(error) = session.authorize(&call.scope) {
-        return super::structured_tool_error(error, server.diagnostics);
-    }
-    let mut workspace = match mneme_store::Workspace::open_read_only_with_cache(
-        &session.workspace_root,
-        crate::workspace_config(),
-        server.cache.clone(),
-    ) {
-        Ok(ws) => ws,
-        Err(error) => {
+    if input.name == "mneme_recall" {
+        let max_bytes = mneme_cli::recallopts::MAX_MCP_RESPONSE_BYTES;
+        let over = u64::try_from(text.len())
+            .ok()
+            .is_none_or(|bytes| bytes > max_bytes);
+        if over {
             return super::structured_tool_error(
-                mneme_api::ApiError::from_store(error),
+                mneme_api::ApiError::new(
+                    mneme_api::ApiErrorCode::Limit,
+                    format!("recall response exceeds maximum bounded size of {max_bytes} bytes"),
+                ),
                 server.diagnostics,
             );
         }
-    };
-    let access = mneme_memory::Access::scopes(session.scopes().cloned());
-    let response =
-        match mneme_cli::recallopts::execute_planned_recall(mneme_cli::recallopts::ExecuteInput {
-            workspace: &mut workspace,
-            actor: &session.principal,
-            access,
-            semantic: server.semantic,
-            call: &call,
-        }) {
-            Ok(response) => response,
-            Err(error) => return super::structured_tool_error(error, server.diagnostics),
-        };
-    if !response.ok {
-        super::report_error_document(&response.value, server.diagnostics);
-    }
-    let document = mneme_core::encode_document(&response.value);
-    let text = serde_json::to_string(&document)
-        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
-    let max_bytes = mneme_cli::recallopts::MAX_MCP_RESPONSE_BYTES;
-    let Ok(bytes) = u64::try_from(text.len()) else {
-        return super::structured_tool_error(
-            mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::Limit,
-                format!("recall response exceeds maximum bounded size of {max_bytes} bytes"),
-            ),
-            server.diagnostics,
-        );
-    };
-    if bytes > max_bytes {
-        return super::structured_tool_error(
-            mneme_api::ApiError::new(
-                mneme_api::ApiErrorCode::Limit,
-                format!("recall response exceeds maximum bounded size of {max_bytes} bytes"),
-            ),
-            server.diagnostics,
-        );
     }
     Ok(super::tool_result(&text, !response.ok))
 }
@@ -289,8 +215,13 @@ fn lower_recall(
         ("max_quote_bytes", "max-quote-bytes"),
         ("max_time_ms", "max-time-ms"),
     ] {
-        push_optional_budget(&mut payload, arguments, input, output)?;
+        push_optional_recall_budget(&mut payload, arguments, input, output)?;
     }
+    mneme_cli::recallopts::lower_wave6_7_fields(
+        arguments.value,
+        mneme_cli::recallopts::BudgetEncoding::DecimalString,
+        &mut payload,
+    )?;
     Ok(payload)
 }
 
@@ -446,7 +377,7 @@ fn lower_forget(
 
 fn allowed_arguments(name: &str) -> Result<&'static [&'static str], mneme_api::ApiError> {
     match name {
-        "mneme_recall" => Ok(RECALL_ARGUMENTS),
+        "mneme_recall" => Ok(mneme_cli::recallopts::AGENT_RECALL_ARGUMENTS),
         "mneme_explain" => Ok(EXPLAIN_ARGUMENTS),
         "mneme_resume" => Ok(RESUME_ARGUMENTS),
         "mneme_proposal_inspect" => Ok(PROPOSAL_INSPECT_ARGUMENTS),
@@ -462,25 +393,6 @@ fn allowed_arguments(name: &str) -> Result<&'static [&'static str], mneme_api::A
     }
 }
 
-const RECALL_ARGUMENTS: &[&str] = &[
-    "contract_version",
-    "request_id",
-    "scope",
-    "revision",
-    "query",
-    "at",
-    "temporal",
-    "modes",
-    "allow_stale",
-    "allow_fallback",
-    "allow_partial",
-    "include_disputed",
-    "include_hypothetical",
-    "max_items",
-    "max_context_bytes",
-    "max_quote_bytes",
-    "max_time_ms",
-];
 const EXPLAIN_ARGUMENTS: &[&str] = &[
     "contract_version",
     "request_id",
@@ -685,6 +597,48 @@ fn push_optional_boolean(
         })?;
         push(payload, output, mneme_core::Value::Boolean(is_boolean));
     }
+    Ok(())
+}
+
+fn push_optional_recall_budget(
+    payload: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
+    arguments: &Object<'_>,
+    input: &str,
+    output: &str,
+) -> Result<(), mneme_api::ApiError> {
+    let Some(value) = arguments.optional(input) else {
+        return Ok(());
+    };
+    let text = value.as_str().ok_or_else(|| {
+        arguments.error(
+            input,
+            mneme_core::ErrorCode::TypeMismatch,
+            "byte/count/time budgets must be canonical non-negative decimal strings",
+        )
+    })?;
+    if !canonical_decimal(text) {
+        return Err(arguments.error(
+            input,
+            mneme_core::ErrorCode::InvalidIntegerText,
+            "budget must be canonical non-negative decimal text without a sign or leading zero",
+        ));
+    }
+    let count = text.parse::<u64>().map_err(|_| {
+        arguments.error(
+            input,
+            mneme_core::ErrorCode::AdapterIntegerOutOfRange,
+            "budget exceeds the shared API's supported integer range",
+        )
+    })?;
+    mneme_cli::recallopts::validate_recall_budget(input, count)?;
+    let integer = i64::try_from(count).map_err(|_| {
+        arguments.error(
+            input,
+            mneme_core::ErrorCode::AdapterIntegerOutOfRange,
+            "budget exceeds the shared API's supported signed-integer range",
+        )
+    })?;
+    push(payload, output, mneme_core::Value::integer(integer));
     Ok(())
 }
 
@@ -1063,12 +1017,12 @@ fn recall_tool() -> serde_json::Value {
             json_schema_decimal("Exact non-negative decimal time budget in milliseconds."),
         ),
     ];
-    properties.extend(mneme_cli::recallopts::wave6_schema_properties(
+    properties.extend(mneme_cli::recallopts::recall_option_schema_properties(
         mneme_cli::recallopts::BudgetEncoding::DecimalString,
     ));
     tool_schema(
         "mneme_recall",
-        "Contract version 1: bounded read-only recall. Omitting revision reads the current head once; temporal defaults to current, modes to lexical, and API limits to their documented byte/count defaults. Optional Wave 6 lexical_version, language_hint, temporal_constraint, relative_temporal_policy, and query_budget_bytes options are supported.",
+        "Contract version 1: bounded read-only recall. Omitting revision reads the current head once; temporal defaults to current, modes to lexical, and API limits to their documented byte/count defaults. Optional Wave 6/7 lexical_version, language_hint, temporal_constraint, relative_temporal_policy, query_budget_bytes, chunk_overlap_bytes, and shard_search options are supported.",
         properties,
         &["scope", "query", "at"],
         None,
