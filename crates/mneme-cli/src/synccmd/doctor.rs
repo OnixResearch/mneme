@@ -20,6 +20,11 @@ const DOCTOR_SCHEMA: &str = "mneme.sync.doctor.v3";
 /// The identity every network probe uses.
 const PROBE_IDENTITY: &str = "ephemeral-diagnostic";
 
+/// Numerator of the probe deadline budget allocated to connecting before shutdown.
+const CONNECT_BUDGET_NUMERATOR: u32 = 3;
+/// Denominator of the probe deadline budget allocated to connecting before shutdown.
+const CONNECT_BUDGET_DENOMINATOR: u32 = 4;
+
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// Workspace root directory (opened read-only).
@@ -31,9 +36,14 @@ pub(crate) struct Args {
     #[arg(long)]
     state_dir: Option<std::path::PathBuf>,
     /// Discovery mode the device syncs with (`mdns` by default; `offline` under
-    /// `--relay-mode private-only`).
+    /// `--relay-mode private-only`, which also permits `blinded-dht` and `private-rendezvous`).
     #[arg(long, value_enum)]
     discovery: Option<super::DiscoveryArg>,
+    #[command(flatten)]
+    discovery_options: super::discovery::DiscoveryOptions,
+    /// Actively probe configured private rendezvous server(s) over QUIC using an ephemeral key.
+    #[arg(long)]
+    probe: bool,
     /// Diagnose with relays disabled, as `--no-relay` does for serve and pull.
     #[arg(long = "no-relay", conflicts_with = "relay_mode")]
     no_relay: bool,
@@ -68,8 +78,9 @@ pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError>
     let rt = super::runtime()?;
     let plan = resolve_plan(&rt, &args, timeout)?;
     let local = local_report(&args, &paths)?;
+    let discovery = rt.block_on(discovery_report(&args, &plan, timeout))?;
     let peer = rt.block_on(peer_report(&args, &paths, &plan, policy.as_ref(), timeout))??;
-    let report = report_json(node_id, policy.as_ref(), &plan, peer, local);
+    let report = report_json(node_id, policy.as_ref(), &plan, discovery, peer, local);
     if args.json {
         crate::print_json(&report)?;
     } else {
@@ -97,6 +108,7 @@ fn resolve_plan(
     rt.block_on(super::route::TransportPlan::resolve(
         super::route::TransportRequest {
             discovery: args.discovery,
+            discovery_options: &args.discovery_options,
             no_relay: args.no_relay,
             relay: &args.relay,
             peer_relays: &args.peer_relays,
@@ -108,21 +120,24 @@ fn resolve_plan(
     .map_err(crate::CliError::Message)
 }
 
-/// The whole report: identity and admission, the relay probes, the peer path
-/// and the local workspace, from one transport plan.
+/// The whole report: identity and admission, the discovery plan, the relay
+/// probes, the peer path and the local workspace, from one transport plan.
 fn report_json(
     node_id: Option<iroh::EndpointId>,
     policy: Option<&super::admission::KeyPolicy>,
     plan: &super::route::TransportPlan,
+    discovery: DiscoveryReport,
     peer: PeerReport,
     local: LocalReport,
 ) -> serde_json::Value {
+    let observed = discovery.observed.combine(peer.observed);
     serde_json::json!({
         "schema": DOCTOR_SCHEMA,
         "identity": identity_json(node_id, policy),
         "probeIdentity": PROBE_IDENTITY,
         "discovery": super::route::discovery_name(plan.discovery),
-        "relay": relay_json(plan, peer.observed),
+        "discoveryPlan": discovery.json,
+        "relay": relay_json(plan, observed),
         "path": peer.json,
         "workspace": local.workspace,
         "sync": local.sync,
@@ -361,6 +376,196 @@ impl Observation {
             Self::Unknown => "unknown",
         }
     }
+
+    fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Observed, _) | (_, Self::Observed) => Self::Observed,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+}
+
+struct DiscoveryReport {
+    json: serde_json::Value,
+    observed: Observation,
+}
+
+async fn discovery_report(
+    args: &Args,
+    plan: &super::route::TransportPlan,
+    timeout: std::time::Duration,
+) -> DiscoveryReport {
+    let mode_name = super::route::discovery_name(plan.discovery);
+    let public_dht_allowed = matches!(plan.engine_discovery, mneme_sync::DiscoveryMode::MdnsAndDht);
+    let ambient_mdns_allowed = plan.engine_discovery.is_ambient_discovery();
+    let strict_confinement = plan.engine_discovery.requires_strict_confinement();
+
+    match &plan.engine_discovery {
+        mneme_sync::DiscoveryMode::OfflineLoopback
+        | mneme_sync::DiscoveryMode::MdnsOnly
+        | mneme_sync::DiscoveryMode::MdnsAndDht => DiscoveryReport {
+            json: serde_json::json!({
+                "mode": mode_name,
+                "publicDhtAllowed": public_dht_allowed,
+                "ambientMdnsAllowed": ambient_mdns_allowed,
+                "strictConfinement": strict_confinement,
+            }),
+            observed: Observation::None,
+        },
+        mneme_sync::DiscoveryMode::BlindedDht(config) => DiscoveryReport {
+            json: serde_json::json!({
+                "mode": mode_name,
+                "publicDhtAllowed": public_dht_allowed,
+                "ambientMdnsAllowed": ambient_mdns_allowed,
+                "strictConfinement": strict_confinement,
+                "blindedDht": {
+                    "keyFileValid": true,
+                    "namespaceTagPrefix": super::discovery::namespace_tag_prefix(&config.namespace_key),
+                    "epochSecs": config.epoch_secs,
+                    "announcementTtlSecs": config.announcement_ttl_secs,
+                    "maxClockSkewSecs": config.max_clock_skew_secs,
+                    "maxPeersPerQuery": config.max_peers_per_query,
+                },
+            }),
+            observed: Observation::None,
+        },
+        mneme_sync::DiscoveryMode::PrivateRendezvous(config) => {
+            let (probe_status, servers, observed) = if args.probe {
+                let (servers, observed) =
+                    probe_rendezvous_servers(plan, &config.servers, timeout).await;
+                ("probed", servers, observed)
+            } else {
+                let servers = config
+                    .servers
+                    .iter()
+                    .map(unprobed_rendezvous_server_json)
+                    .collect();
+                ("not_probed", servers, Observation::None)
+            };
+            DiscoveryReport {
+                json: serde_json::json!({
+                    "mode": mode_name,
+                    "publicDhtAllowed": public_dht_allowed,
+                    "ambientMdnsAllowed": ambient_mdns_allowed,
+                    "strictConfinement": strict_confinement,
+                    "privateRendezvous": {
+                        "keyFileValid": true,
+                        "topicTagPrefix": super::discovery::topic_tag_prefix(&config.topic_key),
+                        "serverCount": config.servers.len(),
+                        "announcementTtlSecs": config.announcement_ttl_secs,
+                        "maxClockSkewSecs": config.max_clock_skew_secs,
+                        "maxPeersPerQuery": config.max_peers_per_query,
+                        "requestTimeoutSecs": config.request_timeout_secs,
+                        "probeStatus": probe_status,
+                        "servers": servers,
+                    },
+                }),
+                observed,
+            }
+        }
+    }
+}
+
+fn unprobed_rendezvous_server_json(server: &iroh::EndpointAddr) -> serde_json::Value {
+    serde_json::json!({
+        "peer": server.id.to_string(),
+        "addrCount": server.ip_addrs().count(),
+        "relayUrls": server.relay_urls().map(ToString::to_string).collect::<Vec<_>>(),
+        "status": "not_probed",
+    })
+}
+
+async fn probe_rendezvous_servers(
+    plan: &super::route::TransportPlan,
+    servers: &[iroh::EndpointAddr],
+    timeout: std::time::Duration,
+) -> (Vec<serde_json::Value>, Observation) {
+    let started = crate::clock::monotonic_now();
+    let deadline_std = started.checked_add(timeout).unwrap_or(started);
+    let connect_by_std = started
+        .checked_add(timeout.saturating_mul(CONNECT_BUDGET_NUMERATOR) / CONNECT_BUDGET_DENOMINATOR)
+        .unwrap_or(deadline_std);
+    let deadline = tokio::time::Instant::from_std(deadline_std);
+    let connect_by = tokio::time::Instant::from_std(connect_by_std);
+
+    let node = match tokio::time::timeout_at(connect_by, bind_probe_node(plan, None)).await {
+        Ok(Ok(node)) => node,
+        Ok(Err(reason)) => {
+            let results = servers
+                .iter()
+                .map(|server| failed_rendezvous_server_json(server, &reason))
+                .collect();
+            return (results, Observation::Unknown);
+        }
+        Err(_) => {
+            let results = servers
+                .iter()
+                .map(|server| failed_rendezvous_server_json(server, "bind timed out"))
+                .collect();
+            return (results, Observation::Unknown);
+        }
+    };
+
+    let mut results = Vec::with_capacity(servers.len());
+    let mut observed = observe(&node, None);
+    for server in servers {
+        let dial_started = crate::clock::monotonic_now();
+        let connected = tokio::time::timeout_at(
+            connect_by,
+            node.connect(server.clone(), mneme_sync::RENDEZVOUS_ALPN),
+        )
+        .await;
+        match connected {
+            Ok(Ok(connection)) => {
+                let handshake =
+                    crate::clock::monotonic_now().saturating_duration_since(dial_started);
+                let dial = connected_dial(&node, &connection, handshake);
+                connection.close(iroh::endpoint::VarInt::from_u32(0), b"doctor");
+                observed = observed.combine(dial.observed);
+                let mut entry = serde_json::json!({
+                    "peer": server.id.to_string(),
+                    "addrCount": server.ip_addrs().count(),
+                    "relayUrls": server.relay_urls().map(ToString::to_string).collect::<Vec<_>>(),
+                    "status": "reachable",
+                    "pathStatus": dial.status,
+                });
+                if let Some(rtt) = dial.rtt_micros {
+                    entry["rttMicros"] = serde_json::json!(rtt);
+                    entry["rttMillis"] = serde_json::json!(rtt / 1_000);
+                }
+                results.push(entry);
+            }
+            Ok(Err(error)) => {
+                observed = observed.combine(observe(&node, None));
+                results.push(failed_rendezvous_server_json(
+                    server,
+                    &format!("connect: {error}"),
+                ));
+            }
+            Err(_) => {
+                observed = observed.combine(observe(&node, None));
+                results.push(failed_rendezvous_server_json(server, "timed out"));
+            }
+        }
+    }
+    if tokio::time::timeout_at(deadline, node.shutdown())
+        .await
+        .is_err()
+    {
+        // The deadline covers closing too; an unfinished shutdown is abandoned.
+    }
+    (results, observed)
+}
+
+fn failed_rendezvous_server_json(server: &iroh::EndpointAddr, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "peer": server.id.to_string(),
+        "addrCount": server.ip_addrs().count(),
+        "relayUrls": server.relay_urls().map(ToString::to_string).collect::<Vec<_>>(),
+        "status": "unreachable",
+        "reason": reason,
+    })
 }
 
 struct PeerReport {
@@ -377,7 +582,8 @@ async fn peer_report(
 ) -> Result<PeerReport, crate::CliError> {
     let Some(peer_text) = args.peer.as_deref() else {
         let is_local_only = plan.selection.engine == mneme_sync::RelayPreference::Disabled
-            && plan.discovery != super::DiscoveryArg::MdnsDht;
+            && plan.discovery != super::DiscoveryArg::MdnsDht
+            && !args.probe;
         let status = if is_local_only {
             "offline_local_only"
         } else {
@@ -494,7 +700,7 @@ async fn dial_peer(
     debug_assert!(!timeout.is_zero(), "clap admits at least one millisecond");
     let deadline_std = started.checked_add(timeout).unwrap_or(started);
     let connect_by_std = started
-        .checked_add(timeout.saturating_mul(3) / 4)
+        .checked_add(timeout.saturating_mul(CONNECT_BUDGET_NUMERATOR) / CONNECT_BUDGET_DENOMINATOR)
         .unwrap_or(deadline_std);
     let deadline = tokio::time::Instant::from_std(deadline_std);
     let connect_by = tokio::time::Instant::from_std(connect_by_std);
@@ -502,13 +708,46 @@ async fn dial_peer(
         connect_by <= deadline,
         "connecting stays inside the one deadline"
     );
-    let node = match tokio::time::timeout_at(connect_by, bind_probe_node(plan)).await {
-        Ok(Ok(node)) => node,
-        Ok(Err(reason)) => return failed(reason, Observation::Unknown),
-        Err(_) => return failed("bind timed out".to_owned(), Observation::Unknown),
-    };
+    let ephemeral_peer = matches!(
+        plan.engine_discovery,
+        mneme_sync::DiscoveryMode::PrivateRendezvous(_)
+    )
+    .then_some(peer);
+    let node =
+        match tokio::time::timeout_at(connect_by, bind_probe_node(plan, ephemeral_peer)).await {
+            Ok(Ok(node)) => node,
+            Ok(Err(reason)) => return failed(reason, Observation::Unknown),
+            Err(_) => return failed("bind timed out".to_owned(), Observation::Unknown),
+        };
     if let Some(route) = route {
         node.add_peer_addr(route);
+    } else if matches!(
+        plan.engine_discovery,
+        mneme_sync::DiscoveryMode::PrivateRendezvous(_)
+    ) {
+        match tokio::time::timeout_at(connect_by, node.discover_rendezvous_peers()).await {
+            Ok(Ok(_discovered)) => {}
+            Ok(Err(error)) => {
+                let dial = failed(format!("rendezvous: {error}"), observe(&node, None));
+                if tokio::time::timeout_at(deadline, node.shutdown())
+                    .await
+                    .is_err()
+                {
+                    // Deadline covers closing too.
+                }
+                return dial;
+            }
+            Err(_) => {
+                let dial = failed("rendezvous timed out".to_owned(), observe(&node, None));
+                if tokio::time::timeout_at(deadline, node.shutdown())
+                    .await
+                    .is_err()
+                {
+                    // Deadline covers closing too.
+                }
+                return dial;
+            }
+        }
     }
     let dial_started = crate::clock::monotonic_now();
     let connected = tokio::time::timeout_at(
@@ -538,12 +777,21 @@ async fn dial_peer(
 
 async fn bind_probe_node(
     plan: &super::route::TransportPlan,
+    ephemeral_peer: Option<iroh::EndpointId>,
 ) -> Result<mneme_sync::SyncNode, String> {
     let key = mneme_sync::generate_secret_key().map_err(|error| error.to_string())?;
     let (discovery, relay) = plan.engine_modes();
+    let mut allowlist = mneme_sync::PeerAllowlist::new();
+    if let Some(peer) = ephemeral_peer {
+        allowlist.allow(mneme_sync::AllowedPeer {
+            node_id: peer,
+            label: None,
+            allowance: mneme_sync::ScopeAllowance::Any,
+        });
+    }
     mneme_sync::SyncNode::bind(mneme_sync::SyncNodeConfig {
         secret_key: key,
-        allowlist: mneme_sync::SharedAllowlist::new(mneme_sync::PeerAllowlist::new()),
+        allowlist: mneme_sync::SharedAllowlist::new(allowlist),
         revocations: mneme_sync::SharedRevocationSet::new(mneme_sync::RevocationSet::new()),
         trusted_roots: std::collections::BTreeSet::new(),
         clock: super::sync_clock(),

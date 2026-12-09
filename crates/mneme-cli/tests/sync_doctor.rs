@@ -1601,3 +1601,433 @@ fn doctor_dials_a_serving_peer_directly_and_measures_rtt() -> TestResult {
     assert_eq!(report["relay"]["observedPublicRelayContact"], "unknown");
     Ok(())
 }
+
+/// Write a secret key file with restrictive `0o600` permissions on Unix.
+fn write_secret_key_file(path: &std::path::Path, bytes: &[u8]) -> TestResult {
+    std::fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+const TEST_KEY_TAG_PREFIX_HEX_LEN: usize = 16;
+const TEST_SECRET_KEY_BYTES: usize = 32;
+
+fn spawn_rendezvous(
+    ready_file: &std::path::Path,
+    extra: &[&str],
+) -> Result<std::process::Child, Box<dyn std::error::Error>> {
+    assert!(
+        !ready_file.exists(),
+        "a stale rendezvous ready file would be read first"
+    );
+    let mut args = vec![
+        "sync",
+        "rendezvous",
+        "--bind",
+        "127.0.0.1:0",
+        "--max-seconds",
+        "30",
+        "--ready-file",
+        path_str(ready_file)?,
+    ];
+    args.extend_from_slice(extra);
+    Ok(std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(args)
+        .current_dir(repository())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?)
+}
+
+#[test]
+fn blinded_dht_doctor_reports_fail_closed_plan_without_leaking_key_or_mutating_vault() -> TestResult
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_secret_workspace(&root)?;
+    let before = file_listing(&root)?;
+    let root_str = path_str(&root)?;
+
+    let raw_key = [0x3c_u8; TEST_SECRET_KEY_BYTES];
+    let hex_key = mneme_core::encode_hex_bytes(&raw_key);
+    let hex_key_path = dir.path().join("namespace-hex.key");
+    write_secret_key_file(&hex_key_path, format!("{hex_key}\n").as_bytes())?;
+    let raw_key_path = dir.path().join("namespace-raw.key");
+    write_secret_key_file(&raw_key_path, &raw_key)?;
+
+    let args = [
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&hex_key_path)?,
+        "--blinded-epoch-secs",
+        "1800",
+        "--blinded-ttl-secs",
+        "600",
+        "--json",
+    ];
+    let output = mneme(&args)?;
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "blinded doctor failed: {stderr}");
+    assert_no_plaintext(&stdout);
+    assert_no_plaintext(&stderr);
+    assert!(!stdout.contains(&hex_key), "doctor leaked namespace key");
+    assert!(!stderr.contains(&hex_key), "doctor leaked namespace key");
+    assert_eq!(before, file_listing(&root)?);
+    assert!(!root.join("sync/identity.key").exists());
+
+    let report: serde_json::Value = serde_json::from_str(&stdout)?;
+    assert_eq!(report["discovery"], "blinded-dht");
+    assert_eq!(report["discoveryPlan"]["mode"], "blinded-dht");
+    assert_eq!(report["discoveryPlan"]["publicDhtAllowed"], false);
+    assert_eq!(report["discoveryPlan"]["ambientMdnsAllowed"], false);
+    assert_eq!(report["discoveryPlan"]["strictConfinement"], true);
+    let blinded = &report["discoveryPlan"]["blindedDht"];
+    assert_eq!(blinded["keyFileValid"], true);
+    assert_eq!(blinded["epochSecs"], 1800);
+    assert_eq!(blinded["announcementTtlSecs"], 600);
+    let hex_tag = blinded["namespaceTagPrefix"]
+        .as_str()
+        .ok_or("namespaceTagPrefix")?;
+    assert_eq!(hex_tag.len(), TEST_KEY_TAG_PREFIX_HEX_LEN);
+    assert!(!hex_key.contains(hex_tag));
+    assert_eq!(report["relay"]["mode"], "disabled");
+    assert_eq!(report["relay"]["relayPolicy"], "public_forbidden");
+    assert_eq!(report["relay"]["observedPublicRelayContact"], "none");
+
+    // Raw 32-byte key file produces the exact same non-secret tag prefix.
+    let raw_report = succeed(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&raw_key_path)?,
+        "--json",
+    ])?;
+    assert_eq!(
+        raw_report["discoveryPlan"]["blindedDht"]["namespaceTagPrefix"],
+        hex_tag
+    );
+
+    let plain = mneme(&args[..args.len() - 1])?;
+    assert!(plain.status.success(), "text blinded doctor failed");
+    let plain_stdout = text(&plain.stdout);
+    assert_no_plaintext(&plain_stdout);
+    assert!(!plain_stdout.contains(&hex_key));
+    assert!(plain_stdout.contains("discoveryPlan.publicDhtAllowed: false"));
+    Ok(())
+}
+
+#[test]
+fn blinded_dht_refuses_missing_all_zero_world_readable_and_invalid_configs() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_workspace(&root)?;
+    let root_str = path_str(&root)?;
+
+    let missing_flag = refuse(&["sync", "doctor", root_str, "--discovery", "blinded-dht"])?;
+    assert!(
+        missing_flag.contains("--namespace-key-file"),
+        "{missing_flag}"
+    );
+
+    let absent_path = dir.path().join("does-not-exist.key");
+    let absent = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&absent_path)?,
+    ])?;
+    assert!(absent.contains("read namespace key"), "{absent}");
+
+    let zero_hex_path = dir.path().join("zero-hex.key");
+    write_secret_key_file(
+        &zero_hex_path,
+        "0".repeat(TEST_SECRET_KEY_BYTES * 2).as_bytes(),
+    )?;
+    let zero_hex = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&zero_hex_path)?,
+    ])?;
+    assert!(zero_hex.contains("all zeros"), "{zero_hex}");
+
+    let zero_raw_path = dir.path().join("zero-raw.key");
+    write_secret_key_file(&zero_raw_path, &[0_u8; TEST_SECRET_KEY_BYTES])?;
+    let zero_raw = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&zero_raw_path)?,
+    ])?;
+    assert!(zero_raw.contains("all zeros"), "{zero_raw}");
+
+    let secret_hex = mneme_core::encode_hex_bytes(&[0x7d_u8; TEST_SECRET_KEY_BYTES]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let world_path = dir.path().join("world.key");
+        std::fs::write(&world_path, secret_hex.as_bytes())?;
+        std::fs::set_permissions(&world_path, std::fs::Permissions::from_mode(0o644))?;
+        let world_err = refuse(&[
+            "sync",
+            "doctor",
+            root_str,
+            "--discovery",
+            "blinded-dht",
+            "--namespace-key-file",
+            path_str(&world_path)?,
+        ])?;
+        assert!(world_err.contains("world-accessible"), "{world_err}");
+        assert!(
+            !world_err.contains(&secret_hex),
+            "world-readable error echoed secret key"
+        );
+    }
+
+    let valid_path = dir.path().join("valid.key");
+    write_secret_key_file(&valid_path, secret_hex.as_bytes())?;
+    let bad_epoch = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "blinded-dht",
+        "--namespace-key-file",
+        path_str(&valid_path)?,
+        "--blinded-epoch-secs",
+        "10",
+    ])?;
+    assert!(bad_epoch.contains("epoch_secs"), "{bad_epoch}");
+
+    let mismatched = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "offline",
+        "--namespace-key-file",
+        path_str(&valid_path)?,
+    ])?;
+    assert!(
+        mismatched.contains("--discovery blinded-dht"),
+        "{mismatched}"
+    );
+    Ok(())
+}
+
+#[test]
+fn private_rendezvous_doctor_validates_fail_closed_and_probes_live_server() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("vault");
+    init_secret_workspace(&root)?;
+    let before = file_listing(&root)?;
+    let root_str = path_str(&root)?;
+
+    let topic_bytes = [0x5e_u8; TEST_SECRET_KEY_BYTES];
+    let topic_hex = mneme_core::encode_hex_bytes(&topic_bytes);
+    let topic_key_path = dir.path().join("topic.key");
+    write_secret_key_file(&topic_key_path, format!("{topic_hex}\n").as_bytes())?;
+    let topic_key_str = path_str(&topic_key_path)?;
+
+    // Fail-closed validation checks before spawning any server.
+    let missing_key = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "private-rendezvous",
+    ])?;
+    assert!(missing_key.contains("--topic-key-file"), "{missing_key}");
+
+    let missing_peer = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        topic_key_str,
+    ])?;
+    assert!(missing_peer.contains("--rendezvous-peer"), "{missing_peer}");
+
+    let dummy_peer = node_id(&dir.path().join("dummy-rv"))?;
+    let missing_addr = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        topic_key_str,
+        "--rendezvous-peer",
+        &dummy_peer,
+    ])?;
+    assert!(
+        missing_addr.contains("direct IP or relay address"),
+        "{missing_addr}"
+    );
+
+    let zero_topic_path = dir.path().join("zero-topic.key");
+    write_secret_key_file(&zero_topic_path, &[0_u8; TEST_SECRET_KEY_BYTES])?;
+    let zero_topic = refuse(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        path_str(&zero_topic_path)?,
+        "--rendezvous-peer",
+        &dummy_peer,
+        "--rendezvous-addr",
+        "127.0.0.1:9",
+    ])?;
+    assert!(zero_topic.contains("all zeros"), "{zero_topic}");
+
+    // Launch a real self-hosted rendezvous server and diagnose both static & live `--probe`.
+    let rv_ready_file = dir.path().join("rv-ready.json");
+    let mut rv_server = spawn_rendezvous(&rv_ready_file, &["--topic-key-file", topic_key_str])?;
+    let run_checks = || -> TestResult {
+        let rv_ready = wait_ready(&rv_ready_file).ok_or("rendezvous server never became ready")?;
+        let rv_ready_raw = std::fs::read_to_string(&rv_ready_file)?;
+        assert!(
+            !rv_ready_raw.contains(&topic_hex),
+            "rendezvous ready file leaked topic key"
+        );
+        assert_eq!(rv_ready["allowedTopicsCount"], 1);
+        let rv_id = rv_ready["nodeId"].as_str().ok_or("rv nodeId")?;
+        let rv_addr = rv_ready["addrs"][0].as_str().ok_or("rv addr")?;
+
+        // Static plan diagnosis without `--probe` makes zero network contact.
+        let static_output = mneme(&[
+            "sync",
+            "doctor",
+            root_str,
+            "--discovery",
+            "private-rendezvous",
+            "--topic-key-file",
+            topic_key_str,
+            "--rendezvous-peer",
+            rv_id,
+            "--rendezvous-addr",
+            rv_addr,
+            "--json",
+        ])?;
+        let static_stdout = text(&static_output.stdout);
+        let static_stderr = text(&static_output.stderr);
+        assert!(
+            static_output.status.success(),
+            "static rendezvous doctor failed: {static_stderr}"
+        );
+        assert_no_plaintext(&static_stdout);
+        assert_no_plaintext(&static_stderr);
+        assert!(!static_stdout.contains(&topic_hex));
+        assert!(!static_stderr.contains(&topic_hex));
+        assert_eq!(before, file_listing(&root)?);
+        assert!(!root.join("sync/identity.key").exists());
+
+        let static_report: serde_json::Value = serde_json::from_str(&static_stdout)?;
+        assert_eq!(static_report["discovery"], "private-rendezvous");
+        assert_eq!(static_report["discoveryPlan"]["publicDhtAllowed"], false);
+        assert_eq!(static_report["discoveryPlan"]["ambientMdnsAllowed"], false);
+        assert_eq!(static_report["discoveryPlan"]["strictConfinement"], true);
+        let rv_plan = &static_report["discoveryPlan"]["privateRendezvous"];
+        assert_eq!(rv_plan["keyFileValid"], true);
+        assert_eq!(rv_plan["serverCount"], 1);
+        assert_eq!(rv_plan["probeStatus"], "not_probed");
+        assert_eq!(rv_plan["servers"][0]["peer"], rv_id);
+        assert_eq!(rv_plan["servers"][0]["status"], "not_probed");
+        assert_eq!(static_report["relay"]["relayPolicy"], "public_forbidden");
+        assert_eq!(static_report["relay"]["observedPublicRelayContact"], "none");
+
+        // Live `--probe` connects to the rendezvous server over `/mneme/rendezvous/1`.
+        let probe_output = mneme(&[
+            "sync",
+            "doctor",
+            root_str,
+            "--discovery",
+            "private-rendezvous",
+            "--topic-key-file",
+            topic_key_str,
+            "--rendezvous-peer",
+            rv_id,
+            "--rendezvous-addr",
+            rv_addr,
+            "--probe",
+            "--probe-timeout-ms",
+            "5000",
+            "--json",
+        ])?;
+        let probe_stdout = text(&probe_output.stdout);
+        let probe_stderr = text(&probe_output.stderr);
+        assert!(
+            probe_output.status.success(),
+            "live rendezvous probe failed: {probe_stderr}"
+        );
+        assert_no_plaintext(&probe_stdout);
+        assert!(!probe_stdout.contains(&topic_hex));
+        assert_eq!(before, file_listing(&root)?);
+        assert!(!root.join("sync/identity.key").exists());
+
+        let probe_report: serde_json::Value = serde_json::from_str(&probe_stdout)?;
+        let probed_rv = &probe_report["discoveryPlan"]["privateRendezvous"];
+        assert_eq!(probed_rv["probeStatus"], "probed");
+        assert_eq!(probed_rv["servers"][0]["peer"], rv_id);
+        assert_eq!(probed_rv["servers"][0]["status"], "reachable");
+        assert!(probed_rv["servers"][0]["rttMicros"].is_u64());
+        assert_eq!(
+            probe_report["relay"]["observedPublicRelayContact"],
+            "unknown"
+        );
+        Ok(())
+    };
+    let result = run_checks();
+    stop(&mut rv_server);
+    result?;
+
+    // Probing a silent UDP loopback endpoint reports unreachable cleanly.
+    let dead_addr = silent_udp_addr()?;
+    let unreachable_report = succeed(&[
+        "sync",
+        "doctor",
+        root_str,
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        topic_key_str,
+        "--rendezvous-peer",
+        &dummy_peer,
+        "--rendezvous-addr",
+        &dead_addr,
+        "--probe",
+        "--probe-timeout-ms",
+        "600",
+        "--json",
+    ])?;
+    let dead_rv = &unreachable_report["discoveryPlan"]["privateRendezvous"];
+    assert_eq!(dead_rv["probeStatus"], "probed");
+    assert_eq!(dead_rv["servers"][0]["status"], "unreachable");
+    assert!(dead_rv["servers"][0]["reason"].is_string());
+    Ok(())
+}

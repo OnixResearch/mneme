@@ -3,8 +3,10 @@
 use clap::{Subcommand, ValueEnum};
 
 mod admission;
+mod discovery;
 mod doctor;
 mod relay;
+mod rendezvous;
 mod route;
 mod staging;
 mod websocket;
@@ -12,6 +14,10 @@ mod websocket;
 /// Bound on each private-relay probe `sync serve` and `sync pull` make when
 /// choosing among `--relay-url`s.
 const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Smallest interval between private rendezvous announcement refreshes while serving.
+const MIN_RENDEZVOUS_REFRESH_SECS: u64 = 10;
+/// Divisor applied to announcement TTL when scheduling rendezvous refreshes.
+const RENDEZVOUS_REFRESH_DIVISOR: u64 = 2;
 /// Largest identity key file read: 64 hex characters plus surrounding space.
 const MAX_IDENTITY_FILE_BYTES: u64 = 256;
 /// Longest a sync command waits on exit for runtime work it abandoned, such
@@ -27,28 +33,28 @@ const HEAD_PIN_ATTEMPTS: u32 = 8;
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum DiscoveryArg {
     /// Local-first LAN discovery via mDNS with relays disabled.
+    #[value(alias = "mdns-only")]
     Mdns,
     /// LAN mDNS plus Mainline DHT and default relays.
+    #[value(alias = "mdns-and-dht")]
     MdnsDht,
     /// Loopback / explicit `--peer-addr` only (no mDNS or DHT).
+    #[value(alias = "offline-loopback")]
     Offline,
+    /// Epoch-rotating blinded DHT discovery (no ambient mDNS or unblinded public DHT).
+    BlindedDht,
+    /// Self-hosted private topic rendezvous discovery (fail-closed; no ambient mDNS or public DHT).
+    PrivateRendezvous,
 }
 
 impl DiscoveryArg {
-    fn into_modes(self) -> (mneme_sync::DiscoveryMode, mneme_sync::RelayPreference) {
+    fn implied_relay(self) -> mneme_sync::RelayPreference {
         match self {
-            DiscoveryArg::Mdns => (
-                mneme_sync::DiscoveryMode::MdnsOnly,
-                mneme_sync::RelayPreference::Disabled,
-            ),
-            DiscoveryArg::MdnsDht => (
-                mneme_sync::DiscoveryMode::MdnsAndDht,
-                mneme_sync::RelayPreference::Default,
-            ),
-            DiscoveryArg::Offline => (
-                mneme_sync::DiscoveryMode::OfflineLoopback,
-                mneme_sync::RelayPreference::Disabled,
-            ),
+            DiscoveryArg::Mdns
+            | DiscoveryArg::Offline
+            | DiscoveryArg::BlindedDht
+            | DiscoveryArg::PrivateRendezvous => mneme_sync::RelayPreference::Disabled,
+            DiscoveryArg::MdnsDht => mneme_sync::RelayPreference::Default,
         }
     }
 }
@@ -112,6 +118,8 @@ pub(crate) enum Command {
     Pull(PullArgs),
     /// Diagnose identity, relay policy, peer path, and sync state without reading note text.
     Doctor(doctor::Args),
+    /// Run a self-hosted authenticated private topic rendezvous server.
+    Rendezvous(rendezvous::Args),
 }
 
 #[derive(Subcommand)]
@@ -295,6 +303,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Serve(args) => run_serve(args),
         Command::Pull(args) => run_pull(args),
         Command::Doctor(args) => doctor::run(args),
+        Command::Rendezvous(args) => rendezvous::run(args),
     }
 }
 
@@ -324,10 +333,12 @@ pub(crate) struct ServeArgs {
     no_relay: bool,
     #[command(flatten)]
     relay: relay::Options,
-    /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
-    /// `--relay-mode private-only`).
+    /// Discovery mode (`mdns` by default; `offline` by default under
+    /// `--relay-mode private-only`, which also permits `blinded-dht` and `private-rendezvous`).
     #[arg(long, value_enum)]
     discovery: Option<DiscoveryArg>,
+    #[command(flatten)]
+    discovery_options: discovery::DiscoveryOptions,
     /// Optional allowlisted gossip bootstrap peer NodeId(s); refused under
     /// `--relay-mode private-only`, which does not join the gossip topic.
     #[arg(long = "bootstrap")]
@@ -382,10 +393,12 @@ pub(crate) struct PullArgs {
     no_relay: bool,
     #[command(flatten)]
     relay: relay::Options,
-    /// Discovery mode (`mdns` by default; `offline`, the only one allowed, under
-    /// `--relay-mode private-only`).
+    /// Discovery mode (`mdns` by default; `offline` by default under
+    /// `--relay-mode private-only`, which also permits `blinded-dht` and `private-rendezvous`).
     #[arg(long, value_enum)]
     discovery: Option<DiscoveryArg>,
+    #[command(flatten)]
+    discovery_options: discovery::DiscoveryOptions,
 }
 
 fn sync_paths(
@@ -1233,16 +1246,25 @@ fn sync_transport(
 }
 
 fn warn_blocked_peer_relays(plan: &route::TransportPlan) -> Result<(), crate::CliError> {
-    if plan.blocked_peer_relays.is_empty() {
-        return Ok(());
+    if !plan.blocked_peer_relays.is_empty() {
+        report_sync_warning(
+            Err::<(), _>(format!(
+                "{} --peer-relay URL(s) failed the relay probes and are left out of the route",
+                plan.blocked_peer_relays.len()
+            )),
+            "relay",
+        )?;
     }
-    report_sync_warning(
-        Err::<(), _>(format!(
-            "{} --peer-relay URL(s) failed the relay probes and are left out of the route",
-            plan.blocked_peer_relays.len()
-        )),
-        "relay",
-    )
+    if !plan.blocked_rendezvous_relays.is_empty() {
+        report_sync_warning(
+            Err::<(), _>(format!(
+                "{} --rendezvous-relay URL(s) failed the relay probes and are left out of rendezvous routes",
+                plan.blocked_rendezvous_relays.len()
+            )),
+            "relay",
+        )?;
+    }
+    Ok(())
 }
 
 fn trusted_root_set(
@@ -1334,6 +1356,7 @@ fn prepare_serve(args: ServeArgs, rt: &SyncRuntime) -> Result<ServeInputs, crate
         rt,
         route::TransportRequest {
             discovery: args.discovery,
+            discovery_options: &args.discovery_options,
             no_relay: args.no_relay,
             relay: &args.relay,
             peer_relays: &[],
@@ -1390,11 +1413,60 @@ async fn serve_until_stopped(inputs: ServeInputs) -> Result<(), crate::CliError>
         ready_file,
     } = inputs;
     let node = node.bind().await?;
+    let rendezvous_refresh = match announce_rendezvous_if_configured(&node).await {
+        Ok(refresh) => refresh,
+        Err(error) => {
+            report_sync_warning(node.shutdown().await, "sync node shutdown failed")?;
+            return Err(error);
+        }
+    };
     let (snapshot, warning, _topic) = publish_and_gossip(&node, &served, gossip).await?;
     announce_ready(&node, &snapshot, ready_file.as_deref())?;
-    wait_for_stop(max_seconds).await?;
+    wait_for_serve_stop(&node, rendezvous_refresh, max_seconds).await?;
     node.shutdown().await.map_err(sync_error)?;
     warning
+}
+
+/// If `node` uses [`mneme_sync::DiscoveryMode::PrivateRendezvous`], register
+/// its signed announcement fail-closed before declaring readiness and return
+/// the periodic refresh interval.
+async fn announce_rendezvous_if_configured(
+    node: &mneme_sync::SyncNode,
+) -> Result<Option<std::time::Duration>, crate::CliError> {
+    let mneme_sync::DiscoveryMode::PrivateRendezvous(config) = node.discovery_mode() else {
+        return Ok(None);
+    };
+    let refresh_secs = (config.announcement_ttl_secs / RENDEZVOUS_REFRESH_DIVISOR)
+        .max(MIN_RENDEZVOUS_REFRESH_SECS);
+    let _discovered = node.discover_rendezvous_peers().await.map_err(sync_error)?;
+    Ok(Some(std::time::Duration::from_secs(refresh_secs)))
+}
+
+async fn wait_for_serve_stop(
+    node: &mneme_sync::SyncNode,
+    rendezvous_refresh: Option<std::time::Duration>,
+    max_seconds: Option<u64>,
+) -> Result<(), crate::CliError> {
+    let Some(interval_duration) = rendezvous_refresh else {
+        return wait_for_stop(max_seconds).await;
+    };
+    let mut ticker = tokio::time::interval(interval_duration);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The initial registration already succeeded in `announce_rendezvous_if_configured`.
+    ticker.tick().await;
+    let stop = wait_for_stop(max_seconds);
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            result = &mut stop => return result,
+            _ = ticker.tick() => {
+                report_sync_warning(
+                    node.discover_rendezvous_peers().await,
+                    "private rendezvous refresh failed",
+                )?;
+            }
+        }
+    }
 }
 
 /// Publish the served scope and, unless `gossip` is `None`, join the vault's
@@ -1476,13 +1548,13 @@ fn ready_json(
 async fn wait_for_stop(max_seconds: Option<u64>) -> Result<(), crate::CliError> {
     match max_seconds {
         Some(secs) => {
-            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            tokio::select! {
+                () = tokio::time::sleep(std::time::Duration::from_secs(secs)) => Ok(()),
+                res = wait_for_shutdown_signal() => res,
+            }
         }
-        None => {
-            wait_for_shutdown_signal().await?;
-        }
+        None => wait_for_shutdown_signal().await,
     }
-    Ok(())
 }
 
 async fn wait_for_shutdown_signal() -> Result<(), crate::CliError> {
@@ -1567,6 +1639,7 @@ impl PullTransport {
             &runtime,
             route::TransportRequest {
                 discovery: args.discovery,
+                discovery_options: &args.discovery_options,
                 no_relay: args.no_relay,
                 relay: &args.relay,
                 peer_relays: &args.peer_relays,
@@ -1748,6 +1821,14 @@ async fn pull_from_peer(
     let node = node_config.bind().await?;
     if let Some(route) = route {
         node.add_peer_addr(route);
+    }
+    if matches!(
+        node.discovery_mode(),
+        mneme_sync::DiscoveryMode::PrivateRendezvous(_)
+    ) && let Err(error) = node.discover_rendezvous_peers().await.map_err(sync_error)
+    {
+        report_sync_warning(node.shutdown().await, "sync node shutdown failed")?;
+        return Err(error);
     }
     let outcome = pull_scope(&node, request, cap_token).await;
     let warning = report_sync_warning(node.shutdown().await, "sync node shutdown failed");
