@@ -230,16 +230,25 @@ impl Default for WatchCache {
 impl WatchCache {
     /// Construct an empty bounded watch cache.
     pub fn new() -> Self {
-        let limits = mneme_datalog::WatchRegistryLimits {
-            max_subscriptions_per_scope: MAX_CACHED_WATCHES_PER_SCOPE,
-            max_total_subscriptions: MAX_CACHED_WATCHES,
-            ..mneme_datalog::WatchRegistryLimits::default()
-        };
         Self {
-            registry: mneme_datalog::WatchRegistry::new(limits),
+            registry: mneme_datalog::WatchRegistry::new(Self::limits()),
             cursors: std::collections::BTreeMap::new(),
             clock: 0,
         }
+    }
+
+    fn limits() -> mneme_datalog::WatchRegistryLimits {
+        mneme_datalog::WatchRegistryLimits {
+            max_subscriptions_per_scope: MAX_CACHED_WATCHES_PER_SCOPE,
+            max_total_subscriptions: MAX_CACHED_WATCHES,
+            ..mneme_datalog::WatchRegistryLimits::default()
+        }
+    }
+
+    /// Drop every cached standing view and cursor (e.g. on pending restore or custody loss).
+    pub fn clear(&mut self) {
+        self.registry = mneme_datalog::WatchRegistry::new(Self::limits());
+        self.cursors.clear();
     }
 
     /// Evict one cached subscription key (e.g. if a custody retry invalidated a poll).
@@ -273,17 +282,18 @@ impl WatchCache {
         });
 
         if warm_match {
-            let notification = match self
-                .registry
-                .advance_subscription(workspace, &access, &sub_id, None)
-            {
-                Ok(notif) => notif,
-                Err(err) => {
-                    let _ = self.registry.unregister(&sub_id);
-                    let _ = self.cursors.remove(&sub_id);
-                    return Err(WatchError::Watch(err));
-                }
-            };
+            let notification =
+                match self
+                    .registry
+                    .advance_subscription(workspace, &access, &sub_id, Some(head))
+                {
+                    Ok(notif) => notif,
+                    Err(err) => {
+                        let _ = self.registry.unregister(&sub_id);
+                        let _ = self.cursors.remove(&sub_id);
+                        return Err(WatchError::Watch(err));
+                    }
+                };
             self.clock = self.clock.saturating_add(1);
             if let Some(cursor) = self.cursors.get_mut(&sub_id) {
                 cursor.revision = head;
@@ -301,7 +311,7 @@ impl WatchCache {
         }
 
         let output = poll_watch(workspace, request)?;
-        self.prime_at_head(workspace, &access, request, &sub_id, head);
+        self.prime_at_head(workspace, &access, request, &sub_id);
         Ok(output)
     }
 
@@ -311,23 +321,18 @@ impl WatchCache {
         access: &mneme_memory::Access,
         request: &PollRequest,
         sub_id: &str,
-        head: mneme_core::WorkspaceRevisionId,
     ) {
         let _ = self.registry.unregister(sub_id);
         let _ = self.cursors.remove(sub_id);
         self.evict_if_full(&request.scope);
         let subscription = build_subscription(request, sub_id.to_owned());
-        if self
-            .registry
-            .register(workspace, access, subscription)
-            .is_ok()
-        {
+        if let Ok(state) = self.registry.register(workspace, access, subscription) {
             self.clock = self.clock.saturating_add(1);
             self.cursors.insert(
                 sub_id.to_owned(),
                 CachedCursor {
                     scope: request.scope.clone(),
-                    revision: head,
+                    revision: state.revision,
                     max_rows: request.max_rows,
                     max_fuel: request.max_fuel,
                     max_delta_tuples: request.max_delta_tuples,
@@ -397,7 +402,7 @@ pub fn poll_watch(
             .advance_subscription(workspace, &access, &sub_id, Some(baseline))
             .map_err(WatchError::Watch)?;
         registry
-            .advance_subscription(workspace, &access, &sub_id, None)
+            .advance_subscription(workspace, &access, &sub_id, Some(head))
             .map_err(WatchError::Watch)?
     };
 
