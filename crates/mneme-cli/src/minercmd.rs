@@ -122,11 +122,14 @@ fn run_miner(
         args.max_noise_bytes,
     )?;
     let mut session = MinerSession::open(&args)?;
+    let run_limits = session.limits;
+    let run_started = crate::clock::monotonic_now();
     let allowed_roots =
         resolve_allowed_file_roots(&args.root, &args.attachments, &args.allow_file_roots)?;
     let initial_base_revision = session.base_revision;
     let mut turns_used: u32 = 0;
     let mut total_stderr_bytes: u64 = 0;
+    let mut total_used_bytes: u64 = 0;
     let mut collected_stderr = Vec::new();
     let mut total_records: usize = 0;
     let mut total_source_blobs: usize = 0;
@@ -137,7 +140,29 @@ fn run_miner(
     let mut all_diagnostics = Vec::new();
     let mut last_validated: Option<mneme_core::miner::ValidatedProposal> = None;
 
-    for _turn in 0..brakes.max_turns() {
+    for turn_index in 0..brakes.max_turns() {
+        let remaining_wall_clock_ms =
+            remaining_wall_clock_millis(run_started, run_limits.max_wall_clock_ms);
+        let used_items = total_records.max(total_source_blobs);
+        let remaining_records = run_limits.max_records.saturating_sub(used_items);
+        let remaining_bytes = run_limits.max_bytes.saturating_sub(total_used_bytes);
+        if turn_index > 0 {
+            if remaining_wall_clock_ms == 0 {
+                return Err(crate::CliError::Message(format!(
+                    "miner {:?} exceeded wall-clock limit of {} ms",
+                    args.exec, run_limits.max_wall_clock_ms
+                )));
+            }
+            if remaining_records == 0 || remaining_bytes == 0 {
+                break;
+            }
+        }
+        session.limits = mneme_core::miner::Limits {
+            max_records: remaining_records,
+            max_bytes: remaining_bytes,
+            max_wall_clock_ms: remaining_wall_clock_ms.max(1),
+        };
+
         let prev_cursor = session.since_cursor.clone();
         let request = session.build_request(&args)?;
         let request_json = serde_json::to_string(&request)
@@ -160,6 +185,12 @@ fn run_miner(
 
         let validated = validate_miner_proposal(&session, &execution.stdout_text)?;
         let blob_drafts = verified_blob_drafts(&session, &validated, &allowed_roots)?;
+        let turn_blob_bytes = blob_drafts
+            .iter()
+            .fold(0_u64, |acc, draft| acc.saturating_add(draft.byte_length()));
+        total_used_bytes = total_used_bytes
+            .saturating_add(execution.stdout_text.len() as u64)
+            .saturating_add(turn_blob_bytes);
         let commit = commit_miner_proposal(
             &mut session,
             &args.actor,
@@ -522,6 +553,18 @@ struct MinerExecutionOutput {
     stderr_bytes: Vec<u8>,
 }
 
+const MILLIS_PER_SECOND: u64 = 1_000;
+
+fn remaining_wall_clock_millis(started: std::time::Instant, max_wall_clock_ms: u64) -> u64 {
+    let budget = std::time::Duration::from_millis(max_wall_clock_ms);
+    let elapsed = crate::clock::monotonic_now().saturating_duration_since(started);
+    let remaining = budget.saturating_sub(elapsed);
+    remaining
+        .as_secs()
+        .saturating_mul(MILLIS_PER_SECOND)
+        .saturating_add(u64::from(remaining.subsec_millis()))
+}
+
 fn execute_miner(
     mut command: std::process::Command,
     exec: &str,
@@ -532,10 +575,15 @@ fn execute_miner(
     let mut child = command
         .spawn()
         .map_err(|error| crate::CliError::Message(format!("failed to spawn {exec:?}: {error}")))?;
+    let stdout_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let noise_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let pipes = MinerPipes {
         request: spawn_request_writer(child.stdin.take(), request_json),
-        stdout: spawn_stdout_reader(child.stdout.take(), limits.max_bytes),
+        stdout: spawn_stdout_reader(
+            child.stdout.take(),
+            limits.max_bytes,
+            std::sync::Arc::clone(&stdout_exceeded),
+        ),
         stderr: spawn_stderr_reader(
             child.stderr.take(),
             noise_budget.remaining_bytes,
@@ -543,32 +591,36 @@ fn execute_miner(
         ),
     };
     let mut budget = PollBudget::new(limits.max_wall_clock_ms);
-    let status = wait_for_miner_exit(
-        &mut child,
-        exec,
-        &mut budget,
-        &noise_exceeded,
-        noise_budget.total_limit_bytes,
-    )?;
+    let monitors = PipeLimitMonitors {
+        stdout_exceeded: &stdout_exceeded,
+        max_stdout_bytes: limits.max_bytes,
+        noise_exceeded: &noise_exceeded,
+        max_noise_bytes: noise_budget.total_limit_bytes,
+    };
+    let status = wait_for_miner_exit(&mut child, exec, &mut budget, &monitors)?;
     pipes.wait(&mut budget, exec)?;
     let request_delivery = join_request_writer(pipes.request);
     let stdout = join_stdout_reader(pipes.stdout)?;
     let stderr = join_stderr_reader(pipes.stderr);
-    let output = finish_miner_output(
-        exec,
-        status,
-        stdout,
-        stderr,
-        limits,
-        &noise_exceeded,
-        noise_budget.total_limit_bytes,
-    )?;
+    let output = finish_miner_output(exec, status, stdout, stderr, limits, &monitors)?;
     request_delivery?;
     Ok(output)
 }
 
 type Worker<T> = Option<std::thread::JoinHandle<T>>;
-type StdoutRead = (std::io::Result<usize>, Vec<u8>);
+
+struct PipeLimitMonitors<'a> {
+    stdout_exceeded: &'a std::sync::atomic::AtomicBool,
+    max_stdout_bytes: u64,
+    noise_exceeded: &'a std::sync::atomic::AtomicBool,
+    max_noise_bytes: u64,
+}
+
+struct StdoutRead {
+    read_error: Option<std::io::Error>,
+    bytes: Vec<u8>,
+    is_stdout_exceeded: bool,
+}
 
 struct StderrRead {
     read_error: Option<std::io::Error>,
@@ -685,13 +737,45 @@ fn join_request_writer(writer: Worker<std::io::Result<()>>) -> Result<(), crate:
 fn spawn_stdout_reader(
     pipe: Option<std::process::ChildStdout>,
     max_bytes: u64,
+    stdout_exceeded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Worker<StdoutRead> {
-    pipe.map(|pipe| {
-        let stdout_limit_bytes = max_bytes.saturating_add(1);
+    pipe.map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let outcome = pipe.take(stdout_limit_bytes).read_to_end(&mut buf);
-            (outcome, buf)
+            let mut chunk = [0_u8; STDERR_READ_CHUNK_BYTES];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => {
+                        return StdoutRead {
+                            read_error: None,
+                            bytes: buf,
+                            is_stdout_exceeded: false,
+                        };
+                    }
+                    Ok(count) => {
+                        let next_len = (buf.len() as u64).saturating_add(count as u64);
+                        if next_len > max_bytes {
+                            stdout_exceeded.store(true, std::sync::atomic::Ordering::Release);
+                            return StdoutRead {
+                                read_error: None,
+                                bytes: buf,
+                                is_stdout_exceeded: true,
+                            };
+                        }
+                        if let Some(slice) = chunk.get(..count) {
+                            buf.extend_from_slice(slice);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        return StdoutRead {
+                            read_error: Some(error),
+                            bytes: buf,
+                            is_stdout_exceeded: false,
+                        };
+                    }
+                }
+            }
         })
     })
 }
@@ -701,7 +785,11 @@ fn join_stdout_reader(reader: Worker<StdoutRead>) -> Result<StdoutRead, crate::C
         Some(handle) => handle
             .join()
             .map_err(|_| crate::CliError::Message("stdout reader thread panicked".to_owned())),
-        None => Ok((Ok(0), Vec::new())),
+        None => Ok(StdoutRead {
+            read_error: None,
+            bytes: Vec::new(),
+            is_stdout_exceeded: false,
+        }),
     }
 }
 
@@ -737,6 +825,7 @@ fn spawn_stderr_reader(
                             buf.extend_from_slice(slice);
                         }
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => {
                         return StderrRead {
                             read_error: Some(error),
@@ -769,18 +858,33 @@ fn noise_budget_exceeded_message(exec: &str, max_noise_bytes: u64) -> String {
     format!("miner {exec:?} stderr exceeded noise budget (--max-noise-bytes {max_noise_bytes})")
 }
 
+fn stdout_budget_exceeded_message(exec: &str, max_bytes: u64) -> String {
+    format!("miner {exec:?} stdout exceeded maxBytes ({max_bytes})")
+}
+
 fn wait_for_miner_exit(
     child: &mut std::process::Child,
     exec: &str,
     budget: &mut PollBudget,
-    noise_exceeded: &std::sync::atomic::AtomicBool,
-    max_noise_bytes: u64,
+    monitors: &PipeLimitMonitors<'_>,
 ) -> Result<std::process::ExitStatus, crate::CliError> {
     loop {
-        if noise_exceeded.load(std::sync::atomic::Ordering::Acquire) {
+        if monitors
+            .noise_exceeded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err(crate::CliError::Message(crate::child_cleanup_message(
                 child,
-                noise_budget_exceeded_message(exec, max_noise_bytes),
+                noise_budget_exceeded_message(exec, monitors.max_noise_bytes),
+            )));
+        }
+        if monitors
+            .stdout_exceeded
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(crate::CliError::Message(crate::child_cleanup_message(
+                child,
+                stdout_budget_exceeded_message(exec, monitors.max_stdout_bytes),
             )));
         }
         match child.try_wait() {
@@ -808,18 +912,33 @@ fn finish_miner_output(
     stdout: StdoutRead,
     stderr: StderrRead,
     limits: &mneme_core::miner::Limits,
-    noise_exceeded: &std::sync::atomic::AtomicBool,
-    max_noise_bytes: u64,
+    monitors: &PipeLimitMonitors<'_>,
 ) -> Result<MinerExecutionOutput, crate::CliError> {
-    if stderr.is_noise_exceeded || noise_exceeded.load(std::sync::atomic::Ordering::Acquire) {
+    if stderr.is_noise_exceeded
+        || monitors
+            .noise_exceeded
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err(crate::CliError::Message(noise_budget_exceeded_message(
             exec,
-            max_noise_bytes,
+            monitors.max_noise_bytes,
         )));
     }
-    let (stdout_read, stdout_bytes) = stdout;
-    stdout_read
-        .map_err(|error| crate::CliError::Message(format!("reading miner stdout: {error}")))?;
+    if stdout.is_stdout_exceeded
+        || monitors
+            .stdout_exceeded
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(crate::CliError::Message(stdout_budget_exceeded_message(
+            exec,
+            monitors.max_stdout_bytes,
+        )));
+    }
+    if let Some(error) = stdout.read_error {
+        return Err(crate::CliError::Message(format!(
+            "reading miner stdout: {error}"
+        )));
+    }
     if !status.success() {
         return Err(miner_exit_error(exec, status, stderr));
     }
@@ -828,7 +947,7 @@ fn finish_miner_output(
             "reading miner stderr: {error}"
         )));
     }
-    let stdout_text = decode_miner_stdout(exec, stdout_bytes, limits.max_bytes)?;
+    let stdout_text = decode_miner_stdout(exec, stdout.bytes, limits.max_bytes)?;
     Ok(MinerExecutionOutput {
         stdout_text,
         stderr_bytes: stderr.bytes,

@@ -7,8 +7,17 @@ const DUAL_GRAPH_COVERAGE_SCHEMA: &str = "mneme.dual-graph-coverage.v1";
 const DUAL_GRAPH_ASSET_KEY_SCHEMA: &str = "mneme.dual-graph-asset-key.v1";
 
 const DEFAULT_COVERAGE_MAX_WORK: u64 = 100_000;
+const MIN_COVERAGE_MAX_WORK: u64 = 1;
+const MAX_COVERAGE_MAX_WORK: u64 = 10_000_000;
+
 const DEFAULT_COVERAGE_MAX_TIME_MS: u128 = 2_000;
+const MIN_COVERAGE_MAX_TIME_MS: u128 = 1;
+const MAX_COVERAGE_MAX_TIME_MS: u128 = 600_000;
+
 const DEFAULT_COVERAGE_MAX_ROWS: usize = 1_000;
+const MIN_COVERAGE_MAX_ROWS: usize = 1;
+const MAX_COVERAGE_MAX_ROWS: usize = 1_000_000;
+
 const DEFAULT_COVERAGE_MAX_SUPPORTS_PER_FACT: usize = 8;
 const DEFAULT_COVERAGE_MAX_RECURSION_DEPTH: usize = 32;
 
@@ -34,13 +43,13 @@ pub(crate) struct CoverageArgs {
     /// Optional workspace revision hex to pin; defaults to the current head.
     #[arg(long = "at-revision")]
     at_revision: Option<String>,
-    /// Maximum Datalog evaluation work units.
+    /// Maximum Datalog evaluation work units (`1..=10_000_000`).
     #[arg(long)]
     max_work: Option<u64>,
-    /// Maximum Datalog evaluation wall-clock time in milliseconds.
+    /// Maximum Datalog evaluation wall-clock time in milliseconds (`1..=600_000`).
     #[arg(long)]
     max_time_ms: Option<u128>,
-    /// Maximum result rows per Datalog relation.
+    /// Maximum result rows per Datalog relation (`1..=1_000_000`).
     #[arg(long)]
     max_rows: Option<usize>,
     /// Print structured JSON (`mneme.dual-graph-coverage.v1`).
@@ -101,7 +110,7 @@ pub(crate) fn run_command(command: Command) -> Result<std::process::ExitCode, cr
 fn run_coverage(args: CoverageArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let scope = crate::parse_scope_id(&args.scope)?;
     let pinned_revision = super::parse_optional_revision(args.at_revision.as_deref())?;
-    let limits = coverage_limits(&args);
+    let limits = coverage_limits(&args)?;
     let mut workspace = super::open_read_only_workspace(&args.root)?;
     let access = mneme_memory::Access::Operator;
     let report = match pinned_revision {
@@ -146,14 +155,32 @@ fn run_asset_key(args: AssetKeyArgs) -> Result<std::process::ExitCode, crate::Cl
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn coverage_limits(args: &CoverageArgs) -> mneme_datalog::Limits {
-    mneme_datalog::Limits {
-        max_work: args.max_work.unwrap_or(DEFAULT_COVERAGE_MAX_WORK),
-        max_time_ms: args.max_time_ms.unwrap_or(DEFAULT_COVERAGE_MAX_TIME_MS),
-        max_result_rows: args.max_rows.unwrap_or(DEFAULT_COVERAGE_MAX_ROWS),
+fn coverage_limits(args: &CoverageArgs) -> Result<mneme_datalog::Limits, crate::CliError> {
+    let max_work = args.max_work.unwrap_or(DEFAULT_COVERAGE_MAX_WORK);
+    if !(MIN_COVERAGE_MAX_WORK..=MAX_COVERAGE_MAX_WORK).contains(&max_work) {
+        return Err(crate::CliError::Message(format!(
+            "--max-work must be within {MIN_COVERAGE_MAX_WORK}..={MAX_COVERAGE_MAX_WORK} (got {max_work})"
+        )));
+    }
+    let max_time_ms = args.max_time_ms.unwrap_or(DEFAULT_COVERAGE_MAX_TIME_MS);
+    if !(MIN_COVERAGE_MAX_TIME_MS..=MAX_COVERAGE_MAX_TIME_MS).contains(&max_time_ms) {
+        return Err(crate::CliError::Message(format!(
+            "--max-time-ms must be within {MIN_COVERAGE_MAX_TIME_MS}..={MAX_COVERAGE_MAX_TIME_MS} (got {max_time_ms})"
+        )));
+    }
+    let max_result_rows = args.max_rows.unwrap_or(DEFAULT_COVERAGE_MAX_ROWS);
+    if !(MIN_COVERAGE_MAX_ROWS..=MAX_COVERAGE_MAX_ROWS).contains(&max_result_rows) {
+        return Err(crate::CliError::Message(format!(
+            "--max-rows must be within {MIN_COVERAGE_MAX_ROWS}..={MAX_COVERAGE_MAX_ROWS} (got {max_result_rows})"
+        )));
+    }
+    Ok(mneme_datalog::Limits {
+        max_work,
+        max_time_ms,
+        max_result_rows,
         max_supports_per_fact: DEFAULT_COVERAGE_MAX_SUPPORTS_PER_FACT,
         max_recursion_depth: DEFAULT_COVERAGE_MAX_RECURSION_DEPTH,
-    }
+    })
 }
 
 fn coverage_report_json(
