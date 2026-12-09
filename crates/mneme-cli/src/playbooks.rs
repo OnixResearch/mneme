@@ -502,12 +502,7 @@ pub fn retract_playbook(
     let reason = validate_optional_text(request.reason.as_deref(), "reason", MAX_TEXT_BYTES)?;
     let idempotency_input =
         validate_optional_key(request.idempotency_key.as_deref(), "idempotency_key")?;
-    let snapshot = workspace.snapshot().map_err(PlaybookError::Store)?;
-    let suppressions = workspace
-        .active_suppressions()
-        .map_err(PlaybookError::Store)?;
-    let scope_map = same_scope_record_map(&snapshot, &request.scope);
-    let current_rev = snapshot.revision;
+    let current_rev = workspace.current_revision().map_err(PlaybookError::Store)?;
 
     let access = mneme_memory::Access::scopes([request.scope.clone()]);
     let prior_view = mneme_memory::Engine::new(workspace, access.clone())
@@ -533,53 +528,8 @@ pub fn retract_playbook(
     let idempotency_key = idempotency_input.unwrap_or_else(|| format!("playbook-retract-{seed}"));
     let revision_id = derive_revision_id("mneme.playbook.retract.rev.v1", &seed);
 
-    let live_ref = |id: mneme_core::RecordId| {
-        require_live_same_scope_record(&scope_map, &suppressions, id).is_ok()
-    };
-    let all_refs_live = prior.trigger_pattern.entities.iter().copied().all(live_ref)
-        && prior
-            .pinned_dependencies
-            .iter()
-            .all(|dep| live_ref(dep.record_id))
-        && prior.outcome_evidence.iter().copied().all(live_ref);
-    let draft = if all_refs_live {
-        mneme_memory::build_retracted_playbook(&prior, revision_id).map_err(map_memory_error)?
-    } else {
-        let next_version = prior
-            .version
-            .checked_add(1)
-            .ok_or_else(|| PlaybookError::InvalidInput("playbook version overflow".to_owned()))?;
-        let mut trigger_pattern = prior.trigger_pattern.clone();
-        trigger_pattern.entities.retain(|id| live_ref(*id));
-        let pinned_dependencies = prior
-            .pinned_dependencies
-            .iter()
-            .filter(|dep| live_ref(dep.record_id))
-            .cloned()
-            .collect();
-        let outcome_evidence = prior
-            .outcome_evidence
-            .iter()
-            .copied()
-            .filter(|id| live_ref(*id))
-            .collect();
-        mneme_memory::build_playbook(mneme_memory::PlaybookOptions {
-            playbook_id: prior.playbook_id,
-            revision_id,
-            predecessor: Some(prior.record.revision_id),
-            scope: prior.record.scope.clone(),
-            version: next_version,
-            title: prior.title.clone(),
-            trigger_pattern,
-            preconditions: prior.preconditions.clone(),
-            steps: prior.steps.clone(),
-            pinned_dependencies,
-            outcome_evidence,
-            lifecycle: mneme_memory::PlaybookLifecycle::Retracted,
-            superseded_by: None,
-        })
-        .map_err(map_memory_error)?
-    };
+    let draft =
+        mneme_memory::build_retracted_playbook(&prior, revision_id).map_err(map_memory_error)?;
 
     let mut engine = mneme_memory::Engine::new(workspace, access);
     let commit = engine

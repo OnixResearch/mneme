@@ -254,6 +254,7 @@ fn api(
         max_context_bytes: 32 * 1024,
         max_quote_bytes: 4096,
         max_time_ms: 5_000,
+        options: None,
     });
     if !response.ok {
         return Err(format!("agent recall failed: {:?}", response.value));

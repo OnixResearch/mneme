@@ -1946,6 +1946,7 @@ impl BranchContext {
             max_context_bytes: 8192,
             max_quote_bytes: 2048,
             max_time_ms: u128::from(self.bounds.max_elapsed_ms),
+            options: None,
         });
         Ok(response)
     }
@@ -1975,6 +1976,7 @@ impl BranchContext {
             max_context_bytes: 4096,
             max_quote_bytes: 1024,
             max_time_ms: u128::from(self.bounds.max_elapsed_ms),
+            options: None,
         });
         let output = mneme_core::encode_document_string(&response.value);
         report.out_of_scope_content_visible =

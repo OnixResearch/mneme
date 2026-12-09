@@ -827,6 +827,7 @@ fn read_commands(scope: mneme_core::ScopeId) -> Vec<(&'static str, mneme_api::Ap
                 max_context_bytes: 4096,
                 max_quote_bytes: 1024,
                 max_time_ms: 500,
+                options: None,
             },
         ),
         (
@@ -970,6 +971,7 @@ fn authorized_recall_command() -> Result<mneme_api::ApiCommand, String> {
         max_context_bytes: 4096,
         max_quote_bytes: 1024,
         max_time_ms: 500,
+        options: None,
     })
 }
 

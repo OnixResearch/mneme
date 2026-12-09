@@ -352,6 +352,7 @@ impl Space {
                 max_context_bytes: 4096,
                 max_quote_bytes: 1024,
                 max_time_ms: 2_000,
+                options: None,
             });
         if !response.ok {
             return Err(format!("agent recall failed: {:?}", response.value));
