@@ -20,6 +20,8 @@ pub(super) const TOOL_BITEMPORAL_DIFF: &str = "mneme_bitemporal_diff";
 /// Whether `name` is one of this module's typed domain tools.
 pub(super) fn is_tool(name: &str) -> bool {
     mneme_cli::branches::mcp::is_tool(name)
+        || mneme_cli::playbooks::mcp::is_tool(name)
+        || mneme_cli::watches::mcp::is_tool(name)
         || matches!(
             name,
             TOOL_WORKSPACE_QUERY
@@ -32,7 +34,7 @@ pub(super) fn is_tool(name: &str) -> bool {
         )
 }
 
-/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, branch, and indexed metadata tools.
+/// JSON Schemas advertised by `tools/list` for Global-Workspace, DSL, diff, branch, playbook, watch, and indexed metadata tools.
 pub(super) fn tools() -> Vec<serde_json::Value> {
     let mut all = vec![
         workspace_query_tool(),
@@ -44,6 +46,12 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         bitemporal_diff_tool(),
     ];
     all.extend(mneme_cli::branches::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Required,
+    ));
+    all.extend(mneme_cli::playbooks::mcp::tools(
+        mneme_cli::branches::mcp::ScopeRequirement::Required,
+    ));
+    all.extend(mneme_cli::watches::mcp::tools(
         mneme_cli::branches::mcp::ScopeRequirement::Required,
     ));
     all
@@ -114,6 +122,12 @@ fn execute_call(
     if mneme_cli::branches::mcp::is_tool(name) {
         return run_branch_tool(session_path, cache, name, arguments);
     }
+    if mneme_cli::playbooks::mcp::is_tool(name) {
+        return run_playbook_tool(session_path, cache, name, arguments);
+    }
+    if mneme_cli::watches::mcp::is_tool(name) {
+        return run_watch_tool(session_path, cache, name, arguments);
+    }
     let object = arguments
         .as_object()
         .ok_or_else(|| mneme_api::ApiError::invalid("arguments must be a JSON object"))?;
@@ -143,6 +157,47 @@ fn run_branch_tool(
         let workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
         mneme_cli::branches::mcp::execute_read(&workspace, &call)?
     };
+    Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
+}
+
+fn run_playbook_tool(
+    session_path: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<FramedReply, mneme_api::ApiError> {
+    let call = mneme_cli::playbooks::mcp::parse_call(
+        name,
+        Some(arguments),
+        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
+    )?;
+    let local_session = mneme_api::LocalSession::load(session_path)?;
+    local_session.authorize(&call.scope)?;
+    let reply = if call.is_write() {
+        let mut workspace = open_workspace(&local_session.workspace_root, cache)?;
+        mneme_cli::playbooks::mcp::execute_write(&mut workspace, &local_session.principal, &call)?
+    } else {
+        let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
+        mneme_cli::playbooks::mcp::execute_read(&mut workspace, &call)?
+    };
+    Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
+}
+
+fn run_watch_tool(
+    session_path: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<FramedReply, mneme_api::ApiError> {
+    let call = mneme_cli::watches::mcp::parse_call(
+        name,
+        Some(arguments),
+        mneme_cli::branches::mcp::ScopeBinding::ExplicitRequired,
+    )?;
+    let local_session = mneme_api::LocalSession::load(session_path)?;
+    local_session.authorize(&call.request.scope)?;
+    let mut workspace = open_read_only_workspace(&local_session.workspace_root, cache)?;
+    let reply = mneme_cli::watches::mcp::execute_read(&mut workspace, &call)?;
     Ok(FramedReply(Ok(super::tool_result(&reply.text, !reply.ok))))
 }
 

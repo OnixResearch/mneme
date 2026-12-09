@@ -40,12 +40,14 @@ mod memorycmd;
 mod minercmd;
 mod modelconfig;
 mod pagescmd;
+mod playbookcmd;
 mod prologcmd;
 mod readercmd;
 mod relationscmd;
 mod researchcmd;
 mod revisecmd;
 mod synccmd;
+mod watchcmd;
 mod workspacecmd;
 
 #[derive(Parser)]
@@ -82,6 +84,16 @@ enum Command {
     Branch {
         #[command(subcommand)]
         command: branchcmd::Command,
+    },
+    /// Versioned procedural playbooks with deterministic dependency invalidation.
+    Playbook {
+        #[command(subcommand)]
+        command: playbookcmd::Command,
+    },
+    /// Prospective memory DBSP watch subscriptions and bounded delta polling.
+    Watch {
+        #[command(subcommand)]
+        command: watchcmd::Command,
     },
     /// Durable workspace coordination.
     Workspace {
@@ -1118,6 +1130,8 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Direction { command } => directioncmd::run(command),
         Command::Memory { command } => memorycmd::run(command),
         Command::Branch { command } => branchcmd::run(command),
+        Command::Playbook { command } => playbookcmd::run(command),
+        Command::Watch { command } => watchcmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),

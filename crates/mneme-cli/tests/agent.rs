@@ -1462,8 +1462,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         .collect();
     assert_eq!(
         names.len(),
-        29,
-        "generic/image/capability plus twenty-six typed/domain/branch/reasoning tools"
+        34,
+        "generic/image/capability plus thirty-one typed/domain/branch/playbook/watch/reasoning tools"
     );
     for name in [
         "mneme_command",
@@ -1491,6 +1491,11 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         "mneme_branch_diff",
         "mneme_branch_merge",
         "mneme_branch_abort",
+        "mneme_playbook_create",
+        "mneme_playbook_list",
+        "mneme_playbook_inspect",
+        "mneme_playbook_reverify",
+        "mneme_watch_poll",
         "mneme_compile_context",
         "mneme_blast_radius",
         "mneme_query_datalog",
@@ -1521,6 +1526,11 @@ fn assert_typed_schema_contracts(tools: &[serde_json::Value]) {
         "mneme_branch_diff",
         "mneme_branch_merge",
         "mneme_branch_abort",
+        "mneme_playbook_create",
+        "mneme_playbook_list",
+        "mneme_playbook_inspect",
+        "mneme_playbook_reverify",
+        "mneme_watch_poll",
     ] {
         let tool = typed_tool_schema(tools, name);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
