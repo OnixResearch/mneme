@@ -7,6 +7,38 @@
 
 /// Maximum number of `--topic-key-file` flags accepted by one rendezvous server.
 const MAX_TOPIC_KEY_FILES: usize = 256;
+/// Maximum number of `--bind` socket addresses accepted by one rendezvous server.
+const MAX_BIND_ADDRS: usize = 16;
+
+/// `Drop`-zeroizing guard holding loaded 32-byte topic keys until ownership
+/// transfers into [`mneme_sync::RendezvousServerConfig`].
+struct ZeroizingTopicKeys(Vec<[u8; super::discovery::SECRET_KEY_BYTES]>);
+
+impl ZeroizingTopicKeys {
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
+    fn push(&mut self, key: [u8; super::discovery::SECRET_KEY_BYTES]) {
+        self.0.push(key);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn take(mut self) -> Vec<[u8; super::discovery::SECRET_KEY_BYTES]> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for ZeroizingTopicKeys {
+    fn drop(&mut self) {
+        for key in &mut self.0 {
+            super::discovery::wipe_key(key);
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -74,6 +106,11 @@ fn prepare_server(args: Args, rt: &super::SyncRuntime) -> Result<PreparedServer,
             "at most {MAX_TOPIC_KEY_FILES} --topic-key-file values"
         )));
     }
+    if args.bind_addrs.len() > MAX_BIND_ADDRS {
+        return Err(crate::CliError::Message(format!(
+            "at most {MAX_BIND_ADDRS} --bind values"
+        )));
+    }
     if args.topic_key_files.is_empty() && args.allowlist.is_none() {
         return Err(crate::CliError::Message(
             "rendezvous server requires at least one --topic-key-file or an explicit --allowlist"
@@ -94,7 +131,7 @@ fn prepare_server(args: Args, rt: &super::SyncRuntime) -> Result<PreparedServer,
             .with_relay(relay_preference);
     if !topic_keys.is_empty() {
         config = config
-            .with_allowed_topic_keys(topic_keys)
+            .with_allowed_topic_keys(topic_keys.take())
             .map_err(super::sync_error)?;
     }
     if let Some(shared) = allowlist {
@@ -128,19 +165,12 @@ fn prepare_server(args: Args, rt: &super::SyncRuntime) -> Result<PreparedServer,
 
 fn load_topic_keys(
     paths: &[std::path::PathBuf],
-) -> Result<(Vec<[u8; super::discovery::SECRET_KEY_BYTES]>, Vec<String>), crate::CliError> {
-    let mut keys = Vec::with_capacity(paths.len());
+) -> Result<(ZeroizingTopicKeys, Vec<String>), crate::CliError> {
+    let mut keys = ZeroizingTopicKeys::with_capacity(paths.len());
     let mut tags = Vec::with_capacity(paths.len());
     for path in paths {
-        let key = match super::discovery::load_secret_key_32("topic key", path) {
-            Ok(key) => key,
-            Err(error) => {
-                for loaded in &mut keys {
-                    super::discovery::wipe_key(loaded);
-                }
-                return Err(crate::CliError::Message(error));
-            }
-        };
+        let key = super::discovery::load_secret_key_32("topic key", path)
+            .map_err(crate::CliError::Message)?;
         tags.push(super::discovery::topic_tag_prefix(&key));
         keys.push(key);
     }
@@ -257,4 +287,48 @@ async fn serve_until_stopped(prepared: PreparedServer) -> Result<(), crate::CliE
     crate::write_stdout(&format!("{ready}\n"))?;
     super::wait_for_stop(max_seconds).await?;
     server.shutdown().await.map_err(super::sync_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn prepare_server_refuses_more_than_max_bind_addrs() -> TestResult {
+        let rt = super::super::runtime().map_err(|error| error.to_string())?;
+        let bind_addrs =
+            vec![std::net::SocketAddr::from(([127, 0, 0, 1], 0)); MAX_BIND_ADDRS.saturating_add(1)];
+        let args = Args {
+            topic_key_files: Vec::new(),
+            allowlist: None,
+            identity: None,
+            bind_addrs,
+            no_relay: true,
+            relay: super::super::relay::Options::default(),
+            max_ttl_secs: None,
+            max_clock_skew_secs: None,
+            max_peers_per_response: None,
+            max_seconds: None,
+            ready_file: None,
+        };
+        let error = match prepare_server(args, &rt) {
+            Ok(_) => return Err("excess --bind values must fail closed".into()),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("at most 16 --bind values"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn zeroizing_topic_keys_transfers_and_empties_guard_on_take() {
+        let key = [0x5a_u8; super::super::discovery::SECRET_KEY_BYTES];
+        let mut guard = ZeroizingTopicKeys::with_capacity(1);
+        assert!(guard.is_empty());
+        guard.push(key);
+        assert!(!guard.is_empty());
+        let taken = guard.take();
+        assert_eq!(taken, vec![key]);
+    }
 }
