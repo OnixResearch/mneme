@@ -536,6 +536,10 @@ impl super::Vault {
                     remaining.push(*conflicted);
                 }
                 Err(error) => {
+                    // `save_source` may have advanced the ledger before a
+                    // publication or cleanup failure; refresh `reads` so
+                    // subsequent conflicts never compare against a stale head.
+                    needs_refresh = true;
                     remaining.push(Conflicted {
                         conflict,
                         comparison: Err(error.to_string()),
@@ -628,15 +632,22 @@ impl super::Vault {
                         mneme_notes::vault::sync::merge::Outcome::Conflict {
                             merged_preview,
                             conflicts: raw_hunks,
-                        } => (
-                            Some(merge::ThreeWayConflict {
-                                ancestor_revision: ancestor.revision,
-                                ancestor_digest: ancestor.digest,
-                                merged_preview,
-                                hunks: merge::into_hunk_conflicts(raw_hunks),
-                            }),
-                            None,
-                        ),
+                        } => {
+                            let hunks = merge::into_hunk_conflicts(
+                                &ancestor.text,
+                                &merged_preview,
+                                raw_hunks,
+                            );
+                            (
+                                Some(merge::ThreeWayConflict {
+                                    ancestor_revision: ancestor.revision,
+                                    ancestor_digest: ancestor.digest,
+                                    merged_preview,
+                                    hunks,
+                                }),
+                                None,
+                            )
+                        }
                         mneme_notes::vault::sync::merge::Outcome::Refused(refusal) => (
                             None,
                             Some(merge::MergeFallback::MergeRefused(merge::describe_refusal(
@@ -685,13 +696,18 @@ impl super::Vault {
         let entry = detached
             .entry()
             .ok_or_else(|| stale_review(&conflict.copy))?;
-        let verify_copy = match entry.read()? {
-            mneme_store::payload::WorkingEntry::Regular(bytes) if digest(&bytes) == copy_digest => {
+        let verify_copy = match entry.read() {
+            Ok(mneme_store::payload::WorkingEntry::Regular(bytes))
+                if digest(&bytes) == copy_digest =>
+            {
                 Ok(())
             }
-            mneme_store::payload::WorkingEntry::Regular(_)
-            | mneme_store::payload::WorkingEntry::Absent
-            | mneme_store::payload::WorkingEntry::NotRegular => Err(stale_review(&conflict.copy)),
+            Ok(
+                mneme_store::payload::WorkingEntry::Regular(_)
+                | mneme_store::payload::WorkingEntry::Absent
+                | mneme_store::payload::WorkingEntry::NotRegular,
+            ) => Err(stale_review(&conflict.copy)),
+            Err(error) => Err(error.into()),
         };
         if let Err(error) = verify_copy {
             return Err(restore_copy(entry, error));

@@ -51,12 +51,16 @@ pub struct HunkConflict {
     pub ancestor_line_start: u64,
     /// Ancestor line just past the conflicting span, zero-based.
     pub ancestor_line_end: u64,
-    /// Shared ancestor lines in this span.
+    /// Ancestor lines in this span.
     pub ancestor_lines: Vec<String>,
     /// Local (this device's) lines in this span.
     pub local_lines: Vec<String>,
     /// Remote (conflict copy's) lines in this span.
     pub remote_lines: Vec<String>,
+    /// Exact byte start of this hunk's marker block inside [`ThreeWayConflict::merged_preview`].
+    pub preview_byte_start: u64,
+    /// Exact byte end of this hunk's marker block inside [`ThreeWayConflict::merged_preview`].
+    pub preview_byte_end: u64,
 }
 
 /// Per-hunk resolution choice for structured three-way conflict review.
@@ -90,8 +94,9 @@ pub struct ThreeWayConflict {
 
 impl ThreeWayConflict {
     /// Resolve every overlapping hunk in [`Self::merged_preview`] according to
-    /// `choices` (one choice per hunk in ancestor order), preserving all
-    /// cleanly merged non-overlapping regions byte-for-byte.
+    /// `choices` (one choice per hunk in ancestor order), slicing at the exact
+    /// recorded byte spans and preserving all cleanly merged non-overlapping
+    /// regions byte-for-byte.
     pub fn resolve_hunks(&self, choices: &[HunkChoice]) -> Result<String, String> {
         if choices.len() != self.hunks.len() {
             return Err(format!(
@@ -101,28 +106,43 @@ impl ThreeWayConflict {
             ));
         }
         let ending = detect_marker_ending(&self.merged_preview);
-        let mut output = String::with_capacity(self.merged_preview.len());
+        let preview_len = self.merged_preview.len();
+        let mut output = String::with_capacity(preview_len);
         let mut cursor = 0usize;
         for (hunk, choice) in self.hunks.iter().zip(choices) {
-            let marker_block = render_expected_block(hunk, ending);
-            let Some(remaining) = self.merged_preview.get(cursor..) else {
-                return Err("three-way preview cursor out of bounds".to_owned());
-            };
-            let Some(offset) = remaining.find(&marker_block) else {
+            let start = usize::try_from(hunk.preview_byte_start).map_err(|_| {
+                format!(
+                    "hunk {} byte start overflows host address space",
+                    hunk.index
+                )
+            })?;
+            let end = usize::try_from(hunk.preview_byte_end).map_err(|_| {
+                format!("hunk {} byte end overflows host address space", hunk.index)
+            })?;
+            if start < cursor
+                || start > end
+                || end > preview_len
+                || !self.merged_preview.is_char_boundary(start)
+                || !self.merged_preview.is_char_boundary(end)
+            {
                 return Err(format!(
-                    "could not locate structured conflict hunk {} in merge preview",
+                    "hunk {} byte span {start}..{end} is invalid for merge preview",
                     hunk.index
                 ));
-            };
-            output.push_str(&remaining[..offset]);
-            append_hunk_choice(&mut output, hunk, choice);
-            cursor = cursor
-                .saturating_add(offset)
-                .saturating_add(marker_block.len());
+            }
+            let expected_block = render_expected_block(hunk, ending);
+            if self.merged_preview[start..end] != expected_block {
+                return Err(format!(
+                    "hunk {} marker span did not match expected conflict block",
+                    hunk.index
+                ));
+            }
+            output.push_str(&self.merged_preview[cursor..start]);
+            let has_tail = end < preview_len;
+            append_hunk_choice(&mut output, hunk, choice, ending, has_tail);
+            cursor = end;
         }
-        if let Some(tail) = self.merged_preview.get(cursor..) {
-            output.push_str(tail);
-        }
+        output.push_str(&self.merged_preview[cursor..]);
         Ok(output)
     }
 }
@@ -159,25 +179,134 @@ pub(super) enum AncestorLookup {
     ForgottenOrErased,
 }
 
+/// Maximum candidate line-boundary positions recorded when disambiguating
+/// duplicate diff3 prose in one merge preview.
+const MAX_SPAN_CANDIDATES: usize = 64;
+
+/// Lossless host-width `usize` to `u64` widening without fallible conversion.
+fn widen_usize(value: usize) -> u64 {
+    let mut bytes = [0_u8; std::mem::size_of::<u64>()];
+    for (slot, byte) in bytes.iter_mut().zip(value.to_le_bytes()) {
+        *slot = byte;
+    }
+    u64::from_le_bytes(bytes)
+}
+
 /// Convert raw `mneme_notes::vault::sync::merge::ConflictHunk` items into
-/// indexed [`HunkConflict`] entries.
+/// indexed [`HunkConflict`] entries with exact line-boundary byte spans inside
+/// `merged_preview`.
+///
+/// When literal diff3-shaped prose appears earlier in the note, surrounding
+/// ancestor context lines disambiguate the real conflict block from prose.
 pub(super) fn into_hunk_conflicts(
+    ancestor_text: &str,
+    merged_preview: &str,
     raw: Vec<mneme_notes::vault::sync::merge::ConflictHunk>,
 ) -> Vec<HunkConflict> {
+    let ending = detect_marker_ending(merged_preview);
+    let ancestor_lines: Vec<&str> = ancestor_text.split_inclusive('\n').collect();
     let mut hunks = Vec::with_capacity(raw.len());
+    let mut cursor = 0usize;
     let mut index = 0u32;
     for hunk in raw {
-        hunks.push(HunkConflict {
+        let mut entry = HunkConflict {
             index,
             ancestor_line_start: hunk.base_line_start,
             ancestor_line_end: hunk.base_line_end,
             ancestor_lines: hunk.base_lines,
             local_lines: hunk.ours_lines,
             remote_lines: hunk.theirs_lines,
-        });
+            preview_byte_start: 0,
+            preview_byte_end: 0,
+        };
+        let block = render_expected_block(&entry, ending);
+        let (start, end) = locate_hunk_span(
+            merged_preview,
+            cursor,
+            &block,
+            &ancestor_lines,
+            hunk.base_line_start,
+            hunk.base_line_end,
+        );
+        entry.preview_byte_start = widen_usize(start);
+        entry.preview_byte_end = widen_usize(end);
+        cursor = end;
+        hunks.push(entry);
         index = index.saturating_add(1);
     }
     hunks
+}
+
+/// Find the line-boundary `(start, end)` byte span of `block` in
+/// `merged_preview[cursor..]`, disambiguating duplicate prose occurrences
+/// using immediate ancestor context lines before and after the hunk.
+fn locate_hunk_span(
+    merged_preview: &str,
+    cursor: usize,
+    block: &str,
+    ancestor_lines: &[&str],
+    base_start: u64,
+    base_end: u64,
+) -> (usize, usize) {
+    let mut candidates = Vec::with_capacity(MAX_SPAN_CANDIDATES);
+    let mut search_from = cursor;
+    while candidates.len() < MAX_SPAN_CANDIDATES
+        && let Some(remaining) = merged_preview.get(search_from..)
+    {
+        let Some(rel) = remaining.find(block) else {
+            break;
+        };
+        let abs = search_from.saturating_add(rel);
+        let at_line_start =
+            abs == 0 || merged_preview.as_bytes().get(abs.saturating_sub(1)) == Some(&b'\n');
+        if at_line_start {
+            candidates.push(abs);
+        }
+        search_from = abs.saturating_add(1);
+        while search_from < merged_preview.len() && !merged_preview.is_char_boundary(search_from) {
+            search_from = search_from.saturating_add(1);
+        }
+    }
+    let Some(&first_pos) = candidates.first() else {
+        return (cursor, cursor);
+    };
+    let chosen = if candidates.len() == 1 {
+        first_pos
+    } else {
+        let prev_ctx = usize::try_from(base_start)
+            .ok()
+            .and_then(|start| start.checked_sub(1))
+            .and_then(|idx| ancestor_lines.get(idx).copied());
+        let next_ctx = usize::try_from(base_end)
+            .ok()
+            .and_then(|idx| ancestor_lines.get(idx).copied());
+        let mut best_pos = first_pos;
+        let mut best_score = 0u8;
+        for &pos in &candidates {
+            let end = pos.saturating_add(block.len());
+            let mut score = 0u8;
+            if let Some(prev) = prev_ctx
+                && merged_preview
+                    .get(..pos)
+                    .is_some_and(|before| before.ends_with(prev))
+            {
+                score = score.saturating_add(2);
+            }
+            if let Some(next) = next_ctx
+                && merged_preview
+                    .get(end..)
+                    .is_some_and(|after| after.starts_with(next))
+            {
+                score = score.saturating_add(2);
+            }
+            if score >= best_score {
+                best_score = score;
+                best_pos = pos;
+            }
+        }
+        best_pos
+    };
+    (chosen, chosen.saturating_add(block.len()))
 }
 
 /// Human-readable description of a three-way merge refusal.
@@ -429,26 +558,55 @@ fn render_expected_block(hunk: &HunkConflict, ending: &str) -> String {
     out
 }
 
-fn append_hunk_choice(output: &mut String, hunk: &HunkConflict, choice: &HunkChoice) {
+fn append_hunk_choice(
+    output: &mut String,
+    hunk: &HunkConflict,
+    choice: &HunkChoice,
+    ending: &str,
+    has_tail: bool,
+) {
     match choice {
         HunkChoice::KeepLocal => {
             for line in &hunk.local_lines {
                 output.push_str(line);
+            }
+            if has_tail && !hunk.local_lines.is_empty() && !output.ends_with('\n') {
+                output.push_str(ending);
             }
         }
         HunkChoice::KeepRemote => {
             for line in &hunk.remote_lines {
                 output.push_str(line);
             }
+            if has_tail && !hunk.remote_lines.is_empty() && !output.ends_with('\n') {
+                output.push_str(ending);
+            }
         }
         HunkChoice::KeepBoth => {
             for line in &hunk.local_lines {
                 output.push_str(line);
             }
+            if !hunk.local_lines.is_empty()
+                && !hunk.remote_lines.is_empty()
+                && !output.ends_with('\n')
+            {
+                output.push_str(ending);
+            }
             for line in &hunk.remote_lines {
                 output.push_str(line);
             }
+            if has_tail
+                && (!hunk.local_lines.is_empty() || !hunk.remote_lines.is_empty())
+                && !output.ends_with('\n')
+            {
+                output.push_str(ending);
+            }
         }
-        HunkChoice::Custom(text) => output.push_str(text),
+        HunkChoice::Custom(text) => {
+            output.push_str(text);
+            if has_tail && !text.is_empty() && !output.ends_with('\n') {
+                output.push_str(ending);
+            }
+        }
     }
 }

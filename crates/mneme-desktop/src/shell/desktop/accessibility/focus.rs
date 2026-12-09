@@ -736,10 +736,12 @@ fn append_main_controls(state: &State, order: &mut Vec<FocusControl>) {
         order.push(FocusControl::SyncRefresh);
         order.push(FocusControl::SyncCheckConflicts);
         order.push(FocusControl::SyncClose);
-        order.push(FocusControl::SyncExportTicket);
-        order.push(FocusControl::SyncTicketInput);
-        order.push(FocusControl::SyncLabelInput);
-        order.push(FocusControl::SyncEnrollPeer);
+        if views::sync::status_summary(state).is_some() {
+            order.push(FocusControl::SyncExportTicket);
+            order.push(FocusControl::SyncTicketInput);
+            order.push(FocusControl::SyncLabelInput);
+            order.push(FocusControl::SyncEnrollPeer);
+        }
         return;
     }
     if state.context_tab == ContextTab::Engine {
