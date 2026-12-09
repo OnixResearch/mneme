@@ -9,8 +9,18 @@ import {
   capabilitiesCommand,
   explainCommand,
   forgetCommand,
+  mcpBranchAbortArguments,
+  mcpBranchCreateArguments,
+  mcpBranchDiffArguments,
+  mcpBranchListArguments,
+  mcpBranchMergeArguments,
   mcpCompileContextArguments,
+  mcpPlaybookCreateArguments,
+  mcpPlaybookInspectArguments,
+  mcpPlaybookListArguments,
+  mcpPlaybookReverifyArguments,
   mcpRecallArguments,
+  mcpWatchPollArguments,
   recordCommand,
   resumeCommand,
   reviseCommand,
@@ -18,8 +28,18 @@ import {
 import type {
   ExplainCommandParams,
   ForgetCommandParams,
+  McpBranchAbortParams,
+  McpBranchCreateParams,
+  McpBranchDiffParams,
+  McpBranchListParams,
+  McpBranchMergeParams,
   McpCompileContextParams,
+  McpPlaybookCreateParams,
+  McpPlaybookInspectParams,
+  McpPlaybookListParams,
+  McpPlaybookReverifyParams,
   McpRecallParams,
+  McpWatchPollParams,
   RecordCommandParams,
   ResumeCommandParams,
   ReviseCommandParams,
@@ -507,9 +527,35 @@ export class MnemeClient {
         if (c && c.kind === 'symbol') code = c.value;
         if (m && m.kind === 'string') message = m.value;
       }
+    } else if (
+      typeof outcome.decodedJson === 'object' &&
+      outcome.decodedJson !== null &&
+      !Array.isArray(outcome.decodedJson)
+    ) {
+      const obj = outcome.decodedJson as Record<string, unknown>;
+      if (typeof obj['code'] === 'string') code = obj['code'];
+      if (typeof obj['message'] === 'string') message = obj['message'];
+      else if (typeof obj['error'] === 'string') message = obj['error'];
     }
     if (code === 'denied') throw new MnemeAuthError(message);
     throw new MnemeApiError(message, code, outcome.text);
+  }
+
+  private async callJsonTool(
+    name: string,
+    args: Record<string, unknown>,
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const outcome = await this.callTool(name, args, options);
+    this.raiseOnToolError(outcome);
+    if (
+      typeof outcome.decodedJson !== 'object' ||
+      outcome.decodedJson === null ||
+      Array.isArray(outcome.decodedJson)
+    ) {
+      throw new MnemeProtocolError(`${name} reply was not a JSON object`);
+    }
+    return outcome.decodedJson as Record<string, unknown>;
   }
 
   async executeCommand(document: TaggedDocument, options: CallOptions = {}): Promise<PreservesValue> {
@@ -601,5 +647,141 @@ export class MnemeClient {
   ): Promise<PreservesValue> {
     const doc = forgetCommand({ ...params, requestId: params.requestId ?? `ts-forget-${this.allocId()}` });
     return this.executeCommand(doc, { ...options, scope: params.scope });
+  }
+
+  // --- CoW Memory Branches (`mneme_branch_*`) ---
+
+  async branchCreate(
+    params: Omit<McpBranchCreateParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpBranchCreateArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-branch-create-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_branch_create', args, { ...options, scope });
+  }
+
+  async branchList(
+    params: Omit<McpBranchListParams, 'requestId'> & { readonly requestId?: string } = {},
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpBranchListArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-branch-list-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_branch_list', args, { ...options, scope });
+  }
+
+  async branchDiff(
+    params: Omit<McpBranchDiffParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpBranchDiffArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-branch-diff-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_branch_diff', args, { ...options, scope });
+  }
+
+  async branchMerge(
+    params: Omit<McpBranchMergeParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpBranchMergeArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-branch-merge-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_branch_merge', args, { ...options, scope });
+  }
+
+  async branchAbort(
+    params: Omit<McpBranchAbortParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpBranchAbortArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-branch-abort-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_branch_abort', args, { ...options, scope });
+  }
+
+  // --- Procedural Playbooks (`mneme_playbook_*`) ---
+
+  async playbookCreate(
+    params: Omit<McpPlaybookCreateParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpPlaybookCreateArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-playbook-create-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_playbook_create', args, { ...options, scope });
+  }
+
+  async playbookList(
+    params: Omit<McpPlaybookListParams, 'requestId'> & { readonly requestId?: string } = {},
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpPlaybookListArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-playbook-list-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_playbook_list', args, { ...options, scope });
+  }
+
+  async playbookInspect(
+    params: Omit<McpPlaybookInspectParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpPlaybookInspectArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-playbook-inspect-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_playbook_inspect', args, { ...options, scope });
+  }
+
+  async playbookReverify(
+    params: Omit<McpPlaybookReverifyParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpPlaybookReverifyArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-playbook-reverify-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_playbook_reverify', args, { ...options, scope });
+  }
+
+  // --- Prospective Memory Watches (`mneme_watch_poll`) ---
+
+  async watchPoll(
+    params: Omit<McpWatchPollParams, 'requestId'> & { readonly requestId?: string },
+    options: CallOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const scope = params.scope ?? options.scope ?? this.defaultScope;
+    const args = mcpWatchPollArguments({
+      ...params,
+      scope,
+      requestId: params.requestId ?? `ts-watch-poll-${this.allocId()}`,
+    });
+    return this.callJsonTool('mneme_watch_poll', args, { ...options, scope });
   }
 }

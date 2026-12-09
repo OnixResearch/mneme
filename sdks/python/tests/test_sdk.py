@@ -42,8 +42,18 @@ from mneme_sdk import (  # noqa: E402
     explain_command,
     forget_command,
     local_ref_value,
+    mcp_branch_abort_arguments,
+    mcp_branch_create_arguments,
+    mcp_branch_diff_arguments,
+    mcp_branch_list_arguments,
+    mcp_branch_merge_arguments,
     mcp_compile_context_arguments,
+    mcp_playbook_create_arguments,
+    mcp_playbook_inspect_arguments,
+    mcp_playbook_list_arguments,
+    mcp_playbook_reverify_arguments,
     mcp_recall_arguments,
+    mcp_watch_poll_arguments,
     recall_command,
     record_command,
     resume_command,
@@ -231,6 +241,206 @@ class ContractVectorsTest(unittest.TestCase):
                 max_bytes=4096,
             ),
             tools["mneme_compile_context"],
+        )
+
+    def test_wave6_7_8_mcp_tool_builders_match_schemas(self) -> None:
+        self.assertEqual(
+            mcp_branch_create_arguments(
+                request_id="req-bc-1",
+                scope="project:alpha",
+                name="exp-branch",
+                base_revision="aa" * 16,
+                actor="tester",
+                purpose="evaluate hypothesis",
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-bc-1",
+                "scope": "project:alpha",
+                "name": "exp-branch",
+                "base_revision": "aa" * 16,
+                "actor": "tester",
+                "purpose": "evaluate hypothesis",
+            },
+        )
+        self.assertEqual(
+            mcp_branch_list_arguments(request_id="req-bl-1", scope="project:alpha", include_closed=True, limit=10),
+            {
+                "contract_version": 1,
+                "request_id": "req-bl-1",
+                "scope": "project:alpha",
+                "include_closed": True,
+                "limit": 10,
+            },
+        )
+        self.assertEqual(
+            mcp_branch_diff_arguments(request_id="req-bd-1", scope="project:alpha", branch="exp-branch", max_entries=25),
+            {
+                "contract_version": 1,
+                "request_id": "req-bd-1",
+                "scope": "project:alpha",
+                "branch": "exp-branch",
+                "max_entries": 25,
+            },
+        )
+        self.assertEqual(
+            mcp_branch_merge_arguments(
+                request_id="req-bm-1",
+                scope="project:alpha",
+                branch="exp-branch",
+                actor="tester",
+                idempotency_key="merge-1",
+                resolutions={"c1": "take-branch"},
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-bm-1",
+                "scope": "project:alpha",
+                "branch": "exp-branch",
+                "actor": "tester",
+                "idempotency_key": "merge-1",
+                "resolutions": {"c1": "take-branch"},
+            },
+        )
+        self.assertEqual(
+            mcp_branch_abort_arguments(
+                request_id="req-ba-1",
+                scope="project:alpha",
+                branch="exp-branch",
+                actor="tester",
+                reason="not needed",
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-ba-1",
+                "scope": "project:alpha",
+                "branch": "exp-branch",
+                "actor": "tester",
+                "reason": "not needed",
+            },
+        )
+        self.assertEqual(
+            mcp_playbook_create_arguments(
+                request_id="req-pc-1",
+                scope="project:alpha",
+                title="Deploy checklist",
+                steps=["run unit tests", {"instruction": "check health", "verification": "HTTP 200"}],
+                trigger_tags=["deploy.yaml"],
+                preconditions=["tests green"],
+                pin_dependencies=["11" * 16],
+                outcome_evidence=["22" * 16],
+                actor="tester",
+                idempotency_key="pb-create-1",
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-pc-1",
+                "scope": "project:alpha",
+                "title": "Deploy checklist",
+                "steps": ["run unit tests", {"instruction": "check health", "verification": "HTTP 200"}],
+                "trigger_tags": ["deploy.yaml"],
+                "preconditions": ["tests green"],
+                "pin_dependencies": ["11" * 16],
+                "outcome_evidence": ["22" * 16],
+                "actor": "tester",
+                "idempotency_key": "pb-create-1",
+            },
+        )
+        self.assertEqual(
+            mcp_playbook_list_arguments(request_id="req-pl-1", scope="project:alpha", include_inactive=True, limit=20),
+            {
+                "contract_version": 1,
+                "request_id": "req-pl-1",
+                "scope": "project:alpha",
+                "include_inactive": True,
+                "limit": 20,
+            },
+        )
+        self.assertEqual(
+            mcp_playbook_inspect_arguments(
+                request_id="req-pi-1",
+                scope="project:alpha",
+                playbook_id="33" * 16,
+                history=True,
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-pi-1",
+                "scope": "project:alpha",
+                "playbook_id": "33" * 16,
+                "history": True,
+            },
+        )
+        self.assertEqual(
+            mcp_playbook_reverify_arguments(
+                request_id="req-pr-1",
+                scope="project:alpha",
+                playbook_id="33" * 16,
+                pin_dependencies=["11" * 16],
+                outcome_evidence=["22" * 16],
+                actor="tester",
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-pr-1",
+                "scope": "project:alpha",
+                "playbook_id": "33" * 16,
+                "pin_dependencies": ["11" * 16],
+                "outcome_evidence": ["22" * 16],
+                "actor": "tester",
+            },
+        )
+        self.assertEqual(
+            mcp_watch_poll_arguments(
+                request_id="req-wp-1",
+                scope="project:alpha",
+                kind="entity-touch",
+                since_revision="aa" * 16,
+                entity_id="service",
+                max_rows=50,
+                max_fuel=1000,
+                max_delta_tuples=10,
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-wp-1",
+                "scope": "project:alpha",
+                "kind": "entity-touch",
+                "since_revision": "aa" * 16,
+                "entity_id": "service",
+                "max_rows": 50,
+                "max_fuel": 1000,
+                "max_delta_tuples": 10,
+            },
+        )
+        self.assertEqual(
+            mcp_recall_arguments(
+                request_id="req-rec-w6",
+                scope="project:alpha",
+                query="deployment notes",
+                at="2026-12-09T00:00:00Z",
+                lexical_version="bm25f-v3",
+                language_hint="en",
+                temporal_constraint={
+                    "valid_between": ("2026-01-01T00:00:00Z", "2026-12-31T23:59:59Z"),
+                },
+                relative_temporal_policy="hard-filter",
+                query_budget_bytes=4096,
+            ),
+            {
+                "contract_version": 1,
+                "request_id": "req-rec-w6",
+                "scope": "project:alpha",
+                "query": "deployment notes",
+                "at": "2026-12-09T00:00:00Z",
+                "lexical_version": "bm25f-v3",
+                "language_hint": "en",
+                "temporal_constraint": {
+                    "valid_between": ["2026-01-01T00:00:00Z", "2026-12-31T23:59:59Z"],
+                },
+                "relative_temporal_policy": "hard-filter",
+                "query_budget_bytes": 4096,
+            },
         )
 
     def test_capability_token_round_trip_and_rejection(self) -> None:
@@ -550,6 +760,16 @@ class LiveMnemedTest(unittest.TestCase):
                 pkt = authed.compile_context(task="allowed", scope="project:alpha", as_of="2026-12-09T00:00:00Z")
                 self.assertEqual(pkt["scope"], "project:alpha")
 
+                # ReadOnly capability allows read-only branch/playbook/watch queries
+                # and refuses mutating branch_create & playbook_create calls
+                self.assertEqual(authed.branch_list("project:alpha")["scope"], "project:alpha")
+                self.assertEqual(authed.playbook_list("project:alpha")["scope"], "project:alpha")
+                self.assertEqual(authed.watch_poll("project:alpha", "playbook-invalidation")["scope"], "project:alpha")
+                with self.assertRaises(MnemeAuthError):
+                    authed.branch_create("project:alpha", "denied-branch", purpose="read-only cap must fail")
+                with self.assertRaises(MnemeAuthError):
+                    authed.playbook_create("project:alpha", "denied-playbook", steps=["should fail"])
+
                 # Over-scoped on project:beta -> rejected
                 with self.assertRaises(MnemeAuthError):
                     authed.compile_context(task="overscoped", scope="project:beta", as_of="2026-12-09T00:00:00Z")
@@ -584,6 +804,224 @@ class LiveMnemedTest(unittest.TestCase):
                 )
                 with self.assertRaises(MnemeAuthError):
                     authed.compile_context(task="revoked", scope="project:alpha", as_of="2026-12-09T00:00:00Z")
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+
+    def test_wave6_7_8_branches_playbooks_watches_and_recall_live_mnemed(self) -> None:
+        mneme_bin = _find_bin("mneme")
+        mnemed_bin = _find_bin("mnemed")
+        if mneme_bin is None or mnemed_bin is None:
+            self.skipTest("mneme/mnemed binaries not built")
+
+        with tempfile.TemporaryDirectory(prefix="mneme-py-wave7-") as tmp:
+            tmp_path = Path(tmp)
+            ws_dir = tmp_path / "ws"
+            subprocess.run([str(mneme_bin), "workspace", "init", str(ws_dir)], check=True, capture_output=True)
+
+            session_path = tmp_path / "session.json"
+            session_path.write_text(
+                json.dumps(
+                    {
+                        "principal": "py-wave7-tester",
+                        "workspace_root": str(ws_dir),
+                        "scopes": ["project:alpha"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            run_dir = tmp_path / "run"
+            run_dir.mkdir(mode=0o700)
+            sock_path = run_dir / "mnemed.sock"
+
+            proc = subprocess.Popen(
+                [
+                    str(mnemed_bin),
+                    "serve",
+                    "--session",
+                    str(session_path),
+                    "--socket",
+                    str(sock_path),
+                    "--http",
+                    "127.0.0.1:0",
+                    "--http-scope",
+                    "project:alpha",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert proc.stdout is not None
+                ready = json.loads(proc.stdout.readline())
+                self.assertTrue(ready["ready"])
+                http_url = f"http://{ready['http']}"
+                token_file = Path(ready["tokenFile"])
+
+                unix_client = MnemeClient.unix(sock_path, scope="project:alpha", timeout_s=5.0)
+                http_client = MnemeClient.http(
+                    http_url,
+                    token_file=token_file,
+                    scope="project:alpha",
+                    timeout_s=5.0,
+                )
+
+                # Verify all Wave 6/7/8 MCP tools are advertised
+                tools = {t["name"] for t in http_client.list_tools()}
+                for expected_tool in (
+                    "mneme_branch_create",
+                    "mneme_branch_list",
+                    "mneme_branch_diff",
+                    "mneme_branch_merge",
+                    "mneme_branch_abort",
+                    "mneme_playbook_create",
+                    "mneme_playbook_list",
+                    "mneme_playbook_inspect",
+                    "mneme_playbook_reverify",
+                    "mneme_watch_poll",
+                ):
+                    self.assertIn(expected_tool, tools)
+
+                # Seed one episode so playbooks & Wave 6/7 recall have real workspace data
+                st = unix_client.status()
+                base_rev = st["state"]["revision"]
+                ep_id = secrets.token_hex(16)
+                ep_rev = secrets.token_hex(16)
+                ep = episode_record(
+                    record_id=ep_id,
+                    revision_id=ep_rev,
+                    scope="project:alpha",
+                    actor="py-wave7-tester",
+                    episode_type="verification",
+                    occurred_nanos=1_767_225_600_000_000_000,
+                    summary="wave7 bm25f release verification succeeded",
+                )
+                http_client.record(
+                    scope="project:alpha",
+                    base_revision=base_rev,
+                    idempotency_key="py-wave7-seed-ep",
+                    records=[ep],
+                )
+
+                # 1. CoW Branches: create -> list -> diff -> abort, plus create -> merge
+                created_branch = http_client.branch_create(
+                    "project:alpha",
+                    "exp-abort",
+                    purpose="test branch lifecycle",
+                )
+                self.assertEqual(created_branch["branch"]["name"], "exp-abort")
+                self.assertEqual(created_branch["branch"]["state"], "open")
+
+                listed_open = unix_client.branch_list("project:alpha")
+                self.assertEqual(listed_open["scope"], "project:alpha")
+                self.assertTrue(any(b["name"] == "exp-abort" for b in listed_open["branches"]))
+
+                diffed = http_client.branch_diff("project:alpha", "exp-abort")
+                self.assertEqual(diffed["branch"]["name"], "exp-abort")
+                self.assertEqual(diffed["changedCount"], 0)
+                self.assertFalse(diffed["hasConflicts"])
+                self.assertIsInstance(diffed["added"], list)
+                self.assertIsInstance(diffed["blastRadius"], list)
+
+                aborted = http_client.branch_abort("project:alpha", "exp-abort", reason="completed test")
+                self.assertTrue(aborted["aborted"])
+                self.assertEqual(aborted["name"], "exp-abort")
+                self.assertEqual(aborted["reason"], "completed test")
+
+                listed_after_abort = unix_client.branch_list("project:alpha", include_closed=False)
+                self.assertFalse(any(b["name"] == "exp-abort" for b in listed_after_abort["branches"]))
+
+                http_client.branch_create("project:alpha", "exp-merge", purpose="clean merge check")
+                merged = http_client.branch_merge("project:alpha", "exp-merge", idempotency_key="py-merge-1")
+                self.assertEqual(merged["status"], "merged")
+
+                listed_open_after_merge = unix_client.branch_list("project:alpha", include_closed=False)
+                self.assertFalse(any(b["name"] == "exp-merge" for b in listed_open_after_merge["branches"]))
+                listed_with_closed = unix_client.branch_list("project:alpha", include_closed=True)
+                self.assertTrue(
+                    any(b["name"] == "exp-merge" and b["state"] == "merged" for b in listed_with_closed["branches"])
+                )
+
+                # 2. Procedural Playbooks: create -> list -> inspect -> reverify
+                created_pb = http_client.playbook_create(
+                    "project:alpha",
+                    "Release verification runbook",
+                    trigger_tags=["scripts/release.sh"],
+                    preconditions=["workspace clean"],
+                    steps=[
+                        "Run test suite",
+                        {"instruction": "Check health endpoint", "verification": "HTTP 200 ok"},
+                    ],
+                    pin_dependencies=[ep_id],
+                    outcome_evidence=[ep_id],
+                )
+                pb_id = created_pb["playbook"]["playbookId"]
+                self.assertEqual(created_pb["playbook"]["version"], 1)
+                self.assertEqual(created_pb["playbook"]["eligibility"]["status"], "active")
+
+                pb_list = unix_client.playbook_list("project:alpha")
+                self.assertEqual(pb_list["scope"], "project:alpha")
+                self.assertTrue(any(p["playbookId"] == pb_id for p in pb_list["playbooks"]))
+
+                pb_inspected = http_client.playbook_inspect("project:alpha", pb_id, history=True)
+                self.assertEqual(pb_inspected["playbook"]["playbookId"], pb_id)
+                self.assertEqual(pb_inspected["historyCount"], 1)
+
+                pb_reverified = http_client.playbook_reverify(
+                    "project:alpha",
+                    pb_id,
+                    pin_dependencies=[ep_id],
+                    outcome_evidence=[ep_id],
+                )
+                self.assertEqual(pb_reverified["previousVersion"], 1)
+                self.assertEqual(pb_reverified["playbook"]["version"], 2)
+
+                pb_inspected_v2 = unix_client.playbook_inspect("project:alpha", pb_id, history=True)
+                self.assertEqual(pb_inspected_v2["historyCount"], 2)
+
+                # 3. Prospective Memory Watches: playbook-invalidation & entity-touch
+                watch_pb = http_client.watch_poll("project:alpha", "playbook-invalidation")
+                self.assertEqual(watch_pb["scope"], "project:alpha")
+                self.assertEqual(watch_pb["kind"], "playbook-invalidation")
+                self.assertEqual(len(watch_pb["cursorRevision"]), 32)
+                self.assertIsInstance(watch_pb["notifications"], list)
+
+                watch_et = unix_client.watch_poll(
+                    "project:alpha",
+                    "entity-touch",
+                    since_revision=watch_pb["cursorRevision"],
+                )
+                self.assertEqual(watch_et["kind"], "entity-touch")
+                self.assertEqual(watch_et["sinceRevision"], watch_pb["cursorRevision"])
+                self.assertEqual(len(watch_et["cursorRevision"]), 32)
+                self.assertIsInstance(watch_et["notifications"], list)
+
+                # 4. Wave 6/7 Recall with lexical_version="bm25f-v3" and temporal_constraint
+                planned = unix_client.recall(
+                    query="wave7 bm25f release verification",
+                    at="2026-12-09T00:00:00Z",
+                    scope="project:alpha",
+                    lexical_version="bm25f-v3",
+                    language_hint="en",
+                    temporal_constraint={
+                        "valid_between": ["2025-01-01T00:00:00Z", "2027-01-01T00:00:00Z"],
+                    },
+                    relative_temporal_policy="soft-proximity",
+                    query_budget_bytes=4096,
+                )
+                self.assertIsInstance(planned, DictVal)
+                assert isinstance(planned, DictVal)
+                data = planned.get_symbol("data")
+                self.assertIsInstance(data, DictVal)
+                assert isinstance(data, DictVal)
+                self.assertEqual(data.get_symbol("lexical-version"), StringVal("bm25f-v3"))
+                self.assertEqual(data.get_symbol("language-hint"), StringVal("en"))
+                self.assertIsInstance(data.get_symbol("query-budget"), DictVal)
+                self.assertIsInstance(data.get_symbol("temporal-plan"), DictVal)
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)
