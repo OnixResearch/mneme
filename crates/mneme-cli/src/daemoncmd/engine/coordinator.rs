@@ -149,6 +149,7 @@ enum WritePayload {
     Api(mneme_api::ApiCommand),
     Branch(mneme_cli::branches::mcp::ParsedBranchCall),
     Playbook(mneme_cli::playbooks::mcp::ParsedPlaybookCall),
+    ScopePolicyPromote(mneme_cli::scopepolicy::mcp::ParsedPromoteClaimCall),
 }
 
 /// Reply delivered from the single writer thread.
@@ -157,6 +158,7 @@ enum WriteReply {
     Api(mneme_api::CallResponse),
     Branch { text: String, ok: bool },
     Playbook { text: String, ok: bool },
+    ScopePolicy { text: String, ok: bool },
 }
 
 /// One queued mutation, the budget it must start within, the one state its
@@ -416,7 +418,7 @@ impl Daemon {
                         fence: Fence::default(),
                     };
                 }
-                Ok(WriteReply::Playbook { .. }) => {
+                Ok(WriteReply::Playbook { .. } | WriteReply::ScopePolicy { .. }) => {
                     return Answer::unfenced(&refused(&writer_unavailable()));
                 }
                 Ok(WriteReply::Api(response)) => return Answer::unfenced(&response),
@@ -472,7 +474,7 @@ impl Daemon {
                         fence: Fence::default(),
                     };
                 }
-                Ok(WriteReply::Branch { .. }) => {
+                Ok(WriteReply::Branch { .. } | WriteReply::ScopePolicy { .. }) => {
                     return Answer::unfenced(&refused(&writer_unavailable()));
                 }
                 Ok(WriteReply::Api(response)) => return Answer::unfenced(&response),
@@ -498,15 +500,59 @@ impl Daemon {
         self.core.poll_watch(admission, call, deadline)
     }
 
-    /// Execute one Wave 6 `mneme_recall` call carrying `RecallOptions` under
+    /// Execute one read-only scope-tier MCP call (`mneme_scope_tier`) under
     /// the coordinator's eligibility guard and custody fence.
-    pub(super) fn planned_recall(
+    pub(super) fn read_scope_tier(
         &self,
         admission: &Admission,
-        call: &mneme_cli::recallopts::PlannedRecallCall,
+        call: &mneme_cli::scopepolicy::mcp::ParsedScopeTierCall,
         deadline: &super::wire::Deadline,
     ) -> Answer {
-        self.core.planned_recall(admission, call, deadline)
+        self.core.read_scope_tier(admission, call, deadline)
+    }
+
+    /// Execute one mutating cross-tier promotion MCP call (`mneme_promote_claim`)
+    /// on the single serialized writer thread with cache invalidation.
+    pub(super) fn write_promote_claim(
+        &self,
+        call: &mneme_cli::scopepolicy::mcp::ParsedPromoteClaimCall,
+        deadline: &super::wire::Deadline,
+    ) -> Answer {
+        let state = std::sync::Arc::new(super::wire::Job::queued());
+        deadline.register(&state);
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let job = WriteJob {
+            scope: call.target_scope.clone(),
+            payload: WritePayload::ScopePolicyPromote(call.clone()),
+            deadline: deadline.clone(),
+            state: std::sync::Arc::clone(&state),
+            reply,
+        };
+        if let Err(refusal) = self.enqueue(job, deadline) {
+            return Answer::unfenced(&refusal);
+        }
+        loop {
+            match answer.recv_timeout(REPLY_POLL) {
+                Ok(WriteReply::ScopePolicy { text, ok }) => {
+                    return Answer {
+                        text,
+                        ok,
+                        fence: Fence::default(),
+                    };
+                }
+                Ok(WriteReply::Branch { .. } | WriteReply::Playbook { .. }) => {
+                    return Answer::unfenced(&refused(&writer_unavailable()));
+                }
+                Ok(WriteReply::Api(response)) => return Answer::unfenced(&response),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Answer::unfenced(&abandoned(&state));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if deadline.passed() => {
+                    return Answer::unfenced(&withdraw(&state));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 
     /// Canonical workspace root served by this coordinator.
@@ -543,7 +589,11 @@ impl Daemon {
         loop {
             match answer.recv_timeout(REPLY_POLL) {
                 Ok(WriteReply::Api(response)) => return response,
-                Ok(WriteReply::Branch { .. } | WriteReply::Playbook { .. }) => {
+                Ok(
+                    WriteReply::Branch { .. }
+                    | WriteReply::Playbook { .. }
+                    | WriteReply::ScopePolicy { .. },
+                ) => {
                     return refused(&writer_unavailable());
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -997,19 +1047,18 @@ impl Core {
         }
     }
 
-    /// Execute one Wave 6 `mneme_recall` call carrying `RecallOptions` under
-    /// the eligibility guard and custody check.
-    fn planned_recall(
+    /// Execute a read-only `mneme_scope_tier` lookup under the eligibility guard and custody check.
+    fn read_scope_tier(
         &self,
         admission: &Admission,
-        call: &mneme_cli::recallopts::PlannedRecallCall,
+        call: &mneme_cli::scopepolicy::mcp::ParsedScopeTierCall,
         deadline: &super::wire::Deadline,
     ) -> Answer {
         for _ in 0..MAX_OBSERVATIONS {
             if deadline.passed() {
                 return Answer::unfenced(&refused(&deadline_passed()));
             }
-            if let Ok(answer) = self.attempt_planned_recall(admission, call, deadline) {
+            if let Ok(answer) = self.attempt_read_scope_tier(admission, call, deadline) {
                 return answer;
             }
         }
@@ -1019,10 +1068,10 @@ impl Core {
         )))
     }
 
-    fn attempt_planned_recall(
+    fn attempt_read_scope_tier(
         &self,
-        admission: &Admission,
-        call: &mneme_cli::recallopts::PlannedRecallCall,
+        _admission: &Admission,
+        call: &mneme_cli::scopepolicy::mcp::ParsedScopeTierCall,
         deadline: &super::wire::Deadline,
     ) -> Result<Answer, Moved> {
         let store_failure = |failure| refused(&mneme_api::ApiError::from_store(failure));
@@ -1047,31 +1096,27 @@ impl Core {
         self.counters
             .misses
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let config = mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        );
-        let executed = mneme_store::Workspace::open_read_only_with_cache(
-            &self.root,
-            config,
-            self.cache.clone(),
-        )
-        .map_err(mneme_api::ApiError::from_store)
-        .and_then(|mut workspace| {
-            mneme_cli::recallopts::execute_planned_recall(mneme_cli::recallopts::ExecuteInput {
-                workspace: &mut workspace,
-                actor: &admission.principal,
-                access: mneme_memory::Access::scopes([admission.scope.clone()]),
-                semantic: None,
-                call,
-            })
-        });
+        let executed = mneme_cli::scopepolicy::mcp::execute_read(call);
         let (after, _) = self.sample().map_err(|_| Moved)?;
         if stamp.custody_moved(after) {
             return Err(Moved);
         }
         match executed {
-            Ok(response) => Ok(Answer::fenced(&response, fence)),
+            Ok(reply) => {
+                let over = u64::try_from(reply.text.len())
+                    .ok()
+                    .is_none_or(|length| length > MAX_ANSWER_BYTES);
+                if over {
+                    let (text, ok) = oversized();
+                    Ok(Answer { text, ok, fence })
+                } else {
+                    Ok(Answer {
+                        text: reply.text,
+                        ok: reply.ok,
+                        fence,
+                    })
+                }
+            }
             Err(error) => Ok(Answer::fenced(&refused(&error), fence)),
         }
     }
@@ -1293,6 +1338,31 @@ impl Core {
                     }
                     Err(error) => WriteReply::Api(refused(&error)),
                 },
+                WritePayload::ScopePolicyPromote(call) => {
+                    match self.admit(&call.source_scope).and_then(|source_admission| {
+                        self.admit(&call.target_scope).map(|_| source_admission)
+                    }) {
+                        Ok(admission) => {
+                            let executed = open(&self.root, &self.cache)
+                                .map_err(mneme_api::ApiError::from_store)
+                                .and_then(|mut workspace| {
+                                    mneme_cli::scopepolicy::mcp::execute_write(
+                                        &mut workspace,
+                                        &admission.principal,
+                                        &call,
+                                    )
+                                });
+                            match executed {
+                                Ok(policy_reply) => WriteReply::ScopePolicy {
+                                    text: policy_reply.text,
+                                    ok: policy_reply.ok,
+                                },
+                                Err(error) => WriteReply::Api(refused(&error)),
+                            }
+                        }
+                        Err(error) => WriteReply::Api(refused(&error)),
+                    }
+                }
             };
             self.counters
                 .writes

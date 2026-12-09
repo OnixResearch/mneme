@@ -1058,6 +1058,18 @@ pub(crate) struct RecallArgs {
     /// Optional active query byte budget override.
     #[arg(long)]
     query_budget_bytes: Option<u64>,
+    /// Optional UTF-8 byte overlap for hierarchical semantic chunking (0..=4096).
+    #[arg(long)]
+    chunk_overlap_bytes: Option<u32>,
+    /// Optional scope-isolated vector shard quantization mode (`int8`, `binary-prefilter-int8`, `float32`).
+    #[arg(long)]
+    shard_quantization: Option<String>,
+    /// Optional number of top quantized shard candidates to rescore at higher precision.
+    #[arg(long)]
+    shard_rescore_top_m: Option<u32>,
+    /// Optional shortlist width for `binary-prefilter-int8` shard search.
+    #[arg(long)]
+    shard_binary_prefilter_candidates: Option<u32>,
     /// Maximum returned candidates.
     #[arg(long, default_value_t = 8)]
     max_items: usize,
@@ -1095,6 +1107,39 @@ fn run_recall(args: RecallArgs) -> Result<std::process::ExitCode, crate::CliErro
             )));
         }
     };
+    let options = build_cli_recall_options(&args)?;
+    let session = mneme_api::LocalSession::for_scope("local-operator", &args.root, scope.clone())
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let command = mneme_api::ApiCommand::Recall {
+        request_id: "cli-memory-recall".to_owned(),
+        scope,
+        revision: None,
+        query: args.query,
+        at,
+        temporal,
+        modes: std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
+        structured: None,
+        options: Some(Box::new(options)),
+        allow_stale: true,
+        allow_fallback: true,
+        allow_partial: true,
+        include_disputed: args.include_disputed,
+        include_hypothetical: false,
+        max_items: args.max_items,
+        max_context_bytes: args.max_context_bytes,
+        max_quote_bytes: args.max_quote_bytes,
+        max_time_ms: u128::from(args.max_time_ms),
+    };
+    let response = mneme_api::ApiService::new(session).execute(&command);
+    let _is_json = args.json;
+    let plain = mneme_cli::recallopts::api_recall_plain_json(&response)
+        .map_err(crate::CliError::Message)?;
+    print(&plain)
+}
+
+fn build_cli_recall_options(
+    args: &RecallArgs,
+) -> Result<mneme_recall::RecallOptions, crate::CliError> {
     let lexical_version = mneme_cli::recallopts::parse_lexical_version(&args.lexical_version)
         .map_err(crate::CliError::Message)?;
     let language_hint = args
@@ -1114,38 +1159,55 @@ fn run_recall(args: RecallArgs) -> Result<std::process::ExitCode, crate::CliErro
             mneme_recall::HARD_MAX_QUERY_BYTES
         )));
     }
+    let chunk_overlap_bytes = args
+        .chunk_overlap_bytes
+        .map(mneme_cli::recallopts::validate_chunk_overlap_bytes)
+        .transpose()
+        .map_err(crate::CliError::Message)?;
+    let shard_search = parse_cli_shard_search(
+        args.shard_quantization.as_deref(),
+        args.shard_rescore_top_m,
+        args.shard_binary_prefilter_candidates,
+    )?;
     let temporal_constraint = parse_cli_temporal_constraint(
         args.valid_at.as_deref(),
         args.valid_between.as_deref(),
         args.recorded_between.as_deref(),
     )?;
-    let mut workspace =
-        mneme_store::Workspace::open_read_only(&args.root, crate::workspace_config())
-            .map_err(store_error)?;
-    let revision = workspace.current_revision().map_err(store_error)?;
-    let mut request =
-        mneme_recall::Request::lexical("local-operator", scope, revision, at, args.query);
-    request.temporal = temporal;
-    request.include_disputed = args.include_disputed;
-    request.max_items = args.max_items;
-    request.max_context_bytes = args.max_context_bytes;
-    request.max_quote_bytes = args.max_quote_bytes;
-    request.max_time_ms = u128::from(args.max_time_ms);
-    let options = mneme_recall::RecallOptions {
+    Ok(mneme_recall::RecallOptions {
         lexical_version,
         language_hint,
         temporal_constraint,
         relative_temporal_policy,
         query_budget_bytes: args.query_budget_bytes,
-        ..mneme_recall::RecallOptions::default()
-    };
-    let planned = mneme_recall::Service::new(&mut workspace)
-        .recall_with_options(request, options.clone())
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let _is_json = args.json;
-    print(&mneme_cli::recallopts::planned_recall_plain_json(
-        &planned, &options,
-    ))
+        chunk_overlap_bytes,
+        shard_search,
+        reranker: None,
+    })
+}
+
+fn parse_cli_shard_search(
+    quantization: Option<&str>,
+    rescore_top_m: Option<u32>,
+    binary_prefilter_candidates: Option<u32>,
+) -> Result<Option<mneme_recall::ShardSearchConfig>, crate::CliError> {
+    if quantization.is_none() && rescore_top_m.is_none() && binary_prefilter_candidates.is_none() {
+        return Ok(None);
+    }
+    let mut config = mneme_recall::ShardSearchConfig::default();
+    if let Some(text) = quantization {
+        config.mode = mneme_cli::recallopts::parse_quantization_mode(text)
+            .map_err(crate::CliError::Message)?;
+    }
+    if let Some(top_m) = rescore_top_m {
+        config.rescore_top_m = top_m;
+    }
+    if let Some(candidates) = binary_prefilter_candidates {
+        config.binary_prefilter_candidates = candidates;
+    }
+    mneme_cli::recallopts::validate_shard_search_config(&config)
+        .map_err(crate::CliError::Message)?;
+    Ok(Some(config))
 }
 
 fn parse_cli_temporal_constraint(

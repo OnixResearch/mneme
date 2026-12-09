@@ -12,4 +12,5 @@ pub mod dsl;
 pub mod globalworkspace;
 pub mod playbooks;
 pub mod recallopts;
+pub mod scopepolicy;
 pub mod watches;
