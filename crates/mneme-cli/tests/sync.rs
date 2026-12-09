@@ -903,3 +903,232 @@ fn cli_sync_normalized_flags_node_id_peer_addr_and_sigterm_shutdown() {
         serde_json::from_str(stdout(&output).trim()).expect("ready json on stdout");
     assert_eq!(serve_stdout["nodeId"], node_a);
 }
+
+const TEST_TOPIC_KEY_BYTES: usize = 32;
+const READY_POLL_ATTEMPTS: usize = 200;
+const READY_POLL_SLEEP_MS: u64 = 50;
+
+fn write_private_key_file(path: &std::path::Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("write key file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    }
+}
+
+fn wait_for_ready_json(path: &std::path::Path) -> serde_json::Value {
+    let mut ready: Option<serde_json::Value> = None;
+    for _ in 0..READY_POLL_ATTEMPTS {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            ready = Some(parsed);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(READY_POLL_SLEEP_MS));
+    }
+    ready.expect("ready file written")
+}
+
+#[test]
+fn cli_sync_private_rendezvous_end_to_end_serve_pull_and_verify() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("source");
+    let dest = dir.path().join("dest");
+    let rv_ready_file = dir.path().join("rv-ready.json");
+    let serve_ready_file = dir.path().join("serve-ready.json");
+    let source_str = source.to_str().unwrap();
+    let dest_str = dest.to_str().unwrap();
+
+    // 1. Fail-closed: `mneme sync rendezvous` without `--topic-key-file` or `--allowlist` is refused.
+    let unauthenticated = run(&["sync", "rendezvous", "--bind", "127.0.0.1:0"]);
+    assert!(!unauthenticated.status.success());
+    assert!(
+        stderr(&unauthenticated).contains("--topic-key-file"),
+        "stderr: {}",
+        stderr(&unauthenticated)
+    );
+
+    let topic_hex = mneme_core::encode_hex_bytes(&[0x91_u8; TEST_TOPIC_KEY_BYTES]);
+    let topic_key_file = dir.path().join("topic.key");
+    write_private_key_file(&topic_key_file, format!("{topic_hex}\n").as_bytes());
+    let wrong_topic_key_file = dir.path().join("wrong-topic.key");
+    write_private_key_file(&wrong_topic_key_file, &[0x22_u8; TEST_TOPIC_KEY_BYTES]);
+
+    // 2. Launch self-hosted `mneme sync rendezvous` on loopback.
+    let rv_child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "sync",
+            "rendezvous",
+            "--topic-key-file",
+            topic_key_file.to_str().unwrap(),
+            "--bind",
+            "127.0.0.1:0",
+            "--max-seconds",
+            "30",
+            "--ready-file",
+            rv_ready_file.to_str().unwrap(),
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sync rendezvous");
+
+    let rv_ready = wait_for_ready_json(&rv_ready_file);
+    let rv_ready_text = std::fs::read_to_string(&rv_ready_file).expect("read rv ready");
+    assert!(!rv_ready_text.contains(&topic_hex));
+    let rv_id = rv_ready["nodeId"].as_str().unwrap().to_owned();
+    let rv_addr = rv_ready["addrs"][0].as_str().unwrap().to_owned();
+
+    // 3. Initialize source & dest workspaces with mutual allowlist.
+    init_populated_workspace(&source);
+    let id_a = run(&["sync", "identity", source_str]);
+    assert!(id_a.status.success(), "id_a stderr: {}", stderr(&id_a));
+    let node_a = serde_json::from_str::<serde_json::Value>(&stdout(&id_a)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let id_b = run(&["sync", "identity", dest_str]);
+    assert!(id_b.status.success(), "id_b stderr: {}", stderr(&id_b));
+    let node_b = serde_json::from_str::<serde_json::Value>(&stdout(&id_b)).unwrap()["nodeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert!(
+        run(&[
+            "sync",
+            "peer",
+            "allow",
+            source_str,
+            "--peer",
+            &node_b,
+            "--label",
+            "dest",
+            "--scope",
+            "project:cedar",
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        run(&[
+            "sync",
+            "peer",
+            "allow",
+            dest_str,
+            "--peer",
+            &node_a,
+            "--label",
+            "source",
+            "--scope",
+            "project:cedar",
+        ])
+        .status
+        .success()
+    );
+
+    // 4. Launch `mneme sync serve` announcing via private rendezvous (zero public DHT/mDNS).
+    let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "sync",
+            "serve",
+            source_str,
+            "--scope",
+            "project:cedar",
+            "--discovery",
+            "private-rendezvous",
+            "--topic-key-file",
+            topic_key_file.to_str().unwrap(),
+            "--rendezvous-peer",
+            &rv_id,
+            "--rendezvous-addr",
+            &rv_addr,
+            "--max-seconds",
+            "30",
+            "--ready-file",
+            serve_ready_file.to_str().unwrap(),
+        ])
+        .current_dir(repository())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sync serve with private-rendezvous");
+
+    let serve_ready = wait_for_ready_json(&serve_ready_file);
+    assert_eq!(serve_ready["nodeId"], node_a);
+
+    // 5. Wrong topic key fails closed on pull (never discovers or falls back to public DHT).
+    let wrong_pull = run(&[
+        "sync",
+        "pull",
+        dest_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        wrong_topic_key_file.to_str().unwrap(),
+        "--rendezvous-peer",
+        &rv_id,
+        "--rendezvous-addr",
+        &rv_addr,
+    ]);
+    assert!(!wrong_pull.status.success());
+
+    // 6. Pull with matching topic key and NO `--peer-addr`: discovers source strictly via rendezvous!
+    let pull = run(&[
+        "sync",
+        "pull",
+        dest_str,
+        "--peer",
+        &node_a,
+        "--scope",
+        "project:cedar",
+        "--discovery",
+        "private-rendezvous",
+        "--topic-key-file",
+        topic_key_file.to_str().unwrap(),
+        "--rendezvous-peer",
+        &rv_id,
+        "--rendezvous-addr",
+        &rv_addr,
+    ]);
+    assert!(pull.status.success(), "pull stderr: {}", stderr(&pull));
+    let pull_json: serde_json::Value = serde_json::from_str(&stdout(&pull)).unwrap();
+    assert_eq!(pull_json["disposition"], "restored");
+    assert_eq!(pull_json["verifyHealthy"], true);
+
+    // 7. Verify synced destination workspace.
+    let verify = run(&["workspace", "verify", dest_str]);
+    assert!(
+        verify.status.success(),
+        "verify stderr: {}",
+        stderr(&verify)
+    );
+    let verify_json: serde_json::Value = serde_json::from_str(&stdout(&verify)).unwrap();
+    assert_eq!(verify_json["healthy"], true);
+
+    stop_server(&mut serve);
+
+    // 8. Graceful SIGTERM shutdown of `mneme sync rendezvous` exits 0 without leaking key.
+    let rv_pid = rustix::process::Pid::from_raw(rv_child.id() as i32).expect("valid rv pid");
+    rustix::process::kill_process(rv_pid, rustix::process::Signal::TERM).expect("send SIGTERM");
+    let rv_output = rv_child.wait_with_output().expect("wait for rv");
+    assert!(
+        rv_output.status.success(),
+        "rendezvous server failed on SIGTERM: status={:?} stderr={}",
+        rv_output.status,
+        stderr(&rv_output)
+    );
+    let rv_stdout = stdout(&rv_output);
+    assert!(!rv_stdout.contains(&topic_hex));
+    let rv_stdout_json: serde_json::Value =
+        serde_json::from_str(rv_stdout.trim()).expect("rv ready json");
+    assert_eq!(rv_stdout_json["nodeId"], rv_id);
+}

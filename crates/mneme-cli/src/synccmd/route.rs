@@ -21,6 +21,8 @@
 /// One command's resolved transport.
 pub(crate) struct TransportPlan {
     pub(crate) discovery: super::DiscoveryArg,
+    /// Validated engine discovery configuration (`BlindedDht`, `PrivateRendezvous`, etc.).
+    pub(crate) engine_discovery: mneme_sync::DiscoveryMode,
     /// The relay mode as reported: a `--relay-mode` name, or what the
     /// discovery mode implies (`default-public` or `disabled`).
     pub(crate) mode: &'static str,
@@ -32,11 +34,15 @@ pub(crate) struct TransportPlan {
     /// private-only, the relay they name failed its probes and so is not on
     /// the engine's private relay allowlist.
     pub(crate) blocked_peer_relays: Vec<iroh::RelayUrl>,
+    /// `--rendezvous-relay` URLs left out of private rendezvous server routes
+    /// because, under private-only, the relay they name failed its probes.
+    pub(crate) blocked_rendezvous_relays: Vec<iroh::RelayUrl>,
 }
 
 /// What a command asked for.
 pub(crate) struct TransportRequest<'a> {
     pub(crate) discovery: Option<super::DiscoveryArg>,
+    pub(crate) discovery_options: &'a super::discovery::DiscoveryOptions,
     pub(crate) no_relay: bool,
     pub(crate) relay: &'a super::relay::Options,
     pub(crate) peer_relays: &'a [String],
@@ -57,12 +63,19 @@ impl TransportPlan {
         let discovery = resolve_discovery(request.discovery, preference.as_ref())?;
         check_bootstrap(preference.as_ref(), request.bootstrap)?;
         let (mode, implied) = implied_selection(discovery, request.no_relay);
+        let is_relays_off =
+            preference.is_none() && implied.engine == mneme_sync::RelayPreference::Disabled;
+        let relay_constraint = if is_relays_off {
+            super::discovery::RelayConstraint::Disabled
+        } else {
+            super::discovery::RelayConstraint::Enabled(preference.as_ref())
+        };
+        let mut engine_discovery =
+            super::discovery::build_mode(discovery, request.discovery_options, relay_constraint)?;
         let peer_relays = preference
             .as_ref()
             .unwrap_or(&super::relay::Preference::DefaultPublic)
             .peer_relays(request.peer_relays)?;
-        let is_relays_off =
-            preference.is_none() && implied.engine == mneme_sync::RelayPreference::Disabled;
         if is_relays_off && !peer_relays.is_empty() {
             return Err(
                 "--peer-relay needs relays: this discovery mode or --no-relay disables them"
@@ -72,12 +85,14 @@ impl TransportPlan {
         let Some(preference) = preference else {
             return Ok(Self {
                 discovery,
+                engine_discovery,
                 mode,
                 preference: None,
                 probes: Vec::new(),
                 selection: implied,
                 peer_relays,
                 blocked_peer_relays: Vec::new(),
+                blocked_rendezvous_relays: Vec::new(),
             });
         };
         let probes = super::relay::probe_relays(
@@ -99,14 +114,21 @@ impl TransportPlan {
             peer_relays.len() <= peer_relay_count,
             "blocking a peer relay never adds one"
         );
+        let blocked_rendezvous_relays = super::discovery::finalize_private_rendezvous_relays(
+            &mut engine_discovery,
+            &preference,
+            &selection,
+        )?;
         Ok(Self {
             discovery,
+            engine_discovery,
             mode: preference.name(),
             selection,
             preference: Some(preference),
             probes,
             peer_relays,
             blocked_peer_relays,
+            blocked_rendezvous_relays,
         })
     }
 
@@ -119,7 +141,7 @@ impl TransportPlan {
 
     /// The engine discovery and relay settings.
     pub(crate) fn engine_modes(&self) -> (mneme_sync::DiscoveryMode, mneme_sync::RelayPreference) {
-        (self.discovery.into_modes().0, self.selection.engine.clone())
+        (self.engine_discovery.clone(), self.selection.engine.clone())
     }
 
     /// The explicit route to `peer`: its socket addresses and the validated
@@ -191,6 +213,8 @@ fn usable_peer_relays(
 /// The discovery mode to run. Private-only runs no ambient discovery: it
 /// defaults to `offline` and refuses `mdns` and `mdns-dht`, because both
 /// hand Iroh the peer's own relay URL, which may be a public relay.
+/// `blinded-dht` and `private-rendezvous` confine Iroh's lookup registry and
+/// are permitted under private-only.
 fn resolve_discovery(
     requested: Option<super::DiscoveryArg>,
     preference: Option<&super::relay::Preference>,
@@ -198,10 +222,14 @@ fn resolve_discovery(
     let is_private_only = preference.is_some_and(super::relay::Preference::is_private_only);
     match (requested, is_private_only) {
         (None, true) | (Some(super::DiscoveryArg::Offline), _) => Ok(super::DiscoveryArg::Offline),
+        (Some(super::DiscoveryArg::BlindedDht), _) => Ok(super::DiscoveryArg::BlindedDht),
+        (Some(super::DiscoveryArg::PrivateRendezvous), _) => {
+            Ok(super::DiscoveryArg::PrivateRendezvous)
+        }
         (Some(ambient), true) => Err(format!(
             "--relay-mode private-only refuses --discovery {}: ambient mDNS/DHT discovery can \
-             name a relay outside the private list; use --discovery offline with --peer-addr \
-             or --peer-relay",
+             name a relay outside the private list; use --discovery offline, blinded-dht, or \
+             private-rendezvous",
             discovery_name(ambient)
         )),
         (Some(requested), false) => Ok(requested),
@@ -215,6 +243,8 @@ pub(crate) fn discovery_name(discovery: super::DiscoveryArg) -> &'static str {
         super::DiscoveryArg::Mdns => "mdns",
         super::DiscoveryArg::MdnsDht => "mdns-dht",
         super::DiscoveryArg::Offline => "offline",
+        super::DiscoveryArg::BlindedDht => "blinded-dht",
+        super::DiscoveryArg::PrivateRendezvous => "private-rendezvous",
     }
 }
 
@@ -223,11 +253,10 @@ fn implied_selection(
     discovery: super::DiscoveryArg,
     no_relay: bool,
 ) -> (&'static str, super::relay::Selection) {
-    let (_, engine) = discovery.into_modes();
     let engine = if no_relay {
         mneme_sync::RelayPreference::Disabled
     } else {
-        engine
+        discovery.implied_relay()
     };
     let (mode, status) = match engine {
         mneme_sync::RelayPreference::Default => (

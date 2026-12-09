@@ -325,6 +325,20 @@ pub(super) fn is_public(url: &iroh::RelayUrl) -> bool {
     domain == PUBLIC_RELAY_DOMAIN || domain.ends_with(&format!(".{PUBLIC_RELAY_DOMAIN}"))
 }
 
+/// Validate one relay URL passed via `option` at zero-based `index`, never
+/// echoing the URL on error.
+pub(crate) fn parse_relay_url(
+    option: &'static str,
+    index: usize,
+    text: &str,
+) -> Result<iroh::RelayUrl, String> {
+    parse_url(&UrlArg {
+        option,
+        index,
+        text,
+    })
+}
+
 /// A relay URL: `http` or `https`, a host, and no credentials, query or
 /// fragment. Errors name the option and the rejected component and never
 /// repeat the URL, which may carry a password or token.
