@@ -642,6 +642,10 @@ fn project_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {
         project_epistemics_main(builder, root, state);
         return;
     }
+    if state.sync_panel.is_open() {
+        project_sync_main(builder, root, state);
+        return;
+    }
     if state.context_tab == ContextTab::Engine {
         project_engine_main(builder, root, state);
         return;
@@ -1180,6 +1184,113 @@ fn project_epistemics_main(builder: &mut TreeBuilder, root: NodeId, state: &Stat
         format!("Epistemics controls available: {command_count}"),
         NodeSpec::default(),
     );
+}
+
+fn project_sync_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {
+    let main = builder.add_child(
+        root,
+        "mneme.main",
+        Role::Main,
+        "P2P Sync and Pairing",
+        NodeSpec::landmark(),
+    );
+    builder.add_child(
+        main,
+        "mneme.sync.heading",
+        Role::Heading,
+        "P2P Sync & Pairing",
+        NodeSpec::heading(1),
+    );
+    for (control, label) in [
+        (FocusControl::SyncRefresh, "Refresh P2P sync status"),
+        (
+            FocusControl::SyncCheckConflicts,
+            "Check three-way merge conflicts",
+        ),
+        (FocusControl::SyncClose, "Close P2P sync panel"),
+        (FocusControl::SyncExportTicket, "Export pairing ticket"),
+    ] {
+        builder.add_child(
+            main,
+            control.semantic_key(),
+            Role::Button,
+            label,
+            NodeSpec::button(),
+        );
+    }
+    builder.add_child(
+        main,
+        FocusControl::SyncTicketInput.semantic_key(),
+        Role::TextInput,
+        "Pairing ticket input",
+        NodeSpec::text_input(state.sync_panel.import_ticket_input.clone()),
+    );
+    builder.add_child(
+        main,
+        FocusControl::SyncLabelInput.semantic_key(),
+        Role::TextInput,
+        "Peer label",
+        NodeSpec::text_input(state.sync_panel.import_label_input.clone()),
+    );
+    builder.add_child(
+        main,
+        FocusControl::SyncEnrollPeer.semantic_key(),
+        Role::Button,
+        "Enroll peer from ticket",
+        NodeSpec::button(),
+    );
+
+    let status_region = builder.add_child(
+        main,
+        "mneme.sync.status",
+        Role::Region,
+        "P2P sync status and forget-barrier summary",
+        NodeSpec::landmark(),
+    );
+    let summary_text = match views::sync::status_summary(state) {
+        Some(summary) => format!(
+            "Peers: {} enrolled ({} active, {} revoked) · erasure generation {} · pending three-way conflicts {}",
+            summary.enrolled_peers,
+            summary.active_peers,
+            summary.revoked_peers,
+            summary.current_erasure_generation,
+            summary.pending_three_way_conflicts,
+        ),
+        None => "No workspace P2P sync state loaded".to_owned(),
+    };
+    builder.add_child(
+        status_region,
+        "mneme.sync.status.summary",
+        Role::Label,
+        summary_text,
+        NodeSpec::default(),
+    );
+
+    let peers_list = builder.add_child(
+        main,
+        "mneme.sync.peers",
+        Role::List,
+        "Enrolled P2P peers",
+        NodeSpec::default(),
+    );
+    if let Some(p2p) = state.sync_panel.state.as_ref() {
+        for (index, peer) in p2p.peers.iter().take(MAX_CONTEXT_LIST_ITEMS).enumerate() {
+            let status = if peer.revoked { "revoked" } else { "active" };
+            let label = format!(
+                "{} ({}, {})",
+                non_empty(&peer.label, "Paired peer"),
+                peer.authority.label(),
+                status,
+            );
+            builder.add_child(
+                peers_list,
+                format!("mneme.sync.peer.{index}"),
+                Role::ListItem,
+                label,
+                NodeSpec::default(),
+            );
+        }
+    }
 }
 
 fn project_engine_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {

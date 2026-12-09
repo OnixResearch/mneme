@@ -179,6 +179,12 @@ fn text_input_focus_for(message: &Message) -> Option<FocusControl> {
         }
         Message::Cluster(cluster::Action::FilterText(_)) => Some(FocusControl::ClusterFilter),
         Message::Research(research::Event::ResultQuery(_)) => Some(FocusControl::ResearchFilter),
+        Message::P2pSync(views::sync::Action::ImportTicketInput(_)) => {
+            Some(FocusControl::SyncTicketInput)
+        }
+        Message::P2pSync(views::sync::Action::ImportLabelInput(_)) => {
+            Some(FocusControl::SyncLabelInput)
+        }
         _ => None,
     }
 }
@@ -210,6 +216,9 @@ fn is_untracked_text_input_message(message: &Message) -> bool {
             | Message::Epistemics(
                 views::epistemics::Action::ValidInput(_)
                     | views::epistemics::Action::RevisionInput(_)
+            )
+            | Message::P2pSync(
+                views::sync::Action::RelayUrlInput(_) | views::sync::Action::RendezvousPeerInput(_)
             )
             | Message::Research(
                 research::Event::Question(_)

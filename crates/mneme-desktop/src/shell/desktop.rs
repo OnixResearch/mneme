@@ -658,6 +658,7 @@ struct State {
     context_tab: ContextTab,
     direction: direction::Panel,
     epistemics: views::epistemics::Panel,
+    sync_panel: views::sync::Panel,
     /// Bounded pages of the open note's retained committed history.
     history_pages: Vec<mneme_desktop::notes::revisions::NoteHistoryPage>,
     history_page_index: usize,
@@ -1213,6 +1214,7 @@ enum Message {
     Research(research::Event),
     Direction(direction::Action),
     Epistemics(views::epistemics::Action),
+    P2pSync(views::sync::Action),
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
@@ -1787,6 +1789,7 @@ fn apply_folder_report(
 ) -> Option<String> {
     match synced {
         Ok(report) => {
+            views::sync::observe_folder_report(state, &report);
             let summary = report.summary();
             if state.compared_copy.as_ref().is_some_and(|copy| {
                 !report
@@ -2943,6 +2946,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::Direction(action) => direction::update(state, action),
         Message::Epistemics(action) => views::epistemics::update(state, action),
+        Message::P2pSync(action) => views::sync::update(state, action),
         Message::FolderOpen(_)
         | Message::InitialVaultReply(_)
         | Message::Booted { .. }
@@ -4033,6 +4037,10 @@ fn escape_running_work(state: &mut State) -> Option<iced::Task<Message>> {
 
 /// Close the inbox, graph selection or graph, then return to the result.
 fn escape_navigation(state: &mut State) -> Option<iced::Task<Message>> {
+    if state.sync_panel.is_open() {
+        state.sync_panel.close();
+        return Some(iced::Task::none());
+    }
     if state.claim_inspector.is_none() && state.navigation.is_inbox_open {
         state.navigation.is_inbox_open = false;
         return Some(iced::Task::none());

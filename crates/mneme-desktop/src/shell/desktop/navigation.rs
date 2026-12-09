@@ -442,6 +442,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     commands.extend(spelling_commands(state));
     commands.extend(bookmark_commands(state));
     commands.extend(views::epistemics::palette(state));
+    commands.extend(views::sync::palette(state));
     commands
 }
 
@@ -2269,7 +2270,8 @@ pub(super) fn after_decision(state: &mut State) {
 }
 
 /// Show the inbox and read it again.
-fn open_inbox(state: &mut State) -> iced::Task<Message> {
+pub(super) fn open_inbox(state: &mut State) -> iced::Task<Message> {
+    state.sync_panel.close();
     state.navigation.is_inbox_open = true;
     state.missing_confirmation = None;
     state.navigation.picker = None;

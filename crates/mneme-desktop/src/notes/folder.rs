@@ -10,6 +10,7 @@
 //! it with how it differs from the note, and [`super::Vault::settle_conflict`]
 //! keeps one version or both.
 
+pub mod merge;
 pub(super) mod protection;
 
 /// Directories one walk enters at most.
@@ -127,6 +128,8 @@ pub struct Report {
     pub refused: Vec<(String, String)>,
     /// Copies a file-sync tool left beside notes, in path order: not imported.
     pub conflicts: Vec<Conflicted>,
+    /// Conflict copies that merged cleanly via three-way Merkle-ancestor merge.
+    pub merged: Vec<merge::AutoMerged>,
 }
 
 /// A copy a file-sync tool left beside a note, and how it differs from the
@@ -137,6 +140,12 @@ pub struct Conflicted {
     /// The note's committed lines against the copy's, or why they were not
     /// compared.
     pub comparison: Result<Vec<mneme_notes::vault::sync::Line>, String>,
+    /// Structured three-way hunk conflicts when a retained, non-forgotten
+    /// ancestor existed and overlapping hunks remain.
+    pub three_way: Option<merge::ThreeWayConflict>,
+    /// Why three-way merge fell back to two-way conflict review when
+    /// `three_way` is absent.
+    pub merge_fallback: Option<merge::MergeFallback>,
     review: Option<ConflictReview>,
 }
 
@@ -147,6 +156,7 @@ pub struct ConflictReview {
     conflict: mneme_notes::vault::sync::Conflict,
     note: ReviewedNote,
     copy_digest: mneme_core::ContentDigest,
+    three_way: Option<merge::ThreeWayConflict>,
 }
 
 /// A missing-file decision tied to one committed note, source and generation.
@@ -180,6 +190,23 @@ struct ReviewedNote {
     generation: u64,
 }
 
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum EvaluatedConflict {
+    AutoMerged(merge::AutoMerged),
+    NeedsReview(Box<Conflicted>),
+}
+
+struct AutoMergeCommit<'a> {
+    base_revision: mneme_core::WorkspaceRevisionId,
+    original: &'a mneme_doc::DocumentView,
+    conflict: &'a mneme_notes::vault::sync::Conflict,
+    current_digest: mneme_core::ContentDigest,
+    copy_digest: mneme_core::ContentDigest,
+    ancestor_revision: mneme_core::WorkspaceRevisionId,
+    merged: &'a str,
+    hunks_applied: u64,
+}
+
 impl Conflicted {
     /// Only compared copies can be settled.
     pub fn review(&self) -> Option<&ConflictReview> {
@@ -192,10 +219,16 @@ impl ConflictReview {
     pub fn copy(&self) -> &str {
         &self.conflict.copy
     }
+
+    /// Structured three-way hunk conflicts attached to this review, if any.
+    pub fn three_way(&self) -> Option<&merge::ThreeWayConflict> {
+        self.three_way.as_ref()
+    }
 }
 
 /// What to keep of a note and the copy a file-sync tool left beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum Resolution {
     /// Keep the note as it is and delete the copy.
     KeepCurrent,
@@ -203,18 +236,23 @@ pub enum Resolution {
     UseOther,
     /// Keep the copy as a note of its own, renamed so the next sync imports it.
     KeepBoth,
+    /// Commit resolved three-way merged text onto the note, then delete the copy.
+    UseMerged(String),
 }
 
 impl Report {
     /// A status line for a sync that changed or found something, or `None`
     /// when the folder held exactly the committed notes.
     pub fn summary(&self) -> Option<String> {
-        let mut parts = Vec::with_capacity(4);
+        let mut parts = Vec::with_capacity(5);
         if self.added > 0 {
             parts.push(format!("{} new from the folder", self.added));
         }
         if self.changed > 0 {
             parts.push(format!("{} updated from the folder", self.changed));
+        }
+        if !self.merged.is_empty() {
+            parts.push(format!("{} three-way merged", self.merged.len()));
         }
         if !self.missing.is_empty() {
             parts.push(format!("{} missing from the folder", self.missing.len()));
@@ -325,13 +363,24 @@ fn io_error(error: &std::io::Error) -> crate::model::UiError {
     crate::model::UiError::Io(error.to_string())
 }
 
+/// Outcome of reviewing folder conflicts and missing files in one sync pass.
+pub(super) struct FolderReview {
+    pub(super) conflicts: Vec<Conflicted>,
+    pub(super) missing: Vec<MissingFile>,
+    pub(super) merged: Vec<merge::AutoMerged>,
+}
+
 impl super::Vault {
     pub(super) fn review_folder_changes(
         &self,
         plan: mneme_notes::vault::scan::Plan,
-    ) -> Result<(Vec<Conflicted>, Vec<MissingFile>), crate::model::UiError> {
+    ) -> Result<FolderReview, crate::model::UiError> {
         if plan.conflicts.is_empty() && plan.missing.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(FolderReview {
+                conflicts: Vec::new(),
+                missing: Vec::new(),
+                merged: Vec::new(),
+            });
         }
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
@@ -352,7 +401,13 @@ impl super::Vault {
                 })
             })
             .collect();
-        Ok((self.compare_conflicts(&reads, plan.conflicts), missing))
+        let (conflicts, merged) =
+            self.resolve_or_compare_conflicts(&mut workspace, reads, plan.conflicts);
+        Ok(FolderReview {
+            conflicts,
+            missing,
+            merged,
+        })
     }
 
     /// Restore the exact committed bytes, without writing a new ledger
@@ -424,59 +479,292 @@ impl super::Vault {
         }
     }
 
-    /// Compare conflicts against a single committed snapshot. Never attach a
-    /// token to a comparison that was unavailable or exceeded its bound.
-    fn compare_conflicts(
+    /// Evaluate conflicts against committed history: non-overlapping concurrent
+    /// edits with a retained, non-forgotten ancestor auto-merge cleanly in one
+    /// atomic commit; overlapping edits carry structured hunk conflicts; copies
+    /// without a safe ancestor fall back to two-way conflict review.
+    fn resolve_or_compare_conflicts(
         &self,
-        reads: &mneme_doc::DocumentReads,
+        workspace: &mut mneme_store::Workspace,
+        mut reads: mneme_doc::DocumentReads,
         conflicts: Vec<mneme_notes::vault::sync::Conflict>,
-    ) -> Vec<Conflicted> {
-        conflicts
+    ) -> (Vec<Conflicted>, Vec<merge::AutoMerged>) {
+        let filtered: Vec<mneme_notes::vault::sync::Conflict> = conflicts
             .into_iter()
             .filter(|item| !mneme_notes::vault::templates::is_path(&item.original))
-            .enumerate()
-            .map(|(position, conflict)| {
-                let read = if position < CONFLICT_COMPARE_LIMIT {
-                    self.compare_conflict(reads, &conflict)
-                        .map_err(|error| error.to_string())
-                } else {
-                    Err(format!(
-                        "only the first {CONFLICT_COMPARE_LIMIT} conflicts are compared"
-                    ))
-                };
-                let (comparison, review) = match read {
-                    Ok((lines, review)) => (Ok(lines), Some(review)),
-                    Err(reason) => (Err(reason), None),
-                };
-                Conflicted {
+            .collect();
+        let mut remaining = Vec::with_capacity(filtered.len());
+        let mut merged = Vec::with_capacity(filtered.len().min(CONFLICT_COMPARE_LIMIT));
+        let mut needs_refresh = false;
+        for (position, conflict) in filtered.into_iter().enumerate() {
+            if position >= CONFLICT_COMPARE_LIMIT {
+                remaining.push(Conflicted {
                     conflict,
-                    comparison,
-                    review,
+                    comparison: Err(format!(
+                        "only the first {CONFLICT_COMPARE_LIMIT} conflicts are compared"
+                    )),
+                    three_way: None,
+                    merge_fallback: None,
+                    review: None,
+                });
+                continue;
+            }
+            if needs_refresh {
+                match mneme_doc::Documents::new(workspace).current_reads() {
+                    Ok(fresh) => {
+                        reads = fresh;
+                        needs_refresh = false;
+                    }
+                    Err(error) => {
+                        remaining.push(Conflicted {
+                            conflict,
+                            comparison: Err(error.to_string()),
+                            three_way: None,
+                            merge_fallback: None,
+                            review: None,
+                        });
+                        continue;
+                    }
                 }
-            })
-            .collect()
+            }
+            match self.evaluate_conflict(workspace, &reads, &conflict) {
+                Ok(EvaluatedConflict::AutoMerged(auto_merged)) => {
+                    merged.push(auto_merged);
+                    needs_refresh = true;
+                }
+                Ok(EvaluatedConflict::NeedsReview(conflicted)) => {
+                    remaining.push(*conflicted);
+                }
+                Err(error) => {
+                    remaining.push(Conflicted {
+                        conflict,
+                        comparison: Err(error.to_string()),
+                        three_way: None,
+                        merge_fallback: None,
+                        review: None,
+                    });
+                }
+            }
+        }
+        (remaining, merged)
     }
 
-    fn compare_conflict(
+    fn evaluate_conflict(
         &self,
+        workspace: &mut mneme_store::Workspace,
         reads: &mneme_doc::DocumentReads,
         conflict: &mneme_notes::vault::sync::Conflict,
-    ) -> Result<(Vec<mneme_notes::vault::sync::Line>, ConflictReview), crate::model::UiError> {
+    ) -> Result<EvaluatedConflict, crate::model::UiError> {
         let original = self.conflict_note(reads, &conflict.original)?;
         let current = review_text(
             reads.source_bytes(original.record.record_id)?,
             &conflict.original,
         )?;
-        let note = ReviewedNote::of(reads, &original, digest(current.as_bytes()));
+        let current_digest = digest(current.as_bytes());
+        let note = ReviewedNote::of(reads, &original, current_digest);
         let other = review_text(working_bytes(&self.root, &conflict.copy)?, &conflict.copy)?;
-        Ok((
-            mneme_notes::vault::sync::compare(&current, &other),
-            ConflictReview {
-                conflict: conflict.clone(),
-                note,
-                copy_digest: digest(other.as_bytes()),
+        let copy_digest = digest(other.as_bytes());
+
+        let ancestor = merge::find_shared_ancestor(workspace, &self.scope, reads, &original)?;
+        let (three_way, merge_fallback) = match ancestor {
+            merge::AncestorLookup::NoPriorRevision => {
+                (None, Some(merge::MergeFallback::NoPriorAncestor))
+            }
+            merge::AncestorLookup::ForgottenOrErased => {
+                (None, Some(merge::MergeFallback::AncestorForgottenOrErased))
+            }
+            merge::AncestorLookup::Found(ancestor) => {
+                if ancestor.text == current || ancestor.text == other {
+                    (
+                        None,
+                        Some(merge::MergeFallback::NotConcurrent(
+                            "only one side diverged from the shared ancestor".to_owned(),
+                        )),
+                    )
+                } else {
+                    let input = mneme_notes::vault::sync::merge::Input {
+                        base: &ancestor.text,
+                        ours: &current,
+                        theirs: &other,
+                        limits: mneme_notes::vault::sync::merge::Limits::DEFAULT,
+                    };
+                    match mneme_notes::vault::sync::merge::three_way(input) {
+                        mneme_notes::vault::sync::merge::Outcome::Clean {
+                            merged,
+                            hunks_applied,
+                        } => {
+                            if merged.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
+                                (
+                                    None,
+                                    Some(merge::MergeFallback::MergeRefused(
+                                        "merged note exceeds the source bound".to_owned(),
+                                    )),
+                                )
+                            } else if let Err(reason) = self.require_note_draft_free(
+                                original.record.record_id,
+                                &conflict.original,
+                            ) {
+                                (
+                                    None,
+                                    Some(merge::MergeFallback::NotConcurrent(reason.to_string())),
+                                )
+                            } else {
+                                let auto_merged = self.commit_auto_merge(
+                                    workspace,
+                                    AutoMergeCommit {
+                                        base_revision: reads.snapshot().revision,
+                                        original: &original,
+                                        conflict,
+                                        current_digest,
+                                        copy_digest,
+                                        ancestor_revision: ancestor.revision,
+                                        merged: &merged,
+                                        hunks_applied,
+                                    },
+                                )?;
+                                return Ok(EvaluatedConflict::AutoMerged(auto_merged));
+                            }
+                        }
+                        mneme_notes::vault::sync::merge::Outcome::Conflict {
+                            merged_preview,
+                            conflicts: raw_hunks,
+                        } => (
+                            Some(merge::ThreeWayConflict {
+                                ancestor_revision: ancestor.revision,
+                                ancestor_digest: ancestor.digest,
+                                merged_preview,
+                                hunks: merge::into_hunk_conflicts(raw_hunks),
+                            }),
+                            None,
+                        ),
+                        mneme_notes::vault::sync::merge::Outcome::Refused(refusal) => (
+                            None,
+                            Some(merge::MergeFallback::MergeRefused(merge::describe_refusal(
+                                refusal,
+                            ))),
+                        ),
+                    }
+                }
+            }
+        };
+
+        let review = ConflictReview {
+            conflict: conflict.clone(),
+            note,
+            copy_digest,
+            three_way: three_way.clone(),
+        };
+        Ok(EvaluatedConflict::NeedsReview(Box::new(Conflicted {
+            conflict: conflict.clone(),
+            comparison: Ok(mneme_notes::vault::sync::compare(&current, &other)),
+            three_way,
+            merge_fallback,
+            review: Some(review),
+        })))
+    }
+
+    fn commit_auto_merge(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        commit: AutoMergeCommit<'_>,
+    ) -> Result<merge::AutoMerged, crate::model::UiError> {
+        let AutoMergeCommit {
+            base_revision,
+            original,
+            conflict,
+            current_digest,
+            copy_digest,
+            ancestor_revision,
+            merged,
+            hunks_applied,
+        } = commit;
+        check_working_digest(&self.root, &conflict.original, current_digest)?;
+        let mut detached =
+            mneme_store::payload::quarantine_working_file(&self.root, &conflict.copy)?;
+        detached.keep();
+        let entry = detached
+            .entry()
+            .ok_or_else(|| stale_review(&conflict.copy))?;
+        let verify_copy = match entry.read()? {
+            mneme_store::payload::WorkingEntry::Regular(bytes) if digest(&bytes) == copy_digest => {
+                Ok(())
+            }
+            mneme_store::payload::WorkingEntry::Regular(_)
+            | mneme_store::payload::WorkingEntry::Absent
+            | mneme_store::payload::WorkingEntry::NotRegular => Err(stale_review(&conflict.copy)),
+        };
+        if let Err(error) = verify_copy {
+            return Err(restore_copy(entry, error));
+        }
+        let merged_bytes = merged.as_bytes();
+        let merged_digest = digest(merged_bytes);
+        let save_result = mneme_doc::Documents::new(workspace).save_source(
+            mneme_doc::ImportRequest {
+                actor: self.actor.clone(),
+                scope: self.scope.clone(),
+                base_revision,
+                idempotency_key: format!(
+                    "ui-threeway-{base_revision}-{}-{merged_digest}",
+                    original.record.record_id
+                ),
+                document_id: Some(original.record.record_id),
+                path: conflict.original.clone(),
+                title: Some(original.title.clone()),
+                policy: super::import_policy(),
+                render_config: super::import_render_config(),
             },
-        ))
+            merged_bytes,
+        );
+        let saved = match save_result {
+            Ok(saved) => saved,
+            Err(error) => return Err(restore_copy(entry, error.into())),
+        };
+        if !saved.publications.iter().any(|outcome| {
+            outcome.path == conflict.original
+                && outcome.state == mneme_store::PublicationState::Published
+        }) {
+            return Err(restore_copy(
+                entry,
+                crate::model::UiError::Conflict(
+                    "three-way merge was committed but not published; the conflict copy was kept"
+                        .to_owned(),
+                ),
+            ));
+        }
+        entry.remove()?;
+        Ok(merge::AutoMerged {
+            path: conflict.original.clone(),
+            copy: conflict.copy.clone(),
+            document: saved.document_id,
+            ancestor_revision,
+            merged_revision: saved.workspace_revision,
+            hunks_applied,
+            provenance: merge::THREE_WAY_PROVENANCE,
+        })
+    }
+
+    /// Settle structured three-way conflict hunks by applying `choices` over
+    /// the reviewed three-way merge preview and committing the result atomically.
+    pub fn settle_three_way_hunks(
+        &self,
+        review: &ConflictReview,
+        choices: &[merge::HunkChoice],
+    ) -> Result<String, crate::model::UiError> {
+        let three_way = review.three_way().ok_or_else(|| {
+            crate::model::UiError::State(
+                "this conflict does not have a structured three-way merge preview".to_owned(),
+            )
+        })?;
+        let merged = three_way
+            .resolve_hunks(choices)
+            .map_err(crate::model::UiError::State)?;
+        if merged.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
+            return Err(crate::model::UiError::State(format!(
+                "merged text for {} exceeds the source bound",
+                review.conflict.original
+            )));
+        }
+        self.settle_conflict(review, Resolution::UseMerged(merged))
     }
 
     fn conflict_note(
@@ -521,22 +809,31 @@ impl super::Vault {
             self.check_reviewed_note(workspace, &conflict.original, review.note)?;
         self.require_conflict_draft_free(review)?;
         let copy = self.read_reviewed_copy(review)?;
-        let expected_note = match resolution {
+        let expected_note = match &resolution {
             Resolution::UseOther => {
                 self.save_reviewed_copy(workspace, review, base, original, &copy)?
             }
+            Resolution::UseMerged(merged) => {
+                if merged.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
+                    return Err(crate::model::UiError::State(format!(
+                        "merged text for {} exceeds the source bound",
+                        conflict.original
+                    )));
+                }
+                self.save_reviewed_copy(workspace, review, base, original, merged.as_bytes())?
+            }
             Resolution::KeepCurrent | Resolution::KeepBoth => review.note,
         };
-        let result = self.consume_reviewed_copy(workspace, review, expected_note, resolution);
-        Self::conflict_cleanup_result(resolution, result)
+        let result = self.consume_reviewed_copy(workspace, review, expected_note, &resolution);
+        Self::conflict_cleanup_result(&resolution, result)
     }
 
     fn conflict_cleanup_result(
-        resolution: Resolution,
+        resolution: &Resolution,
         result: Result<String, crate::model::UiError>,
     ) -> Result<String, crate::model::UiError> {
         match resolution {
-            Resolution::UseOther => result.map_err(|error| {
+            Resolution::UseOther | Resolution::UseMerged(_) => result.map_err(|error| {
                 crate::model::UiError::Conflict(format!(
                     "the reviewed version was saved; conflict cleanup needs attention: {error}"
                 ))
@@ -549,12 +846,19 @@ impl super::Vault {
         &self,
         review: &ConflictReview,
     ) -> Result<(), crate::model::UiError> {
-        let inventory = crate::model::views::persistence::DraftStore::new(&self.root)
-            .discover(review.note.document);
+        self.require_note_draft_free(review.note.document, &review.conflict.original)
+    }
+
+    fn require_note_draft_free(
+        &self,
+        document: mneme_core::RecordId,
+        path: &str,
+    ) -> Result<(), crate::model::UiError> {
+        let inventory =
+            crate::model::views::persistence::DraftStore::new(&self.root).discover(document);
         if !inventory.complete || !inventory.candidates.is_empty() {
             return Err(crate::model::UiError::State(format!(
-                "could not establish that {} has no unsaved changes; save or discard drafts first",
-                review.conflict.original
+                "could not establish that {path} has no unsaved changes; save or discard drafts first"
             )));
         }
         Ok(())
@@ -594,16 +898,17 @@ impl super::Vault {
         review: &ConflictReview,
         base_revision: mneme_core::WorkspaceRevisionId,
         original: mneme_doc::DocumentView,
-        copy: &[u8],
+        bytes: &[u8],
     ) -> Result<ReviewedNote, crate::model::UiError> {
+        let content_digest = digest(bytes);
         let saved = mneme_doc::Documents::new(workspace).save_source(
             mneme_doc::ImportRequest {
                 actor: self.actor.clone(),
                 scope: self.scope.clone(),
                 base_revision,
                 idempotency_key: format!(
-                    "ui-settle-{base_revision}-{}-{}",
-                    review.note.document, review.copy_digest
+                    "ui-settle-{base_revision}-{}-{content_digest}",
+                    review.note.document
                 ),
                 document_id: Some(review.note.document),
                 path: review.conflict.original.clone(),
@@ -611,7 +916,7 @@ impl super::Vault {
                 policy: super::import_policy(),
                 render_config: super::import_render_config(),
             },
-            copy,
+            bytes,
         )?;
         if !saved.publications.iter().any(|outcome| {
             outcome.path == review.conflict.original
@@ -636,7 +941,7 @@ impl super::Vault {
         workspace: &mut mneme_store::Workspace,
         review: &ConflictReview,
         expected_note: ReviewedNote,
-        resolution: Resolution,
+        resolution: &Resolution,
     ) -> Result<String, crate::model::UiError> {
         let conflict = &review.conflict;
         // Move the directory entry before the last comparison. A writer can
@@ -661,7 +966,7 @@ impl super::Vault {
     fn finish_resolution(
         &self,
         review: &ConflictReview,
-        resolution: Resolution,
+        resolution: &Resolution,
         entry: &mneme_store::payload::QuarantinedFile,
     ) -> Result<String, crate::model::UiError> {
         let conflict = &review.conflict;
@@ -685,6 +990,13 @@ impl super::Vault {
             Resolution::UseOther => {
                 entry.remove()?;
                 Ok(format!("{} now holds the other version", conflict.original))
+            }
+            Resolution::UseMerged(_) => {
+                entry.remove()?;
+                Ok(format!(
+                    "{} now holds the three-way merged version",
+                    conflict.original
+                ))
             }
             Resolution::KeepBoth => keep_both(&self.root, entry, &conflict.original),
         }
