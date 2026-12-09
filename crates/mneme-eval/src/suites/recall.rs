@@ -915,6 +915,7 @@ fn structured_coverage(case: &crate::cases::Case) -> Result<(), String> {
             max_recursion_depth: 32,
         },
         incomplete_extents: std::collections::BTreeSet::new(),
+        hydrate_citable: false,
     });
     let response = serve(&mut harness.workspace, request)?;
     let candidate = response

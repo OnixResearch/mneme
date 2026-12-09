@@ -987,6 +987,7 @@ fn structured_request(predicate: &str, limit: usize) -> mneme_recall::Structured
             max_recursion_depth: 32,
         },
         incomplete_extents: std::collections::BTreeSet::new(),
+        hydrate_citable: false,
     }
 }
 
