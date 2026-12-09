@@ -121,6 +121,25 @@ fn call_wave6_recall(
     let document = mneme_core::encode_document(&response.value);
     let text = serde_json::to_string(&document)
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
+    let max_bytes = mneme_cli::recallopts::MAX_MCP_RESPONSE_BYTES;
+    let Ok(bytes) = u64::try_from(text.len()) else {
+        return super::structured_tool_error(
+            mneme_api::ApiError::new(
+                mneme_api::ApiErrorCode::Limit,
+                format!("recall response exceeds maximum bounded size of {max_bytes} bytes"),
+            ),
+            server.diagnostics,
+        );
+    };
+    if bytes > max_bytes {
+        return super::structured_tool_error(
+            mneme_api::ApiError::new(
+                mneme_api::ApiErrorCode::Limit,
+                format!("recall response exceeds maximum bounded size of {max_bytes} bytes"),
+            ),
+            server.diagnostics,
+        );
+    }
     Ok(super::tool_result(&text, !response.ok))
 }
 

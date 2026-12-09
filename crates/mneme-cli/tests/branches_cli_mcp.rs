@@ -1756,3 +1756,503 @@ fn agent_stdio_mcp_supports_branch_tools_scope_isolation_and_wave6_recall() -> T
 
     Ok(())
 }
+
+#[test]
+fn audit_regressions_atomic_mixed_merge_non_semantic_rejection_and_cli_budget_validation()
+-> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("ws");
+    let root_s = root.to_str().ok_or_else(|| fail("ws utf8"))?;
+    let entity_id = create_seeded_workspace(&root)?;
+    let alpha = scope("alpha")?;
+
+    // Create a branch for mixed ConcurrentRecordEdit + CompetingAssertion resolution.
+    let create_out = run_mneme(&[
+        "branch",
+        "create",
+        "--workspace",
+        root_s,
+        "--scope",
+        ALPHA,
+        "--name",
+        "mixed-atomic",
+        "--json",
+    ])?;
+    assert!(create_out.status.success());
+    let branch_hex = parse_json(&create_out.stdout)?["branch"]["branchId"]
+        .as_str()
+        .ok_or_else(|| fail("branchId"))?
+        .to_owned();
+    let branch_id =
+        mneme_store::BranchId::from_hex(&branch_hex).ok_or_else(|| fail("branch_id"))?;
+
+    // Edit the same entity record concurrently on parent AND branch, plus add
+    // distinct-ID competing assertions on `(entity_id, "cache-mode")`.
+    let base_entity = open_ws(&root)?
+        .snapshot()?
+        .records
+        .into_iter()
+        .find(|record| record.record_id == entity_id)
+        .ok_or_else(|| fail("seed entity missing"))?;
+
+    // Parent update to entity + parent assertion.
+    let mut parent_entity_payload = base_entity.payload.clone();
+    parent_entity_payload.insert(
+        mneme_core::Symbol::from("label"),
+        mneme_core::Value::string("Alpha Parent Label"),
+    );
+    let parent_entity_draft = mneme_store::RecordDraft {
+        schema_version: base_entity.schema_version,
+        kind: base_entity.kind,
+        record_id: base_entity.record_id,
+        revision_id: rev(0x81),
+        predecessor: Some(base_entity.revision_id),
+        scope: alpha.clone(),
+        payload: parent_entity_payload,
+    };
+    let mut parent_drafts = vec![parent_entity_draft];
+    parent_drafts.extend(build_claim_drafts(&ClaimDraftInput {
+        scope: &alpha,
+        subject: entity_id,
+        evidence_byte: 0x82,
+        assertion_byte: 0x83,
+        source_byte: 0x10,
+        predicate: "cache-mode",
+        value: "write-through",
+        valid_time: mneme_core::ValidTime::Unknown,
+    }));
+    {
+        let mut ws = open_ws(&root)?;
+        let mut engine = mneme_memory::Engine::new(&mut ws, mneme_memory::Access::Operator);
+        engine.commit(mneme_memory::Batch {
+            actor: "parent-author".to_owned(),
+            scope: alpha.clone(),
+            idempotency_key: "parent-mixed-commit".to_owned(),
+            records: parent_drafts,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })?;
+    }
+
+    // Branch update to same entity + competing branch assertion.
+    let mut branch_entity_payload = base_entity.payload.clone();
+    branch_entity_payload.insert(
+        mneme_core::Symbol::from("label"),
+        mneme_core::Value::string("Alpha Branch Label"),
+    );
+    let branch_entity_draft = mneme_store::RecordDraft {
+        schema_version: base_entity.schema_version,
+        kind: base_entity.kind,
+        record_id: base_entity.record_id,
+        revision_id: rev(0x84),
+        predecessor: Some(base_entity.revision_id),
+        scope: alpha.clone(),
+        payload: branch_entity_payload,
+    };
+    let mut branch_drafts = vec![branch_entity_draft];
+    branch_drafts.extend(build_claim_drafts(&ClaimDraftInput {
+        scope: &alpha,
+        subject: entity_id,
+        evidence_byte: 0x85,
+        assertion_byte: 0x86,
+        source_byte: 0x10,
+        predicate: "cache-mode",
+        value: "write-back",
+        valid_time: mneme_core::ValidTime::Unknown,
+    }));
+    open_ws(&root)?.commit_on_branch(
+        branch_id,
+        mneme_store::BranchCommitCommand {
+            actor: "branch-author".to_owned(),
+            idempotency_key: "branch-mixed-commit".to_owned(),
+            records: branch_drafts,
+            source_blobs: Vec::new(),
+        },
+    )?;
+
+    let parent_head_before = open_ws(&root)?.current_revision()?;
+
+    // m1: Reject non-semantic conflict resolution (`stale-base`) without mutating parent!
+    let bad_stale = run_mneme(&[
+        "branch",
+        "merge",
+        "--workspace",
+        root_s,
+        "--branch",
+        &branch_hex,
+        "--resolution",
+        "stale-base=take-branch",
+        "--json",
+    ])?;
+    assert!(!bad_stale.status.success());
+    assert_eq!(open_ws(&root)?.current_revision()?, parent_head_before);
+
+    // Fetch exact conflict IDs via `mneme branch diff --json`.
+    let diff_out = run_mneme(&[
+        "branch",
+        "diff",
+        "--workspace",
+        root_s,
+        "--branch",
+        &branch_hex,
+        "--json",
+    ])?;
+    assert!(diff_out.status.success());
+    let diff_json = parse_json(&diff_out.stdout)?;
+    let conflicts = diff_json["conflicts"]
+        .as_array()
+        .ok_or_else(|| fail("conflicts array"))?;
+    let concurrent_id = conflicts
+        .iter()
+        .find(|item| item["kind"] == "concurrent-record-edit")
+        .and_then(|item| item["conflictId"].as_str())
+        .ok_or_else(|| fail("missing concurrent-record-edit conflict"))?
+        .to_owned();
+    let competing_id = conflicts
+        .iter()
+        .find(|item| item["kind"] == "competing-assertion")
+        .and_then(|item| item["conflictId"].as_str())
+        .ok_or_else(|| fail("missing competing-assertion conflict"))?
+        .to_owned();
+
+    // B1/B2/B3: Atomic mixed merge (`take-branch` on same-ID edit + `mark-disputed` on competing assertion).
+    let res_concurrent = format!("{concurrent_id}=take-branch");
+    let res_competing = format!("{competing_id}=mark-disputed");
+    let merge_out = run_mneme(&[
+        "branch",
+        "merge",
+        "--workspace",
+        root_s,
+        "--branch",
+        &branch_hex,
+        "--idempotency-key",
+        "mixed-atomic-merge-1",
+        "--resolution",
+        &res_concurrent,
+        "--resolution",
+        &res_competing,
+        "--json",
+    ])?;
+    assert!(
+        merge_out.status.success(),
+        "mixed atomic merge failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&merge_out.stdout),
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    let merged_json = parse_json(&merge_out.stdout)?;
+    assert_eq!(merged_json["merged"], true);
+    assert_eq!(merged_json["policy"], "mark-disputed");
+    assert_eq!(
+        merged_json["disputedPairs"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default(),
+        1
+    );
+
+    // Verify parent state: entity carries branch's edit, both assertions are Disputed, branch is Merged.
+    let ws = open_ws(&root)?;
+    let snap = ws.snapshot()?;
+    let merged_entity = snap
+        .records
+        .iter()
+        .find(|record| record.record_id == entity_id)
+        .ok_or_else(|| fail("entity missing"))?;
+    assert_eq!(
+        merged_entity
+            .payload
+            .get("label")
+            .and_then(mneme_core::Value::as_string),
+        Some("Alpha Branch Label")
+    );
+    let parent_claim = snap
+        .records
+        .iter()
+        .find(|record| record.record_id == rid(0x83))
+        .ok_or_else(|| fail("parent claim missing"))?;
+    let branch_claim = snap
+        .records
+        .iter()
+        .find(|record| record.record_id == rid(0x86))
+        .ok_or_else(|| fail("branch claim missing"))?;
+    assert_eq!(
+        parent_claim.assertion_lifecycle(),
+        Some(mneme_core::Lifecycle::Disputed)
+    );
+    assert_eq!(
+        branch_claim.assertion_lifecycle(),
+        Some(mneme_core::Lifecycle::Disputed)
+    );
+    let meta = ws
+        .branch(branch_id)?
+        .ok_or_else(|| fail("merged branch history should persist"))?;
+    assert_eq!(meta.state, mneme_store::BranchState::Merged);
+
+    // B2 idempotent retry with identical `--idempotency-key` returns the same commit revision & sequence.
+    let replay_out = run_mneme(&[
+        "branch",
+        "merge",
+        "--workspace",
+        root_s,
+        "--branch",
+        &branch_hex,
+        "--idempotency-key",
+        "mixed-atomic-merge-1",
+        "--resolution",
+        &res_concurrent,
+        "--resolution",
+        &res_competing,
+        "--json",
+    ])?;
+    assert!(
+        replay_out.status.success(),
+        "idempotent replay failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&replay_out.stdout),
+        String::from_utf8_lossy(&replay_out.stderr)
+    );
+    let replay_json = parse_json(&replay_out.stdout)?;
+    assert_eq!(replay_json["revision"], merged_json["revision"]);
+    assert_eq!(replay_json["sequence"], merged_json["sequence"]);
+
+    // m2: CLI `--query-budget-bytes` rejects 0 and > HARD_MAX_QUERY_BYTES instead of silent clamping.
+    let zero_budget = run_mneme(&[
+        "memory",
+        "recall",
+        "--root",
+        root_s,
+        "--scope",
+        ALPHA,
+        "--query",
+        "alpha",
+        "--query-budget-bytes",
+        "0",
+    ])?;
+    assert!(!zero_budget.status.success());
+    let over_budget = run_mneme(&[
+        "memory",
+        "recall",
+        "--root",
+        root_s,
+        "--scope",
+        ALPHA,
+        "--query",
+        "alpha",
+        "--query-budget-bytes",
+        "262145",
+    ])?;
+    assert!(!over_budget.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn audit_regressions_per_scope_same_branch_name_and_mcp_caps() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("ws");
+    let root_s = root.to_str().ok_or_else(|| fail("ws utf8"))?;
+    let _entity = create_seeded_workspace(&root)?;
+
+    // M1: Two distinct scopes can independently create and manage a branch with
+    // the exact same name ("shared-draft") via CLI `--scope` and stdio MCP
+    // without collision or cross-scope existence oracle.
+    let create_a = run_mneme(&[
+        "branch",
+        "create",
+        "--workspace",
+        root_s,
+        "--scope",
+        ALPHA,
+        "--name",
+        "shared-draft",
+        "--json",
+    ])?;
+    assert!(create_a.status.success());
+    let branch_a_id = parse_json(&create_a.stdout)?["branch"]["branchId"]
+        .as_str()
+        .ok_or_else(|| fail("branch_a_id"))?
+        .to_owned();
+
+    let create_b = run_mneme(&[
+        "branch",
+        "create",
+        "--workspace",
+        root_s,
+        "--scope",
+        BETA,
+        "--name",
+        "shared-draft",
+        "--json",
+    ])?;
+    assert!(
+        create_b.status.success(),
+        "same branch name in different scope must succeed: stderr={}",
+        String::from_utf8_lossy(&create_b.stderr)
+    );
+    let branch_b_id = parse_json(&create_b.stdout)?["branch"]["branchId"]
+        .as_str()
+        .ok_or_else(|| fail("branch_b_id"))?
+        .to_owned();
+    assert_ne!(branch_a_id, branch_b_id);
+
+    // Inspect by name with `--scope` disambiguates cleanly.
+    let inspect_a = run_mneme(&[
+        "branch",
+        "inspect",
+        "--workspace",
+        root_s,
+        "--scope",
+        ALPHA,
+        "--branch",
+        "shared-draft",
+        "--json",
+    ])?;
+    assert!(inspect_a.status.success());
+    assert_eq!(
+        parse_json(&inspect_a.stdout)?["branch"]["branchId"],
+        branch_a_id
+    );
+
+    let inspect_b = run_mneme(&[
+        "branch",
+        "inspect",
+        "--workspace",
+        root_s,
+        "--scope",
+        BETA,
+        "--branch",
+        "shared-draft",
+        "--json",
+    ])?;
+    assert!(inspect_b.status.success());
+    assert_eq!(
+        parse_json(&inspect_b.stdout)?["branch"]["branchId"],
+        branch_b_id
+    );
+
+    // Open an ALPHA-only stdio MCP session and verify:
+    //  1) M1: `mneme_branch_diff` on `"shared-draft"` resolves ALPHA's branch unambiguously.
+    //  2) M2: Wave 6 `mneme_recall` rejects over-cap `max_items` with Limit error.
+    //  3) m4: `mneme_branch_merge` rejects an oversized (> 256 B) conflict ID key in `resolutions`.
+    let session_path = dir.path().join("alpha-session.json");
+    std::fs::write(
+        &session_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "principal": "alpha-agent",
+            "workspace_root": root,
+            "scopes": [ALPHA]
+        }))?,
+    )?;
+
+    let oversized_conflict_id = "c".repeat(300);
+    let mut oversized_resolutions = serde_json::Map::new();
+    oversized_resolutions.insert(
+        oversized_conflict_id,
+        serde_json::Value::String("take-branch".to_owned()),
+    );
+    let reqs = vec![
+        mcp_tool_call(
+            1,
+            "mneme_branch_diff",
+            serde_json::json!({
+                "contract_version": 1,
+                "request_id": "m1-diff-shared",
+                "scope": ALPHA,
+                "branch": "shared-draft"
+            }),
+        ),
+        mcp_tool_call(
+            2,
+            "mneme_recall",
+            serde_json::json!({
+                "contract_version": 1,
+                "request_id": "m2-over-items",
+                "scope": ALPHA,
+                "query": "alpha",
+                "at": "2026-02-01T00:00:00Z",
+                "lexical_version": "bm25f-v3",
+                "max_items": "999999"
+            }),
+        ),
+        mcp_tool_call(
+            3,
+            "mneme_branch_merge",
+            serde_json::json!({
+                "contract_version": 1,
+                "request_id": "m4-over-key",
+                "scope": ALPHA,
+                "branch": "shared-draft",
+                "resolutions": serde_json::Value::Object(oversized_resolutions)
+            }),
+        ),
+        mcp_tool_call(
+            4,
+            "mneme_branch_abort",
+            serde_json::json!({
+                "contract_version": 1,
+                "request_id": "m1-abort-shared-a",
+                "scope": ALPHA,
+                "branch": "shared-draft"
+            }),
+        ),
+    ];
+
+    let mut child = std::process::Command::new(mneme_bin())
+        .args([
+            "agent",
+            "mcp",
+            "--session",
+            session_path.to_str().ok_or_else(|| fail("session utf8"))?,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    {
+        let stdin = child.stdin.as_mut().ok_or_else(|| fail("stdin"))?;
+        for req in &reqs {
+            writeln!(stdin, "{req}")?;
+        }
+    }
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    let lines: Vec<serde_json::Value> = String::from_utf8(output.stdout)?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(lines.len(), reqs.len());
+
+    // 1. ALPHA diff resolved ALPHA's "shared-draft" cleanly.
+    assert_eq!(lines[0]["result"]["isError"], false, "{}", lines[0]);
+    assert_eq!(
+        tool_text_json(&lines[0])?["branch"]["branchId"],
+        branch_a_id
+    );
+
+    // 2. Over-cap max_items rejected fail-closed.
+    assert_eq!(lines[1]["result"]["isError"], true, "{}", lines[1]);
+
+    // 3. Oversized resolution key rejected fail-closed.
+    assert_eq!(lines[2]["result"]["isError"], true, "{}", lines[2]);
+
+    // 4. Aborting ALPHA's "shared-draft" leaves BETA's "shared-draft" intact!
+    assert_eq!(lines[3]["result"]["isError"], false, "{}", lines[3]);
+    let inspect_b_after = run_mneme(&[
+        "branch",
+        "inspect",
+        "--workspace",
+        root_s,
+        "--scope",
+        BETA,
+        "--branch",
+        "shared-draft",
+        "--json",
+    ])?;
+    assert!(inspect_b_after.status.success());
+    assert_eq!(
+        parse_json(&inspect_b_after.stdout)?["branch"]["branchId"],
+        branch_b_id
+    );
+
+    Ok(())
+}

@@ -82,6 +82,9 @@ pub(crate) struct InspectArgs {
     /// Branch 32-hex ID or exact branch name.
     #[arg(long)]
     branch: String,
+    /// Optional scope (`class:local`) to disambiguate same-named branches across scopes.
+    #[arg(long)]
+    scope: Option<String>,
     /// Emit structured JSON output.
     #[arg(long)]
     json: bool,
@@ -95,6 +98,9 @@ pub(crate) struct DiffArgs {
     /// Branch 32-hex ID or exact branch name.
     #[arg(long)]
     branch: String,
+    /// Optional scope (`class:local`) to disambiguate same-named branches across scopes.
+    #[arg(long)]
+    scope: Option<String>,
     /// Maximum records emitted per diff section (1..=256).
     #[arg(long, default_value_t = DEFAULT_DIFF_LIMIT)]
     max_entries: u32,
@@ -111,6 +117,9 @@ pub(crate) struct RebaseArgs {
     /// Branch 32-hex ID or exact branch name.
     #[arg(long)]
     branch: String,
+    /// Optional scope (`class:local`) to disambiguate same-named branches across scopes.
+    #[arg(long)]
+    scope: Option<String>,
     /// Actor attribution.
     #[arg(long, default_value = DEFAULT_ACTOR)]
     actor: String,
@@ -127,6 +136,9 @@ pub(crate) struct MergeArgs {
     /// Branch 32-hex ID or exact branch name.
     #[arg(long)]
     branch: String,
+    /// Optional scope (`class:local`) to disambiguate same-named branches across scopes.
+    #[arg(long)]
+    scope: Option<String>,
     /// Actor attribution recorded on the merge commit.
     #[arg(long, default_value = DEFAULT_ACTOR)]
     actor: String,
@@ -149,6 +161,9 @@ pub(crate) struct AbortArgs {
     /// Branch 32-hex ID or exact branch name.
     #[arg(long)]
     branch: String,
+    /// Optional scope (`class:local`) to disambiguate same-named branches across scopes.
+    #[arg(long)]
+    scope: Option<String>,
     /// Actor attribution.
     #[arg(long, default_value = DEFAULT_ACTOR)]
     actor: String,
@@ -281,12 +296,17 @@ fn run_list(args: ListArgs) -> Result<std::process::ExitCode, crate::CliError> {
 }
 
 fn run_inspect(args: InspectArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let expected_scope = args
+        .scope
+        .as_deref()
+        .map(crate::parse_scope_id)
+        .transpose()?;
     let workspace = open_read_only(&args.workspace)?;
     let inspected = branches::inspect_branch(
         &workspace,
         &InspectRequest {
             selector: args.branch,
-            expected_scope: None,
+            expected_scope,
         },
     )
     .map_err(branch_error)?;
@@ -316,12 +336,17 @@ fn run_inspect(args: InspectArgs) -> Result<std::process::ExitCode, crate::CliEr
 }
 
 fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let expected_scope = args
+        .scope
+        .as_deref()
+        .map(crate::parse_scope_id)
+        .transpose()?;
     let workspace = open_read_only(&args.workspace)?;
     let diffed = branches::diff_branch(
         &workspace,
         &DiffRequest {
             selector: args.branch,
-            expected_scope: None,
+            expected_scope,
             max_entries: args.max_entries,
         },
     )
@@ -354,12 +379,17 @@ fn run_diff(args: DiffArgs) -> Result<std::process::ExitCode, crate::CliError> {
 }
 
 fn run_rebase(args: RebaseArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let expected_scope = args
+        .scope
+        .as_deref()
+        .map(crate::parse_scope_id)
+        .transpose()?;
     let mut workspace = crate::open_workspace(&args.workspace)?;
     let rebased = branches::rebase_branch(
         &mut workspace,
         &RebaseRequest {
             selector: args.branch,
-            expected_scope: None,
+            expected_scope,
             actor: args.actor,
         },
     )
@@ -416,12 +446,17 @@ fn run_merge(args: MergeArgs) -> Result<std::process::ExitCode, crate::CliError>
             )));
         }
     }
+    let expected_scope = args
+        .scope
+        .as_deref()
+        .map(crate::parse_scope_id)
+        .transpose()?;
     let mut workspace = crate::open_workspace(&args.workspace)?;
     let outcome = merge_branch(
         &mut workspace,
         &MergeRequest {
             selector: args.branch,
-            expected_scope: None,
+            expected_scope,
             actor: args.actor,
             idempotency_key: args.idempotency_key,
             resolutions,
@@ -470,12 +505,17 @@ fn run_merge(args: MergeArgs) -> Result<std::process::ExitCode, crate::CliError>
 }
 
 fn run_abort(args: AbortArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let expected_scope = args
+        .scope
+        .as_deref()
+        .map(crate::parse_scope_id)
+        .transpose()?;
     let mut workspace = crate::open_workspace(&args.workspace)?;
     let aborted = branches::abort_branch(
         &mut workspace,
         &AbortRequest {
             selector: args.branch,
-            expected_scope: None,
+            expected_scope,
             actor: args.actor,
             reason: args.reason,
         },
