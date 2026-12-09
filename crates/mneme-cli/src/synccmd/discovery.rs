@@ -125,7 +125,7 @@ pub(crate) fn load_secret_key_32(
 }
 
 #[cfg(unix)]
-fn check_key_permissions(
+pub(super) fn check_key_permissions(
     label: &str,
     path: &std::path::Path,
     metadata: &std::fs::Metadata,
@@ -144,7 +144,7 @@ fn check_key_permissions(
 }
 
 #[cfg(not(unix))]
-fn check_key_permissions(
+pub(super) fn check_key_permissions(
     _label: &str,
     _path: &std::path::Path,
     _metadata: &std::fs::Metadata,
@@ -184,13 +184,13 @@ pub(crate) fn wipe_key(bytes: &mut [u8; SECRET_KEY_BYTES]) {
     std::hint::black_box(bytes);
 }
 
-fn wipe_vec(bytes: &mut Vec<u8>) {
+pub(super) fn wipe_vec(bytes: &mut Vec<u8>) {
     bytes.fill(0);
     std::hint::black_box(bytes.as_slice());
     bytes.clear();
 }
 
-fn wipe_string(text: &mut String) {
+pub(super) fn wipe_string(text: &mut String) {
     let mut owned = std::mem::take(text).into_bytes();
     wipe_vec(&mut owned);
 }

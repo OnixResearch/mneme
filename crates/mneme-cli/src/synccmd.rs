@@ -591,11 +591,11 @@ fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crat
 }
 
 /// Load an existing Ed25519 identity secret key read-only, or `None` when
-/// there is no key file. One read-only open answers both questions, so no
-/// identity is ever created here, even if the file vanishes concurrently. The
-/// key file must be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`],
-/// checked before its contents are trimmed or parsed; its contents are never
-/// echoed.
+/// there is no key file. One read-only `O_NOFOLLOW` open answers both
+/// questions, so no identity is ever created here, symlinks and
+/// world-accessible files are refused fail-closed, the file is capped at
+/// [`MAX_IDENTITY_FILE_BYTES`], transient secret buffers are zeroized before
+/// drop, and key contents are never echoed.
 fn load_existing_secret_key(
     path: &std::path::Path,
 ) -> Result<Option<iroh::SecretKey>, crate::CliError> {
@@ -606,7 +606,10 @@ fn load_existing_secret_key(
     };
     let opened = rustix::fs::open(
         path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
         rustix::fs::Mode::empty(),
     );
     let fd = match opened {
@@ -619,29 +622,41 @@ fn load_existing_secret_key(
     if !metadata.file_type().is_file() {
         return Err(failure(&"not a regular file"));
     }
+    discovery::check_key_permissions("identity", path, &metadata)
+        .map_err(crate::CliError::Message)?;
     let mut bytes = Vec::new();
-    file.take(MAX_IDENTITY_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| failure(&error))?;
-    let length_bytes = u64::try_from(bytes.len()).map_err(|error| failure(&error))?;
+    let read_result = file
+        .take(MAX_IDENTITY_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes);
+    if let Err(error) = read_result {
+        discovery::wipe_vec(&mut bytes);
+        return Err(failure(&error));
+    }
+    let decoded = decode_identity_secret_bytes(&bytes).map_err(|reason| failure(&reason));
+    discovery::wipe_vec(&mut bytes);
+    let mut secret = decoded?;
+    let key = iroh::SecretKey::from_bytes(&secret);
+    discovery::wipe_key(&mut secret);
+    Ok(Some(key))
+}
+
+fn decode_identity_secret_bytes(bytes: &[u8]) -> Result<[u8; discovery::SECRET_KEY_BYTES], String> {
+    let length_bytes = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
     if length_bytes > MAX_IDENTITY_FILE_BYTES {
-        return Err(failure(&format!(
-            "larger than {MAX_IDENTITY_FILE_BYTES} bytes"
-        )));
+        return Err(format!("larger than {MAX_IDENTITY_FILE_BYTES} bytes"));
     }
     debug_assert!(
         length_bytes <= MAX_IDENTITY_FILE_BYTES,
         "a larger identity file is refused above"
     );
-    let text = std::str::from_utf8(&bytes).map_err(|_| failure(&"not 64 hex characters"))?;
-    let secret = mneme_core::decode_hex_32(&text.trim().to_ascii_lowercase())
-        .map_err(|_| failure(&"not 64 hex characters"))?;
-    debug_assert_eq!(
-        text.trim().len(),
-        64,
-        "a decoded identity is 64 hex characters"
-    );
-    Ok(Some(iroh::SecretKey::from_bytes(&secret)))
+    let text = std::str::from_utf8(bytes).map_err(|_| "not 64 hex characters".to_owned())?;
+    let trimmed = text.trim();
+    let mut lower = trimmed.to_ascii_lowercase();
+    let decoded = mneme_core::decode_hex_32(&lower).map_err(|_| "not 64 hex characters".to_owned());
+    discovery::wipe_string(&mut lower);
+    let secret = decoded?;
+    debug_assert_eq!(trimmed.len(), 64, "a decoded identity is 64 hex characters");
+    Ok(secret)
 }
 
 /// The endpoint id of an existing identity key, or `None` when there is no

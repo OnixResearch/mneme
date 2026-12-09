@@ -179,9 +179,12 @@ pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError>
     let secret_key = load_ping_secret_key(&paths, identity_mode)?;
     let local_endpoint_id = secret_key.public();
     let target = resolve_ping_target(&args, &paths)?;
+    let started = crate::clock::monotonic_now();
     let timeout = std::time::Duration::from_millis(args.timeout_ms);
+    let deadline_std = started.checked_add(timeout).unwrap_or(started);
     let rt = super::runtime()?;
-    let plan = resolve_ping_plan(&rt, &args, &target, timeout)?;
+    let plan_budget = deadline_std.saturating_duration_since(crate::clock::monotonic_now());
+    let plan = resolve_ping_plan(&rt, &args, &target, plan_budget)?;
     let route = plan.peer_route(target.peer, &target.addrs);
     let allowlist = load_ping_allowlist(&paths, identity_mode, &plan, target.peer)?;
     let outcome = rt.block_on(run_ping_probe(
@@ -190,7 +193,7 @@ pub(crate) fn run(args: Args) -> Result<std::process::ExitCode, crate::CliError>
         &plan,
         target.peer,
         route,
-        timeout,
+        deadline_std,
     ))?;
     let report = ping_report_json(
         target.peer,
@@ -332,12 +335,22 @@ async fn run_ping_probe(
     plan: &super::route::TransportPlan,
     peer: iroh::EndpointId,
     route: Option<iroh::EndpointAddr>,
-    timeout: std::time::Duration,
+    deadline_std: std::time::Instant,
 ) -> PingOutcome {
-    let started = crate::clock::monotonic_now();
-    let deadline_std = started.checked_add(timeout).unwrap_or(started);
-    let ping_by_std = started
-        .checked_add(timeout.saturating_mul(PING_BUDGET_NUMERATOR) / PING_BUDGET_DENOMINATOR)
+    let now = crate::clock::monotonic_now();
+    let remaining_total = deadline_std.saturating_duration_since(now);
+    if remaining_total.is_zero() {
+        return PingOutcome::Failed {
+            status: "unreachable",
+            pings_sent: 0,
+            connected_peers: Vec::new(),
+            reason: "timed out before ping probe".to_owned(),
+        };
+    }
+    let ping_by_std = now
+        .checked_add(
+            remaining_total.saturating_mul(PING_BUDGET_NUMERATOR) / PING_BUDGET_DENOMINATOR,
+        )
         .unwrap_or(deadline_std);
     let deadline = tokio::time::Instant::from_std(deadline_std);
     let ping_by = tokio::time::Instant::from_std(ping_by_std);
@@ -472,13 +485,7 @@ fn classify_ping_error(error: &mneme_sync::Failure) -> &'static str {
         return "rejected";
     }
     let text = error.to_string().to_ascii_lowercase();
-    if text.contains("not authorized")
-        || text.contains("unauthorized")
-        || text.contains("403")
-        || text.contains("pong read:")
-        || text.contains("connection lost")
-        || text.contains("application closed")
-    {
+    if text.contains("not authorized") || text.contains("unauthorized") || text.contains("403") {
         "rejected"
     } else {
         "unreachable"
@@ -528,4 +535,33 @@ fn ping_report_json(
         json["ticketVaultId"] = serde_json::json!(vault_id);
     }
     json
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn classify_ping_error_only_marks_explicit_auth_signals_as_rejected() {
+        assert_eq!(
+            super::classify_ping_error(&mneme_sync::Failure::UnauthorizedPeer("peer".to_owned())),
+            "rejected"
+        );
+        assert_eq!(
+            super::classify_ping_error(&mneme_sync::Failure::Transport(
+                "closed 403 peer not authorized".to_owned()
+            )),
+            "rejected"
+        );
+        assert_eq!(
+            super::classify_ping_error(&mneme_sync::Failure::Protocol(
+                "pong read: read error: connection lost".to_owned()
+            )),
+            "unreachable"
+        );
+        assert_eq!(
+            super::classify_ping_error(&mneme_sync::Failure::Transport(
+                "ping connection capacity exceeded (429)".to_owned()
+            )),
+            "unreachable"
+        );
+    }
 }

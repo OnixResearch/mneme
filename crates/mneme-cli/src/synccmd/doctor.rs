@@ -872,6 +872,7 @@ async fn dial_peer(
     if matches!(ping_probe, PingProbe::Run) {
         let remaining = connect_by_std.saturating_duration_since(crate::clock::monotonic_now());
         dial.ping = Some(super::ping::execute_ping_on_node(&node, peer, remaining).await);
+        dial.observed = dial.observed.combine(observe(&node, None));
     }
     if tokio::time::timeout_at(deadline, node.shutdown())
         .await

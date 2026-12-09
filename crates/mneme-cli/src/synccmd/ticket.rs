@@ -98,8 +98,8 @@ fn run_mint(args: MintArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let paths = super::sync_paths(&args.root, args.state_dir.clone());
     let scopes = parse_ticket_scopes(&args.scopes)?;
     let (pairing_discovery, relay_pref, endpoint_relays) = resolve_mint_transport(&args)?;
-    let endpoint_id = load_or_init_endpoint_id(&paths)?;
     let vault_id = super::resolve_cli_vault_id(&args.root, &paths)?;
+    let endpoint_id = load_existing_ticket_endpoint_id(&paths)?;
     let endpoint = build_endpoint_addr(endpoint_id, &args.addrs, &endpoint_relays);
     let issued_at = super::current_epoch_secs()?;
 
@@ -176,8 +176,10 @@ pub(super) fn decode_for_workspace(
 /// Derive effective CLI transport flags from a validated ticket when the caller
 /// omitted explicit `--discovery`, `--no-relay`, or `--relay-mode`.
 ///
-/// Explicit CLI flags always win, so `--relay-mode private-only` and `--no-relay`
-/// remain strictly authoritative over any ticket contents.
+/// Explicit CLI flags always win: `--relay-mode private-only`, `--no-relay`,
+/// and any explicit no-relay `--discovery` (`offline`, `mdns`, `blinded-dht`,
+/// `private-rendezvous`) prevent a ticket from enabling relays or triggering
+/// outbound relay probes.
 pub(super) fn effective_transport(
     ticket: &mneme_sync::VaultPairingTicket,
     cli_discovery: Option<super::DiscoveryArg>,
@@ -188,7 +190,15 @@ pub(super) fn effective_transport(
     let (no_relay, relay) = match relay_flag {
         RelayOverride::NoRelay => (true, cli_relay.clone()),
         RelayOverride::ExplicitMode => (false, cli_relay.clone()),
-        RelayOverride::FromTicket => relay_default_from_ticket(&ticket.relay),
+        RelayOverride::FromTicket => {
+            let cli_disables_relays = cli_discovery
+                .is_some_and(|mode| mode.implied_relay() == mneme_sync::RelayPreference::Disabled);
+            if cli_disables_relays {
+                (true, super::relay::Options::default())
+            } else {
+                relay_default_from_ticket(&ticket.relay)
+            }
+        }
     };
     EffectiveTransport {
         discovery,
@@ -239,7 +249,7 @@ fn relay_default_from_ticket(relay: &mneme_sync::RelayPreference) -> (bool, supe
         mneme_sync::RelayPreference::Custom(url) => (
             false,
             super::relay::Options {
-                relay_mode: Some(super::relay::ModeArg::PrivatePreferred),
+                relay_mode: Some(super::relay::ModeArg::PrivateOnly),
                 relay_urls: vec![url.to_string()],
             },
         ),
@@ -296,15 +306,17 @@ pub(super) fn ticket_summary_json(ticket: &mneme_sync::VaultPairingTicket) -> se
     })
 }
 
-fn load_or_init_endpoint_id(
+fn load_existing_ticket_endpoint_id(
     paths: &mneme_sync::SyncPaths,
 ) -> Result<iroh::EndpointId, crate::CliError> {
-    if let Some(existing) = super::load_existing_endpoint_id(&paths.identity_path())? {
-        return Ok(existing);
+    let key_path = paths.identity_path();
+    match super::load_existing_endpoint_id(&key_path)? {
+        Some(existing) => Ok(existing),
+        None => Err(crate::CliError::Message(format!(
+            "device identity not initialized at {}; run `mneme sync identity` first",
+            key_path.display()
+        ))),
     }
-    let key =
-        mneme_sync::load_or_create_secret_key(&paths.identity_path()).map_err(super::sync_error)?;
-    Ok(key.public())
 }
 
 fn parse_ticket_scopes(raw: &[String]) -> Result<Vec<mneme_core::ScopeId>, crate::CliError> {
@@ -530,5 +542,60 @@ fn relay_json(relay: &mneme_sync::RelayPreference) -> serde_json::Value {
             "mode": "private-only",
             "relayUrls": allowlist.relay_urls().map(ToString::to_string).collect::<Vec<_>>(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn custom_relay_ticket_maps_to_fail_closed_private_only() -> TestResult {
+        let url: iroh::RelayUrl = "https://relay.example.internal/".parse()?;
+        let (no_relay, options) =
+            super::relay_default_from_ticket(&mneme_sync::RelayPreference::Custom(url.clone()));
+        assert!(!no_relay);
+        assert_eq!(
+            options.relay_mode,
+            Some(super::super::relay::ModeArg::PrivateOnly)
+        );
+        assert_eq!(options.relay_urls, vec![url.to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_no_relay_discovery_prevents_ticket_from_enabling_relays() -> TestResult {
+        let key = mneme_sync::generate_secret_key()?;
+        let url: iroh::RelayUrl = "https://relay.example.internal/".parse()?;
+        let allowlist = mneme_sync::PrivateRelayAllowlist::new([url.clone()])?;
+        let endpoint = iroh::EndpointAddr::new(key.public()).with_relay_url(url);
+        let scope = mneme_sync::parse_scope_id("project:cedar")?;
+        let ticket = mneme_sync::VaultPairingTicket::new(
+            endpoint,
+            "vault-test",
+            vec![scope],
+            mneme_sync::PairingDiscoveryMode::OfflineLoopback,
+            mneme_sync::RelayPreference::PrivateOnly(allowlist),
+            1_700_000_000,
+        )?;
+        let cli_relay = super::super::relay::Options::default();
+        for mode in [
+            super::super::DiscoveryArg::Offline,
+            super::super::DiscoveryArg::Mdns,
+            super::super::DiscoveryArg::BlindedDht,
+            super::super::DiscoveryArg::PrivateRendezvous,
+        ] {
+            let effective = super::effective_transport(
+                &ticket,
+                Some(mode),
+                &cli_relay,
+                super::RelayOverride::FromTicket,
+            );
+            assert_eq!(effective.discovery, Some(mode));
+            assert!(effective.no_relay);
+            assert!(effective.relay.relay_mode.is_none());
+            assert!(effective.relay.relay_urls.is_empty());
+        }
+        Ok(())
     }
 }
