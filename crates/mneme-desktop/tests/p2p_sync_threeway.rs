@@ -855,3 +855,483 @@ fn three_way_hunk_resolution_ignores_literal_diff3_prose_and_preserves_newlines(
         )
     );
 }
+
+#[test]
+fn ping_and_ticket_cli_builders_enforce_confinement_and_emit_zero_secrets() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let local_id = hex_endpoint(0x51);
+    let peer_id = hex_endpoint(0x52);
+    let rv_peer = hex_endpoint(0x53);
+    let vault_id = hex_endpoint(0x54);
+    let now = 1_750_000_000_i64;
+
+    let mut state = P2pSyncState::fresh(local_id, vault_id.clone()).expect("fresh");
+    state
+        .update_settings(P2pSyncSettings {
+            discovery_mode: DiscoveryMode::PrivateRendezvous,
+            relay_mode: RelayMode::PrivateOnly,
+            private_relay_urls: vec!["https://relay.private.example".to_owned()],
+            rendezvous_peers: vec![rv_peer.clone()],
+        })
+        .expect("private-only settings");
+
+    let ticket = PairingTicket::new(
+        &peer_id,
+        &vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::PrivateRendezvous,
+        vec!["https://relay.private.example".to_owned()],
+        now + DEFAULT_TICKET_TTL_SECS,
+    )
+    .expect("ticket");
+    let peer = state
+        .enroll_peer(&ticket, "Pixel", PeerAuthority::SyncPull, 2)
+        .expect("enroll")
+        .clone();
+
+    // 1. Ping command honors PrivateOnly, custom relay, and private rendezvous with zero secrets.
+    let ping_cmd = state
+        .build_ping_cli_command(dir.path(), &peer)
+        .expect("ping cmd");
+    let ping_joined = ping_cmd.join(" ");
+    assert!(ping_joined.starts_with("mneme sync ping "));
+    assert!(ping_joined.contains(&format!("--peer {peer_id}")));
+    assert!(ping_joined.contains("--discovery private-rendezvous"));
+    assert!(ping_joined.contains("--relay-mode private-only"));
+    assert!(ping_joined.contains("--relay-url https://relay.private.example"));
+    assert!(ping_joined.contains("--topic-key-file <TOPIC_KEY_PATH>"));
+    assert!(ping_joined.contains(&format!("--rendezvous-peer {rv_peer}")));
+    assert!(!ping_joined.to_ascii_lowercase().contains("secret"));
+
+    // 2. Ticket mint command honors scopes, PrivateOnly, discovery, and relays with zero secrets or key files.
+    let ticket_cmd = state
+        .build_ticket_cli_command(
+            dir.path(),
+            &[TEST_SCOPE.to_owned(), "project:oak".to_owned()],
+        )
+        .expect("ticket cmd");
+    let ticket_joined = ticket_cmd.join(" ");
+    assert!(ticket_joined.starts_with("mneme sync ticket mint "));
+    assert!(ticket_joined.contains(&format!("--scope {TEST_SCOPE}")));
+    assert!(ticket_joined.contains("--scope project:oak"));
+    assert!(ticket_joined.contains("--discovery private-rendezvous"));
+    assert!(ticket_joined.contains("--relay-mode private-only"));
+    assert!(ticket_joined.contains("--relay-url https://relay.private.example"));
+    assert!(ticket_joined.contains(&format!("--rendezvous-peer {rv_peer}")));
+    assert!(!ticket_joined.contains("--topic-key-file"));
+    assert!(!ticket_joined.contains("--namespace-key-file"));
+    assert!(!ticket_joined.to_ascii_lowercase().contains("secret"));
+
+    // 3. Status summary wires both ticket_command and ping_command.
+    let summary = state.status_summary(dir.path(), TEST_SCOPE, 2, 0, 0, 0);
+    assert_eq!(summary.ping_command.as_ref(), Some(&ping_cmd));
+    assert_eq!(
+        summary.ticket_command,
+        Some(
+            state
+                .build_ticket_cli_command(dir.path(), &[TEST_SCOPE.to_owned()])
+                .expect("single-scope ticket cmd")
+        )
+    );
+
+    // 4. Fail-closed checks: empty/wildcard scopes, revoked peer, and invalid PrivateOnly confinement.
+    assert!(matches!(
+        state.build_ticket_cli_command(dir.path(), &[]),
+        Err(P2pError::OverScopedTicket(_))
+    ));
+    assert!(matches!(
+        state.build_ticket_cli_command(dir.path(), &["project:*".to_owned()]),
+        Err(P2pError::OverScopedTicket(_))
+    ));
+    let mut revoked_peer = peer.clone();
+    revoked_peer.revoked = true;
+    assert!(matches!(
+        state.build_ping_cli_command(dir.path(), &revoked_peer),
+        Err(P2pError::PeerConflict(_))
+    ));
+
+    let mut invalid_state = state.clone();
+    invalid_state.settings.discovery_mode = DiscoveryMode::MdnsOnly;
+    assert!(matches!(
+        invalid_state.build_ping_cli_command(dir.path(), &peer),
+        Err(P2pError::PolicyViolation(_))
+    ));
+    assert!(matches!(
+        invalid_state.build_ticket_cli_command(dir.path(), &[TEST_SCOPE.to_owned()]),
+        Err(P2pError::PolicyViolation(_))
+    ));
+}
+
+#[test]
+fn mobile_shell_p2p_sync_isolates_private_storage_pairs_scopes_and_enforces_confinement() {
+    use mneme_desktop::notes::p2p::{P2pDiscoveryMode, epoch_secs_from_clock};
+    use mneme_desktop::shell::mobile::{Message, Route, State, sync};
+
+    let folder = tempfile::tempdir().expect("shared folder");
+    let workspaces = tempfile::tempdir().expect("app-private workspaces");
+    std::fs::write(folder.path().join("Field.md"), "# Field\n\nMobile note.\n").expect("seed note");
+
+    let mut state = State::open_folder_with_scope(folder.path(), workspaces.path(), TEST_SCOPE);
+    assert_eq!(state.route(), Route::List);
+    assert!(state.is_root_route());
+
+    // Open Route::Sync and confirm private storage isolation (strictly under workspaces/configuration/p2p).
+    state.update(Message::Sync(sync::Event::Open));
+    assert_eq!(state.route(), Route::Sync);
+    assert!(
+        !state.is_root_route(),
+        "Android Back from Route::Sync must return to Route::List, not exit"
+    );
+    let p2p_root = workspaces.path().join("configuration").join("p2p");
+    let state_dir = state
+        .p2p_state_dir()
+        .expect("mobile p2p store dir")
+        .to_path_buf();
+    assert!(
+        state_dir.starts_with(&p2p_root),
+        "mobile P2P store must stay under private_configuration()/p2p"
+    );
+    assert!(
+        !folder.path().join(SYNC_SETTINGS_DIR).exists(),
+        "shared note folder must never contain private sync/ directory"
+    );
+    assert!(
+        !folder.path().join(".mneme").exists(),
+        "shared note folder must never contain .mneme workspace"
+    );
+    assert!(
+        !folder.path().join("p2p").exists(),
+        "shared note folder must never contain private p2p/ directory"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&p2p_root)
+            .expect("p2p dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "mobile p2p directory must be 0o700");
+    }
+
+    // Export pairing ticket and confirm zero secrets + exact vault/scope binding.
+    state.update(Message::Sync(sync::Event::ExportTicket));
+    let exported = state
+        .p2p_exported_ticket()
+        .expect("exported pairing ticket")
+        .to_owned();
+    assert!(exported.contains(PAIRING_TICKET_SCHEMA));
+    assert!(exported.contains(TEST_SCOPE));
+    assert!(!exported.to_ascii_lowercase().contains("secret"));
+
+    let vault_id = state.p2p_state().expect("p2p state").vault_id.clone();
+    let now = epoch_secs_from_clock(&mneme_store::SystemClock);
+
+    // Import a valid peer pairing ticket.
+    let peer_id = hex_endpoint(0x71);
+    let peer_ticket = PairingTicket::new(
+        &peer_id,
+        &vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now + DEFAULT_TICKET_TTL_SECS,
+    )
+    .expect("peer ticket")
+    .encode_text()
+    .expect("encode peer ticket");
+    state.update(Message::Sync(sync::Event::TicketInput(peer_ticket)));
+    state.update(Message::Sync(sync::Event::PeerLabelInput(
+        "Desktop".to_owned(),
+    )));
+    state.update(Message::Sync(sync::Event::ImportTicket));
+    {
+        let p2p = state.p2p_state().expect("p2p state");
+        assert_eq!(p2p.peers.len(), 1);
+        assert_eq!(p2p.peers[0].peer_id, peer_id);
+        assert_eq!(p2p.peers[0].label, "Desktop");
+        assert_eq!(p2p.peers[0].scopes, vec![TEST_SCOPE.to_owned()]);
+    }
+    assert!(
+        P2pSyncStore::state_path(&state_dir).exists(),
+        "peer trust must persist atomically in app-private storage"
+    );
+
+    // Reject malformed, secret-bearing, and cross-vault tickets without mutating peer table.
+    let cross_vault_ticket = PairingTicket::new(
+        &hex_endpoint(0x72),
+        &hex_endpoint(0xFE),
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now + DEFAULT_TICKET_TTL_SECS,
+    )
+    .expect("cross vault")
+    .encode_text()
+    .expect("encode cross vault");
+    let secret_ticket = format!(
+        r#"{{"schema":"{PAIRING_TICKET_SCHEMA}","endpoint_id":"{}","vault_id":"{vault_id}","scopes":["{TEST_SCOPE}"],"discovery_mode":"offline-loopback","relay_urls":[],"expires_at":{},"secret_key":"MOBILE_SECRET_SENTINEL_777"}}"#,
+        hex_endpoint(0x73),
+        now + 600
+    );
+    for bad in ["{not-json", &cross_vault_ticket, &secret_ticket] {
+        state.update(Message::Sync(sync::Event::TicketInput(bad.to_owned())));
+        state.update(Message::Sync(sync::Event::ImportTicket));
+        assert_eq!(state.p2p_state().expect("state").peers.len(), 1);
+        assert!(
+            !state
+                .status()
+                .unwrap_or_default()
+                .contains("MOBILE_SECRET_SENTINEL_777"),
+            "error status must never echo secret material"
+        );
+    }
+
+    // Grant & revoke peer scopes; refuse wildcard and refusing to remove last remaining scope.
+    state.update(Message::Sync(sync::Event::GrantScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:oak".to_owned(),
+    }));
+    assert_eq!(
+        state.p2p_state().expect("state").peers[0].scopes,
+        vec![TEST_SCOPE.to_owned(), "project:oak".to_owned()]
+    );
+    state.update(Message::Sync(sync::Event::GrantScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:*".to_owned(),
+    }));
+    assert_eq!(state.p2p_state().expect("state").peers[0].scopes.len(), 2);
+
+    state.update(Message::Sync(sync::Event::RevokeScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:oak".to_owned(),
+    }));
+    assert_eq!(
+        state.p2p_state().expect("state").peers[0].scopes,
+        vec![TEST_SCOPE.to_owned()]
+    );
+    state.update(Message::Sync(sync::Event::RevokeScope {
+        endpoint_id: peer_id.clone(),
+        scope: TEST_SCOPE.to_owned(),
+    }));
+    assert_eq!(
+        state.p2p_state().expect("state").peers[0].scopes,
+        vec![TEST_SCOPE.to_owned()],
+        "last remaining scope must not be stripped silently"
+    );
+
+    // PrivateOnly confinement & strict URL validation for relays and rendezvous URL.
+    state.update(Message::Sync(sync::Event::SetPrivateOnly(true)));
+    assert_eq!(
+        state.p2p_state().expect("state").settings.relay_mode,
+        RelayMode::Default,
+        "PrivateOnly without a configured private relay must fail closed"
+    );
+
+    for unsafe_url in [
+        "http://relay.evil.com",
+        "https://user:pass@relay.example.org",
+        "https://relay.example.org?token=abc",
+        "https://relay.example.org#frag",
+        "http://localhost.evil.com/relay",
+        "http://127.0.0.1.attacker.net:8080",
+        "http://[::1].evil.com",
+    ] {
+        state.update(Message::Sync(sync::Event::CustomRelayInput(
+            unsafe_url.to_owned(),
+        )));
+        state.update(Message::Sync(sync::Event::AddCustomRelay));
+        assert!(
+            state
+                .p2p_state()
+                .expect("state")
+                .settings
+                .private_relay_urls
+                .is_empty(),
+            "unsafe relay URL {unsafe_url:?} must be refused"
+        );
+
+        state.update(Message::Sync(sync::Event::RendezvousUrlInput(
+            unsafe_url.to_owned(),
+        )));
+        state.update(Message::Sync(sync::Event::SetRendezvousUrl));
+        assert!(
+            state.p2p_state().expect("state").rendezvous_url.is_none(),
+            "unsafe rendezvous URL {unsafe_url:?} must be refused"
+        );
+    }
+
+    // Add valid HTTPS relay and rendezvous URL, then enable PrivateOnly.
+    state.update(Message::Sync(sync::Event::CustomRelayInput(
+        "https://relay.private.example/".to_owned(),
+    )));
+    state.update(Message::Sync(sync::Event::AddCustomRelay));
+    state.update(Message::Sync(sync::Event::RendezvousUrlInput(
+        "https://rv.private.example/".to_owned(),
+    )));
+    state.update(Message::Sync(sync::Event::SetRendezvousUrl));
+    state.update(Message::Sync(sync::Event::SetPrivateOnly(true)));
+    {
+        let p2p = state.p2p_state().expect("state");
+        assert_eq!(p2p.settings.relay_mode, RelayMode::PrivateOnly);
+        assert_eq!(
+            p2p.settings.private_relay_urls,
+            vec!["https://relay.private.example".to_owned()]
+        );
+        assert_eq!(
+            p2p.rendezvous_url.as_deref(),
+            Some("https://rv.private.example")
+        );
+    }
+
+    // Ambient discovery is refused under PrivateOnly.
+    state.update(Message::Sync(sync::Event::SetDiscoveryMode(
+        P2pDiscoveryMode::MdnsOnly,
+    )));
+    assert_eq!(
+        state.p2p_state().expect("state").settings.discovery_mode,
+        DiscoveryMode::OfflineLoopback
+    );
+
+    // Status summary builds valid zero-secret ticket + ping CLI previews.
+    let summary = state.p2p_status_summary().expect("mobile summary");
+    assert!(
+        summary
+            .ticket_command
+            .as_ref()
+            .expect("ticket cmd")
+            .join(" ")
+            .contains("mneme sync ticket mint")
+    );
+    assert!(
+        summary
+            .ping_command
+            .as_ref()
+            .expect("ping cmd")
+            .join(" ")
+            .contains("mneme sync ping")
+    );
+
+    // Render view cleanly without panic and verify Back returns to Route::List.
+    drop(state.view());
+    state.update(Message::Back);
+    assert_eq!(state.route(), Route::List);
+    assert!(state.is_root_route());
+
+    // Reopen fresh mobile::State and verify persistence across restart + RemovePeer.
+    let mut reopened = State::open_folder_with_scope(folder.path(), workspaces.path(), TEST_SCOPE);
+    reopened.update(Message::Sync(sync::Event::Open));
+    {
+        let p2p = reopened.p2p_state().expect("reloaded state");
+        assert_eq!(p2p.settings.relay_mode, RelayMode::PrivateOnly);
+        assert_eq!(
+            p2p.rendezvous_url.as_deref(),
+            Some("https://rv.private.example")
+        );
+        assert_eq!(p2p.peers.len(), 1);
+        assert_eq!(p2p.peers[0].peer_id, peer_id);
+    }
+    reopened.update(Message::Sync(sync::Event::RemovePeer(peer_id)));
+    assert!(reopened.p2p_state().expect("state").peers.is_empty());
+    assert!(
+        !folder.path().join(SYNC_SETTINGS_DIR).exists(),
+        "shared folder remains completely free of private P2P state"
+    );
+}
+
+#[test]
+fn mobile_shell_three_way_auto_merges_cleanly_and_routes_overlapping_conflicts_to_inbox() {
+    use mneme_desktop::notes::folder::Resolution;
+    use mneme_desktop::shell::mobile::{Message, Route, State, sync};
+
+    let folder = tempfile::tempdir().expect("shared folder");
+    let workspaces = tempfile::tempdir().expect("app-private workspaces");
+
+    let garden_path = folder.path().join("Garden.md");
+    let garden_copy = folder
+        .path()
+        .join("Garden.sync-conflict-20260502-090000-PHONE2.md");
+    let plan_path = folder.path().join("Plan.md");
+    let plan_copy = folder
+        .path()
+        .join("Plan.sync-conflict-20260502-091500-PHONE2.md");
+
+    let garden_v1 = "# Garden\n\nTop original.\n\nMiddle stable.\n\nBottom original.\n";
+    let garden_v2_local = "# Garden\n\nTop local edit.\n\nMiddle stable.\n\nBottom original.\n";
+    let garden_v2_remote = "# Garden\n\nTop original.\n\nMiddle stable.\n\nBottom remote edit.\n";
+    let garden_expected = "# Garden\n\nTop local edit.\n\nMiddle stable.\n\nBottom remote edit.\n";
+
+    let plan_v1 = "# Plan\n\nAlpha original.\n\nFooter stable.\n";
+    let plan_v2_local = "# Plan\n\nAlpha phone edit.\n\nFooter stable.\n";
+    let plan_v2_remote = "# Plan\n\nAlpha desktop edit.\n\nFooter stable.\n";
+
+    std::fs::write(&garden_path, garden_v1).expect("write garden v1");
+    std::fs::write(&plan_path, plan_v1).expect("write plan v1");
+
+    // 1. Open mobile shell so v1 of both notes is committed in the external workspace.
+    let mut state = State::open_folder_with_scope(folder.path(), workspaces.path(), TEST_SCOPE);
+    assert_eq!(state.route(), Route::List);
+    assert_eq!(state.p2p_merge_conflicts(), 0);
+
+    // 2. Apply local edits to Garden.md and Plan.md and refresh so v2_local is committed.
+    std::fs::write(&garden_path, garden_v2_local).expect("write garden v2 local");
+    std::fs::write(&plan_path, plan_v2_local).expect("write plan v2 local");
+    state.update(Message::Refresh);
+    assert_eq!(state.p2p_merge_conflicts(), 0);
+
+    // 3. Drop non-overlapping concurrent remote edit for Garden.md and run Sync -> CheckMerges.
+    std::fs::write(&garden_copy, garden_v2_remote).expect("write garden remote copy");
+    state.update(Message::Sync(sync::Event::Open));
+    state.update(Message::Sync(sync::Event::CheckMerges));
+    assert_eq!(
+        state.p2p_merge_conflicts(),
+        0,
+        "non-overlapping edits must auto-merge cleanly with 0 conflicts"
+    );
+    assert_eq!(state.p2p_auto_merged_count(), 1);
+    assert!(
+        !garden_copy.exists(),
+        "auto-merged conflict copy must be removed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&garden_path).expect("read merged garden"),
+        garden_expected
+    );
+
+    // 4. Drop overlapping concurrent remote edit for Plan.md, scan via CheckMerges,
+    //    jump to Route::Inbox, and settle via Message::SettleConflict.
+    std::fs::write(&plan_copy, plan_v2_remote).expect("write plan remote copy");
+    state.update(Message::Sync(sync::Event::CheckMerges));
+    assert_eq!(state.p2p_merge_conflicts(), 1);
+    let conflict = &state.folder_conflicts()[0];
+    let three_way = conflict
+        .three_way
+        .as_ref()
+        .expect("overlapping edit must surface structured three-way conflict");
+    assert_eq!(three_way.hunks.len(), 1);
+
+    state.update(Message::Sync(sync::Event::OpenConflictInbox));
+    assert_eq!(state.route(), Route::Inbox);
+    assert!(state.inbox().is_some());
+
+    let review = state.folder_conflicts()[0]
+        .review()
+        .expect("conflict review token")
+        .clone();
+    let merged = state.folder_conflicts()[0]
+        .three_way
+        .as_ref()
+        .expect("three-way conflict")
+        .resolve_hunks(&[HunkChoice::KeepBoth])
+        .expect("resolve three-way hunk");
+    state.update(Message::SettleConflict {
+        review: Box::new(review),
+        resolution: Resolution::UseMerged(merged),
+    });
+    assert_eq!(state.p2p_merge_conflicts(), 0);
+    assert!(!plan_copy.exists(), "settled conflict copy must be removed");
+    let settled_plan = std::fs::read_to_string(&plan_path).expect("read settled plan");
+    assert!(settled_plan.contains("Alpha phone edit."));
+    assert!(settled_plan.contains("Alpha desktop edit."));
+    assert!(settled_plan.contains("Footer stable."));
+}

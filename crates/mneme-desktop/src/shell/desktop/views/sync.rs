@@ -920,11 +920,27 @@ fn cli_preview_card(
         || "Enroll an active peer to preview `mneme sync pull`.".to_owned(),
         format_cli,
     );
+    let ping = summary.ping_command.as_deref().map_or_else(
+        || "Enroll an active peer to preview `mneme sync ping`.".to_owned(),
+        format_cli,
+    );
+    let ticket = summary.ticket_command.as_deref().map_or_else(
+        || "Fix policy validation error above to build command.".to_owned(),
+        format_cli,
+    );
     let content = iced::widget::column![
         iced::widget::text("Dry-Run CLI Commands (Zero Secrets)")
             .size(mneme_desktop::design::TEXT_MD)
             .font(bold_font()),
         iced::widget::text(format!("Doctor: {doctor}"))
+            .size(mneme_desktop::design::TEXT_XS)
+            .font(monospace_font())
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text(format!("Ticket: {ticket}"))
+            .size(mneme_desktop::design::TEXT_XS)
+            .font(monospace_font())
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text(format!("Ping:   {ping}"))
             .size(mneme_desktop::design::TEXT_XS)
             .font(monospace_font())
             .style(mneme_desktop::design::muted_text),

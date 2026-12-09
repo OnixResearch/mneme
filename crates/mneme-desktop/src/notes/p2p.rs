@@ -168,6 +168,9 @@ pub enum DiscoveryMode {
     OfflineLoopback,
 }
 
+/// Alias for [`DiscoveryMode`] used by mobile sync controls.
+pub type P2pDiscoveryMode = DiscoveryMode;
+
 impl DiscoveryMode {
     /// All discovery modes selectable in desktop settings.
     pub const ALL: [Self; 5] = [
@@ -574,7 +577,7 @@ impl P2pSyncSettings {
     }
 }
 
-/// Complete persisted desktop P2P sync state for one workspace.
+/// Complete persisted desktop/mobile P2P sync state for one workspace.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct P2pSyncState {
@@ -583,6 +586,8 @@ pub struct P2pSyncState {
     pub local_endpoint_id: String,
     pub vault_id: String,
     pub settings: P2pSyncSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendezvous_url: Option<String>,
     #[serde(default)]
     pub peers: Vec<PeerTrustEntry>,
     #[serde(default)]
@@ -598,6 +603,7 @@ impl P2pSyncState {
             local_endpoint_id: normalize_endpoint_id(&local_endpoint_id)?,
             vault_id: validate_vault_id(&vault_id)?,
             settings: P2pSyncSettings::default(),
+            rendezvous_url: None,
             peers: Vec::new(),
             last_sync_outcome: None,
         })
@@ -613,6 +619,9 @@ impl P2pSyncState {
         let _ = normalize_endpoint_id(&self.local_endpoint_id)?;
         let _ = validate_vault_id(&self.vault_id)?;
         self.settings.validate()?;
+        if let Some(url) = self.rendezvous_url.as_deref() {
+            let _ = validate_relay_url(url)?;
+        }
         if self.peers.len() > MAX_ENROLLED_PEERS_USIZE {
             return Err(P2pError::InvalidSettings(format!(
                 "peer count exceeds maximum ({MAX_ENROLLED_PEERS})"
@@ -642,6 +651,20 @@ impl P2pSyncState {
         };
         normalized.validate()?;
         self.settings = normalized;
+        Ok(())
+    }
+
+    /// Validate and set (or clear when empty/`None`) the optional private rendezvous URL.
+    pub fn set_rendezvous_url(&mut self, url: Option<&str>) -> Result<(), P2pError> {
+        match url.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(raw) => {
+                let normalized = validate_relay_url(raw)?;
+                self.rendezvous_url = Some(normalized);
+            }
+            None => {
+                self.rendezvous_url = None;
+            }
+        }
         Ok(())
     }
 
@@ -783,6 +806,144 @@ impl P2pSyncState {
         Ok(entry)
     }
 
+    /// Grant an explicit scope to an active enrolled peer, enforcing bounds and
+    /// refusing revoked peers or wildcard/malformed scopes.
+    pub fn grant_peer_scope(
+        &mut self,
+        peer_id: &str,
+        scope: &str,
+    ) -> Result<&PeerTrustEntry, P2pError> {
+        let normalized_id = normalize_endpoint_id(peer_id)?;
+        let valid_scope = validate_single_scope(scope)?;
+        let entry = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.peer_id == normalized_id)
+            .ok_or_else(|| P2pError::PeerNotFound(normalized_id.clone()))?;
+        if entry.revoked {
+            return Err(P2pError::PeerConflict(
+                "cannot grant scope to a revoked peer".to_owned(),
+            ));
+        }
+        if entry.scopes.iter().any(|existing| existing == &valid_scope) {
+            return Ok(entry);
+        }
+        if entry.scopes.len() >= MAX_TICKET_SCOPES_USIZE {
+            return Err(P2pError::OverScopedTicket(format!(
+                "at most {MAX_TICKET_SCOPES} scopes are allowed per peer"
+            )));
+        }
+        entry.scopes.push(valid_scope);
+        Ok(entry)
+    }
+
+    /// Revoke one explicit scope from an active enrolled peer.
+    ///
+    /// Refuses removing a peer's last remaining scope so trust entries never
+    /// become empty; revoke or remove the peer instead.
+    pub fn revoke_peer_scope(
+        &mut self,
+        peer_id: &str,
+        scope: &str,
+    ) -> Result<&PeerTrustEntry, P2pError> {
+        let normalized_id = normalize_endpoint_id(peer_id)?;
+        let valid_scope = validate_single_scope(scope)?;
+        let entry = self
+            .peers
+            .iter_mut()
+            .find(|peer| peer.peer_id == normalized_id)
+            .ok_or_else(|| P2pError::PeerNotFound(normalized_id.clone()))?;
+        if entry.revoked {
+            return Err(P2pError::PeerConflict(
+                "cannot modify scopes on a revoked peer".to_owned(),
+            ));
+        }
+        let Some(position) = entry
+            .scopes
+            .iter()
+            .position(|existing| existing == &valid_scope)
+        else {
+            return Err(P2pError::PeerNotFound(format!(
+                "scope {valid_scope} is not granted to peer"
+            )));
+        };
+        if entry.scopes.len() <= 1 {
+            return Err(P2pError::OverScopedTicket(
+                "cannot revoke the peer's last remaining scope; revoke or remove the peer instead"
+                    .to_owned(),
+            ));
+        }
+        let _ = entry.scopes.remove(position);
+        Ok(entry)
+    }
+
+    /// Remove a peer trust entry from this workspace's local trust table.
+    pub fn remove_peer(&mut self, peer_id: &str) -> Result<PeerTrustEntry, P2pError> {
+        let normalized_id = normalize_endpoint_id(peer_id)?;
+        let Some(position) = self
+            .peers
+            .iter()
+            .position(|peer| peer.peer_id == normalized_id)
+        else {
+            return Err(P2pError::PeerNotFound(normalized_id));
+        };
+        Ok(self.peers.remove(position))
+    }
+
+    /// Build a zero-secret dry-run CLI invocation vector for
+    /// `mneme sync ping <root> --peer <endpoint_id> ...`, honoring
+    /// `PrivateOnly` confinement, custom relays, and private rendezvous
+    /// settings without emitting any secret key material.
+    pub fn build_ping_cli_command(
+        &self,
+        workspace_root: &std::path::Path,
+        peer: &PeerTrustEntry,
+    ) -> Result<Vec<String>, P2pError> {
+        self.settings.validate()?;
+        if peer.revoked {
+            return Err(P2pError::PeerConflict(
+                "cannot build ping command for a revoked peer".to_owned(),
+            ));
+        }
+        let peer_id = normalize_endpoint_id(&peer.peer_id)?;
+        let root = workspace_root.display().to_string();
+        let mut args = Vec::with_capacity(24);
+        args.push("mneme".to_owned());
+        args.push("sync".to_owned());
+        args.push("ping".to_owned());
+        args.push(root);
+        args.push("--peer".to_owned());
+        args.push(peer_id);
+        append_transport_cli_flags(&mut args, &self.settings, true);
+        Ok(args)
+    }
+
+    /// Build a zero-secret dry-run CLI invocation vector for
+    /// `mneme sync ticket mint <root> --scope ...`, honoring `PrivateOnly`
+    /// confinement, discovery, and relay settings without emitting any secret
+    /// key material.
+    pub fn build_ticket_cli_command(
+        &self,
+        workspace_root: &std::path::Path,
+        scopes: &[String],
+    ) -> Result<Vec<String>, P2pError> {
+        self.settings.validate()?;
+        let normalized_scopes = normalize_scopes(scopes.to_vec())?;
+        let root = workspace_root.display().to_string();
+        let mut args = Vec::with_capacity(24);
+        args.push("mneme".to_owned());
+        args.push("sync".to_owned());
+        args.push("ticket".to_owned());
+        args.push("mint".to_owned());
+        args.push(root);
+        for scope in normalized_scopes {
+            args.push("--scope".to_owned());
+            args.push(scope);
+        }
+        append_transport_cli_flags(&mut args, &self.settings, false);
+        Ok(args)
+    }
+
     /// Record the latest sync outcome and update a peer's revision and
     /// forget-barrier generation when `peer_id` is supplied.
     pub fn record_sync_outcome(
@@ -839,7 +1000,7 @@ impl P2pSyncState {
         let mut active_peers = 0u32;
         let mut revoked_peers = 0u32;
         let mut peers_behind_forget_barrier = 0u32;
-        let mut first_active_peer: Option<&str> = None;
+        let mut first_active_peer: Option<&PeerTrustEntry> = None;
 
         for peer in &self.peers {
             enrolled_peers = enrolled_peers.saturating_add(1);
@@ -848,7 +1009,7 @@ impl P2pSyncState {
             } else {
                 active_peers = active_peers.saturating_add(1);
                 if first_active_peer.is_none() {
-                    first_active_peer = Some(peer.peer_id.as_str());
+                    first_active_peer = Some(peer);
                 }
                 if peer.forget_barrier_generation < current_erasure_generation {
                     peers_behind_forget_barrier = peers_behind_forget_barrier.saturating_add(1);
@@ -856,12 +1017,13 @@ impl P2pSyncState {
             }
         }
 
+        let first_active_peer_id = first_active_peer.map(|peer| peer.peer_id.as_str());
         let doctor_command = build_cli_command(
             SyncCliAction::Doctor,
             workspace_root,
             scope,
             &self.settings,
-            first_active_peer,
+            first_active_peer_id,
         )
         .ok();
         let serve_command = build_cli_command(
@@ -872,7 +1034,7 @@ impl P2pSyncState {
             None,
         )
         .ok();
-        let pull_command = first_active_peer.and_then(|peer| {
+        let pull_command = first_active_peer_id.and_then(|peer| {
             build_cli_command(
                 SyncCliAction::Pull,
                 workspace_root,
@@ -882,6 +1044,11 @@ impl P2pSyncState {
             )
             .ok()
         });
+        let ping_command = first_active_peer
+            .and_then(|peer| self.build_ping_cli_command(workspace_root, peer).ok());
+        let ticket_command = self
+            .build_ticket_cli_command(workspace_root, &[scope.to_owned()])
+            .ok();
 
         SyncStatusSummary {
             local_endpoint_id: self.local_endpoint_id.clone(),
@@ -903,6 +1070,8 @@ impl P2pSyncState {
             doctor_command,
             serve_command,
             pull_command,
+            ping_command,
+            ticket_command,
         }
     }
 }
@@ -926,6 +1095,8 @@ pub struct SyncStatusSummary {
     pub doctor_command: Option<Vec<String>>,
     pub serve_command: Option<Vec<String>>,
     pub pull_command: Option<Vec<String>>,
+    pub ping_command: Option<Vec<String>>,
+    pub ticket_command: Option<Vec<String>>,
 }
 
 /// Which `mneme sync` subcommand to build an argument vector for.
@@ -976,6 +1147,21 @@ pub fn build_cli_command(
             args.push(peer);
         }
     }
+    append_transport_cli_flags(&mut args, settings, true);
+    if action == SyncCliAction::Doctor
+        && let Some(peer) = peer_id
+    {
+        args.push("--peer".to_owned());
+        args.push(normalize_endpoint_id(peer)?);
+    }
+    Ok(args)
+}
+
+fn append_transport_cli_flags(
+    args: &mut Vec<String>,
+    settings: &P2pSyncSettings,
+    include_discovery_key_placeholders: bool,
+) {
     args.push("--discovery".to_owned());
     args.push(settings.discovery_mode.cli_arg().to_owned());
     args.push("--relay-mode".to_owned());
@@ -986,26 +1172,23 @@ pub fn build_cli_command(
     }
     match settings.discovery_mode {
         DiscoveryMode::PrivateRendezvous => {
-            args.push("--topic-key-file".to_owned());
-            args.push("<TOPIC_KEY_PATH>".to_owned());
+            if include_discovery_key_placeholders {
+                args.push("--topic-key-file".to_owned());
+                args.push("<TOPIC_KEY_PATH>".to_owned());
+            }
             for peer in &settings.rendezvous_peers {
                 args.push("--rendezvous-peer".to_owned());
                 args.push(peer.clone());
             }
         }
         DiscoveryMode::BlindedDht => {
-            args.push("--namespace-key-file".to_owned());
-            args.push("<NAMESPACE_KEY_PATH>".to_owned());
+            if include_discovery_key_placeholders {
+                args.push("--namespace-key-file".to_owned());
+                args.push("<NAMESPACE_KEY_PATH>".to_owned());
+            }
         }
         DiscoveryMode::MdnsOnly | DiscoveryMode::MdnsAndDht | DiscoveryMode::OfflineLoopback => {}
     }
-    if action == SyncCliAction::Doctor
-        && let Some(peer) = peer_id
-    {
-        args.push("--peer".to_owned());
-        args.push(normalize_endpoint_id(peer)?);
-    }
-    Ok(args)
 }
 
 /// Derive a deterministic non-secret vault identifier for `workspace_root` and `scope`.
