@@ -422,7 +422,7 @@ fn add_relay_url(state: &mut State) {
         state.sync_panel.message = "enter an https:// relay URL first".to_owned();
         return;
     }
-    let validated = match mneme_desktop::notes::p2p::validate_relay_url(&raw) {
+    let validated = match mneme_desktop::notes::p2p::validate_private_relay_url(&raw) {
         Ok(url) => url,
         Err(error) => {
             state.sync_panel.message = format!("relay URL refused: {error}");
@@ -965,7 +965,7 @@ fn format_cli(argv: &[String]) -> String {
     if argv.is_empty() {
         "Fix policy validation error above to build command.".to_owned()
     } else {
-        argv.join(" ")
+        mneme_desktop::notes::p2p::format_cli_preview(argv)
     }
 }
 

@@ -903,7 +903,8 @@ fn ping_and_ticket_cli_builders_enforce_confinement_and_emit_zero_secrets() {
     assert!(ping_joined.contains(&format!("--rendezvous-peer {rv_peer}")));
     assert!(!ping_joined.to_ascii_lowercase().contains("secret"));
 
-    // 2. Ticket mint command honors scopes, PrivateOnly, discovery, and relays with zero secrets or key files.
+    // 2. Ticket mint command honors scopes, PrivateOnly, discovery, and relays with zero secrets.
+    //    PrivateRendezvous requires `--topic-key-file <TOPIC_KEY_PATH>` placeholder (matches mneme-cli).
     let ticket_cmd = state
         .build_ticket_cli_command(
             dir.path(),
@@ -917,10 +918,49 @@ fn ping_and_ticket_cli_builders_enforce_confinement_and_emit_zero_secrets() {
     assert!(ticket_joined.contains("--discovery private-rendezvous"));
     assert!(ticket_joined.contains("--relay-mode private-only"));
     assert!(ticket_joined.contains("--relay-url https://relay.private.example"));
+    assert!(ticket_joined.contains("--topic-key-file <TOPIC_KEY_PATH>"));
     assert!(ticket_joined.contains(&format!("--rendezvous-peer {rv_peer}")));
-    assert!(!ticket_joined.contains("--topic-key-file"));
     assert!(!ticket_joined.contains("--namespace-key-file"));
     assert!(!ticket_joined.to_ascii_lowercase().contains("secret"));
+
+    // 2b. Verify exact mneme-cli relay mode names (`default-public`, `private-preferred`),
+    //     no `--relay-url` emitted under `default-public`, and BlindedDht key placeholder rules.
+    let mut default_relay_state = state.clone();
+    default_relay_state.settings.discovery_mode = DiscoveryMode::BlindedDht;
+    default_relay_state.settings.relay_mode = RelayMode::Default;
+    let default_ticket = default_relay_state
+        .build_ticket_cli_command(dir.path(), &[TEST_SCOPE.to_owned()])
+        .expect("default-public ticket cmd");
+    let default_ticket_joined = default_ticket.join(" ");
+    assert!(default_ticket_joined.contains("--relay-mode default-public"));
+    assert!(!default_ticket_joined.contains("--relay-url"));
+    assert!(!default_ticket_joined.contains("--namespace-key-file"));
+
+    let default_ping = default_relay_state
+        .build_ping_cli_command(dir.path(), &peer)
+        .expect("default-public ping cmd");
+    let default_ping_joined = default_ping.join(" ");
+    assert!(default_ping_joined.contains("--relay-mode default-public"));
+    assert!(!default_ping_joined.contains("--relay-url"));
+    assert!(default_ping_joined.contains("--namespace-key-file <NAMESPACE_KEY_PATH>"));
+
+    let mut custom_relay_state = state.clone();
+    custom_relay_state.settings.discovery_mode = DiscoveryMode::OfflineLoopback;
+    custom_relay_state.settings.relay_mode = RelayMode::Custom;
+    let custom_ping = custom_relay_state
+        .build_ping_cli_command(dir.path(), &peer)
+        .expect("private-preferred ping cmd");
+    let custom_ping_joined = custom_ping.join(" ");
+    assert!(custom_ping_joined.contains("--relay-mode private-preferred"));
+    assert!(custom_ping_joined.contains("--relay-url https://relay.private.example"));
+
+    // 2c. CLI preview formatter quotes paths containing spaces cleanly.
+    let spaced_root = std::path::Path::new("/tmp/My Vault");
+    let spaced_cmd = custom_relay_state
+        .build_ticket_cli_command(spaced_root, &[TEST_SCOPE.to_owned()])
+        .expect("spaced root ticket cmd");
+    let preview = mneme_desktop::notes::p2p::format_cli_preview(&spaced_cmd);
+    assert!(preview.contains("'/tmp/My Vault'"));
 
     // 3. Status summary wires both ticket_command and ping_command.
     let summary = state.status_summary(dir.path(), TEST_SCOPE, 2, 0, 0, 0);
@@ -934,7 +974,8 @@ fn ping_and_ticket_cli_builders_enforce_confinement_and_emit_zero_secrets() {
         )
     );
 
-    // 4. Fail-closed checks: empty/wildcard scopes, revoked peer, and invalid PrivateOnly confinement.
+    // 4. Fail-closed checks: empty/wildcard scopes, revoked peer, flag/shell/secret/n0 injection,
+    //    untrimmed/control-padded settings, and invalid PrivateOnly confinement.
     assert!(matches!(
         state.build_ticket_cli_command(dir.path(), &[]),
         Err(P2pError::OverScopedTicket(_))
@@ -949,6 +990,102 @@ fn ping_and_ticket_cli_builders_enforce_confinement_and_emit_zero_secrets() {
         state.build_ping_cli_command(dir.path(), &revoked_peer),
         Err(P2pError::PeerConflict(_))
     ));
+
+    for bad_root in [
+        "",
+        "--ephemeral",
+        "-no-relay",
+        "/tmp/vault\n--evil",
+        "/tmp/vault;rm -rf /",
+        "/tmp/vault|cat",
+        "/tmp/vault$(id)",
+        "/tmp/vault`id`",
+        "/tmp/secret_key_dir",
+    ] {
+        let bad_path = std::path::Path::new(bad_root);
+        assert!(
+            state.build_ping_cli_command(bad_path, &peer).is_err(),
+            "ping CLI builder must reject unsafe workspace root {bad_root:?}"
+        );
+        assert!(
+            state
+                .build_ticket_cli_command(bad_path, &[TEST_SCOPE.to_owned()])
+                .is_err(),
+            "ticket CLI builder must reject unsafe workspace root {bad_root:?}"
+        );
+        assert!(
+            build_cli_command(
+                SyncCliAction::Doctor,
+                bad_path,
+                TEST_SCOPE,
+                &state.settings,
+                Some(&peer_id),
+            )
+            .is_err(),
+            "doctor CLI builder must reject unsafe workspace root {bad_root:?}"
+        );
+    }
+
+    // Untrimmed or control-padded settings entries must fail validation and never pass through.
+    let mut padded_state = state.clone();
+    padded_state.settings.private_relay_urls = vec![" https://relay.private.example\n".to_owned()];
+    assert!(padded_state.settings.validate().is_err());
+    assert!(
+        padded_state
+            .build_ping_cli_command(dir.path(), &peer)
+            .is_err()
+    );
+
+    let mut padded_rv_state = state.clone();
+    padded_rv_state.settings.rendezvous_peers = vec![format!("{rv_peer}\n")];
+    assert!(padded_rv_state.settings.validate().is_err());
+    assert!(
+        padded_rv_state
+            .build_ticket_cli_command(dir.path(), &[TEST_SCOPE.to_owned()])
+            .is_err()
+    );
+
+    // Public n0.iroh.link relays (including trailing-dot aliases) and secret/shell URLs must fail closed.
+    for n0_relay in [
+        "https://n0.iroh.link",
+        "https://use1-1.relay.n0.iroh.link",
+        "https://use1-1.relay.n0.iroh.link.",
+    ] {
+        let mut n0_state = state.clone();
+        n0_state.settings.private_relay_urls = vec![n0_relay.to_owned()];
+        assert!(
+            matches!(
+                n0_state.settings.validate(),
+                Err(P2pError::PolicyViolation(_))
+            ),
+            "PrivateOnly must refuse public n0 relay {n0_relay:?}"
+        );
+        assert!(
+            matches!(
+                n0_state.set_rendezvous_url(Some(n0_relay)),
+                Err(P2pError::PolicyViolation(_))
+            ),
+            "rendezvous_url must refuse public n0 relay {n0_relay:?}"
+        );
+    }
+
+    for bad_url in [
+        "https://relay.example/secret_key=abc",
+        "https://relay.example/path;evil",
+        "https://relay.example/path|evil",
+        "https://relay.example/path$(id)",
+        "https://relay.example/path`id`",
+        "https://relay.example\\path",
+        "https://a:99999",
+        "https://[bad",
+        "http://127.0.0.1:8080/path;evil",
+        "https://relay.example/a/../b",
+    ] {
+        assert!(
+            validate_relay_url(bad_url).is_err(),
+            "validate_relay_url must reject {bad_url:?}"
+        );
+    }
 
     let mut invalid_state = state.clone();
     invalid_state.settings.discovery_mode = DiscoveryMode::MdnsOnly;
@@ -1212,13 +1349,16 @@ fn mobile_shell_p2p_sync_isolates_private_storage_pairs_scopes_and_enforces_conf
             .contains("mneme sync ping")
     );
 
+    // Policy changes clear any previously exported pairing ticket so stale tickets aren't displayed.
+    assert!(state.p2p_exported_ticket().is_none());
+
     // Render view cleanly without panic and verify Back returns to Route::List.
     drop(state.view());
     state.update(Message::Back);
     assert_eq!(state.route(), Route::List);
     assert!(state.is_root_route());
 
-    // Reopen fresh mobile::State and verify persistence across restart + RemovePeer.
+    // Reopen fresh mobile::State and verify persistence across restart + RemovePeer on active peer.
     let mut reopened = State::open_folder_with_scope(folder.path(), workspaces.path(), TEST_SCOPE);
     reopened.update(Message::Sync(sync::Event::Open));
     {
@@ -1240,8 +1380,199 @@ fn mobile_shell_p2p_sync_isolates_private_storage_pairs_scopes_and_enforces_conf
 }
 
 #[test]
+fn mobile_p2p_negative_security_vault_switch_revoked_tombstone_ticket_rejections_and_symlink_guard()
+{
+    use mneme_desktop::notes::p2p::{MAX_TICKET_SCOPES, epoch_secs_from_clock};
+    use mneme_desktop::shell::mobile::{Message, Route, State, sync};
+
+    let folder_a = tempfile::tempdir().expect("folder a");
+    let folder_b = tempfile::tempdir().expect("folder b");
+    let workspaces = tempfile::tempdir().expect("workspaces");
+    std::fs::write(folder_a.path().join("A.md"), "# A\n").expect("seed a");
+    std::fs::write(folder_b.path().join("B.md"), "# B\n").expect("seed b");
+
+    let mut state = State::open_folder_with_scope(folder_a.path(), workspaces.path(), TEST_SCOPE);
+    state.update(Message::Sync(sync::Event::Open));
+    state.update(Message::Sync(sync::Event::ExportTicket));
+    let vault_a_ticket = state
+        .p2p_exported_ticket()
+        .expect("vault a ticket")
+        .to_owned();
+    let vault_a_id = state.p2p_state().expect("vault a p2p").vault_id.clone();
+    let now = epoch_secs_from_clock(&mneme_store::SystemClock);
+
+    // 1. Mobile ImportTicket rejects unknown schema, all-zero endpoint, invalid endpoint,
+    //    expired ticket, and unsafe relay URL (secret marker, shell metachars, n0.iroh.link).
+    let unknown_schema = format!(
+        r#"{{"schema":"mneme.pairing-ticket/v99","endpoint_id":"{}","vault_id":"{vault_a_id}","scopes":["{TEST_SCOPE}"],"discovery_mode":"offline-loopback","relay_urls":[],"expires_at":{}}}"#,
+        hex_endpoint(0x81),
+        now + 600
+    );
+    let zero_endpoint = format!(
+        r#"{{"schema":"{PAIRING_TICKET_SCHEMA}","endpoint_id":"{}","vault_id":"{vault_a_id}","scopes":["{TEST_SCOPE}"],"discovery_mode":"offline-loopback","relay_urls":[],"expires_at":{}}}"#,
+        "0".repeat(64),
+        now + 600
+    );
+    let bad_endpoint = format!(
+        r#"{{"schema":"{PAIRING_TICKET_SCHEMA}","endpoint_id":"not-hex","vault_id":"{vault_a_id}","scopes":["{TEST_SCOPE}"],"discovery_mode":"offline-loopback","relay_urls":[],"expires_at":{}}}"#,
+        now + 600
+    );
+    let expired_ticket = PairingTicket::new(
+        &hex_endpoint(0x82),
+        &vault_a_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now - 10,
+    )
+    .expect("build expired")
+    .encode_text()
+    .expect("encode expired");
+    let unsafe_relay_ticket = format!(
+        r#"{{"schema":"{PAIRING_TICKET_SCHEMA}","endpoint_id":"{}","vault_id":"{vault_a_id}","scopes":["{TEST_SCOPE}"],"discovery_mode":"offline-loopback","relay_urls":["https://relay.example/secret_key=1"],"expires_at":{}}}"#,
+        hex_endpoint(0x83),
+        now + 600
+    );
+    for bad in [
+        &unknown_schema,
+        &zero_endpoint,
+        &bad_endpoint,
+        &expired_ticket,
+        &unsafe_relay_ticket,
+    ] {
+        state.update(Message::Sync(sync::Event::TicketInput(bad.clone())));
+        state.update(Message::Sync(sync::Event::ImportTicket));
+        assert!(
+            state.p2p_state().expect("state").peers.is_empty(),
+            "malformed/unsafe ticket must be refused: {bad}"
+        );
+    }
+
+    // 2. Enroll a valid peer, verify MAX_TICKET_SCOPES cap, then revoke and verify
+    //    grant_peer_scope / revoke_peer_scope / remove_peer / re-enrollment ALL fail closed.
+    let peer_id = hex_endpoint(0x84);
+    let valid_ticket = PairingTicket::new(
+        &peer_id,
+        &vault_a_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now + DEFAULT_TICKET_TTL_SECS,
+    )
+    .expect("valid ticket")
+    .encode_text()
+    .expect("encode valid ticket");
+    state.update(Message::Sync(sync::Event::TicketInput(
+        valid_ticket.clone(),
+    )));
+    state.update(Message::Sync(sync::Event::ImportTicket));
+    assert_eq!(state.p2p_state().expect("state").peers.len(), 1);
+
+    // Fill up to MAX_TICKET_SCOPES and confirm one more scope is refused.
+    for idx in 1..MAX_TICKET_SCOPES {
+        state.update(Message::Sync(sync::Event::GrantScope {
+            endpoint_id: peer_id.clone(),
+            scope: format!("project:s{idx}"),
+        }));
+    }
+    assert_eq!(
+        state.p2p_state().expect("state").peers[0].scopes.len(),
+        usize::try_from(MAX_TICKET_SCOPES).expect("u32 fits usize")
+    );
+    state.update(Message::Sync(sync::Event::GrantScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:overflow".to_owned(),
+    }));
+    assert_eq!(
+        state.p2p_state().expect("state").peers[0].scopes.len(),
+        usize::try_from(MAX_TICKET_SCOPES).expect("u32 fits usize"),
+        "MAX_TICKET_SCOPES cap must be enforced"
+    );
+
+    // Revoke peer: tombstone must survive RemovePeer and block scope mutations + re-enrollment.
+    state.update(Message::Sync(sync::Event::RevokePeer(peer_id.clone())));
+    assert!(state.p2p_state().expect("state").peers[0].revoked);
+
+    state.update(Message::Sync(sync::Event::GrantScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:after-revoke".to_owned(),
+    }));
+    state.update(Message::Sync(sync::Event::RevokeScope {
+        endpoint_id: peer_id.clone(),
+        scope: "project:s1".to_owned(),
+    }));
+    state.update(Message::Sync(sync::Event::RemovePeer(peer_id.clone())));
+    assert_eq!(
+        state.p2p_state().expect("state").peers.len(),
+        1,
+        "revoked peer tombstone must NEVER be removed"
+    );
+    assert!(state.p2p_state().expect("state").peers[0].revoked);
+
+    // Attempting to re-enroll the revoked peer with the still-unexpired ticket MUST fail closed.
+    state.update(Message::Sync(sync::Event::TicketInput(valid_ticket)));
+    state.update(Message::Sync(sync::Event::ImportTicket));
+    assert_eq!(state.p2p_state().expect("state").peers.len(), 1);
+    assert!(state.p2p_state().expect("state").peers[0].revoked);
+
+    // 3. Vault switching via FolderPath / Scope clears all transient P2P state and blocks
+    //    importing Vault A's ticket into Vault B.
+    state.update(Message::FolderPath(folder_b.path().display().to_string()));
+    assert_eq!(state.route(), Route::Access);
+    assert!(state.p2p_state().is_none());
+    assert!(state.p2p_exported_ticket().is_none());
+    assert!(state.p2p_state_dir().is_none());
+    assert_eq!(state.p2p_auto_merged_count(), 0);
+
+    state.update(Message::RetryAccess);
+    assert_eq!(state.route(), Route::List);
+    state.update(Message::Sync(sync::Event::Open));
+    assert_eq!(state.route(), Route::Sync);
+    assert!(state.p2p_state().expect("vault b p2p").peers.is_empty());
+    assert_ne!(state.p2p_state().expect("vault b p2p").vault_id, vault_a_id);
+
+    // Vault A's exported ticket is rejected as cross-vault inside Vault B.
+    state.update(Message::Sync(sync::Event::TicketInput(vault_a_ticket)));
+    state.update(Message::Sync(sync::Event::ImportTicket));
+    assert!(
+        state.p2p_state().expect("vault b p2p").peers.is_empty(),
+        "Vault A ticket must be rejected in Vault B"
+    );
+
+    // Scope switch also calls leave_vault and resets P2P state cleanly.
+    state.update(Message::Scope("project:pine".to_owned()));
+    assert_eq!(state.route(), Route::Access);
+    assert!(state.p2p_state().is_none());
+    assert!(state.p2p_exported_ticket().is_none());
+    assert!(state.p2p_state_dir().is_none());
+
+    // 4. Symlinked workspaces pointing inside shared folder must be refused BEFORE creating p2p/.
+    #[cfg(unix)]
+    {
+        let shared = tempfile::tempdir().expect("shared");
+        let link_parent = tempfile::tempdir().expect("link parent");
+        std::fs::write(shared.path().join("Note.md"), "# Note\n").expect("seed");
+        let linked_ws = link_parent.path().join("ws-link");
+        let target_in_shared = shared.path().join("nested-ws");
+        std::fs::create_dir(&target_in_shared).expect("nested");
+        std::os::unix::fs::symlink(&target_in_shared, &linked_ws).expect("symlink");
+
+        let mut sym_state = State::open_folder_with_scope(shared.path(), &linked_ws, TEST_SCOPE);
+        sym_state.update(Message::Sync(sync::Event::Open));
+        assert_ne!(
+            sym_state.route(),
+            Route::Sync,
+            "symlinked workspace inside shared folder must refuse opening Route::Sync"
+        );
+        assert!(
+            !target_in_shared.join("configuration").exists(),
+            "containment check must run BEFORE create_dir_all so no directory is created inside shared folder"
+        );
+    }
+}
+
+#[test]
 fn mobile_shell_three_way_auto_merges_cleanly_and_routes_overlapping_conflicts_to_inbox() {
-    use mneme_desktop::notes::folder::Resolution;
     use mneme_desktop::shell::mobile::{Message, Route, State, sync};
 
     let folder = tempfile::tempdir().expect("shared folder");
@@ -1299,7 +1630,7 @@ fn mobile_shell_three_way_auto_merges_cleanly_and_routes_overlapping_conflicts_t
     );
 
     // 4. Drop overlapping concurrent remote edit for Plan.md, scan via CheckMerges,
-    //    jump to Route::Inbox, and settle via Message::SettleConflict.
+    //    jump to Route::Inbox, and settle lazily via SettleConflictMergedKeepBoth.
     std::fs::write(&plan_copy, plan_v2_remote).expect("write plan remote copy");
     state.update(Message::Sync(sync::Event::CheckMerges));
     assert_eq!(state.p2p_merge_conflicts(), 1);
@@ -1313,20 +1644,14 @@ fn mobile_shell_three_way_auto_merges_cleanly_and_routes_overlapping_conflicts_t
     state.update(Message::Sync(sync::Event::OpenConflictInbox));
     assert_eq!(state.route(), Route::Inbox);
     assert!(state.inbox().is_some());
+    drop(state.view());
 
     let review = state.folder_conflicts()[0]
         .review()
         .expect("conflict review token")
         .clone();
-    let merged = state.folder_conflicts()[0]
-        .three_way
-        .as_ref()
-        .expect("three-way conflict")
-        .resolve_hunks(&[HunkChoice::KeepBoth])
-        .expect("resolve three-way hunk");
-    state.update(Message::SettleConflict {
+    state.update(Message::SettleConflictMergedKeepBoth {
         review: Box::new(review),
-        resolution: Resolution::UseMerged(merged),
     });
     assert_eq!(state.p2p_merge_conflicts(), 0);
     assert!(!plan_copy.exists(), "settled conflict copy must be removed");

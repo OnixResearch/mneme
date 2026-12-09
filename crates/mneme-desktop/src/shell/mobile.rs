@@ -59,6 +59,9 @@ pub enum Message {
         review: Box<crate::notes::folder::ConflictReview>,
         resolution: crate::notes::folder::Resolution,
     },
+    SettleConflictMergedKeepBoth {
+        review: Box<crate::notes::folder::ConflictReview>,
+    },
     /// Show the open note's source instead of its rendered blocks, or back.
     ToggleSource,
     /// Follow a link in the rendered note.
@@ -331,6 +334,9 @@ impl State {
             Message::DecideProposal { should_accept } => self.decide_proposal(should_accept),
             Message::SettleConflict { review, resolution } => {
                 self.settle_conflict(&review, resolution)
+            }
+            Message::SettleConflictMergedKeepBoth { review } => {
+                self.settle_conflict_merged_keep_both(&review)
             }
             Message::ToggleSource => self.is_source_shown = !self.is_source_shown,
             Message::OpenLink(target) => self.follow_link(&target),
@@ -878,6 +884,35 @@ impl State {
                 self.folder_scan = crate::notes::folder::Scan::empty();
                 self.load_inbox();
                 self.status = Some(format!("Conflict decision refused: {error}"));
+            }
+        }
+    }
+
+    fn settle_conflict_merged_keep_both(&mut self, review: &crate::notes::folder::ConflictReview) {
+        let resolved = self
+            .folder_report
+            .as_ref()
+            .and_then(|report| {
+                report
+                    .conflicts
+                    .iter()
+                    .find(|item| item.review() == Some(review))
+            })
+            .and_then(|conflict| conflict.three_way.as_ref())
+            .ok_or_else(|| {
+                "structured three-way conflict data is unavailable for this copy".to_owned()
+            })
+            .and_then(|three_way| {
+                let choices =
+                    vec![crate::notes::folder::merge::HunkChoice::KeepBoth; three_way.hunks.len()];
+                three_way.resolve_hunks(&choices)
+            });
+        match resolved {
+            Ok(merged) => {
+                self.settle_conflict(review, crate::notes::folder::Resolution::UseMerged(merged))
+            }
+            Err(error) => {
+                self.status = Some(format!("Three-way merge resolution failed: {error}"));
             }
         }
     }
@@ -1849,16 +1884,18 @@ fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'
         ),
     ]
     .spacing(crate::design::SPACE_XS);
-    if let Some(three_way) = conflict.three_way.as_ref() {
-        let keep_both_choices =
-            vec![crate::notes::folder::merge::HunkChoice::KeepBoth; three_way.hunks.len()];
-        if let Ok(merged) = three_way.resolve_hunks(&keep_both_choices) {
-            buttons = buttons.push(conflict_action(
-                "Merge hunks (keep both)",
-                conflict.review(),
-                crate::notes::folder::Resolution::UseMerged(merged),
-            ));
-        }
+    if conflict.three_way.is_some()
+        && let Some(review) = conflict.review()
+    {
+        buttons = buttons.push(
+            iced::widget::button(
+                iced::widget::text("Merge hunks (keep both)").size(crate::design::TEXT_XS),
+            )
+            .style(crate::design::secondary_button)
+            .on_press(Message::SettleConflictMergedKeepBoth {
+                review: Box::new(review.clone()),
+            }),
+        );
     }
     iced::widget::container(
         iced::widget::column![

@@ -249,8 +249,8 @@ impl RelayMode {
     pub const fn cli_arg(self) -> &'static str {
         match self {
             Self::PrivateOnly => "private-only",
-            Self::Custom => "custom",
-            Self::Default => "default",
+            Self::Custom => "private-preferred",
+            Self::Default => "default-public",
         }
     }
 
@@ -513,13 +513,34 @@ pub struct P2pSyncSettings {
 impl P2pSyncSettings {
     /// Fail-closed validation matching `mneme sync doctor` confinement rules.
     pub fn validate(&self) -> Result<(), P2pError> {
-        let _ = normalize_relay_urls(self.private_relay_urls.clone())?;
+        if self.private_relay_urls.len() > MAX_RELAY_URLS_USIZE {
+            return Err(P2pError::InvalidSettings(format!(
+                "at most {MAX_RELAY_URLS} relay URLs are allowed"
+            )));
+        }
+        for relay in &self.private_relay_urls {
+            if relay.trim() != relay || relay.chars().any(char::is_control) {
+                return Err(P2pError::InvalidSettings(
+                    "relay URL must not contain leading/trailing whitespace or control characters"
+                        .to_owned(),
+                ));
+            }
+            let _ = validate_relay_url(relay)?;
+            if matches!(self.relay_mode, RelayMode::PrivateOnly | RelayMode::Custom) {
+                let _ = validate_private_relay_url(relay)?;
+            }
+        }
         if self.rendezvous_peers.len() > MAX_RENDEZVOUS_PEERS_USIZE {
             return Err(P2pError::InvalidSettings(format!(
                 "at most {MAX_RENDEZVOUS_PEERS} rendezvous peers are allowed"
             )));
         }
         for peer in &self.rendezvous_peers {
+            if peer.trim() != peer || peer.chars().any(char::is_control) {
+                return Err(P2pError::InvalidSettings(
+                    "rendezvous peer must not contain whitespace or control characters".to_owned(),
+                ));
+            }
             let _ = normalize_endpoint_id(peer).map_err(|_| {
                 P2pError::InvalidSettings(
                     "rendezvous peer must be a valid 64-hex endpoint id".to_owned(),
@@ -562,7 +583,11 @@ impl P2pSyncSettings {
 
     /// Check whether `url` is allowed by the current relay allowlist.
     pub fn validate_relay_url_allowed(&self, url: &str) -> Result<(), P2pError> {
-        let normalized = validate_relay_url(url)?;
+        let normalized = if matches!(self.relay_mode, RelayMode::PrivateOnly | RelayMode::Custom) {
+            validate_private_relay_url(url)?
+        } else {
+            validate_relay_url(url)?
+        };
         if matches!(self.relay_mode, RelayMode::PrivateOnly | RelayMode::Custom)
             && !self
                 .private_relay_urls
@@ -620,7 +645,12 @@ impl P2pSyncState {
         let _ = validate_vault_id(&self.vault_id)?;
         self.settings.validate()?;
         if let Some(url) = self.rendezvous_url.as_deref() {
-            let _ = validate_relay_url(url)?;
+            if url.trim() != url || url.chars().any(char::is_control) {
+                return Err(P2pError::InvalidSettings(
+                    "rendezvous URL must not contain whitespace or control characters".to_owned(),
+                ));
+            }
+            let _ = validate_private_relay_url(url)?;
         }
         if self.peers.len() > MAX_ENROLLED_PEERS_USIZE {
             return Err(P2pError::InvalidSettings(format!(
@@ -658,7 +688,7 @@ impl P2pSyncState {
     pub fn set_rendezvous_url(&mut self, url: Option<&str>) -> Result<(), P2pError> {
         match url.map(str::trim).filter(|value| !value.is_empty()) {
             Some(raw) => {
-                let normalized = validate_relay_url(raw)?;
+                let normalized = validate_private_relay_url(raw)?;
                 self.rendezvous_url = Some(normalized);
             }
             None => {
@@ -877,7 +907,10 @@ impl P2pSyncState {
         Ok(entry)
     }
 
-    /// Remove a peer trust entry from this workspace's local trust table.
+    /// Remove an active peer trust entry from this workspace's local trust table.
+    ///
+    /// Revoked peers cannot be removed so their revocation tombstone and
+    /// `forget_barrier_generation` are preserved against silent re-enrollment.
     pub fn remove_peer(&mut self, peer_id: &str) -> Result<PeerTrustEntry, P2pError> {
         let normalized_id = normalize_endpoint_id(peer_id)?;
         let Some(position) = self
@@ -887,6 +920,12 @@ impl P2pSyncState {
         else {
             return Err(P2pError::PeerNotFound(normalized_id));
         };
+        if self.peers.get(position).is_some_and(|peer| peer.revoked) {
+            return Err(P2pError::PeerConflict(
+                "cannot remove a revoked peer; revocation tombstone and forget-barrier generation must be retained"
+                    .to_owned(),
+            ));
+        }
         Ok(self.peers.remove(position))
     }
 
@@ -906,7 +945,7 @@ impl P2pSyncState {
             ));
         }
         let peer_id = normalize_endpoint_id(&peer.peer_id)?;
-        let root = workspace_root.display().to_string();
+        let root = validate_workspace_root_arg(workspace_root)?;
         let mut args = Vec::with_capacity(24);
         args.push("mneme".to_owned());
         args.push("sync".to_owned());
@@ -914,7 +953,7 @@ impl P2pSyncState {
         args.push(root);
         args.push("--peer".to_owned());
         args.push(peer_id);
-        append_transport_cli_flags(&mut args, &self.settings, true);
+        append_transport_cli_flags(&mut args, &self.settings, true)?;
         Ok(args)
     }
 
@@ -929,7 +968,7 @@ impl P2pSyncState {
     ) -> Result<Vec<String>, P2pError> {
         self.settings.validate()?;
         let normalized_scopes = normalize_scopes(scopes.to_vec())?;
-        let root = workspace_root.display().to_string();
+        let root = validate_workspace_root_arg(workspace_root)?;
         let mut args = Vec::with_capacity(24);
         args.push("mneme".to_owned());
         args.push("sync".to_owned());
@@ -940,7 +979,7 @@ impl P2pSyncState {
             args.push("--scope".to_owned());
             args.push(scope);
         }
-        append_transport_cli_flags(&mut args, &self.settings, false);
+        append_transport_cli_flags(&mut args, &self.settings, false)?;
         Ok(args)
     }
 
@@ -1119,7 +1158,7 @@ pub fn build_cli_command(
 ) -> Result<Vec<String>, P2pError> {
     settings.validate()?;
     let scope = validate_single_scope(scope)?;
-    let root = workspace_root.display().to_string();
+    let root = validate_workspace_root_arg(workspace_root)?;
     let mut args = Vec::with_capacity(24);
     args.push("mneme".to_owned());
     args.push("sync".to_owned());
@@ -1147,7 +1186,7 @@ pub fn build_cli_command(
             args.push(peer);
         }
     }
-    append_transport_cli_flags(&mut args, settings, true);
+    append_transport_cli_flags(&mut args, settings, true)?;
     if action == SyncCliAction::Doctor
         && let Some(peer) = peer_id
     {
@@ -1157,38 +1196,88 @@ pub fn build_cli_command(
     Ok(args)
 }
 
+/// Format a dry-run CLI argv slice for human display, single-quoting any
+/// argument that contains whitespace or is empty.
+#[must_use]
+pub fn format_cli_preview(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+                let escaped = arg.replace('\'', "'\\''");
+                format!("'{escaped}'")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn validate_workspace_root_arg(workspace_root: &std::path::Path) -> Result<String, P2pError> {
+    let raw = workspace_root.to_str().ok_or_else(|| {
+        P2pError::InvalidSettings("workspace root path must be valid UTF-8".to_owned())
+    })?;
+    if raw.is_empty() || raw.trim() != raw {
+        return Err(P2pError::InvalidSettings(
+            "workspace root path must be non-empty without leading or trailing whitespace"
+                .to_owned(),
+        ));
+    }
+    if raw.starts_with('-') {
+        return Err(P2pError::InvalidSettings(
+            "workspace root path must not start with '-'".to_owned(),
+        ));
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || is_shell_metachar(ch))
+    {
+        return Err(P2pError::InvalidSettings(
+            "workspace root path contains forbidden control or shell characters".to_owned(),
+        ));
+    }
+    if contains_secret_marker(raw) {
+        return Err(P2pError::SecretMaterialRejected);
+    }
+    Ok(raw.to_owned())
+}
+
 fn append_transport_cli_flags(
     args: &mut Vec<String>,
     settings: &P2pSyncSettings,
-    include_discovery_key_placeholders: bool,
-) {
+    include_blinded_dht_key_placeholder: bool,
+) -> Result<(), P2pError> {
     args.push("--discovery".to_owned());
     args.push(settings.discovery_mode.cli_arg().to_owned());
     args.push("--relay-mode".to_owned());
     args.push(settings.relay_mode.cli_arg().to_owned());
-    for relay in &settings.private_relay_urls {
-        args.push("--relay-url".to_owned());
-        args.push(relay.clone());
+    if matches!(
+        settings.relay_mode,
+        RelayMode::PrivateOnly | RelayMode::Custom
+    ) {
+        for relay in &settings.private_relay_urls {
+            args.push("--relay-url".to_owned());
+            args.push(validate_private_relay_url(relay)?);
+        }
     }
     match settings.discovery_mode {
         DiscoveryMode::PrivateRendezvous => {
-            if include_discovery_key_placeholders {
-                args.push("--topic-key-file".to_owned());
-                args.push("<TOPIC_KEY_PATH>".to_owned());
-            }
+            args.push("--topic-key-file".to_owned());
+            args.push("<TOPIC_KEY_PATH>".to_owned());
             for peer in &settings.rendezvous_peers {
                 args.push("--rendezvous-peer".to_owned());
-                args.push(peer.clone());
+                args.push(normalize_endpoint_id(peer)?);
             }
         }
         DiscoveryMode::BlindedDht => {
-            if include_discovery_key_placeholders {
+            if include_blinded_dht_key_placeholder {
                 args.push("--namespace-key-file".to_owned());
                 args.push("<NAMESPACE_KEY_PATH>".to_owned());
             }
         }
         DiscoveryMode::MdnsOnly | DiscoveryMode::MdnsAndDht | DiscoveryMode::OfflineLoopback => {}
     }
+    Ok(())
 }
 
 /// Derive a deterministic non-secret vault identifier for `workspace_root` and `scope`.
@@ -1548,6 +1637,9 @@ fn normalize_scopes(raw: Vec<String>) -> Result<Vec<String>, P2pError> {
 }
 
 /// Validate and normalize one relay URL (`https://...` or loopback `http://`).
+///
+/// Rejects credentials, query strings, fragments, secret markers, backslashes,
+/// shell metacharacters, invalid hosts/ports, and loopback prefix spoofing.
 pub fn validate_relay_url(raw: &str) -> Result<String, P2pError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -1560,40 +1652,196 @@ pub fn validate_relay_url(raw: &str) -> Result<String, P2pError> {
             "relay URL must be a non-empty bounded URL without whitespace".to_owned(),
         ));
     }
-    if trimmed.contains('@') || trimmed.contains('?') || trimmed.contains('#') {
+    if trimmed.contains('@')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || contains_secret_marker(trimmed)
+    {
         return Err(P2pError::SecretMaterialRejected);
     }
-    let is_https = trimmed
-        .strip_prefix("https://")
-        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with(':'));
-    let is_loopback_http = is_valid_loopback_http(trimmed);
-    if !is_https && !is_loopback_http {
+    if trimmed.chars().any(is_shell_metachar) {
         return Err(P2pError::InvalidSettings(
-            "relay URL must use https:// (or loopback http://127.0.0.1 / localhost)".to_owned(),
+            "relay URL contains forbidden characters".to_owned(),
         ));
     }
+    let _ = parse_relay_url_host(trimmed)?;
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-fn is_valid_loopback_http(url: &str) -> bool {
-    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
-        if let Some(rest) = url.strip_prefix(prefix) {
-            return match rest.as_bytes().first() {
-                None | Some(b'/') => true,
-                Some(b':') => {
-                    let after_colon = &rest[1..];
-                    let port_part = after_colon
-                        .split_once('/')
-                        .map_or(after_colon, |(port, _)| port);
-                    !port_part.is_empty()
-                        && port_part.bytes().all(|byte| byte.is_ascii_digit())
-                        && port_part.parse::<u16>().is_ok_and(|port| port > 0)
-                }
-                Some(_) => false,
+/// Validate a private relay or private rendezvous URL, additionally refusing
+/// Iroh's public default relay domain (`n0.iroh.link` / `*.n0.iroh.link`).
+pub fn validate_private_relay_url(raw: &str) -> Result<String, P2pError> {
+    let normalized = validate_relay_url(raw)?;
+    let host = parse_relay_url_host(&normalized)?;
+    if is_public_n0_relay_host(host) {
+        return Err(P2pError::PolicyViolation(
+            "public n0.iroh.link relays are forbidden in private relay or rendezvous URLs"
+                .to_owned(),
+        ));
+    }
+    Ok(normalized)
+}
+
+fn is_shell_metachar(ch: char) -> bool {
+    matches!(
+        ch,
+        ';' | '|' | '`' | '$' | '\'' | '"' | '&' | '<' | '>' | '\\' | '(' | ')' | '*' | '!'
+    )
+}
+
+fn is_public_n0_relay_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "n0.iroh.link" || lower.ends_with(".n0.iroh.link")
+}
+
+fn parse_relay_url_host(url: &str) -> Result<&str, P2pError> {
+    if let Some(rest) = url.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+        let host = parse_https_authority(authority)?;
+        if !path.is_empty() && !is_safe_rfc3986_path(path) {
+            return Err(P2pError::InvalidSettings(
+                "relay URL path contains disallowed characters".to_owned(),
+            ));
+        }
+        return Ok(host);
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+        let host = parse_loopback_http_authority(authority)?;
+        if !path.is_empty() && !is_safe_rfc3986_path(path) {
+            return Err(P2pError::InvalidSettings(
+                "relay URL path contains disallowed characters".to_owned(),
+            ));
+        }
+        return Ok(host);
+    }
+    Err(P2pError::InvalidSettings(
+        "relay URL must use https:// (or loopback http://127.0.0.1 / localhost)".to_owned(),
+    ))
+}
+
+fn parse_https_authority(authority: &str) -> Result<&str, P2pError> {
+    if authority.is_empty() {
+        return Err(P2pError::InvalidSettings(
+            "relay URL is missing host".to_owned(),
+        ));
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_host, after_close)) = after_open.split_once(']') else {
+            return Err(P2pError::InvalidSettings(
+                "relay URL has malformed bracketed IPv6 host".to_owned(),
+            ));
+        };
+        if ipv6_host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(P2pError::InvalidSettings(
+                "relay URL has invalid IPv6 host".to_owned(),
+            ));
+        }
+        if !after_close.is_empty() {
+            let Some(port) = after_close.strip_prefix(':') else {
+                return Err(P2pError::InvalidSettings(
+                    "relay URL has malformed characters after IPv6 host".to_owned(),
+                ));
             };
+            validate_url_port(port)?;
+        }
+        return Ok(ipv6_host);
+    }
+    if authority.contains('[') || authority.contains(']') {
+        return Err(P2pError::InvalidSettings(
+            "relay URL has unexpected IPv6 bracket".to_owned(),
+        ));
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((host, port)) => {
+            if port.contains(':') {
+                return Err(P2pError::InvalidSettings(
+                    "relay URL has multiple port delimiters".to_owned(),
+                ));
+            }
+            (host, Some(port))
+        }
+        None => (authority, None),
+    };
+    if let Some(port) = port_opt {
+        validate_url_port(port)?;
+    }
+    if !is_valid_ipv4_or_dns_host(host) {
+        return Err(P2pError::InvalidSettings(
+            "relay URL has invalid host".to_owned(),
+        ));
+    }
+    Ok(host)
+}
+
+fn parse_loopback_http_authority(authority: &str) -> Result<&str, P2pError> {
+    for loopback in ["127.0.0.1", "localhost", "[::1]"] {
+        if let Some(rest) = authority.strip_prefix(loopback) {
+            if rest.is_empty() {
+                return Ok(loopback);
+            }
+            if let Some(port) = rest.strip_prefix(':') {
+                validate_url_port(port)?;
+                return Ok(loopback);
+            }
+            return Err(P2pError::InvalidSettings(
+                "plaintext http:// relay URL must use exact loopback host".to_owned(),
+            ));
         }
     }
-    false
+    Err(P2pError::InvalidSettings(
+        "relay URL must use https:// (or loopback http://127.0.0.1 / localhost)".to_owned(),
+    ))
+}
+
+fn validate_url_port(port: &str) -> Result<(), P2pError> {
+    if !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|value| value > 0)
+    {
+        Ok(())
+    } else {
+        Err(P2pError::InvalidSettings(
+            "relay URL port must be an integer between 1 and 65535".to_owned(),
+        ))
+    }
+}
+
+fn is_valid_ipv4_or_dns_host(host: &str) -> bool {
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    let mut last_label = "";
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let valid_edges = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.last().is_some_and(u8::is_ascii_alphanumeric);
+        if !valid_edges
+            || !bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    !last_label.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_safe_rfc3986_path(path: &str) -> bool {
+    if path.split('/').any(|segment| segment == "..") {
+        return false;
+    }
+    path.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'~')
+    })
 }
 
 fn normalize_relay_urls(raw: Vec<String>) -> Result<Vec<String>, P2pError> {

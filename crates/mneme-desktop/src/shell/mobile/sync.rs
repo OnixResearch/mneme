@@ -8,11 +8,14 @@
 use crate::notes::p2p::{
     DEFAULT_TICKET_TTL_SECS, DiscoveryMode, P2pDiscoveryMode, P2pSyncState, P2pSyncStore,
     PairingTicket, PeerAuthority, RelayMode, SyncStatusSummary, TicketValidationContext,
-    epoch_secs_from_clock, normalize_endpoint_id, validate_relay_url,
+    epoch_secs_from_clock, format_cli_preview, normalize_endpoint_id, validate_private_relay_url,
 };
 
 /// Maximum enrolled peer cards rendered inline in the mobile view.
 const MAX_RENDERED_PEERS: usize = 64;
+
+/// Maximum directory depth walked when checking canonical containment before creation.
+const MAX_PATH_ANCESTOR_STEPS: usize = 64;
 
 #[derive(Clone, Debug)]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
@@ -137,9 +140,22 @@ impl super::State {
             return Err("Android reported no app storage for Mneme's P2P sync state.".to_owned());
         }
         let base = self.private_configuration().join("p2p");
-        if base.starts_with(&self.root) || self.root.starts_with(&base) {
+        if base.starts_with(&self.root)
+            || self.root.starts_with(&base)
+            || self.workspaces.starts_with(&self.root)
+            || self.root.starts_with(&self.workspaces)
+        {
             return Err(
                 "P2P sync configuration must stay separate from shared note storage".to_owned(),
+            );
+        }
+        // Check canonical containment on existing ancestors BEFORE creating any directories,
+        // so a symlinked workspace cannot create `p2p/` inside shared storage.
+        let pre_base = resolve_against_existing_ancestor(&base)?;
+        let pre_root = resolve_against_existing_ancestor(&self.root)?;
+        if pre_base.starts_with(&pre_root) || pre_root.starts_with(&pre_base) {
+            return Err(
+                "P2P sync configuration resolves inside or above shared note storage".to_owned(),
             );
         }
         super::capture::private_directory(&base)?;
@@ -185,8 +201,17 @@ impl super::State {
             .is_none_or(|state| state.vault_id != vault_id)
             || self.p2p.store_dir.as_ref() != Some(&store_dir);
         if needs_load {
+            let switching_vault = self.p2p.state.is_some();
             let loaded = P2pSyncStore::load(&store_dir, vault.p2p_local_endpoint_id(), vault_id)
                 .map_err(|error| format!("Could not load P2P sync state: {error}"))?;
+            if switching_vault {
+                self.p2p.exported_ticket = None;
+                self.p2p.ticket_input.clear();
+                self.p2p.peer_label_input.clear();
+                self.p2p.custom_relay_input.clear();
+                self.p2p.rendezvous_url_input.clear();
+                self.p2p.rendezvous_peer_input.clear();
+            }
             self.p2p.state = Some(loaded);
             self.p2p.store_dir = Some(store_dir.clone());
         }
@@ -368,6 +393,7 @@ impl super::State {
         P2pSyncStore::save(&store_dir, &candidate)
             .map_err(|error| format!("Could not persist discovery mode: {error}"))?;
         self.p2p.state = Some(candidate);
+        self.p2p.exported_ticket = None;
         let msg = format!("Discovery mode set to {}.", mode.label());
         self.p2p.report = msg.clone();
         self.status = Some(msg);
@@ -393,6 +419,7 @@ impl super::State {
         P2pSyncStore::save(&store_dir, &candidate)
             .map_err(|error| format!("Could not persist relay policy: {error}"))?;
         self.p2p.state = Some(candidate);
+        self.p2p.exported_ticket = None;
         let msg = if enabled {
             "Enabled Private Only relay confinement.".to_owned()
         } else {
@@ -408,8 +435,8 @@ impl super::State {
         if raw.is_empty() {
             return Err("Enter an https:// relay URL first.".to_owned());
         }
-        let validated =
-            validate_relay_url(&raw).map_err(|error| format!("Relay URL refused: {error}"))?;
+        let validated = validate_private_relay_url(&raw)
+            .map_err(|error| format!("Relay URL refused: {error}"))?;
         let (_, store_dir) = self.ensure_p2p_loaded()?;
         let mut candidate = self
             .p2p
@@ -430,6 +457,7 @@ impl super::State {
         P2pSyncStore::save(&store_dir, &candidate)
             .map_err(|error| format!("Could not persist relay URL: {error}"))?;
         self.p2p.state = Some(candidate);
+        self.p2p.exported_ticket = None;
         self.p2p.custom_relay_input.clear();
         let msg = format!("Added private relay {validated}.");
         self.p2p.report = msg.clone();
@@ -457,6 +485,7 @@ impl super::State {
             .map_err(|error| format!("Could not persist rendezvous URL: {error}"))?;
         let saved_url = candidate.rendezvous_url.clone();
         self.p2p.state = Some(candidate);
+        self.p2p.exported_ticket = None;
         self.p2p.rendezvous_url_input.clear();
         let msg = match saved_url {
             Some(url) => format!("Set private rendezvous URL to {url}."),
@@ -494,6 +523,7 @@ impl super::State {
         P2pSyncStore::save(&store_dir, &candidate)
             .map_err(|error| format!("Could not persist rendezvous peer: {error}"))?;
         self.p2p.state = Some(candidate);
+        self.p2p.exported_ticket = None;
         self.p2p.rendezvous_peer_input.clear();
         let msg = format!("Added rendezvous peer {}.", short_id(&validated));
         self.p2p.report = msg.clone();
@@ -802,7 +832,11 @@ impl super::State {
         ]
         .spacing(crate::design::SPACE_XS);
 
-        let active_scope = self.scope_text.clone();
+        let active_scope = self
+            .vault
+            .as_ref()
+            .map(|vault| vault.scope().to_string())
+            .unwrap_or_else(|| self.scope_text.clone());
         let peers = self
             .p2p
             .state
@@ -877,15 +911,17 @@ impl super::State {
                             peer.peer_id.clone(),
                         ))),
                     );
-                }
-                controls = controls.push(
-                    iced::widget::button(iced::widget::text("Remove").size(crate::design::TEXT_XS))
+                    controls = controls.push(
+                        iced::widget::button(
+                            iced::widget::text("Remove").size(crate::design::TEXT_XS),
+                        )
                         .style(crate::design::ghost_button)
                         .on_press(super::Message::Sync(Event::RemovePeer(
                             peer.peer_id.clone(),
                         ))),
-                );
-                card = card.push(controls.wrap());
+                    );
+                    card = card.push(controls.wrap());
+                }
                 section = section.push(card);
             }
         }
@@ -901,15 +937,15 @@ impl super::State {
 fn sync_cli_preview_section(summary: &SyncStatusSummary) -> iced::Element<'static, super::Message> {
     let ticket = summary.ticket_command.as_deref().map_or_else(
         || "Fix policy settings above to build command.".to_owned(),
-        |argv| argv.join(" "),
+        format_cli_preview,
     );
     let ping = summary.ping_command.as_deref().map_or_else(
         || "Enroll an active peer to preview `mneme sync ping`.".to_owned(),
-        |argv| argv.join(" "),
+        format_cli_preview,
     );
     let doctor = summary.doctor_command.as_deref().map_or_else(
         || "Fix policy settings above to build command.".to_owned(),
-        |argv| argv.join(" "),
+        format_cli_preview,
     );
     iced::widget::container(
         iced::widget::column![
@@ -966,4 +1002,32 @@ fn short_id(id: &str) -> String {
 
 fn count_u32<T>(iter: impl Iterator<Item = T>) -> u32 {
     iter.fold(0u32, |count, _| count.saturating_add(1))
+}
+
+/// Resolve `path` against the canonical form of its deepest existing ancestor
+/// without creating any directories, catching symlinked workspaces/ancestors
+/// before `create_dir_all` can touch shared storage.
+fn resolve_against_existing_ancestor(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut missing = Vec::with_capacity(MAX_PATH_ANCESTOR_STEPS);
+    let mut cursor = path;
+    loop {
+        if cursor.exists() {
+            let mut resolved = cursor.canonicalize().map_err(|error| error.to_string())?;
+            for segment in missing.into_iter().rev() {
+                resolved.push(segment);
+            }
+            return Ok(resolved);
+        }
+        if missing.len() >= MAX_PATH_ANCESTOR_STEPS {
+            return Err("P2P storage path depth exceeds bound".to_owned());
+        }
+        let Some(name) = cursor.file_name() else {
+            return Err("P2P storage path has no existing ancestor".to_owned());
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return Err("P2P storage path has no existing ancestor".to_owned());
+        };
+        cursor = parent;
+    }
 }
