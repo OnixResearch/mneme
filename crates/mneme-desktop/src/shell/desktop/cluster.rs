@@ -51,6 +51,7 @@ pub(in crate::shell::desktop) enum Action {
     FilterTick(std::time::Instant),
     RelationType(Option<String>),
     ToggleClusterFilter(String),
+    ToggleCoverageOverlay,
     ClearFilters,
     SelectNode(mneme_core::RecordId),
     SelectEdge(mneme_core::RecordId),
@@ -97,6 +98,7 @@ pub(super) fn update(state: &mut State, action: Action) -> iced::Task<Message> {
             query.relation_type = relation;
         }),
         Action::ToggleClusterFilter(name) => toggle_group_filter(state, name),
+        Action::ToggleCoverageOverlay => toggle_coverage_overlay(state),
         Action::ClearFilters => clear_filters(state),
         Action::SelectNode(node_id) => select_node(state, node_id),
         Action::SelectEdge(edge_id) => select_edge(state, edge_id),
@@ -185,12 +187,23 @@ fn toggle_group_filter(state: &mut State, name: String) -> iced::Task<Message> {
     load_graph(state)
 }
 
+fn toggle_coverage_overlay(state: &mut State) -> iced::Task<Message> {
+    state.navigation.link_graph = Some(navigation::GraphScope::Cluster);
+    state.navigation.is_inbox_open = false;
+    state.navigation.picker = None;
+    state.research.is_open = false;
+    state.cluster.query.show_coverage_overlay = !state.cluster.query.show_coverage_overlay;
+    load_graph(state)
+}
+
 fn clear_filters(state: &mut State) -> iced::Task<Message> {
     let mode = state.cluster.query.mode;
     let grouping = state.cluster.query.grouping;
+    let show_coverage_overlay = state.cluster.query.show_coverage_overlay;
     state.cluster.query = mneme_desktop::model::cluster::surface::ExplorerQuery {
         mode,
         grouping,
+        show_coverage_overlay,
         ..Default::default()
     };
     load_graph(state)
@@ -774,7 +787,9 @@ fn controls_panel(state: &State) -> iced::Element<'_, Message> {
     let row = mode_buttons(row, query);
     let row = grouping_buttons(row, query);
     let row = epistemic_buttons(row, query);
-    let row = depth_buttons(row, query).push(clear_button());
+    let row = depth_buttons(row, query)
+        .push(coverage_overlay_button(query))
+        .push(clear_button());
     let col = iced::widget::column![row.wrap()].spacing(mneme_desktop::design::SPACE_XS);
     let col = graph_filters(state, col);
     if let Some(message) = message_row(state) {
@@ -944,6 +959,21 @@ fn depth_buttons<'a>(
     row
 }
 
+fn coverage_overlay_button<'a>(
+    query: &mneme_desktop::model::cluster::surface::ExplorerQuery,
+) -> iced::Element<'a, Message> {
+    let label = if query.show_coverage_overlay {
+        "Coverage: On"
+    } else {
+        "Coverage overlay"
+    };
+    choice(
+        label.to_owned(),
+        query.show_coverage_overlay,
+        Action::ToggleCoverageOverlay,
+    )
+}
+
 fn clear_button<'a>() -> iced::Element<'a, Message> {
     iced::widget::button(iced::widget::text("Clear").size(mneme_desktop::design::TEXT_XS))
         .padding([3, 8])
@@ -959,6 +989,9 @@ fn graph_filters<'a>(
     let Some(graph) = state.cluster.graph.as_ref() else {
         return col;
     };
+    if let Some(summary) = graph.coverage_overlay.as_ref() {
+        col = col.push(coverage_summary_strip(summary));
+    }
     if !graph.available_relation_types.is_empty() {
         col = col
             .push(relation_buttons(&state.cluster.query, &graph.available_relation_types).wrap());
@@ -967,6 +1000,30 @@ fn graph_filters<'a>(
         col = col.push(legend);
     }
     col
+}
+
+fn coverage_summary_strip<'a>(
+    summary: &mneme_desktop::model::cluster::surface::CoverageOverlaySummary,
+) -> iced::Element<'a, Message> {
+    let role = if summary.stale_findings > 0 || !summary.is_complete {
+        mneme_desktop::design::Role::Warning
+    } else if summary.uncovered_assets == 0 && summary.covered_assets > 0 {
+        mneme_desktop::design::Role::Success
+    } else {
+        mneme_desktop::design::Role::Accent
+    };
+    let strip = iced::widget::row![
+        mneme_desktop::design::badge(summary.summary_line(), role),
+        iced::widget::text(format!(
+            "Goals: {} proven · {} unproven",
+            summary.proven_goals, summary.unproven_goals
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .align_y(iced::Alignment::Center);
+    strip.wrap().into()
 }
 
 fn relation_buttons<'a>(
@@ -1125,33 +1182,44 @@ fn empty_badge<'a>() -> iced::Element<'a, Message> {
 fn node_badge(
     node: &mneme_desktop::model::cluster::surface::ExplorerNode,
 ) -> iced::Element<'_, Message> {
-    iced::widget::container(
-        iced::widget::text(format!(
-            "{} · {} · {}",
-            node.label, node.entity_type, node.cluster
-        ))
-        .size(mneme_desktop::design::TEXT_XS),
-    )
-    .padding([6, 10])
-    .style(mneme_desktop::design::card)
-    .into()
+    let text = match node.coverage_role {
+        Some(role) => format!(
+            "{} · {} · {} · {}",
+            node.label,
+            node.entity_type,
+            node.cluster,
+            role.label()
+        ),
+        None => format!("{} · {} · {}", node.label, node.entity_type, node.cluster),
+    };
+    iced::widget::container(iced::widget::text(text).size(mneme_desktop::design::TEXT_XS))
+        .padding([6, 10])
+        .style(mneme_desktop::design::card)
+        .into()
 }
 
 fn edge_badge(
     edge: &mneme_desktop::model::cluster::surface::ExplorerEdge,
 ) -> iced::Element<'_, Message> {
-    iced::widget::container(
-        iced::widget::text(format!(
+    let text = if edge.is_anchor_edge {
+        format!(
+            "{} · {} · anchor · {}",
+            edge.relation_type,
+            edge.status.label(),
+            edge.summary
+        )
+    } else {
+        format!(
             "{} · {} · {}",
             edge.relation_type,
             edge.status.label(),
             edge.summary
-        ))
-        .size(mneme_desktop::design::TEXT_XS),
-    )
-    .padding([6, 10])
-    .style(mneme_desktop::design::card)
-    .into()
+        )
+    };
+    iced::widget::container(iced::widget::text(text).size(mneme_desktop::design::TEXT_XS))
+        .padding([6, 10])
+        .style(mneme_desktop::design::card)
+        .into()
 }
 
 fn side_inspector<'a>(

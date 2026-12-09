@@ -14,6 +14,30 @@ const LABEL_CHARS: usize = 24;
 const PROPOSED_COLOR: iced::Color = iced::Color::from_rgb(0.906, 0.541, 0.133);
 const REJECTED_COLOR: iced::Color = iced::Color::from_rgb(0.761, 0.310, 0.310);
 
+const ANCHOR_EDGE_DARK: iced::Color = iced::Color::from_rgb(0.180, 0.831, 0.851);
+const ANCHOR_EDGE_LIGHT: iced::Color = iced::Color::from_rgb(0.031, 0.494, 0.545);
+const COVERED_ASSET_DARK: iced::Color = iced::Color::from_rgb(0.247, 0.816, 0.478);
+const COVERED_ASSET_LIGHT: iced::Color = iced::Color::from_rgb(0.086, 0.545, 0.278);
+const UNCOVERED_ASSET_DARK: iced::Color = iced::Color::from_rgb(0.965, 0.678, 0.196);
+const UNCOVERED_ASSET_LIGHT: iced::Color = iced::Color::from_rgb(0.753, 0.420, 0.020);
+const STALE_FINDING_DARK: iced::Color = iced::Color::from_rgb(0.961, 0.341, 0.384);
+const STALE_FINDING_LIGHT: iced::Color = iced::Color::from_rgb(0.776, 0.145, 0.192);
+const EXPLORATION_GOAL_DARK: iced::Color = iced::Color::from_rgb(0.624, 0.549, 0.980);
+const EXPLORATION_GOAL_LIGHT: iced::Color = iced::Color::from_rgb(0.369, 0.247, 0.788);
+const EXPLORATION_NODE_DARK: iced::Color = iced::Color::from_rgb(0.545, 0.588, 0.961);
+const EXPLORATION_NODE_LIGHT: iced::Color = iced::Color::from_rgb(0.310, 0.275, 0.722);
+
+const ANCHOR_EDGE_WIDTH: f32 = 2.0;
+const ANCHOR_EDGE_MARKED_WIDTH: f32 = 2.8;
+const ANCHOR_MARKER_HALF: f32 = 3.6;
+const COVERAGE_RING_OFFSET: f32 = 3.0;
+const COVERAGE_RING_WIDTH: f32 = 2.2;
+const STALE_RING_WIDTH: f32 = 2.6;
+const STALE_HALO_OFFSET: f32 = 5.4;
+const STALE_HALO_WIDTH: f32 = 1.2;
+const EXPLORATION_RING_WIDTH: f32 = 1.7;
+const SELECTION_OUTER_OFFSET: f32 = 5.8;
+
 const GROUP_COLORS: [iced::Color; 8] = [
     iced::Color::from_rgb(0.306, 0.475, 0.655),
     iced::Color::from_rgb(0.949, 0.557, 0.169),
@@ -254,6 +278,53 @@ define_label_emphasis! {
     Secondary => 0.72,
 }
 
+/// Theme-aware high-contrast color for accepted exploration-to-asset anchor edges.
+#[must_use]
+pub fn anchor_edge_color(theme: &iced::Theme) -> iced::Color {
+    if theme.extended_palette().is_dark {
+        ANCHOR_EDGE_DARK
+    } else {
+        ANCHOR_EDGE_LIGHT
+    }
+}
+
+/// Theme-aware high-contrast ring color for one Dual-Graph coverage node role.
+#[must_use]
+pub fn coverage_role_color(
+    theme: &iced::Theme,
+    role: crate::model::cluster::surface::CoverageNodeRole,
+) -> Option<iced::Color> {
+    let is_dark = theme.extended_palette().is_dark;
+    match role {
+        crate::model::cluster::surface::CoverageNodeRole::CoveredAsset => Some(if is_dark {
+            COVERED_ASSET_DARK
+        } else {
+            COVERED_ASSET_LIGHT
+        }),
+        crate::model::cluster::surface::CoverageNodeRole::UncoveredAsset => Some(if is_dark {
+            UNCOVERED_ASSET_DARK
+        } else {
+            UNCOVERED_ASSET_LIGHT
+        }),
+        crate::model::cluster::surface::CoverageNodeRole::StaleFinding => Some(if is_dark {
+            STALE_FINDING_DARK
+        } else {
+            STALE_FINDING_LIGHT
+        }),
+        crate::model::cluster::surface::CoverageNodeRole::ExplorationGoal => Some(if is_dark {
+            EXPLORATION_GOAL_DARK
+        } else {
+            EXPLORATION_GOAL_LIGHT
+        }),
+        crate::model::cluster::surface::CoverageNodeRole::ExplorationNode => Some(if is_dark {
+            EXPLORATION_NODE_DARK
+        } else {
+            EXPLORATION_NODE_LIGHT
+        }),
+        crate::model::cluster::surface::CoverageNodeRole::Other => None,
+    }
+}
+
 /// Theme-aware primary and muted label colors derived from `theme.palette().text`.
 pub fn label_color(theme: &iced::Theme, emphasis: LabelEmphasis) -> iced::Color {
     let ink = theme.palette().text;
@@ -420,9 +491,17 @@ impl<Message> GraphPainter<'_, '_, Message> {
             },
         );
 
+        if self.canvas.graph.coverage_overlay.is_some() && edge.is_anchor_edge {
+            self.draw_anchor_marker(start, end, anchor_edge_color(self.theme));
+        }
+
         if is_edge_marked {
             let mid = iced::Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
-            let tag = format!("{} [{}]", edge.relation_type, edge.status.label());
+            let tag = if self.canvas.graph.coverage_overlay.is_some() && edge.is_anchor_edge {
+                format!("{} [{} · anchor]", edge.relation_type, edge.status.label())
+            } else {
+                format!("{} [{}]", edge.relation_type, edge.status.label())
+            };
             label_text(
                 &tag,
                 true,
@@ -439,12 +518,34 @@ impl<Message> GraphPainter<'_, '_, Message> {
         }
     }
 
+    fn draw_anchor_marker(&mut self, start: iced::Point, end: iced::Point, color: iced::Color) {
+        let mid = iced::Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
+        let diamond = iced::widget::canvas::Path::new(|builder| {
+            builder.move_to(iced::Point::new(mid.x, mid.y - ANCHOR_MARKER_HALF));
+            builder.line_to(iced::Point::new(mid.x + ANCHOR_MARKER_HALF, mid.y));
+            builder.line_to(iced::Point::new(mid.x, mid.y + ANCHOR_MARKER_HALF));
+            builder.line_to(iced::Point::new(mid.x - ANCHOR_MARKER_HALF, mid.y));
+            builder.close();
+        });
+        self.frame.fill(&diamond, color);
+    }
+
     fn edge_style(
         &self,
         edge: &crate::model::cluster::surface::ExplorerEdge,
         emphasis: (bool, bool),
     ) -> (iced::Color, f32, &'static [f32]) {
         let (is_edge_marked, is_incident_marked) = emphasis;
+        if self.canvas.graph.coverage_overlay.is_some() && edge.is_anchor_edge {
+            let color = anchor_edge_color(self.theme);
+            let width = if is_edge_marked {
+                ANCHOR_EDGE_MARKED_WIDTH
+            } else {
+                ANCHOR_EDGE_WIDTH
+            };
+            debug_assert!(width > 0.0);
+            return (color, width, &[]);
+        }
         let accent = self.theme.palette().primary;
         let style: (iced::Color, f32, &'static [f32]) = match edge.status {
             crate::model::cluster::EdgeEpistemicStatus::Accepted => (
@@ -515,7 +616,24 @@ impl<Message> GraphPainter<'_, '_, Message> {
             group_color(&node.cluster)
         };
 
-        if is_center || is_selected {
+        let coverage_ring = if self.canvas.graph.coverage_overlay.is_some() {
+            node.coverage_role
+                .and_then(|role| self.coverage_ring_style(role))
+        } else {
+            None
+        };
+
+        if let Some((ring_color, ring_width)) = coverage_ring {
+            self.ring(at, size + COVERAGE_RING_OFFSET, (ring_color, ring_width));
+            if node.coverage_role
+                == Some(crate::model::cluster::surface::CoverageNodeRole::StaleFinding)
+            {
+                self.ring(at, size + STALE_HALO_OFFSET, (ring_color, STALE_HALO_WIDTH));
+            }
+            if is_center || is_selected {
+                self.ring(at, size + SELECTION_OUTER_OFFSET, (accent, 1.6));
+            }
+        } else if is_center || is_selected {
             self.ring(at, size + 3.2, (accent, 1.6));
         } else if node.proposed_degree > 0 {
             self.ring(at, size + 2.4, (PROPOSED_COLOR, 1.2));
@@ -545,6 +663,26 @@ impl<Message> GraphPainter<'_, '_, Message> {
                 self.frame.fill(&path, color);
             });
         }
+    }
+
+    fn coverage_ring_style(
+        &self,
+        role: crate::model::cluster::surface::CoverageNodeRole,
+    ) -> Option<(iced::Color, f32)> {
+        let color = coverage_role_color(self.theme, role)?;
+        let width = match role {
+            crate::model::cluster::surface::CoverageNodeRole::StaleFinding => STALE_RING_WIDTH,
+            crate::model::cluster::surface::CoverageNodeRole::CoveredAsset
+            | crate::model::cluster::surface::CoverageNodeRole::UncoveredAsset
+            | crate::model::cluster::surface::CoverageNodeRole::ExplorationGoal => {
+                COVERAGE_RING_WIDTH
+            }
+            crate::model::cluster::surface::CoverageNodeRole::ExplorationNode => {
+                EXPLORATION_RING_WIDTH
+            }
+            crate::model::cluster::surface::CoverageNodeRole::Other => return None,
+        };
+        Some((color, width))
     }
 
     fn ring(&mut self, at: iced::Point, radius: f32, stroke: (iced::Color, f32)) {
@@ -722,6 +860,7 @@ mod tests {
             y,
             degree: 1,
             proposed_degree: 1,
+            coverage_role: None,
         };
         let nodes = vec![
             node("n0", node_a, [0x12; 16], "Alpha", 0, 0.25, 0.5),
@@ -750,6 +889,7 @@ mod tests {
             relation_type: "lexically_similar".to_owned(),
             status: crate::model::cluster::EdgeEpistemicStatus::Proposed,
             summary: "proposed".to_owned(),
+            is_anchor_edge: false,
         }
     }
 
@@ -789,6 +929,7 @@ mod tests {
                 omitted_non_entity_relations: 0,
                 rejected_relations_hidden: 0,
             },
+            coverage_overlay: None,
         };
         assert_eq!(graph.nodes.len(), 2);
         assert_eq!(graph.edges.len(), 1);
@@ -915,5 +1056,35 @@ mod tests {
                 .is_some(),
             "panning while grabbed must request a redraw"
         );
+    }
+
+    #[test]
+    fn coverage_overlay_colors_are_distinct_across_roles_and_themes() {
+        use crate::model::cluster::surface::CoverageNodeRole;
+
+        for mode in [
+            crate::design::ThemeMode::Dark,
+            crate::design::ThemeMode::Light,
+        ] {
+            let theme = crate::design::theme(mode);
+            let covered =
+                coverage_role_color(&theme, CoverageNodeRole::CoveredAsset).expect("covered");
+            let uncovered =
+                coverage_role_color(&theme, CoverageNodeRole::UncoveredAsset).expect("uncovered");
+            let stale = coverage_role_color(&theme, CoverageNodeRole::StaleFinding).expect("stale");
+            let goal =
+                coverage_role_color(&theme, CoverageNodeRole::ExplorationGoal).expect("goal");
+            let node =
+                coverage_role_color(&theme, CoverageNodeRole::ExplorationNode).expect("node");
+            let anchor = anchor_edge_color(&theme);
+
+            assert_eq!(coverage_role_color(&theme, CoverageNodeRole::Other), None);
+            assert_ne!(covered, uncovered);
+            assert_ne!(covered, stale);
+            assert_ne!(uncovered, stale);
+            assert_ne!(stale, goal);
+            assert_ne!(goal, anchor);
+            assert!(node.a > 0.0);
+        }
     }
 }

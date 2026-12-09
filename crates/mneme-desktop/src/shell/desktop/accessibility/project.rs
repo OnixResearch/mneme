@@ -1140,6 +1140,59 @@ fn project_graph_main(
             "Filter cluster graph",
             NodeSpec::text_input(state.cluster.query.filter_text.clone()),
         );
+        let toggle_label = if state.cluster.query.show_coverage_overlay {
+            "Coverage: On"
+        } else {
+            "Coverage overlay"
+        };
+        builder.add_child(
+            main,
+            FocusControl::ClusterCoverageToggle.semantic_key(),
+            Role::Button,
+            toggle_label,
+            NodeSpec {
+                state: NodeState {
+                    is_focusable: true,
+                    is_selected: Some(state.cluster.query.show_coverage_overlay),
+                    ..NodeState::default()
+                },
+                actions: vec![NodeAction::Focus, NodeAction::Click],
+                ..NodeSpec::default()
+            },
+        );
+        if let Some(summary) = state
+            .cluster
+            .graph
+            .as_ref()
+            .and_then(|graph| graph.coverage_overlay.as_ref())
+        {
+            let region = builder.add_child(
+                main,
+                "mneme.cluster.coverage",
+                Role::Region,
+                "Dual-Graph coverage overlay",
+                NodeSpec::landmark(),
+            );
+            builder.add_child(
+                region,
+                "mneme.cluster.coverage.summary",
+                Role::Label,
+                summary.summary_line(),
+                NodeSpec {
+                    description: Some(format!(
+                        "{} proven goals · {} unproven goals · {}",
+                        summary.proven_goals,
+                        summary.unproven_goals,
+                        if summary.is_complete {
+                            "complete"
+                        } else {
+                            "partial"
+                        }
+                    )),
+                    ..NodeSpec::default()
+                },
+            );
+        }
     }
 }
 

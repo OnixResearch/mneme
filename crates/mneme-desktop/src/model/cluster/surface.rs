@@ -30,6 +30,9 @@ pub struct ExplorerQuery {
     /// Constant-Potts-Model resolution `gamma in {0.1, 0.25, 0.5}` used when
     /// `grouping == ExplorerGrouping::Community`.
     pub leiden_resolution: super::super::leiden::types::CpmResolution,
+    /// When enabled, evaluate standing Dual-Graph coverage queries at the
+    /// graph's pinned revision and annotate nodes, anchor edges, and summary counts.
+    pub show_coverage_overlay: bool,
 }
 
 impl Default for ExplorerQuery {
@@ -46,6 +49,70 @@ impl Default for ExplorerQuery {
             grouping: super::ExplorerGrouping::Component,
             epistemic: super::EpistemicFilter::AllActive,
             leiden_resolution: super::super::leiden::types::CpmResolution::Balanced,
+            show_coverage_overlay: false,
+        }
+    }
+}
+
+/// Dual-Graph coverage role assigned to one node when the coverage overlay is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Each coverage role chooses an explicit ring color and label treatment.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub enum CoverageNodeRole {
+    /// Live accepted asset covered by an accepted intent, proven finding, or passing verdict.
+    CoveredAsset,
+    /// Live accepted asset with no active accepted coverage.
+    UncoveredAsset,
+    /// Live accepted finding anchored to a superseded asset.
+    StaleFinding,
+    /// Live accepted exploration `goal` entity.
+    ExplorationGoal,
+    /// Live accepted non-goal exploration entity (`intent`, `fact`, or non-stale `finding`).
+    ExplorationNode,
+    /// Entity outside the accepted Dual-Graph coverage planes.
+    Other,
+}
+
+impl CoverageNodeRole {
+    /// Human-readable lowercase role label for hover badges and inspectors.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CoveredAsset => "covered asset",
+            Self::UncoveredAsset => "uncovered asset",
+            Self::StaleFinding => "stale finding",
+            Self::ExplorationGoal => "exploration goal",
+            Self::ExplorationNode => "exploration node",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Scope-wide Dual-Graph coverage summary computed via standing Datalog queries
+/// at the graph's pinned revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverageOverlaySummary {
+    pub covered_assets: u32,
+    pub uncovered_assets: u32,
+    pub stale_findings: u32,
+    pub proven_goals: u32,
+    pub unproven_goals: u32,
+    pub anchor_edges: u32,
+    pub is_complete: bool,
+}
+
+impl CoverageOverlaySummary {
+    /// Concise summary strip rendered in the Cluster Explorer toolbar and AccessKit tree.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        let base = format!(
+            "Coverage: {} covered · {} uncovered · {} stale findings · {} anchors",
+            self.covered_assets, self.uncovered_assets, self.stale_findings, self.anchor_edges,
+        );
+        if self.is_complete {
+            base
+        } else {
+            format!("{base} (partial)")
         }
     }
 }
@@ -65,6 +132,7 @@ pub struct ExplorerNode {
     pub proposed_degree: u32,
     pub x: f32,
     pub y: f32,
+    pub coverage_role: Option<CoverageNodeRole>,
 }
 
 /// One canonical relation edge in the bounded cluster graph.
@@ -80,6 +148,7 @@ pub struct ExplorerEdge {
     pub relation_type: String,
     pub status: super::EdgeEpistemicStatus,
     pub summary: String,
+    pub is_anchor_edge: bool,
 }
 
 /// Summary of one cluster group rendered in the graph legend and filter chips.
@@ -122,6 +191,7 @@ pub struct ExplorerGraph {
     pub max_edges: u32,
     pub max_depth: u32,
     pub coverage: ExplorerCoverage,
+    pub coverage_overlay: Option<CoverageOverlaySummary>,
 }
 
 impl ExplorerGraph {

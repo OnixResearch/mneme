@@ -240,6 +240,24 @@ impl HeadlessShell {
         );
     }
 
+    /// Whether the Dual-Graph coverage overlay is currently enabled in the Cluster Explorer.
+    #[must_use]
+    pub fn is_coverage_overlay_enabled(&self) -> bool {
+        self.state.cluster.query.show_coverage_overlay
+    }
+
+    /// Current Dual-Graph coverage overlay summary projected in the Cluster Explorer, if loaded.
+    #[must_use]
+    pub fn cluster_coverage_overlay(
+        &self,
+    ) -> Option<&mneme_desktop::model::cluster::surface::CoverageOverlaySummary> {
+        self.state
+            .cluster
+            .graph
+            .as_ref()
+            .and_then(|graph| graph.coverage_overlay.as_ref())
+    }
+
     /// Open the Epistemics time-travel explorer.
     pub fn open_epistemics(&mut self) {
         let _ = update(
