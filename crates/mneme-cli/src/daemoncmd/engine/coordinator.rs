@@ -1377,6 +1377,9 @@ impl Core {
     /// invalidation under the same lock, so the event is queued before any
     /// read at the new state can be answered.
     fn observe(&self, stamp: Stamp) {
+        if stamp.restore == Restore::Pending {
+            super::events::lock(&self.watches).clear();
+        }
         let mut warm = self.warm();
         let previous = warm.observed;
         if previous == Some(stamp) {
@@ -1393,6 +1396,7 @@ impl Core {
 
     /// Forget the observed state after it could not be read.
     fn lose_track(&self) {
+        super::events::lock(&self.watches).clear();
         let mut warm = self.warm();
         if warm.observed.take().is_none() {
             return;
