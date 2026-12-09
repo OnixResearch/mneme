@@ -1106,6 +1106,14 @@ fn run_recall(args: RecallArgs) -> Result<std::process::ExitCode, crate::CliErro
     let relative_temporal_policy =
         mneme_cli::recallopts::parse_relative_temporal_policy(&args.relative_temporal_policy)
             .map_err(crate::CliError::Message)?;
+    if let Some(bytes) = args.query_budget_bytes
+        && (bytes == 0 || bytes > mneme_recall::HARD_MAX_QUERY_BYTES)
+    {
+        return Err(crate::CliError::Message(format!(
+            "--query-budget-bytes must be between 1 and {}",
+            mneme_recall::HARD_MAX_QUERY_BYTES
+        )));
+    }
     let temporal_constraint = parse_cli_temporal_constraint(
         args.valid_at.as_deref(),
         args.valid_between.as_deref(),
@@ -1129,6 +1137,7 @@ fn run_recall(args: RecallArgs) -> Result<std::process::ExitCode, crate::CliErro
         temporal_constraint,
         relative_temporal_policy,
         query_budget_bytes: args.query_budget_bytes,
+        ..mneme_recall::RecallOptions::default()
     };
     let planned = mneme_recall::Service::new(&mut workspace)
         .recall_with_options(request, options.clone())

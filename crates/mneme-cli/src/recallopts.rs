@@ -17,6 +17,17 @@ const DEFAULT_MAX_QUOTE_BYTES: u64 = 1024;
 const DEFAULT_MAX_TIME_MS: u64 = 500;
 const MAX_REQUEST_ID_BYTES: usize = 256;
 
+/// Maximum serialized byte size of one Wave 6 `mneme_recall` MCP response.
+pub const MAX_MCP_RESPONSE_BYTES: u64 = crate::branches::MAX_MCP_RESPONSE_BYTES;
+/// Maximum `max_items` budget accepted by Wave 6 `mneme_recall`.
+pub const MAX_RECALL_ITEMS: u64 = 128;
+/// Maximum `max_context_bytes` budget accepted by Wave 6 `mneme_recall`.
+pub const MAX_RECALL_CONTEXT_BYTES: u64 = 131_072;
+/// Maximum `max_quote_bytes` budget accepted by Wave 6 `mneme_recall`.
+pub const MAX_RECALL_QUOTE_BYTES: u64 = 16_384;
+/// Maximum `max_time_ms` budget accepted by Wave 6 `mneme_recall`.
+pub const MAX_RECALL_TIME_MS: u64 = 30_000;
+
 /// Optional Wave 6 argument names accepted by `mneme_recall`.
 pub const WAVE6_FIELDS: &[&str] = &[
     "lexical_version",
@@ -177,20 +188,34 @@ pub fn parse_call(
     let allow_partial = optional_bool(object, "allow_partial", true)?;
     let include_disputed = optional_bool(object, "include_disputed", false)?;
     let include_hypothetical = optional_bool(object, "include_hypothetical", false)?;
-    let max_items = optional_budget(object, "max_items", DEFAULT_MAX_ITEMS, budget_encoding)?;
-    let max_context_bytes = optional_budget(
+    let max_items = bounded_budget(
+        object,
+        "max_items",
+        DEFAULT_MAX_ITEMS,
+        MAX_RECALL_ITEMS,
+        budget_encoding,
+    )?;
+    let max_context_bytes = bounded_budget(
         object,
         "max_context_bytes",
         DEFAULT_MAX_CONTEXT_BYTES,
+        MAX_RECALL_CONTEXT_BYTES,
         budget_encoding,
     )?;
-    let max_quote_bytes = optional_budget(
+    let max_quote_bytes = bounded_budget(
         object,
         "max_quote_bytes",
         DEFAULT_MAX_QUOTE_BYTES,
+        MAX_RECALL_QUOTE_BYTES,
         budget_encoding,
     )?;
-    let max_time_ms = optional_budget(object, "max_time_ms", DEFAULT_MAX_TIME_MS, budget_encoding)?;
+    let max_time_ms = bounded_budget(
+        object,
+        "max_time_ms",
+        DEFAULT_MAX_TIME_MS,
+        MAX_RECALL_TIME_MS,
+        budget_encoding,
+    )?;
     let options = parse_options(object, budget_encoding)?;
     Ok(PlannedRecallCall {
         request_id: request_id.to_owned(),
@@ -254,7 +279,7 @@ pub fn execute_planned_recall(
         semantic: semantic.cloned(),
         graph_ppr: None,
         calibration: None,
-        allow_stale: call.allow_stale,
+        allow_stale: call.allow_stale || call.revision.is_none(),
         allow_fallback: call.allow_fallback,
         allow_partial: call.allow_partial,
         include_disputed: call.include_disputed,
@@ -388,7 +413,7 @@ pub fn wave6_schema_properties(
         BudgetEncoding::DecimalString => serde_json::json!({
             "type": "string",
             "pattern": "^[1-9][0-9]*$",
-            "description": "Optional active query byte budget override (clamped to [1, 262144])."
+            "description": "Optional active query byte budget override (must be in [1, 262144])."
         }),
         BudgetEncoding::JsonInteger => serde_json::json!({
             "type": "integer",
@@ -662,6 +687,23 @@ fn optional_bool(
             .as_bool()
             .ok_or_else(|| mneme_api::ApiError::invalid(format!("{field} must be a boolean"))),
     }
+}
+
+fn bounded_budget(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    default: u64,
+    max: u64,
+    encoding: BudgetEncoding,
+) -> Result<u64, mneme_api::ApiError> {
+    let parsed = optional_budget(object, field, default, encoding)?;
+    if parsed > max {
+        return Err(mneme_api::ApiError::new(
+            mneme_api::ApiErrorCode::Limit,
+            format!("{field} cannot exceed {max}"),
+        ));
+    }
+    Ok(parsed)
 }
 
 fn optional_budget(
@@ -1191,12 +1233,93 @@ fn candidate_value(candidate: &mneme_recall::Candidate) -> mneme_core::Value {
         (sym("origins"), origins),
         (sym("score"), mneme_core::Value::double(candidate.score)),
         (sym("evidence"), evidence),
-        (sym("derivations"), mneme_core::Value::sequence(Vec::new())),
+        (
+            sym("derivations"),
+            mneme_core::Value::sequence(
+                candidate.derivations.iter().map(derivation_value).collect(),
+            ),
+        ),
         (sym("ancestry-roots"), ancestry_roots),
         (
             sym("media-locations"),
-            mneme_core::Value::sequence(Vec::new()),
+            mneme_core::Value::sequence(
+                candidate
+                    .media_locations
+                    .iter()
+                    .map(media_citation_value)
+                    .collect(),
+            ),
         ),
+    ])
+}
+
+fn derivation_value(derivation: &mneme_datalog::Derivation) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (
+            sym("rule-id"),
+            mneme_core::Value::string(derivation.rule_id.clone()),
+        ),
+        (
+            sym("rule-version"),
+            mneme_core::Value::string(derivation.rule_version.clone()),
+        ),
+        (sym("revision"), derivation.revision.to_value()),
+        (sym("scope"), derivation.scope.to_value()),
+        (
+            sym("truncated"),
+            mneme_core::Value::Boolean(derivation.truncated),
+        ),
+        (
+            sym("epistemic"),
+            mneme_core::Value::symbol(derivation.epistemic.name()),
+        ),
+        (
+            sym("premises"),
+            mneme_core::Value::sequence(
+                derivation
+                    .premises
+                    .iter()
+                    .map(|premise| {
+                        mneme_core::Value::symbol_dictionary([
+                            (
+                                sym("predicate"),
+                                mneme_core::Value::string(premise.predicate.clone()),
+                            ),
+                            (
+                                sym("terms"),
+                                mneme_core::Value::sequence(premise.terms.clone()),
+                            ),
+                            (
+                                sym("canonical"),
+                                premise
+                                    .canonical
+                                    .map(mneme_core::RecordId::to_value)
+                                    .unwrap_or_else(none_value),
+                            ),
+                            (sym("absent"), mneme_core::Value::Boolean(premise.absent)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+fn media_citation_value(citation: &mneme_recall::MediaCitation) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary([
+        (sym("segment"), citation.segment.to_value()),
+        (
+            sym("segment-revision"),
+            citation.segment_revision.to_value(),
+        ),
+        (sym("text-span"), citation.text_span.to_value()),
+        (sym("media-source"), citation.media_source.to_value()),
+        (sym("media-digest"), citation.media_digest.to_value()),
+        (
+            sym("availability"),
+            mneme_core::Value::symbol(citation.availability.name()),
+        ),
+        (sym("location"), citation.location.to_value()),
     ])
 }
 

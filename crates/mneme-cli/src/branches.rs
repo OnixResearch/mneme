@@ -72,6 +72,15 @@ impl ConflictResolutionAction {
             _ => None,
         }
     }
+
+    /// Convert to upstream [`mneme_store::ConflictChoice`].
+    pub const fn into_store(self) -> mneme_store::ConflictChoice {
+        match self {
+            ConflictResolutionAction::KeepParent => mneme_store::ConflictChoice::KeepParent,
+            ConflictResolutionAction::TakeBranch => mneme_store::ConflictChoice::TakeBranch,
+            ConflictResolutionAction::MarkDisputed => mneme_store::ConflictChoice::MarkDisputed,
+        }
+    }
 }
 
 /// Parse one `<conflict-id>=<keep-parent|take-branch|mark-disputed>` CLI specification.
@@ -82,9 +91,15 @@ pub fn parse_resolution_spec(spec: &str) -> Result<(String, ConflictResolutionAc
         ));
     };
     let id = raw_id.trim();
-    if id.is_empty() || id.chars().any(char::is_whitespace) || id.chars().any(char::is_control) {
+    let max_len = usize::try_from(MAX_KEY_BYTES)
+        .map_err(|_| "conflict id max length out of range".to_owned())?;
+    if id.is_empty()
+        || id.len() > max_len
+        || id.chars().any(char::is_whitespace)
+        || id.chars().any(char::is_control)
+    {
         return Err(format!(
-            "invalid conflict id {raw_id:?} in --resolution {spec:?}"
+            "invalid conflict id {raw_id:?} in --resolution {spec:?}; must be non-empty, at most {MAX_KEY_BYTES} bytes, and contain no whitespace or control characters"
         ));
     }
     let action = ConflictResolutionAction::parse(raw_action.trim()).ok_or_else(|| {
@@ -97,45 +112,12 @@ pub fn parse_resolution_spec(spec: &str) -> Result<(String, ConflictResolutionAc
 
 /// Deterministic, canonical identifier for one typed [`mneme_store::BranchConflict`].
 pub fn conflict_id(conflict: &mneme_store::BranchConflict) -> String {
-    match conflict {
-        mneme_store::BranchConflict::StaleBase { .. } => "stale-base".to_owned(),
-        mneme_store::BranchConflict::BarrierAdvanced { .. } => "barrier-advanced".to_owned(),
-        mneme_store::BranchConflict::CompetingAssertion {
-            parent_record_id,
-            branch_record_id,
-            ..
-        } => format!(
-            "competing-{}-{}",
-            parent_record_id.to_hex(),
-            branch_record_id.to_hex()
-        ),
-        mneme_store::BranchConflict::ConcurrentRecordEdit { record_id, .. } => {
-            format!("concurrent-{}", record_id.to_hex())
-        }
-        mneme_store::BranchConflict::SuppressedRecord { record_id, .. } => {
-            format!("suppressed-{}", record_id.to_hex())
-        }
-        mneme_store::BranchConflict::InvalidatedReference {
-            branch_record_id,
-            referenced_record_id,
-            field,
-            ..
-        } => format!(
-            "invalidated-{}-{}-{}",
-            branch_record_id.to_hex(),
-            referenced_record_id.to_hex(),
-            field
-        ),
-    }
+    conflict.conflict_id()
 }
 
 /// Whether `conflict` is a semantic data conflict that requires explicit resolution.
 pub fn is_semantic_conflict(conflict: &mneme_store::BranchConflict) -> bool {
-    matches!(
-        conflict,
-        mneme_store::BranchConflict::CompetingAssertion { .. }
-            | mneme_store::BranchConflict::ConcurrentRecordEdit { .. }
-    )
+    conflict.is_semantic()
 }
 
 /// Structured error returned by branch operations.
@@ -365,31 +347,44 @@ pub fn resolve_branch(
 
 /// Resolve one branch and enforce strict scope containment when `expected_scope` is set.
 ///
-/// A branch belonging to another scope is reported identically to a missing branch,
-/// preventing cross-scope existence probing.
+/// When `expected_scope` is provided, name lookup uses
+/// [`mneme_store::Workspace::branch_by_name_in_scope`] so identically named
+/// branches in different scopes never collide or leak existence across scopes.
+/// A branch belonging to another scope is reported identically to a missing
+/// branch, preventing cross-scope existence probing.
 pub fn resolve_branch_in_scope(
     workspace: &mneme_store::Workspace,
     selector: &str,
     expected_scope: Option<&mneme_core::ScopeId>,
 ) -> Result<mneme_store::BranchMetadata, BranchError> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return Err(BranchError::InvalidInput(
+            "branch selector must not be empty".to_owned(),
+        ));
+    }
     let not_found = || match expected_scope {
         Some(scope) => BranchError::NotFound(format!(
-            "branch {:?} does not exist in scope {scope}",
-            selector.trim()
+            "branch {trimmed:?} does not exist in scope {scope}"
         )),
-        None => BranchError::NotFound(format!("branch {:?} does not exist", selector.trim())),
+        None => BranchError::NotFound(format!("branch {trimmed:?} does not exist")),
     };
-    let branch = match resolve_branch(workspace, selector) {
-        Ok(branch) => branch,
-        Err(BranchError::NotFound(_)) => return Err(not_found()),
-        Err(err) => return Err(err),
-    };
-    if let Some(scope) = expected_scope
-        && &branch.scope != scope
+    if let Some(id) = mneme_store::BranchId::from_hex(trimmed)
+        && let Some(found) = workspace.branch(id).map_err(BranchError::Store)?
+        && expected_scope.is_none_or(|scope| &found.scope == scope)
     {
-        return Err(not_found());
+        return Ok(found);
     }
-    Ok(branch)
+    match expected_scope {
+        Some(scope) => workspace
+            .branch_by_name_in_scope(scope, trimmed)
+            .map_err(BranchError::Store)?
+            .ok_or_else(not_found),
+        None => workspace
+            .branch_by_name(trimmed)
+            .map_err(BranchError::Store)?
+            .ok_or_else(not_found),
+    }
 }
 
 /// Create a new copy-on-write memory branch anchored at `base_revision` (or current head).

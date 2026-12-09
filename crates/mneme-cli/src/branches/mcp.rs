@@ -523,11 +523,19 @@ fn parse_merge(
                 format!("resolutions cannot exceed {MAX_RESOLUTIONS} entries"),
             ));
         }
+        let max_key_len = usize::try_from(MAX_KEY_BYTES)
+            .map_err(|_| mneme_api::ApiError::invalid("conflict id limit is out of range"))?;
         for (id, value) in map {
             let trimmed_id = id.trim();
-            if trimmed_id.is_empty() || trimmed_id != id.as_str() {
+            if trimmed_id.is_empty()
+                || trimmed_id != id.as_str()
+                || trimmed_id.len() > max_key_len
+                || trimmed_id
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
                 return Err(mneme_api::ApiError::invalid(format!(
-                    "invalid conflict id {id:?} in resolutions"
+                    "conflict id in resolutions must be non-empty, trimmed, at most {MAX_KEY_BYTES} bytes, and contain no whitespace or control characters"
                 )));
             }
             let action_text = value.as_str().ok_or_else(|| {
