@@ -299,6 +299,7 @@ pub enum FocusControl {
     GraphScopeTab(GraphScopeKey),
     GraphBackToNotes,
     ClusterFilter,
+    ClusterCoverageToggle,
 
     // Epistemics main pane controls
     EpistemicsEarlier,
@@ -400,6 +401,7 @@ impl FocusControl {
             Self::GraphScopeTab(scope) => format!("mneme.graph.scope.{}", scope.key_slug()),
             Self::GraphBackToNotes => "mneme.graph.back".to_owned(),
             Self::ClusterFilter => FOCUS_CLUSTER_FILTER.to_owned(),
+            Self::ClusterCoverageToggle => "mneme.cluster.coverage-toggle".to_owned(),
             Self::EpistemicsEarlier => "mneme.epistemics.earlier".to_owned(),
             Self::EpistemicsLater => "mneme.epistemics.later".to_owned(),
             Self::EpistemicsLive => "mneme.epistemics.live".to_owned(),
@@ -491,6 +493,7 @@ impl FocusControl {
             Self::GraphScopeTab(scope) => format!("graph scope {}", scope.label()),
             Self::GraphBackToNotes => "back to notes".to_owned(),
             Self::ClusterFilter => FocusTarget::ClusterFilter.label().to_owned(),
+            Self::ClusterCoverageToggle => "toggle dual-graph coverage overlay".to_owned(),
             Self::EpistemicsEarlier => "earlier timeline stop".to_owned(),
             Self::EpistemicsLater => "later timeline stop".to_owned(),
             Self::EpistemicsLive => "live timeline".to_owned(),
@@ -717,6 +720,7 @@ fn append_main_controls(state: &State, order: &mut Vec<FocusControl>) {
         order.push(FocusControl::GraphBackToNotes);
         if scope == navigation::GraphScope::Cluster {
             order.push(FocusControl::ClusterFilter);
+            order.push(FocusControl::ClusterCoverageToggle);
         }
         return;
     }
@@ -1037,6 +1041,9 @@ fn activation_message(state: &State, control: &FocusControl) -> Option<Message> 
         )),
         FocusControl::GraphBackToNotes => {
             Some(Message::Structured(navigation::Structured::CloseGraph))
+        }
+        FocusControl::ClusterCoverageToggle => {
+            Some(Message::Cluster(cluster::Action::ToggleCoverageOverlay))
         }
         FocusControl::EpistemicsEarlier => {
             Some(Message::Epistemics(views::epistemics::Action::Earlier))

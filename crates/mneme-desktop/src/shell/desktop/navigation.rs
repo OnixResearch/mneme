@@ -517,7 +517,7 @@ fn push_document_commands(state: &State, commands: &mut Vec<Command>) {
     commands.extend(outline_commands());
 }
 
-fn primary_commands(state: &State) -> [Command; 15] {
+fn primary_commands(state: &State) -> [Command; 16] {
     [
         Command {
             label: "New note",
@@ -575,6 +575,10 @@ fn primary_commands(state: &State) -> [Command; 15] {
         Command {
             label: "Open cluster & entity graph",
             message: Message::Cluster(cluster::Action::Open),
+        },
+        Command {
+            label: "Toggle Dual-Graph Coverage Overlay",
+            message: Message::Cluster(cluster::Action::ToggleCoverageOverlay),
         },
     ]
 }

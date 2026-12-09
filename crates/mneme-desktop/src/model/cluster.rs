@@ -6,6 +6,7 @@
 //! generation. Viewing a `proposed` edge never promotes it; acceptance or
 //! rejection commits a new relation revision only on explicit user action.
 
+mod coverage;
 pub mod review;
 pub mod surface;
 
@@ -172,8 +173,8 @@ impl super::views::runtime::ViewReader {
         &self,
         query: &surface::ExplorerQuery,
     ) -> Result<surface::ExplorerGraph, super::UiError> {
-        let workspace = self.read_only_workspace()?;
-        build_graph(&workspace, &self.scope, query)
+        let mut workspace = self.read_only_workspace()?;
+        build_graph(&mut workspace, &self.scope, query)
     }
 
     /// Inspect one node's properties, bound documents, and incident edges.
@@ -689,7 +690,7 @@ struct SelectionRequest<'a> {
 }
 
 fn build_graph(
-    workspace: &mneme_store::Workspace,
+    workspace: &mut mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     query: &surface::ExplorerQuery,
 ) -> Result<surface::ExplorerGraph, super::UiError> {
@@ -702,21 +703,45 @@ fn build_graph(
     let metadata = super::views::ViewMetadata::capture(workspace, scope)?;
     let suppressions = workspace.active_suppressions()?;
     let filter = ParsedFilter::parse(query);
-    let request = SelectionRequest {
-        workspace,
-        scope,
-        suppressions: &suppressions,
-        query,
-        filter: &filter,
-        bounds,
-    };
-
-    let mut selection = match query.mode {
-        surface::ExplorerMode::Neighborhood => select_neighborhood(&request)?,
-        surface::ExplorerMode::Clusters | surface::ExplorerMode::Proposals => {
-            select_clusters_or_proposals(&request)?
+    let mut selection = {
+        let request = SelectionRequest {
+            workspace,
+            scope,
+            suppressions: &suppressions,
+            query,
+            filter: &filter,
+            bounds,
+        };
+        match query.mode {
+            surface::ExplorerMode::Neighborhood => select_neighborhood(&request)?,
+            surface::ExplorerMode::Clusters | surface::ExplorerMode::Proposals => {
+                select_clusters_or_proposals(&request)?
+            }
         }
     };
+
+    let overlay = if query.show_coverage_overlay {
+        let overlay = coverage::OverlayIndex::evaluate(workspace, metadata.revision, scope)?;
+        if query.mode == surface::ExplorerMode::Clusters
+            && query.epistemic != EpistemicFilter::ProposedOnly
+            && filter.relation_type.is_none()
+            && filter.status.is_none()
+        {
+            let request = SelectionRequest {
+                workspace,
+                scope,
+                suppressions: &suppressions,
+                query,
+                filter: &filter,
+                bounds,
+            };
+            include_overlay_entities(&request, &overlay, &mut selection)?;
+        }
+        Some(overlay)
+    } else {
+        None
+    };
+
     // Every selected node carries one depth, and every admitted edge already
     // references two selected nodes.
     debug_assert_eq!(selection.depths.len(), selection.nodes.len());
@@ -744,7 +769,40 @@ fn build_graph(
         });
     }
 
-    finalize_graph(metadata, query, bounds, selection, &cluster_map)
+    finalize_graph(metadata, query, bounds, selection, &cluster_map, overlay)
+}
+
+fn include_overlay_entities(
+    request: &SelectionRequest<'_>,
+    overlay: &coverage::OverlayIndex,
+    selection: &mut WalkSelection,
+) -> Result<(), super::UiError> {
+    let max_nodes_usize = usize::try_from(request.bounds.max_nodes)
+        .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
+    for entity_id in overlay.live_dual_graph_ids() {
+        if selection.nodes.contains_key(&entity_id) {
+            continue;
+        }
+        if selection.nodes.len() >= max_nodes_usize {
+            selection.coverage.node_limit_reached = true;
+            break;
+        }
+        if let Some(meta) = load_entity_metadata(
+            request.workspace,
+            request.scope,
+            request.suppressions,
+            entity_id,
+        )? && request.filter.matches_entity(&meta)
+        {
+            selection.nodes.insert(entity_id, meta);
+            selection.depths.insert(entity_id, 0);
+            selection.coverage.candidate_entities_seen =
+                selection.coverage.candidate_entities_seen.saturating_add(1);
+        }
+    }
+    debug_assert!(selection.nodes.len() <= max_nodes_usize);
+    debug_assert_eq!(selection.depths.len(), selection.nodes.len());
+    Ok(())
 }
 
 /// Whether the current relation scan should stop the enclosing BFS loop.
@@ -1834,6 +1892,7 @@ fn node_index(
 fn materialize_edges(
     candidates: Vec<CandidateEdge>,
     index_of: &std::collections::BTreeMap<mneme_core::RecordId, u32>,
+    overlay: Option<&coverage::OverlayIndex>,
 ) -> Vec<surface::ExplorerEdge> {
     let candidate_count = candidates.len();
     let mut edges = Vec::with_capacity(candidates.len());
@@ -1843,6 +1902,9 @@ fn materialize_edges(
         else {
             continue;
         };
+        let is_anchor_edge = overlay.is_some_and(|ctx| {
+            ctx.is_anchor_edge(cand.from, cand.to, &cand.meta.relation_type, cand.status)
+        });
         edges.push(surface::ExplorerEdge {
             projection: super::views::entities::ProjectionId(format!(
                 "edge.{}",
@@ -1857,6 +1919,7 @@ fn materialize_edges(
             relation_type: cand.meta.relation_type,
             status: cand.status,
             summary: cand.summary,
+            is_anchor_edge,
         });
     }
     edges.sort_by_key(|edge| edge.canonical.to_hex());
@@ -1877,6 +1940,7 @@ fn finalize_graph(
     bounds: GraphBounds,
     selection: WalkSelection,
     cluster_map: &std::collections::BTreeMap<mneme_core::RecordId, String>,
+    overlay: Option<coverage::OverlayIndex>,
 ) -> Result<surface::ExplorerGraph, super::UiError> {
     let GraphBounds {
         max_nodes,
@@ -1886,7 +1950,7 @@ fn finalize_graph(
     let (degree, proposed_degree) = edge_degrees(&selection.edges);
     let ordered_ids = order_node_ids(&selection.nodes, selection.center, &degree);
     let index_of = node_index(&ordered_ids)?;
-    let edges = materialize_edges(selection.edges, &index_of);
+    let edges = materialize_edges(selection.edges, &index_of, overlay.as_ref());
 
     let node_clusters: Vec<String> = ordered_ids
         .iter()
@@ -1903,6 +1967,7 @@ fn finalize_graph(
     let mut nodes = Vec::with_capacity(ordered_ids.len());
     for ((id, cluster), (x, y)) in ordered_ids.iter().zip(node_clusters.iter()).zip(positions) {
         let meta = &selection.nodes[id];
+        let coverage_role = overlay.as_ref().map(|ctx| ctx.classify_node(*id));
         nodes.push(surface::ExplorerNode {
             projection: super::views::entities::ProjectionId(format!("node.{id}")),
             canonical: *id,
@@ -1916,6 +1981,7 @@ fn finalize_graph(
             proposed_degree: proposed_degree.get(id).copied().unwrap_or(0),
             x,
             y,
+            coverage_role,
         });
     }
 
@@ -1940,6 +2006,7 @@ fn finalize_graph(
         max_edges,
         max_depth,
         coverage: selection.coverage,
+        coverage_overlay: overlay.map(coverage::OverlayIndex::into_summary),
     })
 }
 
