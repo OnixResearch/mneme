@@ -1208,7 +1208,6 @@ fn project_sync_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {
             "Check three-way merge conflicts",
         ),
         (FocusControl::SyncClose, "Close P2P sync panel"),
-        (FocusControl::SyncExportTicket, "Export pairing ticket"),
     ] {
         builder.add_child(
             main,
@@ -1218,27 +1217,37 @@ fn project_sync_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {
             NodeSpec::button(),
         );
     }
-    builder.add_child(
-        main,
-        FocusControl::SyncTicketInput.semantic_key(),
-        Role::TextInput,
-        "Pairing ticket input",
-        NodeSpec::text_input(state.sync_panel.import_ticket_input.clone()),
-    );
-    builder.add_child(
-        main,
-        FocusControl::SyncLabelInput.semantic_key(),
-        Role::TextInput,
-        "Peer label",
-        NodeSpec::text_input(state.sync_panel.import_label_input.clone()),
-    );
-    builder.add_child(
-        main,
-        FocusControl::SyncEnrollPeer.semantic_key(),
-        Role::Button,
-        "Enroll peer from ticket",
-        NodeSpec::button(),
-    );
+    let summary = views::sync::status_summary(state);
+    if summary.is_some() {
+        builder.add_child(
+            main,
+            FocusControl::SyncExportTicket.semantic_key(),
+            Role::Button,
+            "Export pairing ticket",
+            NodeSpec::button(),
+        );
+        builder.add_child(
+            main,
+            FocusControl::SyncTicketInput.semantic_key(),
+            Role::TextInput,
+            "Pairing ticket input",
+            NodeSpec::text_input(state.sync_panel.import_ticket_input.clone()),
+        );
+        builder.add_child(
+            main,
+            FocusControl::SyncLabelInput.semantic_key(),
+            Role::TextInput,
+            "Peer label",
+            NodeSpec::text_input(state.sync_panel.import_label_input.clone()),
+        );
+        builder.add_child(
+            main,
+            FocusControl::SyncEnrollPeer.semantic_key(),
+            Role::Button,
+            "Enroll peer from ticket",
+            NodeSpec::button(),
+        );
+    }
 
     let status_region = builder.add_child(
         main,
@@ -1247,7 +1256,7 @@ fn project_sync_main(builder: &mut TreeBuilder, root: NodeId, state: &State) {
         "P2P sync status and forget-barrier summary",
         NodeSpec::landmark(),
     );
-    let summary_text = match views::sync::status_summary(state) {
+    let summary_text = match summary {
         Some(summary) => format!(
             "Peers: {} enrolled ({} active, {} revoked) · erasure generation {} · pending three-way conflicts {}",
             summary.enrolled_peers,

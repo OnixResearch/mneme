@@ -11,8 +11,8 @@
 use mneme_desktop::notes::folder::merge::{HunkChoice, MergeFallback, THREE_WAY_PROVENANCE};
 use mneme_desktop::notes::p2p::{
     DEFAULT_TICKET_TTL_SECS, DiscoveryMode, P2pError, P2pSyncSettings, P2pSyncState, P2pSyncStore,
-    PAIRING_TICKET_SCHEMA, PairingTicket, PeerAuthority, RelayMode, SyncCliAction,
-    TicketValidationContext, build_cli_command,
+    PAIRING_TICKET_SCHEMA, PairingTicket, PeerAuthority, RelayMode, SYNC_SETTINGS_DIR,
+    SyncCliAction, TicketValidationContext, build_cli_command, validate_relay_url,
 };
 use mneme_desktop::shell::accessibility::{FocusControl, HeadlessShell, Role, validate_tree};
 
@@ -634,4 +634,224 @@ fn opening_p2p_sync_panel_via_command_palette_projects_valid_a11y_tree_and_rende
     // Escape closes the Sync & Pairing panel cleanly.
     shell.press_escape();
     assert!(!shell.is_sync_panel_open());
+}
+
+#[test]
+fn relay_url_validation_refuses_loopback_prefix_spoofing_and_enforces_custom_allowlist() {
+    // M1: Non-loopback plaintext hosts sharing a loopback prefix MUST be refused.
+    for spoofed in [
+        "http://localhost.evil.com",
+        "http://localhost.evil.com/relay",
+        "http://127.0.0.1.attacker.net",
+        "http://127.0.0.1.attacker.net:8080/path",
+        "http://[::1].evil.com",
+        "http://localhost:0",
+        "http://localhost:notaport",
+        "http://127.0.0.1:99999",
+        "https://",
+        "https:///path",
+        "https://:443",
+    ] {
+        assert!(
+            validate_relay_url(spoofed).is_err(),
+            "must refuse spoofed/malformed relay URL {spoofed:?}"
+        );
+    }
+
+    // Valid loopback HTTP and HTTPS URLs are accepted and normalized.
+    assert_eq!(
+        validate_relay_url("http://127.0.0.1:8080/relay/").expect("loopback ip"),
+        "http://127.0.0.1:8080/relay"
+    );
+    assert_eq!(
+        validate_relay_url("http://localhost:3340").expect("localhost port"),
+        "http://localhost:3340"
+    );
+    assert_eq!(
+        validate_relay_url("http://[::1]/").expect("ipv6 loopback"),
+        "http://[::1]"
+    );
+    assert_eq!(
+        validate_relay_url("https://relay.example.org/").expect("https relay"),
+        "https://relay.example.org"
+    );
+
+    // m1: Custom relay mode enforces allowlist and tolerates trailing-slash differences.
+    let vault_id = hex_endpoint(0xCC);
+    let peer_id = hex_endpoint(0xDD);
+    let now = 1_750_000_000_i64;
+    let custom_settings = P2pSyncSettings {
+        discovery_mode: DiscoveryMode::OfflineLoopback,
+        relay_mode: RelayMode::Custom,
+        private_relay_urls: vec!["https://relay.custom.example/".to_owned()],
+        rendezvous_peers: Vec::new(),
+    };
+    let ctx = TicketValidationContext {
+        expected_vault_id: vault_id.clone(),
+        allowed_scopes: vec![TEST_SCOPE.to_owned()],
+        now_epoch_secs: now,
+        settings: custom_settings,
+    };
+    let unlisted = PairingTicket::new(
+        &peer_id,
+        &vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        vec!["https://rogue.relay.example".to_owned()],
+        now + 600,
+    )
+    .expect("ticket")
+    .encode_text()
+    .expect("encode");
+    assert!(matches!(
+        PairingTicket::decode_and_validate(&unlisted, &ctx),
+        Err(P2pError::PolicyViolation(_))
+    ));
+    let listed = PairingTicket::new(
+        &peer_id,
+        &vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        vec!["https://relay.custom.example".to_owned()],
+        now + 600,
+    )
+    .expect("ticket")
+    .encode_text()
+    .expect("encode");
+    assert!(PairingTicket::decode_and_validate(&listed, &ctx).is_ok());
+}
+
+#[test]
+fn p2p_store_enforces_private_dir_mode_vault_endpoint_binding_and_monotonic_barriers() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let local_id = hex_endpoint(0x10);
+    let peer_id = hex_endpoint(0x20);
+    let vault_id = hex_endpoint(0x30);
+    let other_vault_id = hex_endpoint(0x31);
+    let other_local_id = hex_endpoint(0x11);
+    let now = 1_750_000_000_i64;
+
+    let mut state = P2pSyncState::fresh(local_id.clone(), vault_id.clone()).expect("fresh");
+
+    // m1: enroll_peer itself rejects cross-vault tickets even without decode_and_validate.
+    let foreign_ticket = PairingTicket::new(
+        &peer_id,
+        &other_vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now + 600,
+    )
+    .expect("foreign ticket");
+    assert_eq!(
+        state.enroll_peer(&foreign_ticket, "Rogue", PeerAuthority::ReadOnly, 1),
+        Err(P2pError::CrossVaultTicket)
+    );
+
+    // Enroll valid peer and verify m3: sanitized revision + monotonic forget barrier.
+    let valid_ticket = PairingTicket::new(
+        &peer_id,
+        &vault_id,
+        vec![TEST_SCOPE.to_owned()],
+        DiscoveryMode::OfflineLoopback,
+        Vec::new(),
+        now + 600,
+    )
+    .expect("valid ticket");
+    state
+        .enroll_peer(&valid_ticket, "Laptop", PeerAuthority::SyncPull, 10)
+        .expect("enroll");
+    state.record_sync_outcome(Some(&peer_id), Some("secret_key=oops"), 4, "synced");
+    assert_eq!(
+        state.peers[0].last_synced_revision, None,
+        "secret-bearing revision must be dropped"
+    );
+    assert_eq!(
+        state.peers[0].forget_barrier_generation, 10,
+        "forget_barrier_generation must never regress"
+    );
+    state.record_sync_outcome(Some(&peer_id), Some("rev-42\n\x00"), 14, "synced ok");
+    assert_eq!(
+        state.peers[0].last_synced_revision.as_deref(),
+        Some("rev-42")
+    );
+    assert_eq!(state.peers[0].forget_barrier_generation, 14);
+
+    // M3: Save creates sync/ with 0o700 and refuses swapped vault_id / local_endpoint_id on load.
+    P2pSyncStore::save(dir.path(), &state).expect("save");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(dir.path().join(SYNC_SETTINGS_DIR))
+            .expect("sync dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "sync directory must be private (0o700)");
+    }
+    assert_eq!(
+        P2pSyncStore::load(dir.path(), local_id.clone(), other_vault_id),
+        Err(P2pError::CrossVaultTicket)
+    );
+    assert!(matches!(
+        P2pSyncStore::load(dir.path(), other_local_id, vault_id),
+        Err(P2pError::InvalidSettings(_))
+    ));
+}
+
+#[test]
+fn three_way_hunk_resolution_ignores_literal_diff3_prose_and_preserves_newlines() {
+    let temp = tempfile::tempdir().expect("folder");
+    let folder = temp.path();
+    let note_path = folder.join("Docs.md");
+    let copy_name = "Docs.sync-conflict-20260501-140000-DEV3.md";
+    let copy_path = folder.join(copy_name);
+
+    // Note prose intentionally quotes an identical diff3 block inside a code example
+    // BEFORE the real conflicting line under `## Real Section`.
+    let literal_example = "```text\n<<<<<<< ours\nLocal line\n||||||| base\nBase line\n=======\nRemote line\n>>>>>>> theirs\n```\n";
+    let v1_ancestor = format!("# Docs\n\n{literal_example}\n## Real Section\nBase line\nFooter.\n");
+    let v2_local = format!("# Docs\n\n{literal_example}\n## Real Section\nLocal line\nFooter.\n");
+    let v2_remote = format!("# Docs\n\n{literal_example}\n## Real Section\nRemote line\nFooter.\n");
+
+    std::fs::write(&note_path, &v1_ancestor).expect("write v1");
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(folder, SEED_ACTOR, scope()).expect("vault");
+    let first = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("sync v1");
+
+    let doc_id = vault
+        .index()
+        .expect("index")
+        .at_path("Docs.md")
+        .expect("docs")
+        .document;
+    let mut ctrl = vault.open_note(doc_id).expect("open");
+    ctrl.set_draft(v2_local).expect("draft");
+    ctrl.save_draft().expect("save");
+    drop(ctrl);
+
+    std::fs::write(&copy_path, &v2_remote).expect("write copy");
+    let second = vault.sync_folder(&first.scan).expect("sync conflict");
+    assert_eq!(second.conflicts.len(), 1);
+    let three_way = second.conflicts[0]
+        .three_way
+        .as_ref()
+        .expect("structured three-way conflict");
+    assert_eq!(three_way.hunks.len(), 1);
+
+    // Custom replacement without trailing newline must still separate from `Footer.\n`
+    // AND must leave the earlier literal diff3 example prose completely intact!
+    let resolved = three_way
+        .resolve_hunks(&[HunkChoice::Custom(
+            "Combined without trailing nl".to_owned(),
+        )])
+        .expect("resolve custom");
+    assert_eq!(
+        resolved,
+        format!(
+            "# Docs\n\n{literal_example}\n## Real Section\nCombined without trailing nl\nFooter.\n"
+        )
+    );
 }

@@ -74,6 +74,9 @@ const MAX_VAULT_ID_CHARS: usize = 128;
 /// Maximum characters of a recorded last-sync outcome summary.
 const MAX_OUTCOME_CHARS: usize = 256;
 
+/// Maximum characters of a recorded peer last-synced revision identifier.
+const MAX_REVISION_CHARS: usize = 128;
+
 /// Substrings that indicate forbidden secret or credential material.
 const SECRET_MARKERS: [&str; 17] = [
     "secret_key",
@@ -461,13 +464,16 @@ impl PairingTicket {
                 )));
             }
         }
-        if ctx.settings.relay_mode == RelayMode::PrivateOnly {
-            if self.discovery_mode.is_ambient() {
-                return Err(P2pError::PolicyViolation(format!(
-                    "private-only relay mode refuses ambient discovery ({})",
-                    self.discovery_mode.as_str()
-                )));
-            }
+        if ctx.settings.relay_mode == RelayMode::PrivateOnly && self.discovery_mode.is_ambient() {
+            return Err(P2pError::PolicyViolation(format!(
+                "private-only relay mode refuses ambient discovery ({})",
+                self.discovery_mode.as_str()
+            )));
+        }
+        if matches!(
+            ctx.settings.relay_mode,
+            RelayMode::PrivateOnly | RelayMode::Custom
+        ) {
             for relay in &self.relay_urls {
                 ctx.settings.validate_relay_url_allowed(relay)?;
             }
@@ -558,7 +564,7 @@ impl P2pSyncSettings {
             && !self
                 .private_relay_urls
                 .iter()
-                .any(|allowed| allowed == &normalized)
+                .any(|allowed| validate_relay_url(allowed).is_ok_and(|entry| entry == normalized))
         {
             return Err(P2pError::PolicyViolation(format!(
                 "relay URL {normalized} is not in the configured private relay allowlist"
@@ -686,6 +692,9 @@ impl P2pSyncState {
                 "maximum enrolled peer limit ({MAX_ENROLLED_PEERS}) reached"
             )));
         }
+        if validate_vault_id(&ticket.vault_id)? != self.vault_id {
+            return Err(P2pError::CrossVaultTicket);
+        }
         let peer_id = normalize_endpoint_id(&ticket.endpoint_id)?;
         if peer_id == self.local_endpoint_id {
             return Err(P2pError::PeerConflict(
@@ -800,9 +809,18 @@ impl P2pSyncState {
                 .find(|peer| peer.peer_id == normalized && !peer.revoked)
         {
             if let Some(rev) = revision {
-                entry.last_synced_revision = Some(rev.to_owned());
+                let clean_rev: String = rev
+                    .trim()
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(MAX_REVISION_CHARS)
+                    .collect();
+                if !clean_rev.is_empty() && !contains_secret_marker(&clean_rev) {
+                    entry.last_synced_revision = Some(clean_rev);
+                }
             }
-            entry.forget_barrier_generation = forget_generation;
+            entry.forget_barrier_generation =
+                entry.forget_barrier_generation.max(forget_generation);
         }
     }
 
@@ -1045,8 +1063,9 @@ impl P2pSyncStore {
         workspace_root.join(SYNC_SETTINGS_DIR).join(P2P_STATE_FILE)
     }
 
-    /// Load persisted P2P sync state using `O_NOFOLLOW`, refusing symlinks,
-    /// non-regular files, oversized files, and invalid/secret-bearing state.
+    /// Load persisted P2P sync state via `O_DIRECTORY | O_NOFOLLOW` dirfd and
+    /// `openat(O_NOFOLLOW)`, refusing symlinks, non-regular files, oversized
+    /// files, vault/endpoint mismatches, and invalid/secret-bearing state.
     ///
     /// Returns a fresh default state when the file does not yet exist.
     pub fn load(
@@ -1054,29 +1073,37 @@ impl P2pSyncStore {
         local_endpoint_id: String,
         vault_id: String,
     ) -> Result<P2pSyncState, P2pError> {
+        let expected_local_endpoint_id = normalize_endpoint_id(&local_endpoint_id)?;
+        let expected_vault_id = validate_vault_id(&vault_id)?;
         let dir = workspace_root.join(SYNC_SETTINGS_DIR);
-        match std::fs::symlink_metadata(&dir) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(P2pError::Io(
-                    "sync settings path is not a regular directory".to_owned(),
-                ));
+        let dir_fd = match rustix::fs::open(
+            &dir,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(errno) if errno == rustix::io::Errno::NOENT => {
+                return P2pSyncState::fresh(expected_local_endpoint_id, expected_vault_id);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return P2pSyncState::fresh(local_endpoint_id, vault_id);
+            Err(errno) => {
+                return Err(P2pError::Io(format!(
+                    "could not open sync settings directory safely: {errno}"
+                )));
             }
-            Err(error) => return Err(P2pError::Io(error.to_string())),
-        }
+        };
 
-        let path = Self::state_path(workspace_root);
-        let fd = match rustix::fs::open(
-            &path,
+        let fd = match rustix::fs::openat(
+            &dir_fd,
+            P2P_STATE_FILE,
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
             rustix::fs::Mode::empty(),
         ) {
             Ok(fd) => fd,
             Err(errno) if errno == rustix::io::Errno::NOENT => {
-                return P2pSyncState::fresh(local_endpoint_id, vault_id);
+                return P2pSyncState::fresh(expected_local_endpoint_id, expected_vault_id);
             }
             Err(errno) => {
                 return Err(P2pError::Io(format!(
@@ -1112,48 +1139,72 @@ impl P2pSyncStore {
         let state: P2pSyncState = serde_json::from_str(&text)
             .map_err(|_| P2pError::InvalidSettings("sync state JSON is malformed".to_owned()))?;
         state.validate()?;
+        if state.vault_id != expected_vault_id {
+            return Err(P2pError::CrossVaultTicket);
+        }
+        if state.local_endpoint_id != expected_local_endpoint_id {
+            return Err(P2pError::InvalidSettings(
+                "sync state belongs to a different local endpoint".to_owned(),
+            ));
+        }
         Ok(state)
     }
 
-    /// Persist `state` atomically via `O_NOFOLLOW | O_CREAT | O_EXCL` temp file
-    /// + `sync_all` + `rename` inside `<workspace_root>/sync/`.
+    /// Persist `state` atomically via `0o700` sync dir + `O_DIRECTORY | O_NOFOLLOW`
+    /// dirfd + `openat(O_NOFOLLOW | O_CREAT | O_EXCL, 0o600)` + `sync_all` +
+    /// `renameat` + `fsync(dirfd)`.
     pub fn save(workspace_root: &std::path::Path, state: &P2pSyncState) -> Result<(), P2pError> {
         state.validate()?;
         let encoded = serde_json::to_string_pretty(state)
             .map_err(|_| P2pError::InvalidSettings("could not encode sync state".to_owned()))?;
+        let encoded_len = u64::try_from(encoded.len())
+            .map_err(|_| P2pError::Io("sync state exceeds size limit".to_owned()))?;
+        if encoded_len > MAX_STATE_FILE_BYTES {
+            return Err(P2pError::Io(
+                "sync state exceeds maximum file size".to_owned(),
+            ));
+        }
         if contains_secret_marker(&encoded) {
             return Err(P2pError::SecretMaterialRejected);
         }
         let dir = workspace_root.join(SYNC_SETTINGS_DIR);
-        match std::fs::symlink_metadata(&dir) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(P2pError::Io(
-                    "refusing to write sync state through non-directory or symlink".to_owned(),
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&dir).map_err(|error| P2pError::Io(error.to_string()))?;
-            }
-            Err(error) => return Err(P2pError::Io(error.to_string())),
-        }
+        create_sync_dir_private(&dir)?;
+        let dir_fd = rustix::fs::open(
+            &dir,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|errno| {
+            P2pError::Io(format!(
+                "refusing to write sync state through non-directory or symlink: {errno}"
+            ))
+        })?;
 
-        let target = Self::state_path(workspace_root);
-        match std::fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
+        match rustix::fs::statat(
+            &dir_fd,
+            P2P_STATE_FILE,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        ) {
+            Ok(stat)
+                if rustix::fs::FileType::from_raw_mode(stat.st_mode)
+                    == rustix::fs::FileType::RegularFile => {}
             Ok(_) => {
                 return Err(P2pError::Io(
                     "refusing to overwrite non-regular or symlink sync state file".to_owned(),
                 ));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(P2pError::Io(error.to_string())),
+            Err(errno) if errno == rustix::io::Errno::NOENT => {}
+            Err(errno) => return Err(P2pError::Io(errno.to_string())),
         }
 
         let serial = TEMP_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp_path = dir.join(format!(".p2p-state.{}.{serial}.tmp", std::process::id()));
-        let fd = rustix::fs::open(
-            &temp_path,
+        let temp_name = format!(".p2p-state.{}.{serial}.tmp", std::process::id());
+        let fd = rustix::fs::openat(
+            &dir_fd,
+            &temp_name,
             rustix::fs::OFlags::WRONLY
                 | rustix::fs::OFlags::CREATE
                 | rustix::fs::OFlags::EXCL
@@ -1168,18 +1219,38 @@ impl P2pSyncStore {
             .and_then(|()| file.sync_all());
         drop(file);
         if let Err(error) = write_result {
-            if let Err(cleanup) = std::fs::remove_file(&temp_path) {
+            if let Err(cleanup) =
+                rustix::fs::unlinkat(&dir_fd, &temp_name, rustix::fs::AtFlags::empty())
+            {
                 return Err(P2pError::Io(format!("{error}; cleanup failed: {cleanup}")));
             }
             return Err(P2pError::Io(error.to_string()));
         }
-        if let Err(error) = std::fs::rename(&temp_path, &target) {
-            if let Err(cleanup) = std::fs::remove_file(&temp_path) {
+        if let Err(error) = rustix::fs::renameat(&dir_fd, &temp_name, &dir_fd, P2P_STATE_FILE) {
+            if let Err(cleanup) =
+                rustix::fs::unlinkat(&dir_fd, &temp_name, rustix::fs::AtFlags::empty())
+            {
                 return Err(P2pError::Io(format!("{error}; cleanup failed: {cleanup}")));
             }
             return Err(P2pError::Io(error.to_string()));
         }
+        rustix::fs::fsync(&dir_fd)
+            .map_err(|errno| P2pError::Io(format!("could not fsync sync directory: {errno}")))?;
         Ok(())
+    }
+}
+
+fn create_sync_dir_private(dir: &std::path::Path) -> Result<(), P2pError> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    match builder.create(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(P2pError::Io(error.to_string())),
     }
 }
 
@@ -1309,16 +1380,37 @@ pub fn validate_relay_url(raw: &str) -> Result<String, P2pError> {
     if trimmed.contains('@') || trimmed.contains('?') || trimmed.contains('#') {
         return Err(P2pError::SecretMaterialRejected);
     }
-    let is_https = trimmed.starts_with("https://") && trimmed.len() > "https://".len();
-    let is_loopback_http = trimmed.starts_with("http://127.0.0.1")
-        || trimmed.starts_with("http://localhost")
-        || trimmed.starts_with("http://[::1]");
+    let is_https = trimmed
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with(':'));
+    let is_loopback_http = is_valid_loopback_http(trimmed);
     if !is_https && !is_loopback_http {
         return Err(P2pError::InvalidSettings(
             "relay URL must use https:// (or loopback http://127.0.0.1 / localhost)".to_owned(),
         ));
     }
     Ok(trimmed.trim_end_matches('/').to_owned())
+}
+
+fn is_valid_loopback_http(url: &str) -> bool {
+    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if let Some(rest) = url.strip_prefix(prefix) {
+            return match rest.as_bytes().first() {
+                None | Some(b'/') => true,
+                Some(b':') => {
+                    let after_colon = &rest[1..];
+                    let port_part = after_colon
+                        .split_once('/')
+                        .map_or(after_colon, |(port, _)| port);
+                    !port_part.is_empty()
+                        && port_part.bytes().all(|byte| byte.is_ascii_digit())
+                        && port_part.parse::<u16>().is_ok_and(|port| port > 0)
+                }
+                Some(_) => false,
+            };
+        }
+    }
+    false
 }
 
 fn normalize_relay_urls(raw: Vec<String>) -> Result<Vec<String>, P2pError> {
