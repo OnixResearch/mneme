@@ -5,10 +5,12 @@ use clap::{Subcommand, ValueEnum};
 mod admission;
 mod discovery;
 mod doctor;
+mod ping;
 mod relay;
 mod rendezvous;
 mod route;
 mod staging;
+mod ticket;
 mod websocket;
 
 /// Bound on each private-relay probe `sync serve` and `sync pull` make when
@@ -118,6 +120,13 @@ pub(crate) enum Command {
     Pull(PullArgs),
     /// Diagnose identity, relay policy, peer path, and sync state without reading note text.
     Doctor(doctor::Args),
+    /// Mint or inspect canonical, secret-free `mnemepair...` vault pairing tickets.
+    Ticket {
+        #[command(subcommand)]
+        command: ticket::Command,
+    },
+    /// Send a bounded read-only `iroh-ping` probe to an allowlisted peer or pairing ticket.
+    Ping(ping::Args),
     /// Run a self-hosted authenticated private topic rendezvous server.
     Rendezvous(rendezvous::Args),
 }
@@ -303,6 +312,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Serve(args) => run_serve(args),
         Command::Pull(args) => run_pull(args),
         Command::Doctor(args) => doctor::run(args),
+        Command::Ticket { command } => ticket::run(command),
+        Command::Ping(args) => ping::run(args),
         Command::Rendezvous(args) => rendezvous::run(args),
     }
 }
@@ -579,14 +590,15 @@ fn open_read_only(root: &std::path::Path) -> Result<mneme_store::Workspace, crat
         .map_err(|error| crate::CliError::Message(error.to_string()))
 }
 
-/// The endpoint id of an existing identity key, or `None` when there is no
-/// key. One read-only open answers both questions, so no identity is ever
-/// created here, even if the file vanishes concurrently. The key file must
-/// be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`], checked before
-/// its contents are trimmed or parsed; its contents are never echoed.
-fn load_existing_endpoint_id(
+/// Load an existing Ed25519 identity secret key read-only, or `None` when
+/// there is no key file. One read-only open answers both questions, so no
+/// identity is ever created here, even if the file vanishes concurrently. The
+/// key file must be a regular file of at most [`MAX_IDENTITY_FILE_BYTES`],
+/// checked before its contents are trimmed or parsed; its contents are never
+/// echoed.
+fn load_existing_secret_key(
     path: &std::path::Path,
-) -> Result<Option<iroh::EndpointId>, crate::CliError> {
+) -> Result<Option<iroh::SecretKey>, crate::CliError> {
     use std::io::Read as _;
 
     let failure = |detail: &dyn std::fmt::Display| {
@@ -629,7 +641,15 @@ fn load_existing_endpoint_id(
         64,
         "a decoded identity is 64 hex characters"
     );
-    Ok(Some(iroh::SecretKey::from_bytes(&secret).public()))
+    Ok(Some(iroh::SecretKey::from_bytes(&secret)))
+}
+
+/// The endpoint id of an existing identity key, or `None` when there is no
+/// key. Never creates an identity key file.
+fn load_existing_endpoint_id(
+    path: &std::path::Path,
+) -> Result<Option<iroh::EndpointId>, crate::CliError> {
+    Ok(load_existing_secret_key(path)?.map(|key| key.public()))
 }
 
 fn resolve_cli_vault_id(

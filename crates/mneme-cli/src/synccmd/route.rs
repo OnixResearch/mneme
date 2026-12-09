@@ -215,7 +215,7 @@ fn usable_peer_relays(
 /// hand Iroh the peer's own relay URL, which may be a public relay.
 /// `blinded-dht` and `private-rendezvous` confine Iroh's lookup registry and
 /// are permitted under private-only.
-fn resolve_discovery(
+pub(super) fn resolve_discovery(
     requested: Option<super::DiscoveryArg>,
     preference: Option<&super::relay::Preference>,
 ) -> Result<super::DiscoveryArg, String> {
