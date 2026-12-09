@@ -20,6 +20,7 @@ pub mod exchange;
 pub mod folder;
 pub(crate) mod graph;
 pub mod intake;
+pub mod p2p;
 pub mod pins;
 pub mod prefs;
 pub mod query;
@@ -436,7 +437,14 @@ impl Vault {
             .filter(|member| !failed.iter().any(|(path, _)| *path == member.path));
         let (added, changed): (Vec<_>, Vec<_>) =
             imported.partition(|member| member.document_id.is_none());
-        let (conflicts, missing) = self.review_folder_changes(plan)?;
+        let folder::FolderReview {
+            conflicts,
+            missing,
+            merged,
+        } = self.review_folder_changes(plan)?;
+        if !merged.is_empty() {
+            scan = folder::walk(&self.root, &scan)?;
+        }
         Ok(folder::Report {
             added: added.len(),
             changed: changed.len(),
@@ -444,6 +452,7 @@ impl Vault {
             failed,
             refused,
             conflicts,
+            merged,
             scan,
         })
     }
@@ -520,6 +529,40 @@ impl Vault {
     /// Image import and preview reads use the same custody path as note reads.
     pub fn open_workspace_handle(&self) -> Result<mneme_store::Workspace, crate::model::UiError> {
         crate::model::open_workspace(&self.root, &self.cache)
+    }
+
+    /// Deterministic non-secret vault identifier for P2P pairing tickets.
+    #[must_use]
+    pub fn p2p_vault_id(&self) -> String {
+        p2p::derive_vault_id(&self.root, &self.scope)
+    }
+
+    /// Deterministic non-secret 64-hex local endpoint identifier for this workspace.
+    #[must_use]
+    pub fn p2p_local_endpoint_id(&self) -> String {
+        p2p::derive_local_endpoint_id(&self.root)
+    }
+
+    /// Load this workspace's persisted P2P sync settings and peer trust table.
+    pub fn load_p2p_state(&self) -> Result<p2p::P2pSyncState, p2p::P2pError> {
+        p2p::P2pSyncStore::load(
+            &self.root,
+            self.p2p_local_endpoint_id(),
+            self.p2p_vault_id(),
+        )
+    }
+
+    /// Persist this workspace's P2P sync settings and peer trust table atomically.
+    pub fn save_p2p_state(&self, state: &p2p::P2pSyncState) -> Result<(), p2p::P2pError> {
+        p2p::P2pSyncStore::save(&self.root, state)
+    }
+
+    /// Read the workspace's current erasure/eligibility barrier generation.
+    pub fn p2p_erasure_generation(&self) -> Result<u64, crate::model::UiError> {
+        let workspace = self.open_workspace_handle()?;
+        workspace
+            .eligibility_generation()
+            .map_err(crate::model::UiError::from)
     }
 
     /// Read the inbox of this vault's scope: the proposals waiting for a

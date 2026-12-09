@@ -291,6 +291,7 @@ fn open(state: &mut State) -> iced::Task<Message> {
     state.navigation.link_graph = None;
     state.plugins.is_panel_open = false;
     state.navigation.is_inbox_open = false;
+    state.sync_panel.close();
     state.epistemics.is_open = true;
     read(state)
 }

@@ -2409,7 +2409,7 @@ fn apply_folder_sync(
     state: &mut State,
     report: mneme_desktop::notes::folder::Report,
 ) -> iced::Task<Message> {
-    let has_imported = report.added > 0 || report.changed > 0;
+    let has_imported = report.added > 0 || report.changed > 0 || !report.merged.is_empty();
     if let Some(summary) = apply_folder_report(state, Ok(report)) {
         state.folder_status = summary;
     }

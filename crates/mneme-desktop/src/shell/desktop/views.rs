@@ -12,6 +12,7 @@ mod layouts;
 mod media;
 mod pages;
 mod spatial;
+pub(super) mod sync;
 mod voice;
 
 pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
@@ -1027,6 +1028,9 @@ pub(super) fn main_pane(
     if state.epistemics.is_open() {
         return epistemics::pane(state);
     }
+    if state.sync_panel.is_open() {
+        return sync::pane(state);
+    }
     if state.context_tab == ContextTab::Engine {
         return engine::memory_pane(state);
     }
@@ -1671,6 +1675,27 @@ fn conflict_card<'a>(
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
     if is_compared {
+        if let Some(three_way) = item.three_way.as_ref() {
+            card = card.push(three_way_hunks_view(three_way));
+        } else if let Some(fallback) = item.merge_fallback.as_ref() {
+            let notice = match fallback {
+                mneme_desktop::notes::folder::merge::MergeFallback::AncestorForgottenOrErased => {
+                    "Shared ancestor was forgotten or erased; reviewing as two-way conflict (no forgotten bytes resurrected).".to_owned()
+                }
+                mneme_desktop::notes::folder::merge::MergeFallback::NoPriorAncestor => {
+                    "No prior committed ancestor revision; reviewing as two-way conflict.".to_owned()
+                }
+                mneme_desktop::notes::folder::merge::MergeFallback::MergeRefused(reason)
+                | mneme_desktop::notes::folder::merge::MergeFallback::NotConcurrent(reason) => {
+                    format!("Two-way review: {reason}.")
+                }
+            };
+            card = card.push(
+                iced::widget::text(notice)
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::muted_text),
+            );
+        }
         card = card.push(differences(&item.comparison));
         if let Some(review) = item.review() {
             card = card.push(conflict_actions(review));
@@ -1683,10 +1708,61 @@ fn conflict_card<'a>(
         .into()
 }
 
+fn three_way_hunks_view(
+    three_way: &mneme_desktop::notes::folder::merge::ThreeWayConflict,
+) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![
+        iced::widget::text(format!(
+            "Three-way merge: {} overlapping hunk(s) against ancestor {}",
+            three_way.hunks.len(),
+            three_way.ancestor_revision,
+        ))
+        .size(mneme_desktop::design::TEXT_SM)
+        .font(bold_font()),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    for hunk in three_way.hunks.iter().take(16) {
+        let header = format!(
+            "Hunk {} (ancestor lines {}..{})",
+            hunk.index.saturating_add(1),
+            hunk.ancestor_line_start.saturating_add(1),
+            hunk.ancestor_line_end.saturating_add(1),
+        );
+        let ancestor = hunk.ancestor_lines.concat();
+        let local = hunk.local_lines.concat();
+        let remote = hunk.remote_lines.concat();
+        section = section.push(
+            iced::widget::container(
+                iced::widget::column![
+                    iced::widget::text(header)
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .font(bold_font()),
+                    iced::widget::text(format!("Ancestor: {}", ancestor.trim_end()))
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .font(monospace_font())
+                        .style(mneme_desktop::design::faint_text),
+                    iced::widget::text(format!("Local:    {}", local.trim_end()))
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .font(monospace_font()),
+                    iced::widget::text(format!("Remote:   {}", remote.trim_end()))
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .font(monospace_font())
+                        .style(mneme_desktop::design::muted_text),
+                ]
+                .spacing(2),
+            )
+            .padding(mneme_desktop::design::SPACE_XS)
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::card),
+        );
+    }
+    section.into()
+}
+
 fn conflict_actions(
     review: &mneme_desktop::notes::folder::ConflictReview,
 ) -> iced::Element<'static, Message> {
-    let settle = |label: &'static str, resolution| {
+    let settle = |label: &'static str, resolution: mneme_desktop::notes::folder::Resolution| {
         iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
             .padding([4, 10])
             .style(mneme_desktop::design::secondary_button)
@@ -1695,7 +1771,7 @@ fn conflict_actions(
                 resolution,
             )))
     };
-    iced::widget::row![
+    let mut row = iced::widget::row![
         settle(
             "Keep this version",
             mneme_desktop::notes::folder::Resolution::KeepCurrent
@@ -1709,9 +1785,18 @@ fn conflict_actions(
             mneme_desktop::notes::folder::Resolution::KeepBoth
         ),
     ]
-    .spacing(mneme_desktop::design::SPACE_SM)
-    .wrap()
-    .into()
+    .spacing(mneme_desktop::design::SPACE_SM);
+    if let Some(three_way) = review.three_way() {
+        let keep_both_choices =
+            vec![mneme_desktop::notes::folder::merge::HunkChoice::KeepBoth; three_way.hunks.len()];
+        if let Ok(merged) = three_way.resolve_hunks(&keep_both_choices) {
+            row = row.push(settle(
+                "Merge hunks (keep both)",
+                mneme_desktop::notes::folder::Resolution::UseMerged(merged),
+            ));
+        }
+    }
+    row.wrap().into()
 }
 
 /// The lines that differ between a note and its copy, removed lines marked

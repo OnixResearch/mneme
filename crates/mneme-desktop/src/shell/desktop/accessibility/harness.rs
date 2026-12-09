@@ -256,6 +256,64 @@ impl HeadlessShell {
         );
     }
 
+    /// Open the P2P Sync & Pairing panel.
+    pub fn open_sync_panel(&mut self) {
+        let _ = update(&mut self.state, Message::P2pSync(views::sync::Action::Open));
+    }
+
+    /// Close the P2P Sync & Pairing panel.
+    pub fn close_sync_panel(&mut self) {
+        let _ = update(
+            &mut self.state,
+            Message::P2pSync(views::sync::Action::Close),
+        );
+    }
+
+    /// Whether the P2P Sync & Pairing panel is currently open.
+    #[must_use]
+    pub fn is_sync_panel_open(&self) -> bool {
+        self.state.sync_panel.is_open()
+    }
+
+    /// The most recently exported pairing ticket text from the Sync & Pairing panel.
+    #[must_use]
+    pub fn exported_pairing_ticket(&self) -> &str {
+        &self.state.sync_panel.exported_ticket
+    }
+
+    /// Open the command palette, filter by `query`, execute the first matching
+    /// command, and return its label.
+    pub fn run_palette_command(&mut self, query: &str) -> Result<String, String> {
+        self.open_palette();
+        let _ = update(
+            &mut self.state,
+            Message::Navigation(navigation::Action::Query(query.to_owned())),
+        );
+        let Some(picker) = self.state.navigation.picker.as_ref() else {
+            return Err("command palette did not open".to_owned());
+        };
+        let rows = navigation::picker_rows(&self.state, picker);
+        let Some((label, _, _)) = rows.first().cloned() else {
+            self.press_escape();
+            return Err(format!("no command palette entry matched {query:?}"));
+        };
+        let _ = update(
+            &mut self.state,
+            Message::Navigation(navigation::Action::Choose(Some(0))),
+        );
+        Ok(label)
+    }
+
+    /// Render the current desktop shell state through Iced's headless software
+    /// renderer (the same path `--render-shell` exercises) and return its digest.
+    pub fn render_headless(&self) -> Result<String, String> {
+        let render =
+            mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
+                view(&self.state)
+            })?;
+        Ok(render.dark_digest)
+    }
+
     /// Switch the context inspector tab (including `Engine`/Memory, `Direction`, `Media`, etc.).
     pub fn set_context_tab(&mut self, tab: ContextTabKey) {
         let _ = update(&mut self.state, Message::SetContextTab(tab.to_internal()));

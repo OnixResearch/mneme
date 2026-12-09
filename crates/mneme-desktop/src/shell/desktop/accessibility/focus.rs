@@ -307,6 +307,15 @@ pub enum FocusControl {
     EpistemicsTogglePreview,
     EpistemicsClose,
 
+    // P2P Sync & Pairing main pane controls
+    SyncRefresh,
+    SyncCheckConflicts,
+    SyncClose,
+    SyncExportTicket,
+    SyncTicketInput,
+    SyncLabelInput,
+    SyncEnrollPeer,
+
     // Memory / Engine main pane controls
     EngineTableFilter,
     EngineGraphFilter,
@@ -396,6 +405,13 @@ impl FocusControl {
             Self::EpistemicsLive => "mneme.epistemics.live".to_owned(),
             Self::EpistemicsTogglePreview => "mneme.epistemics.preview".to_owned(),
             Self::EpistemicsClose => "mneme.epistemics.close".to_owned(),
+            Self::SyncRefresh => "mneme.sync.refresh".to_owned(),
+            Self::SyncCheckConflicts => "mneme.sync.check-conflicts".to_owned(),
+            Self::SyncClose => "mneme.sync.close".to_owned(),
+            Self::SyncExportTicket => "mneme.sync.export-ticket".to_owned(),
+            Self::SyncTicketInput => views::sync::FOCUS_TICKET_INPUT.to_owned(),
+            Self::SyncLabelInput => views::sync::FOCUS_LABEL_INPUT.to_owned(),
+            Self::SyncEnrollPeer => "mneme.sync.enroll-peer".to_owned(),
             Self::EngineTableFilter => FOCUS_TABLE_FILTER.to_owned(),
             Self::EngineGraphFilter => FOCUS_GRAPH_FILTER.to_owned(),
             Self::EngineRecallQuery => FOCUS_RECALL_QUERY.to_owned(),
@@ -480,6 +496,13 @@ impl FocusControl {
             Self::EpistemicsLive => "live timeline".to_owned(),
             Self::EpistemicsTogglePreview => "toggle blast radius preview".to_owned(),
             Self::EpistemicsClose => "close epistemics".to_owned(),
+            Self::SyncRefresh => "refresh P2P sync status".to_owned(),
+            Self::SyncCheckConflicts => "check three-way merge conflicts".to_owned(),
+            Self::SyncClose => "close P2P sync panel".to_owned(),
+            Self::SyncExportTicket => "export pairing ticket".to_owned(),
+            Self::SyncTicketInput => "pairing ticket input".to_owned(),
+            Self::SyncLabelInput => "peer label".to_owned(),
+            Self::SyncEnrollPeer => "enroll peer from ticket".to_owned(),
             Self::EngineTableFilter => FocusTarget::TableFilter.label().to_owned(),
             Self::EngineGraphFilter => FocusTarget::GraphFilter.label().to_owned(),
             Self::EngineRecallQuery => FocusTarget::RecallQuery.label().to_owned(),
@@ -540,6 +563,8 @@ impl FocusControl {
                 | Self::PickerQuery
                 | Self::ExportDestination
                 | Self::OnboardingFolderPath
+                | Self::SyncTicketInput
+                | Self::SyncLabelInput
         )
     }
 
@@ -705,6 +730,16 @@ fn append_main_controls(state: &State, order: &mut Vec<FocusControl>) {
         order.push(FocusControl::EpistemicsLive);
         order.push(FocusControl::EpistemicsTogglePreview);
         order.push(FocusControl::EpistemicsClose);
+        return;
+    }
+    if state.sync_panel.is_open() {
+        order.push(FocusControl::SyncRefresh);
+        order.push(FocusControl::SyncCheckConflicts);
+        order.push(FocusControl::SyncClose);
+        order.push(FocusControl::SyncExportTicket);
+        order.push(FocusControl::SyncTicketInput);
+        order.push(FocusControl::SyncLabelInput);
+        order.push(FocusControl::SyncEnrollPeer);
         return;
     }
     if state.context_tab == ContextTab::Engine {
@@ -913,6 +948,12 @@ pub(in crate::shell::desktop) fn apply_focus(
         FocusControl::OnboardingFolderPath => {
             iced::widget::operation::focus("mneme.first-launch.folder")
         }
+        FocusControl::SyncTicketInput => {
+            iced::widget::operation::focus(views::sync::FOCUS_TICKET_INPUT)
+        }
+        FocusControl::SyncLabelInput => {
+            iced::widget::operation::focus(views::sync::FOCUS_LABEL_INPUT)
+        }
         _ => iced::Task::none(),
     }
 }
@@ -1008,6 +1049,13 @@ fn activation_message(state: &State, control: &FocusControl) -> Option<Message> 
         FocusControl::EpistemicsClose => {
             Some(Message::Epistemics(views::epistemics::Action::Close))
         }
+        FocusControl::SyncRefresh => Some(Message::P2pSync(views::sync::Action::Refresh)),
+        FocusControl::SyncCheckConflicts => {
+            Some(Message::P2pSync(views::sync::Action::CheckConflicts))
+        }
+        FocusControl::SyncClose => Some(Message::P2pSync(views::sync::Action::Close)),
+        FocusControl::SyncExportTicket => Some(Message::P2pSync(views::sync::Action::ExportTicket)),
+        FocusControl::SyncEnrollPeer => Some(Message::P2pSync(views::sync::Action::EnrollTicket)),
         FocusControl::EngineRunRecall => Some(Message::RunRecall),
         FocusControl::EngineCancelRecall => Some(Message::CancelRecall),
         FocusControl::ContextTabControl(tab) => Some(Message::SetContextTab(tab.to_internal())),
@@ -1058,7 +1106,9 @@ fn activation_message(state: &State, control: &FocusControl) -> Option<Message> 
         | FocusControl::AssistantQuery
         | FocusControl::PickerQuery
         | FocusControl::ExportDestination
-        | FocusControl::OnboardingFolderPath => None,
+        | FocusControl::OnboardingFolderPath
+        | FocusControl::SyncTicketInput
+        | FocusControl::SyncLabelInput => None,
     }
 }
 
