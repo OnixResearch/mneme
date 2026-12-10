@@ -9,6 +9,7 @@
 
 pub mod branches;
 pub mod dsl;
+pub mod explorecmd;
 pub mod globalworkspace;
 #[path = "agentcmd/trace.rs"]
 pub mod mcptrace;
