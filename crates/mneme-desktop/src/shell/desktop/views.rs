@@ -12,6 +12,7 @@ mod context_properties;
 mod editor_pane;
 pub(super) mod engine;
 pub(super) mod epistemics;
+pub(super) mod explore;
 mod graph_pane;
 mod inbox_pane;
 mod layouts;

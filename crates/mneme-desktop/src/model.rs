@@ -8,6 +8,7 @@ pub(crate) mod comments;
 pub mod dictation;
 pub mod direction;
 mod drafts;
+pub mod explore;
 pub mod leiden;
 pub mod media;
 pub(crate) mod opening;
