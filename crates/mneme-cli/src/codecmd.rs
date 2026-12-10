@@ -96,6 +96,30 @@ pub(crate) enum Command {
         #[arg(long)]
         idempotency_key: Option<String>,
     },
+    /// Verify Aware-style provenance bindings (`mneme.provenance-binding.v1`)
+    /// read-only against indexed repo code, optional live checkout, and run receipts (`#77`).
+    VerifyBindings(VerifyBindingsArgs),
+}
+
+/// CLI arguments for `mneme code verify-bindings`.
+#[derive(clap::Args)]
+pub(crate) struct VerifyBindingsArgs {
+    /// Path to the Mneme workspace root (opened strictly read-only).
+    vault_root: std::path::PathBuf,
+    /// Path to a provenance binding manifest JSON (`mneme.provenance-binding.v1`).
+    manifest: std::path::PathBuf,
+    /// Decision-note scope (`<class>:<local>`).
+    #[arg(long, default_value = "project:code")]
+    scope: String,
+    /// Optional indexed code/receipt scope when distinct from `--scope`.
+    #[arg(long)]
+    code_scope: Option<String>,
+    /// Optional live Git repository checkout to cross-check HEAD and file digests.
+    #[arg(long)]
+    repo_root: Option<std::path::PathBuf>,
+    /// Exit non-zero (1) if any binding is stale or missing.
+    #[arg(long)]
+    strict: bool,
 }
 
 impl Command {
@@ -162,8 +186,41 @@ impl Command {
                 actor,
                 idempotency_key,
             }),
+            Command::VerifyBindings(args) => run_verify_bindings(args),
         }
     }
+}
+
+fn run_verify_bindings(
+    args: VerifyBindingsArgs,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let text = std::fs::read_to_string(&args.manifest).map_err(|err| {
+        crate::CliError::Message(format!("cannot read {}: {err}", args.manifest.display()))
+    })?;
+    let manifest = mneme_cli::provenance::parse_binding_manifest(&text)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    let scope = crate::parse_scope_id(&args.scope)?;
+    let code_scope = match args.code_scope.as_deref() {
+        Some(raw) => crate::parse_scope_id(raw)?,
+        None => scope.clone(),
+    };
+    let workspace =
+        mneme_store::Workspace::open_read_only(&args.vault_root, crate::workspace_config())
+            .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    let options = mneme_cli::provenance::VerifyBindingsOptions {
+        scope: &scope,
+        code_scope: &code_scope,
+        repo_root: args.repo_root.as_deref(),
+    };
+    let report = mneme_cli::provenance::verify_bindings(&workspace, &manifest, &options)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    let json =
+        serde_json::to_value(&report).map_err(|err| crate::CliError::Message(err.to_string()))?;
+    crate::print_json(&json)?;
+    if args.strict && !report.all_intact {
+        return Ok(std::process::ExitCode::from(1));
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

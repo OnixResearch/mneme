@@ -114,8 +114,13 @@ Lion's reviewed cases were mapped as follows:
 
 ## Residual boundaries
 
-- The profile has no incremental maintenance across workspace edits. A new build
-  recomputes from the pinned snapshot, and barrier checks reject stale builds.
+- Incremental DBSP/FlowLog view maintenance (`StandingViews`, `WatchService`,
+  and `ReplSession` in `mneme-datalog`) advances non-temporal views across
+  same-custody workspace revisions in work proportional to the revision delta.
+  One-shot `Service::build` calls, bundles with temporal literals or an
+  explicit valid-time instant (`at`), and any custody-changing retention or
+  erasure barrier still rebuild cleanly from the pinned snapshot so erased
+  records can never survive in a maintained view.
 - `max_time_ms` is checked after rule iterations, not preemptively inside a
   single large iteration; an individual evaluation step can exceed the requested
   wall time. Work, row, support, and depth caps still bound the result.
@@ -173,3 +178,98 @@ See `mneme-datalog::engine::tests` (`cyclic_triangle_hub_query_completes_under_d
 `crates/mneme-datalog/tests/datalog.rs`
 (`cyclic_triangle_and_four_clique_complete_under_default_limits_with_provenance`)
 in `mneme-core` for exact before/after regression and equivalence verification.
+
+## Incremental view maintenance (DBSP and FlowLog)
+
+Tracks [issue #105](https://github.com/OnixResearch/mneme/issues/105), landed
+across `#132`, `mneme-core#61`, and `mneme-core#68`.
+
+- **DBSP** — Budiu, Chajed, McSherry, Ryzhyk, and Tannen, *DBSP: Automatic
+  Incremental View Maintenance for Rich Query Languages* (`arXiv:2203.16684`,
+  [https://arxiv.org/abs/2203.16684](https://arxiv.org/abs/2203.16684), VLDB
+  2023): algebraic Z-set stream operators (`Δ`, integration, differentiation,
+  and recursive fixed-point streams) enabling exact incremental view
+  maintenance over recursive relational queries.
+- **FlowLog** — *FlowLog: Fast and Extensible Datalog via Incrementality*
+  (`arXiv:2511.00865`,
+  [https://arxiv.org/abs/2511.00865](https://arxiv.org/abs/2511.00865)):
+  applies incremental delta execution to accelerate Datalog evaluation over
+  changing fact sets.
+
+`mneme-datalog` implements this incremental architecture in `mneme-core`:
+
+- **K-relation Z-sets (`crates/mneme-datalog/src/zset.rs`)**: `ZSet`,
+  `EpistemicZSet`, `IndexedEpistemicZSet`, and bilinear delta joins preserve
+  epistemic status weights (`Accepted`, `Proposed`, `Rejected`) through
+  insertions, updates, and retractions.
+- **Incremental Free Join pipeline (`crates/mneme-datalog/src/ivm.rs`)**: each
+  stratum component maintains weighted Free Join delta tries (`WeightedFactTrie`)
+  and inner-iteration traces for recursive rules so inserts, replacements,
+  epistemic upgrades/downgrades, retractions, and cycles converge
+  deterministically to the exact least fixpoint verified against full rebuilds
+  (`crates/mneme-datalog/tests/ivm_proptest.rs`).
+- **Custody-gated standing views (`crates/mneme-datalog/src/maintained.rs`)**:
+  `StandingViews` caches evaluated views keyed by workspace identity, bundle
+  digest, scope, access, and retention custody (eligibility generation, active
+  suppressions, and key-puncture barriers). `StandingViewRefresh::Reused`
+  serves unchanged revisions at zero work, `StandingViewRefresh::Advanced`
+  applies `O(Δ)` revision deltas under unchanged custody, and any custody or
+  erasure change forces `StandingViewRefresh::Rebuilt` from scratch.
+- **Interactive and prospective consumers (`repl.rs`, `watch.rs`)**:
+  `ReplSession` and `WatchService` (`mneme watch`) run standing incremental
+  delta maintenance over workspace commits without full snapshot recomputation.
+
+## Warded Datalog+- (Vadalog) expressivity and complexity reference
+
+Tracks [issue #78](https://github.com/OnixResearch/mneme/issues/78).
+
+- **Vadalog / Warded Datalog+-** — Bellomarini, Sallinger, and Gottlob, *The
+  Vadalog System: Datalog-based Reasoning for Knowledge Graphs*
+  (`arXiv:1807.08709`,
+  [https://arxiv.org/abs/1807.08709](https://arxiv.org/abs/1807.08709), VLDB
+  2018): extends Datalog with existential quantification in rule heads
+  (tuple-generating dependencies, `∃z`) while keeping **PTIME data complexity**
+  by restricting every rule's *dangerous* variables (affected variables that may
+  bind to existential labelled nulls and appear in the head) to a single body
+  atom (the *ward*) whose variables shared with the remaining body are
+  *harmless* (cannot bind to labelled nulls).
+
+`mneme-datalog` intentionally enforces safe heads (no unbound existential head
+variables; rejected at registration with `unsafe-head-variable`) so evaluation
+always terminates over the finite committed record domain without generating
+unbounded labelled nulls. Comparing against Warded Datalog+- fixes the exact
+boundary between ontology reasoning that works in `mneme-datalog` today and
+existential patterns that would require a warded chase:
+
+| Reasoning pattern | Example rule shape | Expressivity class | `mneme-datalog` status |
+| --- | --- | --- | --- |
+| Subclass closure (`C ⊑ D`) | `inferred_class(E, sup) :- inferred_class(E, sub).` | Safe recursive Datalog | Supported directly (and generated by `mneme datalog compile-ontology`, `#79`) |
+| Subproperty closure (`P ⊑ Q`) | `inferred_relation(sup, X, Y) :- inferred_relation(sub, X, Y).` | Safe recursive Datalog | Supported directly (`#79`) |
+| Inverse and transitive relations | `inv(Y, X) :- rel(X, Y).` / `reach(X, Z) :- reach(X, Y), reach(Y, Z).` | Safe recursive Datalog | Supported directly |
+| Disjointness, domain, and range checks | `shape_violation(...) :- inferred_relation(p, X, Y), not inferred_class(X, c).` | Safe stratified Datalog (SHACL shape rewriting, `arXiv:2608.14324`, `#79`) | Supported directly (`mneme datalog compile-ontology`) |
+| Bounded functional congruence / equivalence | `union(X, Y) :- ...` / `make(ctor, ...)` | Bounded e-graph saturation (`mneme-datalog::egraph`) | Supported under explicit `EGraphConfig` caps |
+| Existential witness generation (`Employee(x) -> ∃y. works_for(x, y)`) | Head variable `Y` absent from positive body, propagated through a single ward atom with harmless joins | **Warded Datalog+-** (PTIME data complexity) | Refused by `RuleBundle::validate` with `unsafe-head-variable`; future existential extensions must preserve wardedness |
+| Joins on affected/existential variables across two body atoms | `works_for(X, Z), managed_by(Z, W) -> escalation_chain(X, W)` where `Z` and `W` are affected | **Non-warded Datalog+-** (loses PTIME / termination guarantee) | Refused by `RuleBundle::validate` and flagged `non_warded` by `mneme_cli::ontology::analyze_wardedness` |
+
+See [`fixtures/datalog/warded-boundary.json`](../fixtures/datalog/warded-boundary.json)
+and `crates/mneme-cli/tests/datalog_ontology.rs` for the executable boundary
+fixture verifying all three classes (`mneme_datalog_safe`, `warded_existential`,
+`non_warded`).
+
+## OWL-EL-to-SHACL shape rewriting
+
+Tracks [issue #79](https://github.com/OnixResearch/mneme/issues/79).
+
+- **Rewrite Once, Validate Anywhere** (`arXiv:2608.14324`,
+  [https://arxiv.org/abs/2608.14324](https://arxiv.org/abs/2608.14324)):
+  internalizes OWL EL ontology axioms directly into SHACL validation
+  constraints so standard validators enforce ontological invariants without a
+  decoupled reasoner.
+
+`mneme_cli::ontology` (`mneme datalog compile-ontology`) compiles declarative
+`mneme.owl-el-ontology.v1` specifications (`subclass`, `disjoint`, `domain`,
+`range`, `subproperty`) into deterministic, stratified `mneme-datalog`
+`RuleBundle` validation shapes over `entity/3` and `relation/3` emitting typed
+`shape_violation/4` facts (`disjoint_classes`, `domain_mismatch`,
+`range_mismatch`). See [Foundational upper-ontology references](ontology-references.md)
+for the BFO SNAP/SPAN, DOLCE, and Spivak Olog vocabulary guiding these schemas.
