@@ -6,6 +6,8 @@ pub(crate) mod epistemicplan;
 pub(crate) mod epistemicregime;
 pub(crate) mod induce;
 pub(crate) mod oracleexport;
+pub(crate) mod orchestra;
+pub(crate) mod retrievability;
 pub(crate) mod treenav;
 
 /// Execute one memory inspection command.
@@ -79,6 +81,8 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         crate::MemoryCmd::DecomposeDisagreement(args) => {
             epistemicplan::run_decompose_disagreement(args)
         }
+        crate::MemoryCmd::Retrievability(args) => retrievability::run(args),
+        crate::MemoryCmd::Orchestra(args) => orchestra::run(args),
     }
 }
 

@@ -428,6 +428,10 @@ pub(crate) enum MemoryCmd {
     CausalAudit(memorycmd::epistemicregime::CausalAuditArgs),
     /// Decompose belief disagreement between two pinned views/scopes/workspaces (Aumann).
     DecomposeDisagreement(memorycmd::epistemicplan::DecomposeDisagreementArgs),
+    /// Strictly read-only, opt-in spaced-repetition retrievability scoring and model comparison (`#75`).
+    Retrievability(memorycmd::retrievability::RetrievabilityArgs),
+    /// Strictly read-only, proposed-only VADAOrchestra neuro-symbolic workflow planning (`#106`).
+    Orchestra(memorycmd::orchestra::OrchestraArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
