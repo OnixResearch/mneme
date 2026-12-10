@@ -845,6 +845,188 @@ for tmpfs): `seed-1000.json` (`43de27889ff26436cc074ed9e8e4b595a399c8ef708de8650
 tmpfs `measure.json` (`65f23cc8351d8ac9a6471b3f956361b2f79988fced6c3287d7b2450bc35d9a42`),
 and tmpfs `mixed.json` (`2c2d1b8fb0d07b1aededc99a0ba07accba09d9f93d36c8f43bcd9d52e0a01316`).
 
+### Wave 15 Flat-Curve Verification (`mneme@a5ff51d3`, `mneme-core@96f0815`, 2026-12-10)
+
+Measured 2026-12-10 on `aspen3` (`x86_64-linux`, 32 vCPUs, ZFS dataset
+`zroot/cache` single-mount `storage_split: false`, plus `tmpfs` under `/tmp`)
+using `--release` binaries compiled from clean
+`OnixResearch/mneme@a5ff51d387e2ebd0ce7500a9ca1b0129a99a7d26`, pinned
+`OnixResearch/mneme-core@96f0815ac4ff6745559761ce25e7af573f8adbd7`
+(`Cargo.lock` BLAKE3 `7ebf631a95ee2cd2c565d12e556ea28a07babff48ec9e5ade02e3e2e6a876482`),
+and clean flake-pinned `vendor/rats@6be26efd727611b10232fb6657653ea2b15ff651`
+(`provenance: Pass` on every measured `#169` tier). Host one-minute load
+remained above the `< 4.00` quiet-host admission cap (`6.03–8.53` across timed
+endpoints), so admission checks are **diagnostic** rather than formally
+admitted.
+
+Wave 15 eliminated all four `O(N)` full-snapshot scan bottlenecks diagnosed in
+Wave 14 (`mneme-store` O(1) clean-head `Workspace::recover` + lazy Merkle
+`SnapshotHandle`, `mneme-doc` targeted `DocumentHandle`, `mneme-memory`
+delta-scoped `Engine::commit_inner`, and `mneme-desktop` `HeadPin` /
+`current_record` point reads).
+
+#### Wave 15 first-journey stage profiler (`#169`, ZFS, `warmup=2`, `samples=10`)
+
+Commands:
+
+```bash
+CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p mneme-eval \
+  --example first-journey-stages --example epistemic-benchmark --example sustained
+RUN="$HOME/.cache/mneme-bench/w15-96f0815"
+driver="$RUN/bin/first-journey-stages"
+"$driver" seed --vault "$RUN/vault-1000" --notes 1000 --seed 169 --json "$RUN/seed-1000.json"
+"$driver" measure --vault "$RUN/vault-1000" --warmup 2 --samples 10 --json "$RUN/measure-1000.json"
+"$driver" seed --vault "$RUN/vault-10000" --notes 10000 --seed 169 --json "$RUN/seed-10000.json"
+"$driver" measure --vault "$RUN/vault-10000" --warmup 2 --samples 10 --json "$RUN/measure-10000.json"
+timeout --signal=TERM 600 "$driver" seed --vault "$RUN/vault-100000" --notes 100000 --seed 169 --json "$RUN/seed-100000.json"
+"$driver" gate --tier-1k "$RUN/measure-1000.json" --tier-10k "$RUN/measure-10000.json" --json "$RUN/gate.json"
+```
+
+Binary SHA-256: `9ade8b4e3ebf138a93e4c8e03f60950c1e5b053560f715dd8807f62f00269b31`.
+Seeding took `14.11 s` (`write_ns` `0.02 s`, `import_ns` `2.50 s`, `history_ns`
+`11.59 s`) at 1,000 notes and `66.98 s` (`write_ns` `0.18 s`, `import_ns`
+`41.14 s`, `history_ns` `25.65 s`) at 10,000 notes (`import_ns` grew `16.43×`
+for `10×` notes, or `1.64×` per 500-note batch). The 100,000-note seeding
+attempt was cleanly aborted at the 600 s cap (`exit 124`, host load `6.34` at
+start) after importing **57,000 / 100,000 notes** (`114 / 200` 500-note batches,
+`114,000` open membership rows), with `ledger.sqlite3` reaching `1.32 GiB`
+(`1,418,612,736` bytes plus `45.4 MiB` WAL) and `merkle_map_nodes` reaching
+`267,666` rows (`1.10 GiB`, avg `4,122` bytes/node). Per-batch commit duration
+in `vault-100000` grew from `1.15 s` (batch 1, 500 notes) to `1.98 s` (batch 10,
+5k), `2.85 s` (batch 20, 10k), `3.13 s` (batch 40, 20k), `4.49 s` (batch 55,
+27.5k), `11.61 s` (batch 100, 50k), and `9.71 s` (batch 114, 57k).
+
+| Operation | Wave 14 10k p50 / p95 (ms) | Wave 15 1k p50 / p95 (ms) | Wave 15 10k p50 / p95 (ms) | Wave 15 10k/1k p50 ratio | Wave 14 -> Wave 15 10k speedup | `#169` threshold | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `startup_recovery` | 396.522 / 437.078 | 1.002 / 1.127 | **0.945 / 1.388** | **0.94×** | **419.6×** | `<= 2×` at 100k | **FLAT (1k–10k)** |
+| `open_note` | 224.699 / 325.672 | 0.903 / 1.035 | **0.944 / 0.983** | **1.05×** | **238.0×** | `<= 2×` at 100k | **FLAT (1k–10k)** |
+| `save` | 1,818.824 / 2,502.122 | 10.668 / 15.309 | **23.013 / 25.616** | **2.16×** | **79.0×** (`97.7×` p95) | `<= 2×` at 100k; p95 `<= 50 ms` | **p95 PASS** (`25.6 ms`); ratio `2.16×` |
+| `refresh` | 225.933 / 321.037 | 0.862 / 1.022 | **0.943 / 1.004** | **1.09×** | **239.6×** | `<= 2×` at 100k | **FLAT (1k–10k)** |
+| `history_page` | 206.347 / 302.261 | 1.368 / 1.552 | **1.617 / 1.719** | **1.18×** | **127.6×** | `<= 2×` at 100k | **FLAT (1k–10k)** |
+
+One-minute host load was `8.53 -> 8.17` (`admitted 0/12`) at 1,000 notes and
+`6.70 -> 6.57` (`admitted 0/12`) at 10,000 notes. Combined gate output:
+`scaling gate passed: false` (`provenance` **Pass** on 1k & 10k; `report_valid`
+**Pass** on 1k & 10k; `save_p95` at 10k **Pass** at `25,616,043 ns <= 50,000,000 ns`;
+`report_valid` / `p50_ratio` / `save_p95` on 100k **Fail** due to 100k seed
+timeout; `admission` **Fail** due to host load `> 4.00`).
+
+Median-call `HookedSave` stage diagnostics at 10,000 notes (1,000 notes in
+parentheses) vs Wave 14:
+
+| `save` stage (`HookedSave`) | Wave 14 10k (ms) | Wave 15 1k (ms) | Wave 15 10k (ms) | Wave 15 10k/1k |
+| --- | ---: | ---: | ---: | ---: |
+| `save.document` | 289.3 | 2.654 | 5.406 | 2.04× |
+| `commit.prepare` | 18.9 | 2.805 | 6.646 | 2.37× |
+| `commit.manifest` | 11.2 | 1.413 | 7.741 | **5.48×** |
+| `commit.transaction` | 2.9 | 1.541 | 2.032 | 1.32× |
+| `publication.prepare` | 0.43 | 0.260 | 0.319 | 1.23× |
+| `publication.replace` | 0.63 | 0.534 | 0.588 | 1.10× |
+| `save.finish` | 2,040.7 | 2.001 | 4.723 | 2.36× |
+
+Remaining scaling bottlenecks diagnosed in source:
+
+1. **Uncached `merkle_map_nodes` walks and SQLite page-cache spill on `save` (`mneme-core`):**
+   - `startup_recovery` (`0.94×`), `open_note` (`1.05×`), `refresh` (`1.09×`), and `history_page` (`1.18×`) stay completely flat around `0.9–1.6 ms` because `mneme-desktop` routes them through `Workspace::current_record` (`record_membership` primary-key index) without walking `merkle_map_nodes`.
+   - Every `save` stage that still grew `2.0×–5.5×` walks `merkle_map_nodes` (which grew `16×` in bytes from `7.06 MiB` at 1k to `112.7 MiB` at 10k, exceeding SQLite's default 2 MiB page cache):
+     - `mneme-core/crates/mneme-store/src/coordinator/planning.rs:717-747` (`plan_incremental`) and `searchtree.rs:430-438,579-746`: `commit.manifest` (`1.413 -> 7.741 ms`, `5.48×`) runs 2 `record_tree` + ~6 `blob_tree` walks/rebuilds against `merkle_map_nodes`, decoding and re-verifying every ~15-entry node on each path.
+     - `mneme-core/crates/mneme-store/src/coordinator/planning.rs:523-527` (`incremental_base`): `commit.prepare` (`2.805 -> 6.646 ms`, `2.37×`) walks `record_tree` for each touched record before staging blobs.
+     - `mneme-core/crates/mneme-doc/src/lib.rs:765,2252,3769` (`TargetedContext::open`, `commit_new_save`, `revision_from_outcome`) and `mneme-store/src/coordinator/reads.rs:1282-1290,1633` (`SnapshotHandle::get` -> `serve_v2_record`): `save.document` (`2.654 -> 5.406 ms`, `2.04×`) and `save.finish` (`2.001 -> 4.723 ms`, `2.36×`) walk `merkle_map_nodes` with a fresh uncached `MapTree` per `get()` call even when reading the live head revision (whereas `mneme-desktop`'s `load_scoped_document` in `save.finish` only takes `~0.9 ms`).
+2. **Batch import `merkle_map_nodes` amplification and per-document uncached reads blocking 100k seeding (`mneme-core` + `mneme-desktop`):**
+   - `mneme-core/crates/mneme-store/src/coordinator/planning.rs:724-747` + `searchtree.rs:579-629`: `apply_record` and `apply_blobs` upsert 500-note batches (`2,000` random keys) one key at a time, writing `~2,350` immutable Merkle nodes (`~9.7 MiB`) per 500-note batch (`267,666` rows / `1.10 GiB` after 114 batches = 57k notes) and re-encoding shared upper-level nodes on every key instead of performing a sorted batch tree update.
+   - `mneme-core/crates/mneme-doc/src/lib.rs:2050-2063,2079-2091` (`Documents::import_working_files` / `commit_batch`): calls `SnapshotHandle::get` (`serve_v2_record`) 500–1,000+ times per batch with a fresh uncached `MapTree` per call against the `1.32 GiB` SQLite file.
+   - `crates/mneme-desktop/src/notes.rs:426-431` (`Vault::sync_folder`): fixed `500`-file `FOLDER_IMPORT_BATCH` commits create 200 sequential full-height Merkle-tree snapshots for 100k notes.
+3. **Diagnostic `Replay` harness staleness (`mneme-eval`, does not affect timed p50/p95 or gate verdict):**
+   - `crates/mneme-eval/src/entry/scalingstages/diagnostics.rs:202-204,229` still replays pre-Wave-15 `Documents::current_reads()` (`1,038 ms` / `1,401 ms` at 10k) and `workspace.snapshot()` (`132 ms` at 10k) after the timed calls, even though the timed desktop endpoints themselves now complete in `0.94–1.62 ms`. (`startup_recovery` Replay calls `workspace.recover()` directly and matched the flat curve at `0.858 ms` at 1k -> `1.073 ms` at 10k.)
+
+#### Wave 15 epistemic integrity and recall scaling (`#181`, `#60`)
+
+Command:
+
+```bash
+"$HOME/.cache/mneme-bench/w15-96f0815/bin/epistemic-benchmark" run \
+  --tiers 100,500,1000 \
+  --json "$HOME/.cache/mneme-bench/w15-96f0815/epistemic-1k.json" \
+  --markdown "$HOME/.cache/mneme-bench/w15-96f0815/epistemic-1k.md"
+```
+
+Report digest: `blake3:d08aaaaa39f30fc823cc31eb409c65bf5ba196b89e6253e267c4e98f51b860d2`
+(host load `6.13`; entire 5-dimension + 3-tier run finished in `~4 s`). All
+five epistemic integrity dimensions and all three scaling tiers passed with
+**0 epistemic violations**, `warm_recall_rebuilt_index = 0`, and `20/20` recall
+hits per tier:
+
+| Notes | Wave 14 `ingest` p50 (ms) | Wave 15 `ingest` p50 / p95 (ms) | `recall_cold` (ms) | `recall_warm` p50 / p95 (ms) | `retraction` p50 / p95 (ms) | Storage (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 14.128 | **0.843 / 1.201** (`1,153 ops/s`) | 9.684 | **0.606 / 0.647** (`1,639 ops/s`) | 9.898 / 11.265 | 6.38 |
+| 500 | 49.065 | **1.098 / 1.425** (`917 ops/s`) | 45.460 | **1.313 / 1.536** (`727 ops/s`) | 34.452 / 36.982 | 17.10 |
+| 1,000 | 84.748 | **1.175 / 1.851** (`818 ops/s`) | 90.637 | **2.170 / 2.525** (`437 ops/s`) | 72.728 / 81.018 | 34.78 |
+
+Delta-scoped `Engine::commit_inner` (`mneme-core@90475a0c`) flattened `ingest`
+from `14.128 -> 49.065 -> 84.748 ms` (`6.0×`) to **`0.843 -> 1.098 -> 1.175 ms`**
+(`1.39×` across `10×` notes, **72.1× faster** at 1,000 notes, `818 ops/s`).
+Warm recall stays well below `5 ms` (`2.170 ms` p50 / `2.525 ms` p95 at 1,000
+notes, `437 ops/s`). Note that `retraction` (`9.9 -> 34.5 -> 72.7 ms`) still
+scales with corpus size because retraction and counterfactual verification
+evaluate full belief views.
+
+#### Wave 15 sustained workload (`#17`, 4,000 live records, `fixtures/evaluation/workloads/sustained.json`)
+
+Commands:
+
+```bash
+SUST="$HOME/.cache/mneme-bench/w15-96f0815/bin/sustained"
+CFG="fixtures/evaluation/workloads/sustained.json"
+for DIR in /tmp/mneme-sustained-w15-96f0815 "$HOME/.cache/mneme-bench/w15-96f0815/sustained-zfs"; do
+  "$SUST" seed "$CFG" "$DIR/ws-seed" "$DIR/seed.json"
+  cp -a "$DIR/ws-seed" "$DIR/ws-measure" && "$SUST" measure "$CFG" "$DIR/ws-measure" "$DIR/measure.json"
+  cp -a "$DIR/ws-seed" "$DIR/ws-mixed"   && "$SUST" mixed   "$CFG" "$DIR/ws-mixed"   "$DIR/mixed.json"
+done
+```
+
+Single-arm measurement under one-minute host load `6.24 -> 6.29 -> 6.03` (not a
+paired quiet-host `< 4.00` 66-phase A/B run). All `321/321` `measure` samples
+and `36/36` `mixed` samples passed with `0` failures on both `tmpfs` and ZFS:
+
+| Operation (`measure`, 40 reps) | Wave 14 tmpfs / ZFS p50 (ms) | Wave 15 tmpfs p50 / p95 (ms) | Wave 15 ZFS p50 / p95 (ms) | vs quiet baseline `9e412dab` (`65.444 / 78.328 ms` p50) |
+| --- | ---: | ---: | ---: | ---: |
+| `single-record-commit (warm-private)` | 5.429 / 13.961 | **2.436 / 3.318** | **5.452 / 7.199** | **-96.3% / -93.0%** p50 (**-95.4% / -92.5%** p95) |
+| `identical-replay (warm-private)` | 0.105 / 0.139 | 0.058 / 0.073 | 0.061 / 0.096 | — |
+| `snapshot (shared-cache-new-handle)` | 31.245 / 39.127 | 13.532 / 19.092 | 16.683 / 20.366 | — |
+| `snapshot (warm-private)` | 227.422 / 270.191 | 77.279 / 98.282 | 91.904 / 132.182 | — |
+| `histories (warm-private)` | 53.928 / 65.294 | 24.984 / 31.705 | 30.716 / 35.819 | — |
+
+On `sustained mixed` (4 cycles, `36/36` passed on both media, `0` failures):
+`record-source-episode-claim` p50 dropped to `7.939 ms` on `tmpfs` (Wave 14:
+`146.8 ms`) and `13.041 ms` on ZFS (Wave 14: `95.2 ms`); `acceptance` `4.566` /
+`8.741 ms`; `correction` `5.308` / `8.307 ms`; `checkpoint` `4.026` /
+`4.429 ms`; `recall` `68.477` / `81.397 ms`; `consolidation` `102.712` /
+`129.959 ms`; `forget` `90.719` / `113.181 ms`; `cleanup-resume` `0.035` /
+`0.043 ms` (peak RSS `107.4 MiB` tmpfs / `106.5 MiB` ZFS).
+
+#### Wave 15 closeout verdict matrix (`#169`, `#17`, `#173`, `#172`, `#182`)
+
+| Issue | Gate / Criterion | Measured verdict at `mneme@a5ff51d3`, `mneme-core@96f0815` | Decision |
+| --- | --- | --- | --- |
+| `#169` | Flat-curve gate (`1k/10k/100k`, `<= 2×` p50, save p95 `<= 50 ms`, `load < 4`, clean provenance) | **FAIL** (`provenance`: **PASS**; 10k `save_p95`: **PASS** `25.616 ms <= 50 ms`; `startup_recovery`/`open_note`/`refresh`/`history_page` flat at `0.94×–1.18×` and `0.9–1.6 ms`; fails on 100k seed timeout at `57k/100k` notes, `save` 10k/1k ratio `2.16× > 2.0×`, and host load `> 4.00`) | **Keep open**; fix `merkle_map_nodes` batch upsert + `MapTree` / SQLite cache + live-head `TargetedContext` reads, then re-run admitted 3-tier gate under `load < 4.00` |
+| `#17` | Sustained 4k warm-private commit (`>= 10%` median gain, `<= +10%` p95 on tmpfs & ZFS) | **DIAGNOSTIC PASS** (`-96.3%` tmpfs, `-93.0%` ZFS p50; `-95.4%` / `-92.5%` p95; `36/36` mixed pass on both media) | Needs quiet-host (`load < 4.00`) 66-phase paired run to formally close |
+| `#173` | Operations cost what they change, not vault size | **SUBSTANTIALLY MET / OPEN** (all four Wave 14 `O(N)` snapshot scans eliminated: `startup_recovery`, `open_note`, `refresh`, `history_page`, and memory `ingest` are flat; remaining growth is `merkle_map_nodes` cache spill on `save` (`2.16×` at 10k) and 100k batch seeding, plus epistemic `retraction`) | **Keep open** until `save` clears `<= 2×` across `1k -> 100k` and 100k seeding completes cleanly |
+| `#172` | Hold new capabilities until `#169` passes | **HOLD REMAINS ACTIVE** (`scaling gate passed: false` until 100k tier + `save` slope + `load < 4.00` pass) | Recommend owner **keep hold** until `#169` emits `scaling gate passed: true` |
+| `#182` | Roadmap tracker (Waves 1–15) | Wave 15 flat-curve cuts achieved `72×–420×` speedups; `#169`, `#17`, `#173`, `#172` closeout remains open pending 100k Merkle-node polish & quiet-host run | **Keep open** pending `#169` / `#17` / `#173` / `#172` |
+
+Local receipts retained under `~/.cache/mneme-bench/w15-96f0815` (and
+`/tmp/mneme-sustained-w15-96f0815` for `tmpfs`): `seed-1000.json`
+(`eacaed1a18a6740de188c6a2c3ca40eccbf3995404043224d0ed231e75f42a12`),
+`measure-1000.json` (`771b9134c8cad2394de2a051c7a5fd4c967def8628889aea45757ad6fcd628ec`),
+`seed-10000.json` (`d8a9ec90d6022ac3cdb3aaa9e981dc82f6adacbe7803ae2391dd8403ff3b92b8`),
+`measure-10000.json` (`e726bedb402949341ecbf2dac1aba604e690adbdcd27802dd8a506f078028c6b`),
+`gate.json` (`5f0e00a628afcc29e93535b5ce9943ece9cabe6b5272af5965fd3f0d101b116e`),
+`epistemic-1k.json` (`ce7dedfea90d30512ddb94891aa2487e30579bb533e71e04d505b320efa7ea9f`),
+`sustained-zfs/measure.json` (`73bb0eebe468b428cb7fef6f79f976f1b4192a772da6a0bd10b38eb10fe15810`),
+`sustained-zfs/mixed.json` (`5eb6b9c04ae329f422243cb46c7dfbc3faee129252f250e0a7031e4fa09681`),
+tmpfs `measure.json` (`576ba70cb9042452fc8e3d695ef7dc320a9ea921f74a69ebf160ddc0adf4a410`),
+and tmpfs `mixed.json` (`ac1027ed605b3123833c40ca8731174a24c7edca74d8f94c12dde34d25b95816`).
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
