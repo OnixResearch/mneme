@@ -7,7 +7,6 @@
 //! `~/.config/mneme/vaults.json`). Never mutates vault state or sequence.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use mneme_core::{RecordEnvelope, RecordId, RecordKind, ScopeClass, ScopeId, Symbol, Value};
@@ -298,31 +297,16 @@ pub fn format_platonic_report(report: &PlatonicReport) -> String {
     out
 }
 
-/// Execute `mneme explore platonic` and write JSON or pretty terminal output to stdout.
-pub fn run_platonic(args: PlatonicArgs) -> Result<std::process::ExitCode, crate::CliError> {
+/// Execute `mneme explore platonic` and return the deterministic JSON payload.
+pub fn run_platonic_json(args: &PlatonicArgs) -> Result<serde_json::Value, String> {
     let report = analyze_platonic(
         &args.vault_root,
         args.scope.as_deref(),
         args.atlas.as_deref(),
         args.min_roi,
         args.limit,
-    )
-    .map_err(crate::CliError::Message)?;
-
-    let rendered = if args.json {
-        serde_json::to_string_pretty(&report)
-            .map_err(|err| crate::CliError::Message(err.to_string()))?
-    } else {
-        format_platonic_report(&report)
-    };
-    let mut stdout = std::io::stdout().lock();
-    if let Err(err) = writeln!(stdout, "{rendered}") {
-        if err.kind() == std::io::ErrorKind::BrokenPipe {
-            return Ok(std::process::ExitCode::from(1));
-        }
-        return Err(crate::CliError::Message(err.to_string()));
-    }
-    Ok(std::process::ExitCode::SUCCESS)
+    )?;
+    serde_json::to_value(&report).map_err(|err| err.to_string())
 }
 
 fn parse_scope_id(raw: &str) -> Result<ScopeId, String> {

@@ -48,8 +48,8 @@
       ratsSrc = builtins.fetchTree {
         type = "git";
         url = "ssh://git@github.com/brittonr/rats.git";
-        rev = "6be26efd727611b10232fb6657653ea2b15ff651";
-        narHash = "sha256-DgXeyiEdHYlTf1KV77OKfDLlloEOw8qYhheXq7MIdu4=";
+        rev = "d5f195c4311b7a0fcb18e837553a21672f8149a7";
+        narHash = "sha256-iVDcVtlDGxbKgzgwEoKJmPLB+d2B7RH+KlGDYcI+CXc=";
       };
       coreCargoSource = "git+https://github.com/OnixResearch/mneme-core.git?rev=${mnemeCore.rev}#${mnemeCore.rev}";
       coreGitCheckout =

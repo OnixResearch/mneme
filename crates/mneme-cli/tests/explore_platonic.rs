@@ -864,8 +864,8 @@ fn analyze_platonic_surfaces_all_five_lenses_strictly_read_only()
         report.earned_platonic_forms.len()
     );
 
-    // Exercise `run_platonic` entrypoint in both JSON and terminal modes (still read-only).
-    let json_exit = platonic::run_platonic(platonic::PlatonicArgs {
+    // Exercise `run_platonic_json` and `format_platonic_report` (still strictly read-only).
+    let json_val = platonic::run_platonic_json(&platonic::PlatonicArgs {
         vault_root: code_vault.clone(),
         scope: Some("project:code".to_owned()),
         atlas: Some(atlas_path.clone()),
@@ -873,19 +873,10 @@ fn analyze_platonic_surfaces_all_five_lenses_strictly_read_only()
         limit: 10,
         json: true,
     })
-    .expect("run_platonic json");
-    assert_eq!(json_exit, std::process::ExitCode::SUCCESS);
-
-    let text_exit = platonic::run_platonic(platonic::PlatonicArgs {
-        vault_root: code_vault.clone(),
-        scope: Some("project:code".to_owned()),
-        atlas: Some(atlas_path),
-        min_roi: 0.0,
-        limit: 10,
-        json: false,
-    })
-    .expect("run_platonic pretty");
-    assert_eq!(text_exit, std::process::ExitCode::SUCCESS);
+    .expect("run_platonic_json");
+    assert!(json_val["earned_platonic_forms"].is_array());
+    let pretty = platonic::format_platonic_report(&report);
+    assert!(pretty.contains("Earned Platonic Forms"));
 
     assert_eq!(code_ws.status()?.sequence, code_seq_before);
     assert_eq!(theory_ws.status()?.sequence, theory_seq_before);

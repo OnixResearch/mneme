@@ -356,6 +356,7 @@ pub(super) fn update_finished(state: &mut State, message: &Message) -> Option<ic
 pub(super) fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::Direction(action) => direction::update(state, action),
+        Message::Explore(event) => explore::update(state, event),
         Message::Epistemics(action) => views::epistemics::update(state, action),
         Message::P2pSync(action) => views::sync::update(state, action),
         Message::FolderOpen(_)
@@ -575,6 +576,9 @@ pub(super) fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Ta
     }
     if tab == ContextTab::Media && state.controller.is_some() {
         return reads::begin_media(state);
+    }
+    if tab == ContextTab::Explore {
+        explore::ensure_loaded(state);
     }
     if tab == ContextTab::History
         && state.history_pages.is_empty()

@@ -216,6 +216,7 @@ pub(super) struct State {
     pub(super) backlink_limit: usize,
     pub(super) context_tab: ContextTab,
     pub(super) direction: direction::Panel,
+    pub(super) explore: explore::Panel,
     pub(super) epistemics: views::epistemics::Panel,
     pub(super) sync_panel: views::sync::Panel,
     /// Bounded pages of the open note's retained committed history.

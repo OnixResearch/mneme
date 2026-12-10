@@ -207,6 +207,11 @@ enum Command {
     Check(checkcmd::CheckArgs),
     /// Explain one current assertion with minimal-support antichains and ASPIC+ verdict.
     Explain(memorycmd::ExplainArgs),
+    /// Federated read-only exploration: Vault Atlas, Resonance, Frontier, Counterfactuals, Time-Lapse, Glass Citations, Living Notes, and Memex Trails.
+    Explore {
+        #[command(subcommand)]
+        command: mneme_cli::explorecmd::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1237,6 +1242,16 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Lab { command } => labcmd::run(command),
         Command::Check(args) => checkcmd::run(args),
         Command::Explain(args) => memorycmd::run_explain(args),
+        Command::Explore { command } => {
+            let value = mneme_cli::explorecmd::run(command).map_err(|error| match error {
+                mneme_cli::explorecmd::ExploreError::Diagnostics(diagnostics) => {
+                    CliError::Diagnostics(diagnostics)
+                }
+                mneme_cli::explorecmd::ExploreError::Message(message) => CliError::Message(message),
+            })?;
+            print_json(&value)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
     }
 }
 

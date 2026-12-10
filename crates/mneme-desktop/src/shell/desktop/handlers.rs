@@ -220,7 +220,8 @@ pub(super) fn append_context_targets(
         | ContextTab::History
         | ContextTab::Comments
         | ContextTab::Media
-        | ContextTab::Direction => {
+        | ContextTab::Direction
+        | ContextTab::Explore => {
             targets.extend(has_note.then_some(FocusTarget::Editor));
             targets.extend(SIDEBAR);
         }

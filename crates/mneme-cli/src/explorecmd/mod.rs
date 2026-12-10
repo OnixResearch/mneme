@@ -11,8 +11,14 @@
 //! never mutates any vault.
 
 pub mod atlas;
+pub mod atlas_note;
+pub mod counterfactual;
 pub mod frontier;
+pub mod peek;
+pub mod platonic;
 pub mod resonance;
+pub mod timelapse;
+pub mod trail;
 
 /// Maximum committed documents read per vault during one exploration pass.
 pub(crate) const MAX_DOCUMENTS_PER_VAULT: usize = 4096;
@@ -70,6 +76,23 @@ pub enum Command {
     Resonance(resonance::ResonanceArgs),
     /// Compute the Epistemic Leverage Frontier (tension hotspots, near-bridge sparks, unbound gold).
     Frontier(frontier::FrontierArgs),
+    /// Simulate retracting an assertion or evidence via non-mutating Hansson kernel contraction.
+    Counterfactual(counterfactual::CounterfactualArgs),
+    /// Explain why a Datalog ground atom was not derived (missing witnesses and undefeated defeaters).
+    WhyNot(counterfactual::WhyNotArgs),
+    /// Compute an epistemic belief weather map across a revision range.
+    Timelapse(timelapse::TimelapseArgs),
+    /// Resolve a revision-pinned `mneme-passage:...` citation with HEAD drift and unified diff.
+    Peek(peek::PeekArgs),
+    /// Generate and optionally live-preview a portable AsciiDoc standing-query atlas note.
+    AtlasNote(atlas_note::AtlasNoteArgs),
+    /// Record, inspect, and crystallize Memex research trails into committed investigations.
+    Trail {
+        #[command(subcommand)]
+        command: trail::TrailCommand,
+    },
+    /// Extract Platonic code forms, proof-transfer gaps, bug-contagion sparks, and theory<->code resonances from Vein + Mneme graphs.
+    Platonic(platonic::PlatonicArgs),
 }
 
 /// Errors produced by `mneme explore` commands.
@@ -100,6 +123,23 @@ pub fn run(command: Command) -> Result<serde_json::Value, ExploreError> {
         Command::Atlas(args) => atlas::run_atlas(args),
         Command::Resonance(args) => resonance::run_resonance(args),
         Command::Frontier(args) => frontier::run_frontier(args),
+        Command::Counterfactual(args) => {
+            counterfactual::compute_counterfactual(&args).map_err(ExploreError::Message)
+        }
+        Command::WhyNot(args) => {
+            counterfactual::compute_why_not(&args).map_err(ExploreError::Message)
+        }
+        Command::Timelapse(args) => {
+            timelapse::compute_timelapse(&args).map_err(ExploreError::Message)
+        }
+        Command::Peek(args) => peek::run_peek(&args).map_err(ExploreError::Message),
+        Command::AtlasNote(args) => {
+            atlas_note::run_atlas_note(&args).map_err(ExploreError::Message)
+        }
+        Command::Trail { command } => trail::run_trail(&command).map_err(ExploreError::Message),
+        Command::Platonic(args) => {
+            platonic::run_platonic_json(&args).map_err(ExploreError::Message)
+        }
     }
 }
 

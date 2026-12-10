@@ -9,6 +9,7 @@ mod cluster;
 mod commands;
 mod direction;
 mod editing;
+mod explore;
 mod handlers;
 mod lanes;
 mod launch;
@@ -120,6 +121,7 @@ enum ContextTab {
     Comments,
     Media,
     Direction,
+    Explore,
 }
 
 /// How the shell dispatches workspace reads.
@@ -497,6 +499,7 @@ enum Message {
     ProposalRationale(String),
     AcceptProposal,
     RejectProposal,
+    Explore(views::explore::dto::ExploreEvent),
 }
 
 /// A change of the interface zoom.

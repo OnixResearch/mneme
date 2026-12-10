@@ -28,10 +28,11 @@ pub enum ContextTabKey {
     Comments,
     Media,
     Direction,
+    Explore,
 }
 
 impl ContextTabKey {
-    pub(in crate::shell::desktop) const ALL: [Self; 9] = [
+    pub(in crate::shell::desktop) const ALL: [Self; 10] = [
         Self::Links,
         Self::Outline,
         Self::Properties,
@@ -41,6 +42,7 @@ impl ContextTabKey {
         Self::Comments,
         Self::Media,
         Self::Direction,
+        Self::Explore,
     ];
 
     pub(in crate::shell::desktop) const fn from_internal(tab: ContextTab) -> Self {
@@ -54,6 +56,7 @@ impl ContextTabKey {
             ContextTab::Comments => Self::Comments,
             ContextTab::Media => Self::Media,
             ContextTab::Direction => Self::Direction,
+            ContextTab::Explore => Self::Explore,
         }
     }
 
@@ -68,6 +71,7 @@ impl ContextTabKey {
             Self::Comments => ContextTab::Comments,
             Self::Media => ContextTab::Media,
             Self::Direction => ContextTab::Direction,
+            Self::Explore => ContextTab::Explore,
         }
     }
 
@@ -83,6 +87,7 @@ impl ContextTabKey {
             Self::Comments => "Comments",
             Self::Media => "Media",
             Self::Direction => "Direction",
+            Self::Explore => "Explore",
         }
     }
 
@@ -98,6 +103,7 @@ impl ContextTabKey {
             Self::Comments => "comments",
             Self::Media => "media",
             Self::Direction => "direction",
+            Self::Explore => "explore",
         }
     }
 }
@@ -848,7 +854,8 @@ fn append_context_controls(state: &State, order: &mut Vec<FocusControl>) {
         | ContextTab::Outline
         | ContextTab::Properties
         | ContextTab::Engine
-        | ContextTab::Comments => {}
+        | ContextTab::Comments
+        | ContextTab::Explore => {}
     }
 }
 

@@ -498,6 +498,21 @@ pub(super) fn project_context(builder: &mut TreeBuilder, root: NodeId, state: &S
         ContextTab::Comments => project_comments_panel(builder, panel, state),
         ContextTab::Media => project_media_panel(builder, panel, state),
         ContextTab::Direction => project_direction_panel(builder, panel, state),
+        ContextTab::Explore => {
+            builder.add_child(
+                panel,
+                "mneme.context.explore.summary",
+                Role::Label,
+                format!(
+                    "Explore {}: {} resonances, {} tensions, {} trail hops",
+                    state.explore.vm.active_tab.label(),
+                    state.explore.vm.resonance.matches.len(),
+                    state.explore.vm.frontier.tensions.len(),
+                    state.explore.vm.trail.hops.len(),
+                ),
+                NodeSpec::default(),
+            );
+        }
     }
 }
 

@@ -213,6 +213,12 @@ fn is_untracked_text_input_message(message: &Message) -> bool {
                     | direction::Action::Destination(_)
                     | direction::Action::Draft(_)
             )
+            | Message::Explore(
+                views::explore::dto::ExploreEvent::ResonanceQueryChanged(_)
+                    | views::explore::dto::ExploreEvent::WhyNotPredicateChanged(_)
+                    | views::explore::dto::ExploreEvent::WhyNotTermsChanged(_)
+                    | views::explore::dto::ExploreEvent::TrailQuestionChanged(_)
+            )
             | Message::Epistemics(
                 views::epistemics::Action::ValidInput(_)
                     | views::epistemics::Action::RevisionInput(_)

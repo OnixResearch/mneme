@@ -16,6 +16,7 @@ pub(in crate::shell::desktop) fn context_pane(
         ContextTab::Comments => comments::section(state),
         ContextTab::Media => media::section(state),
         ContextTab::Direction => super::direction::view(state),
+        ContextTab::Explore => crate::shell::desktop::explore::view(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -29,6 +30,7 @@ pub(in crate::shell::desktop) fn context_pane(
                 tab_button("Comments", ContextTab::Comments, state.context_tab),
                 tab_button("Media", ContextTab::Media, state.context_tab),
                 tab_button("Direction", ContextTab::Direction, state.context_tab),
+                tab_button("Explore", ContextTab::Explore, state.context_tab),
             ]
             .spacing(4)
             .wrap(),
