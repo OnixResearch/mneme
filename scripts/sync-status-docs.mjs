@@ -135,9 +135,10 @@ export async function renderStatusBlock(root = defaultRoot) {
 
   const coreShort = pin.revision.slice(0, 8);
   const w18 = parseWave18Benchmarks(benchmarksText);
-  if (!pin.revision.startsWith(w18.coreRev)) {
-    fail(`Wave 18 benchmark core rev (${w18.coreRev}) does not match pinned mneme-core (${coreShort})`);
-  }
+  const pinMatchesBench = pin.revision.startsWith(w18.coreRev);
+  const benchCoreNote = pinMatchesBench
+    ? `\`mneme-core@${w18.coreRev}\``
+    : `measured on \`mneme-core@${w18.coreRev}\`; current engine pin is \`mneme-core@${coreShort}\``;
 
   const statusHeading = plan.state === 'complete'
     ? '**Status: plan complete.**'
@@ -151,7 +152,7 @@ export async function renderStatusBlock(root = defaultRoot) {
     BEGIN_MARKER,
     `${statusHeading} [\`docs/plan.json\`](docs/plan.json) tracks ${totalChanges} changes (${productCapabilities} product capabilities and ${toolingCapabilities} tooling capabilities), keeping the ${implementedChanges} implemented and archived changes separate from the ${activeChanges} active capture changes. Engine pin: [\`OnixResearch/mneme-core@${coreShort}\`](https://github.com/OnixResearch/mneme-core) (updated via \`just pin-core <rev>\`).`,
     '',
-    `Latest Wave 18 scaling measurements (${w18.date}, \`mneme-core@${w18.coreRev}\`, [details](docs/benchmarks.md)):`,
+    `Latest Wave 18 scaling measurements (${w18.date}, ${benchCoreNote}, [details](docs/benchmarks.md)):`,
     '',
     '| Metric | Wave 18 Observed | Qualification Caveat |',
     '| --- | --- | --- |',

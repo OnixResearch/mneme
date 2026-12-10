@@ -1211,6 +1211,7 @@ fn build_cli_recall_options(
         chunk_overlap_bytes,
         shard_search,
         reranker,
+        ..mneme_recall::RecallOptions::default()
     })
 }
 
