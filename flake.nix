@@ -8,7 +8,7 @@
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
-      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=96f0815ac4ff6745559761ce25e7af573f8adbd7";
+      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=7c52393e52ff180fd58717053c00845754570160";
       flake = false;
     };
     crane.url = "github:ipetkov/crane";
