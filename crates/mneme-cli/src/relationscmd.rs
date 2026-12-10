@@ -6,6 +6,9 @@
 //! beliefs or modifies existing accepted assertions. Attached vaults (`--attach`)
 //! are opened strictly read-only and are never mutated.
 
+pub(crate) mod consolidate;
+pub(crate) mod cursor;
+pub(crate) mod datalog;
 pub(crate) mod extract;
 
 const MAX_SHARED_TERMS: usize = 5;
@@ -57,9 +60,33 @@ pub(crate) struct DiscoverOptions {
     /// Preview discovered entities and relations without committing.
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Run the built-in Datalog closure query (`shared_artifact`, `co_author`) after discovery.
+    /// Run the built-in Datalog closure query (`shared_artifact`, `co_author`,
+    /// `topic_cooccurs`, transitive `connected`, violation flags, and gap views) after discovery.
     #[arg(long)]
     pub(crate) run_datalog: bool,
+    /// Run Tier 3 neighborhood-pair consolidation (`extends`, `contradicts`, `supports`,
+    /// `supersedes`, `implements`, `same_concept`) with verbatim-quote verification.
+    #[arg(long)]
+    pub(crate) consolidate_pairs: bool,
+    /// Maximum candidate document pairs evaluated during Tier 3 pair consolidation.
+    #[arg(long, default_value_t = consolidate::DEFAULT_MAX_PAIRS)]
+    pub(crate) max_pairs: usize,
+    /// Operator-owned model extractor config for Tier 3 neighborhood-pair consolidation.
+    #[arg(long, requires = "model_progress")]
+    pub(crate) model_config: Option<std::path::PathBuf>,
+    /// Durable content-free attempt ledger paired with `--model-config`.
+    #[arg(long, requires = "model_config")]
+    pub(crate) model_progress: Option<std::path::PathBuf>,
+    /// Enable Tier 4 standalone incremental revision-cursor persistence so repeated runs
+    /// process only documents and entities committed since the stored cursor.
+    #[arg(long)]
+    pub(crate) incremental: bool,
+    /// Optional explicit cursor job key (defaults to `discover-relations:<scope>`).
+    #[arg(long)]
+    pub(crate) cursor_key: Option<String>,
+    /// Ignore any previously saved incremental cursor and rescan the full scope.
+    #[arg(long)]
+    pub(crate) reset_cursor: bool,
     /// Attach a read-only secondary vault as `<VAULT_ROOT>:<SCOPE>` for cross-vault discovery.
     /// Repeat the option to attach multiple vaults.
     #[arg(long = "attach", value_name = "VAULT_ROOT:SCOPE")]
@@ -70,16 +97,16 @@ pub(crate) struct DiscoverOptions {
     pub(crate) expected_base: Option<String>,
 }
 
-struct CollectedEntities {
-    inputs: Vec<extract::EntityInput>,
-    by_external_id: std::collections::BTreeMap<String, mneme_core::RecordId>,
+pub(crate) struct CollectedEntities {
+    pub(crate) inputs: Vec<extract::EntityInput>,
+    pub(crate) by_external_id: std::collections::BTreeMap<String, mneme_core::RecordId>,
 }
 
 #[derive(Default)]
-struct CollectedDocuments {
-    inputs: Vec<extract::DocumentInput>,
-    fallback_entity_documents: usize,
-    document_endpoint_ids: std::collections::BTreeSet<mneme_core::RecordId>,
+pub(crate) struct CollectedDocuments {
+    pub(crate) inputs: Vec<extract::DocumentInput>,
+    pub(crate) fallback_entity_documents: usize,
+    pub(crate) document_endpoint_ids: std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 impl CollectedDocuments {
@@ -109,12 +136,15 @@ fn resolved_document_input(
     entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
 ) -> Option<(extract::DocumentInput, Option<mneme_core::RecordId>)> {
     let record = workspace.current_record(doc.record_id).ok()??;
-    let text = read_document_utf8(workspace, &doc)?;
+    let (text, source_revision_id, source_revision_rev) = read_document_source(workspace, &doc)?;
     let (entity_id, used_fallback) =
         resolve_document_entity(&doc, &record, entities_by_external_id);
     let input = extract::DocumentInput {
         entity_id,
         document_id: doc.record_id,
+        path: doc.path,
+        source_revision_id: Some(source_revision_id),
+        source_revision_rev: Some(source_revision_rev),
         title: doc.title,
         text,
     };
@@ -219,8 +249,46 @@ pub(crate) fn run(
     let documents =
         collect_documents_indexed(&workspace, &scope, &existing_entities.by_external_id)?;
 
-    let (plan, cross_vault) =
-        discovery_plan(&documents, &existing_entities, &attached_vaults, &options);
+    let incremental_session = if options.incremental {
+        let cursor_key = options
+            .cursor_key
+            .clone()
+            .unwrap_or_else(|| format!("discover-relations:{scope}"));
+        Some(cursor::IncrementalSession::open(
+            &workspace,
+            &scope,
+            cursor::CursorRequest {
+                job_id: &cursor_key,
+                base_revision,
+                dry_run: options.dry_run,
+                reset_cursor: options.reset_cursor,
+            },
+            &documents.inputs,
+        )?)
+    } else {
+        None
+    };
+
+    let (mut plan, cross_vault) = discovery_plan(
+        &documents,
+        &existing_entities,
+        &attached_vaults,
+        &options,
+        incremental_session.as_ref().and_then(|s| s.filter.as_ref()),
+    );
+
+    let consolidation_outcome = if options.consolidate_pairs || options.model_config.is_some() {
+        let outcome = run_tier3_pair_consolidation(
+            &documents.inputs,
+            &plan.relations,
+            &options,
+            incremental_session.as_ref().and_then(|s| s.filter.as_ref()),
+        )?;
+        merge_pair_proposals(&mut plan.relations, &outcome.proposals);
+        Some(outcome)
+    } else {
+        None
+    };
 
     let pending = PendingDiscoveries::collect(&workspace, &plan, &cross_vault)?;
     let (committed_revision, committed) = maybe_commit_discoveries(
@@ -234,13 +302,18 @@ pub(crate) fn run(
             attached_vaults: &attached_vaults,
         },
     )?;
+
+    if let Some(session) = incremental_session.as_ref()
+        && !options.dry_run
+    {
+        session.save(&workspace, &scope, committed_revision)?;
+    }
+
     let datalog_summary = if options.run_datalog {
-        Some(run_builtin_datalog(
-            &mut workspace,
-            &scope,
-            committed_revision,
-            limits,
-        )?)
+        Some(
+            datalog::run_builtin_datalog(&mut workspace, &scope, committed_revision, limits)?
+                .to_json(),
+        )
     } else {
         None
     };
@@ -254,14 +327,103 @@ pub(crate) fn run(
         dry_run: options.dry_run,
         committed,
         documents: &documents,
+        documents_scanned: incremental_session
+            .as_ref()
+            .map_or(documents.inputs.len(), |s| s.changed_documents),
         plan: &plan,
         attached_vaults: &attached_vaults,
         cross_vault: &cross_vault,
         pending: &pending,
         datalog_summary,
+        consolidation_summary: consolidation_outcome.as_ref().map(consolidation_json),
+        incremental_summary: incremental_session
+            .as_ref()
+            .map(|s| s.to_json(committed_revision)),
     });
     crate::print_json(&output)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn run_tier3_pair_consolidation(
+    documents: &[extract::DocumentInput],
+    tier1_relations: &[extract::ProposedRelation],
+    options: &DiscoverOptions,
+    delta_filter: Option<&extract::IncrementalFilter>,
+) -> Result<consolidate::PairConsolidationOutcome, crate::CliError> {
+    let mut pairs =
+        consolidate::collect_candidate_pairs(documents, tier1_relations, &[], options.max_pairs);
+    if let Some(filter) = delta_filter {
+        pairs.retain(|pair| {
+            let left_changed = documents
+                .get(pair.left_index)
+                .is_some_and(|doc| filter.changed_documents.contains(&doc.document_id));
+            let right_changed = documents
+                .get(pair.right_index)
+                .is_some_and(|doc| filter.changed_documents.contains(&doc.document_id));
+            left_changed || right_changed
+        });
+    }
+    match (
+        options.model_config.as_deref(),
+        options.model_progress.as_deref(),
+    ) {
+        (Some(config), Some(progress)) => {
+            if let Some(parent) = progress.parent()
+                && !parent.as_os_str().is_empty()
+                && !options.dry_run
+            {
+                std::fs::create_dir_all(parent).map_err(store_error)?;
+            }
+            let (extractor, control) = crate::consolidatecmd::load_model_extractor(config)?;
+            let outcome =
+                consolidate::consolidate_pairs_with_model(documents, &pairs, &extractor, &control);
+            if !options.dry_run {
+                let progress_summary = serde_json::json!({
+                    "mode": outcome.mode,
+                    "pairsConsidered": outcome.pairs_considered,
+                    "proposals": outcome.proposals.len(),
+                    "rejections": outcome.rejections.len(),
+                });
+                let bytes = serde_json::to_vec(&progress_summary).map_err(store_error)?;
+                std::fs::write(progress, bytes).map_err(store_error)?;
+            }
+            Ok(outcome)
+        }
+        (None, None) => Ok(consolidate::consolidate_pairs_deterministic(
+            documents, &pairs,
+        )),
+        _ => Err(crate::CliError::Message(
+            "--model-config and --model-progress must be supplied together".to_owned(),
+        )),
+    }
+}
+
+fn merge_pair_proposals(
+    relations: &mut Vec<extract::ProposedRelation>,
+    proposals: &[consolidate::PairProposal],
+) {
+    let mut existing: std::collections::BTreeSet<mneme_core::RecordId> =
+        relations.iter().map(|rel| rel.record_id).collect();
+    for proposal in proposals {
+        if existing.insert(proposal.relation.record_id) {
+            relations.push(proposal.relation.clone());
+        }
+    }
+}
+
+fn consolidation_json(outcome: &consolidate::PairConsolidationOutcome) -> serde_json::Value {
+    let mut by_type = std::collections::BTreeMap::new();
+    for proposal in &outcome.proposals {
+        increment(&mut by_type, proposal.kind.name());
+    }
+    serde_json::json!({
+        "mode": outcome.mode,
+        "pairsConsidered": outcome.pairs_considered,
+        "proposals": outcome.proposals.len(),
+        "proposalsByType": by_type,
+        "rejections": outcome.rejections,
+        "accepted": false,
+    })
 }
 
 fn open_discovery_workspace(
@@ -304,13 +466,22 @@ fn discovery_plan(
     entities: &CollectedEntities,
     attached_vaults: &[AttachedVault],
     options: &DiscoverOptions,
+    delta_filter: Option<&extract::IncrementalFilter>,
 ) -> (extract::DiscoveryPlan, CrossVaultPlan) {
     let config = extract::DiscoveryConfig {
         min_cosine: options.min_cosine,
         top_k: options.top_k,
         max_documents: 4096,
     };
-    let plan = extract::discover_relations(&documents.inputs, &entities.inputs, &config);
+    let plan = match delta_filter {
+        Some(filter) => extract::discover_relations_incremental(
+            &documents.inputs,
+            &entities.inputs,
+            &config,
+            filter,
+        ),
+        None => extract::discover_relations(&documents.inputs, &entities.inputs, &config),
+    };
     let cross_vault = discover_cross_vault_relations(documents, entities, attached_vaults, &config);
     (plan, cross_vault)
 }
@@ -331,11 +502,14 @@ struct ReportInputs<'a> {
     dry_run: bool,
     committed: bool,
     documents: &'a CollectedDocuments,
+    documents_scanned: usize,
     plan: &'a extract::DiscoveryPlan,
     attached_vaults: &'a [AttachedVault],
     cross_vault: &'a CrossVaultPlan,
     pending: &'a PendingDiscoveries<'a>,
     datalog_summary: Option<serde_json::Value>,
+    consolidation_summary: Option<serde_json::Value>,
+    incremental_summary: Option<serde_json::Value>,
 }
 
 struct CommitContext<'a> {
@@ -502,7 +676,7 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
         "revision": inputs.committed_revision.to_hex(),
         "dryRun": inputs.dry_run,
         "committed": inputs.committed,
-        "documentsScanned": inputs.documents.inputs.len(),
+        "documentsScanned": inputs.documents_scanned,
         "fallbackEntityDocuments": inputs.documents.fallback_entity_documents,
         "discoveredEntities": discovered_entities,
         "discoveredRelations": discovered_relations,
@@ -513,6 +687,8 @@ fn build_report_json(inputs: ReportInputs<'_>) -> serde_json::Value {
         "crossVaultRelations": inputs.cross_vault.relations.len(),
         "newCrossVaultRelations": inputs.pending.external_relations.len(),
         "datalog": inputs.datalog_summary,
+        "consolidation": inputs.consolidation_summary,
+        "incremental": inputs.incremental_summary,
     })
 }
 
@@ -570,7 +746,7 @@ fn filter_fresh<'a, T>(
     Ok(fresh)
 }
 
-fn record_exists_or_suppressed(
+pub(crate) fn record_exists_or_suppressed(
     workspace: &mneme_store::Workspace,
     record_id: mneme_core::RecordId,
 ) -> Result<bool, crate::CliError> {
@@ -644,7 +820,7 @@ fn store_error(error: impl std::fmt::Display) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
-fn collect_entities_indexed(
+pub(crate) fn collect_entities_indexed(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
 ) -> Result<CollectedEntities, crate::CliError> {
@@ -719,7 +895,7 @@ fn document_page_query(scope: &mneme_core::ScopeId) -> mneme_store::DocumentQuer
     }
 }
 
-fn collect_documents_indexed(
+pub(crate) fn collect_documents_indexed(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     entities_by_external_id: &std::collections::BTreeMap<String, mneme_core::RecordId>,
@@ -740,10 +916,10 @@ fn collect_documents_indexed(
     Ok(documents)
 }
 
-fn read_document_utf8(
+fn read_document_source(
     workspace: &mneme_store::Workspace,
     doc: &mneme_store::DocumentMetadata,
-) -> Option<String> {
+) -> Option<(String, mneme_core::RecordId, mneme_core::RevisionId)> {
     let src_id = doc.source_revision_id?;
     let src_rec = workspace.current_record(src_id).ok()??;
     let content_val = src_rec.payload.get("content")?;
@@ -753,7 +929,8 @@ fn read_document_utf8(
         return None;
     };
     let bytes = mneme_store::payload::read(workspace.root(), retained.digest()).ok()?;
-    String::from_utf8(bytes).ok()
+    let text = String::from_utf8(bytes).ok()?;
+    Some((text, src_rec.record_id, src_rec.revision_id))
 }
 
 /// 3-tier deterministic document entity resolution:
@@ -1775,7 +1952,7 @@ fn find_word_boundary_match(search: WordSearch<'_>) -> Option<MatchedSpan> {
     None
 }
 
-fn build_entity_draft(
+pub(crate) fn build_entity_draft(
     entity: &extract::ProposedEntity,
     scope: &mneme_core::ScopeId,
 ) -> mneme_store::RecordDraft {
@@ -1865,7 +2042,7 @@ fn relation_properties_value<K: AsRef<str>>(
     }))
 }
 
-fn build_relation_draft(
+pub(crate) fn build_relation_draft(
     relation: &extract::ProposedRelation,
     scope: &mneme_core::ScopeId,
     document_endpoint_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
@@ -1928,207 +2105,6 @@ fn build_cross_vault_relation_draft(
     )
 }
 
-fn run_builtin_datalog(
-    workspace: &mut mneme_store::Workspace,
-    scope: &mneme_core::ScopeId,
-    revision: mneme_core::WorkspaceRevisionId,
-    limits: &crate::DatalogLimits,
-) -> Result<serde_json::Value, crate::CliError> {
-    let bundle = builtin_closure_bundle()?;
-    let mut service = mneme_datalog::Service::new(workspace);
-    let request = datalog_build_request(scope, revision, bundle, limits);
-    let build = service
-        .build(request)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let (shared_rows, shared_status) = query_datalog(&mut service, &build, "shared_artifact")?;
-    let (co_author_rows, co_author_status) = query_datalog(&mut service, &build, "co_author")?;
-
-    Ok(serde_json::json!({
-        "sharedArtifactRows": shared_rows,
-        "sharedArtifactStatus": shared_status,
-        "coAuthorRows": co_author_rows,
-        "coAuthorStatus": co_author_status,
-    }))
-}
-
-fn datalog_build_request(
-    scope: &mneme_core::ScopeId,
-    revision: mneme_core::WorkspaceRevisionId,
-    bundle: mneme_datalog::RuleBundle,
-    limits: &crate::DatalogLimits,
-) -> mneme_datalog::BuildRequest {
-    mneme_datalog::BuildRequest {
-        actor: "auto-relation-discovery".to_owned(),
-        scope: scope.clone(),
-        revision,
-        bundle,
-        limits: limits.limits(),
-        publish: false,
-        incomplete_extents: std::collections::BTreeSet::new(),
-        cancellation: None,
-        access: mneme_memory::Access::Operator,
-        at: None,
-    }
-}
-
-fn query_datalog(
-    service: &mut mneme_datalog::Service<'_>,
-    build: &mneme_datalog::Build,
-    predicate: &str,
-) -> Result<(usize, String), crate::CliError> {
-    let result = service
-        .query_build(build, mneme_datalog::Query::all(predicate, 100))
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    Ok((result.rows.len(), result.status.name().to_owned()))
-}
-
-fn builtin_closure_bundle() -> Result<mneme_datalog::RuleBundle, crate::CliError> {
-    let bundle_val = builtin_bundle_value();
-    mneme_api::parse_bundle(&bundle_val, &mneme_core::Path::root())
-        .map_err(|error| crate::CliError::Message(crate::api_error_text(&error)))
-}
-
-fn builtin_bundle_value() -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        symbol_entry("id", mneme_core::Value::string("builtin-auto-relations")),
-        symbol_entry("version", mneme_core::Value::string("1")),
-        symbol_entry("schema-version", mneme_core::Value::integer(3)),
-        symbol_entry("base-predicates", builtin_base_predicates()),
-        symbol_entry("complete-predicates", builtin_complete_predicates()),
-        symbol_entry("rules", mneme_core::Value::sequence(builtin_rules())),
-    ])
-}
-
-fn symbol_entry(key: &str, value: mneme_core::Value) -> (mneme_core::Symbol, mneme_core::Value) {
-    (mneme_core::Symbol::from(key), value)
-}
-
-fn builtin_base_predicates() -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        symbol_entry("entity", mneme_core::Value::integer(3)),
-        symbol_entry("relation", mneme_core::Value::integer(3)),
-    ])
-}
-
-fn builtin_complete_predicates() -> mneme_core::Value {
-    mneme_core::Value::sequence(vec![
-        mneme_core::Value::string("entity"),
-        mneme_core::Value::string("relation"),
-    ])
-}
-
-fn builtin_rules() -> Vec<mneme_core::Value> {
-    vec![
-        shared_relation_rule("shared-repo", "shared_artifact", "links_repo", "Target"),
-        shared_relation_rule("shared-paper", "shared_artifact", "cites_arxiv", "Target"),
-        shared_relation_rule("co-author", "co_author", "authored_by", "Author"),
-    ]
-}
-
-fn shared_relation_rule(
-    rule_name: &str,
-    head_predicate: &str,
-    relation_kind: &str,
-    shared_var: &str,
-) -> mneme_core::Value {
-    datalog_rule(
-        rule_name,
-        datalog_atom(
-            head_predicate,
-            vec![
-                datalog_variable("A"),
-                datalog_variable("B"),
-                datalog_variable(shared_var),
-            ],
-        ),
-        vec![
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant(relation_kind),
-                    datalog_variable("A"),
-                    datalog_variable(shared_var),
-                ],
-            )),
-            datalog_positive(datalog_atom(
-                "relation",
-                vec![
-                    datalog_constant(relation_kind),
-                    datalog_variable("B"),
-                    datalog_variable(shared_var),
-                ],
-            )),
-        ],
-    )
-}
-
-fn datalog_variable(name: &str) -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("kind"),
-            mneme_core::Value::symbol("variable"),
-        ),
-        (
-            mneme_core::Symbol::from("name"),
-            mneme_core::Value::string(name),
-        ),
-    ])
-}
-
-fn datalog_constant(value: &str) -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("kind"),
-            mneme_core::Value::symbol("constant"),
-        ),
-        (
-            mneme_core::Symbol::from("value"),
-            mneme_core::Value::symbol(value),
-        ),
-    ])
-}
-
-fn datalog_atom(predicate: &str, terms: Vec<mneme_core::Value>) -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("predicate"),
-            mneme_core::Value::string(predicate),
-        ),
-        (
-            mneme_core::Symbol::from("terms"),
-            mneme_core::Value::sequence(terms),
-        ),
-    ])
-}
-
-fn datalog_positive(atom: mneme_core::Value) -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("kind"),
-            mneme_core::Value::symbol("positive"),
-        ),
-        (mneme_core::Symbol::from("atom"), atom),
-    ])
-}
-
-fn datalog_rule(
-    id: &str,
-    head: mneme_core::Value,
-    body: Vec<mneme_core::Value>,
-) -> mneme_core::Value {
-    mneme_core::Value::symbol_dictionary([
-        (
-            mneme_core::Symbol::from("id"),
-            mneme_core::Value::string(id),
-        ),
-        (mneme_core::Symbol::from("head"), head),
-        (
-            mneme_core::Symbol::from("body"),
-            mneme_core::Value::sequence(body),
-        ),
-    ])
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -2162,6 +2138,9 @@ mod tests {
         let doc = extract::DocumentInput {
             entity_id: extract::deterministic_record_id("doc"),
             document_id: extract::deterministic_record_id("doc"),
+            path: None,
+            source_revision_id: None,
+            source_revision_rev: None,
             title: "Bridge Notes (arXiv:2611.29709)".to_owned(),
             text: "See arxiv-2409.14252, https://arxiv.org/abs/2610.38981v2, \
                    doi:10.1145/358916.361990, https://doi.org/10.48550/arXiv.2301.10841, \

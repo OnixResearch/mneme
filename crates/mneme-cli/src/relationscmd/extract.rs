@@ -1,7 +1,7 @@
 //! Pure deterministic relation-discovery core (zero I/O).
 //!
 //! Extracts proposed entities and typed relations from committed document text:
-//! 1. Canonical headers & links (`:author:`, `github.com/<owner>/<repo>`, `arXiv:<id>`).
+//! 1. Canonical headers & links (`:author:`, `github.com/<owner>/<repo>`, `arXiv:<id>`, `doi.org/<doi>`, `xref:...[]`, `[[wikilink]]`).
 //! 2. Unlinked entity mentions with exact byte spans.
 //! 3. Rarity-weighted TF-IDF lexical neighborhood pairs (`lexically_similar`).
 
@@ -45,8 +45,18 @@ impl Default for DiscoveryConfig {
 pub(crate) struct DocumentInput {
     pub(crate) entity_id: mneme_core::RecordId,
     pub(crate) document_id: mneme_core::RecordId,
+    pub(crate) path: Option<String>,
+    pub(crate) source_revision_id: Option<mneme_core::RecordId>,
+    pub(crate) source_revision_rev: Option<mneme_core::RevisionId>,
     pub(crate) title: String,
     pub(crate) text: String,
+}
+
+/// Optional delta filter for incremental Tier 4 discovery runs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IncrementalFilter {
+    pub(crate) changed_documents: std::collections::BTreeSet<mneme_core::RecordId>,
+    pub(crate) changed_entities: std::collections::BTreeSet<mneme_core::RecordId>,
 }
 
 /// One existing canonical entity in the scope.
@@ -110,6 +120,27 @@ pub(crate) fn discover_relations(
     existing_entities: &[EntityInput],
     config: &DiscoveryConfig,
 ) -> DiscoveryPlan {
+    discover_relations_with_filter(documents, existing_entities, config, None)
+}
+
+/// Run Tier 1 deterministic relation discovery restricted to delta documents/entities
+/// while preserving full-corpus target resolution and TF-IDF neighbor consistency.
+#[must_use]
+pub(crate) fn discover_relations_incremental(
+    documents: &[DocumentInput],
+    existing_entities: &[EntityInput],
+    config: &DiscoveryConfig,
+    filter: &IncrementalFilter,
+) -> DiscoveryPlan {
+    discover_relations_with_filter(documents, existing_entities, config, Some(filter))
+}
+
+fn discover_relations_with_filter(
+    documents: &[DocumentInput],
+    existing_entities: &[EntityInput],
+    config: &DiscoveryConfig,
+    filter: Option<&IncrementalFilter>,
+) -> DiscoveryPlan {
     let bounded_docs = if documents.len() > config.max_documents {
         &documents[..config.max_documents]
     } else {
@@ -120,18 +151,41 @@ pub(crate) fn discover_relations(
         std::collections::BTreeMap::new();
     let mut relations_by_id: std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation> =
         std::collections::BTreeMap::new();
+    let target_index = LinkTargetIndex::build(bounded_docs, existing_entities);
 
-    // 1. Canonical headers & links (author, GitHub repo, arXiv ID)
+    // 1. Canonical headers & links (author, GitHub repo, arXiv ID, DOI, xref, wikilink)
     for doc in bounded_docs {
+        if let Some(delta) = filter
+            && !delta.changed_documents.contains(&doc.document_id)
+        {
+            continue;
+        }
         author_relation(doc, &mut entities_by_id, &mut relations_by_id);
         canonical_links(doc, &mut entities_by_id, &mut relations_by_id);
+        xref_links(
+            doc,
+            &target_index,
+            &mut entities_by_id,
+            &mut relations_by_id,
+        );
+        wiki_links(
+            doc,
+            &target_index,
+            &mut entities_by_id,
+            &mut relations_by_id,
+        );
     }
 
     // 2. Unlinked mentions of existing canonical entities (word-boundary, exact byte span)
-    unlinked_mentions(bounded_docs, existing_entities, &mut relations_by_id);
+    unlinked_mentions(
+        bounded_docs,
+        existing_entities,
+        filter,
+        &mut relations_by_id,
+    );
 
     // 3. Rarity-weighted TF-IDF lexical neighborhoods
-    lexical_neighbors(bounded_docs, config, &mut relations_by_id);
+    lexical_neighbors(bounded_docs, config, filter, &mut relations_by_id);
 
     debug_assert!(bounded_docs.len() <= config.max_documents);
     debug_assert!(relations_by_id.values().all(|relation| {
@@ -292,19 +346,303 @@ fn record_link(
         );
         let props = link_properties(doc, start, url);
         insert_relation(relations, "cites_arxiv", doc.entity_id, target, props);
+    } else if let Some(doi) = parse_doi_url(url) {
+        let ext = format!("doi-{doi}");
+        let label = format!("doi:{doi}");
+        let target = ensure_entity(
+            entities,
+            EntitySpec {
+                external_id: &ext,
+                entity_type: "paper",
+                label: &label,
+            },
+        );
+        let props = link_properties(doc, start, url);
+        insert_relation(relations, "cites_doi", doc.entity_id, target, props);
     }
 }
 
 fn link_properties(
     doc: &DocumentInput,
     start: usize,
-    url: &str,
+    matched: &str,
 ) -> std::collections::BTreeMap<&'static str, String> {
     let mut props = std::collections::BTreeMap::new();
     props.insert("source-document", doc.document_id.to_hex());
     props.insert("span-start", start.to_string());
-    props.insert("span-end", start.saturating_add(url.len()).to_string());
+    props.insert("span-end", start.saturating_add(matched.len()).to_string());
     props
+}
+
+/// Deterministic case-insensitive lookup index for resolving `xref:` and `[[wikilink]]` targets.
+struct LinkTargetIndex {
+    by_key: std::collections::BTreeMap<String, mneme_core::RecordId>,
+}
+
+impl LinkTargetIndex {
+    fn build(documents: &[DocumentInput], entities: &[EntityInput]) -> Self {
+        let mut by_key = std::collections::BTreeMap::new();
+        for doc in documents {
+            Self::index_document(&mut by_key, doc);
+        }
+        for entity in entities {
+            if !matches!(
+                entity.entity_type.as_str(),
+                "author" | "repo" | "paper" | "external_document" | "external_entity"
+            ) {
+                insert_target_key(&mut by_key, &entity.label, entity.entity_id);
+            }
+        }
+        Self { by_key }
+    }
+
+    fn index_document(
+        by_key: &mut std::collections::BTreeMap<String, mneme_core::RecordId>,
+        doc: &DocumentInput,
+    ) {
+        insert_target_key(by_key, &doc.title, doc.entity_id);
+        let Some(path) = doc.path.as_deref() else {
+            return;
+        };
+        let normalized = path.trim().trim_start_matches("./");
+        insert_target_key(by_key, normalized, doc.entity_id);
+        if let Some(stem) = strip_note_extension(normalized) {
+            insert_target_key(by_key, stem, doc.entity_id);
+        }
+        if let Some(basename) = normalized.rsplit('/').next() {
+            insert_target_key(by_key, basename, doc.entity_id);
+            if let Some(stem) = strip_note_extension(basename) {
+                insert_target_key(by_key, stem, doc.entity_id);
+            }
+        }
+    }
+
+    fn resolve(&self, raw_target: &str) -> Option<mneme_core::RecordId> {
+        let base = raw_target
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("./");
+        if base.is_empty() {
+            return None;
+        }
+        let lower = base.to_ascii_lowercase();
+        if let Some(&id) = self.by_key.get(&lower) {
+            return Some(id);
+        }
+        if let Some(stem) = strip_note_extension(&lower)
+            && let Some(&id) = self.by_key.get(stem)
+        {
+            return Some(id);
+        }
+        let slug = sanitize_slug(base);
+        if !slug.is_empty()
+            && let Some(&id) = self.by_key.get(&slug)
+        {
+            return Some(id);
+        }
+        None
+    }
+}
+
+fn insert_target_key(
+    by_key: &mut std::collections::BTreeMap<String, mneme_core::RecordId>,
+    raw: &str,
+    entity_id: mneme_core::RecordId,
+) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    by_key.entry(lower).or_insert(entity_id);
+    let slug = sanitize_slug(trimmed);
+    if !slug.is_empty() {
+        by_key.entry(slug).or_insert(entity_id);
+    }
+}
+
+fn strip_note_extension(path: &str) -> Option<&str> {
+    for ext in [".adoc", ".asciidoc", ".md", ".markdown"] {
+        if let Some(stem) = path.strip_suffix(ext)
+            && !stem.is_empty()
+        {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+fn xref_links(
+    doc: &DocumentInput,
+    index: &LinkTargetIndex,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
+) {
+    let mut offset_bytes = 0_usize;
+    let bytes = doc.text.as_bytes();
+    while let Some(rel) = doc.text.get(offset_bytes..).and_then(|s| s.find("xref:")) {
+        let start = offset_bytes.saturating_add(rel);
+        let is_boundary = start
+            .checked_sub(1)
+            .and_then(|idx| bytes.get(idx))
+            .is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-'));
+        if is_boundary && let Some((end, target)) = parse_xref_at(&doc.text, start) {
+            record_note_link(
+                doc,
+                index,
+                NoteLinkMatch {
+                    relation_type: "xref",
+                    start,
+                    end,
+                    raw_target: target,
+                },
+                entities,
+                relations,
+            );
+            offset_bytes = end.max(start.saturating_add(5));
+            continue;
+        }
+        offset_bytes = start.saturating_add(5);
+    }
+}
+
+fn parse_xref_at(text: &str, start: usize) -> Option<(usize, &str)> {
+    let after = text.get(start.checked_add(5)?..)?;
+    let open_bracket = after.find('[')?;
+    let target = after.get(..open_bracket)?;
+    if target.is_empty()
+        || target
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '[' | ']' | '<' | '>'))
+    {
+        return None;
+    }
+    let rest_after_open = after.get(open_bracket.checked_add(1)?..)?;
+    let close_rel = rest_after_open.find(']')?;
+    if rest_after_open.get(..close_rel)?.contains('\n') {
+        return None;
+    }
+    let end = start
+        .checked_add(5)?
+        .checked_add(open_bracket)?
+        .checked_add(1)?
+        .checked_add(close_rel)?
+        .checked_add(1)?;
+    debug_assert_eq!(
+        text.get(start..end).map(|s| s.starts_with("xref:")),
+        Some(true)
+    );
+    debug_assert_eq!(text.get(start..end).map(|s| s.ends_with(']')), Some(true));
+    Some((end, target))
+}
+
+fn wiki_links(
+    doc: &DocumentInput,
+    index: &LinkTargetIndex,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
+) {
+    let mut offset_bytes = 0_usize;
+    let bytes = doc.text.as_bytes();
+    while let Some(rel) = doc.text.get(offset_bytes..).and_then(|s| s.find("[[")) {
+        let start = offset_bytes.saturating_add(rel);
+        let preceded_by_bracket = start
+            .checked_sub(1)
+            .and_then(|idx| bytes.get(idx))
+            .is_some_and(|&b| b == b'[');
+        if !preceded_by_bracket && let Some((end, target)) = parse_wikilink_at(&doc.text, start) {
+            record_note_link(
+                doc,
+                index,
+                NoteLinkMatch {
+                    relation_type: "wikilink",
+                    start,
+                    end,
+                    raw_target: target,
+                },
+                entities,
+                relations,
+            );
+            offset_bytes = end.max(start.saturating_add(2));
+            continue;
+        }
+        offset_bytes = start.saturating_add(2);
+    }
+}
+
+fn parse_wikilink_at(text: &str, start: usize) -> Option<(usize, &str)> {
+    let after = text.get(start.checked_add(2)?..)?;
+    let close_rel = after.find("]]")?;
+    let inner = after.get(..close_rel)?;
+    if inner.is_empty()
+        || inner.contains('\n')
+        || inner.contains('[')
+        || inner.contains(']')
+        || (!inner.contains('|') && inner.contains(','))
+    {
+        return None;
+    }
+    let target = inner.split('|').next()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let end = start
+        .checked_add(2)?
+        .checked_add(close_rel)?
+        .checked_add(2)?;
+    debug_assert_eq!(
+        text.get(start..end).map(|s| s.starts_with("[[")),
+        Some(true)
+    );
+    debug_assert_eq!(text.get(start..end).map(|s| s.ends_with("]]")), Some(true));
+    Some((end, target))
+}
+
+#[derive(Clone, Copy)]
+struct NoteLinkMatch<'a> {
+    relation_type: &'static str,
+    start: usize,
+    end: usize,
+    raw_target: &'a str,
+}
+
+fn record_note_link(
+    doc: &DocumentInput,
+    index: &LinkTargetIndex,
+    link: NoteLinkMatch<'_>,
+    entities: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedEntity>,
+    relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
+) {
+    let Some(matched) = doc.text.get(link.start..link.end) else {
+        return;
+    };
+    let target_base = link.raw_target.split('#').next().unwrap_or("").trim();
+    if target_base.is_empty() {
+        return;
+    }
+    let target_id = index.resolve(target_base).unwrap_or_else(|| {
+        let slug = sanitize_slug(target_base);
+        let ext = format!("{}-{slug}", link.relation_type);
+        ensure_entity(
+            entities,
+            EntitySpec {
+                external_id: &ext,
+                entity_type: "note",
+                label: target_base,
+            },
+        )
+    });
+    let mut props = link_properties(doc, link.start, matched);
+    props.insert("target", link.raw_target.to_owned());
+    insert_relation(
+        relations,
+        link.relation_type,
+        doc.entity_id,
+        target_id,
+        props,
+    );
 }
 
 fn mention_candidates(existing_entities: &[EntityInput]) -> Vec<(&EntityInput, String)> {
@@ -341,6 +679,7 @@ fn mention_properties(
 fn unlinked_mentions(
     documents: &[DocumentInput],
     existing_entities: &[EntityInput],
+    filter: Option<&IncrementalFilter>,
     relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
     let candidates = mention_candidates(existing_entities);
@@ -351,9 +690,18 @@ fn unlinked_mentions(
     );
 
     for doc in documents {
+        let doc_changed = filter.is_none_or(|f| f.changed_documents.contains(&doc.document_id));
+        if !doc_changed && filter.is_some_and(|f| f.changed_entities.is_empty()) {
+            continue;
+        }
         let lower = doc.text.to_ascii_lowercase();
         debug_assert_eq!(lower.len(), doc.text.len());
         for (entity, needle) in &candidates {
+            if !doc_changed
+                && filter.is_some_and(|f| !f.changed_entities.contains(&entity.entity_id))
+            {
+                continue;
+            }
             if entity.entity_id == doc.entity_id {
                 continue;
             }
@@ -533,10 +881,14 @@ fn cosine_order(left: &(f64, usize), right: &(f64, usize)) -> std::cmp::Ordering
 fn lexical_neighbors(
     documents: &[DocumentInput],
     config: &DiscoveryConfig,
+    filter: Option<&IncrementalFilter>,
     relations: &mut std::collections::BTreeMap<mneme_core::RecordId, ProposedRelation>,
 ) {
     let doc_count = documents.len();
     if doc_count < 2 || config.top_k == 0 {
+        return;
+    }
+    if filter.is_some_and(|f| f.changed_documents.is_empty()) {
         return;
     }
 
@@ -550,10 +902,17 @@ fn lexical_neighbors(
         if norms[idx] == 0.0 {
             continue;
         }
+        let idx_changed =
+            filter.is_none_or(|f| f.changed_documents.contains(&documents[idx].document_id));
         let dots = neighbor_dots(idx, vec_map, &inverted);
         let ranked = ranked_neighbors(idx, dots, &norms, config.min_cosine);
 
         for (cosine, other) in ranked.into_iter().take(config.top_k) {
+            let other_changed =
+                filter.is_none_or(|f| f.changed_documents.contains(&documents[other].document_id));
+            if !idx_changed && !other_changed {
+                continue;
+            }
             let left_id = documents[idx].entity_id;
             let right_id = documents[other].entity_id;
             let (from, to) = if left_id.to_hex() <= right_id.to_hex() {
@@ -674,6 +1033,27 @@ fn arxiv_path(url: &str) -> Option<&str> {
     Some(id)
 }
 
+fn parse_doi_url(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let rest = stripped
+        .strip_prefix("doi.org/")
+        .or_else(|| stripped.strip_prefix("dx.doi.org/"))
+        .or_else(|| stripped.strip_prefix("www.doi.org/"))?;
+    let body = rest.split(['?', '#']).next()?;
+    let after_prefix = body.strip_prefix("10.")?;
+    let (registrant, suffix) = after_prefix.split_once('/')?;
+    let is_registrant_valid =
+        (4..=9).contains(&registrant.len()) && registrant.bytes().all(|byte| byte.is_ascii_digit());
+    if is_registrant_valid && !suffix.is_empty() {
+        Some(format!("10.{after_prefix}"))
+    } else {
+        None
+    }
+}
+
 fn handle(raw: &str) -> Option<String> {
     let at = raw.find('@')?;
     let handle: String = raw[at.saturating_add(1)..]
@@ -778,12 +1158,18 @@ mod tests {
         let doc_a = DocumentInput {
             entity_id: deterministic_record_id("doc-a"),
             document_id: deterministic_record_id("doc-rec-a"),
+            path: Some("notes/rlx-rdma.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
             title: "RLX RDMA Tensor Parallelism".to_owned(),
             text: "= RLX RDMA\n:author: Alice (@alice)\n\nUses https://github.com/regymm/pci_eerie and https://arxiv.org/abs/2610.38981 for sparse MoE speculative decoding over RDMA.\n".to_owned(),
         };
         let doc_b = DocumentInput {
             entity_id: deterministic_record_id("doc-b"),
             document_id: deterministic_record_id("doc-rec-b"),
+            path: Some("notes/sparse-moe.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
             title: "Sparse MoE Speculative Decoding".to_owned(),
             text: "= Sparse MoE\n:author: Bob (@bob)\n\nEvaluates https://github.com/regymm/pci_eerie and sparse MoE speculative decoding on DGX Spark.\n".to_owned(),
         };
@@ -833,5 +1219,147 @@ mod tests {
         let start: usize = mention.properties["span-start"].parse().expect("start");
         let end: usize = mention.properties["span-end"].parse().expect("end");
         assert_eq!(&doc_b.text[start..end], "DGX Spark");
+    }
+
+    #[test]
+    fn extracts_cites_doi_xref_and_wikilinks_with_exact_spans() {
+        let doc_a = DocumentInput {
+            entity_id: deterministic_record_id("doc-alpha"),
+            document_id: deterministic_record_id("doc-rec-alpha"),
+            path: Some("notes/alpha.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
+            title: "Alpha Architecture".to_owned(),
+            text: "= Alpha Architecture\n\nSee https://doi.org/10.1145/358916.361990 and xref:notes/beta.adoc[Beta Design] plus [[Beta Design|beta alias]] and [[Unresolved Topic]].\n".to_owned(),
+        };
+        let doc_b = DocumentInput {
+            entity_id: deterministic_record_id("doc-beta"),
+            document_id: deterministic_record_id("doc-rec-beta"),
+            path: Some("notes/beta.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
+            title: "Beta Design".to_owned(),
+            text: "= Beta Design\n\nReferences https://dx.doi.org/10.48550/arXiv.2301.10841.\n"
+                .to_owned(),
+        };
+
+        let plan = discover_relations(
+            &[doc_a.clone(), doc_b.clone()],
+            &[],
+            &DiscoveryConfig {
+                min_cosine: 0.5,
+                top_k: 3,
+                max_documents: 64,
+            },
+        );
+
+        let doi_rel = plan
+            .relations
+            .iter()
+            .find(|r| r.relation_type == "cites_doi" && r.from == doc_a.entity_id)
+            .expect("cites_doi from doc_a");
+        let ds: usize = doi_rel.properties["span-start"].parse().expect("start");
+        let de: usize = doi_rel.properties["span-end"].parse().expect("end");
+        assert_eq!(&doc_a.text[ds..de], "https://doi.org/10.1145/358916.361990");
+        assert_eq!(doi_rel.properties["status"], "proposed");
+
+        let xref_rel = plan
+            .relations
+            .iter()
+            .find(|r| r.relation_type == "xref")
+            .expect("xref edge");
+        assert_eq!(xref_rel.from, doc_a.entity_id);
+        assert_eq!(xref_rel.to, doc_b.entity_id);
+        let xs: usize = xref_rel.properties["span-start"].parse().expect("start");
+        let xe: usize = xref_rel.properties["span-end"].parse().expect("end");
+        assert_eq!(&doc_a.text[xs..xe], "xref:notes/beta.adoc[Beta Design]");
+
+        let wiki_resolved = plan
+            .relations
+            .iter()
+            .find(|r| r.relation_type == "wikilink" && r.to == doc_b.entity_id)
+            .expect("resolved wikilink");
+        let ws: usize = wiki_resolved.properties["span-start"]
+            .parse()
+            .expect("start");
+        let we: usize = wiki_resolved.properties["span-end"].parse().expect("end");
+        assert_eq!(&doc_a.text[ws..we], "[[Beta Design|beta alias]]");
+
+        let wiki_unresolved = plan
+            .relations
+            .iter()
+            .find(|r| r.relation_type == "wikilink" && r.to != doc_b.entity_id)
+            .expect("unresolved wikilink");
+        let us: usize = wiki_unresolved.properties["span-start"]
+            .parse()
+            .expect("start");
+        let ue: usize = wiki_unresolved.properties["span-end"].parse().expect("end");
+        assert_eq!(&doc_a.text[us..ue], "[[Unresolved Topic]]");
+    }
+
+    #[test]
+    fn incremental_discovery_skips_unchanged_docs_and_matches_full_replay() {
+        let doc_a = DocumentInput {
+            entity_id: deterministic_record_id("inc-a"),
+            document_id: deterministic_record_id("inc-doc-a"),
+            path: Some("a.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
+            title: "Alpha".to_owned(),
+            text: "See https://doi.org/10.1145/358916.361990 for incremental datalog maintenance."
+                .to_owned(),
+        };
+        let doc_b = DocumentInput {
+            entity_id: deterministic_record_id("inc-b"),
+            document_id: deterministic_record_id("inc-doc-b"),
+            path: Some("b.adoc".to_owned()),
+            source_revision_id: None,
+            source_revision_rev: None,
+            title: "Beta".to_owned(),
+            text: "Links [[Alpha]] for incremental datalog maintenance.".to_owned(),
+        };
+        let config = DiscoveryConfig {
+            min_cosine: 0.15,
+            top_k: 3,
+            max_documents: 64,
+        };
+
+        let full = discover_relations(&[doc_a.clone(), doc_b.clone()], &[], &config);
+        let inc_a = discover_relations_incremental(
+            std::slice::from_ref(&doc_a),
+            &[],
+            &config,
+            &IncrementalFilter {
+                changed_documents: [doc_a.document_id].into_iter().collect(),
+                changed_entities: std::collections::BTreeSet::new(),
+            },
+        );
+        let inc_b = discover_relations_incremental(
+            &[doc_a.clone(), doc_b.clone()],
+            &[],
+            &config,
+            &IncrementalFilter {
+                changed_documents: [doc_b.document_id].into_iter().collect(),
+                changed_entities: std::collections::BTreeSet::new(),
+            },
+        );
+        let inc_empty = discover_relations_incremental(
+            &[doc_a, doc_b],
+            &[],
+            &config,
+            &IncrementalFilter::default(),
+        );
+        assert!(inc_empty.relations.is_empty());
+        assert!(inc_empty.entities.is_empty());
+
+        let combined_ids: std::collections::BTreeSet<_> = inc_a
+            .relations
+            .iter()
+            .chain(inc_b.relations.iter())
+            .map(|r| r.record_id)
+            .collect();
+        let full_ids: std::collections::BTreeSet<_> =
+            full.relations.iter().map(|r| r.record_id).collect();
+        assert_eq!(combined_ids, full_ids);
     }
 }

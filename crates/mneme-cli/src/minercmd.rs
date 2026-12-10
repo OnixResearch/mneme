@@ -7,6 +7,7 @@
 //! commits valid proposals atomically while persisting the miner cursor.
 
 mod brakes;
+mod curator;
 
 use std::io::{Read, Seek, Write};
 
@@ -38,6 +39,10 @@ const OPEN_GUARD_FLAGS: i32 = 0x0100 | 0x0004;
 pub(crate) enum Command {
     /// Execute an external miner and commit its validated proposals atomically.
     Run(RunArgs),
+    /// Run a bounded, opt-in space-attached curator/gardener pass producing
+    /// evidence-linked consolidation, backlink, and contradiction-flag proposals
+    /// strictly with `proposed` status (never auto-promoting beliefs).
+    Curate(curator::CurateArgs),
 }
 
 /// CLI arguments for `mneme miner run`.
@@ -107,6 +112,7 @@ pub(crate) fn run(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         Command::Run(args) => run_miner(args, read_env("PATH")),
+        Command::Curate(args) => curator::run(args),
     }
 }
 
