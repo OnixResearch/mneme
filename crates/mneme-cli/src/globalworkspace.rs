@@ -248,7 +248,8 @@ fn walk_ancestry_record(
         | mneme_core::RecordKind::DocumentAnchor
         | mneme_core::RecordKind::Comment
         | mneme_core::RecordKind::RecognitionRun
-        | mneme_core::RecordKind::RecognitionSegment => true,
+        | mneme_core::RecordKind::RecognitionSegment
+        | mneme_core::RecordKind::OracleVerdict => true,
     }
 }
 

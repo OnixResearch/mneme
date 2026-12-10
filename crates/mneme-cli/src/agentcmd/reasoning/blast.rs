@@ -236,7 +236,8 @@ fn resolve_target(
         | mneme_core::RecordKind::DocumentAnchor
         | mneme_core::RecordKind::Comment
         | mneme_core::RecordKind::RecognitionRun
-        | mneme_core::RecordKind::RecognitionSegment => Err(mneme_api::ApiError::invalid(
+        | mneme_core::RecordKind::RecognitionSegment
+        | mneme_core::RecordKind::OracleVerdict => Err(mneme_api::ApiError::invalid(
             "target_record_id must name a source, assertion or assumption record",
         )),
     }
@@ -572,7 +573,8 @@ fn supports(read: &Read<'_>) -> mneme_memory::Result<Supports> {
         | mneme_core::RecordKind::DocumentAnchor
         | mneme_core::RecordKind::Comment
         | mneme_core::RecordKind::RecognitionRun
-        | mneme_core::RecordKind::RecognitionSegment => Supports::Leaf,
+        | mneme_core::RecordKind::RecognitionSegment
+        | mneme_core::RecordKind::OracleVerdict => Supports::Leaf,
     };
     if let Supports::Alternatives(alternatives) = &declared {
         // Every conjunctive support names at least one premise.
@@ -664,6 +666,17 @@ fn dependencies(read: &Read<'_>) -> mneme_memory::Result<Vec<RecordId>> {
         }
         mneme_core::RecordKind::Derivation => {
             view.derivation(id)?.premises.iter().copied().collect()
+        }
+        mneme_core::RecordKind::OracleVerdict => {
+            let verdict = view.oracle_verdict(id)?;
+            let mut needs = vec![verdict.hypothesis];
+            needs.extend(
+                verdict
+                    .artifact_sources
+                    .iter()
+                    .filter_map(mneme_core::Reference::target),
+            );
+            needs
         }
         mneme_core::RecordKind::Entity
         | mneme_core::RecordKind::Relation

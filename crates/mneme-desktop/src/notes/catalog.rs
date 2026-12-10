@@ -1025,7 +1025,8 @@ fn affected_documents(
             | mneme_core::RecordKind::Decision
             | mneme_core::RecordKind::DocumentBinding
             | mneme_core::RecordKind::DocumentAnchor
-            | mneme_core::RecordKind::Comment => {}
+            | mneme_core::RecordKind::Comment
+            | mneme_core::RecordKind::OracleVerdict => {}
         }
     }
     Ok(reached.notes(&cached.index))

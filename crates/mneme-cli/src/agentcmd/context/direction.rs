@@ -434,7 +434,8 @@ fn authored_references(record: &mneme_core::RecordEnvelope) -> Option<Vec<&mneme
         | mneme_core::RecordKind::DocumentAnchor
         | mneme_core::RecordKind::Comment
         | mneme_core::RecordKind::RecognitionRun
-        | mneme_core::RecordKind::RecognitionSegment => Vec::new(),
+        | mneme_core::RecordKind::RecognitionSegment
+        | mneme_core::RecordKind::OracleVerdict => Vec::new(),
     };
     let is_referencing_kind = matches!(
         record.kind,

@@ -606,6 +606,7 @@ async fn check_existing_manifest_push(
         blobs_uploaded: 0,
         blobs_deduplicated: blob_count.saturating_add(2),
         total_encoded_bytes: 0,
+        already_present: true,
     }))
 }
 
