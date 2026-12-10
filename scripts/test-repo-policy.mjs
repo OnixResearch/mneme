@@ -5,7 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CEILINGS_PATH, maskRust, suppressionsIn } from './check-repo-policy.mjs';
+import {
+  CEILINGS_PATH,
+  LOC_CEILINGS_PATH,
+  MAX_PRODUCTION_RS_LOC,
+  locCeilingDocument,
+  maskRust,
+  suppressionsIn,
+} from './check-repo-policy.mjs';
 
 const script = fileURLToPath(new URL('./check-repo-policy.mjs', import.meta.url));
 const repository = path.resolve(path.dirname(script), '..');
@@ -158,4 +165,43 @@ test('credential material fails the scan without being echoed', async (t) => {
   await f.write('fixtures/key.txt', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n');
   await f.write('docs/note.md', 'no secrets\n');
   passes(f.run());
+});
+
+test('production Rust files > 1500 LoC fail closed unless grandfathered, and monoliths cannot grow', async (t) => {
+  const lines = (n) => `${'fn f() {}\n'.repeat(n)}`;
+  const f = await fixture(t, {
+    'crates/a/src/ok.rs': lines(MAX_PRODUCTION_RS_LOC),
+    'crates/a/tests/large_test.rs': lines(MAX_PRODUCTION_RS_LOC + 200),
+    'crates/a/src/tests.rs': lines(MAX_PRODUCTION_RS_LOC + 200),
+    'crates/a/src/unit_tests.rs': lines(MAX_PRODUCTION_RS_LOC + 200),
+  });
+  passes(f.run());
+
+  // New production Rust file over 1,500 LoC fails closed.
+  await f.write('crates/a/src/too_big.rs', lines(MAX_PRODUCTION_RS_LOC + 1));
+  fails(f.run(), /crates\/a\/src\/too_big\.rs: 1501 LoC exceeds max production Rust file limit of 1500 LoC/);
+
+  // Grandfathered monolith passes at its ceiling, fails if it grows by 1 line.
+  await f.write(LOC_CEILINGS_PATH, locCeilingDocument({ 'crates/a/src/too_big.rs': MAX_PRODUCTION_RS_LOC + 1 }));
+  passes(f.run());
+
+  await f.write('crates/a/src/too_big.rs', lines(MAX_PRODUCTION_RS_LOC + 2));
+  fails(f.run(), /crates\/a\/src\/too_big\.rs: 1502 LoC exceeds legacy monolith ceiling 1501/);
+
+  // Decomposing a grandfathered monolith below 1,500 LoC passes without breaking parallel work,
+  // and `--lower-loc-ceilings` ratchets the allowlist down (never raising ceilings).
+  await f.write('crates/a/src/too_big.rs', lines(400));
+  await f.write('crates/a/src/still_big.rs', lines(1600));
+  await f.write(
+    LOC_CEILINGS_PATH,
+    locCeilingDocument({
+      'crates/a/src/too_big.rs': 1501,
+      'crates/a/src/still_big.rs': 1700,
+      'crates/a/src/deleted.rs': 1800,
+    }),
+  );
+  passes(f.run());
+  passes(f.run('--lower-loc-ceilings'));
+  const lowered = JSON.parse(await readFile(path.join(f.root, LOC_CEILINGS_PATH), 'utf8'));
+  assert.deepEqual(lowered.ceilings, { 'crates/a/src/still_big.rs': 1600 });
 });

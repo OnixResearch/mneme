@@ -2,21 +2,27 @@
 // Repository rules enforced as code rather than stated to agents. Every failure
 // names the rule it enforces, so the rule needs no other prose.
 //
-//   node scripts/check-repo-policy.mjs [--root DIR] [--lower-ceilings]
+//   node scripts/check-repo-policy.mjs [--root DIR] [--lower-ceilings] [--lower-loc-ceilings]
 //
 // 1. Bug-class lint suppressions never grow: each (file, lint) count is capped
 //    by scripts/suppression-ceilings.json, a lint without a ceiling is banned,
 //    and a ceiling above the remaining count must be lowered (one-way ratchet).
-// 2. The product is Rust: JavaScript and TypeScript are planning tooling under
+// 2. Production Rust files stay <= 1,500 LoC: any new production `.rs` file
+//    above 1,500 lines fails closed, and grandfathered legacy monoliths listed
+//    in scripts/loc-ceilings.json may never grow past their ceiling.
+// 3. The product is Rust: JavaScript and TypeScript are planning tooling under
 //    scripts/ and experiments/, or thin zero-dependency client SDK bindings
 //    under sdks/typescript/, and package.json declares no runtime package.
-// 3. Tracked text holds no credentials.
+// 4. Tracked text holds no credentials.
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CEILINGS_PATH = 'scripts/suppression-ceilings.json';
 const CEILINGS_FORMAT = 'mneme.suppression-ceilings';
+export const LOC_CEILINGS_PATH = 'scripts/loc-ceilings.json';
+const LOC_CEILINGS_FORMAT = 'mneme.loc-ceilings';
+export const MAX_PRODUCTION_RS_LOC = 1500;
 
 // A suppression of one of these hides the defect class the lint exists to
 // catch. Octet lints are written bare (`#[allow(unknown_lints, ignored_result)]`).
@@ -309,6 +315,102 @@ export function loweredCeilings(counts, ceilings) {
   return lowered;
 }
 
+/** True when `relativePath` is a non-test production Rust source file under `crates/<crate>/src/`. */
+export function isProductionRustFile(relativePath) {
+  if (!/^crates\/[^/]+\/src\/.+\.rs$/.test(relativePath)) return false;
+  if (/(?:^|\/)tests(?:\/|\.rs$)/.test(relativePath) || /_tests\.rs$/.test(relativePath)) return false;
+  return true;
+}
+
+function lineCount(source) {
+  if (!source) return 0;
+  return source.endsWith('\n') ? source.slice(0, -1).split('\n').length : source.split('\n').length;
+}
+
+/** Line counts for every production Rust file under `crates/<crate>/src/`. */
+export async function countProductionRustLoc(root, files) {
+  const counts = new Map();
+  for (const file of files) {
+    if (!isProductionRustFile(file)) continue;
+    const text = await readFile(path.join(root, file), 'utf8');
+    counts.set(file, lineCount(text));
+  }
+  return counts;
+}
+
+async function readLocCeilings(root) {
+  let document;
+  try {
+    document = JSON.parse(await readFile(path.join(root, LOC_CEILINGS_PATH), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`${LOC_CEILINGS_PATH}: ${error.message}`);
+  }
+  if (
+    document.format !== LOC_CEILINGS_FORMAT
+    || document.version !== 1
+    || document.max_default_loc !== MAX_PRODUCTION_RS_LOC
+    || typeof document.ceilings !== 'object'
+    || document.ceilings === null
+    || Array.isArray(document.ceilings)
+  ) {
+    throw new Error(
+      `${LOC_CEILINGS_PATH} must be {"format": "${LOC_CEILINGS_FORMAT}", "version": 1, "max_default_loc": ${MAX_PRODUCTION_RS_LOC}, "ceilings": {...}}`,
+    );
+  }
+  for (const [file, ceiling] of Object.entries(document.ceilings)) {
+    if (!Number.isInteger(ceiling) || ceiling <= MAX_PRODUCTION_RS_LOC) {
+      throw new Error(`${LOC_CEILINGS_PATH}: ceiling for ${file} must be an integer > ${MAX_PRODUCTION_RS_LOC}`);
+    }
+  }
+  return document.ceilings;
+}
+
+export function locCeilingDocument(ceilings) {
+  const sorted = Object.fromEntries(
+    Object.keys(ceilings).sort().map((file) => [file, ceilings[file]]),
+  );
+  return `${JSON.stringify({
+    format: LOC_CEILINGS_FORMAT,
+    version: 1,
+    max_default_loc: MAX_PRODUCTION_RS_LOC,
+    ceilings: sorted,
+  }, null, 2)}\n`;
+}
+
+/** Fail closed on any new production `.rs` file > 1,500 LoC or any grandfathered monolith growing past its ceiling. */
+export function locCeilingErrors(locCounts, locCeilings) {
+  const errors = [];
+  for (const [file, lines] of locCounts) {
+    const grandfathered = locCeilings[file];
+    const limit = grandfathered ?? MAX_PRODUCTION_RS_LOC;
+    if (lines > limit) {
+      if (grandfathered !== undefined) {
+        errors.push(
+          `${file}: ${lines} LoC exceeds legacy monolith ceiling ${limit}; decompose into <= ${MAX_PRODUCTION_RS_LOC}-LoC submodules instead of growing the monolith.`,
+        );
+      } else {
+        errors.push(
+          `${file}: ${lines} LoC exceeds max production Rust file limit of ${MAX_PRODUCTION_RS_LOC} LoC; split into cohesive submodules.`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
+/** Lower grandfathered LoC ceilings to current line counts (removing files <= 1,500 LoC; never raising). */
+export function loweredLocCeilings(locCounts, locCeilings) {
+  const lowered = {};
+  for (const [file, ceiling] of Object.entries(locCeilings)) {
+    const current = locCounts.get(file);
+    if (current === undefined) continue;
+    const kept = Math.min(ceiling, current);
+    if (kept > MAX_PRODUCTION_RS_LOC) lowered[file] = kept;
+  }
+  return lowered;
+}
+
 export async function languageBoundaryErrors(root, files) {
   const errors = files
     .filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file)) && !ALLOWED_SCRIPT_ROOTS.some((prefix) => file.startsWith(prefix)))
@@ -344,13 +446,21 @@ async function main(argv) {
   const files = await repositoryFiles(root);
   const counts = await countSuppressions(root, files);
   const ceilings = await readCeilings(root);
+  const locCounts = await countProductionRustLoc(root, files);
+  const locCeilings = await readLocCeilings(root);
   if (argv.includes('--lower-ceilings')) {
     await writeFile(path.join(root, CEILINGS_PATH), ceilingDocument(loweredCeilings(counts, ceilings)));
     console.log(`Lowered ${CEILINGS_PATH} to the remaining suppressions.`);
     return 0;
   }
+  if (argv.includes('--lower-loc-ceilings')) {
+    await writeFile(path.join(root, LOC_CEILINGS_PATH), locCeilingDocument(loweredLocCeilings(locCounts, locCeilings)));
+    console.log(`Lowered ${LOC_CEILINGS_PATH} to the remaining legacy monoliths.`);
+    return 0;
+  }
   const errors = [
     ...ceilingErrors(counts, ceilings),
+    ...locCeilingErrors(locCounts, locCeilings),
     ...await languageBoundaryErrors(root, files),
     ...await credentialErrors(root, files),
   ];
@@ -363,6 +473,7 @@ async function main(argv) {
   const rustFiles = files.filter((file) => file.startsWith('crates/') && file.endsWith('.rs')).length;
   console.log(`Repository policy: ${rustFiles} Rust files, ${suppressions} bug-class suppressions within ceilings `
     + `(${BUG_CLASS_LINTS.size - capped.size} of ${BUG_CLASS_LINTS.size} lints banned), `
+    + `${locCounts.size} production Rust files within LoC ceilings (${Object.keys(locCeilings).length} grandfathered monoliths), `
     + `${files.filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file))).length} script files in tooling, `
     + `${files.length} files scanned for credentials.`);
   return 0;
